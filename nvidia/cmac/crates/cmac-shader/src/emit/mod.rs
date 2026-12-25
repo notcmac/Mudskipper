@@ -203,6 +203,18 @@ pub use vote_fold::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin mesh-one-site
+// 2026-12-25 (the cut plan's G-K3, `CMAC_AMD_MESH_ONE_SITE`): one `emitIndices` site and one store
+// site per mesh output, on an AMD card (`emit/new_work/mesh_one_site.rs`, a child of `bitcode::opt`).
+pub use bitcode::opt::mesh_one_site::{
+    DEFAULT_VGPRS as MESH_ONE_SITE_DEFAULT_VGPRS, MeshOneSiteCounts, MeshOneSiteNote, Merged as MeshOneSiteMerged,
+    Outcome as MeshOneSiteOutcome, SWITCH as MESH_ONE_SITE_SWITCH, Switch as MeshOneSiteSwitch,
+    VGPRS_SWITCH as MESH_ONE_SITE_VGPRS_SWITCH, armed as mesh_one_site_armed, counts as mesh_one_site_counts,
+    parse as parse_mesh_one_site, set_note as set_mesh_one_site_note, switch as mesh_one_site_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin const-learn
 // 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
 // program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,
@@ -1756,6 +1768,12 @@ fn emit_forms(
     let _hash = by_hash::enter_hash(by_hash::hash(c));
     // and its lowering details by its own hash ([`by_hash::Lowering`])
     let _lowering = by_hash::enter_lowering(by_hash::lowering(c));
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin mesh-one-site
+    // (2026-12-25, G-K3: the console VGPRs `CMAC_AMD_MESH_ONE_SITE=all` gates by.)
+    let _vgprs = bitcode::opt::mesh_one_site::enter_vgprs(native.vgprs);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     // A program named in [`by_hash`]: each host wave as a wave of its own, where its wave-wide
     // values are the allocation idiom's ([`lower::wave_local`]), before the form that has the
     // two host waves exchange them.

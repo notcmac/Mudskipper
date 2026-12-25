@@ -669,10 +669,14 @@ pub enum NewWorkPart {
     /// 2026-12-23. The wave-vote fold, `CMAC_VOTE_FOLD` (`emit/new_work/vote_fold.rs`): an AMD
     /// host's own switch, read by the translator, keyed by `emit::vote_fold_key` while armed.
     VoteFold,
+    /// 2026-12-25. One site per mesh output, `CMAC_AMD_MESH_ONE_SITE` (`emit/new_work/mesh_one_site.rs`):
+    /// an AMD host's own switch, keyed in the rules digest of each program it takes.
+    MeshOneSite,
 }
 
 impl NewWorkPart {
-    pub const ALL: [NewWorkPart; 4] = [NewWorkPart::LdsTrim, NewWorkPart::ConstLearn, NewWorkPart::Tune, NewWorkPart::VoteFold];
+    pub const ALL: [NewWorkPart; 5] =
+        [NewWorkPart::LdsTrim, NewWorkPart::ConstLearn, NewWorkPart::Tune, NewWorkPart::VoteFold, NewWorkPart::MeshOneSite];
 
     /// Its bit in `emit::set_new_work`'s word.
     pub const fn bit(self) -> u8 {
@@ -683,6 +687,8 @@ impl NewWorkPart {
             // (no part of `cmac-gpu`'s `new_work` and never in `emit::set_new_work`'s word: the
             // fold has its own switch; a bit past `cmac-gpu`'s parts, so none is taken for it)
             NewWorkPart::VoteFold => 1 << 5,
+            // (likewise its own switch, never in that word)
+            NewWorkPart::MeshOneSite => 1 << 6,
         }
     }
 
@@ -693,6 +699,7 @@ impl NewWorkPart {
             NewWorkPart::ConstLearn => "const-learn",
             NewWorkPart::Tune => "tune",
             NewWorkPart::VoteFold => "vote-fold",
+            NewWorkPart::MeshOneSite => "mesh-one-site",
         }
     }
 }
@@ -715,6 +722,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`.)
     (NewWorkPart::VoteFold, include_str!("emit/new_work/vote_fold.rs")),
+    // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`.)
+    (NewWorkPart::MeshOneSite, include_str!("emit/new_work/mesh_one_site.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
@@ -734,7 +743,7 @@ fn new_work_keyed() -> impl Iterator<Item = &'static str> {
 /// with its [`NewWorkPart::tag`], and every line of its own files, without whole-line comments
 /// and blank lines.
 pub fn new_work_code(part: NewWorkPart) -> &'static [u8; 32] {
-    static CODES: [std::sync::OnceLock<[u8; 32]>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static CODES: [std::sync::OnceLock<[u8; 32]>; 5] = [const { std::sync::OnceLock::new() }; 5];
     CODES[part as usize].get_or_init(|| {
         let own = NEW_WORK_FILES.iter().filter(|f| f.0 == part).map(|f| f.1);
         new_work_digest(part, new_work_keyed(), own)
@@ -838,8 +847,8 @@ mod new_work_tests {
 
     #[test]
     fn the_part_bits_are_the_layers_and_the_begin_line_takes_a_tag() {
-        // (the wave-vote fold's bit, 32, is no layer part's: it has its own switch)
-        assert_eq!(NewWorkPart::ALL.map(NewWorkPart::bit), [1, 4, 8, 32]);
+        // (the wave-vote fold's bit, 32, and the mesh one-site bit, 64, are no layer part's: each has its own switch)
+        assert_eq!(NewWorkPart::ALL.map(NewWorkPart::bit), [1, 4, 8, 32, 64]);
         assert_eq!(NewWorkPart::ALL.iter().fold(0, |a, p| a | p.bit()) & 0b10, 0, "bit 1 is the library's");
         assert_eq!(new_work_begin("// cmac-key:new-work-begin"), Some(None));
         assert_eq!(new_work_begin("// cmac-key:new-work-begin tune"), Some(Some("tune")));

@@ -1147,6 +1147,13 @@ impl Shader {
             }
         }
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin mesh-one-site
+        // (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`. After the clean-up, so no
+        // pass splits the one site again; nothing unless an AMD card's switch takes the program.)
+        let _ = self.mesh_one_site();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin lds-trim
         // (2026-12-23, the learning plan's C2: `CMAC_LDS_AUTO_TRIM`. The group memory the
         // finished code can reach, laid out again where more groups then fit a unit; nothing

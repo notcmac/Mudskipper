@@ -1077,10 +1077,19 @@ fn light_role_at_make(compute: Option<&Shader>) -> std::sync::OnceLock<crate::li
     let role = std::sync::OnceLock::new();
     let Some(cs) = compute else { return role };
     let on = *ON.get_or_init(|| {
-        let on = std::env::var("CMAC_LIGHT_ROLE_AT_MAKE").is_ok_and(|v| v.trim() == "1");
+        // 2026-12-25 (the cut plan): on by default on an AMD card. Six Benchmark flights there: with
+        // CMAC_CONTAINER_INDEX, the reads at first dispatches fell from ~136 (2.6 s) a flight to 10
+        // (0.8 ms), frames over 33 ms from 6-10 to 3, the 0.1% low from 26.6-27.4 to 30.4-32.5 fps;
+        // pictures the same within noise. Unset on another card: off, as before.
+        let value = std::env::var("CMAC_LIGHT_ROLE_AT_MAKE").ok();
+        let on = crate::hwinfo::switch_on_for_amd(value.as_deref(), crate::hwinfo::amd_card);
         if on {
-            tracing::info!("host pipeline: a compute program's light role is found where its pipeline is made (CMAC_LIGHT_ROLE_AT_MAKE)");
+            tracing::info!(
+                set = value.is_some(),
+                "host pipeline: a compute program's light role is found where its pipeline is made (CMAC_LIGHT_ROLE_AT_MAKE; on by default on an AMD card)"
+            );
         }
+        crate::blackbox::note_speed_switch("light_role_at_make", on);
         on
     });
     if !on {
