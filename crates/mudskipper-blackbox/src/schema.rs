@@ -4587,6 +4587,16 @@ event_kinds! {
     /// [`crate::detect::pacing::PLACES`]. Self time on the submitting threads, summed over threads.
     /// `aux` the frame's submissions (at most 0x7fff).
     PrepPlaces = 956, "prep_places", ["frame", "top1", "top2", "other"];
+    /// Cut plan T7 (the CMAC engine's `queues::handoffs_report`, 2026-12-25), each window of
+    /// `CMAC_CARD_TIMES`' report (about 5 s), any build: the hand-offs between the two host queues
+    /// a frame ×10, four 16-bit fields to a word (`payload::pack_u16x4`, saturating). `queued_x10`
+    /// graphics submissions prepared, graphics sent, compute prepared, compute sent;
+    /// `graphics_waits_x10` the graphics queue's waits for compute flights by reason: the title's
+    /// value waits, a texture or range both touch, a send, could not tell; `compute_waits_x10` the
+    /// compute queue's waits for the graphics queue by the same four; `more_x10` waits for a title
+    /// list's wait for earlier work on graphics and on compute, compute's waits for the relay's
+    /// fetch, settles with compute flights in the air. `aux` the window's frames ([`AUX_FRAMES`]).
+    QueueHandoffs = 960, "queue_handoffs", ["queued_x10", "graphics_waits_x10", "compute_waits_x10", "more_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

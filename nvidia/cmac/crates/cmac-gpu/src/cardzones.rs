@@ -1996,6 +1996,8 @@ pub(crate) fn report() {
         }
     }
     crate::framewaits::report(frames);
+    // (2026-12-25, cut plan T7: the hand-offs between the host queues, in any build.)
+    crate::queues::handoffs_report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
     if !stood.is_empty() {

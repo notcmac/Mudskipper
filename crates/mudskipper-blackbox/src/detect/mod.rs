@@ -286,6 +286,8 @@ pub mod our_barriers;
 pub mod copy_boundary;
 // Lane idle2-pacing (2026-12-23): in-play scoping, Anti-Lag 2 update time, hitch frames' preparing (events 955, 956).
 pub mod pacing;
+// Cut plan T7 (2026-12-25): the hand-offs between the host queues by reason (event 960, CMAC_CARD_TIMES).
+pub mod queue_handoffs;
 
 use history::{History, Second};
 
@@ -837,6 +839,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 955, name: "antilag_update", run: pacing::antilag_update },
     Detector { id: 956, name: "prep_places", run: pacing::prep_places },
     Detector { id: 957, name: "present_blocks_outside_play", run: pacing::present_blocks_outside_play },
+    // Cut plan T7 (2026-12-25): the hand-offs between the host queues a frame by reason (event 960).
+    Detector { id: 960, name: "queue_handoffs", run: queue_handoffs::queue_handoffs },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

@@ -214,6 +214,14 @@ pub(crate) fn note_list_shapes(p: [u64; 4], frames: u64, extra: bool) {
     bb::event_with(bb::EventKind::ListShapes, aux, bb::StrId::NONE, p);
 }
 
+/// `crate::queues::handoffs_report`'s window (`CMAC_CARD_TIMES`' report, any build; cut plan
+/// T7, 2026-12-25): the hand-offs between the host queues a frame as `queue_handoffs` (960),
+/// the words `queues::handoffs_payload` packed; `aux` the window's frames.
+pub(crate) fn note_queue_handoffs(p: [u64; 4], frames: u64) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16;
+    bb::event_with(bb::EventKind::QueueHandoffs, aux, bb::StrId::NONE, p);
+}
+
 /// Once a run, at the first carriers line (`host::carrying::line`; idle-2 lane LISTS,
 /// 2026-12-23): `carriers_state` (945). `aux` bit 0 `CMAC_CARRIERS` asked for, bit 1 on,
 /// bit 2 an AMD card; `text` why it was refused ("" where it was not); the refusal's code
