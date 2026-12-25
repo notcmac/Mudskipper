@@ -1,0 +1,183 @@
+//! 2026-12-25 (the cut plan's X4b). Forced per-program variants on an AMD card: `CMAC_TUNE_FORCE`
+//! names programs and the B1 knob word each runs as (`AmdKnobs::word`), and that program alone is
+//! translated a second time with it as a sibling (`siblings`), its sibling made before the world
+//! and bound in place of the stock pipeline from the first frame. For one per-program change in a
+//! pair of drives (off: unset; on: the entry), with no proof, check or duel of the tuning's: the
+//! tester judges it (pictures, timings). The black box says so (862 with the note "forced", and
+//! the verdict that a choice ran without a proof; 863 for one not made; the meta
+//! `shader.tune.forced`).
+//!
+//! The switch: entries `<16 hex digits of the program>=<knob word>` (the word in hex with `0x`,
+//! else decimal), separated by commas, semicolons or white space; or `@<file>`, a text file of
+//! such entries, `#` to the line's end a comment. Example:
+//! `CMAC_TUNE_FORCE=39f0e9aeb156a61c=0x20000000` (the wide pass set for that one program).
+//! A word B1 does not take (a reserved bit, an unknown value, no knob) and a second entry for one
+//! program are refused and logged; at most [`MOST`] entries.
+//!
+//! What it does not change: the stock translation of every program (a sibling is a translation of
+//! its own, never cached, so no program's shader cache key moves, the forced one's included);
+//! anything on a card that is not AMD's (the entries are read and refused there: nothing is
+//! planned); anything with the switch unset (the default: no entry). Only what the sibling path
+//! takes runs forced: a compute program's direct dispatches (indirect dispatches and draws keep the
+//! stock pipeline), not a program with a replacement or of another translator.
+
+use super::VariantId;
+
+/// The switch.
+pub const SWITCH: &str = "CMAC_TUNE_FORCE";
+
+/// The most forced programs (the siblings' plan holds [`super::siblings::MOST_PROGRAMS`]).
+pub const MOST: usize = super::siblings::MOST_PROGRAMS;
+
+/// One forced program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forced {
+    pub program: u64,
+    /// B1's knob word.
+    pub knobs: u32,
+}
+
+impl Forced {
+    pub(crate) fn variant(self) -> VariantId {
+        VariantId { knobs: self.knobs, ..VariantId::ORIGINAL }
+    }
+}
+
+/// The entries of `text` and what was refused, in words.
+pub fn parse(text: &str) -> (Vec<Forced>, Vec<String>) {
+    let mut out: Vec<Forced> = Vec::new();
+    let mut refused = Vec::new();
+    let cleaned: String = text.lines().map(|l| l.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    for item in cleaned.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+        let Some((hash, word)) = item.split_once('=') else {
+            refused.push(format!("{item}: not <program>=<knob word>"));
+            continue;
+        };
+        let program = match (hash.len(), u64::from_str_radix(hash, 16)) {
+            (16, Ok(p)) if p != 0 => p,
+            _ => {
+                refused.push(format!("{item}: the program is not 16 hex digits"));
+                continue;
+            }
+        };
+        let knobs = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => word.parse::<u32>(),
+        };
+        let Ok(knobs) = knobs else {
+            refused.push(format!("{item}: the knob word is no 32-bit number"));
+            continue;
+        };
+        match cmac_shader::emit::AmdKnobs::from_word(knobs) {
+            Ok(k) if !k.is_empty() => {}
+            Ok(_) => {
+                refused.push(format!("{item}: no knob in the word"));
+                continue;
+            }
+            Err(why) => {
+                refused.push(format!("{item}: a word B1 does not take ({})", why.words()));
+                continue;
+            }
+        }
+        if out.iter().any(|f| f.program == program) {
+            refused.push(format!("{item}: a second entry for the program (the first is kept)"));
+            continue;
+        }
+        if out.len() >= MOST {
+            refused.push(format!("{item}: past {MOST} programs"));
+            continue;
+        }
+        out.push(Forced { program, knobs });
+    }
+    (out, refused)
+}
+
+/// The entries of the switch's value (`@<file>`: the file's), and what was refused.
+pub fn of_value(value: Option<&str>) -> (Vec<Forced>, Vec<String>) {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return (Vec::new(), Vec::new());
+    };
+    match v.strip_prefix('@') {
+        Some(path) => match std::fs::read_to_string(path.trim()) {
+            Ok(text) => parse(&text),
+            Err(e) => (Vec::new(), vec![format!("{path}: not read ({e})")]),
+        },
+        None => parse(v),
+    }
+}
+
+/// The switch's entries, read once (none unset), and what was refused.
+pub fn entries() -> &'static (Vec<Forced>, Vec<String>) {
+    static READ: std::sync::OnceLock<(Vec<Forced>, Vec<String>)> = std::sync::OnceLock::new();
+    READ.get_or_init(|| of_value(std::env::var(SWITCH).ok().as_deref()))
+}
+
+/// The entries a card of `vendor` takes: an AMD card's (0x1002) only.
+pub(crate) fn for_vendor(vendor: u32, entries: &[Forced]) -> &[Forced] {
+    if vendor == 0x1002 { entries } else { &[] }
+}
+
+/// The entry for `program`, if any.
+pub fn of(program: u64, entries: &[Forced]) -> Option<Forced> {
+    entries.iter().copied().find(|f| f.program == program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, TuneOptSet};
+
+    const P: u64 = 0x39f0_e9ae_b156_a61c;
+
+    #[test]
+    fn entries_are_read_by_program_and_word() {
+        let wide = AmdKnobs { opt_set: Some(TuneOptSet::Wide), ..AmdKnobs::default() }.word();
+        let w32 = AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }.word();
+        let (f, refused) = parse(&format!("39f0e9aeb156a61c={wide:#x}, 8bbcbda6008eaa37={w32}"));
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(f, vec![Forced { program: P, knobs: wide }, Forced { program: 0x8bbc_bda6_008e_aa37, knobs: w32 }]);
+        assert_eq!(f[0].variant(), VariantId { knobs: wide, ..VariantId::ORIGINAL });
+        assert_eq!(of(P, &f), Some(f[0]));
+        assert_eq!(of(1, &f), None);
+    }
+
+    #[test]
+    fn a_file_takes_comments_and_lines() {
+        let dir = std::env::temp_dir().join(format!("cmac-tune-force-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("forced.txt");
+        std::fs::write(&path, "# forced for a pair\n39f0e9aeb156a61c=1 # the declared wave at 32\n\n").unwrap();
+        let (f, refused) = of_value(Some(&format!("@{}", path.display())));
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(f, vec![Forced { program: P, knobs: 1 }]);
+        let (none, missing) = of_value(Some("@C:/no/such/forced.txt"));
+        assert!(none.is_empty() && missing.len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bad_entries_are_refused_and_the_rest_kept() {
+        let (f, refused) = parse("39f0e9aeb156a61c=1;39f0e9aeb156a61c=2 39f0=1 0000000000000000=1 8bbcbda6008eaa37=0 8bbcbda6008eaa37=0x4 8bbcbda6008eaa37=x 915ed81ea580a276");
+        assert_eq!(f, vec![Forced { program: P, knobs: 1 }]);
+        // A second entry, short and zero hashes, no knob, a reserved bit (2), no number, no word.
+        assert_eq!(refused.len(), 7, "{refused:?}");
+    }
+
+    #[test]
+    fn unset_or_blank_is_no_entry_and_only_an_amd_card_takes_them() {
+        assert_eq!(of_value(None), (Vec::new(), Vec::new()));
+        assert_eq!(of_value(Some("  ")), (Vec::new(), Vec::new()));
+        let f = vec![Forced { program: P, knobs: 1 }];
+        assert_eq!(for_vendor(0x1002, &f), &f[..]);
+        assert!(for_vendor(0x10de, &f).is_empty());
+        assert!(for_vendor(0, &f).is_empty());
+    }
+
+    #[test]
+    fn at_most_the_plans_programs() {
+        let text: Vec<String> = (1..=MOST as u64 + 2).map(|p| format!("{p:016x}=1")).collect();
+        let (f, refused) = parse(&text.join(","));
+        assert_eq!(f.len(), MOST);
+        assert_eq!(refused.len(), 2);
+    }
+}

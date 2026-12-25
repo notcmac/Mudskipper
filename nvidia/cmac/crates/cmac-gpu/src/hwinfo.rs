@@ -244,7 +244,17 @@ pub fn amd_card() -> bool {
     if let Some(host) = crate::host::host_if_initialized() {
         return host.is_amd();
     }
-    first_card_amd()
+    OFFLINE_AMD.load(std::sync::atomic::Ordering::Relaxed) || first_card_amd()
+}
+
+/// 2026-12-25 (the cut plan's X4a). `cmac translate --host amd-*` (no host device is made): [`amd_card`] is true
+/// as on an AMD card whatever card this PC has, so the AMD-only replacement folders are chosen as in play. Never
+/// set in a run: a made host device answers first.
+static OFFLINE_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets [`OFFLINE_AMD`] (`crate::offline::translate_as_amd`).
+pub(crate) fn set_offline_amd() {
+    OFFLINE_AMD.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// [`amd_card`] before the host device is made: the first card [`card`] finds, read once (2026-12-11).

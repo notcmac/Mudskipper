@@ -190,6 +190,17 @@ enum Command {
         /// Worker threads (default: every logical core).
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
+        /// Translate as on this host (2026-12-25, the cut plan's X4a): `amd-rdna3` (RX 7000),
+        /// `amd-rdna2` (RX 6000) or `amd-rdna4` (RX 9000) tells the translator what an AMD
+        /// card's host device tells it in play (64-lane waves, the AMD passes and workarounds,
+        /// the portable view heap), with no device made. Unset: as before.
+        #[arg(long, value_enum)]
+        host: Option<HostForm>,
+        /// With `--host`: write each program as a run makes it, by the names a run's
+        /// `CMAC_SHADER_SAVE` gives (`<hash>.<stage>.dxil`, `.replaced.dxil` where a
+        /// replacement runs, `.tuned-<knobs>.dxil` for a `CMAC_TUNE_FORCE` entry), into DIR.
+        #[arg(long, value_name = "DIR", requires = "host")]
+        save: Option<PathBuf>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -347,6 +358,25 @@ enum Unimplemented {
     Zero,
 }
 
+/// `cmac translate --host` (2026-12-25, the cut plan's X4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum HostForm {
+    AmdRdna2,
+    AmdRdna3,
+    AmdRdna4,
+}
+
+impl HostForm {
+    fn amd(self) -> cmac_gpu::offline::AmdForm {
+        use cmac_gpu::offline::AmdForm;
+        match self {
+            HostForm::AmdRdna2 => AmdForm::Rdna2,
+            HostForm::AmdRdna3 => AmdForm::Rdna3,
+            HostForm::AmdRdna4 => AmdForm::Rdna4,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Console {
     SeriesX,
@@ -443,17 +473,33 @@ fn main() -> Result<()> {
             pipelines,
             list,
             jobs,
+            host,
+            save,
         } => {
             // `CMAC_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = view_limit_from_env(std::env::var("CMAC_VIEW_LIMIT").ok().as_deref()) {
-                cmac_hle::translate_as_host(n);
-            }
+            let view_limit = view_limit_from_env(std::env::var("CMAC_VIEW_LIMIT").ok().as_deref());
+            // `--host amd-*` (2026-12-25): the host's facts first, before anything translates or
+            // reads the passes; the view limit is then one of them.
+            let amd = match host {
+                Some(form) => {
+                    // (The learning parts are resolved with the settings' lists, as in play.)
+                    cmac_hle::settings::groups::publish();
+                    Some(cmac_gpu::offline::translate_as_amd(form.amd(), view_limit))
+                }
+                None => {
+                    if let Some(n) = view_limit {
+                        cmac_hle::translate_as_host(n);
+                    }
+                    None
+                }
+            };
             // It runs the driver's compiler: a crash there says where (vodka v0.9.0, 2026-12-22).
             if pipelines {
                 cmac_loader::report_unhandled_crashes();
             }
-            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+            let form = host.zip(amd).map(|(h, facts)| translate::Form { amd: h.amd(), facts, save });
+            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get), form)
         }
         Command::Run {
             exe,
@@ -929,6 +975,28 @@ fn translate_requires_a_positive_worker_count() {
     assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
     assert!(Cli::try_parse_from(["cmac", "translate", "--jobs", "1"]).is_ok());
     assert!(Cli::try_parse_from(["cmac", "translate"]).is_ok());
+}
+
+/// `--host` takes the three AMD forms (2026-12-25), and `--save` needs it.
+#[cfg(test)]
+#[test]
+fn translate_takes_an_amd_host_form() {
+    let form = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.command) {
+        Ok(Command::Translate { host, save, .. }) => Ok((host, save)),
+        Ok(_) => panic!("not translate"),
+        Err(e) => Err(e.kind()),
+    };
+    assert_eq!(form(&["cmac", "translate"]), Ok((None, None)));
+    assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna3"]), Ok((Some(HostForm::AmdRdna3), None)));
+    assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna2"]).unwrap().0, Some(HostForm::AmdRdna2));
+    assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna4"]).unwrap().0, Some(HostForm::AmdRdna4));
+    assert_eq!(form(&["cmac", "translate", "--host", "nvidia"]), Err(clap::error::ErrorKind::InvalidValue));
+    assert_eq!(
+        form(&["cmac", "translate", "--host", "amd-rdna3", "--save", "out"]),
+        Ok((Some(HostForm::AmdRdna3), Some(PathBuf::from("out"))))
+    );
+    assert_eq!(form(&["cmac", "translate", "--save", "out"]), Err(clap::error::ErrorKind::MissingRequiredArgument));
+    assert_eq!(HostForm::AmdRdna3.amd(), cmac_gpu::offline::AmdForm::Rdna3);
 }
 
 /// Paths given on the command line, or the game directory (`CMAC_GAME_DIR`).

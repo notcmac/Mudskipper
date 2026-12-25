@@ -3922,6 +3922,8 @@ pub fn wait_until_all_made() {
         super::inline_v2::close_preparation();
         // The self-tuning's siblings (`CMAC_TUNE`): none is made from here on; the adopted become their slots.
         crate::tune::siblings::close_preparation();
+        // The translations' census so far (AMD: the f16 narrowing, the mesh output sites; 2026-12-25).
+        crate::blackbox::shader_census("the fence before the world");
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);

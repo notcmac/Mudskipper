@@ -82,6 +82,9 @@ struct Tally {
     /// accesses (`emit::HostShader::lds_meetings`), and their meetings made and left out.
     lds_split: usize,
     lds_meetings: [usize; 2],
+    /// With `--save`: containers written as a run makes them, of those with a replacement, and
+    /// forced tuned siblings (`CMAC_TUNE_FORCE`) written (2026-12-25).
+    saved: [usize; 3],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -151,6 +154,9 @@ impl Tally {
         self.lds_split += other.lds_split;
         self.lds_meetings[0] += other.lds_meetings[0];
         self.lds_meetings[1] += other.lds_meetings[1];
+        for (s, o) in self.saved.iter_mut().zip(other.saved) {
+            *s += o;
+        }
         for (k, n) in other.exports {
             *self.exports.entry(k).or_default() += n;
         }
@@ -168,6 +174,16 @@ impl Tally {
 struct Checks<'a> {
     validator: Option<Validator>,
     host: Option<&'a (Host, emit::HostShader)>,
+    /// `--save`'s folder (with `--host`; 2026-12-25).
+    save: Option<&'a Path>,
+}
+
+/// `cmac translate --host amd-*` (2026-12-25, the cut plan's X4a): the AMD form the translator
+/// was told (`cmac_gpu::offline::translate_as_amd`, before anything translated), and `--save`.
+pub struct Form {
+    pub amd: cmac_gpu::offline::AmdForm,
+    pub facts: cmac_gpu::offline::AmdFacts,
+    pub save: Option<PathBuf>,
 }
 
 /// `CMAC_TRANSLATE_ONE_HOST` (on unless `0` or `off`): with `--pipelines`
@@ -298,26 +314,39 @@ pub fn run(
     pipelines: bool,
     list: bool,
     jobs: Option<usize>,
+    form: Option<Form>,
 ) -> Result<()> {
     let paths = crate::default_paths(paths)?;
+    if let Some(f) = &form {
+        say_form(f)?;
+    }
     // As the layer does, with our replacements (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `CMAC_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = host_max_wave_from_env(std::env::var("CMAC_HOST_MAX_WAVE").ok().as_deref()) {
-        cmac_shader::emit::set_host_max_wave(n);
+    // (With `--host` the form said all of this already, as an AMD card's host device does.)
+    if form.is_none() {
+        if let Some(n) = host_max_wave_from_env(std::env::var("CMAC_HOST_MAX_WAVE").ok().as_deref()) {
+            cmac_shader::emit::set_host_max_wave(n);
+        }
+        let nvidia = std::env::var("CMAC_HOST_NVIDIA").ok().is_some_and(|v| {
+            let s = v.trim();
+            s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+        });
+        cmac_shader::emit::set_host_nvidia(nvidia);
+        // 2026-12-23. The learning parts (`cmac_gpu::new_work`) key translations: resolved as the game
+        // resolves them, with the settings' lists and this PC's card (another maker's where the host is
+        // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
+        cmac_hle::settings::groups::publish();
+        cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
+        cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
     }
-    let nvidia = std::env::var("CMAC_HOST_NVIDIA").ok().is_some_and(|v| {
-        let s = v.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    });
-    cmac_shader::emit::set_host_nvidia(nvidia);
-    // 2026-12-23. The learning parts (`cmac_gpu::new_work`) key translations: resolved as the game
-    // resolves them, with the settings' lists and this PC's card (another maker's where the host is
-    // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
-    cmac_hle::settings::groups::publish();
-    cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
-    cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
+    let save = form.as_ref().and_then(|f| f.save.as_deref());
+    if let Some(dir) = save {
+        std::fs::create_dir_all(dir)?;
+        // (A forced tuned sibling is made only once a key read the parts, as in play.)
+        let _ = cmac_shader::emit::amd_code_key();
+    }
     // (2026-12-22: `CMAC_SHADER_TRANSLATOR=lmb081` follows from more of the host than that.)
     cmac_gpu::lmb081::offline_host();
     let dll = validate.then(Validator::default_path).flatten();
@@ -379,6 +408,7 @@ pub fn run(
                         .then(|| Validator::load(dll.as_deref()).ok())
                         .flatten(),
                     host: device.or(own.as_ref()),
+                    save,
                 };
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     translate(job, entry.path(), &seen, &mut t, &mut checks);
@@ -452,6 +482,9 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    if let Some(f) = &form {
+        say_form_end(f, &t, list);
+    }
     let mut lines = t.lines;
     lines.sort();
     for l in lines {
@@ -463,6 +496,110 @@ pub fn run(
         println!("  {n:>7}  {reason}  (e.g. {example})");
     }
     Ok(())
+}
+
+/// `--host`'s first lines: the form and what the translator was told.
+fn say_form(f: &Form) -> Result<()> {
+    if f.facts.passes_read_early {
+        anyhow::bail!("--host {}: the translator's passes were read before the host was said", f.amd.words());
+    }
+    for name in ["CMAC_HOST_NVIDIA", "CMAC_HOST_MAX_WAVE"] {
+        if std::env::var_os(name).is_some() {
+            println!("host form    {name} is not read with --host (the form says the host)");
+        }
+    }
+    let a = f.facts;
+    println!(
+        "host form    {} (as its host device tells the translator in play): waves of {} lanes, AMD passes {:#x}, \
+         before RDNA 4 {}, RX 6000 workarounds {}, view heap null slot {}, learning parts {:#x}",
+        f.amd.words(),
+        a.max_wave,
+        cmac_shader::emit::shader_opt(),
+        a.pre_rdna4,
+        a.rdna2,
+        a.view_null_slot,
+        cmac_gpu::new_work::bits()
+    );
+    Ok(())
+}
+
+/// `--host`'s closing lines: what was saved, the wave-vote fold's counts while armed, and the f16
+/// narrowing's tally (`cmac_shader::emit::f16_native_summary`, its per-program lines with
+/// `--list`).
+fn say_form_end(f: &Form, t: &Tally, list: bool) {
+    if let Some(dir) = &f.save {
+        println!(
+            "saved        {} translations as a run makes them ({} with the replacement a run uses, {} forced tuned \
+             siblings) in {}",
+            t.saved[0],
+            t.saved[1],
+            t.saved[2],
+            dir.display()
+        );
+    }
+    if emit::vote_fold_armed() {
+        let c = emit::vote_fold_counts();
+        println!("vote fold    {} programs looked at, {} wave votes, {} folded (CMAC_VOTE_FOLD)", c.programs, c.votes, c.folded);
+    }
+    if let Some(summary) = emit::f16_native_summary() {
+        println!("{summary}");
+        if list {
+            for line in emit::f16_native_programs() {
+                println!("{line}");
+            }
+        }
+    }
+}
+
+/// `--save` (2026-12-25, the cut plan's X4a): the container's program as a run's pipeline worker
+/// makes it (`cmac_gpu::offline::translation`), by the names a run's `CMAC_SHADER_SAVE` gives:
+/// `<hash>.<stage>.dxil`, and `<hash>.<stage>.replaced.dxil` where the run uses a replacement; a
+/// `CMAC_TUNE_FORCE` entry for it also as `<hash>.<stage>.tuned-<knobs>.dxil`, made as a run
+/// makes the forced sibling. With `--list` a mesh program's output sites (`cmac_gpu::meshsites`).
+fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dyn Fn() -> String) {
+    let made = match cmac_gpu::offline::translation(bytes, hash) {
+        Ok(made) => made,
+        Err(e) => return t.fail(format!("as a run makes it: {e}"), example),
+    };
+    let stem = dir.join(format!("{hash}.{}", made.stage));
+    let write = |suffix: &str, dxil: &[u8]| std::fs::write(format!("{}.{suffix}", stem.display()), dxil);
+    if let Err(e) = write("dxil", &made.shader.dxil) {
+        return t.fail(format!("--save: {e}"), example);
+    }
+    t.saved[0] += 1;
+    if let Some(own) = &made.replaced
+        && write("replaced.dxil", &own.dxil).is_ok()
+    {
+        t.saved[1] += 1;
+    }
+    if t.list && made.stage == "mesh"
+        && let Some(s) = cmac_gpu::meshsites::of_container(&made.shader.dxil)
+    {
+        t.lines.push(format!(
+            "{}  mesh output sites: emitIndices {}, vertex outputs {} ({} stored at more than one site), primitive \
+             outputs {} ({}), indices not the lane's {}{}",
+            example(),
+            s.emit_sites,
+            s.vertex_outputs,
+            s.vertex_multi,
+            s.primitive_outputs,
+            s.primitive_multi,
+            s.non_lane,
+            if s.stages() { "; the staging shape" } else { "" }
+        ));
+    }
+    let forced = u64::from_str_radix(hash, 16).ok().and_then(|p| cmac_gpu::tune::forced::of(p, &cmac_gpu::tune::forced::entries().0));
+    if let Some(f) = forced {
+        let tuned = emit::AmdKnobs::from_word(f.knobs).map_err(|r| r.words().to_owned()).and_then(|knobs| {
+            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || emit::translate_amd_tuned(bytes, knobs))
+                .map_err(|e| e.refusal.words().to_owned())
+        });
+        match tuned {
+            Ok(tuned) if write(&format!("tuned-{:08x}.dxil", f.knobs), &tuned.shader.dxil).is_ok() => t.saved[2] += 1,
+            Ok(_) => t.fail("--save: a tuned sibling not written".into(), example),
+            Err(why) => t.fail(format!("forced tuned sibling not made: {why}"), example),
+        }
+    }
 }
 
 fn translate(
@@ -493,6 +630,9 @@ fn translate(
     let code = blake3::hash(dxil);
     let code8 = code.to_hex()[..8].to_owned();
     let example = || format!("{} ~{code8}", example());
+    if let Some(dir) = checks.save {
+        save_as_run(&bytes, &hash, dir, t, &example);
+    }
     if !lock(seen).insert(code) {
         t.duplicates += 1;
         if t.list {

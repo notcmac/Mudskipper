@@ -51,6 +51,8 @@ pub(crate) mod sched;
 pub(crate) mod siblings;
 // §6c: the rewrite search (lane W6-search).
 pub(crate) mod search;
+// 2026-12-25 (the cut plan's X4b): forced per-program variants on an AMD card (`CMAC_TUNE_FORCE`).
+pub mod forced;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -803,6 +803,11 @@ impl Shader {
                 }
                 if let Ok(t) = &mut done {
                     crate::halves::translated(&self.hash, self.stage, &t.host);
+                    // 2026-12-25 (the cut plan's X12 T6): a mesh program's output sites, on an AMD card, of
+                    // the translator's own code (not a replacement's).
+                    if self.stage == "mesh" && !t.replaced && crate::hwinfo::amd_card() {
+                        crate::meshsites::note(&self.hash, &t.host.dxil, console_vgprs(&container));
+                    }
                     #[cfg(feature = "diagnostics")]
                     if let [made, left] = t.host.lds_meetings
                         && made + left > 0
@@ -1162,6 +1167,19 @@ fn translation_of(
         None => Vec::new(),
     };
     Ok(native_half(host_shader(container)?, programs))
+}
+
+/// 2026-12-25 (the cut plan's X12 T6). The VGPRs the console code of `container`'s mesh (else first)
+/// program uses, by its native record (0 not read): beside the mesh output sites (`crate::meshsites`).
+fn console_vgprs(container: &[u8]) -> u16 {
+    use cmac_shader::{Container, FourCC, HwStage};
+    let Some(programs) = Container::parse(container)
+        .ok()
+        .and_then(|c| c.part(FourCC::DXIL).and_then(|p| cmac_shader::native_programs(p.data).ok()))
+    else {
+        return 0;
+    };
+    programs.iter().find(|p| p.stage == HwStage::Ms).or(programs.first()).map_or(0, |p| p.vgprs)
 }
 
 /// [`Translated`] of `host` and the console programs of its container.

@@ -747,6 +747,14 @@ fn view_heap_uncapped(amd: bool, value: Option<&str>) -> bool {
     }
 }
 
+/// 2026-12-25 (the cut plan's X4a). The views a host view heap holds on a card that is AMD's or
+/// not (`amd`) with `CMAC_VIEW_HEAP` as `value`, as [`probe_view_limit`] picks them when the
+/// larger heap fits and no wide variant is missing: for `cmac translate --host`, which has no
+/// device to probe.
+pub(crate) fn offline_views(amd: bool, value: Option<&str>) -> u32 {
+    if view_heap_uncapped(amd, value) { UNCAPPED_VIEWS } else { PORTABLE_VIEWS }
+}
+
 /// The view heap is portable on AMD unless asked, and as before elsewhere (2026-12-22).
 #[cfg(test)]
 #[test]
