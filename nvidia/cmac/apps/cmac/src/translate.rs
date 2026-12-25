@@ -573,6 +573,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("guard sel    {h:016x}: {} if-regions, {} selects, {} moved", c.regions, c.selects, c.sunk);
         }
     }
+    // 2026-12-25 (the cut plan's P11-K1): the programs `CMAC_AMD_GATHER_HOIST` named, while armed,
+    // and the loop-invariant arithmetic moved and the reads or handles kept in each.
+    if emit::gather_hoist_armed() {
+        let t = emit::gather_hoist_totals();
+        println!("gather hoist {} programs, {} moved, {} kept (CMAC_AMD_GATHER_HOIST)", t.programs, t.moved, t.kept);
+        for (h, c) in emit::gather_hoist_programs() {
+            println!("gather hoist {h:016x}: {} moved, {} kept", c.moved, c.kept);
+        }
+    }
     match emit::half_alu_state() {
         Ok(true) => {
             let c = emit::half_alu_counts();

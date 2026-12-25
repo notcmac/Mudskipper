@@ -4710,6 +4710,13 @@ event_kinds! {
     /// selects made phis at their joins (low 32); the instructions moved into the regions. The
     /// note says it in words.
     GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
+    /// Cut plan P11-K1 (the CMAC engine's `gather_hoist`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_GATHER_HOIST`), once per program the switch names as it is translated (again only
+    /// when a later lowering changes the numbers): the program's hash; the loop-invariant
+    /// arithmetic instructions moved before their loops; the loop invariants kept in them (reads
+    /// of memory and handles, which the stock pass would have moved); the programs taken so far.
+    /// The note says it in words.
+    GatherHoist = 985, "gather_hoist", ["program", "moved", "kept", "programs"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

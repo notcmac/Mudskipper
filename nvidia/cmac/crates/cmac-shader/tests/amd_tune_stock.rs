@@ -91,7 +91,9 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25)
-        ("emit/bitcode/opt.rs", 7),
+        // (P11-K1, `CMAC_AMD_GATHER_HOIST`: its branch-handle hook, 2026-12-25; its module line and
+        // loop hook lie in the X7 module region and the hoist budget's.)
+        ("emit/bitcode/opt.rs", 8),
         ("emit/shader.rs", 2),
     ] {
         let text = src(name);

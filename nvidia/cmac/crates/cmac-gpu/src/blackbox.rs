@@ -988,6 +988,65 @@ fn the_guard_selects_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's loop-invariant arithmetic by program (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's narrowed loop hoist by program
+/// (`CMAC_AMD_GATHER_HOIST`, `cmac_shader::emit`, the cut plan's P11-K1) may be armed; each program
+/// it names is logged and recorded as it is translated ([`gather_hoist`]). The meta
+/// `shader.gather_hoist` says whether it is armed and for which programs (on an AMD card only;
+/// another card reads the switch and takes nothing).
+pub(crate) fn gather_hoist_start(is_amd: bool) {
+    cmac_shader::emit::set_gather_hoist_note(gather_hoist);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::gather_hoist_armed();
+    let what = gather_hoist_switch_text(cmac_shader::emit::gather_hoist_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::GATHER_HOIST_SWITCH, "translator: loop-invariant arithmetic hoisted by program: {what}");
+    bb::set_meta("shader.gather_hoist", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>, ...)`.
+fn gather_hoist_switch_text(s: &cmac_shader::emit::GatherHoistSwitch) -> String {
+    use cmac_shader::emit::GatherHoistSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::GatherHoistNote`): a log line,
+/// event 985 `gather_hoist` with a note, and the meta `shader.gather_hoist.counts` updated.
+fn gather_hoist(n: &cmac_shader::emit::GatherHoistNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} loop-invariant arithmetic instructions moved before their loops, {} reads or handles kept in them",
+        c.moved, c.kept
+    );
+    tracing::info!(program, moved = c.moved, kept = c.kept, "translator gather hoist: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.moved), u64::from(c.kept), t.programs];
+        bb::event_note(bb::EventKind::GatherHoist, bb::StrId::NONE, p, &message);
+        bb::set_meta("shader.gather_hoist.counts", &format!("programs {}, moved {}, kept {}", t.programs, t.moved, t.kept));
+    }
+}
+
+/// 2026-12-25. The gather hoist's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_gather_hoist_meta_names_its_programs() {
+    use cmac_shader::emit::GatherHoistSwitch as S;
+    assert_eq!(gather_hoist_switch_text(&S::Off), "off");
+    assert_eq!(
+        gather_hoist_switch_text(&cmac_shader::emit::parse_gather_hoist(Some("915ed81ea580a276"))),
+        "on (1 programs: 915ed81ea580a276)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,
