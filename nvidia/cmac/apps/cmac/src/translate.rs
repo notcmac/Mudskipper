@@ -566,6 +566,8 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             let c = emit::half_alu_counts();
             println!("half alu     {} programs, {} native half sites, {} kept on the f32 form (CMAC_AMD_HALF_ALU)", c.programs, c.native, c.kept);
         }
+        // (the AMD default, unset, is nothing to refuse off an AMD host's form)
+        Err(emit::HalfAluRefusal::NotAmd) if emit::half_alu_from_default() => {}
         Err(why) => println!("half alu     refused: {} (CMAC_AMD_HALF_ALU)", why.text()),
         Ok(false) => {}
     }
