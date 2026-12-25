@@ -143,7 +143,7 @@ pub(crate) fn executed(
         let records = h.count.unwrap_or(max).min(max);
         landed(frame, program, phase, groups(&bytes, stride, records));
     };
-    let (h1, f1) = (halves.clone(), finish.clone());
+    let (h1, f1) = (halves.clone(), finish);
     if !super::readback::copy(list, args.0, args.1, len, true, move |bytes| {
         let mut h = h1.lock().unwrap_or_else(|e| e.into_inner());
         h.records = Some(bytes.to_vec());

@@ -4802,8 +4802,8 @@ impl Shadow {
     }
 }
 
-/// Diagnostics. Nothing here changes a copy or counts as a use of it.
-#[cfg(feature = "diagnostics")]
+/// Diagnostics (and `CMAC_CUT_DIAG`'s counters, 2026-12-25, so in every build). Nothing here
+/// changes a copy or counts as a use of it.
 impl Shadow {
     /// Where shaders find the copy: "card" (a card side), "mapped" (the
     /// card's memory the CPU maps), "fed" (the graphics heap fed in the

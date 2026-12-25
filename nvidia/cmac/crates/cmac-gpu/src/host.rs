@@ -25672,6 +25672,7 @@ impl Host {
             // card and notices (`crate::slfg::interface`, tagged in
             // `slfg::before_present`; vodka v0.9.0, 2026-12-22).
             let apart = if streamline { crate::slfg::interface::target([width, height], format) } else { None };
+            let cut_apart = apart.is_some();
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
@@ -25735,7 +25736,7 @@ impl Host {
                     whole,
                     planes: over.len().min(255) as u8,
                     panel: overlay_shown,
-                    apart: apart.is_some(),
+                    apart: cut_apart,
                     warped: warped.is_some(),
                 });
             }
