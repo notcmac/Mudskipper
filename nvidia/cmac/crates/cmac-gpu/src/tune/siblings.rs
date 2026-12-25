@@ -683,6 +683,21 @@ fn forced_chosen(program: u64, v: VariantId) {
             bb::event_with(bb::EventKind::TuneFirstLane, 0, bb::intern(&format!("{program:016x}")), p);
         }
     }
+    // 2026-12-25 (the cut plan's PO-K1 step 3): with hoist's view-read form, the texel reads of
+    // shader-resource views its translation moved out of loops: a line and event 988 `tune_view_reads`.
+    if let Some(n) = cmac_shader::emit::tune_view_read_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            reads = n.reads,
+            moves = n.moves,
+            knobs = %format!("{:#010x}", v.knobs),
+            "self-tuning siblings: the forced view-read form moved the program's shader-resource texel reads out of its loops (every read kept, once)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.reads), u64::from(n.moves), u64::from(v.knobs)];
+            bb::event_with(bb::EventKind::TuneViewReads, 0, bb::intern(&format!("{program:016x}")), p);
+        }
+    }
 }
 
 /// The fence before the world (`pipeline/make.rs`, after inline_v2's): nothing is made from

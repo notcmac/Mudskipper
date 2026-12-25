@@ -661,6 +661,10 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
                 if let Some(n) = emit::tune_first_lane_note(f.program) {
                     println!("first lane   {hash}: {} first-lane reads placed, {} merged into them, {} left", n.placed, n.merged, n.left);
                 }
+                // (2026-12-25, the cut plan's PO-K1 step 3: hoist's view-read form, the texel reads it moved.)
+                if let Some(n) = emit::tune_view_read_note(f.program) {
+                    println!("view reads   {hash}: {} shader-resource texel reads moved out of loops ({} moves)", n.reads, n.moves);
+                }
             }
             Ok(_) => t.fail("--save: a tuned sibling not written".into(), example),
             Err(why) => t.fail(format!("forced tuned sibling not made: {why}"), example),

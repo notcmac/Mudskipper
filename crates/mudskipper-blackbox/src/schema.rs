@@ -4703,6 +4703,13 @@ event_kinds! {
     /// dominator, `merged` gone into such a read (the same read, once), `left` where they were.
     /// Every read is kept.
     TuneFirstLane = 980, "tune_first_lane", ["program", "placed", "merged", "left"];
+    /// Cut plan PO-K1 step 3 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD
+    /// cards with a `CMAC_TUNE_FORCE` entry of hoist's view-read form, knob word bits 20-21 = 1 and
+    /// bit 31): once a forced program's sibling runs, what its translation did to its texel reads
+    /// of shader-resource views (`cmac_shader::emit::tune_view_read_note`): `reads` moved out of
+    /// loops (each once), `moves` their moves (one a loop of a nest), the knob word. Every read is
+    /// kept, once, before its loop.
+    TuneViewReads = 988, "tune_view_reads", ["program", "reads", "moves", "knobs"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1
