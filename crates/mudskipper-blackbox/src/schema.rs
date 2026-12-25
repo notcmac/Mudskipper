@@ -4696,6 +4696,13 @@ event_kinds! {
     /// the last bound (16 bits each, highest first, saturating); the frames (high 32) and the
     /// switches (bit 0 X9a, bit 1 X9c, bit 2 PO-K4).
     BarrierCut = 983, "barrier_cut", ["uav_widened_passed", "window_skipped_kept", "haze_one_nosize_over_bound", "frames_switches"];
+    /// Cut plan X5 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD cards with a
+    /// `CMAC_TUNE_FORCE` entry of place's first-lane form, knob word bits 22-23 = 3): once a forced
+    /// program's sibling runs, what its translation did to the first-lane reads of its heap indices
+    /// (`cmac_shader::emit::tune_first_lane_note`): `placed` moved out of loops to a common
+    /// dominator, `merged` gone into such a read (the same read, once), `left` where they were.
+    /// Every read is kept.
+    TuneFirstLane = 980, "tune_first_lane", ["program", "placed", "merged", "left"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

@@ -44,6 +44,8 @@
 //! 2026-12-25 (the cut plan's X4b): `CMAC_TUNE_FORCE` (`super::forced`, unset by default) plans
 //! forced programs on an AMD card with or without `CMAC_TUNE`: one sibling each, made without the
 //! tuning's records, bound from the first frame ([`make_forced`], [`close_preparation`], [`pick`]).
+//! 2026-12-25 (X5): a forced pixel program too, through B2g's graphics arm ([`made_draw`],
+//! [`make_draw`], [`pick_draw`]) with or without `CMAC_TUNE_DRAWS`.
 //!
 //! Not in v1 (design-b2 §4, review B §3.7): folder (`replacement`) recipes, indirect dispatches
 //! (they run the original), and a tuned translation kept in the shader cache (made again at each
@@ -210,6 +212,9 @@ impl Entry {
 static TABLE: OnceLock<Vec<&'static Entry>> = OnceLock::new();
 /// The plan has programs: the publish hook looks (one load otherwise).
 static PLANNED: AtomicBool = AtomicBool::new(false);
+/// 2026-12-25 (the cut plan's X5). A `CMAC_TUNE_FORCE` entry is in the plan: the graphics arm of
+/// [`made`] looks for forced pixel programs with `CMAC_TUNE_DRAWS` off as well.
+static FORCED_ANY: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Any sibling made by the fence: dispatches ask (one `Acquire` load otherwise).
 static READY: AtomicBool = AtomicBool::new(false);
@@ -328,6 +333,7 @@ fn plan(chosen: &[(u64, VariantId)], forced: &[super::forced::Forced]) {
             .map(|(p, v, f)| &*Box::leak(Box::new(if f { Entry::forced(p, v[0]) } else { Entry::new(p, &v) })))
             .collect()
     });
+    FORCED_ANY.store(table.iter().any(|e| e.forced), Relaxed);
     PLANNED.store(!table.is_empty(), Release);
     let line = plan_line(table.iter().map(|e| (e.program, e.sibs.len())), super::mode());
     tracing::info!("self-tuning siblings: {line}");
@@ -653,6 +659,21 @@ fn forced_chosen(program: u64, v: VariantId) {
         let (aux, p) = e.event();
         let note = format!("variant {:016x} forced by {}", v.pack(), super::forced::SWITCH);
         bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
+    }
+    // 2026-12-25 (the cut plan's X5): with place's first-lane form, what its translation did to the
+    // program's first-lane heap-index reads: a line and event 980 `tune_first_lane`.
+    if let Some(n) = cmac_shader::emit::tune_first_lane_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            placed = n.placed,
+            merged = n.merged,
+            left = n.left,
+            "self-tuning siblings: the forced first-lane form placed the program's first-lane heap reads (every read kept)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.placed), u64::from(n.merged), u64::from(n.left)];
+            bb::event_with(bb::EventKind::TuneFirstLane, 0, bb::intern(&format!("{program:016x}")), p);
+        }
     }
 }
 
@@ -1179,18 +1200,23 @@ pub(crate) fn draw_row(a: &DrawShape, b: &DrawShape) -> Option<DrawRow> {
 
 /// The graphics arm of [`made`]: the stock graphics pipeline `p` (made of `shaders` and `state`,
 /// known by `key`) of a planned pixel program has its siblings queued, once a pipeline, at most
-/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` (one load).
+/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` or a forced entry (two loads;
+/// 2026-12-25, the cut plan's X5: a forced pixel program, [`FORCED_ANY`]).
 fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
-    if !crate::new_work::tune_draws() {
+    let tuning = crate::new_work::tune_draws();
+    if !tuning && !FORCED_ANY.load(Relaxed) {
         return;
     }
     let Some(pixel) = p.stages.iter().find(|s| s.shader.stage == "pixel") else { return };
     let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
-    // (A forced entry is a compute program's: its draws keep the stock pipeline, 2026-12-25.)
-    let Some(e) = entry(program).filter(|e| !e.forced) else { return };
+    // (2026-12-25, the cut plan's X5: a forced pixel program's pipelines are taken with or without
+    // `CMAC_TUNE_DRAWS`, through the same identity rows; the tuning's own only with it.)
+    let Some(e) = entry(program).filter(|e| e.forced || tuning) else { return };
     e.draw.store(true, Relaxed);
     // (The duels and the scheduler know it as a pixel program before the listing saw it.)
-    duel::note_draw_program(program);
+    if !e.forced {
+        duel::note_draw_program(program);
+    }
     if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
         return;
     }
@@ -1219,7 +1245,11 @@ fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state:
             }),
             crashed: Box::new(move || {
                 refuse(7);
-                super::refused(program, v, super::Refusal::CompileCrash);
+                if e.forced {
+                    forced_not_made(program, v, "the compiler crashed making its pixel pipeline");
+                } else {
+                    super::refused(program, v, super::Refusal::CompileCrash);
+                }
             }),
         });
         if !job {
@@ -1243,6 +1273,9 @@ struct Draw<'a> {
 fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, make_pipeline: PipelineMaker) {
     let sib = &e.sibs[usize::from(slot) - 1];
     let (program, v) = (e.program, sib.variant);
+    // (2026-12-25, the cut plan's X5: a forced entry keeps no record of the tuning's; what is not
+    // made is said by `forced_not_made`, and it runs the stock pipeline.)
+    let note = |why: &str, record: &dyn Fn()| if e.forced { forced_not_made(program, v, why) } else { record() };
     if CLOSED.load(Acquire) {
         refuse_draw(DrawRow::Late);
         return;
@@ -1250,29 +1283,46 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     if v.replacement != 0 || v.constants != 0 {
         // (Folder recipes and C1's constants are not made here in v1.)
         refuse_draw(DrawRow::Other);
-        super::not_made(program, v);
+        note("a folder recipe or constants", &|| super::not_made(program, v));
         return;
     }
     let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
         Ok(k) if !k.is_empty() => k,
         _ => {
             refuse_draw(DrawRow::Other);
-            super::not_made(program, v);
+            note("no knob B1 takes", &|| super::not_made(program, v));
             return;
         }
     };
     if MADE.load(Relaxed) >= MOST_PSOS || DRAWS_MADE.load(Relaxed) >= MOST_DRAW_PSOS {
         refuse_draw(DrawRow::Cap);
         // (The budget's, not the variant's: open for a later run, review defect 4.)
-        super::capped(program, v);
+        note("the siblings' pipelines are all taken", &|| super::capped(program, v));
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
         refuse_draw(DrawRow::Headroom);
-        super::refused(program, v, super::Refusal::OverBudget);
+        note("too little commit headroom", &|| super::refused(program, v, super::Refusal::OverBudget));
         return;
     }
     let pixel = sib.pixel.get_or_init(|| {
+        if e.forced {
+            // (As `make_forced`: the translator's tuning part on for this translation alone.)
+            let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
+            return match cmac_shader::emit::with_new_work(parts, || make_pixel(d.pixel, knobs)) {
+                Ok((shader, ..)) => Some((shader, USE_CHOICE)),
+                Err(why) => {
+                    let row = match &why {
+                        abi::Refused::Abi(field) => DrawRow::of_field(field),
+                        _ => DrawRow::Other,
+                    };
+                    DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+                    refuse(why.lane());
+                    forced_not_made(program, v, &format!("{why:?}"));
+                    None
+                }
+            };
+        }
         super::making(program, v);
         match make_pixel(d.pixel, knobs) {
             Ok((shader, orig, var)) => match super::made(program, v, orig, var) {
@@ -1304,13 +1354,13 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     let label = format!("{slot} {:08x}", v.knobs);
     let Some(made) = make_pipeline(d.vertex, &pixel, d.state, &label) else {
         refuse_draw(DrawRow::Other);
-        super::not_made(program, v);
+        note("its pipeline not made", &|| super::not_made(program, v));
         return;
     };
     if let Some(row) = draw_row(d.stock, &DrawShape::of(&made)) {
         refuse_draw(row);
         tracing::info!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling's pipeline differs ({})", row.words());
-        super::refused(program, v, super::Refusal::Abi);
+        note(&format!("its pipeline differs ({})", row.words()), &|| super::refused(program, v, super::Refusal::Abi));
         return;
     }
     let _g = lock(&PUBLISH);
@@ -1318,7 +1368,7 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
         refuse_draw(DrawRow::Late);
         // (Made, not usable this run unless an earlier pipeline of it was published in time.)
         if sib.made.get().is_none() {
-            super::late(program, v);
+            note("made after the fence", &|| super::late(program, v));
         }
         return;
     }
@@ -1416,6 +1466,13 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         return None;
     }
     let e = row.entry;
+    // (2026-12-25, the cut plan's X5: a forced pixel program binds its sibling on every row it was
+    // made for, each made from that row's own vertex stage and state and checked by `draw_row`;
+    // no duel, check or count of the tuning's.)
+    if e.forced {
+        let i = usize::from(e.current.load(Relaxed)).checked_sub(1)?;
+        return row.sibs.get(i).copied().flatten().map(|b| Pick { bind: Some(b), ticket: None, check: None });
+    }
     // (Only the checked row's sibling binds: [`checked_rows`].)
     let sibling = |slot: u8| {
         let i = usize::from(slot).checked_sub(1)?;

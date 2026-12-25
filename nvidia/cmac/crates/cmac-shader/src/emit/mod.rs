@@ -177,6 +177,7 @@ pub use tune::{
     MAX_LDS_FLOOR_DWORDS, OPT_SETS as TUNE_OPT_SETS, OptSet as TuneOptSet, PassKnobs, Place as TunePlace,
     RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote,
     TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+    FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)

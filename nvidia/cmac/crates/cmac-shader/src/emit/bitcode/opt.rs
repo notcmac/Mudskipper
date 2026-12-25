@@ -1506,6 +1506,29 @@ impl Module {
                         .is_some(),
                     None,
                 )),
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin tune
+                // 2026-12-25 (the cut plan's X5, L-K4 Fix A / G-K9 (b)): inside a tuned scope whose
+                // place knob is `FirstLane` (AMD only, `tune::place_first_lane`), the first-lane read
+                // an AMD host puts in front of a pixel program's heap index (`shader.rs`
+                // `heap_handle`, the amdxc guard of #151/#636) is a helper, so the index, the
+                // first-lane read, the clamp and the handle move together out of loops and merge.
+                // The read is never dropped (IDIOMS' `keep_rlf` and WAVE_UNIFORM's fold still keep
+                // it). Exact: the walk numbers a call only once its operand `x` is numbered, that is
+                // draw-invariant (constants, fixed-offset host table reads, user-data rows), so every
+                // lane of the draw holds the same `x` and the read gives `x` wherever a live lane runs
+                // it; the new place dominates the old, so every live lane that ran the old one runs
+                // the new one first. Where only helper lanes run it (a speculated block), the value
+                // is unobserved: the handle it makes is used only where the old one was, and the
+                // heap clamp after it keeps any index in the heap.
+                ("dx.op.waveReadLaneFirst.i32", [opcode, _])
+                    if self.int_k(*opcode) == Some((32, 118))
+                        && crate::emit::tune::place_first_lane() =>
+                {
+                    helper
+                }
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 _ => None,
             },
             _ => None,
@@ -1592,6 +1615,29 @@ impl Module {
                 }
             });
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (the cut plan's X5): with the first-lane form, what it did to this program's
+        // first-lane reads, for the black box (`tune::note_first_lane`: placed, merged, left).
+        if crate::emit::tune::place_first_lane() {
+            let mut counts = [0u32; 3];
+            for blk in &self.blocks {
+                for &i in &blk.body {
+                    if self.wave_rlf_arg(V::Inst(i)).is_none() {
+                        continue;
+                    }
+                    let k = match numbers[i as usize].map(|n| &values[n]) {
+                        Some(v) if v.move_to.is_some() && v.inst == i => 0,
+                        Some(v) if v.move_to.is_some() => 1,
+                        _ => 2,
+                    };
+                    counts[k] += 1;
+                }
+            }
+            crate::emit::tune::note_first_lane(counts);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if values.iter().all(|v| v.move_to.is_none()) {
             return false;
         }
@@ -16555,6 +16601,99 @@ mod set1_tests {
         }
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (the cut plan's X5): a pixel program's loop whose two arms each make a heap handle
+    /// of a draw-invariant table word through the AMD host's first-lane read (`shader.rs`
+    /// `heap_handle`), as the TL family's light loop does; `PLACE` run inside a tuned scope of the
+    /// place knob `place` on an AMD host. The preheader, the two arms, and their buffer reads.
+    fn first_lane_loop(place: crate::emit::TunePlace) -> (Module, usize, [usize; 2], Vec<V>) {
+        let mut s = Shader::new(true);
+        let entry = s.entry;
+        let preheader = s.m.new_block();
+        let header = s.m.new_block();
+        let left = s.m.new_block();
+        let right = s.m.new_block();
+        let latch = s.m.new_block();
+        let exit = s.m.new_block();
+        let zero = s.m.i32(0);
+        let one = s.m.i32(1);
+        let two = s.m.i32(2);
+        let five = s.m.i32(5);
+        let offset = s.m.i32(64);
+        let udata = s.user_data_handle();
+        let table = s.root_srv_handle(SLOT_TABLES);
+        let i = s.m.phi(header, s.t.i32);
+        let condition = s.m.cmp(header, pred::IULT, i, two);
+        let next = s.m.bin(latch, Bin::Add, i, one);
+        s.m.set_phi(i, vec![(zero, preheader), (next, latch)]);
+        s.m.terminate(entry, Term::Br(preheader));
+        s.m.terminate(preheader, Term::Br(header));
+        s.m.terminate(header, Term::CondBr(condition, left, right));
+        s.m.terminate(left, Term::Br(latch));
+        s.m.terminate(right, Term::Br(latch));
+        let repeat = s.m.cmp(latch, pred::IULT, next, five);
+        s.m.terminate(latch, Term::CondBr(repeat, header, exit));
+        s.m.terminate(exit, Term::Ret);
+        let mut reads = Vec::new();
+        for b in [left, right] {
+            let row = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[udata, zero]);
+            let base = s.m.extract(b, row, 1);
+            let at = s.m.bin(b, Bin::Add, base, offset);
+            let slot = s.m.bin(b, Bin::LShr, at, five);
+            let address = s.m.bin(b, Bin::Shl, slot, two);
+            let word = raw(&mut s, b, table, address, true);
+            let word = s.m.extract(b, word, 0);
+            let index = s.m.cast(b, Cast::Bitcast, word, s.t.i32);
+            // (the read `heap_handle` puts there on an AMD host, by hand: the tests' host is not AMD's)
+            let first = s.op(b, "waveReadLaneFirst.i32", Attr::NoUnwind, s.t.i32, 118, &[index]);
+            let handle = s.heap_handle(b, first, false, false, (11, 0));
+            reads.push(raw(&mut s, b, handle, zero, true));
+        }
+        let knobs = crate::emit::AmdKnobs {
+            passes: crate::emit::PassKnobs { place: Some(place), ..crate::emit::PassKnobs::NONE },
+            ..crate::emit::AmdKnobs::default()
+        };
+        // (no DEAD: the reads are not used, as in the test above)
+        let passes = FIXED | PLACE;
+        crate::emit::tune::test_host(true, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(passes)));
+        (s.m, preheader, [left, right], reads)
+    }
+
+    /// X5: with place's first-lane form the whole chain (table word, first-lane read, handle) goes
+    /// before the loop once, both arms' reads use the one handle, and the first-lane read is kept;
+    /// with the one-dword form (what PLACE did before) the first-lane read stops the chain, so each
+    /// arm keeps its own read and handle, as without any knob.
+    #[test]
+    fn the_first_lane_form_moves_a_first_lane_heap_chain_out_of_a_loop_and_keeps_the_read() {
+        use crate::emit::TunePlace;
+        let rlf = "dx.op.waveReadLaneFirst.i32";
+        let heap = "dx.op.createHandleFromHeap";
+        let (m, pre, arms, reads) = first_lane_loop(TunePlace::FirstLane);
+        assert_eq!(calls(&m, pre, rlf).len(), 1, "one first-lane read, before the loop");
+        assert_eq!(calls(&m, pre, heap).len(), 1, "one handle, before the loop");
+        for b in arms {
+            assert!(calls(&m, b, rlf).is_empty() && calls(&m, b, heap).is_empty());
+        }
+        let handle = |r: V| m.call_args(r, "dx.op.rawBufferLoad.f32").unwrap()[1];
+        assert_eq!(handle(reads[0]), handle(reads[1]), "both arms read through the one handle");
+        // The handle's index is still the first-lane read's value (through the heap clamp, if any).
+        let index = m.call_args(calls(&m, pre, heap)[0], heap).unwrap()[1];
+        let index = m.op_of(index).and_then(|op| m.binary_i32_operands(op, 40)).map_or(index, |(a, _)| a);
+        assert!(m.wave_rlf_arg(index).is_some(), "the handle is made of the first-lane read");
+        // The black box's counts (the tests' programs have no hash: 0): one placed, one merged into it.
+        let note = crate::emit::tune_first_lane_note(0).unwrap();
+        assert_eq!((note.placed, note.merged, note.left), (1, 1, 0));
+
+        let (m, pre, arms, _) = first_lane_loop(TunePlace::OneDword);
+        assert!(calls(&m, pre, rlf).is_empty() && calls(&m, pre, heap).is_empty());
+        for b in arms {
+            assert_eq!(calls(&m, b, rlf).len(), 1);
+            assert_eq!(calls(&m, b, heap).len(), 1);
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The same table read on both sides of a branch, of `mask`'s dwords: how many reads are
     /// left once `passes` ran. (After vodka's test below, 6d08b4d; 2026-12-10.)
     fn table_reads_left(mask: u8, passes: u32) -> usize {

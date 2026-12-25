@@ -46,7 +46,7 @@
 //! |---|---|---|---|
 //! | `wave_uniform` | on | WAVE_UNIFORM (compute only) | B3 required |
 //! | `hoist` | all / budget 4 / budget 16 | HOIST, the budget in `opt.rs` | B3 required |
-//! | `place` | one dword / four lanes | PLACE (+ FOUR_LANE) | B3 required |
+//! | `place` | one dword / four lanes / first lane | PLACE (+ FOUR_LANE; first lane: + `descriptor_op`'s first-lane arm) | B3 required |
 //! | `dom_loads` | on | DOM_LOADS | B3 required |
 //! | `raw_width` | join / join + narrow / narrow | WIDE + RAW_READS, NARROW | B3 required |
 //! | `sampler_waterfall_drop` | on | SAMPLER_WATERFALL (compute only) | B3 required |
@@ -204,6 +204,11 @@ pub enum Place {
     OneDword,
     /// PLACE and FOUR_LANE: table reads of up to four dwords move too.
     FourLane,
+    /// 2026-12-25 (the cut plan's X5). PLACE without FOUR_LANE, and an AMD host's first-lane read
+    /// of a draw-invariant heap index is a helper of its handle (`opt.rs` `descriptor_op`): the
+    /// index, the read, the clamp and the handle move out of loops and merge as one chain. The
+    /// read itself is kept. Value 3 of the place bits (reserved before).
+    FirstLane,
 }
 
 /// The raw-load-width knob.
@@ -247,7 +252,7 @@ impl PassKnobs {
     }
 
     /// Their bits of [`AmdKnobs::word`]: 5 interval scan, 20-21 hoist (1 all, 2 budget 4, 3
-    /// budget 16), 22-23 place (1 one dword, 2 four lanes; 3 reserved), 24 dom loads, 25-26 raw
+    /// budget 16), 22-23 place (1 one dword, 2 four lanes, 3 first lane), 24 dom loads, 25-26 raw
     /// width (1 join, 2 join + narrow, 3 narrow), 27 wave uniform, 28 sampler waterfall drop.
     pub fn word(&self) -> u32 {
         let hoist = match self.hoist {
@@ -260,6 +265,7 @@ impl PassKnobs {
             None => 0,
             Some(Place::OneDword) => 1,
             Some(Place::FourLane) => 2,
+            Some(Place::FirstLane) => 3,
         };
         let raw = match self.raw_width {
             None => 0,
@@ -287,7 +293,7 @@ impl PassKnobs {
             0 => None,
             1 => Some(Place::OneDword),
             2 => Some(Place::FourLane),
-            _ => return Err(Refusal::Reserved),
+            _ => Some(Place::FirstLane),
         };
         let raw_width = match word >> 25 & 3 {
             0 => None,
@@ -318,7 +324,7 @@ impl PassKnobs {
             w |= HOIST;
         }
         match self.place {
-            Some(Place::OneDword) => w = (w | PLACE) & !FOUR_LANE,
+            Some(Place::OneDword | Place::FirstLane) => w = (w | PLACE) & !FOUR_LANE,
             Some(Place::FourLane) => w |= PLACE | FOUR_LANE,
             None => {}
         }
@@ -361,7 +367,9 @@ impl PassKnobs {
     fn changes(&self, knob: Knob, base: u32) -> bool {
         let only = self.only(knob);
         let budget = knob == Knob::HoistInvariant && self.hoist.is_some_and(|h| h.budget().is_some());
-        budget || (only.apply(base) ^ base) & knob.pass_bits() != 0
+        // (the first-lane form changes what PLACE does even where PLACE is on, as a budget does)
+        let first_lane = knob == Knob::PlaceDescriptors && self.place == Some(Place::FirstLane);
+        budget || first_lane || (only.apply(base) ^ base) & knob.pass_bits() != 0
     }
 }
 
@@ -1186,6 +1194,53 @@ fn base_passes() -> u32 {
     crate::scope::with_cell(&IN_BASE, true, super::shader_opt)
 }
 
+/// 2026-12-25 (the cut plan's X5). Whether `opt.rs` `descriptor_op` takes an AMD host's first-lane
+/// read of a heap index as a helper: inside a tuned scope whose place knob is
+/// [`Place::FirstLane`], with the part on, on an AMD host ([`pass_knobs_here`]). False everywhere
+/// else after one thread-local read, so no stock translation, other program or NVIDIA card sees it.
+pub(in crate::emit) fn place_first_lane() -> bool {
+    pass_knobs_here().is_some_and(|p| p.place == Some(Place::FirstLane))
+}
+
+/// What the first-lane form did to each program's first-lane reads, by program: the last
+/// clean-up's counts ([`note_first_lane`]), at most [`MOST_FIRST_LANE_NOTES`] programs.
+static FIRST_LANE_NOTES: std::sync::Mutex<Vec<(u64, FirstLaneNote)>> = std::sync::Mutex::new(Vec::new());
+
+/// The most programs [`FIRST_LANE_NOTES`] keeps (`cmac-gpu`'s forced entries are at most 24).
+const MOST_FIRST_LANE_NOTES: usize = 64;
+
+/// 2026-12-25 (the cut plan's X5). What `place_descriptors` did with the first-lane form to one
+/// program's first-lane reads (`opt.rs`): `placed` moved to a common dominator outside loops (each
+/// one read now serving every place it stood), `merged` gone into such a read, `left` where they
+/// were (an index that is not draw-invariant, or nothing to move). Every read is kept: `merged`
+/// reads are the same read, now once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstLaneNote {
+    pub placed: u32,
+    pub merged: u32,
+    pub left: u32,
+}
+
+/// Records `counts` (placed, merged, left) for the program emitted on this thread (`opt.rs`'s
+/// `place_descriptors`, only with [`place_first_lane`]): the last clean-up's counts stand.
+pub(in crate::emit) fn note_first_lane(counts: [u32; 3]) {
+    let program = by_hash::current_hash();
+    let note = FirstLaneNote { placed: counts[0], merged: counts[1], left: counts[2] };
+    let mut all = FIRST_LANE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = all.iter_mut().find(|(p, _)| *p == program) {
+        slot.1 = note;
+    } else if all.len() < MOST_FIRST_LANE_NOTES {
+        all.push((program, note));
+    }
+}
+
+/// What the first-lane form did to `program`'s first-lane reads in its last tuned translation, if
+/// one was made with it in this process ([`FirstLaneNote`]; `cmac-gpu`'s black box event 980).
+pub fn first_lane_note(program: u64) -> Option<FirstLaneNote> {
+    let all = FIRST_LANE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| *p == program).map(|(_, n)| *n)
+}
+
 /// `emit::shader_opt`'s answer inside a tuned scope with pass knobs or a pass set: the program's
 /// own word ([`AmdKnobs::pass_word`] of the process word). `None` everywhere else, after one
 /// thread-local read, so no other program, host or key sees it.
@@ -1437,8 +1492,10 @@ mod tests {
         }
         assert_eq!(AmdKnobs::default().word(), 0);
         assert!(AmdKnobs::from_word(0).unwrap().is_empty());
-        // Bit 2 and 31 stay reserved (`wave32_forms`, design-px §2.2's `inline_form`), as does place's 3.
-        for bad in [1 << 2, 1 << 31, 3 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
+        // Bit 2 and 31 stay reserved (`wave32_forms`, design-px §2.2's `inline_form`); place's 3 is
+        // the first-lane form since 2026-12-25 (the cut plan's X5).
+        assert_eq!(AmdKnobs::from_word(3 << 22).map(|k| k.passes.place), Ok(Some(Place::FirstLane)));
+        for bad in [1 << 2, 1 << 31, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
             assert_eq!(AmdKnobs::from_word(bad), Err(Refusal::Reserved), "{bad:#x}");
         }
         // The word stays B1's 32 bits: `cmac-gpu`'s `VariantId` puts the replacement beside it.
@@ -1483,7 +1540,7 @@ mod tests {
         let mut all = Vec::new();
         for wave_uniform in [false, true] {
             for hoist in hoists() {
-                for place in [None, Some(Place::OneDword), Some(Place::FourLane)] {
+                for place in [None, Some(Place::OneDword), Some(Place::FourLane), Some(Place::FirstLane)] {
                     for dom_loads in [false, true] {
                         for raw_width in raws() {
                             for sampler_waterfall_drop in [false, true] {

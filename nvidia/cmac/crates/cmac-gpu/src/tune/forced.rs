@@ -18,8 +18,11 @@
 //! its own, never cached, so no program's shader cache key moves, the forced one's included);
 //! anything on a card that is not AMD's (the entries are read and refused there: nothing is
 //! planned); anything with the switch unset (the default: no entry). Only what the sibling path
-//! takes runs forced: a compute program's direct dispatches (indirect dispatches and draws keep the
-//! stock pipeline), not a program with a replacement or of another translator.
+//! takes runs forced: a compute program's direct dispatches (indirect dispatches keep the stock
+//! pipeline), not a program with a replacement or of another translator; since 2026-12-25 (the cut
+//! plan's X5) also a pixel program's draws, direct and indirect, in every vertex + pixel pipeline
+//! the B2g identity rows take (`siblings::made_draw`: no mesh, quad, tile, inline or lean form),
+//! with `CMAC_TUNE_DRAWS` off as well.
 
 use super::VariantId;
 
@@ -139,6 +142,17 @@ mod tests {
         assert_eq!(f[0].variant(), VariantId { knobs: wide, ..VariantId::ORIGINAL });
         assert_eq!(of(P, &f), Some(f[0]));
         assert_eq!(of(1, &f), None);
+    }
+
+    /// 2026-12-25 (the cut plan's X5, X5b): the place knob's words the pairs fly are taken, the
+    /// first-lane form (`0xc00000`) among them.
+    #[test]
+    fn the_place_words_of_the_cut_plan_are_taken() {
+        use cmac_shader::emit::TunePlace;
+        let (f, refused) = parse("60aa3af524b8e3d4=0xc00000,fd46520032208bed=0x400000,488b12f581b37bfc=0x800000");
+        assert!(refused.is_empty(), "{refused:?}");
+        let places: Vec<_> = f.iter().map(|e| AmdKnobs::from_word(e.knobs).unwrap().passes.place).collect();
+        assert_eq!(places, [Some(TunePlace::FirstLane), Some(TunePlace::OneDword), Some(TunePlace::FourLane)]);
     }
 
     #[test]

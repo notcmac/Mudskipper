@@ -86,7 +86,7 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         ("emit/lower.rs", 4),
         ("emit/mod.rs", 2),
         ("resource.rs", 1),
-        ("emit/bitcode/opt.rs", 3),
+        ("emit/bitcode/opt.rs", 6),
         ("emit/shader.rs", 1),
     ] {
         let text = src(name);
@@ -163,6 +163,11 @@ fn run_as(run: &str) {
         },
         ..emit::AmdKnobs::default()
     };
+    // 2026-12-25 (the cut plan's X5): place's first-lane form alone.
+    let first_lane = emit::AmdKnobs {
+        passes: emit::PassKnobs { place: Some(emit::TunePlace::FirstLane), ..emit::PassKnobs::NONE },
+        ..emit::AmdKnobs::default()
+    };
     // Wave 5 (§5b): each pass set alone.
     let sets = emit::TuneOptSet::ALL.map(|s| emit::AmdKnobs { opt_set: Some(s), ..emit::AmdKnobs::default() });
     let off = (emit::amd_code_key().copied(), emit::nv_new_work_key());
@@ -172,7 +177,7 @@ fn run_as(run: &str) {
     assert_eq!(emit::shader_opt(), word, "{run}: the pass word with the part on, outside any scope");
     if !amd {
         assert_eq!(off, (None, None), "an NVIDIA card's keys have no new work");
-        for k in [knobs, passes].into_iter().chain(sets) {
+        for k in [knobs, passes, first_lane].into_iter().chain(sets) {
             let refused = emit::translate_amd_tuned(&[], k).unwrap_err();
             assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
             assert_eq!(emit::rules_for_amd_tuned(&[], k), Err(emit::TuneRefusal::NotAmd), "no tuned key either");
