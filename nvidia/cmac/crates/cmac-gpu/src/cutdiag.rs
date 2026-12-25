@@ -15,10 +15,16 @@
 //!   range check (G-K8; [`rt_decode`], `cut diag rt join`, `cut_rt_decode` 961);
 //! - the title's indirect mesh executions by phase: record counts, count buffers, where their
 //!   arguments are, adjacency, pipeline runs and what was sent between them (G-K6 step 1,
-//!   [`indirect`], `cut diag indirect mesh`, `cut_indirect` 962).
+//!   [`indirect`], `cut diag indirect mesh`, `cut_indirect` 962);
+//! - the depth textures' twins: copies in and out, the DSV binds and clears between, and whether an
+//!   in brought back the stencil bytes of the out before (L-K6, PO-M1; [`twins`], `cut diag twin`,
+//!   `cut_twin` 963), and once a run the card's `PSSpecifiedStencilRefSupported` (`cut diag caps`,
+//!   `cut_caps` 964). The checksums read bytes back ([`readback`]).
 
 pub(crate) mod indirect;
+pub(crate) mod readback;
 pub(crate) mod reuse;
+pub(crate) mod twins;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
@@ -122,6 +128,11 @@ pub(crate) fn report() {
     reuse::report(frames, bb);
     rt_decode_report(frames, bb);
     indirect::report(frames, bb);
+    twins::report(frames, bb);
+    let refused = readback::refused();
+    if refused > 0 {
+        logged(format!("cut diag read-backs: {refused} not recorded (too many out at once, or no buffer)"));
+    }
 }
 
 // ---- G-K8: decode-blocked adjacent build calls ----

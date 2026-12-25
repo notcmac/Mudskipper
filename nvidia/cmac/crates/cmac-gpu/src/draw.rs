@@ -5309,6 +5309,8 @@ impl State {
             let dd = record.depth_desc();
             gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
             self.depth_state = depth_state(texture, dd.as_ref());
+            // (2026-12-25, `CMAC_CUT_DIAG`: a depth texture with a twin bound, L-K6.)
+            crate::cutdiag::twins::depth_used(texture.as_raw() as usize, self.depth_state == DEPTH_WRITE, false);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))

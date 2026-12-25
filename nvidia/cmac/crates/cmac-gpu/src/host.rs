@@ -18208,10 +18208,18 @@ impl HostList {
         crate::cardzones::own(self, "layer: depth textures and their twins");
         // 2026-12-22, `CMAC_TWIN_ASKED_GATE`: a colour twin no shader can reach is not copied.
         if crate::twingate::idle(twin) {
+            if crate::cutdiag::on() {
+                crate::cutdiag::twins::copied(self, depth, twin, colour, true);
+            }
             return true;
         }
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
         record_twin_copy(&self.list, depth, twin, sub, colour);
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for L-K6 and PO-M1: the copy, and a
+        // stencil twin's bytes read back.)
+        if crate::cutdiag::on() {
+            crate::cutdiag::twins::copied(self, depth, twin, colour, false);
+        }
         self.own_use(&twin.colour, UNORDERED_ACCESS);
         true
     }

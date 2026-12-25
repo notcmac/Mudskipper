@@ -290,6 +290,17 @@ pub(crate) fn note_cut_indirect(phase: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutIndirect, phase, bb::StrId::NONE, p);
 }
 
+/// `crate::cutdiag::twins`'s window, one depth texture with a twin (L-K6, PO-M1; `cut_twin`, 963;
+/// `aux` its number).
+pub(crate) fn note_cut_twin(number: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutTwin, number, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::twins`, once a run: `PSSpecifiedStencilRefSupported` (`cut_caps`, 964).
+pub(crate) fn note_cut_caps(stencil_ref: u64) {
+    bb::event_with(bb::EventKind::CutCaps, 0, bb::StrId::NONE, [stencil_ref, 0, 0, 0]);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

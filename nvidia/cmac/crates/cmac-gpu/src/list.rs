@@ -2418,6 +2418,8 @@ extern "system" fn clear_dsv(
     });
     const DEPTH_WRITE: u32 = 0x10;
     uses(list, record.resource, DEPTH_WRITE);
+    // (2026-12-25, `CMAC_CUT_DIAG`: a depth texture with a twin cleared, L-K6.)
+    crate::cutdiag::twins::depth_used(windows::core::Interface::as_raw(texture) as usize, true, true);
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }

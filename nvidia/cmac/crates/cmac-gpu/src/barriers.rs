@@ -1460,6 +1460,9 @@ pub(crate) enum Wait {
     /// Before the byte dump's copies (`CMAC_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
+    /// 2026-12-25. Before a read-back copy of `CMAC_CUT_DIAG` (`crate::cutdiag::readback`): as
+    /// the dump's, anything before; the copy after.
+    CutDiag,
 }
 
 impl Wait {
@@ -1483,6 +1486,7 @@ impl Wait {
     /// - Before a distant window draw: the culling's compute writes before;
     ///   the argument fetch and the shaders' reads after.
     /// - Before the dump's copies: anything before; the copies after.
+    /// - Before a cut diag read-back: the same.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
     /// D3D12 refuses another (the list does not close; vkd3d-proton takes
@@ -1504,6 +1508,7 @@ impl Wait {
             },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::CutDiag => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
     }
 
@@ -1518,6 +1523,7 @@ impl Wait {
             Wait::BufferCopyAfter => "after a copy of buffers on the card",
             Wait::WindowMask => "before a distant window draw",
             Wait::Dump => "before the dump's copies of the draw above",
+            Wait::CutDiag => "before a cut diag read-back",
         }
     }
 
@@ -1529,7 +1535,7 @@ impl Wait {
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter | Wait::BufferCopyAfter => stats::SITE_COPY_AFTER,
             Wait::WindowMask => stats::SITE_WINDOW_MASK,
-            Wait::Dump => stats::SITE_DUMP,
+            Wait::Dump | Wait::CutDiag => stats::SITE_DUMP,
         }
     }
 }

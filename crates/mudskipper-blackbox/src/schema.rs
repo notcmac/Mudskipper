@@ -4611,6 +4611,17 @@ event_kinds! {
     /// before ×10, root constants ×10, root views ×10, tables ×10 (16 bits each); arguments in the
     /// PC's memory (`pcb`/`pcw`) ×10 (high 32) and the window's frames (low 32).
     CutIndirect = 962, "cut_indirect", ["calls_adjacent_x10", "runs_x10", "sent_x10", "pc_args_frames"];
+    /// The cut plan's tooling (`cutdiag::twins`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// depth texture with a twin seen (`aux` its number in the run), L-K6 and PO-M1: copies out of
+    /// the twin, into it and left out idle ×10 a frame, and the out/in pairs (16 bits each);
+    /// writable DSV binds, read-only DSV binds and clears between an out and its in (summed over
+    /// the pairs) and the frames (16 bits each); ins whose stencil checksum was compared with the
+    /// out before (high 32) and of them the same bytes (low 32); width, height, host format, flags
+    /// (bit 0 a stencil twin, bit 1 a depth-plane twin; 16 bits each).
+    CutTwin = 963, "cut_twin", ["outs_ins_idle_pairs", "between_frames", "compared_same", "shape"];
+    /// The cut plan's tooling, once a run with `CMAC_CUT_DIAG` (AMD): `stencil_ref` 1 where the card
+    /// takes SV_StencilRef from a pixel shader (`PSSpecifiedStencilRefSupported`), L-K6.
+    CutCaps = 964, "cut_caps", ["stencil_ref", "", "", ""];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
