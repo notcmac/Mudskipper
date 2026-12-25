@@ -136,6 +136,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Picture, "CMAC_RR_WATER", "0"),
     (Picture, "CMAC_RR_AUTO_EXPOSURE", "1"),
     (Picture, "CMAC_LIGHT_62EB", "0"),
+    (Picture, "CMAC_LIGHT_SMOKE_CLEAN", "0"),
     // Pictures of another size than 2560x1440.
     (Picture, "CMAC_OUTPUT_SIZES", "0"),
     // Streamline's frame generation without its picture without the interface.
@@ -268,6 +269,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_RESIDENCY_AS_WINDOWS", "0"),
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
+    (Newest, "CMAC_STREAM_POOL_HOLD", "0"),
     // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,
     // §2.2), each one switch on every card (`cmac_gpu::new_work`). Held in both lists below until
     // their gates pass; `apply` writes none of them: `new_work` reads the lists and the group.

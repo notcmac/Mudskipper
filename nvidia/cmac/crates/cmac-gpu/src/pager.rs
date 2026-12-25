@@ -468,6 +468,7 @@ fn finish_decommits(batch: Option<PendingBatch>) {
 // The title's pool raised for a while where it is full and the card has room (vodka v0.9.0, LARP More
 // Better v0.8.1; 2026-12-22).
 pub mod raise;
+pub(crate) mod hold;
 
 /// Where the title keeps what the allocator works with: offsets resolved to
 /// addresses in its image.
@@ -789,6 +790,7 @@ pub fn open(base: usize, len: usize) {
     }
     lower_budget();
     raise::arm();
+    hold::arm();
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", pages as usize * PAGE),
@@ -2378,10 +2380,11 @@ pub(crate) fn minute() -> Option<String> {
          {dropped} with their last title texture, {reused} handed out again after an unmap (expected 0); within 10 s of \
          one leaving, {again} made anew at its address and {none} views there found no texture (black; expected 0). \
          View slots: {queued} kept a released texture for lists queued ahead, {early} given back early (expected 0). \
-         Texture reads: {long} drains waited over 2 s (expected 0)",
+         Texture reads: {long} drains waited over 2 s (expected 0); {}",
         warm >> 20,
         tails >> 20,
         cap >> 20,
+        hold::minute(),
     ))
 }
 /// Something the allocator was asked that does not match what it holds:

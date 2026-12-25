@@ -504,17 +504,25 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
 ///
-/// Here only with `CMAC_STREAM_PRESSURE=1` (off by default; upstream LarpCity
-/// #5690, f5fb9e26, has it always on). Taken 2026-12-10 behind this switch:
-/// the user's rule since 2026-12-08 is that nothing lowers the textures by
-/// itself for the card's size (the memory guard that dropped texture levels
-/// was removed then), and this pressure thins far textures on small cards.
-/// Off, the level stays 0 and `band_drop` is the player's texture detail.
+/// With `CMAC_STREAM_PRESSURE=1` as upstream LarpCity has it (#5690, f5fb9e26):
+/// for refused loads and from the target on. Taken 2026-12-10 behind this
+/// switch: the user's rule since 2026-12-08 is that nothing lowers the textures
+/// by itself for the card's size (the memory guard that dropped texture levels
+/// was removed then).
+///
+/// Unset, it is the last resort (2026-12-25: past the budget Windows moves the
+/// game's memory to the PC's and a 12 GB card fell to 7 frames a second): only
+/// while the card is over the budget itself and the title's pool was held to its
+/// least already (`crate::pager::hold`), far bands only, and back as soon as the
+/// use is under the target. `0`: never.
 pub(crate) fn pressure_tick(frame: u64) {
     trim::start();
     crate::pager::raise::tick(frame);
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
-    if !*ON {
+    crate::pager::hold::tick(frame);
+    static ALWAYS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
+    static NEVER: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("CMAC_STREAM_PRESSURE").is_some_and(|v| !v.is_empty()) && !*ALWAYS);
+    if *NEVER {
         return;
     }
     let last = PRESSURE_FRAME.load(Relaxed);
@@ -524,11 +532,15 @@ pub(crate) fn pressure_tick(frame: u64) {
     let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
     let Ok(mut g) = PRESSURE.try_lock() else { return };
     let (p, seen) = &mut *g;
-    let refused = refused_total.saturating_sub(*seen);
+    let mut refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
     // (A budget of zero presses nothing: `pressure_figures`, 2026-12-22.)
     let card = pressure_figures(figures());
-    let card_over = card.is_some_and(|f| f.used > f.target());
+    let mut card_over = card.is_some_and(|f| f.used > f.target());
+    let past_target = card_over;
+    if !*ALWAYS {
+        (refused, card_over) = (0, card.is_some_and(|f| f.over_budget()) && crate::pager::hold::spent());
+    }
     // The calm a lowering asks for: `CMAC_STREAM_PRESSURE_CALM`, or by the
     // card's budget ([`lower_frames`]; vodka 82200c5 and larp-more-better
     // v0.8.1, GPL-3.0-or-later, 2026-12-22).
@@ -543,7 +555,12 @@ pub(crate) fn pressure_tick(frame: u64) {
         asked
     });
     let lower_after = lower_frames(*CALM, card.map(|f| f.budget));
-    let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
+    let pool_milli = match *ALWAYS {
+        true if budget != 0 => (u128::from(used) * 1000 / u128::from(budget)) as u64,
+        // (The last resort holds its level until the use is under the target.)
+        false if past_target => 1000,
+        _ => 0,
+    };
     // (`is_multiple_of` for this toolchain's clippy, 2026-12-10; upstream #5690.)
     if frame.is_multiple_of(600) {
         tracing::debug!(
