@@ -41,6 +41,9 @@
 //! Cache: NONE. No translator code (B1's tuned translations are its own keys); nothing here moves
 //! a key on either card maker. No switch of its own: `CMAC_TUNE`'s part (`crate::tune::on`), held
 //! on every card until Gate B; with it off nothing here is planned, queued, made or asked.
+//! 2026-12-25 (the cut plan's X4b): `CMAC_TUNE_FORCE` (`super::forced`, unset by default) plans
+//! forced programs on an AMD card with or without `CMAC_TUNE`: one sibling each, made without the
+//! tuning's records, bound from the first frame ([`make_forced`], [`close_preparation`], [`pick`]).
 //!
 //! Not in v1 (design-b2 §4, review B §3.7): folder (`replacement`) recipes, indirect dispatches
 //! (they run the original), and a tuned translation kept in the shader cache (made again at each
@@ -160,6 +163,9 @@ pub(crate) struct Entry {
     draw: AtomicBool,
     /// Its graphics pipelines taken (at most [`MOST_DRAW_PIPELINES`]).
     draw_pipelines: AtomicU8,
+    /// 2026-12-25 (the cut plan's X4b). A `CMAC_TUNE_FORCE` entry (`super::forced`): its one sibling
+    /// is made without the tuning's records and runs from the first frame; nothing tests or duels it.
+    forced: bool,
 }
 
 impl Entry {
@@ -180,7 +186,13 @@ impl Entry {
             dispatches: AtomicU64::new(0),
             draw: AtomicBool::new(false),
             draw_pipelines: AtomicU8::new(0),
+            forced: false,
         }
+    }
+
+    /// A forced entry's: `variant` its one sibling ([`Entry::forced`]).
+    fn forced(program: u64, variant: VariantId) -> Entry {
+        Entry { forced: true, ..Entry::new(program, &[variant]) }
     }
 
     /// Sibling `slot` (1..=[`MOST_SIBLINGS`]) if made.
@@ -264,11 +276,42 @@ pub(crate) fn start(card: super::file::Card) {
     super::use_defaults(default_candidates);
     super::use_dispatches(dispatches_of);
     super::open(card);
-    if !super::on() || super::mode() == super::Mode::Off {
+    let forced = forced_at_start(card.vendor);
+    let tuning = super::on() && super::mode() != super::Mode::Off;
+    if !tuning && forced.is_empty() {
         return;
     }
-    let chosen = super::chosen();
-    plan(&capped(&chosen, &|p, v| super::may_run_live(p, v, LiveUse::Chosen), tuning_programs(super::mode())));
+    let chosen = if tuning {
+        capped(&super::chosen(), &|p, v| super::may_run_live(p, v, LiveUse::Chosen), tuning_programs(super::mode()))
+    } else {
+        Vec::new()
+    };
+    plan(&chosen, forced);
+}
+
+/// 2026-12-25 (the cut plan's X4b). The `CMAC_TUNE_FORCE` entries a card of `vendor` takes (an AMD
+/// card's only), logged with what was refused, and the meta `shader.tune.forced`. Nothing is
+/// said with the switch unset.
+fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
+    let (all, refused) = super::forced::entries();
+    if all.is_empty() && refused.is_empty() {
+        return &[];
+    }
+    for r in refused {
+        tracing::warn!(switch = super::forced::SWITCH, "self-tuning siblings: a forced entry refused: {r}");
+    }
+    let taken = super::forced::for_vendor(vendor, all);
+    let names: Vec<String> = taken.iter().map(|f| format!("{:016x}={:#010x}", f.program, f.knobs)).collect();
+    let line = if taken.is_empty() && !all.is_empty() {
+        format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
+    } else {
+        format!("{} programs forced: {}; {} entries refused", taken.len(), if names.is_empty() { "-".to_owned() } else { names.join(" ") }, refused.len())
+    };
+    tracing::info!(switch = super::forced::SWITCH, "self-tuning siblings: {line}");
+    if bb::running() {
+        bb::set_meta("shader.tune.forced", &line);
+    }
+    taken
 }
 
 /// Whether the host is an AMD card (false before the host device).
@@ -276,11 +319,14 @@ fn amd() -> bool {
     crate::host::host().is_some_and(|h| h.is_amd())
 }
 
-/// The plan of `chosen` (B5's list: the adopted first, then the candidates).
-fn plan(chosen: &[(u64, VariantId)]) {
+/// The plan of `chosen` (B5's list: the adopted first, then the candidates) and the `forced`
+/// entries, which take their programs' places ([`forced_plan`]).
+fn plan(chosen: &[(u64, VariantId)], forced: &[super::forced::Forced]) {
     let table = TABLE.get_or_init(|| {
-        let by = plan_of(chosen);
-        by.into_iter().map(|(p, v)| &*Box::leak(Box::new(Entry::new(p, &v)))).collect()
+        forced_plan(plan_of(chosen), forced)
+            .into_iter()
+            .map(|(p, v, f)| &*Box::leak(Box::new(if f { Entry::forced(p, v[0]) } else { Entry::new(p, &v) })))
+            .collect()
     });
     PLANNED.store(!table.is_empty(), Release);
     let line = plan_line(table.iter().map(|e| (e.program, e.sibs.len())), super::mode());
@@ -335,6 +381,16 @@ pub(super) fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)>
     }
     by.sort_by_key(|(p, _)| *p);
     by
+}
+
+/// [`plan_of`]'s programs with the `forced` ones (true: forced, one variant): a forced program
+/// leaves the tuning's plan, so nothing tests or duels it; sorted by program.
+fn forced_plan(by: Vec<(u64, Vec<VariantId>)>, forced: &[super::forced::Forced]) -> Vec<(u64, Vec<VariantId>, bool)> {
+    let mut out: Vec<(u64, Vec<VariantId>, bool)> =
+        by.into_iter().filter(|(p, _)| super::forced::of(*p, forced).is_none()).map(|(p, v)| (p, v, false)).collect();
+    out.extend(forced.iter().map(|f| (f.program, vec![f.variant()], true)));
+    out.sort_by_key(|(p, ..)| *p);
+    out
 }
 
 /// [`plan_of`]'s tuning cap: `chosen` comes adopted-first; the programs past the first `most`
@@ -395,7 +451,11 @@ pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], 
             make: Box::new(move || make_one(e, slot, &shader, &shape)),
             crashed: Box::new(move || {
                 refuse(7);
-                super::refused(program, v, super::Refusal::CompileCrash);
+                if e.forced {
+                    forced_not_made(program, v, "the compiler crashed making it");
+                } else {
+                    super::refused(program, v, super::Refusal::CompileCrash);
+                }
             }),
         });
         if !job {
@@ -415,6 +475,10 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     let program = e.program;
     if CLOSED.load(Acquire) {
         LATE.fetch_add(1, Relaxed);
+        return;
+    }
+    if e.forced {
+        make_forced(e, slot, stock, shape);
         return;
     }
     // B3's classifier, once a program: what it cannot check is never tuned.
@@ -518,6 +582,80 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     }
 }
 
+/// 2026-12-25 (the cut plan's X4b). [`make_one`] of a forced entry: B1's translation with the
+/// entry's word, the same ABI and pipeline checks, but no classifier, no record of the tuning's
+/// (`tune::making`, `made`), and the translator's tuning part on for this translation alone (the
+/// thread's parts, `cmac_shader::emit::with_new_work`), so it takes effect with `CMAC_TUNE` off as
+/// well. The sibling is the program's choice ([`USE_CHOICE`]); [`close_preparation`] points the
+/// program at it.
+fn make_forced(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
+    let v = e.sibs[usize::from(slot) - 1].variant;
+    let program = e.program;
+    let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
+        Ok(k) if !k.is_empty() => k,
+        _ => return forced_not_made(program, v, "no knob B1 takes"),
+    };
+    if MADE.load(Relaxed) >= MOST_PSOS {
+        refuse(5);
+        return forced_not_made(program, v, "the siblings' pipelines are all taken");
+    }
+    let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
+    let label = format!("{slot} {:08x} forced", v.knobs);
+    match cmac_shader::emit::with_new_work(parts, || abi::tuned_sibling(stock, shape, knobs, None, &label)) {
+        Ok(made) => {
+            let _g = lock(&PUBLISH);
+            if CLOSED.load(Acquire) {
+                LATE.fetch_add(1, Relaxed);
+                return forced_not_made(program, v, "made after the fence");
+            }
+            let sib = &e.sibs[usize::from(slot) - 1];
+            if sib.made.set(Box::leak(Box::new(made.pipeline))).is_ok() {
+                sib.usable.store(USE_CHOICE, Relaxed);
+                MADE.fetch_add(1, Relaxed);
+            }
+        }
+        Err(why) => {
+            refuse(why.lane());
+            forced_not_made(program, v, &format!("{why:?}"));
+        }
+    }
+}
+
+/// A forced entry not made (`why`): a warning, and event 863 `tuning_reject` (reason
+/// `TRANSLATION`, the note naming the switch). It runs the stock pipeline.
+fn forced_not_made(program: u64, v: VariantId, why: &str) {
+    tracing::warn!(
+        program = %format!("{program:016x}"),
+        knobs = %format!("{:#010x}", v.knobs),
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced sibling not made, the program runs as it is ({why})"
+    );
+    if bb::running() {
+        let e = ev::TuningReject { knob: ev::knob::SEVERAL, reason: ev::reject::TRANSLATION, nvidia: !amd(), program, ..Default::default() };
+        let (aux, p) = e.event();
+        let note = format!("variant {:016x} forced by {}: not made ({why})", v.pack(), super::forced::SWITCH);
+        bb::event_raw(ev::TuningReject::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
+    }
+}
+
+/// A forced sibling became its program's slot: event 862 `tuning_choice` with no proof (the
+/// black box's verdict that a choice ran without one follows, as it should), the note naming the
+/// switch.
+fn forced_chosen(program: u64, v: VariantId) {
+    tracing::info!(
+        program = %format!("{program:016x}"),
+        knobs = %format!("{:#010x}", v.knobs),
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced sibling runs in place of the program from the first frame"
+    );
+    if bb::running() {
+        let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
+        let (aux, p) = e.event();
+        let note = format!("variant {:016x} forced by {}", v.pack(), super::forced::SWITCH);
+        bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
+    }
+}
+
 /// The fence before the world (`pipeline/make.rs`, after inline_v2's): nothing is made from
 /// here on; the adopted siblings become their programs' slots; event 876. Waits for nothing.
 pub(crate) fn close_preparation() {
@@ -553,6 +691,14 @@ pub(crate) fn close_preparation() {
         }
     }
     for e in frozen.iter().map(|&(_, e)| e).chain(draw_programs.iter().copied()) {
+        if e.forced {
+            if let Some(s) = e.sibs.first().filter(|s| s.made.get().is_some() && s.usable.load(Relaxed) == USE_CHOICE) {
+                set_current(e, 1, 1);
+                forced_chosen(e.program, s.variant);
+                current += 1;
+            }
+            continue;
+        }
         for (i, s) in e.sibs.iter().enumerate() {
             if s.usable.load(Relaxed) == USE_CHOICE && s.made.get().is_some() && super::may_run_live(e.program, s.variant, LiveUse::Chosen) {
                 set_current(e, i as u8 + 1, 1);
@@ -661,6 +807,9 @@ pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
     let pso = stock.pso.as_raw() as usize;
     let e = frozen(pso)?;
     e.dispatches.fetch_add(1, Relaxed);
+    if e.forced {
+        return e.sibling(e.current.load(Relaxed)).map(|bind| Pick { bind: Some(bind), ticket: None, check: None });
+    }
     if super::ACTIVE.load(Relaxed) == e.program {
         if check::wants(pso) {
             return Some(Pick { bind: None, ticket: None, check: check_for(e) });
@@ -1037,7 +1186,8 @@ fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state:
     }
     let Some(pixel) = p.stages.iter().find(|s| s.shader.stage == "pixel") else { return };
     let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
-    let Some(e) = entry(program) else { return };
+    // (A forced entry is a compute program's: its draws keep the stock pipeline, 2026-12-25.)
+    let Some(e) = entry(program).filter(|e| !e.forced) else { return };
     e.draw.store(true, Relaxed);
     // (The duels and the scheduler know it as a pixel program before the listing saw it.)
     duel::note_draw_program(program);
@@ -1792,6 +1942,23 @@ mod tests {
         note_listed([0xfeed_0001u64, 0xfeed_0002, 0xfeed_0001].into_iter());
         note_listed([0xfeed_0002u64].into_iter());
         assert_eq!(draws_listed(), before + 2);
+    }
+
+    /// 2026-12-25 (the cut plan's X4b): a forced program takes its place in the plan with its one
+    /// variant, out of the tuning's hands; the others stay as planned, sorted by program.
+    #[test]
+    fn a_forced_program_takes_its_place_in_the_plan() {
+        use super::super::forced::Forced;
+        let tuned = plan_of(&[(3, v(1)), (9, v(1)), (9, v(2))]);
+        let forced = [Forced { program: 9, knobs: 0x2000_0000 }, Forced { program: 5, knobs: 1 }];
+        let plan = forced_plan(tuned.clone(), &forced);
+        assert_eq!(plan, vec![(3, vec![v(1)], false), (5, vec![v(1)], true), (9, vec![v(0x2000_0000)], true)]);
+        assert_eq!(forced_plan(tuned.clone(), &[]), tuned.into_iter().map(|(p, vs)| (p, vs, false)).collect::<Vec<_>>());
+        assert!(forced_plan(Vec::new(), &[]).is_empty(), "nothing set: nothing planned");
+        let e = Entry::forced(9, v(0x2000_0000));
+        assert!(e.forced && e.sibs.len() == 1 && e.sibs[0].variant == v(0x2000_0000));
+        assert!(!Entry::new(9, &[v(1)]).forced);
+        assert_eq!(e.sibling(e.current.load(Relaxed)).map(|_| ()), None, "slot 0 until the fence: the stock pipeline");
     }
 
     #[test]
