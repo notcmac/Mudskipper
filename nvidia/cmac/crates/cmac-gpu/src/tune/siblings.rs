@@ -1114,11 +1114,22 @@ pub(crate) struct DrawFacts {
     pub(crate) lean: bool,
     /// One vertex and one pixel stage of the title's own programs, with its graphics state.
     pub(crate) two_stages: bool,
+    /// 2026-12-25 (the cut plan's X5): one mesh and one pixel stage (no amplification stage) of the
+    /// title's own programs, with its graphics state: what a forced pixel program takes besides
+    /// [`Self::two_stages`] ([`forced_hook_row`]).
+    pub(crate) mesh_pair: bool,
 }
 
 impl DrawFacts {
     fn of(p: &HostPipeline, shaders: &[Arc<Shader>], state: bool) -> DrawFacts {
         let stages_are = |names: &[&str]| p.stages.len() == names.len() && p.stages.iter().zip(names).all(|(s, n)| s.shader.stage == *n);
+        let own = |names: &[&str]| {
+            state
+                && stages_are(names)
+                && shaders.len() == 2
+                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
+                && p.stages.iter().all(|s| s.shader.container_len() != 0)
+        };
         DrawFacts {
             mesh: p.mesh,
             beer: p.raw.is_some(),
@@ -1126,11 +1137,8 @@ impl DrawFacts {
             tile: p.tile_pso.is_some(),
             inline: p.stages.iter().any(|s| s.inline.plan.is_some()),
             lean: p.stages.iter().any(|s| s.lean.is_some() || s.fallback),
-            two_stages: state
-                && stages_are(&["vertex", "pixel"])
-                && shaders.len() == 2
-                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
-                && p.stages.iter().all(|s| s.shader.container_len() != 0),
+            two_stages: own(&["vertex", "pixel"]),
+            mesh_pair: p.mesh && own(&["mesh", "pixel"]),
         }
     }
 }
@@ -1150,6 +1158,18 @@ pub(crate) fn hook_row(f: &DrawFacts) -> Option<DrawRow> {
     .into_iter()
     .find(|(failed, _)| *failed)
     .map(|(_, row)| row)
+}
+
+/// 2026-12-25 (the cut plan's X5). [`hook_row`] for a forced pixel program (`CMAC_TUNE_FORCE`): a
+/// mesh + pixel pipeline is taken as a vertex + pixel one is. Its sibling is made by the same
+/// maker (`pipeline/make.rs` `tuned_draw`: `HostPipeline::new` of the stock first stage, the
+/// variant's pixel stage and the stock state, which builds a mesh pipeline for a mesh stage), the
+/// pixel stage's signatures and flags byte-equal to the stock's and the pipeline's rows
+/// ([`draw_row`]) equal; mesh dispatches, direct and indirect, pick in `prepare_variant` as draws
+/// do. Every other row stands (Beer RR, quad, tile, inline, lean, other stages).
+pub(crate) fn forced_hook_row(f: &DrawFacts) -> Option<DrawRow> {
+    let mesh_pair = f.mesh && f.mesh_pair;
+    hook_row(&DrawFacts { mesh: f.mesh && !mesh_pair, two_stages: f.two_stages || mesh_pair, ..*f })
 }
 
 /// The first of the input signature, the output signature and the shader flags in which the
@@ -1220,7 +1240,9 @@ fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state:
     if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
         return;
     }
-    if let Some(row) = hook_row(&DrawFacts::of(p, shaders, state.is_some())) {
+    let facts = DrawFacts::of(p, shaders, state.is_some());
+    // (2026-12-25, X5: a forced program's mesh + pixel pipelines too, `forced_hook_row`.)
+    if let Some(row) = if e.forced { forced_hook_row(&facts) } else { hook_row(&facts) } {
         refuse_draw(row);
         tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel program's pipeline not taken ({})", row.words());
         return;
@@ -2157,6 +2179,14 @@ mod tests {
             assert_eq!(row.lane(), if row == DrawRow::Lean { 2 } else { 3 });
         }
         assert_eq!(hook_row(&DrawFacts { mesh: true, quad: true, ..plain }), Some(DrawRow::Mesh), "the first row");
+        // 2026-12-25 (X5): a forced program takes a mesh + pixel pipeline, and only that mesh form.
+        let mesh = DrawFacts { mesh: true, mesh_pair: true, ..DrawFacts::default() };
+        assert_eq!(hook_row(&mesh), Some(DrawRow::Mesh), "the tuning's own: never");
+        assert_eq!(forced_hook_row(&mesh), None);
+        assert_eq!(forced_hook_row(&plain), None);
+        assert_eq!(forced_hook_row(&DrawFacts { mesh: true, ..DrawFacts::default() }), Some(DrawRow::Mesh), "an amplified or other mesh form");
+        assert_eq!(forced_hook_row(&DrawFacts { quad: true, ..mesh }), Some(DrawRow::Quad));
+        assert_eq!(forced_hook_row(&DrawFacts { lean: true, ..mesh }), Some(DrawRow::Lean));
     }
 
     /// A DXBC container of `parts`, as `Container::parse` reads one.
