@@ -5042,13 +5042,19 @@ fn record_jobs(
     }
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
     // the call.
-    let decoded: u64 = jobs
-        .iter()
-        .flat_map(|j| {
-            let indices = j.decodes.iter().map(|d| decoded_indices(d.2));
-            indices.chain(j.positions.iter().map(|p| (u64::from(p.2) * 12).next_multiple_of(256)))
+    // (What two geometries of the call share is unpacked once: [`reuse::plan`].)
+    let indices = jobs.iter().flat_map(|j| {
+        j.decodes.iter().map(|&(g, source, triangles, swap, ib_bytes)| {
+            // SAFETY: a geometry of triangles, as only those have indices to unpack.
+            let vertices = unsafe { j.geometries[g].Anonymous.Triangles.VertexCount };
+            reuse::Key::Indices { source, triangles, swap, vertices, ib_bytes }
         })
-        .sum();
+    });
+    let positions = jobs
+        .iter()
+        .flat_map(|j| j.positions.iter().map(|&(_, source, vertices, stride)| reuse::Key::Positions { source, vertices, stride }));
+    let (decoded, places) = reuse::plan(indices.chain(positions));
+    let mut places = places.into_iter();
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
@@ -5058,12 +5064,16 @@ fn record_jobs(
         let out = out.hold(l);
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
-        let mut at = 0u64;
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
             ready.decode.bind(l);
         }
         for job in &mut jobs {
             for &(g, (source, bias), triangles, swap, ib_bytes) in &job.decodes {
+                let Some((at, first)) = places.next() else { continue };
+                if !first {
+                    job.geometries[g].Anonymous.Triangles.IndexBuffer = base + at;
+                    continue;
+                }
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let vertex_count = job.geometries[g].Anonymous.Triangles.VertexCount;
@@ -5074,7 +5084,6 @@ fn record_jobs(
                     l.list.Dispatch(triangles.div_ceil(2).div_ceil(64).max(1), 1, 1);
                     job.geometries[g].Anonymous.Triangles.IndexBuffer = base + at;
                 }
-                at += decoded_indices(triangles);
                 C[C_DECODED].fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -5083,6 +5092,11 @@ fn record_jobs(
         }
         for job in &mut jobs {
             for &(g, (source, bias), vertices, stride) in &job.positions {
+                let Some((at, first)) = places.next() else { continue };
+                if !first {
+                    job.geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = base + at;
+                    continue;
+                }
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let constants = [vertices, stride, bias as u32, 0];
@@ -5092,7 +5106,6 @@ fn record_jobs(
                     l.list.Dispatch(vertices.div_ceil(64).max(1), 1, 1);
                     job.geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = base + at;
                 }
-                at += (u64::from(vertices) * 12).next_multiple_of(256);
                 C[C_POSITIONS].fetch_add(1, Ordering::Relaxed);
                 C[C_POSITION_VERTICES].fetch_add(u64::from(vertices), Ordering::Relaxed);
             }
@@ -6245,6 +6258,74 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
         Err(e) => {
             tracing::warn!(what, error = %e, "host ray tracing: a pass of ours has no pipeline");
             None
+        }
+    }
+}
+
+/// What the geometries of one call share, unpacked once.
+///
+/// From Darner 153c8863 (GPL-3.0-or-later, `crates/darner-gpu/src/rt.rs` `decode_plan`), 2026-12-25. Ours: the
+/// vertex count and the index buffer's bytes, which our pass reads too, are part of what must be equal.
+mod reuse {
+    use std::collections::HashMap;
+
+    /// Everything a pass reads for one geometry: equal keys within one call have equal results.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub(super) enum Key {
+        Indices { source: (u64, u64), triangles: u32, swap: bool, vertices: u32, ib_bytes: u32 },
+        Positions { source: (u64, u64), vertices: u32, stride: u32 },
+    }
+
+    impl Key {
+        fn bytes(self) -> u64 {
+            match self {
+                Self::Indices { triangles, .. } => super::decoded_indices(triangles),
+                Self::Positions { vertices, .. } => (u64::from(vertices) * 12).next_multiple_of(256),
+            }
+        }
+    }
+
+    /// The bytes of the call's buffer and, for each of `keys` in order, its place in it and whether it is
+    /// the first there (the one to be unpacked).
+    pub(super) fn plan(keys: impl Iterator<Item = Key>) -> (u64, Vec<(u64, bool)>) {
+        let mut seen: HashMap<Key, u64> = HashMap::new();
+        let mut bytes = 0;
+        let places = keys
+            .map(|key| {
+                let mut first = false;
+                let at = *seen.entry(key).or_insert_with(|| {
+                    first = true;
+                    let at = bytes;
+                    bytes += key.bytes();
+                    at
+                });
+                (at, first)
+            })
+            .collect();
+        (bytes, places)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Key, plan};
+
+        #[test]
+        fn only_what_is_read_alike_in_one_call_shares_a_place() {
+            let a = Key::Indices { source: (256, 0), triangles: 3, swap: false, vertices: 9, ib_bytes: 64 };
+            let b = Key::Positions { source: (256, 0), vertices: 3, stride: 16 };
+            let others = [
+                Key::Indices { source: (256, 0), triangles: 3, swap: true, vertices: 9, ib_bytes: 64 },
+                Key::Indices { source: (256, 1), triangles: 3, swap: false, vertices: 9, ib_bytes: 64 },
+                Key::Indices { source: (256, 0), triangles: 3, swap: false, vertices: 8, ib_bytes: 64 },
+                Key::Indices { source: (256, 0), triangles: 3, swap: false, vertices: 9, ib_bytes: 68 },
+                Key::Positions { source: (256, 0), vertices: 3, stride: 12 },
+                Key::Positions { source: (256, 0), vertices: 4, stride: 16 },
+            ];
+            let (bytes, places) = plan([a, b, a, b].into_iter().chain(others));
+            assert_eq!(places[..4], [(0, true), (256, true), (0, false), (256, false)]);
+            assert!(places[4..].iter().enumerate().all(|(i, p)| *p == (512 + 256 * i as u64, true)));
+            assert_eq!(bytes, 8 * 256);
+            assert_eq!(plan(std::iter::empty()), (0, Vec::new()));
         }
     }
 }

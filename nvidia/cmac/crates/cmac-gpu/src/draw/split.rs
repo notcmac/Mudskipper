@@ -90,6 +90,20 @@ fn split_buffer(view: &View, kind: ResourceType, stride: u32) -> Option<u64> {
     (base != 0 && at == base && bytes != 0 && bytes <= size && base.checked_add(size).is_some()).then_some(bytes)
 }
 
+/// The width and height of the two-dimensional texture the view at `handle` names, if its host copy is made (asked
+/// without making it). (Darner's, 2026-12-25.)
+fn image_size(handle: u64) -> Option<(u64, u32)> {
+    let view = crate::descriptor::view(handle)?;
+    let (View::Shader(r, _) | View::Unordered(r, ..)) = crate::descriptor::host::placed_texture(&view).unwrap_or(view)
+    else {
+        return None;
+    };
+    let copy = crate::resource::host_copy_made(r as This)?;
+    // SAFETY: a live texture, held by `copy`.
+    let desc = unsafe { copy.texture.GetDesc() };
+    (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D).then_some((desc.Width, desc.Height))
+}
+
 impl State {
     /// The groups the tile list `layout` of compute pipeline `p` can hold, from the views
     /// the title has bound for it; `None` where any of them is not the one expected.
@@ -142,11 +156,22 @@ impl State {
         }
     }
 
+    /// Whether the images a program works on are small enough now that its record cannot pass what the host runs in
+    /// one dimension. They are looked up in the bound tables at every dispatch, so a change of the render size counts
+    /// from the first dispatch that uses the new images. (Darner's `bounded_by_size`, 2026-12-25.)
+    fn whole_by_size(&self, sized: crate::indirect::BySize) -> bool {
+        let [Root::Table(scene), Root::Table(own), ..] = self.roots_ref(true).as_slice() else { return false };
+        sized.whole(image_size(scene + crate::indirect::SCENE_DEPTH), image_size(own + sized.image))
+    }
+
     /// The parts an indirect dispatch of `p` that is executed in parts (`in_parts`) runs
     /// in: all of them (`crate::indirect::SPLIT`) with the switch off, which reads
     /// nothing; with it on, as many as the program's tile list can hold
     /// ([`Self::split_groups`]). One part means: execute the record as the title made it.
     pub(super) fn split_parts(&self, p: &HostPipeline, flags: &crate::indirect::PipelineFlags, in_parts: bool) -> u32 {
+        if in_parts && flags.sized.is_some_and(|s| self.whole_by_size(s)) {
+            return 1;
+        }
         parts_when(in_parts, crate::indirect::adaptive_split_enabled(), || {
             flags.active_parts(true, |layout| self.split_groups(p, layout))
         })

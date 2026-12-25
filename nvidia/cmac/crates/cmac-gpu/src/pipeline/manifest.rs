@@ -497,7 +497,7 @@ const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"
 /// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
 /// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
 /// is recorded, where memory lies and where the picture is shown, never a pipeline's description.
-const RUNTIME_ONLY_VODKA081: [&str; 13] = [
+const RUNTIME_ONLY_VODKA081: [&str; 14] = [
     // 2026-12-21. The add-ons the player owns (cmac-hle xstore.rs, vodka's LARP_OWNED): what the store
     // answers, never a pipeline's description.
     "CMAC_OWNED",
@@ -514,6 +514,8 @@ const RUNTIME_ONLY_VODKA081: [&str; 13] = [
     // after vodka 0.8.1): the PC's memory, nothing a pipeline is described by.
     "CMAC_DRIVER_CACHE_EARLY_MB",
     "CMAC_SPLIT_MORE",
+    // 2026-12-25. The same for the reflections' programs (Darner 299129fc, 8a09eb4d): how a dispatch is executed.
+    "CMAC_SPLIT_REFLECTIONS",
     "CMAC_TITLE_WINDOW",
     "CMAC_LAYOUT_CACHE",
     "CMAC_REFRESH_SCRATCH",
