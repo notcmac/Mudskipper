@@ -742,6 +742,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/lab.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/sel.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/search_cost.rs")),
+    // (2026-12-25: the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/guard_sel.rs")),
     (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`.)
     (NewWorkPart::VoteFold, include_str!("emit/new_work/vote_fold.rs")),

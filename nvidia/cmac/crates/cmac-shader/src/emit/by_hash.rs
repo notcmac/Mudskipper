@@ -928,6 +928,9 @@ fn rules_digest_with_scoped(
     any |= super::tune::feed(h, &mut f);
     // (§6c: a rewrite scope's chain and rule set, in its program's own digest alone.)
     any |= super::bitcode::opt::rules::feed(h, &mut f);
+    // (2026-12-25, X7: a program `CMAC_AMD_GUARD_SELECTS` names on an AMD host, its form and the
+    // tuning part's code in its own digest alone, `bitcode::opt::guard_sel::feed`.)
+    any |= super::bitcode::opt::guard_sel::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin mesh-one-site
     // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own
