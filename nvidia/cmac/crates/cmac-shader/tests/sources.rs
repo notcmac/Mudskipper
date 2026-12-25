@@ -101,6 +101,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/search_cost.rs",
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
     "emit/new_work/vote_fold.rs",
+    // (2026-12-25: the signed-zero fix-ups, `CMAC_AMD_ZERO_SIGN`, an AMD host's own switch.)
+    "emit/bitcode/opt/zero_sign.rs",
 ];
 
 #[test]

@@ -203,6 +203,18 @@ pub use vote_fold::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
+// sign reaches no output, or whose operands cannot be -0, dropped by program
+// (`emit/bitcode/opt/zero_sign.rs`).
+pub use bitcode::opt::zero_sign::{
+    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
+    switch as zero_sign_switch, totals as zero_sign_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin const-learn
 // 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
 // program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,

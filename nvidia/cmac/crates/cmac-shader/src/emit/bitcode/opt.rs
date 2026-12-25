@@ -91,6 +91,13 @@ pub(in crate::emit) mod lds_trim;
 pub(in crate::emit) mod rules;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// (2026-12-25: the cut plan's X3, `CMAC_AMD_ZERO_SIGN`, an AMD host by program; a child here for
+// `Module`'s own fields, as `lds_trim` is.)
+pub(in crate::emit) mod zero_sign;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
