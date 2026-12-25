@@ -435,6 +435,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
             specHistFactor = specHistScale * roughMod4;
             effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
             int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
+            // 2026-12-25, from Yotikz v4.3 (Kosko4578/yotikz, GPL-3.0-or-later, 743854c): the light's rays come
+            // back in the same pattern every 32 frames, and 16 frames of past at most let the pattern show: the
+            // shade under a parked car went darker and lighter about once a second. Past a count of 7 the past
+            // weighs as that of more frames, 40 for 12 and 72 for 16; the count stored stays as it is.
+            clampedHist = max(clampedHist, (clampedHist - 7) << 3);
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
 
             // Perceptually compressed HDR temporal blend for diffuse GI.

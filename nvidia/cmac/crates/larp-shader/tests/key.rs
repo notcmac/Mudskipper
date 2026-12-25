@@ -629,6 +629,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "tls", "SPLIT_JOINS", ThreadScope),
     ("emit/lower.rs", "tls", "LIVE_QUADS", ThreadScope),
     ("emit/lower.rs", "module", "HOST_MAX_WAVE", Setting("max_wave")),
+    ("emit/mod.rs", "tls", "OWN_WAVES", ThreadScope),
     ("emit/lower.rs", "module", "HOST_NVIDIA", Setting("nvidia")),
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),

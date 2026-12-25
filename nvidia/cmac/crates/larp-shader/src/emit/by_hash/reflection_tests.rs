@@ -48,6 +48,9 @@ fn reflection_rules_match_only_the_stored_code_and_key_their_lds() {
         assert_eq!(lds_rule(len, fnv), allocation);
         let mut occupied = vec![false; len];
         let mut expected = Feed(blake3::Hasher::new());
+        // cmac-key:sibling-begin
+        let count = count + usize::from(fnv == ALPHA); // (`GLASS_SPREAD`)
+        // cmac-key:sibling-end
         assert_eq!(code_rules_for(len, fnv).count(), count);
         // The head and the loop have unused words padded with s_nop. Every
         // other replacement must fit exactly, without erasing the next instruction.
@@ -98,8 +101,17 @@ fn reflection_rules_match_only_the_stored_code_and_key_their_lds() {
     }
 }
 
+// cmac-key:sibling-begin
+/// The floor under the spread of the glass' past (34992f2b65a789a5): no part of the cache.
+/// (This file is in the crate's digest: what is added to it stands between these marks.)
+const GLASS_SPREAD: usize = 0x140c;
+
+// cmac-key:sibling-end
 fn resolve_words(fnv: u64) -> Vec<u32> {
     code_rules_for(length(fnv), fnv)
+        // cmac-key:sibling-begin
+        .filter(|r| (fnv, r.from) != (ALPHA, GLASS_SPREAD))
+        // cmac-key:sibling-end
         .flat_map(|r| r.words.iter().copied())
         .collect()
 }
@@ -124,6 +136,9 @@ fn the_cache_has_sixteen_entries_a_column() {
         assert!(
             code_rules_for(length(fnv), fnv)
                 .map(|r| r.from)
+                // cmac-key:sibling-begin
+                .filter(|&from| (fnv, from) != (ALPHA, GLASS_SPREAD))
+                // cmac-key:sibling-end
                 .eq(at.iter().copied())
         );
     }
@@ -173,6 +188,24 @@ fn the_cache_has_sixteen_entries_a_column() {
     );
 }
 
+// cmac-key:sibling-begin
+/// 34992f2b65a789a5: E[x]2 (`v29`) is taken at 15/16 of itself (-0.9375), and nothing else of the
+/// stretch differs from the stored code.
+#[test]
+fn the_glass_keeps_a_floor_under_its_spread() {
+    let rule = code_rules_for(length(ALPHA), ALPHA).find(|r| r.from == GLASS_SPREAD).unwrap();
+    assert_eq!(f32::from_bits(rule.words[1]), -(1.0 - 1.0 / 16.0));
+    assert_eq!(
+        text(rule.words)[..3],
+        [
+            "v_mul_legacy_f32 v29, lit(0xbf700000), v9",
+            "v_mul_legacy_f32 v29, v29, v9",
+            "v_fmac_f32 v29, v14, v19",
+        ]
+    );
+}
+
+// cmac-key:sibling-end
 /// The positions start behind the colours of entries 0..255 (three dwords each from
 /// byte 260, which the rules leave where they are) and end inside the program's LDS.
 #[test]

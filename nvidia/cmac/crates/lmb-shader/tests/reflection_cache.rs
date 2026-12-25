@@ -24,12 +24,16 @@ fn data(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// The words of every rule of `code.rs` whose `fnv` is `fnv`, in table order.
+/// The floor under the spread of the glass' past (34992f2b65a789a5, from Yotikz v4.3): no part of
+/// the cache.
+const GLASS_SPREAD: &str = "from: 0x140c,";
+
+/// The words of every rule of the cache in `code.rs` whose `fnv` is `fnv`, in table order.
 fn rule_words(fnv: &str) -> Vec<u32> {
     let text = data("code.rs");
     let mut words = Vec::new();
     for rule in text.split("Code {").skip(1) {
-        if !rule.contains(&format!("fnv: {fnv},")) {
+        if !rule.contains(&format!("fnv: {fnv},")) || (fnv == ALPHA && rule.contains(GLASS_SPREAD)) {
             continue;
         }
         let list = rule.split("words: &[").nth(1).unwrap();

@@ -1496,6 +1496,10 @@ const RETIRED: [(&str, &str); 17] = [
 /// reads the row at 2 plus the host's zero ([`ZERO_DIR`], [`zero_form_for`]); where the folder
 /// has no such build, or the zero is not where that build reads it ([`ZERO_DWORD`]), the
 /// translation runs.
+///
+/// (2026-12-25: Yotikz v4.3's form of 6318f669e4f17d65, the final picture's triangle with the motion
+/// blur's picture, was flown and left out: 0.23 ms a frame on an RTX 5070 Ti against the 0.15 of
+/// vodka's translation.)
 const KEPT_ON_NVIDIA: [(&str, &str); 2] = [("7c649c422f6208e4", "pixel"), ("c3f65a5eb6b8cbb3", "pixel")];
 
 /// 2026-12-22. The folder that holds the [`KEPT_ON_NVIDIA`] shaders' builds with the host's zero

@@ -61,9 +61,14 @@ fn rules_of(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     CODE.iter().filter(move |r| ours && r.len == len && r.fnv == key)
 }
 
-/// `replace_code`'s work for these rules, on the code as stored.
+/// `replace_code`'s work for these rules, on the code as stored; with them the stock table's own
+/// for such a program, which its caller would no longer know by the changed code (2026-12-25: the
+/// glass' resolve has one).
 pub(super) fn replace(code: &mut [u8]) {
-    let rules: Vec<&Code> = rules_of(code).collect();
+    let mut rules: Vec<&Code> = rules_of(code).collect();
+    if !rules.is_empty() {
+        rules.extend(super::code_rules(code));
+    }
     for rule in rules {
         let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
         for (at, word) in (rule.from..rule.to).step_by(4).zip(words) {
@@ -134,8 +139,10 @@ mod tests {
                 rules += 1;
             }
             assert_eq!(rules, count);
-            // No rule of the stock table names them: the two never meet on one program.
-            assert!(!super::super::CODE.iter().any(|r| (r.len, r.fnv) == (len, fnv)));
+            // What the stock table changes in them lies elsewhere in the program.
+            for r in super::super::CODE.iter().filter(|r| (r.len, r.fnv) == (len, fnv)) {
+                assert!(!occupied[r.from..r.to].contains(&true));
+            }
             // Other code of the same length is left as it is.
             with_full_res_reflections(true, || {
                 let mut other = vec![0u8; len];

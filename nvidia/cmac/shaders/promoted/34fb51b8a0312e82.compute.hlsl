@@ -425,6 +425,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
             specHistFactor = specHistScale * roughMod4;
             effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
             int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
+            // 2026-12-25: a longer past, as beside this folder (from Yotikz v4.3).
+            clampedHist = max(clampedHist, (clampedHist - 7) << 3);
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
 
             // Perceptually compressed HDR temporal blend for diffuse GI.
