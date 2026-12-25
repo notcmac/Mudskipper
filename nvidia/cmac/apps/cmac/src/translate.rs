@@ -632,7 +632,13 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
                 .map_err(|e| e.refusal.words().to_owned())
         });
         match tuned {
-            Ok(tuned) if write(&format!("tuned-{:08x}.dxil", f.knobs), &tuned.shader.dxil).is_ok() => t.saved[2] += 1,
+            Ok(tuned) if write(&format!("tuned-{:08x}.dxil", f.knobs), &tuned.shader.dxil).is_ok() => {
+                t.saved[2] += 1;
+                // (2026-12-25, the cut plan's X5: place's first-lane form, what it did to the reads.)
+                if let Some(n) = emit::tune_first_lane_note(f.program) {
+                    println!("first lane   {hash}: {} first-lane reads placed, {} merged into them, {} left", n.placed, n.merged, n.left);
+                }
+            }
             Ok(_) => t.fail("--save: a tuned sibling not written".into(), example),
             Err(why) => t.fail(format!("forced tuned sibling not made: {why}"), example),
         }

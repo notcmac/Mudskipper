@@ -4678,6 +4678,13 @@ event_kinds! {
     /// before a list reading or writing structures, one of another phase, a side list kept, and
     /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).
     RtBuildQueue = 979, "rt_build_queue", ["calls_x10", "kept_x10", "kept_more_x10", "waits_x10"];
+    /// Cut plan X5 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD cards with a
+    /// `CMAC_TUNE_FORCE` entry of place's first-lane form, knob word bits 22-23 = 3): once a forced
+    /// program's sibling runs, what its translation did to the first-lane reads of its heap indices
+    /// (`cmac_shader::emit::tune_first_lane_note`): `placed` moved out of loops to a common
+    /// dominator, `merged` gone into such a read (the same read, once), `left` where they were.
+    /// Every read is kept.
+    TuneFirstLane = 980, "tune_first_lane", ["program", "placed", "merged", "left"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
