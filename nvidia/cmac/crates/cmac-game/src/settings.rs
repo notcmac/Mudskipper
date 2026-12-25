@@ -1068,7 +1068,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
+        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too, or View and a click of the right stick together on a controller (Create and R3 on PlayStation). Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
