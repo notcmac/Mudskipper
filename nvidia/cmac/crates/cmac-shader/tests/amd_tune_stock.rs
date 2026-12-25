@@ -78,16 +78,21 @@ fn src(name: &str) -> String {
 /// B1's hooks are `tune` regions in its keyed files, and nowhere a stock key sees them. Wave 3's
 /// pass knobs: the pass word in `shader_opt` (`emit/mod.rs`), the sampler-waterfall point
 /// (`resource.rs`) and the hoist budget (`emit/bitcode/opt.rs`). §6c's rules module line
-/// (`emit/bitcode/opt.rs`) and its hook in `Shader::finish` (`emit/shader.rs`).
+/// (`emit/bitcode/opt.rs`) and its hook in `Shader::finish` (`emit/shader.rs`). 2026-12-25, the cut plan's X7
+/// (`CMAC_AMD_GUARD_SELECTS`, under the tuning's part): its exports (`emit/mod.rs`), its module
+/// line (`emit/bitcode/opt.rs`) and its hook in `Shader::finish`; its pass word and feed lie in
+/// the existing regions of `shader_opt` and `rules_for`.
 #[test]
 fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
         ("emit/lower.rs", 4),
-        ("emit/mod.rs", 2),
+        ("emit/mod.rs", 3),
         ("resource.rs", 1),
-        ("emit/bitcode/opt.rs", 6),
-        ("emit/shader.rs", 1),
+        // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
+        // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25)
+        ("emit/bitcode/opt.rs", 7),
+        ("emit/shader.rs", 2),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();

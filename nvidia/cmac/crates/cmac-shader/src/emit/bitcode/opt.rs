@@ -106,6 +106,14 @@ pub(in crate::emit) mod mesh_one_site;
 pub(in crate::emit) mod zero_sign;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-25: the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`, an AMD host by program, under the
+// tuning's part (no part bit is left); a child here for `Module`'s own fields, as `rules` is.)
+#[path = "../new_work/guard_sel.rs"]
+pub(in crate::emit) mod guard_sel;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;

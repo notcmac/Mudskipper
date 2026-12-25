@@ -4703,6 +4703,13 @@ event_kinds! {
     /// dominator, `merged` gone into such a read (the same read, once), `left` where they were.
     /// Every read is kept.
     TuneFirstLane = 980, "tune_first_lane", ["program", "placed", "merged", "left"];
+    /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
+    /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1
+    /// GUARDS, 2 SELECTS, 4 INT_RANGE, 8 if-regions); the if-regions made (high 32) and the
+    /// selects made phis at their joins (low 32); the instructions moved into the regions. The
+    /// note says it in words.
+    GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

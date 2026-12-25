@@ -876,6 +876,70 @@ fn the_half_alu_meta_names_its_programs_or_its_refusal() {
     );
 }
 
+// ---- the translator's guarded-write selects (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's guarded-write selects by program
+/// (`CMAC_AMD_GUARD_SELECTS`, `cmac_shader::emit`, the cut plan's X7) may be armed; each program
+/// it names is logged and recorded as it is translated ([`guard_sel`]). The meta
+/// `shader.guard_selects` says whether it is armed and for which programs and forms (on an AMD
+/// card only; another card reads the switch and takes nothing).
+pub(crate) fn guard_sel_start(is_amd: bool) {
+    cmac_shader::emit::set_guard_sel_note(guard_sel);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::guard_sel_armed();
+    let what = guard_sel_switch_text(cmac_shader::emit::guard_sel_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::GUARD_SELECTS_SWITCH, "translator: guarded-write selects by program: {what}");
+    bb::set_meta("shader.guard_selects", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>=<form>, ...)`.
+fn guard_sel_switch_text(s: &cmac_shader::emit::GuardSelSwitch) -> String {
+    use cmac_shader::emit::GuardSelSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> =
+                list.iter().map(|(h, f)| format!("{h:016x}={}", cmac_shader::emit::guard_sel_form_text(*f))).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::GuardSelNote`): a log line,
+/// event 982 `guard_selects` with a note, and the meta `shader.guard_selects.counts` updated.
+fn guard_sel(n: &cmac_shader::emit::GuardSelNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let form = cmac_shader::emit::guard_sel_form_text(n.form);
+    let message = format!(
+        "program {program}: form {form}; {} if-regions, {} selects made phis, {} instructions moved",
+        c.regions, c.selects, c.sunk
+    );
+    tracing::info!(program, form, regions = c.regions, selects = c.selects, sunk = c.sunk, "translator guard selects: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(n.form), u64::from(c.regions) << 32 | u64::from(c.selects), u64::from(c.sunk)];
+        bb::event_note(bb::EventKind::GuardSelects, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.guard_selects.counts",
+            &format!("programs {}, if-regions {}, selects made phis {}, moved {}", t.programs, t.regions, t.selects, t.sunk),
+        );
+    }
+}
+
+/// 2026-12-25. The guarded-write selects' meta names its programs and forms the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_guard_selects_meta_names_its_programs_and_forms() {
+    use cmac_shader::emit::GuardSelSwitch as S;
+    assert_eq!(guard_sel_switch_text(&S::Off), "off");
+    assert_eq!(
+        guard_sel_switch_text(&cmac_shader::emit::parse_guard_sel(Some("a53a7977fe762268=gs+if,9a33a94e28209a2f=s"))),
+        "on (2 programs: 9a33a94e28209a2f=s, a53a7977fe762268=g+s+i+if)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,

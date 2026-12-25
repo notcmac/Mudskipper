@@ -561,6 +561,18 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept", c.sites, c.dead, c.signs, c.kept);
         }
     }
+    // 2026-12-25 (the cut plan's X7): the programs `CMAC_AMD_GUARD_SELECTS` named, while armed,
+    // and what its if-regions did in each.
+    if emit::guard_sel_armed() {
+        let t = emit::guard_sel_totals();
+        println!(
+            "guard sel    {} programs, {} if-regions, {} selects made phis, {} moved (CMAC_AMD_GUARD_SELECTS)",
+            t.programs, t.regions, t.selects, t.sunk
+        );
+        for (h, c) in emit::guard_sel_programs() {
+            println!("guard sel    {h:016x}: {} if-regions, {} selects, {} moved", c.regions, c.selects, c.sunk);
+        }
+    }
     match emit::half_alu_state() {
         Ok(true) => {
             let c = emit::half_alu_counts();

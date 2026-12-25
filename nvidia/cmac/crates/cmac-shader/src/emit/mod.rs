@@ -216,6 +216,18 @@ pub use bitcode::opt::mesh_one_site::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`): an AMD host's guarded-write selects
+// by program, the clean-up's GUARDS / SELECTS / INT_RANGE and same-guard if-regions
+// (`emit/new_work/guard_sel.rs`).
+pub use bitcode::opt::guard_sel::{
+    GuardSelNote, GuardSelTotals, IfCounts as GuardSelCounts, SWITCH as GUARD_SELECTS_SWITCH, Switch as GuardSelSwitch,
+    armed as guard_sel_armed, form_text as guard_sel_form_text, parse as parse_guard_sel, programs as guard_sel_programs,
+    set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin zero-sign
 // 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
 // sign reaches no output, or whose operands cannot be -0, dropped by program
@@ -523,6 +535,11 @@ pub fn shader_opt() -> u32 {
     // §5b: the pass set's word too, `tune::OptSet`, ahead of the AMD branch, for pixel programs
     // as well as compute.)
     if let Some(passes) = tune::passes_in_scope() {
+        return passes;
+    }
+    // (2026-12-25, the cut plan's X7: a program `CMAC_AMD_GUARD_SELECTS` names on an AMD host,
+    // inside its own translation only, `bitcode::opt::guard_sel::passes_here`.)
+    if let Some(passes) = bitcode::opt::guard_sel::passes_here() {
         return passes;
     }
     // cmac-key:new-work-end

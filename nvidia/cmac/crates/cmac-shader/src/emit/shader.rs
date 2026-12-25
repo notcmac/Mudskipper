@@ -1163,6 +1163,14 @@ impl Shader {
             }
         }
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's X7: `CMAC_AMD_GUARD_SELECTS`'s same-guard if-regions after
+        // the clean-up, and its note of each program it takes; nothing in a program it does not
+        // name, `bitcode::opt::guard_sel::run_scoped`.)
+        super::bitcode::opt::guard_sel::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin mesh-one-site
         // (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`. After the clean-up, so no
         // pass splits the one site again; nothing unless an AMD card's switch takes the program.)
