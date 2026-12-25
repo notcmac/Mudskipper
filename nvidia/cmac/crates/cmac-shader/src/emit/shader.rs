@@ -1176,6 +1176,9 @@ impl Shader {
         // the clean-up, and its note of each program it takes; nothing in a program it does not
         // name, `bitcode::opt::guard_sel::run_scoped`.)
         super::bitcode::opt::guard_sel::run_scoped(&mut self.m);
+        // (2026-12-25, the cut plan's P11-K1: `CMAC_AMD_GATHER_HOIST`'s note of each program it
+        // takes, what moved and what was kept; nothing in a program it does not name.)
+        super::bitcode::opt::gather_hoist::run_scoped();
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         // cmac-key:sibling-begin

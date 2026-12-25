@@ -112,6 +112,10 @@ pub(in crate::emit) mod zero_sign;
 // tuning's part (no part bit is left); a child here for `Module`'s own fields, as `rules` is.)
 #[path = "../new_work/guard_sel.rs"]
 pub(in crate::emit) mod guard_sel;
+// (2026-12-25: the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`, an AMD host by program, under the
+// tuning's part; a child here for `Module`'s own fields, as `guard_sel` is.)
+#[path = "../new_work/gather_hoist.rs"]
+pub(in crate::emit) mod gather_hoist;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
@@ -1184,6 +1188,12 @@ impl Module {
                         {
                             // cmac-key:sibling-begin
                             // cmac-key:new-work-begin tune
+                            // (2026-12-25, P11-K1: a program `CMAC_AMD_GATHER_HOIST` takes moves
+                            // arithmetic only, `gather_hoist::loop_take`; yes for any other.)
+                            if !gather_hoist::loop_take(self, id) {
+                                keep.push(id);
+                                continue;
+                            }
                             // (2026-12-23, B1: past a tuned program's budget it stays.)
                             if !crate::emit::tune::hoist_take() {
                                 keep.push(id);
@@ -1307,6 +1317,15 @@ impl Module {
     /// is clamped to the heap, `lower.rs` `heap_index`), and a uniform handle's index is a
     /// value of the wave's scalars, the same for every lane wherever it is made.
     fn hoist_heap_handles(&mut self) -> bool {
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, P11-K1: not in a program `CMAC_AMD_GATHER_HOIST` takes, which moves
+        // arithmetic only, `gather_hoist::skip_handles`.)
+        if gather_hoist::skip_handles() {
+            return false;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let effects = self.effects();
         let is_pure_handle_op = |id: u32| -> bool {
             if self.class(&effects, id) != Effect::Pure {

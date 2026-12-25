@@ -227,6 +227,14 @@ pub use bitcode::opt::guard_sel::{
     parse as parse_guard_sel, programs as guard_sel_programs,
     set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
 };
+// (2026-12-25, the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`): an AMD host's loop-invariant
+// arithmetic out of loops by program (`emit/new_work/gather_hoist.rs`).
+pub use bitcode::opt::gather_hoist::{
+    HoistCounts as GatherHoistCounts, HoistNote as GatherHoistNote, HoistTotals as GatherHoistTotals,
+    SWITCH as GATHER_HOIST_SWITCH, Switch as GatherHoistSwitch, armed as gather_hoist_armed,
+    parse as parse_gather_hoist, programs as gather_hoist_programs, set_note as set_gather_hoist_note,
+    switch as gather_hoist_switch, totals as gather_hoist_totals,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
@@ -549,6 +557,12 @@ pub fn shader_opt() -> u32 {
     // (2026-12-25, the cut plan's X7: a program `CMAC_AMD_GUARD_SELECTS` names on an AMD host,
     // inside its own translation only, `bitcode::opt::guard_sel::passes_here`.)
     if let Some(passes) = bitcode::opt::guard_sel::passes_here() {
+        return passes;
+    }
+    // (2026-12-25, the cut plan's P11-K1: a program `CMAC_AMD_GATHER_HOIST` names on an AMD host,
+    // inside its own translation only, `bitcode::opt::gather_hoist::passes_here`; after X7's, so
+    // the word X7 builds on has this one's bit too.)
+    if let Some(passes) = bitcode::opt::gather_hoist::passes_here() {
         return passes;
     }
     // cmac-key:new-work-end
