@@ -263,6 +263,8 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_FEATURE_RESERVE", "0"),
     (Newest, "CMAC_KEPT_FOLLOW", "0"),
     (Newest, "CMAC_KEPT_HOLES", "auto"),
+    (Newest, "CMAC_COMPACT_TEXTURES", "0"),
+    (Newest, "CMAC_RESIDENCY_AS_WINDOWS", "0"),
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
     // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,

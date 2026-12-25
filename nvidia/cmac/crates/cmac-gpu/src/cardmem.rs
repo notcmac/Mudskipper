@@ -946,6 +946,22 @@ pub(crate) fn tight_budget() -> bool {
     pressure_figures(figures()).is_some_and(|f| f.budget < SHARE_UNDER)
 }
 
+/// Whether the card's budget is under `bytes`, as [`tight_budget`] asks it of
+/// 10 GiB: for what is sized for 12 GB cards too, whose budget (10.3 GB on one
+/// a player sent the log of) lies just over that line. 2026-12-25.
+pub(crate) fn budget_under(bytes: u64) -> bool {
+    pressure_figures(figures()).is_some_and(|f| f.budget < bytes)
+}
+
+/// Whether `more` bytes on the card would bring its use to the target
+/// ([`Figures::base_target`]); false with no figures. By the last look at the
+/// system where there is one: the worker that makes heaps ahead asks too, and
+/// never looks itself. 2026-12-25, for the streamed geometry's heaps
+/// (`crate::heaps`).
+pub(crate) fn near_target(more: u64) -> bool {
+    pressure_figures(last_figures().or_else(figures)).is_some_and(|f| f.used.saturating_add(more) >= f.base_target())
+}
+
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
 

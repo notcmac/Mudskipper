@@ -733,6 +733,13 @@ fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
     }
 }
 
+/// The bytes with memory of `class`'s reserved buffers now, and the chunks of
+/// them mapped: for each minute's line of the streamed geometry
+/// (`crate::pieces::minute`, 2026-12-25).
+pub(crate) fn held(class: Class) -> (u64, u64) {
+    (HELD[class as usize].load(Ordering::Relaxed), MAPPED[class as usize].load(Ordering::Relaxed))
+}
+
 /// A class's counts for the ray-tracing report.
 #[cfg(feature = "diagnostics")]
 pub(crate) struct Counts {

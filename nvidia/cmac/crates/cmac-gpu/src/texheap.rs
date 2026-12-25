@@ -79,6 +79,17 @@ unsafe extern "C" {
     fn cmac_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
     // (`CMAC_TLSF_FAST_FAIL`, [`tlsf_fast_fail`]; LarpCity #3700, 2026-12-12, round 8.)
     fn cmac_d3d12ma_set_tlsf_fast_fail(on: i32);
+    // (Nearly empty heaps, `crate::mips` `compact`; Darner bfa34126, 2026-12-25.)
+    fn cmac_d3d12ma_heap_of(texture: *mut c_void) -> u64;
+    fn cmac_d3d12ma_sparse(heaps: *mut c_void, most: u64, sparse: *mut u64, cap: u64, count: *mut u64, free: *mut u64);
+    fn cmac_d3d12ma_relocate(
+        heaps: *mut c_void,
+        device: *mut c_void,
+        old: *mut c_void,
+        state: i32,
+        texture: *mut *mut c_void,
+        bytes: *mut u64,
+    ) -> HRESULT;
 }
 
 /// `CMAC_TLSF_FAST_FAIL` (default on; `0` or `off`: the allocator's search as released): a heap with
@@ -356,7 +367,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     tight_alignment.into(),
                     // The targets' heaps at the committed targets' priority, where asked for (LarpCity
                     // #3288, 2026-12-12, round 8).
-                    crate::residency::placed_heaps().into(),
+                    // (2: with the heap's size, as Windows ranks targets: `crate::residency::as_windows`.)
+                    i32::from(crate::residency::placed_heaps()) * (1 + i32::from(crate::residency::as_windows())),
                     &mut allocator,
                 )
                 .ok()?;
@@ -471,6 +483,56 @@ pub(crate) fn texture(
     Some(unsafe { ID3D12Resource::from_raw(texture) })
 }
 
+/// The heap a texture made by [`texture`] lies in, as a number, where its
+/// textures may move ([`relocate`]); 0 otherwise. This and the two below: from
+/// Darner (GPL-3.0-or-later) bfa34126, after LarpCity pull request 5691,
+/// 2026-12-25.
+pub(crate) fn heap_of(texture: &ID3D12Resource) -> u64 {
+    // SAFETY: a live texture; its private data is read, no more.
+    unsafe { cmac_d3d12ma_heap_of(texture.as_raw()) }
+}
+
+/// The heaps that hold at most `most_milli` thousandths of their size,
+/// least full first (at most `cap`), and the free bytes of the others.
+pub(crate) fn sparse(most_milli: u64, cap: usize) -> Option<(Vec<u64>, u64)> {
+    let allocator = ALLOCATOR.get()?;
+    let mut heaps = vec![0u64; cap];
+    let (mut count, mut free) = (0u64, 0u64);
+    // SAFETY: the allocator is live for the run; `heaps` has room for `cap`.
+    unsafe { cmac_d3d12ma_sparse(allocator.raw, most_milli, heaps.as_mut_ptr(), cap as u64, &mut count, &mut free) };
+    heaps.truncate(count as usize);
+    Some((heaps, free))
+}
+
+/// A texture like `old`, in the copy-destination state, in the free space of
+/// a heap that holds more than `old`'s, and its bytes: no heap is made for
+/// it. `None`: no such room. `old` is left as it is: the caller copies it
+/// and lets it go, and its heap goes with its last texture.
+pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option<(ID3D12Resource, u64)> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST;
+    let allocator = ALLOCATOR.get()?;
+    let (mut texture, mut bytes) = (std::ptr::null_mut(), 0u64);
+    // SAFETY: the allocator, the device and `old` are live; the out pointers
+    // are ours.
+    let made = unsafe {
+        // (A texture placed, as in [`texture`].)
+        let _making = crate::releases::making();
+        cmac_d3d12ma_relocate(
+            allocator.raw,
+            host.device.as_raw(),
+            old.as_raw(),
+            D3D12_RESOURCE_STATE_COPY_DEST.0,
+            &mut texture,
+            &mut bytes,
+        )
+    };
+    if made.is_err() || texture.is_null() {
+        return None;
+    }
+    // SAFETY: a reference the call gave us.
+    Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
+}
+
 /// The bytes of the heaps on the card and, of them, those in pieces taken
 /// (the allocator's own counts); `None` before the first texture. A piece
 /// given back is free space of its heap, for the next texture: the heap
@@ -502,6 +564,88 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the software device: textures of 4 MB fill one heap and a quarter of a second one; once
+    /// the first has room, the second is the sparse one and its textures move into the first. From
+    /// Darner bfa34126 (2026-12-25), here for the three pools of one heap size and for the pools by
+    /// size, whose heaps of such textures are half as large.
+    #[test]
+    fn a_nearly_empty_heaps_textures_move_to_the_fuller_one() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::CreateDXGIFactory1;
+        // SAFETY: plain DXGI and device calls.
+        let warp: IDXGIAdapter =
+            unsafe { CreateDXGIFactory1::<IDXGIFactory4>().expect("factory").EnumWarpAdapter() }.expect("WARP");
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: as above.
+        unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device) }.expect("device");
+        let device = device.expect("device");
+        for by_size in [0, 1] {
+            let mut heaps = std::ptr::null_mut();
+            // SAFETY: live objects and out pointers of ours, here and below. The allocator is left
+            // for the process, as in the program.
+            unsafe { cmac_d3d12ma_create(device.as_raw(), warp.as_raw(), BLOCK, by_size, 0, 0, &mut heaps) }
+                .ok()
+                .expect("heaps");
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: 1024,
+                Height: 1024,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                ..Default::default()
+            };
+            let state = D3D12_RESOURCE_STATE_COPY_DEST.0;
+            let place = || {
+                let (mut t, mut bytes, mut how, mut saved) = (std::ptr::null_mut(), 0, 0, 0);
+                // SAFETY: as above.
+                unsafe {
+                    cmac_d3d12ma_texture(heaps, device.as_raw(), &desc, state, 1, &mut t, &mut bytes, &mut how, &mut saved)
+                        .ok()
+                        .expect("placed");
+                    (ID3D12Resource::from_raw(t), bytes)
+                }
+            };
+            let relocate = |old: &ID3D12Resource| {
+                let (mut t, mut bytes) = (std::ptr::null_mut(), 0);
+                // SAFETY: as above.
+                unsafe {
+                    let made = cmac_d3d12ma_relocate(heaps, device.as_raw(), old.as_raw(), state, &mut t, &mut bytes);
+                    made.is_ok().then(|| (ID3D12Resource::from_raw(t), bytes))
+                }
+            };
+            let sparse = || {
+                let (mut found, mut count, mut free) = ([0u64; 4], 0, 0);
+                // SAFETY: as above; `found` has room for four.
+                unsafe { cmac_d3d12ma_sparse(heaps, 300, found.as_mut_ptr(), 4, &mut count, &mut free) };
+                (found[..count as usize].to_vec(), free)
+            };
+            let (first, each) = place();
+            // (`shim.cpp`: up to 4 MiB in heaps of half the block where the pools are by size.)
+            let heap = if by_size == 1 && each <= 4 << 20 { BLOCK / 2 } else { BLOCK };
+            let fits = (heap / each) as usize;
+            let mut full = vec![first];
+            full.extend((1..fits).map(|_| place().0));
+            let few: Vec<ID3D12Resource> = (0..fits / 4).map(|_| place().0).collect();
+            let (dense, thin) = (heap_of(&full[0]), heap_of(&few[0]));
+            assert!(dense != 0 && thin != 0 && dense != thin, "by size {by_size}");
+            // The full heap has no room: nothing is offered, and nothing moves.
+            assert_eq!(sparse(), (vec![], 0));
+            assert!(relocate(&few[0]).is_none());
+            full.truncate(fits - few.len());
+            assert_eq!(sparse(), (vec![thin], each * few.len() as u64));
+            let moved: Vec<_> = few.iter().map(|t| relocate(t).expect("room")).collect();
+            assert!(moved.iter().all(|(t, bytes)| heap_of(t) == dense && *bytes == each));
+            // Not out of the fuller heap.
+            assert!(relocate(&full[0]).is_none());
+            drop(few);
+            assert_eq!(sparse(), (vec![], 0));
+        }
+    }
 
     /// Upstream LarpCity #5690 (taken 2026-12-10).
     #[test]

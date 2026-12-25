@@ -511,6 +511,9 @@ pub(crate) struct Hosted {
     /// A slot asked for the texture: a view of it may be in a heap a list in
     /// the air reads ([`Hosted::private_upload`], 2026-12-22).
     slot_asked: AtomicBool,
+    /// The heap its texture lies in, where it may move
+    /// (`crate::texheap::heap_of`); else 0 (Darner bfa34126, 2026-12-25).
+    heap: AtomicU64,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Hosted {}
@@ -579,6 +582,71 @@ impl Hosted {
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
             left_out: AtomicBool::new(false),
             slot_asked: AtomicBool::new(false),
+            heap: AtomicU64::new(0),
+        })
+    }
+
+    /// One never made, in heap `heap`; `settled`: its copies are behind every
+    /// list (Darner bfa34126, 2026-12-25).
+    #[cfg(test)]
+    pub(crate) fn for_heap_test(heap: u64, settled: bool) -> Arc<Hosted> {
+        Arc::new(Hosted {
+            desc: Default::default(),
+            title: [0; 14],
+            made: OnceLock::new(),
+            kind: MIP_HANDLE,
+            ready: AtomicBool::new(settled),
+            sent: AtomicU64::new(settled.into()),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: SHADER_READ,
+            present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            left_out: AtomicBool::new(false),
+            slot_asked: AtomicBool::new(false),
+            heap: AtomicU64::new(heap),
+        })
+    }
+
+    /// The heap it lies in, where its textures may move; else 0 (this and the
+    /// two below: Darner bfa34126, 2026-12-25, for `crate::mips` `compact.rs`).
+    pub(crate) fn heap(&self) -> u64 {
+        self.heap.load(Relaxed)
+    }
+
+    /// Its copies are behind every list: what is in it is on the card for
+    /// any copy out of it, and no copy into it waits.
+    pub(crate) fn settled(&self) -> bool {
+        self.copied_before_any_reader() && self.queued.load(Relaxed) == 0
+    }
+
+    /// This one's successor in `texture` (`bytes` on the card, in the
+    /// copy-destination state, `crate::texheap::relocate`): the same
+    /// description and resting state, made already, never drained.
+    /// `crate::mips` `compact.rs` copies every level into it.
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        let heap = crate::texheap::heap_of(&texture);
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[self.kind].fetch_add(1, Relaxed);
+        Arc::new(Hosted {
+            desc: self.desc,
+            title: self.title,
+            made: OnceLock::from(Some((texture, bytes))),
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: self.rest,
+            present: std::sync::atomic::AtomicU32::new(self.present.load(Relaxed)),
+            left_out: AtomicBool::new(false),
+            slot_asked: AtomicBool::new(false),
+            heap: AtomicU64::new(heap),
         })
     }
 
@@ -673,6 +741,7 @@ impl Hosted {
                 sized[1].fetch_add(bytes, Relaxed);
                 MADE[self.kind].fetch_add(1, Relaxed);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
+                self.heap.store(crate::texheap::heap_of(&texture), Relaxed);
                 Some((texture, bytes))
             })
             .as_ref()
@@ -1961,6 +2030,13 @@ fn make_ahead() {
 fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Queue::default))
+}
+
+/// Whether an upload waits for the submission about to start ([`take`]): a
+/// pass over the texture heaps is put off for it (`crate::mips` `compact.rs`;
+/// Darner 6eeac56c, 2026-12-25).
+pub(crate) fn uploads_wait() -> bool {
+    with_queue(|q| !q.uploads.is_empty())
 }
 
 /// One event at a time: its registry decision, host texture and upload.

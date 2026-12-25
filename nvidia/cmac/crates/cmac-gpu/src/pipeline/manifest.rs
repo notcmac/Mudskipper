@@ -775,7 +775,11 @@ const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
 /// target and the copies leave for frame generation and the DLSS features, which look the kept textures go by,
 /// whether idle memory is trimmed by age, whether a refused allocation is tried again and whether the title's
 /// streaming pool grows. How much memory and when, no pipeline's description.
-const RUNTIME_ONLY_CARD_MEMORY: [&str; 7] = [
+/// Nor whether nearly empty texture heaps are packed (Darner bfa34126, `crate::mips` `compact.rs`, 2026-12-25):
+/// where a texture lies.
+const RUNTIME_ONLY_CARD_MEMORY: [&str; 9] = [
+    "CMAC_COMPACT_TEXTURES",
+    "CMAC_RESIDENCY_AS_WINDOWS",
     "CMAC_BUDGET_ZERO_UNKNOWN",
     "CMAC_FG_HEADROOM",
     "CMAC_FEATURE_RESERVE",
