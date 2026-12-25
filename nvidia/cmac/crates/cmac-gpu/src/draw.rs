@@ -6130,7 +6130,11 @@ impl State {
         if self.inherited != 0 && !compute {
             self.settle_inherited(list);
         }
-        if compute || crate::cardzones::draws_by_pipeline() {
+        // (2026-12-25, cut plan T2: by pass alone on an AMD card, a run of dispatches of one
+        // family in one phase takes one mark, `crate::cardzones::dispatches_by_family`.)
+        if compute && crate::cardzones::dispatches_by_family() {
+            crate::cardzones::own(list, crate::cardzones::family_mark(p));
+        } else if compute || crate::cardzones::draws_by_pipeline() {
             crate::cardzones::mark(list, selected.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());

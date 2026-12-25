@@ -312,6 +312,66 @@ pub(crate) fn draws_by_pipeline() -> bool {
     times() || sparse()
 }
 
+/// 2026-12-25, cut plan T2 (phase 11 K12a): whether a compute dispatch is marked by the
+/// family of its program ([`family_mark`]) and not by its pipeline, so that a run of
+/// dispatches of one family in one render phase takes one timestamp, not one a dispatch
+/// (the timer's own marks slowed the issue of phase 11's dispatches from 0.15-0.21 µs to
+/// 0.34-0.43 µs each in the captures). By pass alone (`CMAC_CARD_PASS_TIMES`, whose line
+/// sums dispatches by family anyway, `pass::named`), on an AMD card, not with the profiler
+/// or `CMAC_DRIVER_MARKERS` (a capture that names each program). On any other card, and in
+/// every other mode, the marks are as they were.
+#[inline]
+pub(crate) fn dispatches_by_family() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let on = match STATE.load(Ordering::Relaxed) {
+        0 => {
+            let on = by_family(pass::on(), times(), crate::hwinfo::amd_card(), cmac_tracy::ON);
+            if on {
+                tracing::info!(
+                    "card pass times (CMAC_CARD_PASS_TIMES): compute dispatches marked by family on this AMD card, one \
+                     timestamp a run of one family in one render phase (none with CMAC_DRIVER_MARKERS)"
+                );
+            }
+            STATE.store(1 + u8::from(on), Ordering::Relaxed);
+            on
+        }
+        state => state == 2,
+    };
+    on && !crate::host::driver_markers_on()
+}
+
+/// [`dispatches_by_family`] from what it is made of: the pass timer on, the sums by what ran
+/// off, an AMD card, no profiler's build.
+fn by_family(pass: bool, times: bool, amd: bool, profiler: bool) -> bool {
+    pass && !times && amd && !profiler
+}
+
+#[test]
+fn dispatches_go_by_family_only_by_pass_alone_on_an_amd_card() {
+    assert!(by_family(true, false, true, false));
+    // Another card maker's marks are as they were; so are the sums', the profiler's, and
+    // those of a run with no pass timer.
+    for (pass, times, amd, profiler) in [
+        (true, false, false, false),
+        (true, true, true, false),
+        (true, false, true, true),
+        (false, false, true, false),
+        (false, true, false, false),
+    ] {
+        assert!(!by_family(pass, times, amd, profiler), "{pass} {times} {amd} {profiler}");
+    }
+}
+
+/// The name a compute pipeline's dispatches are marked under with [`dispatches_by_family`]:
+/// its program's family (`compute: <family>`, or `compute: other programs`), which the pass
+/// line sums under the same group as a mark by the program. Found once a pipeline.
+pub(crate) fn family_mark(p: &crate::pipeline::host::HostPipeline) -> &'static str {
+    p.card_family.get_or_init(|| {
+        let hash: Option<&str> = p.stages.first().map(|s| &*s.shader.hash);
+        pass::family_mark(hash)
+    })
+}
+
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {

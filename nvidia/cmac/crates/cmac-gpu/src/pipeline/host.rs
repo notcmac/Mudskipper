@@ -974,6 +974,9 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// What its dispatches are marked under by pass on an AMD card
+    /// (`crate::cardzones::family_mark`, 2026-12-25): found at its first mark and kept.
+    pub(crate) card_family: std::sync::OnceLock<&'static str>,
     /// What the light estimate with ray tracing off follows of it
     /// (`crate::light::seen`), found at its first dispatch with rays off and
     /// kept. Added 2026-12-06 so the names in its container are searched
@@ -1783,6 +1786,7 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+                card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
             // (2026-12-18: or here already, with `CMAC_LIGHT_ROLE_AT_MAKE`.)
             light_role,
@@ -1921,6 +1925,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+                card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
             light_role: std::sync::OnceLock::new(),
             });
@@ -2118,6 +2123,7 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
             light_role: std::sync::OnceLock::new(),
             state: {

@@ -17,7 +17,8 @@
 //!   `crate::list::thin`'s phase word), then
 //! - draws: the size and count of the targets bound (`draws 1707x960, 4
 //!   targets and depth`); dispatches: a family of programs known by hash
-//!   ([`FAMILIES`]) or "other programs";
+//!   ([`FAMILIES`]) or "other programs" (on an AMD card since 2026-12-25 a
+//!   run of them takes one mark, [`family_mark`]: cut plan T2);
 //! - the layer's own stages under their own names ("layer: ..."), outside
 //!   any phase: DLSS and Ray Reconstruction, frame generation's copies, the
 //!   present's copy, ray-tracing structure builds, uploads, copies.
@@ -166,6 +167,29 @@ const FAMILIES: &[(&str, &[&str])] = &[
 /// The family ([`FAMILIES`]) of the compute program `hash`.
 fn family(hash: &str) -> Option<&'static str> {
     FAMILIES.iter().find(|(_, hashes)| hashes.contains(&hash)).map(|(name, _)| *name)
+}
+
+/// What the name of a mark of a run of dispatches by family starts with
+/// (`super::dispatches_by_family`, 2026-12-25, cut plan T2).
+const FAMILY_MARK: &str = "compute: ";
+
+/// The mark of the dispatches of programs in no family ([`family_mark`]).
+const OTHER_MARK: &str = "compute: other programs";
+
+/// The name a compute program of hash `hash` (none: a pipeline with no
+/// stage) is marked under by family (`super::family_mark`): `compute:
+/// <family>` or [`OTHER_MARK`]. [`named`] puts it in the same group as a
+/// mark by the program (`compute <hash>`) in the same phase, so the line's
+/// groups are the same either way; the file's kinds are the families then.
+pub(super) fn family_mark(hash: Option<&str>) -> &'static str {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        FAMILIES.iter().map(|(name, _)| &*Box::leak(format!("{FAMILY_MARK}{name}").into_boxed_str())).collect()
+    });
+    match hash.and_then(|h| FAMILIES.iter().position(|(_, hashes)| hashes.contains(&h))) {
+        Some(i) => names[i],
+        None => OTHER_MARK,
+    }
 }
 
 /// The hash of the compute program a mark's name is of: the sixteen hex
@@ -738,6 +762,31 @@ mod tests {
         }
         assert_eq!(family("0123456789abcdef"), None);
         assert_eq!(family(""), None);
+    }
+
+    /// Cut plan T2 (2026-12-25): a run of dispatches marked by family is summed in the same
+    /// group of the line as the same dispatches marked by program, in every phase; a program
+    /// of no family, and a pipeline with no stage, under the other programs.
+    #[test]
+    fn a_mark_by_family_is_in_the_group_of_its_programs_marks() {
+        let phase = Some("phase 11: scene, water");
+        for (name, hashes) in FAMILIES {
+            for hash in *hashes {
+                let mark = family_mark(Some(*hash));
+                assert_eq!(mark, format!("compute: {name}"));
+                // Kept: the same text, so the same mark key, every time.
+                assert!(std::ptr::eq(mark, family_mark(Some(*hash))));
+                assert_eq!(named(phase, mark).1, named(phase, &format!("compute {hash}")).1, "{hash}");
+                assert_eq!(named(None, mark).1, named(None, &format!("compute {hash}")).1, "{hash}");
+                assert_eq!(compute_hash(mark), None, "a family's name holds no program");
+            }
+        }
+        for other in [Some("0123456789abcdef"), Some(""), None] {
+            assert_eq!(family_mark(other), OTHER_MARK);
+        }
+        assert_eq!(named(phase, OTHER_MARK).1, named(phase, "compute 0123456789abcdef").1);
+        assert_eq!(named(phase, OTHER_MARK).1, named(phase, "dispatches").1);
+        assert_eq!(named(phase, OTHER_MARK).1, "phase 11: scene, water / compute: other programs");
     }
 
     #[test]
