@@ -220,9 +220,10 @@ pub use bitcode::opt::mesh_one_site::{
 // sign reaches no output, or whose operands cannot be -0, dropped by program
 // (`emit/bitcode/opt/zero_sign.rs`).
 pub use bitcode::opt::zero_sign::{
-    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    AMD_DEFAULT as ZERO_SIGN_AMD_DEFAULT, SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
     armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
-    switch as zero_sign_switch, totals as zero_sign_totals,
+    switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
+    parse_with_default as parse_zero_sign_with_default,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

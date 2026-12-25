@@ -598,9 +598,18 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::zero_sign_armed();
-    let what = zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch());
+    let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
+}
+
+/// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
+/// its AMD default list is what runs (`half_alu`, `zero_sign`).
+const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
+
+/// `what`, and where the switch is unset (`default`) that its list is the AMD default.
+fn by_default(what: String, default: bool) -> String {
+    if default { format!("{what}, the AMD default: {AMD_DEFAULT_WORDS}") } else { what }
 }
 
 /// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
@@ -648,6 +657,12 @@ fn the_zero_sign_meta_names_its_programs() {
         zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
         "on (1 programs: fd46520032208bed)"
     );
+    let default = cmac_shader::emit::parse_zero_sign_with_default(None);
+    assert_eq!(
+        by_default(zero_sign_switch_text(&default), true),
+        "on (1 programs: fd46520032208bed), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+    );
+    assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
 }
 
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
