@@ -1108,6 +1108,14 @@ impl Shader {
             && !self.outputs.is_empty() && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some());
         self.m.allow_fmad_contract = fast_fp || color;
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, the cut plan's X2 value form: an AMD host's f16 widens of a narrowing read
+        // the f32 made beside it, first of all, while the lowering's table names every value;
+        // nothing in a program `CMAC_AMD_HALF_VALUE` does not take, `bitcode::opt::half_value`.)
+        super::bitcode::opt::half_value::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin const-learn
         // (2026-12-23, the learning plan's C1: a learned-constant scope's dwords written in, before
         // the fold and the clean-up; nothing outside one, `bitcode::const_spec::substitute_scoped`.)

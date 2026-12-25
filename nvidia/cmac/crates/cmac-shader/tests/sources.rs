@@ -107,6 +107,8 @@ const NEW_WORK: &[&str] = &[
     "emit/bitcode/opt/zero_sign.rs",
     // (2026-12-25: native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`.)
     "emit/new_work/half_alu.rs",
+    // (2026-12-25: its value form, `CMAC_AMD_HALF_VALUE`, an AMD host's own switch.)
+    "emit/new_work/half_value.rs",
 ];
 
 #[test]

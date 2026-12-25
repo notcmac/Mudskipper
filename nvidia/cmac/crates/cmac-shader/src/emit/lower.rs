@@ -1342,6 +1342,10 @@ struct Lower<'a> {
     /// 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only): the sites of native 16-bit add,
     /// subtract and multiply ([`super::half_alu`]); `None` unless it takes the program.
     half_alu: Option<super::half_alu::HalfAluSites>,
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`, an AMD host only): each narrowing to nearest even
+    /// also makes its widen's f32 ([`super::bitcode::opt::half_value`]); false unless it takes
+    /// the program.
+    half_value: bool,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
 }
@@ -6686,6 +6690,7 @@ impl<'a> Lower<'a> {
             // cmac-key:sibling-begin
             // cmac-key:new-work-begin half-alu
             half_alu: super::half_alu::takes(super::by_hash::current_hash()).then(Default::default),
+            half_value: super::bitcode::opt::half_value::takes(super::by_hash::current_hash()),
             // cmac-key:new-work-end
             // cmac-key:sibling-end
         }
@@ -9122,8 +9127,56 @@ impl<'a> Lower<'a> {
         };
         let ops = (self.s.m.inst_count() - before) as u64;
         self.f16_sites.add(kind, exact, rtz, live, ops);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_VALUE`: beside a narrowing to nearest even, the f32 its
+        // widen gives, for `bitcode::opt::half_value`; an exact site's f32 is that f32 itself.)
+        if self.half_value && live && !rtz {
+            let value = if exact { f } else { self.half_value_of(f) };
+            self.s.m.half_values.push((r, value, exact));
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         r
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`). The f32 the widen of `f`'s f16 narrowing to nearest
+    /// even gives, but for a NaN, by f32 operations (`bitcode::opt::half_value::value_bits`, its
+    /// model): `(|f| + c) - c` with `c = 2^(e + 13)`, `e` `|f|`'s exponent held to -14..15, past
+    /// the largest half an infinity, the sign put back.
+    fn half_value_of(&mut self, f: V) -> V {
+        use super::bitcode::opt::half_value::{HIGH_EXP, LOW_EXP, MAX_HALF, SHIFT_EXP};
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let m = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, x, m);
+        let lo = k(self, LOW_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[e, lo]);
+        let hi = k(self, HIGH_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[e, hi]);
+        let shift = k(self, SHIFT_EXP);
+        let e = self.s.m.bin(c, Bin::Add, e, shift);
+        let step = self.as_float(e);
+        let a = self.as_float(a);
+        let up = self.s.m.bin(c, Bin::Add, a, step);
+        let r = self.s.m.bin(c, Bin::Sub, up, step);
+        let max = self.s.m.f32(MAX_HALF.to_bits());
+        let over = self.s.m.cmp(c, pred::OGT, r, max);
+        let inf = self.s.m.f32(0x7F80_0000);
+        let r = self.s.m.select(c, over, inf, r);
+        let r = self.as_int(r);
+        let m = k(self, 0x8000_0000);
+        let sign = self.s.m.bin(c, Bin::And, x, m);
+        let r = self.s.m.bin(c, Bin::Or, r, sign);
+        self.as_float(r)
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 
     /// [`Self::f16_emulated`]'s result by a shorter sequence of operations D3D fixes
     /// exactly (integers, bit casts, `Round_ne`/`Round_z` to an integer, `fptoui` of an
@@ -22121,6 +22174,44 @@ mod int_image_load_tests {
             v.validate(&mut copy).expect("the native half form validates");
             let mut copy = stock.clone();
             v.validate(&mut copy).expect("today's form validates");
+        }
+    }
+
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`): a narrowing read again by a 16-bit op is widened from
+    /// the value form, only with the switch on; off, or where every narrowing rounds toward zero,
+    /// the DXIL is byte for byte today's. The validator, where the SDK has it, takes the form.
+    #[test]
+    fn half_value_reads_the_value_form_only_where_it_is_taken() {
+        use super::super::bitcode::opt::half_value;
+        use super::super::f16native::{F16Native, with_mode};
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0 (each reads the last one's narrowed half)
+        let body = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2)];
+        let run = |switch: Switch, prelude: &[u32]| {
+            let _ = half_value::take_last();
+            let dxil = with_mode(F16Native::Live, || {
+                half_value::with_switch(switch, || lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), &body).dxil)
+            });
+            (dxil, half_value::take_last())
+        };
+        let (stock, none) = run(Switch::Off, &[]);
+        assert_eq!(none, None, "off: nothing done");
+        let (value, counts) = run(Switch::All, &[]);
+        let counts = counts.expect("taken");
+        assert!(counts.made >= 3 && counts.widens >= 2, "{counts:?}");
+        assert_ne!(value, stock);
+        let (other, none) = run(Switch::Programs(vec![0x17e7_3620_4a05_a105]), &[]);
+        assert!(none.is_none() && other == stock, "another program's list");
+        // s_round_mode 0xC (16-bit toward zero): no value form made, today's DXIL
+        let rtz = [0xBFA4_000C, 0xBF80_0007];
+        let (stock_rtz, _) = run(Switch::Off, &rtz);
+        let (kept, counts) = run(Switch::All, &rtz);
+        assert_eq!(counts.map(|c| (c.made, c.widens)), Some((0, 0)));
+        assert_eq!(kept, stock_rtz, "nothing taken: today's DXIL");
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            let mut copy = value.clone();
+            v.validate(&mut copy).expect("the value form validates");
         }
     }
     // cmac-key:new-work-end

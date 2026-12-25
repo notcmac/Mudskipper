@@ -685,6 +685,54 @@ fn the_zero_sign_meta_names_its_programs() {
     );
 }
 
+// ---- the translator's value form of an f16 narrowing (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's value form (`CMAC_AMD_HALF_VALUE`,
+/// `cmac_shader::emit`, the cut plan's X2) may be armed; each program it takes is logged and
+/// recorded ([`half_value`]). The meta `shader.half_value` says whether it is armed and for
+/// which programs (on an AMD card only; never armed on another).
+pub(crate) fn half_value_start(is_amd: bool) {
+    cmac_shader::emit::set_half_value_note(half_value);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::half_value_armed();
+    let what = half_alu_text(&cmac_shader::emit::half_value_switch(), Ok(armed));
+    tracing::info!(armed, switch = cmac_shader::emit::HALF_VALUE_SWITCH, "translator: f16 widens of a narrowing read its f32 value form: {what}");
+    bb::set_meta("shader.half_value", &what);
+}
+
+/// One program the value form took (`cmac_shader::emit::HalfValueNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::half_value`; its shape says whether any widen
+/// read one) and the meta `shader.half_value.counts` updated.
+fn half_value(n: &cmac_shader::emit::HalfValueNote) {
+    let (c, t) = (n.counts, n.totals);
+    let message = half_value_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), made = c.made, widens = c.widens, "translator half value: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"half_value", &[u8::from(c.widens > 0)]]);
+        bb::log_event(3, "cmac_shader::half_value", shape, &message);
+        bb::set_meta("shader.half_value.counts", &format!("programs {}, value forms {}, widens {}", t.programs, t.made, t.widens));
+    }
+}
+
+fn half_value_text(n: &cmac_shader::emit::HalfValueNote) -> String {
+    format!("program {:016x}: {} value forms made, {} widens read one", n.program, n.counts.made, n.counts.widens)
+}
+
+/// 2026-12-25. The value form's words name programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_half_value_words_name_programs() {
+    use cmac_shader::emit::{HalfValueCounts, HalfValueNote, HalfValueTotals};
+    let n = HalfValueNote {
+        program: 0x17e7_3620_4a05_a105,
+        counts: HalfValueCounts { made: 140, widens: 120 },
+        totals: HalfValueTotals { programs: 1, made: 140, widens: 120 },
+    };
+    assert_eq!(half_value_text(&n), "program 17e736204a05a105: 140 value forms made, 120 widens read one");
+}
+
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half

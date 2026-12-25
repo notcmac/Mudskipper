@@ -751,6 +751,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::ZeroSign, include_str!("emit/bitcode/opt/zero_sign.rs")),
     // (2026-12-25: native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`.)
     (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_alu.rs")),
+    // (2026-12-25: the value form of a narrowing only widened again, `CMAC_AMD_HALF_VALUE`.)
+    (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_value.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
