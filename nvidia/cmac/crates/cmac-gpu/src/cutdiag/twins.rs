@@ -130,19 +130,22 @@ fn noted(texture: usize, desc: (u64, u32, u32), kinds: (bool, bool), colour: boo
 
 /// `crate::host`'s `twin_copy` (`CMAC_CUT_DIAG` on): the copy of depth texture `depth` into its
 /// twin (`colour`) or out of it was recorded on `list` (or left out, `idle`). For a stencil twin,
-/// its buffer (which holds the stencil bytes the copy moved) is read back for a checksum.
+/// its buffer (which holds the stencil bytes the copy moved) is read back for a checksum where
+/// `read_back`: not for a copy in left out or a copy out drawn by SV_StencilRef (L-K6, `crate::twinfast`),
+/// which fill no buffer.
 pub(crate) fn copied(
     list: &crate::host::HostList,
     depth: &crate::resource::HostTexture,
     twin: &crate::resource::Twin,
     colour: bool,
     idle: bool,
+    read_back: bool,
 ) {
     use windows::core::Interface;
     // SAFETY: a plain query of a live texture.
     let d = unsafe { depth.texture.GetDesc() };
     let sum = match (&twin.through, idle) {
-        (Some(through), false) => {
+        (Some(through), false) if read_back => {
             // SAFETY: a plain query of a live buffer.
             let len = unsafe { through.GetDesc() }.Width;
             let slot: Sum = Arc::new(Mutex::new(None));
