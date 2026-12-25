@@ -4658,6 +4658,14 @@ event_kinds! {
     /// bit 4; high 32) and its presents (low 32); the second's the same; the paths seen (high 32)
     /// and the frames (low 32); all presents.
     CutPresent = 969, "cut_present", ["first_path", "second_path", "paths_frames", "presents"];
+    /// L-K6 of the cut plan (the CMAC engine's `twinfast`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_TWIN_CLEAN` or `CMAC_AMD_TWIN_STENCILREF`), each window (about 5 s): copies into a
+    /// stencil twin left out because the twin held the bytes (high 32) and kept (low 32); kept for
+    /// no copy out in the list, a layout that can write the depth texture, a command writing either
+    /// side, a depth bind (16 bits each, highest first); kept for an alias pool member taken into
+    /// use, a range; copies out drawn by SV_StencilRef, left to the buffer copies (16 bits each);
+    /// the frames (high 32) and the switches (bit 0 the clean flag, bit 1 SV_StencilRef).
+    TwinCut = 975, "twin_cut", ["skipped_kept", "kept_why", "alias_range_drawn_copied", "frames_switches"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

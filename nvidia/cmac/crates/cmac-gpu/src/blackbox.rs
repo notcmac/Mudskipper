@@ -310,6 +310,11 @@ pub(crate) fn note_cut_caps(stencil_ref: u64) {
     bb::event_with(bb::EventKind::CutCaps, 0, bb::StrId::NONE, [stencil_ref, 0, 0, 0]);
 }
 
+/// `crate::twinfast`'s window (L-K6, `CMAC_AMD_TWIN_CLEAN` / `CMAC_AMD_TWIN_STENCILREF`; `twin_cut`, 975).
+pub(crate) fn note_twin_cut(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::TwinCut, 0, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
 pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);

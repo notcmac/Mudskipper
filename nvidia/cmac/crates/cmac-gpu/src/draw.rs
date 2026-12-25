@@ -5322,6 +5322,9 @@ impl State {
             self.depth_state = depth_state(texture, dd.as_ref());
             // (2026-12-25, `CMAC_CUT_DIAG`: a depth texture with a twin bound, L-K6.)
             crate::cutdiag::twins::depth_used(texture.as_raw() as usize, self.depth_state == DEPTH_WRITE, false);
+            // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: any depth bind, read-only or not, makes a stencil
+            // twin of it dirty.)
+            list.twin_bound(texture.as_raw() as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))
