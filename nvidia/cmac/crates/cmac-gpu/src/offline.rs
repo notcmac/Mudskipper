@@ -124,6 +124,14 @@ pub fn translation(container: &[u8], hash: &str) -> Result<Translation, String> 
     Ok(Translation { shader, stage, replaced })
 }
 
+/// 2026-12-25. The quad mask variant of a pixel program's translation, as a run's pipeline
+/// worker makes it for a draw (`lmb081::host_shader_quad_masked`; in play every pixel draw runs
+/// this form, the cut diagnostics found): what a run's `CMAC_SHADER_SAVE` writes as
+/// `<hash>.pixel.quad.dxil`.
+pub fn quad_translation(container: &[u8]) -> Result<cmac_shader::emit::HostShader, String> {
+    crate::lmb081::host_shader_quad_masked(container)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

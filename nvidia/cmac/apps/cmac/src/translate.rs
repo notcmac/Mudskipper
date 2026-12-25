@@ -580,6 +580,15 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
     {
         t.saved[1] += 1;
     }
+    // (2026-12-25: a pixel program's quad mask variant too, `<hash>.pixel.quad.dxil`, the form
+    // every pixel draw runs in play)
+    if made.stage == "pixel" {
+        match cmac_gpu::offline::quad_translation(bytes) {
+            Ok(quad) if write("quad.dxil", &quad.dxil).is_ok() => {}
+            Ok(_) => t.fail("--save: a quad variant not written".into(), example),
+            Err(e) => t.fail(format!("quad variant: {e}"), example),
+        }
+    }
     if t.list && made.stage == "mesh"
         && let Some(s) = cmac_gpu::meshsites::of_container(&made.shader.dxil)
     {
