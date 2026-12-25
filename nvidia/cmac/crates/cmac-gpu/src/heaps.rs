@@ -111,19 +111,32 @@ fn fixed_tile_heaps_on() -> bool {
 /// (`crate::pieces::geometry_sizing`). From vodka (skuza-oss/vodka,
 /// GPL-3.0-or-later) v0.9.0, commit a9d7e41, `crates/larp-gpu/src/heaps.rs`
 /// (2026-12-22).
+///
+/// 2026-12-25: up to a budget of 12 GiB, 10 before. A player's 12 GB card has
+/// a budget of 10.3 GB; its streamed geometry grew from 1.05 to 2.35 GB in 40
+/// minutes, in chunks of 4 MiB, each held whole by the last piece in it.
 pub(crate) fn geometry_tight(dedicated: u64) -> bool {
     if crate::cardmem::figures().is_some() {
-        crate::cardmem::tight_budget()
+        crate::cardmem::budget_under(12 << 30)
     } else {
-        dedicated != 0 && dedicated < 10 << 30
+        dedicated != 0 && dedicated < 13 << 30
     }
 }
 
 /// A heap's size for [`Kind::CardGeometryTiles`]: four chunks where the card
 /// has little room, eight elsewhere (8 MiB of 2 MiB chunks, 32 MiB of 4 MiB
 /// ones). Vodka v0.9.0, a9d7e41.
-fn geometry_heap_size(chunk: u64, tight: bool) -> u64 {
-    chunk * if tight { 4 } else { 8 }
+///
+/// `near` the budget one chunk, so that each heap goes back with its chunk;
+/// the larger ones made before are filled first and go as they empty. From
+/// Darner (tyr0nsur/Darner, GPL-3.0-or-later) 2985d174, 2026-12-25.
+fn geometry_heap_size(chunk: u64, tight: bool, near: bool) -> u64 {
+    chunk
+        * match (near, tight) {
+            (true, _) => 1,
+            (false, true) => 4,
+            (false, false) => 8,
+        }
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -175,7 +188,8 @@ fn heap_size_of(kind: Kind) -> u64 {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
         Kind::CardGeometryTiles => {
             let (chunk, tight) = crate::pieces::geometry_sizing();
-            geometry_heap_size(chunk, tight)
+            // ([`HEAP`] more: so much may be made ahead and at once.)
+            geometry_heap_size(chunk, tight, crate::cardmem::near_target(HEAP))
         }
         Kind::CardMapped => MAPPED_HEAP,
         _ => HEAP,
@@ -406,18 +420,23 @@ enum HeapRequest<T> {
 /// free bytes or more is not searched. From vodka (skuza-oss/vodka,
 /// GPL-3.0-or-later) v0.9.0, commit f154032 (2026-12-22); the same heap as
 /// the search of every heap it replaces.
+///
+/// An empty heap comes last whatever its size: the streamed geometry's are of
+/// two sizes, and a small empty one has fewer free bytes than a large one in
+/// use (Darner 2985d174, 2026-12-25; no change where all are of one size).
 fn fullest_fit<T>(heaps: &[Option<Heap<T>>], len: u64) -> Option<(usize, u64, u64)> {
     let mut best = None;
-    let mut least_free = u64::MAX;
+    let mut least_free = (true, u64::MAX);
     for (i, heap) in heaps.iter().enumerate() {
         let Some(h) = heap else { continue };
-        if best.is_some() && h.free.bytes >= least_free {
+        let free = (h.empty(), h.free.bytes);
+        if best.is_some() && free >= least_free {
             continue;
         }
         if let Some((at, n)) = h.free.fit(len) {
             best = Some((i, at, n));
-            least_free = h.free.bytes;
-            if least_free == len {
+            least_free = free;
+            if least_free == (false, len) {
                 break;
             }
         }
@@ -584,14 +603,24 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
         if kind == Kind::Card as usize && h.empty() {
             h.empty_since = Some(crate::host::now_ms());
         }
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
-            pool.heaps[heap].take()
-        } else {
-            None
-        }
+        spare_to_release(&pool.heaps, heap).and_then(|i| pool.heaps[i].take())
     };
     release(kind, released);
+}
+
+/// The heap to release after a piece of heap `heap` came back: none while that
+/// one has pieces or is the only empty one (the kind's spare), else it, or the
+/// other empty one where that is larger (the streamed geometry's heaps are of
+/// two sizes: the small spare stays; 2026-12-25, after Darner 2985d174's
+/// `sweep_pick_bytes`).
+fn spare_to_release<T>(heaps: &[Option<Heap<T>>], heap: usize) -> Option<usize> {
+    let size = heaps[heap].as_ref().filter(|h| h.empty())?.size;
+    let other = heaps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| h.as_ref().filter(|h| i != heap && h.empty()).map(|h| (h.size, i)))
+        .max()?;
+    Some(if other.0 > size { other.1 } else { heap })
 }
 
 /// A heap taken out of its pool, released: dropped outside the lock (the
@@ -1051,10 +1080,12 @@ pub(crate) struct Room {
 
 pub(crate) fn rooms(device: &ID3D12Device) -> [Room; KINDS] {
     let small = small_card_heaps(device);
+    // (Before the lock: the geometry's asks the card's figures, 2026-12-25.)
+    let sizes: [u64; KINDS] = std::array::from_fn(|i| heap_size_of(Kind::of_index(i)));
     let pools = pools();
     std::array::from_fn(|i| {
         let kind = Kind::of_index(i);
-        let size = if small && kind == Kind::Card { SMALL_CARD_HEAP } else { heap_size_of(kind) };
+        let size = if small && kind == Kind::Card { SMALL_CARD_HEAP } else { sizes[i] };
         Room {
             kind,
             on_card: kind.on_card(),
@@ -1374,14 +1405,17 @@ mod tests {
     fn geometry_chunks_have_heaps_of_their_own() {
         use crate::hostmem::Pool::{Geometry, RayTracing};
         use crate::pieces::{CHUNK_NORMAL, CHUNK_TIGHT};
-        assert_eq!(geometry_heap_size(CHUNK_TIGHT, true), 8 << 20);
-        assert_eq!(geometry_heap_size(CHUNK_NORMAL, false), 32 << 20);
+        assert_eq!(geometry_heap_size(CHUNK_TIGHT, true, false), 8 << 20);
+        assert_eq!(geometry_heap_size(CHUNK_NORMAL, false, false), 32 << 20);
+        // Near the card's budget each chunk has a heap of its own.
+        assert_eq!(geometry_heap_size(CHUNK_TIGHT, true, true), CHUNK_TIGHT);
+        assert_eq!(geometry_heap_size(CHUNK_NORMAL, false, true), CHUNK_NORMAL);
         assert!(Kind::CardGeometryTiles.on_card());
         assert!(matches!(Kind::CardGeometryTiles.place(), crate::hostmem::Place::Card));
         for chunk in [1 << 20, CHUNK_TIGHT, CHUNK_NORMAL] {
             assert_eq!(geometry_kind(Kind::Card, Geometry, chunk, chunk), Kind::CardGeometryTiles);
-            for tight in [false, true] {
-                let size = geometry_heap_size(chunk, tight);
+            for (tight, near) in [(false, false), (true, false), (false, true), (true, true)] {
+                let size = geometry_heap_size(chunk, tight, near);
                 assert!(size <= MOST && size.is_multiple_of(STEP) && size.is_multiple_of(chunk));
             }
             assert_eq!(geometry_kind(Kind::Upload, Geometry, chunk, chunk), Kind::Upload);
@@ -1392,8 +1426,33 @@ mod tests {
         }
         // By the card's own memory where the system gives no budget.
         if crate::cardmem::figures().is_none() {
-            assert!(geometry_tight(8 << 30) && !geometry_tight(10 << 30) && !geometry_tight(0));
+            // (12 GB cards too since 2026-12-25, 16 GB ones not.)
+            assert!(geometry_tight(8 << 30) && geometry_tight(12 << 30) && !geometry_tight(16 << 30) && !geometry_tight(0));
         }
+    }
+
+    /// 2026-12-25, after Darner 2985d174: heaps of two sizes in one pool.
+    #[test]
+    fn an_empty_heap_is_cut_last_and_the_larger_empty_one_goes() {
+        let heap = |size: u64, free: &[(u64, u64)]| {
+            Some(Heap {
+                heap: 0u8,
+                size,
+                free: Free { pieces: free.iter().copied().collect(), bytes: free.iter().map(|e| e.1).sum() },
+                empty_since: None,
+            })
+        };
+        let heaps = [heap(4, &[(0, 4)]), heap(32, &[]), heap(32, &[(8, 4), (16, 16)])];
+        assert_eq!(fullest_fit(&heaps, 4), Some((2, 8, 4)), "the one in use, though it has more free");
+        assert_eq!(fullest_fit(&heaps[..2], 4), Some((0, 0, 4)));
+        // Nothing goes while the heap has pieces or is the only empty one.
+        assert_eq!(spare_to_release(&heaps, 2), None);
+        assert_eq!(spare_to_release(&heaps, 0), None);
+        // Of two empty ones the larger goes, of equals the one just emptied.
+        let two = [heap(4, &[(0, 4)]), heap(32, &[(0, 32)]), None, heap(4, &[(0, 4)])];
+        assert_eq!(spare_to_release(&two, 0), Some(1));
+        assert_eq!(spare_to_release(&two, 1), Some(1));
+        assert_eq!(spare_to_release(&[heap(4, &[(0, 4)]), heap(4, &[(0, 4)])], 1), Some(1));
     }
 
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, f154032

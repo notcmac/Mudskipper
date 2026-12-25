@@ -28,6 +28,8 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .file("d3d12ma/test_shim.cpp")
         .warnings(false)
+        // `shim.cpp` catches what its counts of the pieces may throw (2026-12-25).
+        .flag_if_supported("/EHsc")
         .compile("cmac_d3d12ma");
     // The guard around the driver's compiler (`src/pipeline/seh.rs`, `CMAC_COMPILER_SEH`): plain
     // C, for MSVC's `__try`/`__except`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later)

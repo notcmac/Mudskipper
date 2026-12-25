@@ -688,8 +688,9 @@ fn make(capacity: u64) -> Option<ID3D12Heap> {
     // At the committed shader-writable buffers' priority, with `CMAC_RESIDENCY_PLACED_HEAPS=1`
     // (`crate::residency::placed_heaps`, off by default). From LarpCity (larpcity/larp, GPL-3.0)
     // #3288 cfd3e7c4 (2026-12-12, round 8).
+    // (After every target since 2026-12-25: `crate::residency::copies_heap`.)
     if crate::residency::placed_heaps() {
-        crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Elevated);
+        crate::residency::set_heap(&host.device, &heap, crate::residency::copies_heap());
     }
     crate::host::name(&heap, || "host copies of memory the GPU owns".to_owned());
     tracing::debug!(

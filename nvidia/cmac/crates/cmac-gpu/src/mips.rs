@@ -511,6 +511,8 @@ struct Mips {
     /// By the address of their bytes.
     buffers: BTreeMap<usize, Buffer>,
     store: Store,
+    /// When nearly empty texture heaps are looked at again (`compact.rs`, 2026-12-25).
+    compaction: compact::Compaction,
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
@@ -1276,6 +1278,11 @@ mod repair_tests;
 // The kept textures the trimmer by age lets go (LARP More Better v0.8.1, 2026-12-22).
 mod trimmed;
 pub(crate) use trimmed::{trim_let_go, trim_offer};
+// Nearly empty texture heaps, packed (Darner bfa34126, 6eeac56c, 2026-12-25).
+mod compact;
+#[cfg(test)]
+mod compact_tests;
+pub(crate) use compact::minute as heaps_minute;
 
 /// A change's detiled pieces: one mask per slice, a bit for each level
 /// (layouts have at most 16 levels; a volume uses slice 0). From vodka
@@ -2292,6 +2299,29 @@ impl Store {
         self.leave(name, frame).map(|s| s.bytes)
     }
 
+    /// The kept textures that lie in `heaps` leave the store (`compact.rs`;
+    /// Darner bfa34126, 2026-12-25, and the next with it).
+    fn drop_from(&mut self, frame: u64, heaps: &[u64]) {
+        let there: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, name)| self.by_name.get(name).is_some_and(|s| heaps.contains(&s.hosted.heap())))
+            .map(|(&since, _)| since)
+            .collect();
+        for since in there {
+            if let Some(name) = self.kept.remove(&since) {
+                self.leave(name, frame);
+            }
+        }
+    }
+
+    /// Takes the heaps that hold a kept texture out of `heaps`.
+    fn leave_kept(&self, heaps: &mut Vec<u64>) {
+        let with: BTreeSet<u64> =
+            self.kept.values().filter_map(|name| self.by_name.get(name)).map(|s| s.hosted.heap()).collect();
+        heaps.retain(|heap| !with.contains(heap));
+    }
+
     /// Kept texture `name`, out of [`Store::kept`] already, leaves the store
     /// (counted). (Out of [`Store::drop_oldest`] for `trimmed.rs`, 2026-12-22.)
     fn leave(&mut self, name: Name, frame: u64) -> Option<Stored> {
@@ -2318,8 +2348,16 @@ impl Store {
 /// levels with its memory full (cmac's ceiling there: 300 MB), and the user
 /// asked for cmac's own where nothing speaks against it. Mudskipper keeps no
 /// mip levels, so it has no twin.
+///
+/// Under a target of 6 GiB it is a forty-eighth, 64 to 128 MiB, so that levels nobody uses do not crowd a
+/// 6 GB card. From Darner 5353ce58 (GPL-3.0-or-later), 2026-12-25.
 fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
-    cap.or_else(|| ceiling.then(|| (target / 24).clamp(128 << 20, 512 << 20)))
+    cap.or_else(|| {
+        ceiling.then(|| match target {
+            t if t < 6 << 30 => (t / 48).clamp(64 << 20, 128 << 20),
+            t => (t / 24).clamp(128 << 20, 512 << 20),
+        })
+    })
 }
 
 /// `CMAC_MIPS_PRECREATE` (on unless `0`, `off`, `false` or `no`): the host texture of a mip handle or a
@@ -2456,7 +2494,9 @@ mod kept_limit_tests {
     #[test]
     fn the_ceiling_is_asked_for_and_scales_with_the_target() {
         assert_eq!(kept_limit(7680 << 20, None, false), None);
-        assert_eq!(kept_limit(0, None, true), Some(128 << 20));
+        assert_eq!(kept_limit(0, None, true), Some(64 << 20));
+        assert_eq!(kept_limit(4006 << 20, None, true), Some((4006 << 20) / 48));
+        assert_eq!(kept_limit(6 << 30, None, true), Some(256 << 20));
         assert_eq!(kept_limit(7680 << 20, None, true), Some(320 << 20));
         assert_eq!(kept_limit(u64::MAX, None, true), Some(512 << 20));
         assert_eq!(kept_limit(7680 << 20, Some(0), false), Some(0));
@@ -2485,6 +2525,9 @@ pub(crate) fn submission() {
     if SUBMISSION_TRIMMED.load(Relaxed) <= crate::frame::current() {
         trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, crate::frame::current, Store::trim);
     }
+    // And a pass over the nearly empty texture heaps when one is due
+    // (`CMAC_COMPACT_TEXTURES`, 2026-12-25).
+    compact::submission();
 }
 
 fn trim_store_for_submission(
@@ -2631,6 +2674,10 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    /// The texture it showed until the drain has sent the copy of it that it
+    /// shows now (`compact.rs` `show_moved`): where [`level_image`] reads its
+    /// levels meanwhile (Darner bfa34126, 2026-12-25).
+    moved_from: Option<Arc<Hosted>>,
 }
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
@@ -2698,7 +2745,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         next_change: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
-        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
+        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false, moved_from: None })),
     };
     let mut ops = Vec::new();
     match (&shape, &hosted) {
@@ -2997,6 +3044,7 @@ pub(crate) fn sent(handle: u64) {
             && let Some(l) = r.loaded.as_mut()
         {
             l.unsent = None;
+            l.moved_from = None;
             l.sent = true;
         }
     });
@@ -3054,7 +3102,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 }
                 Some(Got::Upload(u.buffer.clone(), u.base, plan))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => Some(Got::Card(l.moved_from.clone().unwrap_or(hosted), plan)),
             None => {
                 premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"));
                 None

@@ -582,6 +582,13 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     if minute && let Some(l) = crate::pager::minute() {
         tracing::info!("{l}");
     }
+    // And the space inside the streamed textures' heaps and the streamed
+    // geometry's chunks: what is stranded, and what was packed. 2026-12-25.
+    if minute {
+        for l in [crate::mips::heaps_minute(), crate::pieces::minute()].into_iter().flatten() {
+            tracing::info!("{l}");
+        }
+    }
     // And what is made ahead of need (`crate::madeahead`: the copy slabs, the
     // buffers made ahead, the card pool): in use, free, refused. 2026-12-22.
     if minute {

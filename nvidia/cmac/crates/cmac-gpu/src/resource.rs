@@ -3026,7 +3026,7 @@ fn host_texture(
                     Some(h) => crate::hostmem::heap(crate::hostmem::Pool::Textures, h),
                     None => crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t),
                 }
-                if let Some(priority) = crate::residency::for_texture_flags(d.flags) {
+                if let Some(priority) = crate::residency::for_texture_flags(d.flags, crate::residency::as_windows()) {
                     match &own_heap {
                         Some(h) => crate::residency::set_heap(&host.device, h, priority),
                         None => crate::residency::set_resource(&host.device, &t, priority),

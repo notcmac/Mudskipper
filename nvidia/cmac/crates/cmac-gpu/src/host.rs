@@ -27456,7 +27456,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        crate::residency::set_heap(&self.device, &heap, crate::residency::written_heap());
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
@@ -27490,7 +27490,7 @@ impl Host {
             Some(heap) => {
                 crate::hostmem::heap(pool, &heap);
                 // As the shader-writable buffers placed in it would be, committed.
-                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+                crate::residency::set_heap(&self.device, &heap, crate::residency::written_heap());
                 Some(heap)
             }
             None => {

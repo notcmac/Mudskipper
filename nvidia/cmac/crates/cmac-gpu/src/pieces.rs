@@ -462,6 +462,66 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How full chunks are, for [`minute`]: the chunks with anything in them, by
+/// the quarter of their units used (the last: over three quarters), and the
+/// units used in all.
+fn chunks_by_use(space: &Space, by: &mut [u64; 4], units: &mut u64) {
+    for c in 0..space.chunk_used.len() {
+        let (used, cap) = (space.chunk_used[c], space.chunk_cap(c));
+        if used == 0 || cap == 0 {
+            continue;
+        }
+        by[((used - 1) as usize * 4 / cap as usize).min(3)] += 1;
+        *units += u64::from(used);
+    }
+}
+
+/// The line of each minute of the session watch for the streamed geometry:
+/// the pieces, what they take, what of it only waits for the card, and how
+/// full the chunks with memory are, so that a log tells a title that streams
+/// more from space lost between pieces. `None` with no piece made. (Ours,
+/// 2026-12-25: on a player's 12 GB card the geometry grew from 1.05 to
+/// 2.35 GB in 40 minutes, and nothing said which it was.)
+pub(crate) fn minute() -> Option<String> {
+    let (chunk, _) = geometry_sizing();
+    let g = state();
+    let s = g.as_ref()?;
+    let (mut by, mut units, mut own, mut large) = ([0u64; 4], 0u64, 0u64, 0u64);
+    for b in s.buffers.values() {
+        match &b.space {
+            Some(space) => {
+                large += 1;
+                chunks_by_use(space, &mut by, &mut units);
+            }
+            None => own += 1,
+        }
+    }
+    let resting: u64 = s.resting.iter().map(|(_, r)| if let Rest::Units(_, _, n, _) = r { u64::from(*n) } else { 0 }).sum();
+    let (pieces, waiting) = (s.pieces.len(), s.resting.len());
+    drop(g);
+    let (held, mapped) = crate::sparse::held(crate::sparse::Class::Geometry);
+    let [heaps, _, free, _] = crate::heaps::kind_figures(crate::heaps::Kind::CardGeometryTiles);
+    let mb = |b: u64| b >> 20;
+    let used = units * UNIT;
+    Some(format!(
+        "streamed geometry: {pieces} pieces, {} MB in {large} large buffers ({} MB of it in {waiting} released pieces that wait \
+         for the card), {own} buffers of one piece; {} chunks of {} MB with something in them, {} at most a quarter full, {} a \
+         half, {} three quarters, {} more; memory on the card for them {} MB ({mapped} chunks mapped), so {} MB of it holds \
+         nothing; {heaps} heaps with {} MB more free",
+        mb(used),
+        mb(resting * UNIT),
+        by.iter().sum::<u64>(),
+        chunk >> 20,
+        by[0],
+        by[1],
+        by[2],
+        by[3],
+        mb(held),
+        mb(held.saturating_sub(used)),
+        mb(free),
+    ))
+}
+
 /// The host copy object of each slot (an own buffer's in each of its
 /// slots), read at every bind without the state's lock.
 static SHADOWS: RwLock<Vec<Option<Arc<Shadow>>>> = RwLock::new(Vec::new());

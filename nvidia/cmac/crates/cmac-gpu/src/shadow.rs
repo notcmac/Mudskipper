@@ -352,6 +352,19 @@ fn card_memory() -> u64 {
         .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64))
 }
 
+/// The most bytes of copies on a card of `card` bytes of its own memory, if that is a small one: 256 MB up to
+/// 6.5 GB, 512 MB up to 8.5 GB. At 1 GB the copies took some 780 MB for good while the world was first loaded,
+/// which such a card has no room for beside the textures and the geometry; the others stay in the PC's memory.
+/// From Darner 5353ce58 (GPL-3.0-or-later), 2026-12-25.
+fn small_card_most(card: u64) -> Option<u64> {
+    match card >> 20 {
+        0 => None,
+        ..=6656 => Some(256 << 20),
+        ..=8704 => Some(512 << 20),
+        _ => None,
+    }
+}
+
 /// The smallest title buffer whose copy goes to the card's memory and the
 /// most bytes of such copies, by the card (engine exchange §4.8, ported
 /// from Mudskipper's limits by card; read once the host is up):
@@ -365,6 +378,9 @@ fn card_memory() -> u64 {
 /// - `CMAC_CARD_BUFFERS_MB=<n>` and `CMAC_CARD_BUFFERS_LEAST_KB=<n>` (64
 ///   or more) name either outright, over the above.
 ///
+/// Whichever of the first two holds, a card of 6 GB takes 256 MB of copies at most and one of 8 GB 512 MB
+/// ([`small_card_most`]).
+///
 /// The layer's budget still decides each copy (`crate::cardmem::may_place`,
 /// four fifths of it).
 fn card_limits() -> (u64, u64) {
@@ -376,10 +392,10 @@ fn card_limits() -> (u64, u64) {
     // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
     let scaled = std::env::var("CMAC_CARD_BUFFERS").ok().is_none_or(|v| v.trim().eq_ignore_ascii_case("scaled"));
     let (most_mb, least_kb) = (number("CMAC_CARD_BUFFERS_MB"), number("CMAC_CARD_BUFFERS_LEAST_KB"));
-    if !scaled && most_mb.is_none() && least_kb.is_none() {
+    let card = card_memory();
+    if !scaled && most_mb.is_none() && least_kb.is_none() && card != 0 && small_card_most(card).is_none() {
         return *LIMITS.get_or_init(|| (CARD_LEAST, CARD_MOST));
     }
-    let card = card_memory();
     if card == 0 && most_mb.is_none() {
         // The host is not up: the defaults until it is.
         return (CARD_LEAST, CARD_MOST);
@@ -389,7 +405,7 @@ fn card_limits() -> (u64, u64) {
         Some(mb) => mb.max(1) << 20,
         None if scaled && gb >= 20 => 8192 << 20,
         None if scaled && gb >= 12 => 2048 << 20,
-        None => CARD_MOST,
+        None => small_card_most(card).unwrap_or(CARD_MOST),
     };
     let least = least_kb.map_or(CARD_LEAST, |kb| kb.max(64) << 10);
     *LIMITS.get_or_init(|| {
@@ -9022,6 +9038,19 @@ mod scratch_tests {
 ///
 /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
 /// `shadow.rs`, 2026-12-22.
+#[cfg(test)]
+mod small_card_tests {
+    use super::small_card_most;
+
+    #[test]
+    fn copies_on_the_card_are_fewer_on_a_small_card() {
+        let most = |mb: u64| small_card_most(mb << 20).map(|b| b >> 20);
+        assert_eq!([most(0), most(4096), most(5955), most(6144)], [None, Some(256), Some(256), Some(256)]);
+        assert_eq!([most(7956), most(8192)], [Some(512); 2]);
+        assert_eq!([most(10240), most(12282), most(16303), most(24564)], [None; 4]);
+    }
+}
+
 #[cfg(test)]
 mod close_upload_tests {
     use super::*;
