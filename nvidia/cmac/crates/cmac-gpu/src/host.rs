@@ -5617,6 +5617,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25. An AMD card: the translator's signed-zero fix-ups dropped where exact
         // (`CMAC_AMD_ZERO_SIGN`, off unless the switch names programs), logged per program.
         crate::blackbox::zero_sign_start(is_amd);
+        // 2026-12-25. An AMD card: the translator's guarded-write selects by program
+        // (`CMAC_AMD_GUARD_SELECTS`, off unless the switch names programs), logged per program.
+        crate::blackbox::guard_sel_start(is_amd);
         // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
         // shader operations said to the translator with the vendor, before any translation is
         // keyed (`None`, the query failing, refuses the native half form); then logged and put
