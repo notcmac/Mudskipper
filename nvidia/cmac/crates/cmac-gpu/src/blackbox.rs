@@ -481,6 +481,83 @@ fn the_vote_fold_meta_names_its_programs() {
     );
 }
 
+// ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card with native 16-bit operations the translator's native half
+/// form (`CMAC_AMD_HALF_ALU`, `cmac_shader::emit::half_alu`) may be armed; each program it takes
+/// is logged and recorded ([`half_alu`]). The meta `shader.half_alu` says whether it is armed,
+/// for which programs, or why it is refused (with the switch on). Nothing on another card with
+/// the switch off.
+pub(crate) fn half_alu_start(is_amd: bool) {
+    cmac_shader::emit::set_half_alu_note(half_alu);
+    let switch = cmac_shader::emit::half_alu_switch();
+    if !is_amd && switch == cmac_shader::emit::HalfAluSwitch::Off {
+        return;
+    }
+    let what = half_alu_text(&switch, cmac_shader::emit::half_alu_state());
+    let armed = cmac_shader::emit::half_alu_armed();
+    if armed || switch == cmac_shader::emit::HalfAluSwitch::Off {
+        tracing::info!(armed, switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    } else {
+        tracing::warn!(switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    }
+    bb::set_meta("shader.half_alu", &what);
+}
+
+/// The meta's words: `off`, `on (every program)`, `on (N programs: ...)`, or `refused: <why>
+/// (switch: ...)`.
+fn half_alu_text(s: &cmac_shader::emit::HalfAluSwitch, state: Result<bool, cmac_shader::emit::HalfAluRefusal>) -> String {
+    use cmac_shader::emit::HalfAluSwitch as S;
+    let switch = match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    };
+    match state {
+        Err(why) => format!("refused: {} (switch {switch})", why.text()),
+        Ok(_) => switch,
+    }
+}
+
+/// One program the native half form took (`cmac_shader::emit::HalfAluNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::half_alu`; its shape says whether any site went
+/// native) and the meta `shader.half_alu.counts` (`programs N, native N, kept N`) updated.
+fn half_alu(n: &cmac_shader::emit::HalfAluNote) {
+    let c = n.counts;
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} native half sites ({}), {} kept on the f32 form ({})",
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
+    tracing::info!(program, native = n.sites.native_total(), kept = n.sites.kept_total(), "translator half alu: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"half_alu", &[u8::from(n.sites.native_total() > 0)]]);
+        bb::log_event(3, "cmac_shader::half_alu", shape, &message);
+        bb::set_meta("shader.half_alu.counts", &format!("programs {}, native {}, kept {}", c.programs, c.native, c.kept));
+    }
+}
+
+/// 2026-12-25. The native half form's meta names its programs, or why it is refused.
+#[cfg(test)]
+#[test]
+fn the_half_alu_meta_names_its_programs_or_its_refusal() {
+    use cmac_shader::emit::{HalfAluRefusal as R, HalfAluSwitch as S};
+    assert_eq!(half_alu_text(&S::Off, Ok(false)), "off");
+    assert_eq!(half_alu_text(&S::All, Ok(true)), "on (every program)");
+    let list = cmac_shader::emit::parse_half_alu(Some("59b1ba494f18c894"));
+    assert_eq!(half_alu_text(&list, Ok(true)), "on (1 programs: 59b1ba494f18c894)");
+    assert_eq!(
+        half_alu_text(&list, Err(R::No16BitOps)),
+        "refused: the device has no native 16-bit shader operations (switch on (1 programs: 59b1ba494f18c894))"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,

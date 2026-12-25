@@ -5611,6 +5611,12 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-23. An AMD card: the translator's wave-vote fold (`CMAC_VOTE_FOLD`, off unless
         // the switch names it), logged and put in the black box per program.
         crate::blackbox::vote_fold_start(is_amd);
+        // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
+        // shader operations said to the translator with the vendor, before any translation is
+        // keyed (`None`, the query failing, refuses the native half form); then logged and put
+        // in the black box per program.
+        cmac_shader::emit::set_host_native_16bit(native_16bit_supported(&device));
+        crate::blackbox::half_alu_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");

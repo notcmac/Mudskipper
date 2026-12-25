@@ -541,6 +541,14 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
         let c = emit::vote_fold_counts();
         println!("vote fold    {} programs looked at, {} wave votes, {} folded (CMAC_VOTE_FOLD)", c.programs, c.votes, c.folded);
     }
+    match emit::half_alu_state() {
+        Ok(true) => {
+            let c = emit::half_alu_counts();
+            println!("half alu     {} programs, {} native half sites, {} kept on the f32 form (CMAC_AMD_HALF_ALU)", c.programs, c.native, c.kept);
+        }
+        Err(why) => println!("half alu     refused: {} (CMAC_AMD_HALF_ALU)", why.text()),
+        Ok(false) => {}
+    }
     if let Some(summary) = emit::f16_native_summary() {
         println!("{summary}");
         if list {
@@ -1197,4 +1205,17 @@ mod host_max_wave_tests {
             assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
         }
     }
+}
+
+/// 2026-12-25. One program `CMAC_AMD_HALF_ALU` took, as its latest lowering made it (the
+/// translator's note, `cmac_shader::emit::set_half_alu_note`).
+pub(crate) fn half_alu_line(n: &cmac_shader::emit::HalfAluNote) {
+    println!(
+        "half alu     {:016x}: {} native ({}), {} kept ({})",
+        n.program,
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
 }
