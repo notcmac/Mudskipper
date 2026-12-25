@@ -944,6 +944,12 @@ fn rules_digest_with_scoped(
     // digest alone; nothing for any other program, `emit::half_alu::feed`.)
     any |= super::half_alu::feed(h, &mut f);
     // cmac-key:new-work-end
+    // cmac-key:new-work-begin keys
+    // (2026-12-25, cut plan X6, `CMAC_AMD_PROMOTE_CBVS`: a program it takes on an AMD host has its
+    // tag, the root cap and the promotion's code in its own digest alone; nothing for any other
+    // program, `lower::promote::amd_feed`.)
+    any |= super::lower::promote::amd_feed(h, program.map(|p| p.stage), &mut f);
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }

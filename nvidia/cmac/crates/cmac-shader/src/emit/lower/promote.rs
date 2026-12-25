@@ -437,6 +437,12 @@ fn overshoot(stage: HwStage, l: &Lowered) -> Option<u32> {
 /// if it is still past it, without any. `None` where there is nothing to guard (promotion
 /// off, the guard off, or a call of the guard's own).
 pub(super) fn guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
+    // cmac-key:sibling-begin
+    // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`, an AMD host by program).
+    if let Some(done) = amd_guarded(parts) {
+        return Some(done);
+    }
+    // cmac-key:sibling-end
     if GUARDED.get() || !promote_bindings_enabled() || !root_budget_guard() {
         return None;
     }
@@ -529,6 +535,12 @@ pub(super) fn lowered(
 impl<'a> Lower<'a> {
     /// Whether this stage's constant views are promoted at all.
     fn cbv_promotion_on(&self) -> bool {
+        // cmac-key:sibling-begin
+        // 2026-12-25 (X6): a program `CMAC_AMD_PROMOTE_CBVS` takes, inside its own guard.
+        if AMD_PLAN.get().is_some() && amd_takes(self.x.native.stage, super::super::by_hash::current_hash()) {
+            return true;
+        }
+        // cmac-key:sibling-end
         if !promote_bindings_enabled() {
             return false;
         }
@@ -591,6 +603,12 @@ impl<'a> Lower<'a> {
         if !self.cbv_promotion_on() {
             return BTreeMap::new();
         }
+        // cmac-key:sibling-begin
+        // 2026-12-25 (X6): its own planner, under the AMD root cap.
+        if let Some(plan) = AMD_PLAN.get() {
+            return self.plan_amd_cbvs(plan);
+        }
+        // cmac-key:sibling-end
         let stage = self.x.native.stage;
         let base = self.fixed_dwords();
         let (limit, most) = match stage {
@@ -701,6 +719,13 @@ impl<'a> Lower<'a> {
         if !promote_root_srvs_enabled() || !self.cbv_promotion_on() {
             return BTreeMap::new();
         }
+        // cmac-key:sibling-begin
+        // 2026-12-25 (X6): constant views only.
+        if AMD_PLAN.get().is_some() {
+            return BTreeMap::new();
+        }
+        // cmac-key:sibling-end
+
         let stage = self.x.native.stage;
         let rows = if promote_rows_enabled() && !self.promoted_cbvs.is_empty() { 4 } else { 0 };
         let taken = 2 * self.promoted_cbvs.len() as u32 + rows + 4;
@@ -1033,6 +1058,14 @@ impl<'a> Lower<'a> {
         if !promote_rows_enabled() {
             return None;
         }
+        // cmac-key:sibling-begin
+        // 2026-12-25 (X6): no rows, whatever `CMAC_PROMOTE_CBV_ROWS` says (the host binds the
+        // view at its first byte or a copy of it, never below it).
+        if AMD_PLAN.get().is_some() {
+            return None;
+        }
+        // cmac-key:sibling-end
+
         if let Some(&rows) = self.promoted_rows.get(&reg) {
             return Some(rows);
         }
@@ -1195,6 +1228,280 @@ impl<'a> Lower<'a> {
         }
     }
 }
+
+// cmac-key:sibling-begin
+// ---- 2026-12-25. The cut plan's X6 (P11-K3 I1 with the A13 root cap): an AMD host's promoted
+// constant views, by program (`CMAC_AMD_PROMOTE_CBVS`). ----
+//
+// What it does. In a compute program the switch names, on an AMD host, the table constant views
+// that the program reads only at offsets fixed in its code become root constant buffer views
+// (`b128` on), as `CMAC_PROMOTE_BINDINGS` makes them ([`Lower::plan_promoted_cbvs`]'s places,
+// [`Lower::promoted_smem`]'s loads), but only as many as keep the program's root signature at or
+// under [`AMD_ROOT_CAP`] DWORDs, the most read first. The driver then reads them at immediate
+// offsets and merges rows into wide loads (`s_buffer_load_b256`), where the unpromoted read is at
+// a run-time byte offset (`at = select(in_heap, word << 4, 0)`, [`Lower::table_constants`]).
+// Nothing else of the program changes; no other program changes; `CMAC_PROMOTE_BINDINGS` is not
+// set, so no other program's key moves (a later gate re-keys every program).
+//
+// Exact, the same values for every read, by construction:
+// - only views every read of which is at an offset fixed in the code are taken: the first,
+//   unpromoted lowering notes each view's reads (`constant_reads`: the end of the fixed reads and
+//   the number at computed offsets), and a view with one computed read is never a candidate; the
+//   promoted lowering is checked again the same way and refused whole if it reads one so. A
+//   computed offset could fall past the view's bytes, where the unpromoted read gives the memory
+//   behind them and the promoted one zeros or other bytes: such views are left out, not proved.
+// - a fixed read ends inside the 64 KiB a root constant buffer view shows (`cbv_candidates`);
+// - the host binds each promoted view at the same bytes the unpromoted read reads, from the same
+//   sources in the same order against the list's other work (`cmac-gpu` `draw/promoted.rs`,
+//   `promoted_cbv` and `table_constants`), at its first byte (no rows: [`Lower::promoted_rows`]
+//   gives none here), so a read at a fixed offset inside the view's size returns the same dword;
+// - a fixed offset past the size of the view a draw binds is the one case left: the host then
+//   binds a copy with zeros after the view's bytes (`padded_cbv`), where the unpromoted read gave
+//   the bytes behind the view. The host counts every such bind of these programs and puts it in
+//   the black box (`amd_promote_cbvs`, 981; its detector's verdict is a picture risk), so a pair
+//   is exact only with that count at zero. The gathers' fixed reads end at 16 to 3,412 bytes of
+//   views the title declares for them [unproven until the pair's count].
+//
+// The A13 root cap: AMD's guide says to keep a root signature under 13 DWORDs (GPUOpen RDNA
+// performance guide); the gathers are at 9 (8 root constants and the table lists), so one
+// promoted view (2 DWORDs) fits, two do not. The DWORDs are counted as the host declares them
+// ([`declared_dwords`], one over for the table lists' table), so the cap is never passed.
+//
+// AMD only: [`amd_promote_armed`] needs `lower::host_is_amd`; on any other host nothing here
+// runs. Off unless the switch names programs: 16 hexadecimal digits each, apart by commas
+// (`1` or `all` is refused: by program only); with `CMAC_PROMOTE_BINDINGS` on it stands aside.
+//
+// Keys: this code lies in sibling regions of a later source, which no key takes
+// (`crate::full_code_of` leaves them out); each program it takes has its tag and this file's
+// code in its own rules digest ([`amd_feed`]), so no other key on any host moves.
+//
+// Plan (`AGENTS.md`: "becomes default or removed"): a tester switch by hash until one Benchmark
+// off/on pair of the gathers shows a gain with the past-view count at zero and the same pictures;
+// then its hashes go into the AMD defaults, or the switch and this code are removed.
+
+/// The switch.
+pub const AMD_PROMOTE_SWITCH: &str = "CMAC_AMD_PROMOTE_CBVS";
+
+/// The most DWORDs a program's root signature takes with its promoted views (A13: under 13).
+pub const AMD_ROOT_CAP: u32 = 12;
+
+/// The rules digest's tag of a program this takes (`X6CBV`, version 1).
+const AMD_PROMOTE_TAG: u64 = 0x5836_4342_5600_0001;
+
+/// The most views read at a computed offset a program may have and still be planned.
+const AMD_BANNED_MOST: usize = 16;
+
+/// What the planner may take in a lowering of a program this takes ([`amd_guarded`]): the views
+/// it may promote at most, and the places (root parameter, entry) it may not take.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AmdPlan {
+    room: u32,
+    banned: [(u8, u32); AMD_BANNED_MOST],
+    banned_len: usize,
+}
+
+impl AmdPlan {
+    fn banned(&self) -> &[(u8, u32)] {
+        &self.banned[..self.banned_len]
+    }
+}
+
+thread_local! {
+    /// The plan of the lowering under way of a program this takes; `None` for every other one.
+    static AMD_PLAN: Cell<Option<AmdPlan>> = const { Cell::new(None) };
+    /// Tests: `Some(true)` this thread's compute programs are all taken, on an AMD host.
+    #[cfg(test)]
+    static AMD_TEST: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with every compute program of this thread taken (`on`) or none (tests).
+#[cfg(test)]
+pub(crate) fn with_amd_promote<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&AMD_TEST, Some(on), f)
+}
+
+/// The switch as this process has it (read once): its programs, sorted; empty off.
+pub fn amd_promote_switch() -> &'static [u64] {
+    static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| amd_promote_parse(std::env::var(AMD_PROMOTE_SWITCH).ok().as_deref()))
+}
+
+/// The programs a value of the switch names: hashes only (the wave-vote fold's reading,
+/// `vote_fold::parse`); every program (`1`, `all`) and anything it cannot read are none.
+pub fn amd_promote_parse(value: Option<&str>) -> Vec<u64> {
+    match super::super::vote_fold::parse(value) {
+        super::super::vote_fold::Switch::Programs(list) => list,
+        _ => Vec::new(),
+    }
+}
+
+/// Whether this is armed in this process: an AMD host, programs named, and promoted bindings
+/// (`CMAC_PROMOTE_BINDINGS`) not on.
+pub fn amd_promote_armed() -> bool {
+    #[cfg(test)]
+    if let Some(on) = AMD_TEST.get() {
+        return on;
+    }
+    super::host_is_amd() && !amd_promote_switch().is_empty() && !promote_bindings_switch()
+}
+
+/// Whether the program `hash` of `stage` is taken: armed, a compute stage, named by the switch
+/// (in tests every one), not one of those that keep their unpromoted form, and no form forced on
+/// this thread ([`with_promotion`]: the unpromoted form, or the tests' promoted one).
+fn amd_takes(stage: HwStage, hash: u64) -> bool {
+    if stage != HwStage::Cs || FORCED.get().is_some() || !amd_promote_armed() {
+        return false;
+    }
+    #[cfg(test)]
+    let named = AMD_TEST.get() == Some(true) || amd_promote_switch().contains(&hash);
+    #[cfg(not(test))]
+    let named = amd_promote_switch().binary_search(&hash).is_ok();
+    named && !UNPROMOTED.contains(&hash) && !super::gi_owns_spare_words(stage, hash)
+}
+
+/// The code this keys: this file's lines of code (its whole-line comments and blank lines left
+/// out), the planner and the promoted loads with it.
+fn amd_code() -> &'static [u8; 32] {
+    static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"cmac x6 promoted cbvs 1");
+        for line in include_str!("promote.rs").lines() {
+            let t = line.trim();
+            if !t.is_empty() && !t.starts_with("//") {
+                hash.update(line.trim_end().as_bytes());
+                hash.update(b"\n");
+            }
+        }
+        *hash.finalize().as_bytes()
+    })
+}
+
+/// `program`'s part of its rules digest (`by_hash::rules_for`): the tag, the cap and this code
+/// where [`amd_takes`] says so; nothing for any other program, so every other key stays.
+pub(in crate::emit) fn amd_feed(hash: u64, stage: Option<HwStage>, f: &mut super::super::by_hash::Feed) -> bool {
+    if !stage.is_some_and(|s| amd_takes(s, hash)) {
+        return false;
+    }
+    f.u64(AMD_PROMOTE_TAG);
+    f.u64(u64::from(AMD_ROOT_CAP));
+    f.bytes(amd_code());
+    true
+}
+
+/// What happened to one program this took ([`set_amd_promote_note`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmdPromoteNote {
+    /// The program's hash.
+    pub program: u64,
+    /// The DWORDs of its root signature unpromoted, as the host declares them.
+    pub fixed: u32,
+    /// Its promoted views: register, root parameter, entry, end of the fixed reads. Empty: left
+    /// as it was, for [`Self::left`].
+    pub views: Vec<(u8, u8, u32, u32)>,
+    /// The DWORDs with them.
+    pub dwords: u32,
+    /// The views it reads at computed offsets, left out.
+    pub computed: u32,
+    /// Why it was left as it was ("" where it was not).
+    pub left: &'static str,
+}
+
+static AMD_NOTE: std::sync::OnceLock<fn(&AmdPromoteNote)> = std::sync::OnceLock::new();
+static AMD_SAID: std::sync::Mutex<Option<HashMap<u64, AmdPromoteNote>>> = std::sync::Mutex::new(None);
+
+/// Who is told of each program (`cmac-gpu`: the log and the black box). Once.
+pub fn set_amd_promote_note(note: fn(&AmdPromoteNote)) {
+    let _ = AMD_NOTE.set(note);
+}
+
+/// Tells [`AMD_NOTE`] of `n`, unless the same was told for the program before (a lowering again).
+fn amd_tell(n: AmdPromoteNote) {
+    let mut said = AMD_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let said = said.get_or_insert_with(HashMap::new);
+    if said.get(&n.program) == Some(&n) {
+        return;
+    }
+    if let Some(note) = AMD_NOTE.get() {
+        note(&n);
+    }
+    said.insert(n.program, n);
+}
+
+/// [`super::lower`] of a program this takes: once with nothing promoted (the unpromoted form,
+/// the translation without the switch), which measures its DWORDs and its views' reads; then, if
+/// the cap leaves room, once more with the planner taking that many of the views read only at
+/// fixed offsets. The second form stands only if it promotes a view, stays at or under the cap
+/// and reads no promoted view at a computed offset; else the first. `None`: not taken.
+fn amd_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
+    let stage = parts.native.stage;
+    let hash = super::super::by_hash::current_hash();
+    if GUARDED.get() || AMD_PLAN.get().is_some() || !amd_takes(stage, hash) {
+        return None;
+    }
+    let none = AmdPlan { room: 0, banned: [(0, 0); AMD_BANNED_MOST], banned_len: 0 };
+    Some(crate::scope::with_cell(&GUARDED, true, || {
+        let first = crate::scope::with_cell(&AMD_PLAN, Some(none), || super::lower(parts))?;
+        let fixed = declared_dwords(&first);
+        let mut note = AmdPromoteNote { program: hash, fixed, views: Vec::new(), dwords: fixed, computed: 0, left: "" };
+        // The views read at a computed offset anywhere (a view's place: its dword in the table, 8 an entry).
+        let computed: Vec<(u8, u32)> =
+            first.constant_reads.iter().filter(|r| r.3 != 0 && r.1 % 8 == 0).map(|r| (r.0, r.1 / 8)).collect();
+        note.computed = computed.len() as u32;
+        let room = AMD_ROOT_CAP.saturating_sub(fixed) / 2;
+        let left = |mut note: AmdPromoteNote, why: &'static str, first: Lowered| {
+            note.left = why;
+            amd_tell(note);
+            Ok(first)
+        };
+        if room == 0 {
+            return left(note, "no room under the root cap", first);
+        }
+        if computed.len() > AMD_BANNED_MOST || first.constant_reads.iter().any(|r| r.3 != 0 && r.1 % 8 != 0) {
+            return left(note, "too many views read at computed offsets", first);
+        }
+        let mut plan = AmdPlan { room, ..none };
+        for (k, &place) in computed.iter().enumerate() {
+            plan.banned[k] = place;
+        }
+        plan.banned_len = computed.len();
+        let second = match crate::scope::with_cell(&AMD_PLAN, Some(plan), || super::lower(parts)) {
+            Ok(second) => second,
+            Err(_) => {
+                super::take_needs();
+                return left(note, "the promoted form did not lower", first);
+            }
+        };
+        if second.promoted.cbvs.is_empty() {
+            return left(note, "no view read only at fixed offsets", first);
+        }
+        let dwords = declared_dwords(&second);
+        if dwords > AMD_ROOT_CAP {
+            return left(note, "past the root cap", first);
+        }
+        let read = |slot: u8, entry: u32| second.constant_reads.iter().find(|r| (r.0, r.1) == (slot, entry * 8)).copied();
+        if second.promoted.cbvs.iter().any(|&(_, slot, entry)| read(slot, entry).is_none_or(|r| r.3 != 0)) {
+            return left(note, "a promoted view read at a computed offset", first);
+        }
+        note.views = second.promoted.cbvs.iter().map(|&(reg, slot, entry)| (reg, slot, entry, read(slot, entry).map_or(0, |r| r.2))).collect();
+        note.dwords = dwords;
+        amd_tell(note);
+        Ok(second)
+    }))
+}
+
+impl Lower<'_> {
+    /// [`Self::plan_promoted_cbvs`] for a program this takes: of [`Self::cbv_candidates`], those
+    /// not in `plan`'s banned places, the most read first, `plan.room` at most.
+    fn plan_amd_cbvs(&self, plan: AmdPlan) -> BTreeMap<(u8, u32), u8> {
+        let mut ranked = self.cbv_candidates();
+        ranked.retain(|(place, _)| !plan.banned().contains(place));
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        ranked.truncate(plan.room as usize);
+        ranked.into_iter().enumerate().map(|(n, (place, _))| (place, PROMOTED_CBV_BASE + n as u8)).collect()
+    }
+}
+// cmac-key:sibling-end
 
 #[cfg(test)]
 mod tests {
