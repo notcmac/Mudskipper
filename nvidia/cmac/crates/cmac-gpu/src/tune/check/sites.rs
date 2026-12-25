@@ -13,11 +13,12 @@
 //!
 //! Cache: NONE.
 
-use cmac_shader::gfx10::{Encoding, decode};
+use cmac_shader::gfx10::{Encoding, Fields, decode};
 use cmac_shader::resource::{Address, CODE, MEMORY, Resources, Role, Source};
 use cmac_shader::{HwStage, NativeProgram, RootType};
 
 use super::Unchecked;
+use crate::same::Picked;
 
 /// A program's verdict.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,6 +177,88 @@ pub(crate) fn classify(native: &NativeProgram) -> Sites {
     }
 }
 
+/// What a program stores to that no table entry it names shows ([`stores_to_picked`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Picks {
+    pub(crate) why: Unchecked,
+    /// Which store, for a log.
+    pub(crate) how: String,
+    /// The views such stores may go through. By an element's number alone (`idxen`, and no byte of
+    /// its own): through a raw view, whose elements have no size on the console, that reaches the
+    /// first bytes only. By the view's format as well (`buffer_store_format_…`, what a store to a
+    /// typed buffer is made into and none to records or bytes): those that have a format.
+    pub(crate) through: Picked,
+}
+
+/// What `native` stores to that may be a buffer view no table entry it names shows, if it may:
+/// a buffer store or atomic (no image's: a texture is no part of a buffer's copy) whose descriptor
+/// comes from the view heap, or from a table at a place the code computes. `None`: each goes
+/// through an entry the bind sees, or a root view. (What it writes by address is not looked at
+/// here. Nor is a jump out of the code, as a vertex program's to the part the driver puts before
+/// it: the host's program has the instructions `ir::build` finds and no others.) Ours, 2026-12-25,
+/// for `CMAC_HEAP_SAME` and `CMAC_OBJECT_SAME`.
+pub(crate) fn stores_to_picked(native: &NativeProgram) -> Option<Picks> {
+    let writes = |encoding, name| match kind(encoding, name, false) {
+        Kind::Store | Kind::Atomics => matches!(encoding, Encoding::Mubuf | Encoding::Mtbuf),
+        _ => false,
+    };
+    let any = |why: Unchecked, how: &str| Some(Picks { why, how: how.to_owned(), through: Picked::Any });
+    let Ok(p) = cmac_shader::ir::build(&native.code, native.wave64, native.vgprs) else { return any(Unchecked::NotDecoded, "ir") };
+    let mut insts = p.blocks.iter().flat_map(|b| &b.insts);
+    if !insts.any(|i| writes(i.machine.encoding, i.machine.name())) {
+        return None;
+    }
+    let st = cmac_shader::structure::structure(&p).ok();
+    let Ok(res) = cmac_shader::resource::track(&p, &native.layout, native.stage, st.as_ref()) else {
+        return any(Unchecked::ComputedEntry, "track");
+    };
+    // (Nor an entry a root constant picks: the bind's fill does not look at it.)
+    let computed = |leaf: &Source| match leaf {
+        Source::Loaded { load, .. } => res.scalar.iter().any(|(s, a)| s == load && a.dynamic.is_some()),
+        _ => false,
+    };
+    let mut picks: Option<Picks> = None;
+    for (b, block) in p.blocks.iter().enumerate() {
+        for (k, inst) in block.insts.iter().enumerate() {
+            if !writes(inst.machine.encoding, inst.machine.name()) {
+                continue;
+            }
+            let Some(d) = res.descriptors.iter().find(|d| d.site == (b, k) && d.role == Role::Resource) else {
+                return any(Unchecked::ComputedEntry, "a store with no descriptor");
+            };
+            let leaf = d.source.leaves().into_iter().find_map(|leaf| {
+                let why = leaf_refusal(native, &res, leaf).or_else(|| computed(leaf).then_some(Unchecked::ComputedEntry))?;
+                let address = match leaf {
+                    Source::Loaded { load, .. } => res.scalar.iter().find(|(s, _)| s == load).map(|(_, a)| a),
+                    _ => None,
+                };
+                Some((why, format!("{leaf:?} {address:?}")))
+            });
+            let lanes = matches!(d.source, Source::Lanes { .. } | Source::LanePhi { .. });
+            let Some((why, how)) = leaf.or_else(|| lanes.then(|| (Unchecked::ComputedEntry, "a descriptor per lane".to_owned())))
+            else {
+                continue;
+            };
+            // (0x80: the constant 0 as the offset in a register.)
+            let elements = matches!(inst.fields, Fields::Buffer { offen: false, idxen: true, offset: 0, .. })
+                && inst.machine.words.as_slice().get(1).is_some_and(|w| w >> 24 == 0x80);
+            let by_format = inst.machine.encoding == Encoding::Mubuf
+                && inst.machine.name().is_some_and(|n| n.starts_with("buffer_store_format_"));
+            let through = match (elements, by_format) {
+                (true, true) => Picked::Formats,
+                (true, false) => Picked::Elements,
+                (false, _) => Picked::Any,
+            };
+            if picks.as_ref().is_none_or(|p| p.through < through) {
+                picks = Some(Picks { why, how, through });
+            }
+            if through == Picked::Any {
+                return picks;
+            }
+        }
+    }
+    picks
+}
 /// Why one source of a store's descriptor cannot be named at the bind, if it cannot.
 fn leaf_refusal(native: &NativeProgram, res: &Resources, leaf: &Source) -> Option<Unchecked> {
     let root_of = |a: &Address| native.layout.get(a.param).map(|p| p.root);
@@ -383,6 +466,52 @@ mod tests {
         }
         // Through the container entry: a container that does not parse is not decoded either way.
         assert_eq!(classify_container(&[], &strides), Sites::No(Unchecked::NotDecoded));
+    }
+
+    /// What a program that is given the view heap stores to: its bind names it unless the store's
+    /// own descriptor comes from there, or from a place in a table that the code computes.
+    #[test]
+    fn a_store_goes_to_a_picked_view_only_by_its_own_descriptor() {
+        let stores_to_picked = |p: &NativeProgram| super::stores_to_picked(p).map(|w| w.why);
+        assert_eq!(stores_to_picked(&program(&fixed(), &[], false)), None);
+        assert_eq!(stores_to_picked(&program(&fixed(), &[], true)), None, "given the heap, not stored through");
+        assert_eq!(stores_to_picked(&program(&s_load_dwordx4_at(8, 6, 3), &[], true)), Some(Unchecked::HeapPicked));
+        let mut desc = s_load_dword(12, 4).to_vec();
+        desc.extend(s_load_dwordx4_at(8, 4, 12));
+        assert_eq!(stores_to_picked(&program(&desc, &[], false)), Some(Unchecked::ComputedEntry));
+        // (An entry a root constant picks: `classify` has the bind name it, its fill does not.)
+        let mut desc = vec![sop2(0x1E, 12, 0, 128 + 5)];
+        desc.extend(s_load_dwordx4_at(8, 4, 12));
+        assert_eq!(stores_to_picked(&program(&desc, &[], false)), Some(Unchecked::ComputedEntry));
+        // An atomic is a store here; group memory and what goes by address are not.
+        assert_eq!(stores_to_picked(&program(&fixed(), &mubuf(0x32, 0, 0, 8), false)), None);
+        assert_eq!(stores_to_picked(&program(&fixed(), &global_store_dword(2, 0), false)), None);
+        let mut reads = program(&s_load_dwordx4_at(8, 6, 3), &[], true);
+        let at = reads.code.len() - 12;
+        let load = mubuf(0x0C, 0, 0, 8);
+        reads.code[at..at + 8].copy_from_slice(&load.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+        assert_eq!(stores_to_picked(&reads), None, "a load through a picked view");
+        // By an element's number alone, or not (`idxen` is bit 13, an offset bits 0-11, `offen` 12).
+        let picked = program(&s_load_dwordx4_at(8, 6, 3), &[], true);
+        let at = picked.code.len() - 12;
+        let word = u32::from_le_bytes(picked.code[at..at + 4].try_into().unwrap()) & !0x3FFF;
+        // (And by the view's format: opcodes 4 to 7, in bits 18-24.)
+        for (bits, through) in [
+            (0, Picked::Any),
+            (1 << 13, Picked::Elements),
+            (1 << 13 | 4, Picked::Any),
+            (1 << 13 | 1 << 12, Picked::Any),
+            (1 << 12, Picked::Any),
+        ] {
+            for op in [None, Some(4), Some(7)] {
+                let mut picked = program(&s_load_dwordx4_at(8, 6, 3), &[], true);
+                let word = op.map_or(word, |op| word & !(0x7F << 18) | op << 18);
+                picked.code[at..at + 4].copy_from_slice(&(word | bits).to_le_bytes());
+                let picks = super::stores_to_picked(&picked).unwrap();
+                let through = if through == Picked::Elements && op.is_some() { Picked::Formats } else { through };
+                assert_eq!((picks.why, picks.through), (Unchecked::HeapPicked, through), "{bits:#x} {op:?}");
+            }
+        }
     }
 
     /// Test 8.

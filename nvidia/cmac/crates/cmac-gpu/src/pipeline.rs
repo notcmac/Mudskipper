@@ -474,6 +474,11 @@ pub(crate) struct Translated {
     /// Whether it can store to textures through unordered access
     /// ([`stores_images`]); true when its code is not known.
     pub(crate) stores_images: bool,
+    /// Whether it stores through a view that no table entry it names shows:
+    /// one it picks from the view heap itself ([`reads_heap`]), or a table's
+    /// entry at a place it computes. What it stores to may then be any view
+    /// there is. Which store (for a log); also where its code is not known.
+    pub(crate) picks_views: Option<Arc<crate::tune::check::sites::Picks>>,
     /// A compute program's thread-group size on the console (`numthreads`;
     /// a host group runs one console group, whatever its own size).
     pub(crate) threads: Option<[u32; 3]>,
@@ -1074,6 +1079,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores: false,
         stores_by_address: false,
         stores_images: false,
+        picks_views: None,
         threads: None,
         replaced: false,
         vodka: None,
@@ -1162,6 +1168,17 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
     let stores_images = programs.is_empty() || programs.iter().any(stores_images);
+    let some = host.slot_views.iter().any(|v| v.1 == cmac_shader::emit::EVERY_ENTRY);
+    use crate::tune::check::{Unchecked, sites};
+    let picks_views = match programs.is_empty() {
+        true => Some(sites::Picks { why: Unchecked::NotDecoded, how: "no code".to_owned(), through: crate::same::Picked::Any }),
+        false => programs
+            .iter()
+            .filter(|p| (some || reads_heap(p)) && self::stores(p))
+            .filter_map(sites::stores_to_picked)
+            .max_by_key(|picks| picks.through),
+    }
+    .map(Arc::new);
     let threads = programs.iter().find_map(|p| match p.io {
         cmac_shader::native::StageIo::Cs(cs) => Some(cs.threads),
         _ => None,
@@ -1181,7 +1198,19 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
     // (2026-12-22: and this by the record, `crate::lmb081::more_of`.)
     let lmb = crate::lmb081::more_of(&host);
     // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, lmb, dxil: Mutex::new(None) }
+    Translated {
+        host,
+        used,
+        stores,
+        stores_by_address,
+        stores_images,
+        picks_views,
+        threads,
+        replaced: false,
+        vodka,
+        lmb,
+        dxil: Mutex::new(None),
+    }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -1274,6 +1303,15 @@ fn stores_by_address(program: &cmac_shader::NativeProgram) -> bool {
             _ => false,
         }
     })
+}
+
+/// Whether a console program is given the view heap ([`cmac_shader::RootType::ResourceHeap`]
+/// in its layout): it can read a view's record at a place it computes, which
+/// no table of its bind names. Without it every record it reads is one of its
+/// tables', or it builds one around an address. Ours, 2026-12-25
+/// (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`).
+fn reads_heap(program: &cmac_shader::NativeProgram) -> bool {
+    program.layout.iter().any(|p| p.root == cmac_shader::RootType::ResourceHeap)
 }
 
 #[repr(C)]
@@ -2349,6 +2387,7 @@ mod key_and_container_tests {
             stores: false,
             stores_by_address: false,
             stores_images: false,
+            picks_views: None,
             threads: None,
             replaced: false,
             vodka: None,

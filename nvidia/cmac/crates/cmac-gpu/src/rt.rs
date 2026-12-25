@@ -1973,8 +1973,9 @@ fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
     let (offsets_at, total) = live_table_layout(table.len(), offsets.len());
     let (slab, slice_at) = live_slab_pool().carve_or_alloc(total, LIVE_SLAB_MIN, |cap, reserve| {
         let host = host()?;
-        let (resource, data) = host
-            .card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap)
+        let (resource, data) = (!crate::hwinfo::no_bar_for("rays"))
+            .then(|| host.card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap))
+            .flatten()
             .or_else(|| host.upload_buffer(crate::hostmem::Pool::RayTracing, cap))?;
         crate::host::name(&resource, || "host ray tracing: live bottom-level table slab".into());
         // SAFETY: a live buffer.

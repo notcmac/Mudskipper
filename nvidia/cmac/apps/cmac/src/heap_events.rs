@@ -361,6 +361,13 @@ unsafe fn flip_ranges(t: &HeapEvents, image: usize) {
         if base != 0 && end > start {
             heapfeed::written(start, end - start, Event::Flip);
         }
+        // What is allocated from the top down is not written back with the rest: records that
+        // programs count into are there. (Behind the frame's last announcement.)
+        // SAFETY: by the contract, a u32 per heap; the state's high dword is the top cursor.
+        let size = unsafe { global::<u32>(image + f.sizes + size_of::<u32>() * heap) } as usize;
+        if base != 0 {
+            heapfeed::processors_part(base, base + ((state >> 32) as usize).min(size), base + size);
+        }
     }
     CARD_RANGES.with(|scratch| {
         let mut cards = scratch.borrow_mut();
@@ -382,6 +389,11 @@ unsafe fn flip_ranges(t: &HeapEvents, image: usize) {
         }
         heapfeed::cards_own(&cards);
     });
+    // SAFETY: by the contract: the gpupool region's address and size.
+    let (pool, bytes) = unsafe { (global::<usize>(image + f.gpupool), global::<u64>(image + f.gpupool_size) as usize) };
+    if pool != 0 {
+        heapfeed::processors_part(pool, pool + bytes, pool + bytes);
+    }
     // These names are consumed only by the diagnostic heap comparison. Do
     // not build and drop this per-frame vector in ordinary release builds.
     #[cfg(feature = "diagnostics")]
@@ -427,6 +439,9 @@ unsafe fn flip_ranges(t: &HeapEvents, image: usize) {
     // SAFETY: by the contract.
     let (pool, bytes) = unsafe { (global::<usize>(image + tp.pool_base), global::<u64>(image + tp.pool_size) as usize) };
     heapfeed::transient_pool((pool, pool + bytes));
+    if pool != 0 {
+        heapfeed::processors_part(pool, pool + bytes, pool + bytes);
+    }
     heapfeed::flipped();
 }
 

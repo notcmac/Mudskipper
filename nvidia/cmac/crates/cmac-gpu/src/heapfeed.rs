@@ -70,6 +70,7 @@ pub(crate) use keep::keep as keep_upload;
 /// place into card memory the CPU maps (from LARP More Better v0.8.1 on vodka
 /// v0.9.0's, ported 2026-12-22).
 mod direct;
+mod kept;
 
 pub(crate) use direct::ListNames;
 
@@ -104,6 +105,90 @@ pub(crate) fn reads(list: &ListNames, address: u64, len: u64, picked: bool) {
     direct::reads(list, (at as usize, at.saturating_add(len) as usize), picked);
 }
 
+/// A shader or a copy on the card is given `len` bytes at title address
+/// `address` of the fed heap to write (`by`: where in the layer): what the title
+/// announces there goes over from now on whether it changed or not
+/// (`CMAC_HEAP_SAME`, [`direct`]). Before the list that writes is with the card.
+pub(crate) fn card_writes(address: u64, len: u64, by: &'static std::panic::Location<'static>) {
+    let Some(at) = address.checked_sub(RANGE[0].load(Ordering::Acquire)).filter(|_| direct::in_use()) else { return };
+    let (from, to) = (at as usize, at.saturating_add(len) as usize);
+    // (A program whose bind names the whole heap and that writes nothing where the
+    // title's processor alone does: `crate::same::KEEP_OFF_THE_PROCESSORS`.)
+    let all = RANGE[1].load(Ordering::Acquire).saturating_sub(RANGE[0].load(Ordering::Acquire));
+    let new = if len > all / 2 && crate::same::keeps_off_the_processors(by) {
+        kept::card_writes(all as usize)
+    } else {
+        direct::card_writes(from, to)
+    };
+    crate::same::say_given("the title's graphics heap", (from, to - from), new, by);
+}
+
+/// Whether [`card_writes`] was told of all of `len` bytes at title address
+/// `address` of the fed heap, or need not be.
+pub(crate) fn writes_told(address: u64, len: u64) -> bool {
+    let Some(at) = address.checked_sub(RANGE[0].load(Ordering::Acquire)).filter(|_| direct::in_use()) else { return true };
+    direct::writes_told(at as usize, at.saturating_add(len) as usize)
+}
+
+/// What the unordered views of the fed heap show ([`crate::same::ViewBlocks`]).
+static VIEWS: crate::same::ViewBlocks = crate::same::ViewBlocks::new();
+
+/// An unordered view of `len` bytes at title address `address` of the fed heap
+/// is made: nobody writes through it until a program is bound that names it, or
+/// one that may use any of this `shape` ([`crate::same::picks`]).
+pub(crate) fn view_to_write(address: u64, len: u64, shape: crate::same::Shape, by: &'static std::panic::Location<'static>) {
+    let (heap, end) = (RANGE[0].load(Ordering::Acquire), RANGE[1].load(Ordering::Acquire));
+    if address < heap || address >= end {
+        return;
+    }
+    let (from, to) = ((address - heap) as usize, (address.saturating_add(len).min(end) - heap) as usize);
+    if let Some((from, to)) = VIEWS.note(from, to, shape) {
+        card_writes(heap + from as u64, (to - from) as u64, by);
+    }
+}
+
+/// Program `hash`, about to be bound, stores and may use a view that its bind
+/// does not name.
+#[track_caller]
+pub(crate) fn picks_views(hash: &str, how: &crate::tune::check::sites::Picks) {
+    if crate::same::picks(hash, how) {
+        for (from, to) in VIEWS.written() {
+            card_writes(RANGE[0].load(Ordering::Acquire) + from as u64, (to - from) as u64, std::panic::Location::caller());
+        }
+    }
+}
+
+/// For `CMAC_SAME_CHECK`: what the card buffer is known to hold, a hash per block
+/// ([`crate::same::Same::known`]); `None` with `CMAC_HEAP_SAME` off.
+pub(crate) fn known() -> Option<Vec<u64>> {
+    direct::known()
+}
+
+/// For `CMAC_SAME_CHECK`: the ranges the card alone writes ([`cards_own`]), and
+/// the processor's parts ([`processors_part`]: from, to and the part's end), as heap
+/// offsets in KiB.
+pub(crate) fn parts_kib() -> (Vec<(usize, usize)>, Vec<(usize, usize, usize)>) {
+    let (start, _) = range();
+    let kib = |&(a, b): &(usize, usize)| (a.saturating_sub(start) >> 10, b.saturating_sub(start) >> 10);
+    let parts = kept::parts().into_iter().map(|(from, to, end)| (from >> 10, to >> 10, end >> 10));
+    (cards_own_mine(|own| own.unwrap_or_default().iter().map(kib).collect()), parts.collect())
+}
+
+/// For `CMAC_SAME_CHECK`: [`crate::same::Same::sent_anyway`] of the heap.
+pub(crate) fn sent_anyway() -> Vec<(usize, usize, u64)> {
+    direct::sent_anyway()
+}
+
+/// Of the part `[from, end)` of title memory the title's processor alone writes
+/// `[from, to)`: its two pools, and what of a frame heap's buffer lies below the
+/// top cursor ([`kept`], 2026-12-25). Told at each frame flip, before it, by one
+/// thread.
+pub fn processors_part(from: usize, to: usize, end: usize) {
+    let (heap, heap_end) = range();
+    if heap != 0 && heap <= from && from <= to && end <= heap_end {
+        kept::told(from - heap, to - heap, end - heap);
+    }
+}
 /// [`reads`] for a list whose shaders pick buffers from the view heap, where
 /// the frame's pass over that heap was made for another list.
 pub(crate) fn picked(list: &ListNames) {
@@ -270,8 +355,17 @@ pub(crate) struct Queued {
     pub(crate) at: u64,
     pub(crate) len: u64,
     /// Number of [`Staging`] arena cuts coalesced into this copy, so
-    /// [`Staging::taken`] decrements `waiting` once per cut.
+    /// [`Staging::taken`] decrements `waiting` once per cut. (0 for all but the
+    /// first of the copies out of one cut, [`Shard::stage_runs`].)
     pieces: u32,
+}
+
+impl Queued {
+    /// Whether its upload buffer is one of its own and this copy the one that
+    /// lets it go once it has run.
+    pub(crate) fn owns_buffer(&self) -> bool {
+        self.arena.is_none() && self.pieces > 0
+    }
 }
 
 #[cfg(test)]
@@ -1399,6 +1493,43 @@ impl Shard {
         self.counts[2 * event as usize + 1] += len;
         Ok(Pending { src: from, dst: data, len: byte_len, writer })
     }
+
+    /// The `runs` of an announcement that the card does not hold (heap offsets),
+    /// numbered and queued as [`Shard::stage`] does one range, all from one cut
+    /// of upload memory, where they lie one behind the other. The caller takes
+    /// their bytes ([`PendingRuns::take`]) with this shard's lock let go.
+    /// (`CMAC_HEAP_SAME`, 2026-12-25.)
+    fn stage_runs(
+        &mut self,
+        index: usize,
+        same: &direct::Same,
+        runs: &direct::Runs,
+        event: Event,
+        made: &mut Option<Made>,
+    ) -> Result<PendingRuns, Want> {
+        let bytes: usize = runs.iter().map(|&(from, to)| to - from).sum();
+        let Piece { buffer, offset, data, arena } = self.staging.cut_from(bytes as u64, made)?;
+        let writer = &SHARD_WRITING[index].0[GENERATION.load(Ordering::Relaxed) & 1];
+        writer.fetch_add(1, Ordering::AcqRel);
+        QUEUED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        let mut offset = offset;
+        for (n, &(from, to)) in runs.iter().enumerate() {
+            let len = (to - from) as u64;
+            self.queued.push(Queued {
+                seq: next_seq(),
+                buffer: buffer.clone(),
+                offset,
+                arena,
+                at: from as u64,
+                len,
+                pieces: u32::from(n == 0),
+            });
+            offset += len;
+        }
+        self.counts[2 * event as usize] += 1;
+        self.counts[2 * event as usize + 1] += bytes as u64;
+        Ok(PendingRuns { ticket: same.queued(runs), runs: runs.clone(), dst: data, writer })
+    }
 }
 
 /// `CMAC_HEAP_SHORT_LOCKS` (on unless `0`/`off`/`false`/`no`): a submission
@@ -2100,6 +2231,41 @@ fn written_in_place(
     let put = |(a, b): (usize, usize), own: u64, made: &mut Option<Made>| {
         let len = b - a;
         let moved = || CARDS_OWN_GEN.load(Ordering::Acquire) != own;
+        // (`CMAC_HEAP_SAME`, 2026-12-25: a wide one, but for what the card holds.)
+        let range = (a - start, b - start);
+        if let Some(looked) = direct::look(range) {
+            let mut staged = None;
+            let put = direct::place_changed(
+                index,
+                range,
+                &looked,
+                Put::Done,
+                |same, runs, map| {
+                    if moved() {
+                        return Put::OwnMoved;
+                    }
+                    same.write(start, map, runs);
+                    Put::Done
+                },
+                |same, runs, mark| {
+                    let mut s = shard.lock().unwrap_or_else(|e| e.into_inner());
+                    if moved() {
+                        return Put::OwnMoved;
+                    }
+                    match s.stage_runs(index, same, runs, event, made) {
+                        Ok(pending) => staged = Some(pending),
+                        Err(want) => return Put::Want(want),
+                    }
+                    mark(GENERATION.load(Ordering::Relaxed));
+                    publish_queued();
+                    Put::Done
+                },
+            );
+            if let Some(staged) = staged {
+                staged.take();
+            }
+            return put;
+        }
         let mut staged = None;
         let put = direct::place(
             index,
@@ -2393,6 +2559,31 @@ impl Pending {
     }
 }
 
+/// The runs of one announcement whose bytes are still to be taken, as
+/// [`Pending`] is for one range ([`Shard::stage_runs`]).
+struct PendingRuns {
+    /// What their blocks are marked with until the bytes are there.
+    ticket: u64,
+    runs: direct::Runs,
+    dst: *mut u8,
+    writer: &'static std::sync::atomic::AtomicUsize,
+}
+
+impl PendingRuns {
+    fn take(self) {
+        direct::take_changed(self.ticket, &self.runs, self.dst);
+        WRITER_WAITERS.finish(self.writer, crate::fence::wake_address);
+    }
+}
+
+/// Title memory at `src` for the gap between two small writes, or for a small
+/// write that had no upload memory: bytes no announcement carries now. What is
+/// known of the card's blocks there is let go first ([`direct::forget`]).
+fn take_unannounced(heap_start: usize, src: usize, dst: *mut u8, len: usize) {
+    direct::forget(src - heap_start, src - heap_start + len);
+    take(src, dst, len);
+}
+
 /// The submissions blocked in [`writers_done`] on a writers' count (`WaitOnAddress`), past its spins and
 /// yields: only they register here, so the last writer of a count wakes them at once instead of their
 /// sleeping out 1 ms (often a whole timer tick of up to 15.6 ms where nothing raised Windows' timer
@@ -2624,8 +2815,9 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         }
         feed.heap = Some(Heap { start, end, shadow: shadow.clone() });
         // (`CMAC_HEAP_DIRECT`: before the range as well, for good.)
-        if let Some(map) = map {
-            direct::start(map, start, end - start, filled);
+        match map {
+            Some(map) => direct::start(map, start, end - start, filled),
+            None => direct::start_queued(start, end - start),
         }
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
@@ -2636,7 +2828,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         tracing::info!(
             "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
              title's announcements {}; nothing compared, nothing fetched back, no guards",
-            if direct::in_use() { "straight where no list on the card reads, else through the copy queue" } else { "through the copy queue" }
+            if direct::in_place() { "straight where no list on the card reads, else through the copy queue" } else { "through the copy queue" }
         );
         return true;
     }
@@ -2918,8 +3110,17 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
         if shared.as_deref().map(Vec::as_slice) == Some(joined.as_slice()) {
             return;
         }
-        *shared = Some(Arc::new(joined.to_vec()));
+        let before = shared.replace(Arc::new(joined.to_vec()));
         CARDS_OWN_GEN.fetch_add(1, Ordering::Release);
+        // (`CMAC_HEAP_SAME`: the card wrote what it owned until now, and writes what it owns
+        // from now on, 2026-12-25.)
+        let (start, end) = range();
+        for &(from, to) in before.iter().flat_map(|before| before.iter()).chain(&joined) {
+            let (from, to) = (from.max(start), to.min(end));
+            if from < to {
+                direct::forget(from - start, to - start);
+            }
+        }
     }
     CARDS_OWN_ANY.store(!joined.is_empty(), Ordering::Release);
     feed().cards_own = joined.into_vec();
@@ -4010,7 +4211,7 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
             MAX_SHARDS,
             &mut coalesce.scratch_pool[MAX_SHARDS],
             &mut coalesce.writes,
-            &mut |src, dst, len| take(src, dst, len),
+            &mut |src, dst, len| take_unannounced(heap_start, src, dst, len),
         );
     }
     coalesce_into(
@@ -4020,7 +4221,7 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
         heap_start,
         cards_own,
         max_gap,
-        &mut |src, dst, len| take(src, dst, len),
+        &mut |src, dst, len| take_unannounced(heap_start, src, dst, len),
         &mut |seq, at, len| {
             let piece = loop {
                 match staging.cut_from(len as u64, made) {
@@ -4171,7 +4372,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     // A buffer of its own is kept until this submission has finished (its
     // queue ran behind the copy); an arena's piece by its arena.
     for q in queued {
-        if q.arena.is_none()
+        if q.owns_buffer()
             && let Some(buffer) = keep_upload(q.buffer, number)
         {
             crate::host::retire(buffer);

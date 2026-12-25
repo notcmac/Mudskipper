@@ -459,7 +459,7 @@ const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECE
 /// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
 /// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
 /// keeps the manifest.
-const RUNTIME_ONLY_HOST18: [&str; 17] = [
+const RUNTIME_ONLY_HOST18: [&str; 18] = [
     // (2026-12-18: where `CMAC_CARD_TIMES` writes every kind of work, `crate::cardzones`.)
     "CMAC_CARD_TIMES_FILE",
     // (2026-12-18, build 13d: the file the pipeline bound last is written to, `crate::draw`.
@@ -476,6 +476,8 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
     "CMAC_CONTAINER_INDEX",
     "CMAC_THIN_WRITER_PRIORITY",
     "CMAC_SAME_COUNT",
+    // (Its check on the card: `crate::same`, 2026-12-25.)
+    "CMAC_SAME_CHECK",
     "CMAC_FRAME_TRACE",
     "CMAC_OBJECT_SPANS",
     "CMAC_THIN_HITCH_MS",
@@ -824,8 +826,9 @@ const RUNTIME_ONLY_STAGING: [&str; 1] = ["CMAC_STAGING_BAR"];
 /// The card's clocks behind menus and black screens (`crate::cardawake`) and a guard of the title's
 /// own code (`apps/cmac` `title_guards/node_lock.rs`), both recompdev/tequila's; 2026-12-24.
 const RUNTIME_ONLY_TEQUILA06: [&str; 2] = ["CMAC_CARD_AWAKE", "CMAC_NODE_LOCK_PAIR"];
-/// 2026-12-24. A smaller card tried on a large one: the rules for memory only.
-const RUNTIME_ONLY_CARD_LIKE: [&str; 1] = ["CMAC_CARD_LIKE_MB"];
+/// 2026-12-24. A smaller card tried on a large one: the rules for memory only. And one whose
+/// memory the processor does not map (2026-12-25).
+const RUNTIME_ONLY_CARD_LIKE: [&str; 2] = ["CMAC_CARD_LIKE_MB", "CMAC_CARD_NO_BAR"];
 /// The switches of the split lighting phase and the recording workers (`apps/cmac`
 /// `subrender/schedule.rs`, 2026-12-22): which part of the recording waits for which and when a
 /// worker wakes, and no pipeline. The last (ours, the review of the same day): whether a part of
@@ -859,6 +862,10 @@ const RUNTIME_ONLY_VODKA090_MEM: &[&str] = &[
     "CMAC_HEAPFEED_COALESCE",
     "CMAC_HEAPFEED_SHARD_INFLIGHT",
     "CMAC_HEAPFEED_FAST",
+    // (Ours, over that one, and for objects and taken buffers: `crate::same`, 2026-12-25.)
+    "CMAC_HEAP_SAME",
+    "CMAC_HEAP_SAME_JOIN",
+    "CMAC_OBJECT_SAME",
     "CMAC_CARD_PRELUDE",
     "CMAC_TEXTURE_ASYNC_UPLOAD",
     "CMAC_SCOPED_BARRIERS",

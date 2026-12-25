@@ -66,6 +66,9 @@ pub(crate) mod trim;
 pub(crate) mod objdirect;
 /// Closes that send nothing because nothing changed (`CMAC_UNLOCK_SKIP_UNCHANGED`; vodka v0.9.0, 2026-12-22).
 mod unchanged;
+/// Closes that send only what changed (`CMAC_OBJECT_SAME`; ours, 2026-12-25).
+mod closesame;
+pub(crate) use closesame::Lent;
 
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
@@ -182,6 +185,11 @@ pub(crate) struct Shadow {
     object_direct: Option<Box<objdirect::Direct>>,
     /// Of an uploaded copy: what its newest upload carried ([`unchanged`]).
     sent: unchanged::Sent,
+    /// Of an uploaded copy and a taken buffer's: what it holds ([`closesame`]).
+    holds: closesame::Holds,
+    /// Its memory is another resource's too outside its own passes
+    /// (`crate::poolheap`): what it holds is not known.
+    shared: bool,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -746,7 +754,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MAPPED[2].fetch_add(1, Ordering::Relaxed);
         return None;
     }
-    let made = host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true);
+    let made = (!crate::hwinfo::no_bar_for("windows"))
+        .then(|| host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true))
+        .flatten();
     if made.is_none() {
         MAPPED[0].fetch_sub(size, Ordering::Relaxed);
     } else {
@@ -3003,6 +3013,8 @@ impl Shadow {
             uploaded: None,
             object_direct: None,
             sent: unchanged::Sent::new(),
+            holds: closesame::Holds::new(),
+            shared: false,
             unzeroed: false,
             tail_zeroed: AtomicBool::new(false),
             closing: Mutex::new(()),
@@ -3093,6 +3105,7 @@ impl Shadow {
         } else {
             None
         };
+        let shared = pooled.is_some();
         let mut shadow = match direct {
             Some(slice) => Shadow::direct_copy(start, len, slice),
             None => {
@@ -3122,6 +3135,7 @@ impl Shadow {
         shadow.window = window;
         shadow.owned = true;
         shadow.taken = taken;
+        shadow.shared = shared;
         shadow.readback = readback;
         let width = shadow.copy_width();
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
@@ -3360,6 +3374,63 @@ impl Shadow {
         (from - start, (address + len).clamp(from, end) - start)
     }
 
+    /// A shader or a copy on the card is given `[address, address + len)` of the
+    /// copy to write, of the fed heap's or a taken buffer's: what the title says
+    /// it wrote there goes over from now on whether it changed or not
+    /// (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`: [`crate::same`], 2026-12-25).
+    /// Told before the list that writes is with the card.
+    #[track_caller]
+    pub(crate) fn card_may_write(&self, address: u64, len: u64) {
+        if self.fed {
+            crate::heapfeed::card_writes(address, len, std::panic::Location::caller());
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            let new = self.holds.card_writes(from, to);
+            if crate::cardzones::times() {
+                let whose = format!("a taken buffer of {:#x}", self.len);
+                crate::same::say_given(&whose, (from, to - from), new, std::panic::Location::caller());
+            }
+        }
+    }
+
+    /// What the copy is known to hold, a hash per block from its first byte on
+    /// (`CMAC_SAME_CHECK`; [`crate::same::Same::known`]).
+    pub(crate) fn known(&self) -> Option<Vec<u64>> {
+        self.holds.known()
+    }
+
+
+    /// Whether [`Shadow::card_may_write`] was told of all of
+    /// `[address, address + len)`, or need not be.
+    pub(crate) fn writes_told(&self, address: u64, len: u64) -> bool {
+        if self.fed {
+            crate::heapfeed::writes_told(address, len)
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            self.holds.told(from, to)
+        } else {
+            true
+        }
+    }
+
+    /// An unordered view of `[address, address + len)` of the copy is made. No
+    /// shader writes there until a program is bound that names the view, which
+    /// tells [`Shadow::card_may_write`], or one that may use views its bind does
+    /// not name ([`crate::same::picks`]). `shape`: what it is on the console.
+    #[track_caller]
+    pub(crate) fn view_to_write(&self, address: u64, len: u64, shape: crate::same::Shape) {
+        if self.fed {
+            crate::heapfeed::view_to_write(address, len, shape, std::panic::Location::caller());
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            let new = self.holds.view_to_write(from, to, shape);
+            if new > 0 && crate::cardzones::times() {
+                let whose = format!("a taken buffer of {:#x} at {:#x}, by a view ({shape:?}),", self.len, self.start);
+                crate::same::say_given(&whose, (from, to - from), new, std::panic::Location::caller());
+            }
+        }
+    }
+
     /// Shaders of `list` may write `[address, address + len)` of the copy
     /// (unordered access): after the list's submission has run, the range
     /// is copied back into title memory, where the title reads it; until
@@ -3372,6 +3443,26 @@ impl Shadow {
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = cmac_tracy::zone_fine!("mirror: shader writes declared");
+        self.card_may_write(address, len);
+        self.written_by(list, address, len);
+    }
+
+    /// [`Shadow::gpu_writes`] for a copy on the card into `[address, address + len)`,
+    /// recorded into `list` once: of a taken buffer the range counts as the card's to
+    /// write only until the card is done with the list (`closesame`, 2026-12-25).
+    #[track_caller]
+    pub(crate) fn gpu_copies(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        let lent = (self.taken && !self.fed)
+            .then(|| closesame::lend(self, self.inside(address as usize, len.min(self.len) as usize)))
+            .flatten();
+        match lent {
+            Some(lent) => list.lends(lent),
+            None => self.card_may_write(address, len),
+        }
+        self.written_by(list, address, len);
+    }
+
+    fn written_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         // (a copy shaders write is never moved by the placement mover: vodka 64253c8, 2026-12-10)
         self.place.wrote();
         // The fed heap: what shaders write stays in its card buffer, and
@@ -5294,12 +5385,15 @@ pub(crate) struct OwnedSend {
     /// The upload arena it was cut from (`crate::staging::Piece`); none for
     /// a buffer of its own, which the caller retires once it is on the queue.
     arena: Option<usize>,
+    /// One of several out of one cut, and not the one that stands for it
+    /// ([`closesame`]).
+    beside: bool,
 }
 
 impl OwnedSend {
     /// Whether `upload` is a buffer of its own (retired by the caller).
     pub(crate) fn own_buffer(&self) -> bool {
-        self.arena.is_none()
+        self.arena.is_none() && !self.beside
     }
 }
 
@@ -5557,6 +5651,10 @@ fn first_sends(
 /// `CMAC_OBJECT_SPANS` (what is kept of its last upload changes in the
 /// section that queues the next, [`owned_upload_span`]).
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    // `CMAC_OBJECT_SAME`: only what the copy does not hold, one way or the other below.
+    if matches!(why, Upload::Written) && closesame::close(shadow) {
+        return;
+    }
     // `CMAC_OBJECT_DIRECT`: in place on the card where nothing on its way sees it.
     if matches!(why, Upload::Written) && let Some(write) = objdirect::begin(shadow, why) {
         return write.finish();
@@ -5744,6 +5842,7 @@ pub(crate) fn object_spans_line(frames: f64) {
     OWNED_WRITERS.line(frames);
     objdirect::line(frames);
     unchanged::line(frames);
+    closesame::line(frames);
     if !object_spans() {
         return;
     }
@@ -5886,6 +5985,7 @@ fn owned_upload_span(shadow: &Arc<Shadow>) -> bool {
                     len: (to - from) as u64,
                     tail: 0,
                     arena,
+                    beside: false,
                 });
                 OWNED_WAITING.store(true, Ordering::Release);
                 drop(sends);
@@ -6119,7 +6219,7 @@ fn queue(sends: &mut Sends, piece: crate::staging::Piece, shadow: Arc<Shadow>) -
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
     objdirect::queued(&shadow);
     let cut = shadow.sent.cut();
-    sends.sends.push(OwnedSend { copy: shadow, upload, offset, at, len, tail, arena });
+    sends.sends.push(OwnedSend { copy: shadow, upload, offset, at, len, tail, arena, beside: false });
     OWNED_WAITING.store(true, Ordering::Release);
     (data, cut)
 }
@@ -6177,7 +6277,9 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
         OWNED_WAITING.store(false, Ordering::Release);
         let sends = std::mem::take(&mut s.sends);
         for send in &sends {
-            s.staging.taken(send.arena, number);
+            if !send.beside {
+                s.staging.taken(send.arena, number);
+            }
             objdirect::taken(&send.copy, number);
         }
         let generation = s.generation;

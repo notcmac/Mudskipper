@@ -671,6 +671,35 @@ pub(crate) fn own(list: &HostList, name: &'static str) {
     mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
 }
 
+/// [`own`] for the copy of a depth texture into its colour twin (`into`) or of the twin back, by
+/// the texture's shape, the range `sub` and the program this thread bound last: behind a copy back
+/// that is the one that wrote the twin. 2026-12-25.
+#[inline(always)]
+pub(crate) fn twin(list: &HostList, depth: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, stencil: bool, sub: [u32; 6], into: bool) {
+    if times() {
+        twin_mark(list, depth, stencil, sub, into);
+    }
+}
+
+#[cold]
+fn twin_mark(list: &HostList, depth: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, stencil: bool, sub: [u32; 6], into: bool) {
+    use std::hash::{Hash, Hasher};
+    // SAFETY: a live texture.
+    let d = unsafe { depth.GetDesc() };
+    let program = crate::same::bound_last();
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    (d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0, stencil, sub, into, &program).hash(&mut key);
+    mark(list, key.finish(), || {
+        let (way, by) = if into { ("into its twin", "before it") } else { ("back from its twin", "by") };
+        let part = if sub == crate::barriers::WHOLE { String::new() } else { format!(", part {sub:?}") };
+        let plane = if stencil { ", stencil" } else { "" };
+        Cow::Owned(format!(
+            "layer: depth texture {}x{}x{}, {} levels, format {}{plane}{part}, {way}, {by} {program}",
+            d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0
+        ))
+    });
+}
+
 /// A mark of `zones`, the marks of `list`, open.
 fn marked(
     list: &ID3D12GraphicsCommandList,

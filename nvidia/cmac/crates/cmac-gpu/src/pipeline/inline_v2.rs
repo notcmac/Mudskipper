@@ -528,6 +528,7 @@ fn stage_of(stock: &Shader, t: &Translated, mut planned: Planned, code: Vec<u8>)
         stores: t.stores,
         stores_by_address: t.stores_by_address,
         stores_images: t.stores_images,
+        picks_views: t.picks_views.clone(),
         threads: t.threads,
         replaced: false,
         vodka: planned.more.map(Arc::new),

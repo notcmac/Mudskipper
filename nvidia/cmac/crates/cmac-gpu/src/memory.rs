@@ -276,7 +276,10 @@ impl Memory {
         // there: every access of a shader that walks a structure reads it
         // first, and the next node's address waits for the read. In the
         // PC's memory each was a trip over the bus.
-        let directory = match host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4) {
+        let mapped = (!crate::hwinfo::no_bar_for("directory"))
+            .then(|| host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4))
+            .flatten();
+        let directory = match mapped {
             Some((buffer, data)) => {
                 crate::host::name(&buffer, || "title memory by address: directory, in the card's memory".into());
                 // SAFETY: a fresh mapping of that many bytes.
@@ -403,6 +406,11 @@ impl Memory {
                         off,
                     );
                     pages.push(page as u32);
+                }
+                // (A program that stores by address and is recorded already finds it from now
+                // on: `crate::same`, 2026-12-25.)
+                if STORED_BY_ADDRESS.load(std::sync::atomic::Ordering::SeqCst) {
+                    shadow.card_may_write(first, len);
                 }
                 self.copies[n] = Some(Numbered {
                     shadow: shadow.clone(),
@@ -718,6 +726,9 @@ pub(crate) fn report(frames: f64) {
     );
 }
 
+/// A program that stores title memory by address was bound ([`ready`]).
+static STORED_BY_ADDRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Before a draw whose shader reads title memory by address: what its
 /// root arguments name gets its copies (`addresses`: its root views;
 /// `constants`: its root constants, see the module), every numbered copy
@@ -738,6 +749,9 @@ pub(crate) fn ready(
         *guard = Memory::new();
     }
     let m = guard.as_mut()?;
+    if writes {
+        STORED_BY_ADDRESS.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let frame = crate::frame::current();
     m.now = frame;
     if m.frame != frame {
@@ -846,6 +860,10 @@ pub(crate) fn ready(
                 // lead a shader of the list there.)
                 if c.shadow.fed() {
                     crate::heapfeed::reads(list.fed_names(), start, len, false);
+                }
+                // (As may a pointer to be written through: `crate::same`, 2026-12-25.)
+                if each == 3 {
+                    c.shadow.card_may_write(start, len);
                 }
                 continue;
             }

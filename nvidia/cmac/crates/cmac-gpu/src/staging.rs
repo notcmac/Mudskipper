@@ -36,7 +36,7 @@
 
 use std::sync::OnceLock;
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{D3D12_RANGE, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, ID3D12Resource};
 
 use crate::host::host;
 
@@ -283,7 +283,7 @@ pub(crate) struct Want {
 /// guard keeps VRAM-constrained (e.g. 8 GiB) adapters on host `UPLOAD` memory
 /// once local usage nears budget.
 ///
-/// On native Windows only with `CMAC_STAGING_BAR=1` ([`uploads_on_card`]).
+/// On native Windows by [`on_card`].
 fn allocate_staging<T>(
     on_card: bool,
     within_budget: impl FnOnce() -> bool,
@@ -297,44 +297,107 @@ fn allocate_staging<T>(
     }
 }
 
-/// What `CMAC_STAGING_BAR` says: whether upload memory lies in the card's
-/// memory the CPU maps; `None`: not said.
-fn on_card_asked(value: Option<&str>) -> Option<bool> {
+/// What upload memory is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Use {
+    /// An arena ([`Staging`]): used again and again.
+    Arena,
+    /// A buffer for one upload.
+    Own,
+    /// The streamed geometry's (`crate::pieces`): filled once from the front.
+    Stream,
+}
+
+/// What `CMAC_STAGING_BAR` asks for: the upload memory that lies in the
+/// card's memory the CPU maps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asked {
+    Nothing,
+    Arenas,
+    Everything,
+}
+
+/// `None`: not said.
+fn on_card_asked(value: Option<&str>) -> Option<Asked> {
     match value?.trim().to_ascii_lowercase().as_str() {
-        "0" | "off" | "false" | "no" => Some(false),
-        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(Asked::Nothing),
+        "arenas" => Some(Asked::Arenas),
+        "1" | "on" | "true" | "yes" => Some(Asked::Everything),
         _ => None,
     }
 }
 
-/// `CMAC_STAGING_BAR` (read once), else `otherwise`.
+/// Whether upload memory for `what` lies in the card's memory: as `asked`,
+/// else under Wine all but the streams, and on an NVIDIA card whose driver
+/// makes `GPU_UPLOAD` heaps (`nvidia`) the arenas.
 ///
-/// An Nsight recording of the city flight (RTX 5070 Ti, 2026-12-24) shows the
-/// card copying some 35 MB a frame out of the PC's memory right behind the
-/// upscaler, 0.7 ms in which its cores have next to nothing to do. Written to
-/// the card's memory by the CPU beforehand, those copies cross no bus.
-fn uploads_on_card(otherwise: bool) -> bool {
-    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
-    ASKED
-        .get_or_init(|| {
-            let asked = on_card_asked(std::env::var("CMAC_STAGING_BAR").ok().as_deref());
-            if let Some(on) = asked {
-                tracing::info!(on, "upload memory in the card's memory the CPU maps (CMAC_STAGING_BAR)");
-            }
-            asked
-        })
-        .unwrap_or(otherwise)
+/// The driver keeps upload heaps in the card's memory by itself where it can,
+/// but not in a process that makes `GPU_UPLOAD` heaps of its own, as ours does
+/// (the lists' scratch memory, the title's heap, buffer objects). Then every
+/// upload crosses the bus as a copy at the front of a submission, and the card's
+/// cores wait for it. City flight, RTX 5070 Ti on PCIe 5.0 x16, 2026-12-25: 0.22 to
+/// 0.29 ms a frame for 13 MB from the PC's memory, 0.05 ms from the card's; 58.0
+/// frames a second against 57.5 (3 and 4 flights in turn). The streams stay in the
+/// PC's memory: made anew on the card each time they held 59 to 85 frames a minute
+/// over 25 ms, and used again (reference count 1, 16 MB each) still 12 to 19
+/// against 2 to 9, for no more frames a second.
+fn lies_on_card(what: Use, asked: Option<Asked>, wine: bool, nvidia: bool) -> bool {
+    match asked {
+        Some(Asked::Nothing) => false,
+        Some(Asked::Arenas) => what == Use::Arena,
+        Some(Asked::Everything) => true,
+        None if wine => what != Use::Stream,
+        None => nvidia && what == Use::Arena,
+    }
+}
+
+/// [`lies_on_card`] on this PC.
+fn on_card(host: &crate::host::Host, what: Use) -> bool {
+    static KNOWN: OnceLock<(Option<Asked>, bool, bool)> = OnceLock::new();
+    let &(asked, wine, nvidia) = KNOWN.get_or_init(|| {
+        let asked = on_card_asked(std::env::var("CMAC_STAGING_BAR").ok().as_deref());
+        let wine = crate::host::on_wine();
+        let nvidia = !wine && host.is_discrete_nvidia() && host.gpu_upload_heaps();
+        tracing::info!(?asked, wine, nvidia, "upload memory in the card's memory the CPU maps (CMAC_STAGING_BAR)");
+        (asked, wine, nvidia)
+    });
+    lies_on_card(what, asked, wine, nvidia)
+}
+
+/// `bytes` of the card's memory the CPU maps, for upload memory: a piece of a
+/// heap of ours where that can be, which costs no allocation of the kernel's.
+/// Not zeroed.
+fn card_memory(host: &crate::host::Host, bytes: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    if host.gpu_upload_heaps()
+        && let Some(buffer) = crate::heaps::buffer(
+            &host.device,
+            crate::heaps::Kind::CardMapped,
+            crate::hostmem::Pool::Upload,
+            bytes,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_NONE,
+        )
+    {
+        let nothing_read = D3D12_RANGE::default();
+        let mut data = std::ptr::null_mut();
+        // SAFETY: a live buffer in a heap the CPU maps, mapped for as long as it lives.
+        let mapped = unsafe { buffer.Map(0, Some(&raw const nothing_read), Some(&mut data)) };
+        if mapped.is_ok() && !data.is_null() {
+            crate::host::note_buffer("upload, placed on the card", &buffer, bytes);
+            return Some((buffer, data.cast()));
+        }
+    }
+    host.card_mapped_buffer(crate::hostmem::Pool::Upload, bytes)
 }
 
 /// `bytes` of memory the CPU writes and the card copies from, and never the
-/// CPU reads: in the card's memory where [`uploads_on_card`] (`otherwise`
-/// where the switch says nothing), the host has such memory and it is not
-/// short of it, else upload memory.
-pub(crate) fn upload_memory(host: &crate::host::Host, bytes: u64, otherwise: bool) -> Option<(ID3D12Resource, *mut u8)> {
+/// CPU reads: in the card's memory where [`on_card`] says so for `what`, the
+/// host has such memory and it is not short of it, else upload memory.
+pub(crate) fn upload_memory(host: &crate::host::Host, bytes: u64, what: Use) -> Option<(ID3D12Resource, *mut u8)> {
     allocate_staging(
-        uploads_on_card(otherwise),
+        on_card(host, what),
         || crate::cardmem::may_place(bytes),
-        || host.card_mapped_buffer(crate::hostmem::Pool::Upload, bytes),
+        || card_memory(host, bytes),
         || host.upload_buffer(crate::hostmem::Pool::Upload, bytes),
     )
 }
@@ -377,7 +440,7 @@ impl Want {
     pub(crate) fn make(self) -> Option<Made> {
         let host = host()?;
         let bytes = if self.own { self.len } else { ARENA };
-        let (buffer, data) = upload_memory(host, bytes, crate::host::on_wine())?;
+        let (buffer, data) = upload_memory(host, bytes, if self.own { Use::Own } else { Use::Arena })?;
         if !self.own {
             let name = self.name;
             crate::host::name(&buffer, || name.into());
@@ -529,10 +592,25 @@ mod tests {
         assert_eq!(on_card_asked(None), None);
         assert_eq!(on_card_asked(Some("")), None);
         assert_eq!(on_card_asked(Some("card")), None);
-        assert_eq!(on_card_asked(Some(" 1 ")), Some(true));
-        assert_eq!(on_card_asked(Some("On")), Some(true));
-        assert_eq!(on_card_asked(Some("0")), Some(false));
-        assert_eq!(on_card_asked(Some("off")), Some(false));
+        assert_eq!(on_card_asked(Some(" 1 ")), Some(Asked::Everything));
+        assert_eq!(on_card_asked(Some("On")), Some(Asked::Everything));
+        assert_eq!(on_card_asked(Some("arenas")), Some(Asked::Arenas));
+        assert_eq!(on_card_asked(Some("0")), Some(Asked::Nothing));
+        assert_eq!(on_card_asked(Some("off")), Some(Asked::Nothing));
+    }
+
+    #[test]
+    fn what_is_used_again_lies_on_an_nvidia_card() {
+        let uses = |asked, wine, nvidia| [Use::Arena, Use::Stream, Use::Own].map(|what| lies_on_card(what, asked, wine, nvidia));
+        assert_eq!(uses(None, false, true), [true, false, false]);
+        // Another card under Windows, or no such heaps: as before.
+        assert_eq!(uses(None, false, false), [false; 3]);
+        assert_eq!(uses(None, true, false), [true, false, true]);
+        for (wine, nvidia) in [(false, true), (false, false), (true, false)] {
+            assert_eq!(uses(Some(Asked::Nothing), wine, nvidia), [false; 3]);
+            assert_eq!(uses(Some(Asked::Arenas), wine, nvidia), [true, false, false]);
+            assert_eq!(uses(Some(Asked::Everything), wine, nvidia), [true; 3]);
+        }
     }
 
     #[test]

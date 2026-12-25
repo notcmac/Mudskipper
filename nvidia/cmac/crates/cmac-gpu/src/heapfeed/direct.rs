@@ -111,6 +111,8 @@ mod rebar;
 pub(crate) use names::ListNames;
 use rebar::Small;
 
+pub(super) use crate::same::{Looked, Runs, Same};
+
 /// Bytes of a stripe: the heap's title range is cut into stripes of this
 /// size from address 0.
 const SPAN: usize = 64 << 10;
@@ -293,6 +295,11 @@ struct Marks {
     /// heap's first title address.
     named: Option<names::Named>,
     title: usize,
+    /// What the card holds of the heap (`CMAC_HEAP_SAME`).
+    same: Option<Same>,
+    /// The CPU maps none of it: every write is queued as a copy, and this is here
+    /// for `same` alone ([`start_queued`]).
+    queues: bool,
 }
 
 /// The widest gap between two queued writes that a copy may bridge with
@@ -320,7 +327,16 @@ impl Marks {
             gathers: false,
             named: None,
             title: 0,
+            same: None,
+            queues: false,
         }
+    }
+
+    /// For a heap the CPU does not map: its first fill is queued, and so is every
+    /// write, but for what the card holds.
+    fn queueing(mut self, title: usize, same: Same) -> Marks {
+        (self.title, self.same, self.queues) = (title, Some(same), true);
+        self
     }
 
     /// `CMAC_REBAR_FED_HEAP`'s, for a heap from title address `title`, whose
@@ -329,6 +345,7 @@ impl Marks {
         self.gathers = rebar::coalesce();
         self.named = Some(names::Named::new(self.stripes.len()));
         self.title = title;
+        self.same = rebar::same().then(|| Same::new(self.stripes.len() * SPAN, rebar::same_join(), super::take, &SAME_COUNTS));
         if filled {
             for stripe in &mut self.stripes {
                 *stripe.copy.get_mut() = 0;
@@ -451,12 +468,15 @@ impl Marks {
         // From the lowest up, as every other range does: no deadlock.
         let mut order: smallvec::SmallVec<[MutexGuard<'_, Small>; 4]> =
             stripes.iter().map(|stripe| stripe.order.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        if let Some(same) = &self.same {
+            same.forget(from, to);
+        }
         // Entered behind the stripes' locks, so a cut waits for copies under
         // way and not for those that still wait for their turn.
         let writing = lane.enter(&self.epoch);
         let cut = clock.cut.load(Acquire);
         // Between a cut and its execute nothing goes in place ([`EXECUTED`]).
-        let verdict = if clock.executed.load(Acquire) != cut {
+        let verdict = if self.queues || clock.executed.load(Acquire) != cut {
             Verdict::InFlight
         } else {
             let finished = finished();
@@ -492,6 +512,72 @@ impl Marks {
             drain();
         }
         queue(stripes)
+    }
+
+    /// [`Marks::put`] of an announcement that was looked at ([`same`]): only the
+    /// runs of `[from, to)` that the card does not hold go over, all of them one
+    /// way, decided for them alone. `write` writes them in place, the heap mapped
+    /// at the address it is given; `queue` queues them and, before it lets the
+    /// shard go, marks their stripes for the take it is given last
+    /// ([`Stripe::queued`]). `nothing`: there are none.
+    #[allow(clippy::too_many_arguments)]
+    fn put_changed<R>(
+        &self,
+        same: &Same,
+        lane: usize,
+        clock: &Clock,
+        finished: impl FnOnce() -> u64,
+        (from, to): (usize, usize),
+        hashes: &[u64],
+        nothing: R,
+        write: impl FnOnce(&Same, &[(usize, usize)], usize) -> R,
+        queue: impl FnOnce(&Same, &Runs, &dyn Fn(usize)) -> R,
+    ) -> R {
+        debug_assert!(from < to && to <= self.stripes.len() * SPAN);
+        let stripes = self.stripes(from, to);
+        let lane = &self.lanes[lane];
+        // (As in [`Marks::put`], from here on.)
+        let mut order: smallvec::SmallVec<[MutexGuard<'_, Small>; 4]> =
+            stripes.iter().map(|stripe| stripe.order.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        let runs = same.changed(from, to, hashes);
+        if runs.is_empty() {
+            return nothing;
+        }
+        let writing = lane.enter(&self.epoch);
+        let cut = clock.cut.load(Acquire);
+        let verdict = if self.queues || clock.executed.load(Acquire) != cut {
+            Verdict::InFlight
+        } else {
+            let finished = finished();
+            let of = |&(a, b): &(usize, usize)| match self.check(a, b, finished, cut) {
+                Verdict::InPlace if self.read_now(a, b, finished) => Verdict::Named,
+                verdict => verdict,
+            };
+            runs.iter().map(of).find(|&verdict| verdict != Verdict::InPlace).unwrap_or(Verdict::InPlace)
+        };
+        lane.count(verdict, runs.iter().map(|&(a, b)| b - a).sum());
+        if verdict == Verdict::InPlace {
+            for &(a, b) in &runs {
+                self.wrote(a, b, cut);
+            }
+        } else {
+            drop(writing);
+        }
+        for small in order.iter_mut().filter(|small| small.any()) {
+            small.land(self.map);
+            drain();
+        }
+        if verdict == Verdict::InPlace {
+            // (`writing` was not let go: the cut that ends its epoch waits.)
+            return write(same, &runs, self.map);
+        }
+        queue(same, &runs, &|generation| {
+            for &(a, b) in &runs {
+                for stripe in self.stripes(a, b) {
+                    stripe.queued(generation);
+                }
+            }
+        })
     }
 
     /// Every small write gathered so far goes over. Behind a cut, once its
@@ -602,6 +688,22 @@ pub(super) fn start(map: usize, title: usize, len: usize, filled: bool) {
     let _ = MARKS.set(if rebar::on() { marks.rebar(title, filled) } else { marks });
 }
 
+/// [`start`] of a heap the CPU does not map, whose first fill is queued: every
+/// write stays a queued copy, of what the card does not hold (`CMAC_HEAP_SAME`).
+/// Nothing with that off. Ours, 2026-12-25: a card without a large BAR has the
+/// slower bus as a rule, and all of these copies go over it.
+pub(super) fn start_queued(title: usize, len: usize) {
+    if wanted() && rebar::on() && rebar::same() {
+        let same = Same::new(len.next_multiple_of(SPAN), rebar::same_join(), super::take, &SAME_COUNTS);
+        let _ = MARKS.set(Marks::new(len, 0).queueing(title, same));
+    }
+}
+
+/// Whether any of it is written in place ([`start`]).
+pub(super) fn in_place() -> bool {
+    MARKS.get().is_some_and(|marks| !marks.queues)
+}
+
 /// [`Marks::put`] for the thread of shard `shard`, the heap made and in use.
 pub(super) fn place<R>(
     shard: usize,
@@ -612,6 +714,63 @@ pub(super) fn place<R>(
 ) -> R {
     let marks = MARKS.get().expect("the heap is written in place");
     marks.put(rebar::lane(shard), &CLOCK, crate::host::finished, range, write, queue, wrote)
+}
+
+/// The hashes of an announcement of heap offsets `range`, for [`place_changed`];
+/// `None` where it goes over whole (`CMAC_HEAP_SAME` off, or too short).
+pub(super) fn look((from, to): (usize, usize)) -> Option<Looked> {
+    let marks = MARKS.get().filter(|_| to - from >= crate::same::LEAST)?;
+    Some(Looked::at(marks.same.as_ref()?, marks.title, (from, to)))
+}
+
+/// [`Marks::put_changed`] for the thread of shard `shard`, after [`look`] at the
+/// same `range`.
+pub(super) fn place_changed<R>(
+    shard: usize,
+    range: (usize, usize),
+    looked: &Looked,
+    nothing: R,
+    write: impl FnOnce(&Same, &[(usize, usize)], usize) -> R,
+    queue: impl FnOnce(&Same, &Runs, &dyn Fn(usize)) -> R,
+) -> R {
+    let marks = MARKS.get().expect("the heap is written in place");
+    let same = marks.same.as_ref().expect("the range was looked at");
+    marks.put_changed(same, rebar::lane(shard), &CLOCK, crate::host::finished, range, looked.hashes(), nothing, write, queue)
+}
+
+/// Title memory of heap offsets `[from, to)` is about to go over on no
+/// announcement's behalf ([`Same::forget`]).
+pub(super) fn forget(from: usize, to: usize) {
+    if let Some(same) = MARKS.get().and_then(|marks| marks.same.as_ref()) {
+        same.forget(from, to);
+    }
+}
+
+/// The bytes of a queued announcement's `runs`, now ([`Same::take`]).
+pub(super) fn take_changed(ticket: u64, runs: &Runs, into: *mut u8) {
+    let marks = MARKS.get().expect("the heap is written in place");
+    marks.same.as_ref().expect("the range was looked at").take(marks.title, ticket, runs, into);
+}
+
+/// The card may write heap offsets `[from, to)` from now on ([`Same::card_writes`]):
+/// how many bytes of them that was not known of. 0 with `CMAC_HEAP_SAME` off.
+pub(super) fn card_writes(from: usize, to: usize) -> usize {
+    MARKS.get().and_then(|marks| marks.same.as_ref()).map_or(0, |same| same.card_writes(from, to) * crate::same::BLOCK)
+}
+
+/// Whether [`card_writes`] was told of all of `[from, to)`, or need not be.
+pub(super) fn writes_told(from: usize, to: usize) -> bool {
+    MARKS.get().and_then(|marks| marks.same.as_ref()).is_none_or(|same| same.told(from, to))
+}
+
+/// [`Same::sent_anyway`] of the heap.
+pub(super) fn sent_anyway() -> Vec<(usize, usize, u64)> {
+    MARKS.get().and_then(|marks| marks.same.as_ref()).map(|same| same.sent_anyway()).unwrap_or_default()
+}
+
+/// [`Same::known`] of the heap, with `CMAC_HEAP_SAME`.
+pub(super) fn known() -> Option<Vec<u64>> {
+    Some(MARKS.get()?.same.as_ref()?.known())
 }
 
 /// Host submission `number`, of the lists that noted `lists`, is cut, under the
@@ -708,7 +867,22 @@ pub(super) fn line(frames: f64) {
         c[7] as f64 / 1e6 / frames,
         if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
     );
+    if let Some(same) = &marks.same
+        && let Some(words) = SAME_COUNTS.words(frames)
+    {
+        let (card, all) = same.cards();
+        tracing::info!(
+            "the title's graphics heap, only what the card does not hold sent (CMAC_HEAP_SAME), announcements per frame: {words} \
+             ({:.1} of {:.1} MB of the heap)",
+            card as f64 / 1e6,
+            all as f64 / 1e6,
+        );
+    }
 }
+
+/// The counts of `CMAC_HEAP_SAME`.
+static SAME_COUNTS: crate::same::Counts = crate::same::Counts::new();
+const _: () = assert!(SPAN.is_multiple_of(crate::same::BLOCK));
 
 #[cfg(test)]
 mod tests {
@@ -869,6 +1043,64 @@ mod sharded_tests {
         copy.store(PENDING, Ordering::Relaxed);
         marks.sent([(0, 8)].into_iter(), 31, 9);
         assert_eq!(copy.load(Ordering::Relaxed), 31);
+    }
+
+    /// Where the CPU maps nothing every write is a queued copy, and of an
+    /// announcement that was looked at only what the card does not hold.
+    #[test]
+    fn a_heap_the_cpu_does_not_map_is_queued_but_for_what_the_card_holds() {
+        use crate::same::{BLOCK, Counts, Looked, Same};
+        fn read(from: usize, into: *mut u8, len: usize) {
+            // SAFETY: the test's own bytes, both of `len`.
+            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, into, len) }
+        }
+        static COUNTS: Counts = Counts::new();
+        let mut title = vec![1u8; 2 * SPAN];
+        let mut card = vec![0u8; 2 * SPAN];
+        let at = title.as_ptr() as usize;
+        let marks = Marks::new(2 * SPAN, 0).queueing(at, Same::new(2 * SPAN, 0, read, &COUNTS));
+        // (No copy in flight: a mapped heap would be written in place.)
+        marks.sent([(0, 2 * SPAN as u64)].into_iter(), 0, 0);
+        let (cut, executed) = (AtomicU64::new(0), AtomicU64::new(0));
+        let clock = Clock { cut: &cut, executed: &executed };
+        let same = marks.same.as_ref().unwrap();
+        let announce = |range: (usize, usize), card: &mut Vec<u8>| {
+            let looked = Looked::at(same, at, range);
+            let mut went = Vec::new();
+            marks.put_changed(
+                same,
+                0,
+                &clock,
+                || 0,
+                range,
+                looked.hashes(),
+                (),
+                |_, _, _| panic!("written in place"),
+                |same, runs, mark| {
+                    let mut upload = vec![0u8; runs.iter().map(|&(a, b)| b - a).sum()];
+                    same.take(at, same.queued(runs), runs, upload.as_mut_ptr());
+                    let mut from = 0;
+                    for &(a, b) in runs {
+                        card[a..b].copy_from_slice(&upload[from..from + (b - a)]);
+                        from += b - a;
+                    }
+                    went.extend_from_slice(runs);
+                    mark(0);
+                },
+            );
+            went
+        };
+        assert_eq!(announce((0, 2 * SPAN), &mut card), [(0, 2 * SPAN)], "nothing is known at first");
+        assert_eq!(announce((0, 2 * SPAN), &mut card), []);
+        title[SPAN + 3 * BLOCK + 5] = 2;
+        assert_eq!(announce((0, 2 * SPAN), &mut card), [(SPAN + 3 * BLOCK, SPAN + 4 * BLOCK)]);
+        assert!(card == title);
+        // A small one is not looked at: queued, and its block not known any more.
+        title[9] = 3;
+        marks.place(0, &clock, || 0, (8, 12), |_| panic!("written in place"), |stripes| assert_eq!(stripes.len(), 1));
+        card[8..12].copy_from_slice(&title[8..12]);
+        assert_eq!(announce((0, SPAN), &mut card), [(0, BLOCK)]);
+        assert!(card == title);
     }
 
     #[test]

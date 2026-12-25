@@ -732,11 +732,11 @@ fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = crate::staging::upload_memory(host, len, false)?;
+            let (buffer, data) = crate::staging::upload_memory(host, len, crate::staging::Use::Stream)?;
             Made::Own(buffer, data)
         }
         Want::Upload => {
-            let (buffer, data) = crate::staging::upload_memory(host, UPLOAD, false)?;
+            let (buffer, data) = crate::staging::upload_memory(host, UPLOAD, crate::staging::Use::Stream)?;
             crate::host::name(&buffer, || "the pieces' upload memory".into());
             Made::Upload(Upload { buffer, data, used: 0 })
         }
