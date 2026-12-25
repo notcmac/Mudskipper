@@ -12474,9 +12474,10 @@ impl Host {
         out
     }
 
-    /// With `CMAC_CARD_TIMES`, behind submission `number`'s title lists on
-    /// their queue: the read-backs of the timestamps of `stamped`, the title
-    /// lists it sends, that their closes left to it
+    /// With `CMAC_CARD_TIMES` or `CMAC_CARD_PASS_TIMES` (`crate::cardzones::resolve_once`),
+    /// behind submission `number`'s title lists on their queue: the
+    /// read-backs of the timestamps of `stamped`, the title lists it sends,
+    /// that their closes left to it
     /// (`crate::cardzones::resolve_all`; 2026-12-23, idle-gap plan M2). One
     /// of the small lists, kept until the submission has finished, timed as
     /// the layer's own work. `None` where no list could be had or nothing
@@ -16669,8 +16670,9 @@ impl Host {
             }
             crate::rec::extra_sent(sent);
         }
-        // With `CMAC_CARD_TIMES`: the read-backs of the title lists' timestamps, once for the
-        // submission and behind its lists (`crate::cardzones::resolve_all`; 2026-12-23).
+        // With `CMAC_CARD_TIMES` (by pass, `CMAC_CARD_PASS_TIMES`, too since 2026-12-25): the
+        // read-backs of the title lists' timestamps, once for the submission and behind its
+        // lists (`crate::cardzones::resolve_all`; 2026-12-23).
         if resolving
             && crate::cardzones::unresolved(stamped.iter().copied())
             && let Some(read_backs) = self.read_backs_list(this_submission, &stamped)

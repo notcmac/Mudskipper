@@ -116,7 +116,8 @@
 //! own behind the submission's title lists reads all of them back
 //! ([`resolve_all`], timed under [`READ_BACKS_NAME`]). The time between two
 //! title lists then holds no read-back; the measured read-backs
-//! ([`PROBE_EVERY`]) are those of the layer's own lists alone.
+//! ([`PROBE_EVERY`]) are those of the layer's own lists alone. By pass
+//! (`CMAC_CARD_PASS_TIMES`) the same since 2026-12-25 (cut plan T1).
 
 pub(crate) mod duel;
 mod pass;
@@ -646,15 +647,27 @@ fn unseen() -> bool {
 }
 
 /// Whether a title list's close leaves the read-back of its timestamps to
-/// its submission ([`resolve_all`]): with `CMAC_CARD_TIMES` (2026-12-23,
-/// idle-gap plan M2), not with the profiler or by pass alone. A read-back
-/// at every close stood on the card between every two lists (0.28-0.30 ms
-/// a frame measured, "the lists' read-backs of their timestamps"); one list
-/// of read-backs behind the submission's lists takes them all, timed as
-/// the layer's own work under [`READ_BACKS_NAME`].
+/// its submission ([`resolve_all`]): with the sums, `CMAC_CARD_TIMES`
+/// (2026-12-23, idle-gap plan M2) or by pass, `CMAC_CARD_PASS_TIMES`
+/// (2026-12-25, cut plan T1), not with the profiler. A read-back at every
+/// close stood on the card between every two lists (0.28-0.30 ms a frame
+/// measured, "the lists' read-backs of their timestamps"); one list of
+/// read-backs behind the submission's lists takes them all, timed as the
+/// layer's own work under [`READ_BACKS_NAME`].
+///
+/// (Why the pass timer was left out on 2026-12-23: no reason is written in
+/// that change, 42b86abe, which was scoped to `CMAC_CARD_TIMES`, the one
+/// plan M2 asked about. None was found in the code either: a pass landing
+/// reads only lists told resolved, as the sums' does ([`landed_on`]); the
+/// list of read-backs is one of the layer's own, which the pass line sums
+/// under its own name; and the lists of a submission waited for at once
+/// land nothing with or without it. What changes for a pass run: no
+/// read-back stands between two title lists, and the title lists'
+/// read-backs are in the group of [`READ_BACKS_NAME`], not in the line's
+/// "the lists' read-backs", which then measures the layer's own lists'.)
 #[inline]
 pub(crate) fn resolve_once() -> bool {
-    times() && !cmac_tracy::ON
+    summed() && !cmac_tracy::ON
 }
 
 /// The name a submission's list of read-backs ([`resolve_all`]) is timed

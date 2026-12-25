@@ -38,7 +38,7 @@
 //! it: that is the difference between a run with the switch and one
 //! without.
 
-use super::{AFTER_UPSCALER, Mark, PROBE_EVERY, START};
+use super::{AFTER_UPSCALER, Mark, PROBE_EVERY, READ_BACKS_NAME, START};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -509,7 +509,7 @@ pub(super) fn frame() {
         let queue = &mut s.queues[crate::queues::GRAPHICS];
         let gaps = gaps(&mut queue.spans, &mut queue.ended, queue.hz);
         tracing::info!("{}", detail(&s.kinds, &windows[crate::queues::GRAPHICS], &gaps));
-        (said(secs, groups(&s.kinds, &windows), &windows, &cost, full), to_file)
+        (said(secs, groups(&s.kinds, &windows), &windows, &cost, full, super::resolve_once()), to_file)
     };
     if let Some((file, text)) = to_file {
         filed(file, &text);
@@ -582,7 +582,14 @@ fn groups(kinds: &Kinds, windows: &[(Window, u64); 2]) -> Vec<(String, f64, f64)
 }
 
 /// The line of one window, of its groups ([`groups`]).
-fn said(secs: f64, mut all: Vec<(String, f64, f64)>, windows: &[(Window, u64); 2], cost: &Cost, full: u64) -> String {
+fn said(
+    secs: f64,
+    mut all: Vec<(String, f64, f64)>,
+    windows: &[(Window, u64); 2],
+    cost: &Cost,
+    full: u64,
+    once: bool,
+) -> String {
     let (graphics, hz) = &windows[crate::queues::GRAPHICS];
     let (compute, compute_hz) = &windows[crate::queues::COMPUTE];
     let frames = graphics.frames.max(1) as f64;
@@ -596,13 +603,20 @@ fn said(secs: f64, mut all: Vec<(String, f64, f64)>, windows: &[(Window, u64); 2
     all.truncate(SHOWN);
     let shown: Vec<String> = all.iter().map(|(name, average, worst)| format!("{name} {average:.3}/{worst:.3}")).collect();
     let read_backs = ms(cost.read_backs[0], *hz) + ms(cost.read_backs[1], *compute_hz);
+    // (2026-12-25, cut plan T1: with the title lists' read-backs once a submission,
+    // `super::resolve_once`, those measured are the layer's own lists'.)
+    let once = if once {
+        format!(" of the layer's own lists; the title lists' once a submission, in the group \"{READ_BACKS_NAME}\"")
+    } else {
+        String::new()
+    };
     format!(
         "card pass times (CMAC_CARD_PASS_TIMES): {secs:.1} s, {:.0} frames of {interval:.2} ms between presents on \
          average and {interval_worst:.2} at worst; in lists a frame, average/worst ms: graphics queue \
          {lists:.2}/{lists_worst:.2} (outside lists {:.2}: idle, waits, lists without timestamps), compute queue \
          {compute_lists:.2}/{compute_worst:.2}; groups as average/worst ms a frame, the heaviest {} of {total}: {}; \
          the other groups {rest:.3}; measuring took: {:.0} timestamps a frame in {:.0} lists, the lists' read-backs \
-         {:.3} ms a frame of card time (by one in {PROBE_EVERY} measured), {:.0} microseconds a frame reading the \
+         {:.3} ms a frame of card time (by one in {PROBE_EVERY} measured{once}), {:.0} microseconds a frame reading the \
          clocks at the present and {:.0} summing; {} stretches landed too late for a frame, {} marks not taken (list \
          full)",
         frames,
@@ -932,7 +946,16 @@ mod tests {
         assert!((all[0].1 - 8.5 / frames as f64).abs() < 1e-9 && (all[0].2 - 4.5).abs() < 1e-9, "{all:?}");
         assert!((all[1].1 - 5.0 / frames as f64).abs() < 1e-9 && (all[1].2 - 3.0).abs() < 1e-9, "{all:?}");
         let cost = Cost { lists: 30, stamps: 100, read_backs: [500, 0], clock_ns: 200_000, sum_ns: 100_000 };
-        let line = said(10.0, all, &windows, &cost, 3);
+        // (Read back once a submission, cut plan T1: the line says whose read-backs it measured.)
+        let once = said(10.0, all.clone(), &windows, &cost, 3, true);
+        assert!(
+            once.contains(
+                "(by one in 8 measured of the layer's own lists; the title lists' once a submission, in the group \
+                 \"layer: read-backs of the timestamps of a submission's lists\"), 20 microseconds"
+            ),
+            "{once}"
+        );
+        let line = said(10.0, all, &windows, &cost, 3, false);
         assert!(
             line.starts_with(
                 "card pass times (CMAC_CARD_PASS_TIMES): 10.0 s, 10 frames of 20.00 ms between presents on average and \
