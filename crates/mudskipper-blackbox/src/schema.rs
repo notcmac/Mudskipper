@@ -4622,6 +4622,12 @@ event_kinds! {
     /// The cut plan's tooling, once a run with `CMAC_CUT_DIAG` (AMD): `stencil_ref` 1 where the card
     /// takes SV_StencilRef from a pixel shader (`PSSpecifiedStencilRefSupported`), L-K6.
     CutCaps = 964, "cut_caps", ["stencil_ref", "", "", ""];
+    /// The cut plan's tooling (`cutdiag::bake`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// watched program dispatched (the ACES LUT bake c381deaed1adb29e), PO-K3: the program; its
+    /// dispatches (high 32) and the frames with one (low 32); those with the inputs of the dispatch
+    /// before (high 32) and the distinct inputs (low 32); the last inputs' checksum (root
+    /// arguments, the title memory at root views and tables, the group counts).
+    CutBake = 965, "cut_bake", ["program", "dispatches_frames", "same_distinct", "inputs_sum"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

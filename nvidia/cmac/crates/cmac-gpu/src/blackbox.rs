@@ -301,6 +301,11 @@ pub(crate) fn note_cut_caps(stencil_ref: u64) {
     bb::event_with(bb::EventKind::CutCaps, 0, bb::StrId::NONE, [stencil_ref, 0, 0, 0]);
 }
 
+/// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
+pub(crate) fn note_cut_bake(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

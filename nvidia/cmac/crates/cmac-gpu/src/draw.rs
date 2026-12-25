@@ -7350,6 +7350,23 @@ impl State {
         stores
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG` (PO-K3, a measurement): the compute root arguments as the title
+    /// set them, with the title memory at root views and tables (`crate::cutdiag::bake`).
+    fn cut_inputs(&self) -> Vec<crate::cutdiag::bake::Input> {
+        use crate::cutdiag::bake::{Input, TABLE_BYTES, VIEW_BYTES, title_bytes};
+        self.compute
+            .iter()
+            .map(|r| match r {
+                Root::None => Input::None,
+                Root::Table(at) => Input::Table(*at, title_bytes(*at, TABLE_BYTES)),
+                Root::Constants(words) => Input::Words(words.clone()),
+                Root::Inline(n, words) => Input::Words(words[..usize::from(*n).min(3)].to_vec()),
+                Root::Four(words) => Input::Words(words.to_vec()),
+                Root::View(at, _) => Input::View(*at, title_bytes(*at, VIEW_BYTES)),
+            })
+            .collect()
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -7418,6 +7435,13 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-K3: a watched program's inputs.)
+        if crate::cutdiag::on()
+            && let Some(program) = hooks.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok())
+            && crate::cutdiag::bake::watched(program)
+        {
+            crate::cutdiag::bake::dispatched(program, &self.cut_inputs(), [x, y, z]);
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();

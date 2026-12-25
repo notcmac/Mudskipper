@@ -19,8 +19,11 @@
 //! - the depth textures' twins: copies in and out, the DSV binds and clears between, and whether an
 //!   in brought back the stencil bytes of the out before (L-K6, PO-M1; [`twins`], `cut diag twin`,
 //!   `cut_twin` 963), and once a run the card's `PSSpecifiedStencilRefSupported` (`cut diag caps`,
-//!   `cut_caps` 964). The checksums read bytes back ([`readback`]).
+//!   `cut_caps` 964). The checksums read bytes back ([`readback`]);
+//! - the ACES LUT bake's inputs at each dispatch, and whether they are the inputs of the dispatch
+//!   before (PO-K3; [`bake`], `cut diag bake`, `cut_bake` 965).
 
+pub(crate) mod bake;
 pub(crate) mod indirect;
 pub(crate) mod readback;
 pub(crate) mod reuse;
@@ -129,6 +132,7 @@ pub(crate) fn report() {
     rt_decode_report(frames, bb);
     indirect::report(frames, bb);
     twins::report(frames, bb);
+    bake::report(frames, bb);
     let refused = readback::refused();
     if refused > 0 {
         logged(format!("cut diag read-backs: {refused} not recorded (too many out at once, or no buffer)"));
