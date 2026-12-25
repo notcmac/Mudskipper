@@ -5113,6 +5113,11 @@ impl State {
         let Quad::Pixels(pixels, _partial) = class else {
             return (p, false);
         };
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-P7-I2: by pixel program, how it is drawn.)
+        let cut = crate::cutdiag::on().then(|| {
+            let program = p.stages.last().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            move |how: crate::cutdiag::quads::Drawn| crate::cutdiag::quads::drawn(program, pixels.count_ones(), how)
+        });
         #[cfg(feature = "diagnostics")]
         {
             quad_count(QuadN::Pixels0 as usize + pixels.count_ones() as usize, 1);
@@ -5125,6 +5130,9 @@ impl State {
             (Some(v), _) if v.rects == p.rects && v.mesh == p.mesh => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
+                if let Some(cut) = cut {
+                    cut(crate::cutdiag::quads::Drawn::Variant);
+                }
                 self.quad_bits = pixels;
                 (v, false)
             }
@@ -5132,6 +5140,9 @@ impl State {
                 let hidden = hidden_while_pending(class, || variant);
                 #[cfg(feature = "diagnostics")]
                 quad_count(if hidden { QuadN::Skipped } else { QuadN::Whole }, 1);
+                if let Some(cut) = cut {
+                    cut(if hidden { crate::cutdiag::quads::Drawn::Hidden } else { crate::cutdiag::quads::Drawn::Whole });
+                }
                 (p, hidden)
             }
         }

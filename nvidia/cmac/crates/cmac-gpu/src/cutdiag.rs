@@ -24,11 +24,14 @@
 //!   before (PO-K3; [`bake`], `cut diag bake`, `cut_bake` 965);
 //! - the group counts the card wrote into phase 11's indirect dispatch records and HeatHaze's, read
 //!   back, and long card stretches with their program's recent groups (T8, P11-N1; [`groups`],
-//!   `cut diag groups` and `cut diag stretch`, `cut_groups` 966 and `cut_stretch` 967).
+//!   `cut diag groups` and `cut diag stretch`, `cut_groups` 966 and `cut_stretch` 967);
+//! - the draws with a quad sample mask by pixel program: with the variant, whole or hidden, and
+//!   by pixels enabled (G-P7-I2; [`quads`], `cut diag quads`, `cut_quads` 968).
 
 pub(crate) mod bake;
 pub(crate) mod groups;
 pub(crate) mod indirect;
+pub(crate) mod quads;
 pub(crate) mod readback;
 pub(crate) mod reuse;
 pub(crate) mod twins;
@@ -138,6 +141,7 @@ pub(crate) fn report() {
     twins::report(frames, bb);
     bake::report(frames, bb);
     groups::report(bb);
+    quads::report(frames, bb);
     let refused = readback::refused();
     if refused > 0 {
         logged(format!("cut diag read-backs: {refused} not recorded (too many out at once, or no buffer)"));

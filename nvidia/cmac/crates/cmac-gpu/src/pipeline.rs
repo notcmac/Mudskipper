@@ -974,6 +974,14 @@ impl Shader {
                         );
                         #[cfg(feature = "diagnostics")]
                         crate::draw::quad_variant_translated(first, stores);
+                        // (2026-12-25, `CMAC_SHADER_SAVE`, the cut plan's G-P7-I2: the code its quad masked
+                        // draws really run, beside the plain translation's.)
+                        if let Some(dir) = shader_save::dir() {
+                            let stem = shader_save::stem(&self.hash, self.stage);
+                            shader_save::write(dir, &format!("{stem}.quad.dxil"), &t.host.dxil);
+                            let text = shader_save::interface(&t.host, t.threads, false);
+                            shader_save::write(dir, &format!("{stem}.quad.iface.txt"), text.as_bytes());
+                        }
                         t.store_dxil();
                         Some(t)
                     }

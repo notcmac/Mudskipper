@@ -4638,6 +4638,11 @@ event_kinds! {
     /// stretch of 2 ms or more whose mark names a program, T8 / P11-N1: the program, the stretch in
     /// µs, the program's groups in the latest frame read back, the frame the stretch landed in.
     CutStretch = 967, "cut_stretch", ["program", "us", "groups", "frame"];
+    /// The cut plan's tooling (`cutdiag::quads`, AMD cards with `CMAC_CUT_DIAG`), each window, one per pixel
+    /// program listed whose draws had a quad sample mask leaving out pixels, G-P7-I2: the program;
+    /// draws with the variant, whole, hidden while it is made ×10 a frame and the frames (16 bits
+    /// each, highest first); draws by pixels enabled 1 to 4 ×10 a frame (16 bits each); by none.
+    CutQuads = 968, "cut_quads", ["program", "drawn_frames", "by_pixels", "no_pixel_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

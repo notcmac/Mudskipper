@@ -641,6 +641,13 @@ fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
         match done {
             Ok(lean) => {
                 crate::halves::translated(&shader.hash, shader.stage, &lean.translated.host);
+                // (2026-12-25, `CMAC_SHADER_SAVE`, the cut plan's G-P7-I2: the unpromoted form's code,
+                // which its pipelines past the root signature's size really run.)
+                if let Some(dir) = super::shader_save::dir() {
+                    let stem = super::shader_save::stem(&shader.hash, shader.stage);
+                    let kind = if quad { "lean-quad" } else { "lean" };
+                    super::shader_save::write(dir, &format!("{stem}.{kind}.dxil"), &lean.dxil);
+                }
                 tracing::debug!(
                     stage = shader.stage,
                     hash = %shader.hash,
