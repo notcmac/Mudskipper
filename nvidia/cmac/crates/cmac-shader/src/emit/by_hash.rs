@@ -934,6 +934,9 @@ fn rules_digest_with_scoped(
     // (2026-12-25, P11-K1: a program `CMAC_AMD_GATHER_HOIST` names on an AMD host, its tag and the
     // tuning part's code in its own digest alone, `bitcode::opt::gather_hoist::feed`.)
     any |= super::bitcode::opt::gather_hoist::feed(h, &mut f);
+    // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its form and the
+    // tuning part's code in its own digest alone, `one_exit::feed`.)
+    any |= super::one_exit::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin mesh-one-site
     // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own

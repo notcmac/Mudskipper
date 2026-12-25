@@ -582,6 +582,17 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("gather hoist {h:016x}: {} moved, {} kept", c.moved, c.kept);
         }
     }
+    // 2026-12-25 (the cut plan's P11-K9): the programs `CMAC_AMD_ONE_EXIT` named, while armed.
+    if emit::one_exit_armed() {
+        let c = emit::one_exit_counts();
+        println!("one exit     {} taken, {} kept, {} branches wave-wide (CMAC_AMD_ONE_EXIT)", c.taken, c.kept, c.wide);
+        for (h, o) in emit::one_exit_programs() {
+            match o {
+                emit::OneExitOutcome::Taken { wide } => println!("one exit     {h:016x}: taken, {wide} branches wave-wide"),
+                emit::OneExitOutcome::Kept { wide } => println!("one exit     {h:016x}: kept ({wide} branches found)"),
+            }
+        }
+    }
     match emit::half_alu_state() {
         Ok(true) => {
             let c = emit::half_alu_counts();
