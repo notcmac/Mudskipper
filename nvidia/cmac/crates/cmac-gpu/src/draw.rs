@@ -7497,7 +7497,8 @@ impl State {
                 Some(&Root::Table(t)) => Some(t),
                 _ => None,
             };
-            if crate::light::scrub_after(list, hooks, table) {
+            // (And of the purple in the light smoke takes, 2026-12-25: `crate::light::smoke`.)
+            if crate::light::scrub_after(list, hooks, &table) || crate::light::smoke::after(list, hooks, &table) {
                 self.after_foreign(list);
             }
         }

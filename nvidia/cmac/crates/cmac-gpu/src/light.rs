@@ -1652,6 +1652,8 @@ pub(crate) fn scrub_after(list: &HostList, p: &crate::pipeline::host::HostPipeli
     true
 }
 
+pub(crate) mod smoke;
+
 #[cfg(test)]
 mod scrub_tests {
     use super::*;
