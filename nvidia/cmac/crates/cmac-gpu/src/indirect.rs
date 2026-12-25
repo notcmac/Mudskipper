@@ -160,6 +160,14 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
             g.x = given.x;
         }
+        // 2026-12-25. More groups than any picture asks, or more than one dispatch may have in two
+        // dimensions: a slot the title has not filled (its first frame of the world), empty as a mesh
+        // record is below. The card skipped such a record where the title's own was executed; as
+        // 65,535 groups its rays ran through a list nothing wrote.
+        if (split && (given.x > GROUPS || max(given.y, given.z) > 65535u
+            || (given.x > 65535u && max(given.y, given.z) > 1u))) {
+            g = uint3(0, 0, 0);
+        }
         // x * y fits 32 bits; the whole count may not.
         if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
             g = uint3(0, 0, 0);
@@ -1163,12 +1171,20 @@ mod clamp_shader_tests {
 mod tests {
     use super::*;
 
+    /// `GROUPS` of the shader.
+    const GROUPS: u32 = 1 << 20;
+
     /// The groups in x of the records the clamp writes in parts for a
     /// dispatch of `given` groups (one in y and z), as `SOURCE` makes
-    /// them: the request whole while the parts hold it, its first
-    /// [`PART`] groups over that.
+    /// them: the request whole while the parts hold it, its first [`PART`] groups
+    /// over that, and nothing where no picture asks as many ([`GROUPS`], 2026-12-25).
     fn parts(given: u32) -> [u32; SPLIT as usize] {
-        let x = if given <= SPLIT * PART { given } else { given.min(PART) };
+        const HELD: u32 = SPLIT * PART;
+        let x = match given {
+            0..=HELD => given,
+            _ if given <= GROUPS => PART,
+            _ => 0,
+        };
         std::array::from_fn(|part| x.saturating_sub(part as u32 * PART).min(PART))
     }
 
@@ -1178,6 +1194,7 @@ mod tests {
         // text; the host executes `SPLIT` records of at most `PART` groups.
         assert!(SOURCE.contains(&format!("static const uint SPLIT = {SPLIT};")));
         assert!(SOURCE.contains(&format!("given.x <= SPLIT * {PART}u")));
+        assert!(SOURCE.contains("static const uint GROUPS = 1u << 20;") && SOURCE.contains("given.x > GROUPS"));
         assert!(SOURCE.contains(&format!("min(groups.x - before, {PART}u)")));
     }
 
@@ -1205,8 +1222,12 @@ mod tests {
             assert!(parts.windows(2).all(|pair| pair[1] == 0 || pair[0] == PART), "{given}: {parts:?}");
         }
         // Over what the parts hold, the first runs alone.
-        let parts = parts(SPLIT * PART + 1);
-        assert_eq!((parts[0], parts[1..].iter().sum::<u32>()), (PART, 0));
+        let over = parts(SPLIT * PART + 1);
+        assert_eq!((over[0], over[1..].iter().sum::<u32>()), (PART, 0));
+        // And what no picture asks (603,874,991 in a player's log) does not run.
+        for given in [GROUPS + 1, 603_874_991, u32::MAX] {
+            assert_eq!(parts(given), [0; SPLIT as usize]);
+        }
     }
 
     /// The records [`bound_split`] has the card write for a dispatch of
@@ -1286,10 +1307,11 @@ mod tests {
         let host = crate::host::host().expect("a D3D12 host");
         // Around what two parts held, the final gather at 2960x1664 and
         // 3840x2160, the most the parts hold, and one group over it.
-        for given in [131_070, 131_071, 153_920, 259_200, SPLIT * PART, SPLIT * PART + 1] {
+        for given in [131_070, 131_071, 153_920, 259_200, SPLIT * PART, SPLIT * PART + 1, GROUPS + 1, 603_874_991] {
             let records = records_on_the_card(host, given);
             assert_eq!(records.map(|record| record[0]), parts(given), "{given} groups: {records:?}");
-            assert!(records.iter().all(|record| record[1..] == [1, 1]), "{given} groups: {records:?}");
+            let one = if given <= GROUPS { 1 } else { 0 };
+            assert!(records.iter().all(|record| record[1..] == [one, one]), "{given} groups: {records:?}");
         }
     }
 }
