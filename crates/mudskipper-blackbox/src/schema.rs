@@ -4658,6 +4658,17 @@ event_kinds! {
     /// bit 4; high 32) and its presents (low 32); the second's the same; the paths seen (high 32)
     /// and the frames (low 32); all presents.
     CutPresent = 969, "cut_present", ["first_path", "second_path", "paths_frames", "presents"];
+    /// Cut plan G-K4 / X10 (the CMAC engine's `rtq::line`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_RT_BUILD_QUEUE`), each host lists' window: the phase-78 structure builds moved to
+    /// the second host queue a frame ×10, four 16-bit fields to a word (`payload::pack_u16x4`,
+    /// saturating). `calls_x10` build calls recorded on a side list, kept inline, side lists sent to
+    /// the second queue, run inline at their submission; `kept_x10` kept for another phase, a
+    /// rehydrate, a compute list, a path not covered; `kept_more_x10` kept for no scratch of the
+    /// title's, memory the reuse counter cannot see, no host list, then the graphics lists run beside
+    /// the builds before the wait; `waits_x10` the graphics queue's waits for the builds placed
+    /// before a list reading or writing structures, one of another phase, a side list kept, and
+    /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).
+    RtBuildQueue = 979, "rt_build_queue", ["calls_x10", "kept_x10", "kept_more_x10", "waits_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

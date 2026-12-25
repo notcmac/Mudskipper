@@ -223,6 +223,14 @@ pub(crate) fn note_queue_handoffs(p: [u64; 4], frames: u64) {
     bb::event_with(bb::EventKind::QueueHandoffs, aux, bb::StrId::NONE, p);
 }
 
+/// `crate::rtq::line`'s window (`CMAC_AMD_RT_BUILD_QUEUE`, AMD cards; cut plan G-K4, 2026-12-25):
+/// the phase-78 builds moved to the second host queue a frame as `rt_build_queue` (979), the words
+/// `rtq::payload` packed; `aux` the window's frames.
+pub(crate) fn note_rt_build_queue(p: [u64; 4], frames: u64) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16;
+    bb::event_with(bb::EventKind::RtBuildQueue, aux, bb::StrId::NONE, p);
+}
+
 /// Once a run, at the first carriers line (`host::carrying::line`; idle-2 lane LISTS,
 /// 2026-12-23): `carriers_state` (945). `aux` bit 0 `CMAC_CARRIERS` asked for, bit 1 on,
 /// bit 2 an AMD card; `text` why it was refused ("" where it was not); the refusal's code

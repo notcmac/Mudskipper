@@ -6481,6 +6481,9 @@ pub(crate) struct HostList {
     rt_write: std::sync::atomic::AtomicBool,
     /// Ray-tracing writes noted ([`HostList::rt_write_epoch`]); never reset.
     rt_write_epoch: std::sync::atomic::AtomicU64,
+    /// A side list of ray-tracing structure builds (`crate::rtq`, `CMAC_AMD_RT_BUILD_QUEUE`): a
+    /// graphics submission sends it to the second host queue ([`Host::execute_late_group`]).
+    side: std::sync::atomic::AtomicBool,
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
@@ -12363,6 +12366,7 @@ impl Host {
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
+                side: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 carrying: Default::default(),
@@ -15891,6 +15895,112 @@ impl Host {
         after: [u64; 2],
         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
     ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
+        // `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, AMD cards, off unless set): a graphics
+        // submission with side lists of structure builds, or owing a wait for builds sent, goes
+        // in steps. Without the switch: as it was, one load.
+        if queue != crate::queues::GRAPHICS || !crate::rtq::on() {
+            return self.execute_late_group_one(lists, order, queue, after, submitted);
+        }
+        let owed = self.rt_owed();
+        let plan = crate::rtq::plan(
+            &order,
+            |i| lists[i].host().rtq_run(),
+            owed > 0,
+            !crate::queues::one_queue(),
+        );
+        match plan {
+            crate::rtq::Plan::Whole => self.execute_late_group_one(lists, order, queue, after, submitted),
+            crate::rtq::Plan::Inline { wait, sides } => {
+                // Side lists inline: they are structure writes, behind the builds owed.
+                if wait {
+                    let why = if sides > 0 { crate::rtq::Behind::Kept } else { crate::rtq::Behind::Phase };
+                    crate::rtq::waited(why, self.order(crate::queues::GRAPHICS, owed, crate::queues::WHY_SHARED));
+                }
+                crate::rtq::sent_inline(sides);
+                self.execute_late_group_one(lists, order, queue, after, submitted)
+            }
+            crate::rtq::Plan::Steps(steps) => self.execute_rt_steps(lists, steps, after, submitted),
+        }
+    }
+
+    /// The compute queue's fence value behind the side lists of structure builds sent so far that
+    /// the graphics queue still owes a wait for (`crate::rtq::OWED`), or 0: none sent, the wait
+    /// placed already, or the card has run them.
+    fn rt_owed(&self) -> u64 {
+        let owed = crate::rtq::OWED.load(Ordering::Acquire);
+        if owed == 0 {
+            return 0;
+        }
+        let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::GRAPHICS];
+        if waited >= owed || self.completed_fence(crate::queues::COMPUTE) >= owed {
+            return 0;
+        }
+        owed
+    }
+
+    /// A graphics submission of `lists` sent in `steps` (`crate::rtq::plan`): graphics steps as
+    /// submissions of their own, each side list as a compute queue submission behind the graphics
+    /// queue's work sent before it, and the graphics queue's waits for the builds where the plan
+    /// puts them. The submission lock is held from the first step to the last, so nothing goes
+    /// between them.
+    fn execute_rt_steps<'a>(
+        &'a self,
+        lists: Vec<crate::list::Detached>,
+        steps: Vec<crate::rtq::Step>,
+        after: [u64; 2],
+        mut submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
+    ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
+        use crate::queues::{COMPUTE, GRAPHICS};
+        use crate::rtq::Step;
+        let mut slots: Vec<Option<crate::list::Detached>> = lists.into_iter().map(Some).collect();
+        for step in steps {
+            match step {
+                Step::Graphics(places) => {
+                    let beside = self.rt_owed() > 0;
+                    let taken: Vec<crate::list::Detached> = places.iter().filter_map(|&i| slots[i].take()).collect();
+                    let n = taken.len();
+                    if beside {
+                        crate::rtq::beside(n);
+                    }
+                    submitted = self.execute_late_group_one(taken, (0..n).collect(), GRAPHICS, after, submitted);
+                }
+                Step::Side(place) => {
+                    let Some(side) = slots[place].take() else { continue };
+                    // Behind everything sent to the graphics queue so far: the work before the
+                    // builds in this submission (each signal is made under the submission lock).
+                    let behind = submitted
+                        .as_ref()
+                        .map_or_else(|| self.signalled[GRAPHICS].load(Ordering::Acquire), |s| s[GRAPHICS]);
+                    submitted = self.execute_late_group_one(vec![side], vec![0], COMPUTE, [behind, 0], submitted);
+                    let value = submitted
+                        .as_ref()
+                        .map_or_else(|| self.signalled[COMPUTE].load(Ordering::Acquire), |s| s[COMPUTE]);
+                    crate::rtq::OWED.fetch_max(value, Ordering::AcqRel);
+                    crate::rtq::sent_beside();
+                }
+                Step::Wait(why) => {
+                    let owed = crate::rtq::OWED.load(Ordering::Acquire);
+                    crate::rtq::waited(why, self.order(GRAPHICS, owed, crate::queues::WHY_SHARED));
+                }
+            }
+        }
+        // (Lists no step names: none today; taken lists that ran nothing go back.)
+        let left: Vec<crate::list::Detached> = slots.into_iter().flatten().collect();
+        if !left.is_empty() {
+            crate::list::recycle(left, &[]);
+        }
+        submitted
+    }
+
+    /// One submission of [`Host::execute_late_group`]'s, as it was before `crate::rtq`.
+    fn execute_late_group_one<'a>(
+        &'a self,
+        lists: Vec<crate::list::Detached>,
+        order: Vec<usize>,
+        queue: usize,
+        after: [u64; 2],
+        submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
+    ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return submitted;
@@ -17812,6 +17922,7 @@ impl HostList {
         self.pass_state.store(false, Ordering::Relaxed);
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
+        self.side.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         self.carries_nothing();
@@ -17853,6 +17964,29 @@ impl HostList {
         self.rt_write.store(true, Ordering::Relaxed);
         self.dirty.store(true, Ordering::Relaxed);
         self.rt_write_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Marks the list a side list of ray-tracing structure builds (`crate::rtq`): a graphics
+    /// submission sends it to the second host queue. Until the list is cleared.
+    pub(crate) fn mark_side(&self) {
+        self.side.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the list is a side list of ray-tracing structure builds ([`HostList::mark_side`]).
+    pub(crate) fn is_side(&self) -> bool {
+        self.side.load(Ordering::Relaxed)
+    }
+
+    /// How the list goes in a graphics submission that may send side lists (`crate::rtq::plan`).
+    fn rtq_run(&self) -> crate::rtq::Run {
+        use crate::rtq::{Behind, Run};
+        if self.is_side() {
+            return Run::Side;
+        }
+        if self.rt_read.load(Ordering::Relaxed) || self.rt_write.load(Ordering::Relaxed) {
+            return Run::Behind(Behind::Structures);
+        }
+        if crate::rtq::beside_only(self.list.phases()) { Run::Beside } else { Run::Behind(Behind::Phase) }
     }
 
     /// 2026-12-20. How many ray-tracing writes the list has noted: a
@@ -22066,6 +22200,7 @@ impl Meter {
             crate::pager::line(frames);
             crate::mips::line(frames);
             crate::rec::line(frames);
+            crate::rtq::line(frames);
             crate::barriers::held::line(frames);
             // (Lane idle-barriers: the layer's own barriers, every build, a window of 5 s.)
             crate::barriers::tally::line(frames);
@@ -29267,6 +29402,7 @@ pub(crate) mod pix_test_support {
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
             rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
+            side: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),
             carrying: Default::default(),

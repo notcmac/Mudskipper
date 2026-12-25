@@ -105,6 +105,12 @@ fn one() -> bool {
     })
 }
 
+/// Whether `CMAC_ONE_QUEUE=1` puts every submission on the graphics host
+/// queue (`crate::rtq` then keeps its builds there too).
+pub(crate) fn one_queue() -> bool {
+    one()
+}
+
 /// The other host queue.
 pub(crate) const fn other(queue: usize) -> usize {
     1 - queue
