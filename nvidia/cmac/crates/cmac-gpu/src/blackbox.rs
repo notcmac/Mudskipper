@@ -323,6 +323,12 @@ pub(crate) fn note_twin_cut(p: [u64; 4]) {
     bb::event_with(bb::EventKind::TwinCut, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
+/// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
+pub(crate) fn note_barrier_cut(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::BarrierCut, 0, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
 pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);

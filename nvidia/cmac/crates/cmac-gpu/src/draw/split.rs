@@ -142,6 +142,49 @@ impl State {
         }
     }
 
+    /// Cut plan PO-K4 (`CMAC_AMD_HEATHAZE_UNSPLIT`, on an AMD card): the parts a HeatHaze
+    /// in-scattering dispatch of `p` runs in, `running` before. One where the render size known
+    /// (the largest side of every full-size 2D view of its tables, and the upscaler's render size
+    /// where one is known) bounds its record at or under `crate::barriercut::HAZE_MOST`; else
+    /// `running`. Any other program: `running`, nothing read.
+    pub(super) fn haze_parts(&self, p: &HostPipeline, running: u32) -> u32 {
+        let Some(stage) = p.stages.first() else { return running };
+        if !crate::barriercut::is_haze(stage.shader.hash.as_str()) {
+            return running;
+        }
+        let sizes = self.table_texture_sizes(p);
+        let taken = crate::barriercut::haze_one_part(sizes.iter().copied());
+        crate::barriercut::note_haze(stage.shader.hash.as_str(), &sizes, taken);
+        if taken.is_ok() { 1 } else { running }
+    }
+
+    /// The sizes of the 2D single-slice textures behind the first view of every SRV and UAV
+    /// table range of `p`'s first program, from the title's descriptor records (never the card),
+    /// then the upscaler's render size where one is known.
+    fn table_texture_sizes(&self, p: &HostPipeline) -> Vec<(u32, u32)> {
+        use ResourceType::{Srv, Uav};
+        let mut sizes = Vec::new();
+        let Some(stage) = p.stages.first().map(|s| s.translated()) else { return sizes };
+        for u in &stage.used {
+            if u.root != RootType::Table || !matches!(u.kind, Srv | Uav) {
+                continue;
+            }
+            let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(u.slot)) else { continue };
+            let Some(heap) = self.heap_of(table) else { continue };
+            let Some(handle) = table.checked_add(u64::from(u.table_offset_dwords) * 4) else { continue };
+            if heap.samplers() || heap.index(handle).and_then(|i| heap.handle(i)) != Some(handle) {
+                continue;
+            }
+            if let Some(size) = crate::descriptor::view(handle).and_then(|v| split_texture(v, u.kind)) {
+                sizes.push(size);
+            }
+        }
+        if let Some([w, h]) = crate::dlss::raw_render() {
+            sizes.push((w, h));
+        }
+        sizes
+    }
+
     /// The parts an indirect dispatch of `p` that is executed in parts (`in_parts`) runs
     /// in: all of them (`crate::indirect::SPLIT`) with the switch off, which reads
     /// nothing; with it on, as many as the program's tile list can hold

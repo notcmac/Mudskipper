@@ -22233,6 +22233,7 @@ impl Meter {
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinfast::frame();
+        crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -22593,6 +22594,7 @@ impl Meter {
             crate::rtstate::report();
             crate::cutdiag::report();
             crate::twinfast::report();
+            crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();

@@ -4688,6 +4688,14 @@ event_kinds! {
     /// bytes behind them: a picture risk); 0; the binds so far; the place as above; the reads' end
     /// (high 32) and the view's size (low 32).
     AmdPromoteCbvs = 981, "amd_promote_cbvs", ["program", "views_dwords", "place", "end_size"];
+    /// X9 of the cut plan (the CMAC engine's `barriercut`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE` or `CMAC_AMD_HEATHAZE_UNSPLIT`), each
+    /// window (about 5 s): X9a's title global barriers given unordered access after (high 32) of those
+    /// passed (low 32); X9c's distant window waits left out (high 32) and kept (low 32); PO-K4's
+    /// HeatHaze dispatches run in one part, kept in parts for no render size, kept over the bound,
+    /// the last bound (16 bits each, highest first, saturating); the frames (high 32) and the
+    /// switches (bit 0 X9a, bit 1 X9c, bit 2 PO-K4).
+    BarrierCut = 983, "barrier_cut", ["uav_widened_passed", "window_skipped_kept", "haze_one_nosize_over_bound", "frames_switches"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
