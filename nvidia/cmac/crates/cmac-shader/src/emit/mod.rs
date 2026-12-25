@@ -217,6 +217,20 @@ pub use bitcode::opt::mesh_one_site::{
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
 // cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's P11-K6, `CMAC_AMD_SCALAR_READS`): an AMD host's scalar buffer loads
+// at addresses `alike` proves the same in every lane, read through the first lane, by program
+// (`emit/new_work/scalar_reads.rs`).
+#[path = "new_work/scalar_reads.rs"]
+pub(crate) mod scalar_reads;
+pub use scalar_reads::{
+    SWITCH as SCALAR_READS_SWITCH, ScalarReadCounts, ScalarReadNote, ScalarReadTotals, Switch as ScalarReadsSwitch,
+    armed as scalar_reads_armed, parse as parse_scalar_reads, programs as scalar_reads_programs,
+    set_note as set_scalar_reads_note, switch as scalar_reads_switch, totals as scalar_reads_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
 // 2026-12-25 (the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`): an AMD host's guarded-write selects
 // by program, the clean-up's GUARDS / SELECTS / INT_RANGE and same-guard if-regions
 // (`emit/new_work/guard_sel.rs`).

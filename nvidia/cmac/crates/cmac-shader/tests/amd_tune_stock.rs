@@ -86,8 +86,10 @@ fn src(name: &str) -> String {
 fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
-        ("emit/lower.rs", 4),
-        ("emit/mod.rs", 3),
+        // (lower.rs: 4 before, and P11-K6's field, `alike`, construction, `smem` hook and survey;
+        // mod.rs: P11-K6's module line; its feed lies in `rules_for`'s region, 2026-12-25)
+        ("emit/lower.rs", 9),
+        ("emit/mod.rs", 4),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25)
