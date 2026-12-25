@@ -1,6 +1,6 @@
 //! Cut plan T7 (2026-12-25, map M07 section 5.6): the hand-offs between the
 //! CMAC engine's two host queues a frame, from its `queue_handoffs` events
-//! (960, the GPU crate's `queues::handoffs_report`, with `CMAC_CARD_TIMES`
+//! (959, the GPU crate's `queues::handoffs_report`, with `CMAC_CARD_TIMES`
 //! in any build): the submissions each queue had, and the waits each was
 //! told to make for the other, by reason. Every wait is a cross-queue sync
 //! point; an async-compute change that raises them should show it here.

@@ -2854,6 +2854,8 @@ impl Shadow {
             return;
         }
         let len = len.min(self.start + self.len - address);
+        // (`CMAC_CUT_DIAG`, a measurement: title memory a phase reads.)
+        crate::cutdiag::reuse::touch(address, len, false);
         list.defer_refresh(self, address as usize, len as usize, ask);
     }
 
@@ -2889,6 +2891,8 @@ impl Shadow {
     /// while that lock was open (`crate::bufobj::opened`).
     pub(crate) fn owned_use(self: &Arc<Self>, list: &HostList, address: u64, asked: u64, ask: crate::askwhy::Ask) -> bool {
         let len = asked.min(self.start + self.len - address);
+        // (`CMAC_CUT_DIAG`: memory the card owns, held for the list.)
+        crate::cutdiag::reuse::touch(address, len, false);
         let first = list.hold_copy(self);
         // A buffer object's copy: its truth is title memory, which is not
         // the GPU's. A list that uses it while a write lock on it is open is
@@ -2936,6 +2940,7 @@ impl Shadow {
             return;
         }
         let len = len.min(self.start + self.len - address);
+        crate::cutdiag::reuse::touch(address, len, false);
         list.defer_exact(self, address as usize, len as usize, ask);
     }
 
@@ -3372,6 +3377,8 @@ impl Shadow {
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = cmac_tracy::zone_fine!("mirror: shader writes declared");
+        // (`CMAC_CUT_DIAG`, a measurement: title memory a phase writes.)
+        crate::cutdiag::reuse::touch(address, len, true);
         // (a copy shaders write is never moved by the placement mover: vodka 64253c8, 2026-12-10)
         self.place.wrote();
         // The fed heap: what shaders write stays in its card buffer, and
@@ -4795,8 +4802,8 @@ impl Shadow {
     }
 }
 
-/// Diagnostics. Nothing here changes a copy or counts as a use of it.
-#[cfg(feature = "diagnostics")]
+/// Diagnostics (and `CMAC_CUT_DIAG`'s counters, 2026-12-25, so in every build). Nothing here
+/// changes a copy or counts as a use of it.
 impl Shadow {
     /// Where shaders find the copy: "card" (a card side), "mapped" (the
     /// card's memory the CPU maps), "fed" (the graphics heap fed in the

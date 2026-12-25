@@ -83,6 +83,12 @@ pub(super) fn why_not(jobs: &[Job], rehydrate: bool) -> Option<RtWhy> {
     rehydrate.then_some(RtWhy::Scratch)
 }
 
+/// `CMAC_CUT_DIAG` (G-K8 of the cut plan): whether the jobs of a call are kept apart by their
+/// decode alone: bottom levels, a decode or quantised positions, no compacted size, not a rehydrate.
+pub(super) fn decode_alone(jobs: &[Job], rehydrate: bool) -> bool {
+    why_not(jobs, rehydrate) == Some(RtWhy::Decode) && !jobs.iter().any(|j| j.flags & super::ALLOW_COMPACTION != 0)
+}
+
 /// Why a call whose jobs may join cannot after all: it builds with the layer's scratch
 /// (`layer_scratch`), has a post-build buffer (`post`), or its barrier before is not the one global
 /// barrier (`one_global`).

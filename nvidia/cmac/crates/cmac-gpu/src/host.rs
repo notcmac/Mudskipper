@@ -18210,10 +18210,18 @@ impl HostList {
         crate::cardzones::own(self, "layer: depth textures and their twins");
         // 2026-12-22, `CMAC_TWIN_ASKED_GATE`: a colour twin no shader can reach is not copied.
         if crate::twingate::idle(twin) {
+            if crate::cutdiag::on() {
+                crate::cutdiag::twins::copied(self, depth, twin, colour, true);
+            }
             return true;
         }
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
         record_twin_copy(&self.list, depth, twin, sub, colour);
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for L-K6 and PO-M1: the copy, and a
+        // stencil twin's bytes read back.)
+        if crate::cutdiag::on() {
+            crate::cutdiag::twins::copied(self, depth, twin, colour, false);
+        }
         self.own_use(&twin.colour, UNORDERED_ACCESS);
         true
     }
@@ -21885,6 +21893,7 @@ impl Meter {
         // nothing running (every run with the tuning off).
         crate::tune::siblings::frame(interval);
         crate::rtstate::frame();
+        crate::cutdiag::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -22242,6 +22251,7 @@ impl Meter {
             crate::list::record_priority_line();
             crate::cardzones::report();
             crate::rtstate::report();
+            crate::cutdiag::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();
@@ -25664,6 +25674,7 @@ impl Host {
             // card and notices (`crate::slfg::interface`, tagged in
             // `slfg::before_present`; vodka v0.9.0, 2026-12-22).
             let apart = if streamline { crate::slfg::interface::target([width, height], format) } else { None };
+            let cut_apart = apart.is_some();
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
@@ -25721,6 +25732,16 @@ impl Host {
                 crate::capture::read_back(&self.device, list, &back)
             });
             let overlay_shown = crate::overlay::shown();
+            // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-M8: the path this present took.)
+            if crate::cutdiag::on() {
+                crate::cutdiag::present::presented(crate::cutdiag::present::Path {
+                    whole,
+                    planes: over.len().min(255) as u8,
+                    panel: overlay_shown,
+                    apart: cut_apart,
+                    warped: warped.is_some(),
+                });
+            }
             let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);

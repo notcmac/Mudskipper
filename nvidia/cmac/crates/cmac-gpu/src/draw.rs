@@ -647,6 +647,9 @@ pub(crate) struct State {
     /// 2026-12-22. The fixed-function state a title recording before this one may have left on
     /// the host list both are in, until this one's first draw ([`State::settle_inherited`]).
     inherited: u8,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): the list's last indirect mesh execution,
+    /// for the next one's adjacency and pipeline run (`crate::cutdiag::indirect`).
+    cut_prev: crate::cutdiag::indirect::Prev,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4103,12 +4106,17 @@ struct Sent {
     writes: [(u64, u64); 2],
     /// The parameters the bind under way has set or found set.
     visited: u64,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): by bind point, what was sent since it was
+    /// last taken ([`Sent::changed`]): `crate::cutdiag::indirect`'s `CONSTANTS`, `VIEWS`, `TABLES`,
+    /// `SIGNATURE` bits. A bit or'd in where an argument is sent; nothing else reads it.
+    changed: [u8; 2],
 }
 
 impl Sent {
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     fn begin(&mut self, compute: bool) {
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::SIGNATURE;
         self.had[usize::from(compute)].iter_mut().for_each(|h| h.kind = 0);
         self.stale[usize::from(compute)] = 0;
     }
@@ -4155,6 +4163,12 @@ impl Sent {
         }
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG`: what was sent at the bind point since the last ask (bits of
+    /// `crate::cutdiag::indirect`), taken.
+    fn changed(&mut self, compute: bool) -> u8 {
+        std::mem::take(&mut self.changed[usize::from(compute)])
+    }
+
     fn forget(&mut self, compute: bool, param: u32) {
         if let Some(h) = self.had[usize::from(compute)].get_mut(param as usize) {
             h.kind = 0;
@@ -4188,6 +4202,7 @@ impl Sent {
         }
         (had.kind, had.value) = (kind as u8, value);
         add(if table { N::RootTables } else { N::RootViews }, 1);
+        self.changed[usize::from(compute)] |= if table { crate::cutdiag::indirect::TABLES } else { crate::cutdiag::indirect::VIEWS };
         let l = &list.list;
         // SAFETY: the caller's.
         unsafe {
@@ -4240,6 +4255,7 @@ impl Sent {
         }
         let changed = &values[range.clone()];
         add(N::RootConstants, 1);
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::CONSTANTS;
         let (l, count, offset) = (&list.list, changed.len() as u32, range.start as u32);
         // SAFETY: the caller covers the parameter. Words outside the span are
         // already set on this list for this signature and bind point.
@@ -4804,6 +4820,7 @@ impl State {
             replay: _,
             recycled_clean,
             inherited,
+            cut_prev,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4902,6 +4919,7 @@ impl State {
         host_views.clear();
         *recycled_clean = false;
         *inherited = 0;
+        *cut_prev = Default::default();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -5095,6 +5113,11 @@ impl State {
         let Quad::Pixels(pixels, _partial) = class else {
             return (p, false);
         };
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-P7-I2: by pixel program, how it is drawn.)
+        let cut = crate::cutdiag::on().then(|| {
+            let program = p.stages.last().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            move |how: crate::cutdiag::quads::Drawn| crate::cutdiag::quads::drawn(program, pixels.count_ones(), how)
+        });
         #[cfg(feature = "diagnostics")]
         {
             quad_count(QuadN::Pixels0 as usize + pixels.count_ones() as usize, 1);
@@ -5107,6 +5130,9 @@ impl State {
             (Some(v), _) if v.rects == p.rects && v.mesh == p.mesh => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
+                if let Some(cut) = cut {
+                    cut(crate::cutdiag::quads::Drawn::Variant);
+                }
                 self.quad_bits = pixels;
                 (v, false)
             }
@@ -5114,6 +5140,9 @@ impl State {
                 let hidden = hidden_while_pending(class, || variant);
                 #[cfg(feature = "diagnostics")]
                 quad_count(if hidden { QuadN::Skipped } else { QuadN::Whole }, 1);
+                if let Some(cut) = cut {
+                    cut(if hidden { crate::cutdiag::quads::Drawn::Hidden } else { crate::cutdiag::quads::Drawn::Whole });
+                }
                 (p, hidden)
             }
         }
@@ -5291,6 +5320,8 @@ impl State {
             let dd = record.depth_desc();
             gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
             self.depth_state = depth_state(texture, dd.as_ref());
+            // (2026-12-25, `CMAC_CUT_DIAG`: a depth texture with a twin bound, L-K6.)
+            crate::cutdiag::twins::depth_used(texture.as_raw() as usize, self.depth_state == DEPTH_WRITE, false);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))
@@ -7334,6 +7365,23 @@ impl State {
         stores
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG` (PO-K3, a measurement): the compute root arguments as the title
+    /// set them, with the title memory at root views and tables (`crate::cutdiag::bake`).
+    fn cut_inputs(&self) -> Vec<crate::cutdiag::bake::Input> {
+        use crate::cutdiag::bake::{Input, TABLE_BYTES, VIEW_BYTES, title_bytes};
+        self.compute
+            .iter()
+            .map(|r| match r {
+                Root::None => Input::None,
+                Root::Table(at) => Input::Table(*at, title_bytes(*at, TABLE_BYTES)),
+                Root::Constants(words) => Input::Words(words.clone()),
+                Root::Inline(n, words) => Input::Words(words[..usize::from(*n).min(3)].to_vec()),
+                Root::Four(words) => Input::Words(words.to_vec()),
+                Root::View(at, _) => Input::View(*at, title_bytes(*at, VIEW_BYTES)),
+            })
+            .collect()
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -7402,6 +7450,13 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-K3: a watched program's inputs.)
+        if crate::cutdiag::on()
+            && let Some(program) = hooks.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok())
+            && crate::cutdiag::bake::watched(program)
+        {
+            crate::cutdiag::bake::dispatched(program, &self.cut_inputs(), [x, y, z]);
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -10907,6 +10962,36 @@ impl State {
         drop(dispatching);
         drop(timed);
         crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-K6: the indirect mesh execution by
+        // phase, `crate::cutdiag::indirect`.)
+        if kind == MESH && crate::cutdiag::on() {
+            let call = crate::cutdiag::indirect::Call {
+                pipeline: self.pipeline,
+                arguments,
+                stride,
+                max,
+                counted: counter.is_some(),
+                args_place: args.placement(),
+                count_place: counter.as_ref().map(|(s, _)| s.placement()),
+                changed: self.sent.changed(false),
+                root_params: self.graphics.len(),
+            };
+            self.cut_prev = crate::cutdiag::indirect::note(self.cut_prev, call);
+        }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for T8 / P11-N1: the group counts of phase
+        // 11's indirect dispatches and HeatHaze's, read back from the card after the execution.)
+        if kind == DISPATCH && crate::cutdiag::on() {
+            let program = p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            if crate::cutdiag::groups::wanted(program, crate::cutdiag::phase()) {
+                crate::cutdiag::groups::executed(
+                    list,
+                    program,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                );
+            }
+        }
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {

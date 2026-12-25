@@ -183,6 +183,8 @@ mod finals;
 pub mod cardzones;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
+// The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
+mod cutdiag;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;

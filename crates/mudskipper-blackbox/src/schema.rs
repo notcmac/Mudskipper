@@ -4596,7 +4596,68 @@ event_kinds! {
     /// compute queue's waits for the graphics queue by the same four; `more_x10` waits for a title
     /// list's wait for earlier work on graphics and on compute, compute's waits for the relay's
     /// fetch, settles with compute flights in the air. `aux` the window's frames ([`AUX_FRAMES`]).
-    QueueHandoffs = 960, "queue_handoffs", ["queued_x10", "graphics_waits_x10", "compute_waits_x10", "more_x10"];
+    QueueHandoffs = 959, "queue_handoffs", ["queued_x10", "graphics_waits_x10", "compute_waits_x10", "more_x10"];
+    /// The cut plan's tooling (the CMAC engine's `cutdiag::reuse`, 2026-12-25; AMD cards with
+    /// `CMAC_CUT_DIAG`), each window (about 5 s), G-K4: title memory the phase-78 ray-tracing builds
+    /// read, build into or use as scratch, met by the title's work in the watched phases (23-26, 40,
+    /// 74-77, 79-82; bit i of a mask is the i-th of them). `frames_builds_calls`: the frames met, of
+    /// them with builds, build calls ×10 a frame in phase 78 and elsewhere (16 bits each, highest
+    /// first); `phase_masks`: the phases whose writes met the builds' inputs, whose uses met their
+    /// structures or scratch, whose reads met what phase 78's title work wrote, whose writes met
+    /// what it used (16 bits each); `frames_meeting`: frames met so by any phase, the same four;
+    /// `touches_x10`: buffer ranges seen ×10 a frame in the watched phases (high 32) and in phase
+    /// 78's title work (low 32). Buffers alone; a lower bound.
+    CutReuse = 960, "cut_reuse", ["frames_builds_calls", "phase_masks", "frames_meeting", "touches_x10"];
+    /// The cut plan's tooling (`cutdiag`, AMD cards with `CMAC_CUT_DIAG`), each window, G-K8: ray
+    /// tracing build calls kept apart by their index or position decode ×10 a frame; of them right
+    /// behind another call's builds with the decode alone in the way ×10; of those, the ones that
+    /// would pass the join's other checks and its range check ×10; the window's frames.
+    CutRtDecode = 961, "cut_rt_decode", ["decode_calls_x10", "adjacent_x10", "would_fit_x10", "frames"];
+    /// The cut plan's tooling (`cutdiag::indirect`, AMD cards with `CMAC_CUT_DIAG`), each window, one
+    /// per render phase with indirect mesh executions (`aux` the phase, 255 none named), G-K6 step 1:
+    /// executions ×10 a frame (high 32) and those whose records follow the execution before ×10
+    /// (low 32); of the pipeline before ×10, runs of one pipeline ×10, the longest run, record
+    /// count 0 ×10 (16 bits each); sent nothing at the graphics bind point since the execution
+    /// before ×10, root constants ×10, root views ×10, tables ×10 (16 bits each); arguments in the
+    /// PC's memory (`pcb`/`pcw`) ×10 (high 32) and the window's frames (low 32).
+    CutIndirect = 962, "cut_indirect", ["calls_adjacent_x10", "runs_x10", "sent_x10", "pc_args_frames"];
+    /// The cut plan's tooling (`cutdiag::twins`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// depth texture with a twin seen (`aux` its number in the run), L-K6 and PO-M1: copies out of
+    /// the twin, into it and left out idle ×10 a frame, and the out/in pairs (16 bits each);
+    /// writable DSV binds, read-only DSV binds and clears between an out and its in (summed over
+    /// the pairs) and the frames (16 bits each); ins whose stencil checksum was compared with the
+    /// out before (high 32) and of them the same bytes (low 32); width, height, host format, flags
+    /// (bit 0 a stencil twin, bit 1 a depth-plane twin; 16 bits each).
+    CutTwin = 963, "cut_twin", ["outs_ins_idle_pairs", "between_frames", "compared_same", "shape"];
+    /// The cut plan's tooling, once a run with `CMAC_CUT_DIAG` (AMD): `stencil_ref` 1 where the card
+    /// takes SV_StencilRef from a pixel shader (`PSSpecifiedStencilRefSupported`), L-K6.
+    CutCaps = 964, "cut_caps", ["stencil_ref", "", "", ""];
+    /// The cut plan's tooling (`cutdiag::bake`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// watched program dispatched (the ACES LUT bake c381deaed1adb29e), PO-K3: the program; its
+    /// dispatches (high 32) and the frames with one (low 32); those with the inputs of the dispatch
+    /// before (high 32) and the distinct inputs (low 32); the last inputs' checksum (root
+    /// arguments, the title memory at root views and tables, the group counts).
+    CutBake = 965, "cut_bake", ["program", "dispatches_frames", "same_distinct", "inputs_sum"];
+    /// The cut plan's tooling (`cutdiag::groups`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// program whose indirect dispatch records were read back from the card (phase 11's, and
+    /// HeatHaze 731a anywhere; `aux` its phase), T8 / P11-N1: the program; frames read back (high
+    /// 32) and groups a frame (low 32); the largest frame's groups (high 32) and the largest x of a
+    /// record (low 32); frames over twice the mean (high 32) and records a frame (low 32).
+    CutGroups = 966, "cut_groups", ["program", "frames_groups", "largest_x", "over_records"];
+    /// The cut plan's tooling (`cutdiag::groups`, with `CMAC_CARD_TIMES` and `CMAC_CUT_DIAG`, AMD): a card
+    /// stretch of 2 ms or more whose mark names a program, T8 / P11-N1: the program, the stretch in
+    /// µs, the program's groups in the latest frame read back, the frame the stretch landed in.
+    CutStretch = 967, "cut_stretch", ["program", "us", "groups", "frame"];
+    /// The cut plan's tooling (`cutdiag::quads`, AMD cards with `CMAC_CUT_DIAG`), each window, one per pixel
+    /// program listed whose draws had a quad sample mask leaving out pixels, G-P7-I2: the program;
+    /// draws with the variant, whole, hidden while it is made ×10 a frame and the frames (16 bits
+    /// each, highest first); draws by pixels enabled 1 to 4 ×10 a frame (16 bits each); by none.
+    CutQuads = 968, "cut_quads", ["program", "drawn_frames", "by_pixels", "no_pixel_x10"];
+    /// The cut plan's tooling (`cutdiag::present`, AMD cards with `CMAC_CUT_DIAG`), each window, PO-M8:
+    /// the most taken present path's bits (whole 1, panel 2, apart 4, warped 8, planes over from
+    /// bit 4; high 32) and its presents (low 32); the second's the same; the paths seen (high 32)
+    /// and the frames (low 32); all presents.
+    CutPresent = 969, "cut_present", ["first_path", "second_path", "paths_frames", "presents"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

@@ -215,7 +215,7 @@ pub(crate) fn note_list_shapes(p: [u64; 4], frames: u64, extra: bool) {
 }
 
 /// `crate::queues::handoffs_report`'s window (`CMAC_CARD_TIMES`' report, any build; cut plan
-/// T7, 2026-12-25): the hand-offs between the host queues a frame as `queue_handoffs` (960),
+/// T7, 2026-12-25): the hand-offs between the host queues a frame as `queue_handoffs` (959),
 /// the words `queues::handoffs_payload` packed; `aux` the window's frames.
 pub(crate) fn note_queue_handoffs(p: [u64; 4], frames: u64) {
     let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16;
@@ -276,6 +276,62 @@ pub(crate) fn note_rt_join(p: [[u64; 4]; 3]) {
     bb::event_with(bb::EventKind::RtJoin, 0, bb::StrId::NONE, p[0]);
     bb::event_with(bb::EventKind::RtJoinWhy, 0, bb::StrId::NONE, p[1]);
     bb::event_with(bb::EventKind::BarrierRuns, 0, bb::StrId::NONE, p[2]);
+}
+
+// ---- the cut plan's tooling (`CMAC_CUT_DIAG`, AMD cards; `crate::cutdiag`, 2026-12-25) ----
+
+/// `crate::cutdiag::reuse`'s window (G-K4): title memory of the phase-78 builds met by the
+/// watched phases' title work (`cut_reuse`, 960).
+pub(crate) fn note_cut_reuse(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutReuse, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag`'s G-K8 window: decode-blocked build calls, adjacent, would fit, frames
+/// (`cut_rt_decode`, 961).
+pub(crate) fn note_cut_rt_decode(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutRtDecode, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::indirect`'s window, one phase's indirect mesh executions (G-K6; `cut_indirect`,
+/// 962; `aux` the phase).
+pub(crate) fn note_cut_indirect(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutIndirect, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::twins`'s window, one depth texture with a twin (L-K6, PO-M1; `cut_twin`, 963;
+/// `aux` its number).
+pub(crate) fn note_cut_twin(number: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutTwin, number, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::twins`, once a run: `PSSpecifiedStencilRefSupported` (`cut_caps`, 964).
+pub(crate) fn note_cut_caps(stencil_ref: u64) {
+    bb::event_with(bb::EventKind::CutCaps, 0, bb::StrId::NONE, [stencil_ref, 0, 0, 0]);
+}
+
+/// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
+pub(crate) fn note_cut_bake(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::groups`'s window, one program read back (T8; `cut_groups`, 966; `aux` its phase).
+pub(crate) fn note_cut_groups(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutGroups, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::groups`: a long card stretch with its program's groups (T8; `cut_stretch`, 967).
+pub(crate) fn note_cut_stretch(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutStretch, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::quads`'s window, one pixel program (G-P7-I2; `cut_quads`, 968).
+pub(crate) fn note_cut_quads(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutQuads, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::present`'s window (PO-M8; `cut_present`, 969).
+pub(crate) fn note_cut_present(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutPresent, 0, bb::StrId::NONE, p);
 }
 
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,

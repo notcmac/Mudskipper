@@ -278,10 +278,11 @@ fn on_init(state: &AtomicU8) -> bool {
 
 /// Whether a written-down title list carries the title's render phase in
 /// its stream (`crate::list::thin`): whenever lists take timestamps, as the
-/// phase is what their marks are grouped by. 2026-12-22.
+/// phase is what their marks are grouped by. 2026-12-22. And with
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`'s counters are by phase; 2026-12-25).
 #[inline(always)]
 pub(crate) fn phased() -> bool {
-    on()
+    on() || crate::cutdiag::on()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -419,9 +420,10 @@ pub(crate) fn scope() -> Option<&'static str> {
 }
 
 /// Whether the title's render phases are to be named: the card's times, or
-/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23).
+/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23). And
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`, by phase number; 2026-12-25).
 pub fn phases_named() -> bool {
-    on() || crate::rtstate::on()
+    on() || crate::rtstate::on() || crate::cutdiag::on()
 }
 
 /// The timestamps of a list and where they are read.
@@ -1571,8 +1573,16 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut guard = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let entry = guard.get_or_insert_with(Default::default);
     let bb_on = mudskipper_blackbox::running();
+    // (2026-12-25, `CMAC_CUT_DIAG`, T8: long stretches said with their program's groups.)
+    let cut_hz = crate::cutdiag::on()
+        .then(|| crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz))
+        .flatten()
+        .filter(|&hz| hz != 0);
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
+        if let Some(hz) = cut_hz {
+            crate::cutdiag::groups::stretch(queue, mark.scope, mark.name.as_ref(), ticks as f64 * 1e3 / hz as f64);
+        }
         let s = match entry.marks.get_mut(mark.name.as_ref()) {
             Some(s) => s,
             None => entry.marks.entry(mark.name.as_ref().to_owned()).or_default(),

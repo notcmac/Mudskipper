@@ -394,7 +394,7 @@ fn handoffs_said(h: &Handoffs, frames: f64) -> String {
     )
 }
 
-/// The black box's `queue_handoffs` (960) of a window, each ×10 a frame,
+/// The black box's `queue_handoffs` (959) of a window, each ×10 a frame,
 /// four to a word (`pack_u16x4`, saturating): graphics prepared, graphics
 /// sent, compute prepared, compute sent; the graphics queue's waits for the
 /// title's value waits, a texture or range both touch, a send, could not
@@ -419,7 +419,7 @@ fn handoffs_payload(h: &Handoffs) -> [u64; 4] {
 /// With `CMAC_CARD_TIMES`, at its report over `frames` frames
 /// (`crate::cardzones`; 2026-12-25, cut plan T7): the hand-offs between the
 /// host queues since the last, as a line at info and the black box's
-/// `queue_handoffs` (960). Nothing without the switch.
+/// `queue_handoffs` (959). Nothing without the switch.
 pub(crate) fn handoffs_report(frames: f64) {
     if !crate::cardzones::times() || frames < 1.0 {
         return;
