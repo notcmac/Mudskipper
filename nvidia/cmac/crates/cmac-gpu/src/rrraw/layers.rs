@@ -4,7 +4,12 @@
 //!
 //! Ported from larp-more-better v0.8.1 (commit 82a3657, `crates/larp-gpu/src/rrraw/layers.rs`,
 //! GPL-3.0-or-later) on 2026-12-22. Beer RR by Beer, as credited by larp-more-better. The
-//! HLSL is theirs to the letter.
+//! HLSL is theirs but for one line.
+//!
+//! Ours (2026-12-25): a sample brighter than 48 was thrown away and came out black. Where a bright
+//! overcast sky passes that, windows and water showed black patches with torn edges in it (a
+//! player's picture, and the porch window of the house by the water at noon). It keeps its colour
+//! now and is held at 256; the opaque layer's pass never had such a bound.
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_SHADER_RESOURCE_VIEW_DESC, ID3D12Resource};
@@ -130,7 +135,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (word == 0xffffffffu || (filled && count == 0u && (flags & 1u) != 0u)) return;
 
     float3 color = samples[id.xy].rgb;
-    if (!all(color > -65000.0 && color < 48.0)) color = 0.0;
+    // No number and below nothing: black. Too bright, or past what the format holds: held, not black.
+    color = float3(color.r > 0.0 ? min(color.r, 65000.0) : 0.0,
+                   color.g > 0.0 ? min(color.g, 65000.0) : 0.0,
+                   color.b > 0.0 ? min(color.b, 65000.0) : 0.0);
+    float bright = max(color.r, max(color.g, color.b));
+    if (bright > 256.0) color *= 256.0 / bright;
     float scale = 1.0;
     if ((word & (1u << 31u)) != 0u) {
         uint tag = (word >> 24u) & 3u;
@@ -154,6 +164,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     if ((flags & 4u) != 0u) second_lit[id.xy] = packed;
 }
 "#;
+
+/// The brightest a sample's strongest colour comes out, its hue kept: far over a bright sky, low
+/// enough that one ray at the sun's own disc is no spark (the source's bound was 48, and black over
+/// it). The same number stands in [`SOURCE`].
+#[cfg(test)]
+const BRIGHTEST: f32 = 256.0;
 
 #[cfg(test)]
 mod tests {
@@ -325,6 +341,55 @@ mod tests {
                         .all(|(g, e)| (g - e).abs() <= e / 256.0),
                     "code {code}: {got:?}"
                 );
+            }
+        }
+    }
+
+    /// A bright sky in a window or in water stays what it is and is no black hole; what is brighter
+    /// than any sky is held, and what is no number is black (2026-12-25).
+    #[test]
+    fn rrraw_layers_keep_a_bright_sky() {
+        let size = [8, 1];
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, PACKING, SOURCE);
+        // 2^5, 2^6 and 2^7 (the source's bound was 48); 2^8, the bound; 2^12; past what the format
+        // holds; no number; nothing.
+        let samples = [
+            r11g11b10_power(5),
+            r11g11b10_power(6),
+            r11g11b10_power(7),
+            r11g11b10_power(8),
+            r11g11b10_power(12),
+            r11g11b10_power(16),
+            u32::MAX,
+            0,
+        ];
+        let expected = [32.0, 64.0, 128.0, BRIGHTEST, BRIGHTEST, BRIGHTEST, 0.0, 0.0];
+        let samples = f.texture(size, DXGI_FORMAT_R11G11B10_FLOAT, 4, &bytes_u32(samples), READ, false);
+        let owners = f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([0x80000000; 8]), READ, false);
+        let mut results = Vec::new();
+        for layer in [Layer::Water, Layer::Alpha] {
+            let targets: [ID3D12Resource; 2] =
+                std::array::from_fn(|_| f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([7; 8]), UAV, true));
+            let inputs = Inputs {
+                samples: &samples,
+                sample_format: DXGI_FORMAT_R11G11B10_FLOAT,
+                sample_srv: None,
+                owners: &owners,
+                owner_srv: None,
+            };
+            let views = targets.each_ref().map(packed);
+            let (reads, writes, words) = bindings(layer, inputs, views, size, 0x444, 1.0).unwrap();
+            f.dispatch(&pass, &reads, &writes, &words, [1, 1], OutputState::Uav);
+            let reads = targets.each_ref().map(|out| f.read(out, 4, UAV));
+            // (The list holds no reference: the targets live until it has run.)
+            results.push((targets, reads));
+        }
+        f.run();
+        for (_targets, reads) in results {
+            for read in reads {
+                let got: Vec<f32> = read.u32_words().into_iter().map(red).collect();
+                assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() <= e / 256.0), "{got:?}");
             }
         }
     }
