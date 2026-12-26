@@ -94,6 +94,18 @@
 //!   snapshot off), once a second: "send-up: snapshot on/off, MB per frame X in N ranges, snapshot
 //!   pool MB P" (log tag `SENDUP`) and black-box event [`EV_MESH_SITES`] with aux kind
 //!   [`AUX_SEND_UP`] (`amd.send_bar`).
+//! - sc-gpu-05 (2026-12-26): `crate::texevents`' 32 MiB upload arenas live in the upload heap
+//!   (system memory), so every copy cut from them reads over the bus. With `CMAC_AMD_TEXEV_REBAR`
+//!   on an AMD card with `GPU_UPLOAD` heaps they are made in card memory the CPU maps
+//!   ([`TEXEV_REBAR`], [`arena_memory`]); one that cannot be made there falls back to the upload
+//!   heap. Off (and on every other card) arenas are made as before. Same bytes, same textures: the
+//!   picture does not change. The measurement that decides it: with the counters on,
+//!   `Host::object_send`'s row [`OBJECT_ROW`] is split into the barriers into the copy layout, the
+//!   copies ([`OBJECT_COPY_ROW`]) and the barriers back ([`OBJECT_BACK_ROW`]) (hooks in
+//!   `cardzones` and `host`). With the switch or the split on, the `CMAC_CARD_TIMES` report logs
+//!   "texture-object uploads (sc-gpu-05) ...: copy ms C, bracket ms B ..., arenas card-mapped
+//!   yes/no" (tag `TEXREBAR`) and records black-box event [`EV_MESH_SITES`] with aux kind
+//!   [`AUX_TEXEV_REBAR`] (`amd.texev_rebar`), also once at the first arena made with the switch on.
 
 use super::w0::Counter;
 
@@ -227,8 +239,10 @@ pub fn object_event_words(w: &ObjectWindow, frames: f64) -> (u16, [u64; 4]) {
 }
 
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
-/// the counters on, the object uploads' line and black-box event. `rows` is only read.
+/// the counters on, the object uploads' line and black-box event; with sc-gpu-05's switch or split
+/// on, its line and event ([`rebar_line`]). `rows` is only read.
 pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
+    rebar_line(frames, rows);
     if !super::w0::on() {
         return;
     }
@@ -249,9 +263,13 @@ pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     residency_line(frames);
 }
 
-/// The [`OBJECT_ROW`] row's ms a frame among the report's rows (graphics queue), else 0.
+/// The [`OBJECT_ROW`] row's ms a frame among the report's rows (graphics queue), else 0; with
+/// sc-gpu-05's split ([`split_on`]) the sum of its three rows, so it is the whole layer as before.
 fn object_row_ms(rows: &[super::CardRow]) -> f64 {
-    rows.iter().find(|(_, _, _, name)| name == OBJECT_ROW).map_or(0.0, |r| r.0)
+    rows.iter()
+        .filter(|(_, _, _, name)| [OBJECT_ROW, OBJECT_COPY_ROW, OBJECT_BACK_ROW].contains(&name.as_str()))
+        .map(|r| r.0)
+        .sum()
 }
 
 // ---- sc-streaming-08 step 1: a list's close behind the heap pass ----
@@ -1261,6 +1279,229 @@ pub fn send_up_line(frames: f64, snapshot: impl FnOnce() -> (bool, u64, u64)) {
     crate::overlay::record::logged("SENDUP", w.line());
 }
 
+// ---- sc-gpu-05: the texture events' arenas in card memory the CPU maps ----
+
+/// sc-gpu-05 (F0138): the texture events' 32 MiB upload arenas (`crate::texevents` `make_upload`,
+/// every copy the registry cuts: textures, mips, the texture objects' host copies, the card
+/// detile's input) made in card memory the CPU maps (`Host::card_mapped_buffer`, a `GPU_UPLOAD`
+/// heap) in place of the upload heap, so the card's copies read its own memory, not system memory
+/// over the bus. Only where the host has `GPU_UPLOAD` heaps; an arena that cannot be made there
+/// falls back to the upload heap. Buffers of their own (past `OWN_UPLOAD`) stay in the upload heap.
+/// AMD (0x1002) only and off by default; NVIDIA (and every other card) keeps `Pool::Upload` arenas.
+/// The same bytes reach the same textures, so the picture does not change.
+pub static TEXEV_REBAR: super::Switch = super::Switch::new("CMAC_AMD_TEXEV_REBAR");
+
+/// The rows the split of [`OBJECT_ROW`] adds (counters on, [`split_on`]): [`OBJECT_ROW`] keeps the
+/// barriers into the copy layout, these the copies and the barriers back (with the held send's
+/// upload wait).
+pub const OBJECT_COPY_ROW: &str = "layer: uploads into texture objects: copies";
+pub const OBJECT_BACK_ROW: &str = "layer: uploads into texture objects: barriers back";
+
+/// The plan row's gate: the copies' own card time a frame at or above this keeps the arena switch.
+pub const COPY_GATE_MS: f64 = 0.15;
+
+/// [`EV_MESH_SITES`]'s third kind (bits 12-13 of aux): sc-gpu-05's window (`amd.texev_rebar`).
+pub const AUX_TEXEV_REBAR: u16 = 3 << 12;
+/// In [`AUX_TEXEV_REBAR`]'s aux: arenas were made in card memory (bit 11; frames in bits 0-10).
+pub const AUX_ARENAS_CARD: u16 = 1 << 11;
+
+/// Whether `Host::object_send` splits its layer's zone in three (copies apart from the bracket
+/// barriers): with the AMD counters on only (`CMAC_AMD_W0_COUNTERS`, 0x1002). The marks are
+/// timestamps, taken only with `CMAC_CARD_TIMES` (or the profiler) as well.
+pub fn split_on() -> bool {
+    super::w0::on()
+}
+
+/// The timestamps a layer list's heap holds (`crate::cardzones` `layer`): 3 as before (its one mark,
+/// the close's, a measured read-back's), 5 with the split (two marks more).
+pub fn layer_stamps() -> u32 {
+    layer_stamps_for(split_on())
+}
+
+/// [`layer_stamps`], pure.
+pub const fn layer_stamps_for(split: bool) -> u32 {
+    if split { 5 } else { 3 }
+}
+
+/// Where an arena is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArenaMemory {
+    /// The upload heap (system memory), as before.
+    Upload,
+    /// Card memory the CPU maps (`GPU_UPLOAD`).
+    CardMapped,
+}
+
+/// Pure: an arena's memory for the switch's answer (`on`: asked and an AMD card) and whether the
+/// host has `GPU_UPLOAD` heaps.
+pub const fn arena_memory_for(on: bool, gpu_upload: bool) -> ArenaMemory {
+    if on && gpu_upload { ArenaMemory::CardMapped } else { ArenaMemory::Upload }
+}
+
+/// The memory the next arena is wanted in. `gpu_upload` is asked only with the switch on (off, the
+/// host's mapped-memory query and its log line stay where they were).
+pub fn arena_memory(gpu_upload: impl FnOnce() -> bool) -> ArenaMemory {
+    if !TEXEV_REBAR.on() {
+        return ArenaMemory::Upload;
+    }
+    arena_memory_for(true, gpu_upload())
+}
+
+static ARENAS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// An arena wanted in card memory was made there (`card`), or fell back to the upload heap. Called
+/// with the switch on only. The first of each logs and records [`EV_MESH_SITES`] (kind
+/// [`AUX_TEXEV_REBAR`]), so a run without `CMAC_CARD_TIMES` still says which memory it used.
+pub fn arena_made(card: bool) {
+    let before = ARENAS[usize::from(!card)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if before == 0 {
+        if card {
+            tracing::info!("texture events: upload arenas in card memory the CPU maps (CMAC_AMD_TEXEV_REBAR, GPU_UPLOAD)");
+        } else {
+            tracing::warn!("texture events: an upload arena could not be made in card memory; the upload heap (CMAC_AMD_TEXEV_REBAR)");
+        }
+        let w = RebarWindow { arenas: arenas(), switch: true, ..RebarWindow::default() };
+        let (aux, p) = w.event_words();
+        super::event(EV_MESH_SITES, aux, p);
+    }
+}
+
+/// Arenas made in card memory and those that fell back, since the start.
+fn arenas() -> [u64; 2] {
+    ARENAS.each_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+std::thread_local! {
+    /// Whether this thread's last cut of the registry's upload memory was from an arena in card
+    /// memory (set with the switch on only, [`note_cut`]).
+    static CUT_CARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `crate::texevents` `Queue::cut`: the cut just made is from card memory (`card`) or not. Nothing
+/// with the switch off.
+#[inline]
+pub fn note_cut(card: bool) {
+    if TEXEV_REBAR.on() {
+        CUT_CARD.with(|c| c.set(card));
+    }
+}
+
+/// A texture object's upload of `bytes`, fed from this thread's last cut: counted as read from card
+/// memory ([`object_from_vram`]) or not ([`object_fallback`]). Nothing with the switch off (and the
+/// counts themselves only with the counters on).
+#[inline]
+pub fn object_cut(bytes: u64) {
+    if !TEXEV_REBAR.on() {
+        return;
+    }
+    if CUT_CARD.with(std::cell::Cell::get) {
+        object_from_vram(bytes);
+    } else {
+        object_fallback();
+    }
+}
+
+/// One report window of sc-gpu-05: the split rows' ms a frame and the arenas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RebarWindow {
+    pub frames: f64,
+    /// Whether the rows were split ([`split_on`]); else only `bracket_ms` (the whole row) is known.
+    pub split: bool,
+    /// [`OBJECT_ROW`]'s ms a frame: the barriers into the copy layout (the whole layer unsplit).
+    pub bracket_ms: f64,
+    pub copy_ms: f64,
+    pub back_ms: f64,
+    /// Arenas made in card memory, and fallen back, since the start.
+    pub arenas: [u64; 2],
+    /// [`TEXEV_REBAR`] on.
+    pub switch: bool,
+}
+
+impl RebarWindow {
+    /// Pure: the window from the report's rows.
+    pub fn new(frames: f64, split: bool, rows: &[super::CardRow], arenas: [u64; 2], switch: bool) -> Self {
+        let ms = |name: &str| rows.iter().find(|r| r.3 == name).map_or(0.0, |r| r.0);
+        Self {
+            frames,
+            split,
+            bracket_ms: ms(OBJECT_ROW),
+            copy_ms: ms(OBJECT_COPY_ROW),
+            back_ms: ms(OBJECT_BACK_ROW),
+            arenas,
+            switch,
+        }
+    }
+
+    /// The plan's gate: the copies' own time at or above [`COPY_GATE_MS`]; `None` unsplit.
+    pub fn gate(&self) -> Option<bool> {
+        self.split.then_some(self.copy_ms >= COPY_GATE_MS)
+    }
+
+    /// The plan row's line ("texture-object uploads: copy ms C, bracket ms B, arenas card-mapped yes/no").
+    pub fn line(&self) -> String {
+        let (copy, gate) = match self.gate() {
+            Some(g) => (format!("{:.3}", self.copy_ms), if g { "yes" } else { "no" }),
+            None => ("- (not split: CMAC_AMD_W0_COUNTERS off)".to_owned(), "-"),
+        };
+        format!(
+            "texture-object uploads (sc-gpu-05) per frame over {:.0} frames: copy ms {copy}, bracket ms {:.3} \
+             (into the copy layout {:.3}, back {:.3}), arenas card-mapped {} (card {}, fell back {}), \
+             CMAC_AMD_TEXEV_REBAR {}; copy at least {COPY_GATE_MS} ms (the gate): {gate}",
+            self.frames,
+            self.bracket_ms + self.back_ms,
+            self.bracket_ms,
+            self.back_ms,
+            if self.arenas[0] > 0 { "yes" } else { "no" },
+            self.arenas[0],
+            self.arenas[1],
+            if self.switch { "on" } else { "off" },
+        )
+    }
+
+    /// [`EV_MESH_SITES`]'s words for this kind: aux = [`AUX_TEXEV_REBAR`] | `AUX_SWITCH` (the switch)
+    /// | [`AUX_ARENAS_CARD`] (arenas in card memory) | frames (max 0x7FF); p0 = copy us | bracket in
+    /// us << 32; p1 = back us | split (0/1) << 32; p2 = arenas in card memory | fallen back << 32;
+    /// p3 = the gate (0 no, 1 yes, 2 not split).
+    pub fn event_words(&self) -> (u16, [u64; 4]) {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let us = |ms: f64| (ms.max(0.0) * 1e3).round() as u64;
+        let mut aux = AUX_TEXEV_REBAR | (self.frames.max(0.0) as u64).min(0x7FF) as u16;
+        if self.switch {
+            aux |= mudskipper_blackbox::AUX_SWITCH;
+        }
+        if self.arenas[0] > 0 {
+            aux |= AUX_ARENAS_CARD;
+        }
+        let gate = match self.gate() {
+            Some(false) => 0,
+            Some(true) => 1,
+            None => 2,
+        };
+        (
+            aux,
+            [
+                pack_u32x2(us(self.copy_ms), us(self.bracket_ms)),
+                pack_u32x2(us(self.back_ms), u64::from(self.split)),
+                pack_u32x2(self.arenas[0], self.arenas[1]),
+                gate,
+            ],
+        )
+    }
+}
+
+/// [`card_rows`]'s part for sc-gpu-05: with the switch or the split on, the line (tag `TEXREBAR`)
+/// and its event. Off nothing is read, logged or recorded.
+fn rebar_line(frames: f64, rows: &[super::CardRow]) {
+    let (switch, split) = (TEXEV_REBAR.on(), split_on());
+    if !switch && !split {
+        return;
+    }
+    let w = RebarWindow::new(frames, split, rows, arenas(), switch);
+    crate::overlay::record::logged("TEXREBAR", w.line());
+    let (aux, p) = w.event_words();
+    super::event(EV_MESH_SITES, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,5 +1913,77 @@ mod tests {
         let before = CARRY_LOCK_WAITS.load(R);
         assert_eq!(*carry_lock(&m), 5);
         assert_eq!(CARRY_LOCK_WAITS.load(R), before);
+    }
+
+    /// sc-gpu-05 off (another card, or the switch not set): arenas stay in the upload heap, the
+    /// host's mapped-memory query is not asked, a cut notes nothing, an object upload counts nothing,
+    /// a layer keeps its 3 timestamps and the report gets no line.
+    #[test]
+    fn texev_rebar_off_path_keeps_upload_arenas() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_TEXEV_REBAR and CMAC_AMD_W0_COUNTERS are not set in tests.)
+                assert!(!TEXEV_REBAR.on());
+                assert!(!split_on());
+                assert_eq!(layer_stamps(), 3);
+                let mut asked = false;
+                assert_eq!(
+                    arena_memory(|| {
+                        asked = true;
+                        true
+                    }),
+                    ArenaMemory::Upload
+                );
+                assert!(!asked, "off: the GPU_UPLOAD query is not asked");
+                CUT_CARD.with(|c| c.set(false));
+                note_cut(true);
+                assert!(!CUT_CARD.with(std::cell::Cell::get), "off: a cut notes nothing");
+                let before = (OBJECT_FROM_VRAM.get(), OBJECT_FALLBACK.get());
+                object_cut(1 << 20);
+                assert_eq!((OBJECT_FROM_VRAM.get(), OBJECT_FALLBACK.get()), before);
+            });
+        }
+        // NVIDIA (any card but 0x1002): never card-mapped, even asked and with GPU_UPLOAD heaps.
+        assert!(!super::super::on_for(true, false));
+        assert_eq!(arena_memory_for(super::super::on_for(true, false), true), ArenaMemory::Upload);
+        assert_eq!(arena_memory_for(false, true), ArenaMemory::Upload);
+        assert_eq!(arena_memory_for(true, false), ArenaMemory::Upload, "no GPU_UPLOAD heaps: the upload heap");
+        assert_eq!(arena_memory_for(true, true), ArenaMemory::CardMapped);
+        assert_eq!(layer_stamps_for(false), 3);
+        assert_eq!(layer_stamps_for(true), 5);
+    }
+
+    /// The split rows, the gate, the line and the event's words.
+    #[test]
+    fn texev_rebar_window_line_and_words() {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let rows: Vec<super::super::CardRow> = vec![
+            (0.03, 1.0, 0.05, OBJECT_ROW.into()),
+            (0.20, 1.0, 0.40, OBJECT_COPY_ROW.into()),
+            (0.02, 1.0, 0.03, OBJECT_BACK_ROW.into()),
+            (1.00, 1.0, 1.00, "other".into()),
+        ];
+        // The object uploads' rate still reads the whole layer.
+        assert!((object_row_ms(&rows) - 0.25).abs() < 1e-12);
+        let w = RebarWindow::new(60.0, true, &rows, [4, 1], true);
+        assert_eq!(w.gate(), Some(true));
+        let (aux, p) = w.event_words();
+        assert_eq!(aux, AUX_TEXEV_REBAR | mudskipper_blackbox::AUX_SWITCH | AUX_ARENAS_CARD | 60);
+        assert_eq!(p, [pack_u32x2(200, 30), pack_u32x2(20, 1), pack_u32x2(4, 1), 1]);
+        assert!(w.line().contains("copy ms 0.200, bracket ms 0.050"), "{}", w.line());
+        assert!(w.line().contains("arenas card-mapped yes (card 4, fell back 1)"));
+        assert!(super::super::plan_code(EV_MESH_SITES));
+        // Unsplit (counters off, switch on): copy unknown, the gate not judged.
+        let u = RebarWindow::new(60.0, false, &rows[..1], [0, 0], true);
+        assert_eq!(u.gate(), None);
+        assert_eq!(u.event_words().1[3], 2);
+        assert_eq!(u.event_words().0 & AUX_ARENAS_CARD, 0);
+        assert!(u.line().contains("arenas card-mapped no"));
+        // Below the gate.
+        let low = RebarWindow { copy_ms: 0.149, ..w };
+        assert_eq!(low.gate(), Some(false));
+        // The kinds sharing code 840 stay apart.
+        assert_ne!(AUX_TEXEV_REBAR, AUX_MESH_SITES);
+        assert_ne!(AUX_TEXEV_REBAR, AUX_SEND_UP);
     }
 }
