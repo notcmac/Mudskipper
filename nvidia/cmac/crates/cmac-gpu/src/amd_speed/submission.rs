@@ -19,5 +19,10 @@ pub mod pipe_stats;
 /// `amd.w0.fence_readers`).
 pub mod submit_splits;
 
+/// p14-a1 counter: copy queue timestamps (sent->started, started->ended), the title's ECL split,
+/// its fence waits and the pacer's holds (black-box 852-854, `amd.w0.copy_times`,
+/// `amd.w0.ecl_split`, `amd.w0.title_waits`).
+pub mod syncs;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}

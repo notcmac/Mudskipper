@@ -367,6 +367,8 @@ pub(super) fn sent(counts: &[u64]) {
 
 /// The copy fence was signalled at `value` ([`Host::signal_copies`]).
 pub(super) fn signalled(value: u64) {
+    // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::syncs::copy_signalled(value);
     let bytes = SEND_BYTES.swap(0, Ordering::Relaxed);
     let classes = copy_signal::take_classes();
     let latency = latency_on();
@@ -450,6 +452,8 @@ fn waiter() {
                     && unsafe { WaitForSingleObject(event, 1000) } == windows::Win32::Foundation::WAIT_OBJECT_0;
                 let now = Instant::now();
                 let Some(p) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { continue };
+                // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+                crate::amd_speed::submission::syncs::copy_done(p.value, done);
                 if copy_signal::on() {
                     let us = |from: Instant| now.saturating_duration_since(from).as_micros() as u64;
                     let signal = copy_signal::Signal {
@@ -480,6 +484,16 @@ fn waiter() {
             tracing::warn!("copy latency: no thread of its own ({e}); not measured");
         }
     });
+}
+
+/// Host submissions signalled on the graphics queue that its fence has not reached yet (0: the card
+/// has nothing of ours left to run); `None` before the host is made. For p14-a1's pacer-hold counter
+/// (`crate::amd_speed::submission::syncs::pacer_held`), read only while it counts.
+pub(crate) fn graphics_backlog() -> Option<u64> {
+    let host = host_if_initialized()?;
+    let queue = crate::queues::GRAPHICS;
+    let sent = host.signalled[queue].load(Ordering::Acquire);
+    Some(sent.saturating_sub(host.completed_fence(queue)))
 }
 
 /// The `p`-th fraction (0..=1) of `us`, sorted in place; 0 when empty. Pure.
@@ -613,6 +627,8 @@ pub(super) fn window(frames: f64) {
     crate::amd_speed::submission::submit_splits::window(frames);
     // (p07-s1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
     crate::amd_speed::submission::pipe_stats::window(frames);
+    // (p14-a1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::syncs::window(frames);
     let placed: [u64; SITES] = std::array::from_fn(|i| PLACED[i].swap(0, Ordering::Relaxed));
     let waited: [u64; SITES] = std::array::from_fn(|i| WAITED[i].swap(0, Ordering::Relaxed));
     let poll: [u64; 4] = std::array::from_fn(|i| POLL[i].swap(0, Ordering::Relaxed));

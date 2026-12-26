@@ -1224,6 +1224,8 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
+    // (p14-a1 counter's ECL split: AMD with `CMAC_AMD_W0_COUNTERS` only, else `None` and nothing.)
+    let mut ecl = crate::amd_speed::submission::syncs::ecl_begin();
     // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
     if !this.is_null() && crate::amd_speed::submission::submit_splits::on() {
         crate::amd_speed::submission::submit_splits::executed(this as usize, crate::queues::for_kind(queue(this).kind));
@@ -1241,6 +1243,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         // the rest is still translated ([`EarlyGroup`]). With
         // `CMAC_SUBMIT_AHEAD=1` the translation itself is another thread's to wait for.
         if !this.is_null() && ahead_translates() && crate::list::thin_on() && deferred(this, lists) {
+            crate::amd_speed::submission::syncs::ahead(&mut ecl);
             return;
         }
         let made;
@@ -1251,11 +1254,13 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             let graphics = this.is_null() || crate::queues::for_kind(queue(this).kind) == crate::queues::GRAPHICS;
             let (translated, hold) = if !this.is_null() && lists.len() > 1 && early_group_enabled() {
                 let mut group = EarlyGroup { host, queue: queue(this), order: None, sent: 0 };
-                let made = crate::list::thin_submitted_prefix(lists, graphics, &mut |ready| group.send(ready));
+                let made = crate::amd_speed::submission::syncs::translating(&mut ecl, || {
+                    crate::list::thin_submitted_prefix(lists, graphics, &mut |ready| group.send(ready))
+                });
                 early = Some(group);
                 made
             } else {
-                crate::list::thin_submitted(lists, graphics)
+                crate::amd_speed::submission::syncs::translating(&mut ecl, || crate::list::thin_submitted(lists, graphics))
             };
             made = translated;
             placed = Some(hold);
