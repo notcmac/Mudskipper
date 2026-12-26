@@ -168,6 +168,11 @@ pub(crate) struct Entry {
     /// 2026-12-25 (the cut plan's X4b). A `CMAC_TUNE_FORCE` entry (`super::forced`): its one sibling
     /// is made without the tuning's records and runs from the first frame; nothing tests or duels it.
     forced: bool,
+    /// 2026-12-26 (the AMD speed plan's p02-s1, [`forced_indirect`]). A forced entry's indirect
+    /// dispatches seen, and those that bound its sibling: counted only with
+    /// `CMAC_AMD_INDIRECT_SIBLINGS` or `CMAC_AMD_W0_COUNTERS` on an AMD card (0 otherwise).
+    indirect_seen: AtomicU64,
+    indirect_taken: AtomicU64,
 }
 
 impl Entry {
@@ -189,6 +194,8 @@ impl Entry {
             draw: AtomicBool::new(false),
             draw_pipelines: AtomicU8::new(0),
             forced: false,
+            indirect_seen: AtomicU64::new(0),
+            indirect_taken: AtomicU64::new(0),
         }
     }
 
@@ -932,6 +939,57 @@ pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
         0 => None,
         k => Some(Pick { bind: e.sibling(k), ticket: None, check: None }),
     }
+}
+
+/// 2026-12-26 (the AMD speed plan's p02-s1, `crate::amd_speed::draw_indirect::indirect_siblings`).
+/// What an indirect dispatch of stock pipeline `stock` may take, once [`ready`]: a forced entry
+/// (`CMAC_TUNE_FORCE` or the AMD default) with its slot's sibling (`None`: not made, or not its
+/// program's slot). `None` for a pipeline that is not a forced entry's, with nothing counted or
+/// asked of the tuning: a tuned (not forced) entry's ticket, check and duel are the direct path's
+/// alone ([`pick`]), so an indirect dispatch never takes one.
+pub(crate) fn forced_indirect(stock: &HostPipeline) -> Option<ForcedIndirect> {
+    let e = frozen(stock.pso.as_raw() as usize).filter(|e| e.forced)?;
+    Some(ForcedIndirect { e, sibling: e.sibling(e.current.load(Relaxed)) })
+}
+
+/// A forced entry an indirect dispatch found ([`forced_indirect`]).
+pub(crate) struct ForcedIndirect {
+    e: &'static Entry,
+    /// The sibling it would bind (`None`: not made, or the program's slot is the original).
+    pub(crate) sibling: Option<&'static HostPipeline>,
+}
+
+impl ForcedIndirect {
+    /// The indirect dispatch is counted as seen.
+    pub(crate) fn seen(&self) {
+        self.e.indirect_seen.fetch_add(1, Relaxed);
+    }
+
+    /// The indirect dispatch binds the sibling: counted as the program's dispatch, as [`pick`]
+    /// counts a direct one (the scheduler's parking reads it), and as taken.
+    pub(crate) fn taken(&self) {
+        self.e.dispatches.fetch_add(1, Relaxed);
+        self.e.indirect_taken.fetch_add(1, Relaxed);
+    }
+}
+
+/// 2026-12-26 (p02-s1). The forced compute entries with a sibling made, by program: (program,
+/// direct dispatches that bound it, indirect dispatches seen, indirect dispatches that bound it).
+/// The indirect counts stay 0 unless `CMAC_AMD_INDIRECT_SIBLINGS` or `CMAC_AMD_W0_COUNTERS` is on.
+pub(crate) fn forced_census() -> Vec<(u64, u64, u64, u64)> {
+    let Some(f) = FROZEN.get() else { return Vec::new() };
+    let mut out: Vec<(u64, u64, u64, u64)> = f
+        .iter()
+        .map(|&(_, e)| e)
+        .filter(|e| e.forced && e.sibs.iter().any(|s| s.made.get().is_some()))
+        .map(|e| {
+            let taken = e.indirect_taken.load(Relaxed);
+            (e.program, e.dispatches.load(Relaxed).saturating_sub(taken), e.indirect_seen.load(Relaxed), taken)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup_by_key(|r| r.0);
+    out
 }
 
 /// The check the gate gave for `e`: the twin check until it passed, then the sibling under test.

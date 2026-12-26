@@ -10908,8 +10908,11 @@ impl State {
         }
         // Beer RR's sibling, as at a direct dispatch ([`Self::dispatch`]).
         let raw = if kind == DISPATCH && crate::rrraw::armed() { self.raw_dispatch(p) } else { None };
-        let p = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
-        let p = inline_bind::pick(p, raw.is_some());
+        let stock = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
+        let p = inline_bind::pick(stock, raw.is_some());
+        // (2026-12-26, p02-s1, `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card: a forced sibling is bound
+        // in `p`'s place; every hook below keeps reading `p`. Off, and on any other card: `p`.)
+        let bound = if kind == DISPATCH { inline_bind::pick_indirect(stock, p, raw.is_some()) } else { p };
         // 2026-12-22, vodka v0.9.0 59c056f (`CMAC_PIPELINE_FLAGS`): what is asked of its programs
         // below, of the pipeline that runs.
         let flags = crate::indirect::PipelineFlags::of(p);
@@ -11080,7 +11083,7 @@ impl State {
             DISPATCH => {
                 // (`CMAC_THIN_HITCH_MS`: a draw's bind is timed in its preparing.)
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
-                let bound = self.bind(list, p, true);
+                let bound = self.bind(list, bound, true);
                 drop(timed);
                 if bound {
                     // Ray Reconstruction's hooks, as at a direct dispatch
