@@ -900,16 +900,16 @@ fn share_asked() -> Option<bool> {
 /// `apart`), where [`share_pool`] does not share them (2026-12-26): on an NVIDIA card of its own memory with a budget under
 /// [`SHARE_APART_UNDER`], on Windows' own driver; in tiles only, which share a heap tile only for the very same page, so the
 /// outlines of issue 1816 have nothing to come from. LARP More Better v0.8.1 shares there too, by need (`shares_by_need`).
-/// `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the card; `CMAC_ALIAS_SHARE=0` shares nothing.
+/// `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the card; without it `CMAC_ALIAS_SHARE=0` shares nothing.
+/// (Both together, `CMAC_ALIAS_SHARE=0;CMAC_ALIAS_SHARE_APART=1`, try it with raw reflections on a budget under
+/// [`SHARE_UNDER`], where [`share_pool`] would share everything and those stay off.)
 pub(crate) fn share_apart() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| pack_copies_asked(std::env::var("CMAC_ALIAS_SHARE_APART").ok().as_deref()));
     // By the first budget that is one, and then for the run, as [`share_pool`].
     static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if share_asked() == Some(false) {
-        return false;
-    }
     ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        _ if share_asked() == Some(false) => false,
         Some(&share) => share,
         None => pressure_figures(figures()).is_some_and(|f| {
             *BY_CARD.get_or_init(|| {
