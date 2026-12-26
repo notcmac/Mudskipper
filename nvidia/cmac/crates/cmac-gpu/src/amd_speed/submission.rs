@@ -36,5 +36,9 @@ pub mod syncs;
 /// `CMAC_AMD_THIN_REUSE` on AMD, and their counter (black-box 856, `amd.thin_reuse`).
 pub mod thin_reuse;
 
+/// sc-barriers-04 (F0044): the copy queue's upload mark waits counted, and scoped to the buffers
+/// they guard by `CMAC_AMD_UPLOAD_MARK_SCOPED` on AMD (black-box 858, `amd.upload_mark`).
+pub mod upload_mark;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}

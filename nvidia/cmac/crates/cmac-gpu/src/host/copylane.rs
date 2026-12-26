@@ -629,6 +629,8 @@ pub(super) fn window(frames: f64) {
     crate::amd_speed::submission::pipe_stats::window(frames);
     // (p14-a1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
     crate::amd_speed::submission::syncs::window(frames);
+    // (sc-barriers-04: AMD with `CMAC_AMD_W0_COUNTERS` or `CMAC_AMD_UPLOAD_MARK_SCOPED` only, else nothing.)
+    crate::amd_speed::submission::upload_mark::window(frames);
     let placed: [u64; SITES] = std::array::from_fn(|i| PLACED[i].swap(0, Ordering::Relaxed));
     let waited: [u64; SITES] = std::array::from_fn(|i| WAITED[i].swap(0, Ordering::Relaxed));
     let poll: [u64; 4] = std::array::from_fn(|i| POLL[i].swap(0, Ordering::Relaxed));
