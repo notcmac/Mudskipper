@@ -471,6 +471,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: the soft light evened out over the whole of its rays' pattern, calmer reflections in glass, and the tiles of burning things and decals (its entries of `by_hash/code.rs`). In CMAC: `by_hash/code.rs` of `cmac-shader`, `larp-shader` and `lmb-shader`, `nvidia/cmac/shaders/replace/34fb51b8a0312e82.compute.hlsl` (and beside it in `promoted/`).
 - [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: "Tinted see-through shadows" wait for the next start, as turning them on in the game stopped it. In CMAC: `nvidia/cmac/crates/cmac-game/src/settings.rs`.
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.4 by yotikz_0 and its contributors (`1f1711e2c0675fa74bbbc7836882d9c07bf9f7e0`, GPL-3.0-or-later), `crates/yotikz-shader/src/emit/bitcode/weave.rs`, its hooks in `emit/shader.rs` and `emit/bitcode/opt.rs`, and the table `emit/by_hash/lanes.rs`: listed mesh programs rewritten on an NVIDIA card so that one thread makes the work of two or four lanes (`CMAC_MESH_LANES`). In CMAC: `nvidia/cmac/crates/larp-shader/src/emit/bitcode/mesh_lanes.rs` and, with the table unchanged, `emit/by_hash/mesh_lanes.rs`. And, written anew from its description and code: a submission that does not wait for the lock of the mip handles or of the table of waiting copies (`nvidia/cmac/crates/cmac-gpu/src/mips.rs`, `pieces.rs`).
 
 ## A freeze, the card behind menus, memory Windows keeps back · 2026-12-24
 

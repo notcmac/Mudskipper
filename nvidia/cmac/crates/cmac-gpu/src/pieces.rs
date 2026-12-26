@@ -442,12 +442,6 @@ struct State {
     /// A buffer object's piece.
     by_object: crate::host::FastMap<usize, u64>,
     resting: VecDeque<(u64, Rest)>,
-    /// Copies waiting for the next submission. Only the queued bytes leave
-    /// with them: others may still be preparing uploads outside the lock
-    /// while a submission takes them (vodka 0.8.1, #3009).
-    copies: Vec<crate::host::CopyUp>,
-    preparing: u64,
-    queued: u64,
     upload: Option<Upload>,
     next_id: u64,
     large_made: u64,
@@ -458,8 +452,26 @@ struct State {
 unsafe impl Send for State {}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// Lock-free mirrors of `State::copies` non-empty and the earliest
-/// `State::resting` submission number so [`take`] skips `STATE` when idle.
+
+/// Copies waiting for the next submission. Only the queued bytes leave
+/// with them: others may still be preparing uploads outside the lock
+/// while a submission takes them (vodka 0.8.1, #3009).
+#[derive(Default)]
+struct Waiting {
+    copies: Vec<crate::host::CopyUp>,
+    preparing: u64,
+    queued: u64,
+}
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Waiting {}
+
+/// Apart from [`STATE`], so that a submission ([`take`]) waits for no thread
+/// that makes or releases pieces (from Yotikz 4.4, 1f1711e, GPL-3.0-or-later: driving, the
+/// waits for the table's lock were 5 to 10 a frame of 0.1 to 0.4 ms each there; 2026-12-26).
+/// Taken after [`STATE`]'s lock where both are held.
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting { copies: Vec::new(), preparing: 0, queued: 0 });
+/// Lock-free mirrors of `Waiting::copies` non-empty and the earliest
+/// `State::resting` submission number so [`take`] skips the locks when idle.
 static HAS_COPIES: AtomicBool = AtomicBool::new(false);
 static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Signalled when a submission took what waited.
@@ -467,6 +479,10 @@ static DRAINED: Condvar = Condvar::new();
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn waiting() -> std::sync::MutexGuard<'static, Waiting> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// How full chunks are, for [`minute`]: the chunks with anything in them, by
@@ -1165,7 +1181,10 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         return;
     };
     let (to, offset_in) = to;
-    s.copies.push(crate::host::CopyUp {
+    // (With the table's lock held: a piece released from here on rests until
+    // the submissions started by then have finished.)
+    let mut w = waiting();
+    w.copies.push(crate::host::CopyUp {
         class: crate::host::CopyClass::Pieces,
         to,
         from: buffer,
@@ -1173,7 +1192,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         at: offset_in + at,
         len: len as u64,
     });
-    reservation.commit(s);
+    reservation.commit(&mut w);
     HAS_COPIES.store(true, Ordering::Release);
 }
 
@@ -1281,7 +1300,7 @@ fn read_system_with(
     (read_or_zeros(into, |into| guarded(system as *const u8, into)), how)
 }
 
-impl State {
+impl Waiting {
     /// The bytes reserved: being prepared and queued for the submission.
     fn outstanding(&self) -> u64 {
         self.preparing.saturating_add(self.queued)
@@ -1305,15 +1324,15 @@ impl State {
 /// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (#3009, split
 /// upload reservations).
 struct PreparingGuard<'a> {
-    state: &'a Mutex<Option<State>>,
+    waiting: &'a Mutex<Waiting>,
     drained: &'a Condvar,
     len: u64,
 }
 
 impl PreparingGuard<'_> {
-    fn commit(&mut self, s: &mut State) {
-        s.preparing -= self.len;
-        s.queued += self.len;
+    fn commit(&mut self, w: &mut Waiting) {
+        w.preparing -= self.len;
+        w.queued += self.len;
         self.len = 0;
     }
 }
@@ -1323,11 +1342,7 @@ impl Drop for PreparingGuard<'_> {
         if self.len == 0 {
             return;
         }
-        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = g.as_mut() {
-            s.preparing -= self.len;
-        }
-        drop(g);
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).preparing -= self.len;
         self.drained.notify_all();
     }
 }
@@ -1336,21 +1351,20 @@ impl Drop for PreparingGuard<'_> {
 /// took them or a preparation was cancelled (at most a second, counted);
 /// then reserves `len` as being prepared.
 fn wait_for_room(len: u64) -> PreparingGuard<'static> {
-    reserve(&STATE, &DRAINED, len, || add(WAITS, 1))
+    reserve(&WAITING, &DRAINED, len, || add(WAITS, 1))
 }
 
 fn reserve<'a>(
-    state: &'a Mutex<Option<State>>,
+    waiting: &'a Mutex<Waiting>,
     drained: &'a Condvar,
     len: u64,
     on_wait: impl FnOnce(),
 ) -> PreparingGuard<'a> {
-    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    let busy = |g: &Option<State>| g.as_ref().is_some_and(|s| s.busy(len));
-    if busy(&g) {
+    let mut g = waiting.lock().unwrap_or_else(|e| e.into_inner());
+    if g.busy(len) {
         on_wait();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while busy(&g) {
+        while g.busy(len) {
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 add(WAIT_TIMEOUTS, 1);
@@ -1359,9 +1373,10 @@ fn reserve<'a>(
             g = drained.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
-    g.get_or_insert_with(State::default).preparing += len;
-    PreparingGuard { state, drained, len }
+    g.preparing += len;
+    PreparingGuard { waiting, drained, len }
 }
+
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
@@ -1370,15 +1385,21 @@ pub(crate) fn take() -> Vec<crate::host::CopyUp> {
     {
         return Vec::new();
     }
-    let mut g = state();
-    let Some(s) = g.as_mut() else { return Vec::new() };
-    let settled_drop = s.settle();
-    let (copies, had) = s.drain_uploads();
-    HAS_COPIES.store(false, Ordering::Release);
-    drop(g);
+    // What rested is free again, if no thread has the table: the next making
+    // and the next submission see to it as well, and this one waits for none.
+    let table = match STATE.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    let settled_drop = table.and_then(|mut g| g.as_mut().map(State::settle)).unwrap_or_default();
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    let mut w = waiting();
+    let (copies, had) = w.drain_uploads();
+    HAS_COPIES.store(false, Ordering::Release);
+    drop(w);
     if had != 0 {
         DRAINED.notify_all();
     }
@@ -1971,14 +1992,14 @@ pub(crate) fn report(frames: f64) {
     let c: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
     let per = |i: usize| c[i] as f64 / frames;
     let mb = |i: usize| c[i] as f64 / 1e6 / frames;
-    let (live, live_bytes, large, own, resting, waiting) = state().as_ref().map_or((0, 0, 0, 0, 0, 0), |s| {
+    let waiting = waiting().outstanding();
+    let (live, live_bytes, large, own, resting) = state().as_ref().map_or((0, 0, 0, 0, 0), |s| {
         (
             s.pieces.len(),
             s.pieces.values().map(|p| p.len).sum::<u64>(),
             s.buffers.values().filter(|b| b.space.is_some()).count(),
             s.buffers.values().filter(|b| b.space.is_none()).count(),
             s.resting.len(),
-            s.outstanding(),
         )
     });
     tracing::debug!(
@@ -2216,14 +2237,13 @@ mod upload_reservation_tests {
 
     #[test]
     fn submission_only_releases_queued_bytes_while_another_prepares() {
-        let state = Mutex::new(None);
+        let state = Mutex::new(Waiting::default());
         let drained = Condvar::new();
         let slow = reserve(&state, &drained, 192 << 20, || unreachable!());
         let mut fast = reserve(&state, &drained, 64 << 20, || unreachable!());
         {
-            let mut g = state.lock().unwrap();
-            let s = g.as_mut().unwrap();
-            fast.commit(s);
+            let mut s = state.lock().unwrap();
+            fast.commit(&mut s);
             assert_eq!(s.outstanding(), MOST);
             assert!(s.busy(1));
             assert_eq!(s.drain_uploads().1, 64 << 20);
@@ -2234,13 +2254,24 @@ mod upload_reservation_tests {
         }
         drop(fast);
         drop(slow);
-        assert_eq!(state.lock().unwrap().as_ref().unwrap().outstanding(), 0);
+        assert_eq!(state.lock().unwrap().outstanding(), 0);
+    }
+
+    /// On threads of their own: a submission that waited for the table would never end.
+    #[test]
+    fn a_submission_takes_the_copies_while_another_thread_has_the_table() {
+        let table = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        HAS_COPIES.store(true, Ordering::Release);
+        let (done, taken) = mpsc::channel();
+        std::thread::spawn(move || done.send(take().len()));
+        assert!(taken.recv_timeout(Duration::from_secs(10)).is_ok(), "the submission waited for the table");
+        drop(table);
     }
 
     #[test]
     fn a_cancelled_preparation_wakes_a_waiting_producer() {
         for unwind in [false, true] {
-            let state = Mutex::new(None);
+            let state = Mutex::new(Waiting::default());
             let drained = Condvar::new();
             let (waiting, ready) = mpsc::channel();
             let (done, woke) = mpsc::channel();
@@ -2261,7 +2292,7 @@ mod upload_reservation_tests {
                 woke.recv_timeout(Duration::from_millis(750)).unwrap();
             });
             let g = state.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(g.as_ref().unwrap().outstanding(), 0);
+            assert_eq!(g.outstanding(), 0);
         }
     }
 

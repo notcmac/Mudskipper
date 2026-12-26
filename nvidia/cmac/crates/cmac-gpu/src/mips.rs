@@ -2566,13 +2566,43 @@ fn trim_store_for_submission(
     frame: impl FnOnce() -> u64,
     trim: impl FnOnce(&mut Store),
 ) {
-    let mut mips = mips.lock().unwrap_or_else(|e| e.into_inner());
+    // A thread that reads levels in has the handles, for milliseconds at a time while driving
+    // (Yotikz 4.4, 1f1711e, GPL-3.0-or-later, measured up to 23.6 ms of waiting here): the look is
+    // then made at one of the next submissions, of which a frame has about ten, and waited for
+    // only once TRIM_MISSES were missed in a row (2026-12-26).
+    static MISSED: AtomicU64 = AtomicU64::new(0);
+    let mut mips = match mips.try_lock() {
+        Ok(mips) => mips,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) if MISSED.fetch_add(1, Relaxed) < TRIM_MISSES => return,
+        Err(std::sync::TryLockError::WouldBlock) => mips.lock().unwrap_or_else(|e| e.into_inner()),
+    };
+    MISSED.store(0, Relaxed);
     // The frame may have advanced while we waited for the store.
     let checked = frame() + 1;
     if trimmed.load(Relaxed) < checked {
         trim(&mut mips.get_or_insert_with(Mips::default).store);
         trimmed.store(checked, Relaxed);
     }
+}
+
+/// How many submissions in a row may find the handles taken before one waits for them
+/// ([`trim_store_for_submission`]): about three frames' worth.
+const TRIM_MISSES: u64 = 32;
+
+#[test]
+fn a_submission_does_not_wait_for_the_mip_handles_until_it_missed_them_often() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let held = mips.lock().unwrap();
+    let mut looks = 0;
+    for _ in 0..TRIM_MISSES / 2 {
+        trim_store_for_submission(&mips, &trimmed, || 1, |_| looks += 1);
+    }
+    assert_eq!((looks, trimmed.load(Relaxed)), (0, 0));
+    drop(held);
+    trim_store_for_submission(&mips, &trimmed, || 1, |_| looks += 1);
+    assert_eq!((looks, trimmed.load(Relaxed)), (1, 2));
 }
 
 #[test]
