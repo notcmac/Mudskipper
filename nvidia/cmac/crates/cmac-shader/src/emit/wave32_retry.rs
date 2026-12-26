@@ -155,6 +155,15 @@ pub(super) fn translate(
 ) -> Result<HostShader, ShaderError> {
     crate::scope::with_cell(&WRAPPED, true, || {
         let (out, tried) = second_try(|| translate(container));
+        // cmac-key:added-begin
+        // CMAC_AMD_WAVE32_RETRY_FILTER (sc-gpu-23 review): a skipped program that the 32-lane
+        // forms treat on their own (a `by_hash` rule) takes its second try after all.
+        let (out, tried) = if tried.is_none() && super::amd_speed::translator_pipeline::unskip(container) {
+            second_after_skip(out, || translate(container))
+        } else {
+            (out, tried)
+        };
+        // cmac-key:added-end
         if let Some(tried) = tried {
             let counts = count(tried.second.is_none());
             if let Some(note) = NOTE.get() {
@@ -199,6 +208,24 @@ pub(super) fn second_try<T>(translate: impl Fn() -> Result<T, ShaderError>) -> (
         Err(second) => (first, Some(Tried { first: first_error, second: Some(second.to_string()) })),
     }
 }
+
+// cmac-key:added-begin
+/// sc-gpu-23 (`CMAC_AMD_WAVE32_RETRY_FILTER`): [`second_try`]'s second half for a first try
+/// the filter skipped and [`super::amd_speed::translator_pipeline::unskip`] gave back: the
+/// same second try, timed, with the same result as [`second_try`] would have given.
+fn second_after_skip<T>(
+    first: Result<T, ShaderError>,
+    translate: impl Fn() -> Result<T, ShaderError>,
+) -> (Result<T, ShaderError>, Option<Tried>) {
+    let Err(e) = &first else { return (first, None) };
+    let _timed = super::amd_speed::translator_pipeline::Timed::start();
+    let first_error = e.to_string();
+    match with_forced_wave32(&translate) {
+        Ok(out) => (Ok(out), Some(Tried { first: first_error, second: None })),
+        Err(second) => (first, Some(Tried { first: first_error, second: Some(second.to_string()) })),
+    }
+}
+// cmac-key:added-end
 
 fn count(translated: bool) -> Wave32RetryCounts {
     TRIES.fetch_add(1, Relaxed);

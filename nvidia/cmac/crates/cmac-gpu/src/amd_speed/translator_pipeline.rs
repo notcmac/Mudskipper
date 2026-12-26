@@ -41,10 +41,11 @@ pub fn line(c: &tp::RetryFilterCounts, by_reason: &[(&'static str, u64)]) -> Str
         .map(|(what, n)| format!("{what}: {n}"))
         .collect();
     format!(
-        "wave32 retry: tried {}, skipped {} by reason ({}); second tries timed {}, {:.3} ms in all",
+        "wave32 retry: tried {}, skipped {} by reason ({}), kept {} for a 32-lane rule; second tries timed {}, {:.3} ms in all",
         c.tried,
         c.skipped,
         reasons.join(", "),
+        c.kept,
         c.timed,
         c.timed_ns as f64 / 1e6
     )
@@ -361,6 +362,7 @@ mod tests {
                 timed: 0,
                 timed_ns: 0,
                 skipped: 5,
+                kept: 0,
             },
         }
     }
@@ -372,10 +374,11 @@ mod tests {
             timed: 2,
             timed_ns: 12_500_000,
             skipped: 5,
+            kept: 1,
         };
         assert_eq!(
             line(&c, &[("a descriptor read only as data", 5)]),
-            "wave32 retry: tried 0, skipped 5 by reason (a descriptor read only as data: 5); second tries timed 2, 12.500 ms in all"
+            "wave32 retry: tried 0, skipped 5 by reason (a descriptor read only as data: 5), kept 1 for a 32-lane rule; second tries timed 2, 12.500 ms in all"
         );
     }
 

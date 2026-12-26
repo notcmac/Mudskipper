@@ -111,6 +111,44 @@ pub(in crate::emit) fn skips(e: &ShaderError) -> bool {
     true
 }
 
+static KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the 32-lane forms treat this program on their own, so its second try may differ
+/// from the first for any reason: a `by_hash` rule for it (`LocalWaves`, `LanePairs`,
+/// `WaveWide`, ...), or a code replacement held on 32-lane hosts alone (`Code::every_host`
+/// false), which changes the instructions the refusal is made from. Unreadable: `true`, so the
+/// second try is kept on a guess. Pure (sc-gpu-23 review).
+pub(in crate::emit) fn wave_sensitive(container: &[u8]) -> bool {
+    use super::super::by_hash;
+    let Ok(c) = crate::dxbc::Container::parse(container) else {
+        return true;
+    };
+    if by_hash::rule(&c).is_some() {
+        return true;
+    }
+    let Ok(program) = super::super::translated_program(&c) else {
+        return true;
+    };
+    let (len, fnv) = (program.code.len(), by_hash::code_key(&program.code));
+    by_hash::CODE.iter().any(|r| !r.every_host && r.len == len && r.fnv == fnv)
+}
+
+/// After [`super::super::wave32_retry`]'s first half: whether a skip just made for
+/// `container` is given back because the program is [`wave_sensitive`] (the skip uncounted,
+/// counted as kept, nothing pending). Nothing skipped (off: always): `false`, nothing read.
+pub(in crate::emit) fn unskip(container: &[u8]) -> bool {
+    let Some(Pending::Skipped(i)) = PENDING.get() else {
+        return false;
+    };
+    if !wave_sensitive(container) {
+        return false;
+    }
+    SKIPPED[i].fetch_sub(1, Relaxed);
+    KEPT.fetch_add(1, Relaxed);
+    PENDING.set(None);
+    true
+}
+
 /// A second try's clock: started only while [`measuring`]; on drop the try's time is added and
 /// kept for [`told`].
 pub(in crate::emit) struct Timed(Option<Instant>);
@@ -143,6 +181,8 @@ pub struct RetryFilterCounts {
     pub timed_ns: u64,
     /// Second tries skipped, every reason.
     pub skipped: u64,
+    /// First tries with a skip reason kept for their second try ([`wave_sensitive`]).
+    pub kept: u64,
 }
 
 /// One program the filter skipped or timed, for the host's note ([`set_note`]).
@@ -181,6 +221,7 @@ pub fn counts() -> RetryFilterCounts {
         timed: TIMED.load(Relaxed),
         timed_ns: TIMED_NS.load(Relaxed),
         skipped: SKIPPED.iter().map(|n| n.load(Relaxed)).sum(),
+        kept: KEPT.load(Relaxed),
     }
 }
 
@@ -368,6 +409,28 @@ mod memo_tests {
             assert!(decoded(ca.raw).is_some(), "a again after an unwind");
         });
         assert_eq!(outer, 2);
+    }
+
+    /// sc-gpu-23 review: a plain program (no `by_hash` rule, no 32-lane code rule) is not
+    /// wave-sensitive, so its skip stands; unreadable bytes are, so their second try is kept;
+    /// with nothing skipped `unskip` reads nothing and gives nothing back.
+    #[test]
+    fn a_skip_stands_only_for_a_program_the_32_lane_forms_do_not_treat() {
+        let bytes = container();
+        assert!(!wave_sensitive(&bytes));
+        assert!(wave_sensitive(b"not a container"));
+        PENDING.set(None);
+        assert!(!unskip(b"not a container"), "nothing skipped: nothing given back");
+        PENDING.set(Some(Pending::Skipped(0)));
+        SKIPPED[0].fetch_add(1, Relaxed);
+        let kept = KEPT.load(Relaxed);
+        assert!(unskip(b"not a container"), "a skip of an unreadable program is given back");
+        assert_eq!(PENDING.get(), None);
+        assert!(KEPT.load(Relaxed) > kept);
+        PENDING.set(Some(Pending::Skipped(0)));
+        SKIPPED[0].fetch_add(1, Relaxed);
+        assert!(!unskip(&bytes), "a plain program's skip stands");
+        assert_eq!(PENDING.take(), Some(Pending::Skipped(0)));
     }
 
     /// The digest the shader cache keys on and the translation are byte-equal with and without
