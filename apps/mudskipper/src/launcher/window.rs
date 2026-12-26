@@ -3700,7 +3700,7 @@ fn bug_report(window: HWND) {
             Result::Ok(zip) => {
                 let way = if sends {
                     ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report_send"));
-                    super::reportsend::send(&zip, &story, &card).map_or_else(|e| Way::NotSent(format!("{e:#}")), |()| Way::Sent)
+                    super::reportsend::send(&zip, &story, &super::reportsend::Origin::this_pc()).map_or_else(|e| Way::NotSent(format!("{e:#}")), |()| Way::Sent)
                 } else if has_address {
                     Way::Limit
                 } else {

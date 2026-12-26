@@ -217,26 +217,66 @@ fn quoted(text: &str) -> String {
     out + "\""
 }
 
-/// The message above the file.
-fn message(words: &str, card: &str) -> String {
-    let words = clean(words);
-    let said = if words.is_empty() { "(nothing written)".to_owned() } else { words.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n") };
-    let card = if card.trim().is_empty() { "unknown card" } else { card.trim() };
-    format!("**Bug report** | {} | {card}\n{said}", env!("CARGO_PKG_VERSION")).chars().take(1990).collect()
+/// The PC a report comes from: whether it is one of NVIDIA's or AMD's side has to be plain at a glance (2026-12-26, the user), for the two are looked
+/// after by different people. It goes by the card the game runs on and never by the processor.
+pub(super) struct Origin {
+    vendor: Option<u32>,
+    card: String,
+    memory: u64,
+    cpu: String,
+    ram: Option<u64>,
 }
 
-/// What the report's post is called in a forum: the first of the player's words, and the card. (Discord takes 100 signs.)
-fn title(words: &str, card: &str) -> String {
+impl Origin {
+    pub(super) fn this_pc() -> Origin {
+        let pc = super::pc::pc();
+        let (vendor, card, memory) = pc.card.clone().map_or((None, String::new(), 0), |(vendor, name, memory)| (Some(vendor), name, memory));
+        Origin { vendor, card, memory, cpu: pc.cpu_name.clone(), ram: pc.ram }
+    }
+
+    /// The side's mark and name.
+    fn side(&self) -> &'static str {
+        match self.vendor.map(super::pc::card_maker) {
+            Some("NVIDIA") => "\u{1f7e2} NVIDIA",
+            Some("AMD") => "\u{1f534} AMD",
+            Some("Intel") => "\u{1f535} Intel",
+            _ => "\u{26aa} Unknown card",
+        }
+    }
+
+    /// The card without its maker's name: `RTX 5070 Ti`.
+    fn short(&self) -> String {
+        let mut name = self.card.trim();
+        for front in ["NVIDIA ", "AMD ", "GeForce ", "Radeon "] {
+            name = name.strip_prefix(front).unwrap_or(name);
+        }
+        name.chars().take(26).collect()
+    }
+}
+
+/// The message above the file.
+fn message(words: &str, from: &Origin) -> String {
+    let words = clean(words);
+    let said = if words.is_empty() { "(nothing written)".to_owned() } else { words.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n") };
+    let gb = |bytes: u64| (bytes as f64 / (1u64 << 30) as f64).round();
+    let card = if from.card.trim().is_empty() { "not found".to_owned() } else { format!("{}, {} GB", from.card.trim(), gb(from.memory)) };
+    // (Without the processor's maker: "AMD" stands in a report of a card of AMD's and nowhere else.)
+    let cpu = from.cpu.trim();
+    let cpu = cpu.strip_prefix("AMD ").unwrap_or(cpu).trim_end_matches(" Processor");
+    let ram = from.ram.map_or_else(String::new, |ram| format!(", {} GB RAM", gb(ram)));
+    format!("# {}\n**Card:** {card}\n**PC:** {cpu}{ram}\n**Mudskipper:** {}\n**What happened:**\n{said}", from.side(), env!("CARGO_PKG_VERSION")).chars().take(1990).collect()
+}
+
+/// What the report's post is called in a forum: the side, the card, and the first of the player's words. (Discord takes 100 signs.)
+fn title(words: &str, from: &Origin) -> String {
     let words = clean(words).split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut said: String = words.chars().take(60).collect();
+    let mut said: String = words.chars().take(48).collect();
     if said.len() < words.len() {
         said.push_str("...");
     }
-    let said = if said.is_empty() { "Report".to_owned() } else { said };
-    let card: String = card.trim().chars().take(30).collect();
-    if card.is_empty() { said } else { format!("{said} | {card}") }
+    let said = if said.is_empty() { "nothing written".to_owned() } else { said };
+    [from.side().to_owned(), from.short(), said].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" | ")
 }
-
 /// The form with the message and the zip, as Discord's webhooks and our server take it. `title`: of a new post in a forum (2026-12-26, the team's channel
 /// is one, and Discord refuses a message without it there with code 220001; and one with it in any other channel, [`NO_FORUM`]).
 fn form(message: &str, title: Option<&str>, name: &str, zip: &[u8], line: &str) -> Vec<u8> {
@@ -252,18 +292,18 @@ fn form(message: &str, title: Option<&str>, name: &str, zip: &[u8], line: &str) 
 }
 
 /// Sends the report and keeps that it went. Not on the window's thread. An error never says the address.
-pub(super) fn send(zip: &Path, words: &str, card: &str) -> Result<()> {
+pub(super) fn send(zip: &Path, words: &str, from: &Origin) -> Result<()> {
     let address = address().context("there is no address to send it to")?;
     ensure!(may_send() && !again(words) && !rude(words), "it may not be sent now");
     let bytes = std::fs::read(zip).context("the report's file could not be read")?;
     ensure!(bytes.len() <= MOST, "the report is too large to send ({} MB)", bytes.len() / 1_000_000);
     let name: String = zip.file_name().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
-    hand_over(&address, &message(words, card), &title(words, card), &name, &bytes)?;
+    hand_over(&address, &message(words, from), &title(words, from), &name, &bytes)?;
     let mut all = sent();
     all.push((now(), mark(&clean(words).to_lowercase())));
-    let from = all.len().saturating_sub(20);
+    let first = all.len().saturating_sub(20);
     if let Some(home) = home() {
-        let _ = std::fs::write(home.join(SENT_FILE), all[from..].iter().map(|(at, w)| format!("{at} {w:016x}\n")).collect::<String>());
+        let _ = std::fs::write(home.join(SENT_FILE), all[first..].iter().map(|(at, w)| format!("{at} {w:016x}\n")).collect::<String>());
     }
     Ok(())
 }
@@ -416,30 +456,49 @@ mod tests {
         assert!(due(&[(t + 500, 1)], t));
     }
 
-    /// Posts a real one, marked TEST, at this PC's address. By hand only: `cargo test -p mudskipper a_real_report -- --ignored`.
+    fn nvidias() -> Origin {
+        Origin { vendor: Some(0x10de), card: "NVIDIA GeForce RTX 5070 Ti".into(), memory: 17_094_934_528, cpu: "AMD Ryzen 7 9800X3D 8-Core Processor".into(), ram: Some(33_400_000_000) }
+    }
+
+    fn amds() -> Origin {
+        Origin { vendor: Some(0x1002), card: "AMD Radeon RX 9070 XT".into(), memory: 17_094_934_528, cpu: "Intel(R) Core(TM) i7-14700K".into(), ram: None }
+    }
+
+    /// Posts two real ones, marked TEST, at this PC's address: this PC's, and one as a card of AMD's sends it. By hand only:
+    /// `cargo test -p mudskipper a_real_report -- --ignored`.
     #[test]
     #[ignore = "posts into the team's channel"]
     fn a_real_report_is_taken() {
         let address = address().expect("report-address.txt names no address");
         let empty_zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
-        hand_over(&address, &message("TEST of the Send button, nothing to do here", "no card"), "TEST of the Send button", "test.zip", &empty_zip).unwrap();
+        for (from, words) in [(Origin::this_pc(), "TEST of the Send button"), (amds(), "TEST, how one from an AMD card looks")] {
+            hand_over(&address, &message(words, &from), &title(words, &from), "test.zip", &empty_zip).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_report_says_whose_side_it_is() {
+        assert_eq!(title(" black\nwindows ", &nvidias()), "\u{1f7e2} NVIDIA | RTX 5070 Ti | black windows");
+        assert_eq!(title("", &amds()), "\u{1f534} AMD | RX 9070 XT | nothing written");
+        let said = message("black", &nvidias());
+        assert!(said.starts_with("# \u{1f7e2} NVIDIA\n**Card:** NVIDIA GeForce RTX 5070 Ti, 16 GB\n**PC:** Ryzen 7 9800X3D 8-Core, 31 GB RAM\n"), "{said}");
+        assert!(!said.contains("AMD") && !message("", &amds()).contains("NVIDIA"));
+        let none = Origin { vendor: None, card: String::new(), memory: 0, cpu: String::new(), ram: None };
+        assert!(title("x", &none) == "\u{26aa} Unknown card | x" && message("", &none).contains("(nothing written)"));
+        let long = title(&"word ".repeat(300), &Origin { card: "card".repeat(40), ..nvidias() });
+        assert!(long.chars().count() <= 100 && long.ends_with("..."), "{long}");
     }
 
     #[test]
     fn the_form_calls_nobody_and_is_whole() {
-        let said = message("Say \"hi\" @everyone\nsecond line", "GeForce RTX 5070 Ti");
-        assert!(said.starts_with("**Bug report** | ") && said.ends_with("> Say \"hi\" @everyone\n> second line"));
+        let said = message("Say \"hi\" @everyone\nsecond line", &nvidias());
+        assert!(said.ends_with("> Say \"hi\" @everyone\n> second line"));
         let titled = form(&said, Some("Black \"windows\""), "a.zip", b"PK\x03\x04", "line");
         assert!(String::from_utf8_lossy(&titled).contains("{\"thread_name\":\"Black \\\"windows\\\"\",\"content\":"));
-        assert_eq!(title("", ""), "Report");
-        assert_eq!(title(" black\nwindows ", "GeForce RTX 5070 Ti"), "black windows | GeForce RTX 5070 Ti");
-        let long = title(&"word ".repeat(300), &"card".repeat(40));
-        assert!(long.chars().count() <= 100 && long.contains("... | card"), "{long}");
         let body = form(&said, None, "a.zip", b"PK\x03\x04", "line");
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("thread_name") && text.contains("\r\n\r\n{\"content\":"));
         assert!(text.contains("\"allowed_mentions\":{\"parse\":[]}") && text.contains("Say \\\"hi\\\" @everyone\\n> second"));
         assert!(text.contains("filename=\"a.zip\"") && text.contains("PK\u{3}\u{4}\r\n--line--\r\n") && text.starts_with("--line\r\n"));
-        assert!(message("", "").contains("unknown card") && message("", "").contains("(nothing written)"));
     }
 }
