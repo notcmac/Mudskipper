@@ -95,6 +95,9 @@ mod directslab;
 mod copyslab;
 mod bufahead;
 mod card_pool;
+// 2026-12-26: the counting build's own part, in no other build.
+#[cfg(cmac_counting)]
+pub mod counting;
 mod madeahead;
 mod nextheap;
 mod copyheaps;

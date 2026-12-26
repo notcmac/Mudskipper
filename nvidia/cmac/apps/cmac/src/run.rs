@@ -71,6 +71,8 @@ pub fn run(
         // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
         // `CMAC_PLACE_MOVE` among them), for a lost card's report.
         cmac_gpu::blackbox::note_memory_path("speed_pack", &crate::speed_pack::summary());
+        #[cfg(cmac_counting)]
+        cmac_gpu::counting::start();
     }
 
     let title_dir = title_dir(exe);
