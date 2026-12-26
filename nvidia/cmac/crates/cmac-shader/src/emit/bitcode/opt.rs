@@ -134,6 +134,15 @@ pub(in crate::emit) mod half_value;
 pub(in crate::emit) mod dead_lds;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
+// whole-wave `m == 0` at its big legacy-product selects, an AMD host only; a child here for
+// `Module`'s own fields, as `guard_sel` is; keyed in a53a's own digest while on.)
+#[path = "../amd_speed/tt_wave_count.rs"]
+pub(in crate::emit) mod tt_wave_count;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;

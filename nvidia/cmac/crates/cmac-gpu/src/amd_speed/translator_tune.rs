@@ -3,7 +3,8 @@
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].
 //!
-//! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]). 722-728 are free.
+//! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
+//! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]). 724-728 are free.
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -14,6 +15,10 @@
 
 use cmac_shader::emit::amd_speed::translator_tune as tt;
 
+/// sc-gpu-07's counter (`CMAC_AMD_WAVE_SKIP_COUNT`): a53a's whole-wave `m == 0` at its big
+/// legacy-product selects.
+pub mod wave_count;
+
 /// Event 721: the 39f0 loop bound form. `aux` = [`tt::HoistKind::code`] (0 armed, 1 read through
 /// the first lane); words: program hash, bounds read through the first lane so far, the site's
 /// byte offset, the site's dword.
@@ -23,6 +28,7 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 /// `CMAC_AMD_39F0_HOIST_BOUND` set, the translator's note is registered and the switch said.
 /// Nothing on another card or with the switch unset (no log line, no meta, no event).
 pub fn start(is_amd: bool) {
+    wave_count::start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::switch(tt::HOIST_BOUND)) {
         return;
     }
@@ -67,7 +73,8 @@ fn hoist_note(n: &tt::HoistNote) {
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p02-g2 is
 /// judged per program on 39f0's own row). With the switch on, the line says whether 39f0 was
 /// read through the first lane ("no" when armed but never lowered with it).
-pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {
+pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
+    wave_count::card_rows(frames, rows);
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let c = tt::counts();
     if c.armed && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {

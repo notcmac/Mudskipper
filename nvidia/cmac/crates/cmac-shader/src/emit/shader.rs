@@ -1204,6 +1204,14 @@ impl Shader {
         let _ = self.trim_lds();
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
+        // whole-wave `m == 0` counted at its big legacy-product selects, last; nothing in a
+        // translation `tt_wave_count::feed` did not arm, `bitcode::opt::tt_wave_count`.)
+        super::bitcode::opt::tt_wave_count::run_scoped(&mut self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
         let mut resources = None;

@@ -968,6 +968,10 @@ fn rules_digest_with_scoped(
     // with the switch set has its tag, the form's code and its site in its own digest alone;
     // nothing for any other program, `amd_speed::translator_tune::feed`.)
     any |= super::amd_speed::translator_tune::feed(h, &mut f);
+    // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a on an
+    // AMD host with the switch set and the host's slot reserved has its tag, the counter's code
+    // and slot in its own digest alone; nothing for any other program.)
+    any |= super::bitcode::opt::tt_wave_count::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }

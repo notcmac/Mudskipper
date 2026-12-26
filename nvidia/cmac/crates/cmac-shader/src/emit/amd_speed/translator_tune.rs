@@ -55,6 +55,15 @@ use super::Switch;
 use crate::emit::bitcode::{Attr, V};
 use crate::emit::shader::{Shader, flags};
 use crate::ir::Inst;
+
+/// sc-gpu-07's counter (`CMAC_AMD_WAVE_SKIP_COUNT`), for `cmac-gpu`: its code is a child of the
+/// clean-up for `Module`'s own fields (`emit/amd_speed/tt_wave_count.rs`).
+pub mod wave_count {
+    pub use crate::emit::bitcode::opt::tt_wave_count::{
+        CELLS, Counted, DWORDS, MIN_CONE, PROGRAM, SITES, WAVE_COUNT, WaveCountNote, count_slot, lowerings, set_note,
+        set_reserved, takes_for,
+    };
+}
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
