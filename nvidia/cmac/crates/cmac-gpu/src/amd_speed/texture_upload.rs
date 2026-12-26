@@ -73,6 +73,16 @@
 //!   every other card) a refused view is dropped as before. Same copies, made earlier: nothing the
 //!   card is given changes. The minute line gets "carried N, let through M, lock waits W" and
 //!   black-box event [`EV_BUFAHEAD_CARRY`] (`amd.bufahead`) with the switch on.
+//! - sc-streaming-19 (2026-12-26): `crate::meshsites` `note` parses each mesh program's DXIL (the
+//!   K3 guard's census) on the pipeline worker that translated it, a bit at a time, before the
+//!   pipeline is made, so a frame that waits on that pipeline waits on the parse too. With
+//!   `CMAC_AMD_MESH_SITES_LAZY` on an AMD card `note` queues a copy of the DXIL for one background
+//!   thread ([`MESH_SITES_LAZY`]), which parses it with a word-at-a-time reader (the same result:
+//!   tested against the bit reader) and counts it; the fence's and the end's census first parse
+//!   whatever is still queued, so the census still counts every program. Off (and on every other
+//!   card) `note` parses on the worker as before. Read-only diagnostic: nothing the card is given
+//!   changes. With the switch on, each census logs "mesh sites census: programs N, parse ms total
+//!   X" and records black-box event [`EV_MESH_SITES`] (`amd.mesh_sites`, aux [`AUX_MESH_SITES`]).
 
 use super::w0::Counter;
 
@@ -1057,9 +1067,95 @@ pub fn carry_minute() -> Option<String> {
     Some(w.line())
 }
 
+// ---- sc-streaming-19: the mesh sites census parsed off the pipeline worker ----
+
+/// The switch: `crate::meshsites` `note` queues the mesh program's DXIL for one background thread
+/// instead of parsing it on the pipeline worker (AMD cards only, off by default; the census runs
+/// on AMD cards only anyway). Off (and on every other card) the worker parses it as before.
+pub static MESH_SITES_LAZY: super::Switch = super::Switch::new("CMAC_AMD_MESH_SITES_LAZY");
+
+/// Black-box code `amd.mesh_sites`: one with each mesh sites census (the fence's, the end's) while
+/// the switch is on (see [`mesh_sites_event_words`]). Its aux carries [`AUX_MESH_SITES`] in bits
+/// 12-13, so a later item of this lane can share the code with another kind there.
+pub const EV_MESH_SITES: u16 = 840;
+/// [`EV_MESH_SITES`]'s kind (bits 12-13 of aux): the mesh sites census.
+pub const AUX_MESH_SITES: u16 = 1 << 12;
+
+/// The census's parse counts with the switch on, since the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshSitesParse {
+    /// Programs the census counted.
+    pub programs: u64,
+    /// Programs parsed: by the background thread, and at a census or with the queue full (inline).
+    pub background: u64,
+    pub inline: u64,
+    /// The parses' time, total and longest, in ns.
+    pub total_ns: u64,
+    pub longest_ns: u64,
+    /// The most programs queued at once.
+    pub queued_peak: u64,
+}
+
+impl MeshSitesParse {
+    /// "mesh sites census: programs N, parse ms total X (...)".
+    pub fn line(&self) -> String {
+        format!(
+            "mesh sites census: programs {}, parse ms total {:.2} (sc-streaming-19, CMAC_AMD_MESH_SITES_LAZY on: \
+             longest {:.2} ms, off the pipeline workers {}, at a census or with the queue full {}, queued at most {})",
+            self.programs,
+            self.total_ns as f64 / 1e6,
+            self.longest_ns as f64 / 1e6,
+            self.background,
+            self.inline,
+            self.queued_peak
+        )
+    }
+}
+
+/// [`EV_MESH_SITES`]'s words: aux = [`AUX_MESH_SITES`] | `AUX_SWITCH` | queued at most (max 0xFFF);
+/// p0 = programs; p1 = background | inline << 32; p2 = parse ns total; p3 = longest parse ns.
+pub fn mesh_sites_event_words(s: &MeshSitesParse) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    let aux = AUX_MESH_SITES | mudskipper_blackbox::AUX_SWITCH | s.queued_peak.min(0xFFF) as u16;
+    (aux, [s.programs, pack_u32x2(c(s.background), c(s.inline)), s.total_ns, s.longest_ns])
+}
+
+/// With a mesh sites census while the switch is on: its line, and its black-box event.
+pub fn mesh_sites_census(s: &MeshSitesParse) -> String {
+    let (aux, p) = mesh_sites_event_words(s);
+    super::event(EV_MESH_SITES, aux, p);
+    s.line()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-streaming-19 off (another card, or the switch not set): the switch reads off, so
+    /// `meshsites::note` parses on the pipeline worker as before and nothing is recorded.
+    #[test]
+    fn mesh_sites_lazy_off_path_keeps_the_inline_parse() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_MESH_SITES_LAZY is not set in tests.)
+                assert!(!MESH_SITES_LAZY.on());
+            });
+        }
+        assert!(!super::super::on_for(true, false), "another card: never on");
+    }
+
+    #[test]
+    fn mesh_sites_event_words_pack() {
+        let s = MeshSitesParse { programs: 9, background: 7, inline: 2, total_ns: 3_500_000, longest_ns: 900_000, queued_peak: 5 };
+        let (aux, p) = mesh_sites_event_words(&s);
+        assert_eq!(aux, AUX_MESH_SITES | mudskipper_blackbox::AUX_SWITCH | 5);
+        assert_eq!(p, [9, 7 | 2 << 32, 3_500_000, 900_000]);
+        assert!(super::super::plan_code(EV_MESH_SITES));
+        assert!(s.line().starts_with("mesh sites census: programs 9, parse ms total 3.50 "));
+        let big = MeshSitesParse { queued_peak: 1 << 20, ..s };
+        assert_eq!(mesh_sites_event_words(&big).0 & 0xFFF, 0xFFF);
+    }
 
     /// sc-memory-05 off (another card, or the switch not set): the switch reads off, so
     /// `stall::took` stamps `TAKER` as before and `report` reads it as before.
