@@ -241,6 +241,7 @@ pub fn object_event_words(w: &ObjectWindow, frames: f64) -> (u16, [u64; 4]) {
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
 /// the counters on, the object uploads' line and black-box event; with sc-gpu-05's switch or split
 /// on, its line and event ([`rebar_line`]). `rows` is only read.
+#[allow(clippy::ptr_arg, reason = "the seam's fn type (super::card_rows) takes &mut Vec for every lane")]
 pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     rebar_line(frames, rows);
     if !super::w0::on() {
@@ -570,7 +571,7 @@ fn alloc_size_if(on: bool, counting: bool, texture: *mut std::ffi::c_void, query
     ALLOC_FROM_HEAP.add_if(true, 1);
     let pick = ALLOC_PICK.get();
     ALLOC_PICK.add_if(true, 1);
-    if pick % ALLOC_CHECK_EVERY == 0 {
+    if pick.is_multiple_of(ALLOC_CHECK_EVERY) {
         let driver = query();
         ALLOC_QUERIES.add_if(true, 1);
         ALLOC_CHECKED.add_if(true, 1);
