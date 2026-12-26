@@ -81,6 +81,8 @@ fn pick_tuned_pair(p: &HostPipeline) -> &HostPipeline {
     let picked = crate::tune::siblings::pick_draw(p, !std::ptr::eq(today, p));
     let bind = picked.as_ref().and_then(|t| t.bind);
     TUNE_PICK.set(picked);
+    // (sc-everything-08's counts, CMAC_AMD_W0_COUNTERS on an AMD card; nothing off.)
+    crate::amd_speed::draw_indirect::tune_pick::picked(bind.is_some());
     bind.unwrap_or(today)
 }
 

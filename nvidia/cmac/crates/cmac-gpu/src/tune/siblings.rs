@@ -813,6 +813,8 @@ pub(crate) fn close_preparation() {
     let _ = FROZEN.set(frozen);
     READY.store(any, Release);
     let draws_any = !draws.is_empty();
+    // (sc-everything-08: with CMAC_AMD_TUNE_PICK_FILTER on an AMD card, the rows' filter; off, nothing.)
+    crate::amd_speed::draw_indirect::tune_pick::freeze(draws.iter().map(|s| s.pso));
     let draw_line = draws_line(draws.len(), draw_programs.len());
     let _ = FROZEN_DRAWS.set(draws);
     DRAWS_READY.store(draws_any, Release);
@@ -1563,7 +1565,16 @@ pub(crate) fn pick_draw(stock: &HostPipeline, inline: bool) -> Option<Pick> {
 
 fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
     let f = FROZEN_DRAWS.get()?;
-    let row = &f[f.binary_search_by_key(&pso, |s| s.pso).ok()?];
+    // (sc-everything-08: refused before the search where the rows' filter is built and has no bit
+    // of `pso`; with no filter, every run with CMAC_AMD_TUNE_PICK_FILTER off, the search as before.)
+    if !crate::amd_speed::draw_indirect::tune_pick::may_hold(pso) {
+        return None;
+    }
+    let Ok(at) = f.binary_search_by_key(&pso, |s| s.pso) else {
+        crate::amd_speed::draw_indirect::tune_pick::slow_miss();
+        return None;
+    };
+    let row = &f[at];
     if inline {
         if !row.inline_met.swap(true, Relaxed) {
             refuse_draw(DrawRow::InlinePair);
