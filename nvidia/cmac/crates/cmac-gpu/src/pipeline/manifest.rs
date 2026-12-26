@@ -442,13 +442,15 @@ const RUNTIME_ONLY_ROUND8_PRS: [&str; 3] = ["CMAC_TLSF_FAST_FAIL", "CMAC_TEXHEAP
 /// (`CMAC_HEAP_FEED_EARLY`, #6200), zeros for discarded pooled textures (`CMAC_DISCARD_ZEROS`, #6271), a replaced
 /// alias pool let go (`CMAC_POOL_LET_GO`, #6271) and a present's release kept to its own queue
 /// (`CMAC_PRESENT_RELEASE_SCOPED`, #6286). Kept apart so the lists above merge as they are.
-const RUNTIME_ONLY_UP8: [&str; 6] = [
+const RUNTIME_ONLY_UP8: [&str; 7] = [
     "CMAC_ALIAS_SHARE",
     "CMAC_COMMITTED_RT_PLACED_TEST",
     "CMAC_HEAP_FEED_EARLY",
     "CMAC_DISCARD_ZEROS",
     "CMAC_POOL_LET_GO",
     "CMAC_PRESENT_RELEASE_SCOPED",
+    // (Ours, 2026-12-26: how long a present waits for its queue's own waits.)
+    "CMAC_PRESENT_WAIT_MS",
 ];
 /// Nor do Kelvaroq's round-8 findings (iamdarshg/kelvaroq, GPL-3.0; ours, 2026-12-12): a card copy's room asked
 /// alone (`CMAC_CARD_ROOM_SPLIT`), a page-pool mapping committed in pieces (`CMAC_COMMIT_PIECES`) and placed
@@ -2374,6 +2376,7 @@ mod tests {
             ("CMAC_DISCARD_ZEROS", "1"),
             ("CMAC_POOL_LET_GO", "0"),
             ("CMAC_PRESENT_RELEASE_SCOPED", "0"),
+            ("CMAC_PRESENT_WAIT_MS", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
