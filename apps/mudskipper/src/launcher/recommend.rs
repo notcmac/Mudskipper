@@ -69,7 +69,8 @@ pub(super) enum Set {
     Upscaler(usize),
     /// A level of [`RT_LEVELS`] (0: off).
     RayTracing(usize),
-    /// DLSS Ray Reconstruction with Crisp ray tracing.
+    /// DLSS Ray Reconstruction, with the raw reflections that come on by themselves with it. (Not
+    /// Crisp since 2026-12-26: it is for the best picture, "Balanced" has none either.)
     RayReconstruction(bool),
     Draw(usize),
     /// MB, `None`: the game's own.
@@ -328,7 +329,9 @@ pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
                     c.rt_level = r;
                 }
             }
-            Set::RayReconstruction(on) => super::more_better::set_ray_reconstruction_whole(c, on),
+            // (A ray tracing quality the player chose stays with it, and goes with it.)
+            Set::RayReconstruction(true) => super::more_better::set_ray_reconstruction(c, true),
+            Set::RayReconstruction(false) => super::more_better::set_ray_reconstruction_whole(c, false),
             Set::Draw(d) => c.draw = d,
             Set::Stream(mb) => c.extra = with_typed(&c.extra, STREAM_BUDGET, mb.map(|mb| mb.to_string()).as_deref()),
             Set::Textures(n) => c.extra = with_typed(&c.extra, TEXTURE_DETAIL, (n > 0).then(|| n.to_string()).as_deref()),
@@ -466,7 +469,7 @@ mod tests {
         assert!(!a.summary().contains("launcher."));
         {
             apply(&mut c, &a);
-            assert!(!c.series_s && super::super::more_better::ray_reconstruction_on(&c) && c.extra.contains("CMAC_RT_QUALITY=crisp"));
+            assert!(!c.series_s && super::super::more_better::ray_reconstruction_on(&c) && !c.extra.contains("CMAC_RT_QUALITY"));
             assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
             assert_eq!(advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440)).to_apply(), 0);
         }

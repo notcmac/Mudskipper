@@ -129,6 +129,12 @@ fn groups_of(tab: Tab) -> &'static [Group] {
     }
 }
 
+/// The name a search finds a group's settings under: that of the tab that shows them, where it
+/// shows no other group's. (2026-12-26: "Graphics" was "Quality" there.)
+fn found_under(group: Group) -> &'static str {
+    Tab::ALL.into_iter().find(|&tab| groups_of(tab) == [group]).map_or(group.name(), Tab::name)
+}
+
 /// What the page shows. (2026-12-24: a preset hid its settings, Custom and Advanced showed them;
 /// since 2026-12-25 every setting can be changed whatever is picked.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -589,7 +595,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         let mut under = None;
         for (n, e) in found {
             // (Found by a search or the filter: under their tab's name.)
-            let (place, _, name) = if filtering { (0, 0, group.name()) } else { place(e) };
+            let (place, _, name) = if filtering { (0, 0, found_under(group)) } else { place(e) };
             if under != Some(place) {
                 let back = under.is_none().then_some((group, n_group));
                 at += heading(ui, [x, at, left_w], t(name), back, enabled);
@@ -1506,6 +1512,13 @@ mod tests {
                 assert!(tabs_of(View::Main).iter().any(|&tab| groups_of(tab).contains(&e.group)), "{maker:?} {:?}: on no tab", e.id);
             }
         }
+        // What a search finds stands under the name its tab has in the list.
+        for tab in Tab::ALL {
+            if let [group] = groups_of(tab) {
+                assert_eq!(t(found_under(*group)), t(tab.name()), "{group:?}");
+            }
+        }
+        assert_eq!(found_under(Group::Experimental), Group::Experimental.name());
         // Each of the main ones is a setting there is, and each section has one name.
         let every: Vec<Id> = [Maker::NvidiaRtx, Maker::Amd].into_iter().flat_map(|maker| catalog::entries(&Choices { maker, ..Choices::default() }, true)).map(|e| e.id).collect();
         let mut names = std::collections::HashMap::new();
