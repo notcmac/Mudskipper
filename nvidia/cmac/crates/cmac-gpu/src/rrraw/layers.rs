@@ -51,8 +51,10 @@ pub(crate) fn prepare() -> Result<(), &'static str> {
     cached_pass(&PASS, ROOT, &helpers, SOURCE).map(|_| ())
 }
 
-/// How many times the mean of the rays around it a ray on water may be as bright.
-const HOLD: f32 = 4.0;
+/// How many times the mean of the rays around it a ray on water may be as bright. Seen from the high
+/// bridge at night (one flight each, 24 frames): 3,314 pixels flashed for one frame without it, 973
+/// at 4, 723 at 2, with the water as bright in all three.
+const HOLD: f32 = 2.0;
 
 /// What goes before [`SOURCE`] for `CMAC_RR_RAW_WATER_HOLD` as given: a number from 1 to 64, or 0
 /// for none; [`HOLD`] for anything else.
@@ -453,7 +455,7 @@ mod tests {
         samples[at(3, 3)] = r11g11b10_power(7);
         for (asked, layer, lone) in [
             (None, Layer::Water, HOLD),
-            (Some("2"), Layer::Water, 2.0),
+            (Some("4"), Layer::Water, 4.0),
             (Some("0"), Layer::Water, 128.0),
             (None, Layer::Alpha, 128.0),
         ] {
