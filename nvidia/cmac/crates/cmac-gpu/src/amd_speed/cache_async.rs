@@ -37,6 +37,14 @@
 //!   sc-barriers-23 rides the same switch and event (no code of its own): with it on, the
 //!   graphics queue's enqueue (`heap_events.rs`, `enqueue_pages`) reuses one freed-page list per
 //!   thread instead of a new one per enqueue; aux 1 is recorded the first time either runs.
+//! - 749 `xasync.delay` (sc-barriers-22): the task queues' delayed submits
+//!   (`XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule` with a delay; `cmac-hle`
+//!   `modules/xasync.rs`). aux 0 = a window's counts with today's thread per delay, 1 = the one
+//!   delay timer turned on (`CMAC_AMD_XASYNC_TIMER`, recorded once, words 0), 2 = a window's
+//!   counts with the timer; words: delayed submits, threads started for them, most delay threads
+//!   alive at once, `pack_u32x2(the caller thread that submitted most, its submits)`. Windows of
+//!   5 s, under `CMAC_AMD_W0_COUNTERS`. See [`DelayWindow`]. The timer is `cmac-hle`
+//!   `modules/xasync/delay_timer.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -525,6 +533,161 @@ fn count_view_guard(at: Instant, counts: [u64; 4], prefetch: bool) -> Option<(Vi
     Some((ViewGuard { lists, entries, us: ns / 1000, unheld, prefetch }, over))
 }
 
+/// sc-barriers-22: a delayed submit waits on one timer thread with a deadline heap
+/// (`cmac-hle` `modules/xasync/delay_timer.rs`) instead of a new thread per delay. Terminate still
+/// runs the waiting tasks as canceled. The plan's proposed switch.
+pub const XASYNC_TIMER: &str = "CMAC_AMD_XASYNC_TIMER";
+
+/// `xasync.delay` (sc-barriers-22).
+pub const XASYNC_DELAY_CODE: u16 = 749;
+
+/// How long a window of the delayed-submit counts is before it is recorded.
+const DELAY_WINDOW: Duration = Duration::from_secs(5);
+
+/// Caller threads one window keeps apart (the rest are counted together, not named).
+const DELAY_CALLERS: usize = 16;
+
+static DELAY_TIMER: Switch = Switch::new(XASYNC_TIMER);
+
+/// Whether delayed submits wait on the one delay timer (sc-barriers-22): an AMD card and
+/// `CMAC_AMD_XASYNC_TIMER` set. Off by default and on every other card: a thread per delay, as
+/// today. Records event 749 aux 1 and its line once, the first time it is on.
+pub fn xasync_timer() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let on = DELAY_TIMER.on();
+    if on && !TOLD.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
+        super::event(XASYNC_DELAY_CODE, 1, [0; 4]);
+        tracing::info!("xasync: delayed submits wait on one delay timer ({XASYNC_TIMER})");
+    }
+    on
+}
+
+/// Whether delayed submits are counted (event 749 windows and their line): the W0 counters on an
+/// AMD card. Off, nothing is counted, timed or recorded.
+#[inline]
+pub fn delay_counted() -> bool {
+    w0::on()
+}
+
+/// One window's delayed-submit counts (sc-barriers-22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DelayWindow {
+    /// Delayed submits.
+    pub submits: u64,
+    /// Threads started for them (a thread per delay; the timer's own thread once).
+    pub threads: u64,
+    /// Most delay threads alive at once (seen at a submit).
+    pub most_alive: u64,
+    /// The caller thread (Windows thread id) that submitted most, and its submits.
+    pub caller: u32,
+    pub caller_submits: u64,
+    /// Different caller threads seen (16 named at most; any more add one).
+    pub callers: u64,
+    /// The delay timer was on.
+    pub timer: bool,
+}
+
+impl DelayWindow {
+    /// The black-box event's aux (0 a thread per delay, 2 the timer) and words.
+    pub fn words(&self) -> (u16, [u64; 4]) {
+        let caller =
+            mudskipper_blackbox::payload::pack_u32x2(u64::from(self.caller), self.caller_submits.min(u64::from(u32::MAX)));
+        (if self.timer { 2 } else { 0 }, [self.submits, self.threads, self.most_alive, caller])
+    }
+
+    /// The log line the plan row names: "delayed submits N/5 s, threads T".
+    pub fn line(&self, over: Duration) -> String {
+        format!(
+            "xasync: delayed submits {}/{:.1} s, threads {} (most alive {}), caller thread {} ({} of them, {} callers), timer {}",
+            self.submits,
+            over.as_secs_f64(),
+            self.threads,
+            self.most_alive,
+            self.caller,
+            self.caller_submits,
+            self.callers,
+            if self.timer { "on" } else { "off" }
+        )
+    }
+}
+
+/// A window being counted.
+#[derive(Debug, Default)]
+pub(crate) struct DelayCounts {
+    start: Option<Instant>,
+    submits: u64,
+    threads: u64,
+    most_alive: u64,
+    callers: Vec<(u32, u64)>,
+    more_callers: bool,
+}
+
+static DELAY_COUNTS: std::sync::Mutex<DelayCounts> = std::sync::Mutex::new(DelayCounts {
+    start: None,
+    submits: 0,
+    threads: 0,
+    most_alive: 0,
+    callers: Vec::new(),
+    more_callers: false,
+});
+
+/// One delayed submit (call only where [`delay_counted`] said yes): from `caller` (Windows thread
+/// id), `new_thread` if a thread was started for it, `alive` delay threads alive after it; every
+/// 5 s records the window (event 749 and its line).
+pub fn note_delay_submit(caller: u32, new_thread: bool, alive: u64, timer: bool) {
+    let window = {
+        let mut c = DELAY_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        count_delay(&mut c, Instant::now(), caller, new_thread, alive, timer)
+    };
+    if let Some((w, over)) = window {
+        let (aux, p) = w.words();
+        super::event(XASYNC_DELAY_CODE, aux, p);
+        tracing::info!("{}", w.line(over));
+    }
+}
+
+/// Adds one delayed submit to the window; the window and its length when it is 5 s old (taken,
+/// the next one begun empty).
+pub(crate) fn count_delay(
+    c: &mut DelayCounts,
+    at: Instant,
+    caller: u32,
+    new_thread: bool,
+    alive: u64,
+    timer: bool,
+) -> Option<(DelayWindow, Duration)> {
+    let start = *c.start.get_or_insert(at);
+    c.submits += 1;
+    c.threads += u64::from(new_thread);
+    c.most_alive = c.most_alive.max(alive);
+    if let Some((_, n)) = c.callers.iter_mut().find(|(t, _)| *t == caller) {
+        *n += 1;
+    } else if c.callers.len() < DELAY_CALLERS {
+        c.callers.push((caller, 1));
+    } else {
+        c.more_callers = true;
+    }
+    let over = at.saturating_duration_since(start);
+    if over < DELAY_WINDOW {
+        return None;
+    }
+    let done = std::mem::take(c);
+    let (caller, caller_submits) =
+        done.callers.iter().copied().max_by_key(|&(t, n)| (n, std::cmp::Reverse(t))).unwrap_or((0, 0));
+    let callers = done.callers.len() as u64 + u64::from(done.more_callers);
+    let w = DelayWindow {
+        submits: done.submits,
+        threads: done.threads,
+        most_alive: done.most_alive,
+        caller,
+        caller_submits,
+        callers,
+        timer,
+    };
+    Some((w, over))
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -705,6 +868,55 @@ mod tests {
             note_view_guard(None, Instant::now(), 900, 1, false);
         }
         assert!(super::super::plan_code(VIEW_GUARD_CODE));
+    }
+
+    #[test]
+    fn xasync_timer_is_off_on_other_cards_and_unset() {
+        // Another card: a thread per delay whatever is asked; nothing counted.
+        assert!(!super::super::test_card(false, xasync_timer));
+        assert!(!super::super::on_for(true, false));
+        if std::env::var_os(XASYNC_TIMER).is_none() {
+            assert!(!super::super::test_card(true, xasync_timer), "unset: a thread per delay on AMD too");
+        }
+        if std::env::var_os(w0::SWITCH).is_none() {
+            assert!(!super::super::test_card(true, delay_counted));
+            assert!(!super::super::test_card(false, delay_counted));
+        }
+        assert!(super::super::plan_code(XASYNC_DELAY_CODE));
+    }
+
+    #[test]
+    fn delay_window_words_and_line() {
+        let t0 = Instant::now();
+        let mut c = DelayCounts::default();
+        assert_eq!(count_delay(&mut c, t0, 7, true, 1, false), None);
+        assert_eq!(count_delay(&mut c, t0 + Duration::from_secs(1), 7, true, 3, false), None);
+        assert_eq!(count_delay(&mut c, t0 + Duration::from_secs(2), 9, true, 2, false), None);
+        let (w, over) = count_delay(&mut c, t0 + Duration::from_secs(5), 7, false, 1, false).expect("5 s: the window");
+        assert_eq!(over, Duration::from_secs(5));
+        assert_eq!(
+            w,
+            DelayWindow { submits: 4, threads: 3, most_alive: 3, caller: 7, caller_submits: 3, callers: 2, timer: false }
+        );
+        // The next window begins empty.
+        assert_eq!(count_delay(&mut c, t0 + Duration::from_secs(6), 1, false, 1, true), None);
+        assert_eq!(c.submits, 1);
+        let (aux, p) = w.words();
+        assert_eq!(aux, 0);
+        assert_eq!(p[..3], [4, 3, 3]);
+        assert_eq!(mudskipper_blackbox::payload::unpack_u32x2(p[3]), [7, 3]);
+        assert_eq!(DelayWindow { timer: true, ..w }.words().0, 2);
+        assert_eq!(
+            w.line(Duration::from_secs(5)),
+            "xasync: delayed submits 4/5.0 s, threads 3 (most alive 3), caller thread 7 (3 of them, 2 callers), timer off"
+        );
+        // More than 16 callers: counted together, not named.
+        let mut m = DelayCounts::default();
+        for t in 0..20 {
+            let _ = count_delay(&mut m, t0, t, false, 0, true);
+        }
+        let (w, _) = count_delay(&mut m, t0 + Duration::from_secs(5), 3, false, 0, true).expect("5 s");
+        assert_eq!((w.callers, w.caller, w.caller_submits), (17, 3, 2));
     }
 
     #[test]

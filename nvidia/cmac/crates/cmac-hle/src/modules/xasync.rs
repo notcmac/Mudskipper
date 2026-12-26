@@ -17,6 +17,9 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::xgameruntime::{Guid, HRESULT, Interface, Methods, Object, S_OK, add_ref, missing};
+use cmac_gpu::amd_speed::cache_async as delay_lane;
+
+mod delay_timer;
 
 /// The task-queue provider; it is also the interface id titles ask for.
 pub const PROVIDER: Guid = Guid {
@@ -533,6 +536,27 @@ impl Queue {
                 return E_ABORT;
             }
         } else {
+            // sc-barriers-22 (AMD only, off by default): the one delay timer, for every port but
+            // an immediate one; a queue terminated already still gets its own thread below.
+            let timer = delay_lane::xasync_timer();
+            let counted = delay_lane::delay_counted();
+            let scheduled = if timer && self.ports[port as usize].mode != Mode::Immediate {
+                let deadline = Instant::now() + Duration::from_millis(delay_ms.into());
+                match delay_timer::add(self.clone(), port, deadline, scheduled) {
+                    Ok(started) => {
+                        if counted {
+                            note_delay(started, timer);
+                        }
+                        return S_OK;
+                    }
+                    Err(scheduled) => scheduled,
+                }
+            } else {
+                scheduled
+            };
+            if counted {
+                note_delay(true, timer);
+            }
             let queue = self.clone();
             let deadline = Instant::now() + Duration::from_millis(delay_ms.into());
             std::thread::spawn(move || {
@@ -542,6 +566,9 @@ impl Queue {
                     scheduled.run(true);
                 } else if let Err(scheduled) = queue.deliver(port, scheduled) {
                     scheduled.run(true);
+                }
+                if counted {
+                    DELAY_THREADS.fetch_sub(1, Ordering::Relaxed);
                 }
             });
         }
@@ -575,6 +602,23 @@ impl Queue {
         }
         pending
     }
+}
+
+/// Delay threads alive (sc-barriers-22's count; the timer's own thread once it runs). Only
+/// moved with the W0 counters on (AMD).
+static DELAY_THREADS: AtomicU64 = AtomicU64::new(0);
+
+/// One delayed submit, counted (sc-barriers-22, the W0 counters on): `new_thread` when a thread
+/// was started for it (its own, or the timer's first).
+fn note_delay(new_thread: bool, timer: bool) {
+    let alive = if new_thread {
+        DELAY_THREADS.fetch_add(1, Ordering::Relaxed) + 1
+    } else {
+        DELAY_THREADS.load(Ordering::Relaxed)
+    };
+    // SAFETY: no preconditions.
+    let caller = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    delay_lane::note_delay_submit(caller, new_thread, alive, timer);
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -742,7 +786,9 @@ pub fn XTaskQueueTerminate(
         }
         accounting.term_cv.notify_all();
     }
-    let pending = queue.drain_pending_tasks();
+    let mut pending = queue.drain_pending_tasks();
+    // sc-barriers-22: the delay timer's waiting tasks of this queue (none when it never ran).
+    pending.extend(delay_timer::take_for(&accounting));
     if !wait {
         if !pending.is_empty() {
             std::thread::spawn(move || {
@@ -2803,5 +2849,80 @@ mod tests {
 
         XTaskQueueCloseHandle(manual_comp);
         XTaskQueueCloseHandle(composite);
+    }
+    /// sc-barriers-22: puts a delayed callback on the delay timer, as `Queue::submit` does with
+    /// `CMAC_AMD_XASYNC_TIMER` on (the switch itself is AMD only and unset in tests).
+    fn submit_timed(q: *const Queue, delay_ms: u64, ctx: *mut c_void, cb: Callback) {
+        let queue = queue(q).expect("an open queue");
+        let work = queue.accounting.try_acquire_work().expect("not terminated");
+        let task = ScheduledTask { task: Task::new(ctx, cb), work };
+        let deadline = Instant::now() + Duration::from_millis(delay_ms);
+        assert!(delay_timer::add(queue.clone(), WORK, deadline, task).is_ok());
+        assert!(delay_timer::holds(&queue.accounting));
+    }
+
+    struct Ordered {
+        id: usize,
+        log: *const Mutex<Vec<(usize, bool)>>,
+    }
+
+    extern "system" fn ordered_cb(ctx: *mut c_void, canceled: bool) {
+        // SAFETY: the test keeps both alive until its dispatches or terminate returned.
+        let ctx = unsafe { &*ctx.cast::<Ordered>() };
+        lock(unsafe { &*ctx.log }).push((ctx.id, canceled));
+    }
+
+    #[test]
+    fn delayed_submit_off_keeps_its_own_thread() {
+        if std::env::var_os(delay_lane::XASYNC_TIMER).is_some() {
+            return;
+        }
+        let q = manual_queue();
+        let log = Mutex::new(Vec::new());
+        let ctx = Ordered { id: 1, log: &log };
+        assert_eq!(
+            XTaskQueueSubmitDelayedCallback(q, WORK, 20, std::ptr::from_ref(&ctx).cast_mut().cast(), Some(ordered_cb)),
+            S_OK
+        );
+        let accounting = queue(q).unwrap().accounting.clone();
+        assert!(!delay_timer::holds(&accounting), "off: the delay is not on the timer");
+        assert!(XTaskQueueDispatch(q, WORK, 5_000));
+        assert_eq!(*lock(&log), [(1, false)]);
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn delay_timer_delivers_in_deadline_order() {
+        let q = manual_queue();
+        let log = Mutex::new(Vec::new());
+        let ctxs: Vec<Ordered> = (0..3).map(|id| Ordered { id, log: &log }).collect();
+        for (c, ms) in ctxs.iter().zip([90, 30, 60]) {
+            submit_timed(q, ms, std::ptr::from_ref(c).cast_mut().cast(), ordered_cb);
+        }
+        for _ in 0..3 {
+            assert!(XTaskQueueDispatch(q, WORK, 5_000));
+        }
+        assert_eq!(*lock(&log), [(1, false), (2, false), (0, false)]);
+        let accounting = queue(q).unwrap().accounting.clone();
+        assert!(!delay_timer::holds(&accounting));
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn terminate_takes_timer_tasks_and_runs_them_canceled() {
+        let q = manual_queue();
+        let log = Mutex::new(Vec::new());
+        let ctx = Ordered { id: 7, log: &log };
+        submit_timed(q, 5_000, std::ptr::from_ref(&ctx).cast_mut().cast(), ordered_cb);
+        let accounting = queue(q).unwrap().accounting.clone();
+        let started = Instant::now();
+        assert_eq!(XTaskQueueTerminate(q, true, std::ptr::null_mut(), None), S_OK);
+        assert!(started.elapsed() < Duration::from_secs(2), "the long delay must not hold terminate up");
+        assert_eq!(*lock(&log), [(7, true)], "run canceled before wait = true returns");
+        assert!(!delay_timer::holds(&accounting));
+        // Terminated: no new work reaches the timer (submit refuses it first).
+        let work = accounting.try_acquire_work();
+        assert!(work.is_none(), "terminated: no new work");
+        XTaskQueueCloseHandle(q);
     }
 }
