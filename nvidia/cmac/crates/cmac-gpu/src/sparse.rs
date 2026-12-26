@@ -583,8 +583,23 @@ struct Op {
 /// [`IDLE_US`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
 /// back once this submission has finished (and an ended buffer with it).
 pub(crate) fn send(host: &crate::host::Host) {
+    send_part(host, true);
+}
+
+/// [`send`]'s new mappings only (`CMAC_AMD_TILES_FIRST`, AMD cards only,
+/// `crate::amd_speed::pieces_host::tiles_first`): every taken chunk mapped, but those of a buffer
+/// that ended, which stay with its unmaps; the idle and ended chunks' unmaps are left for [`send`]
+/// at its place. The number of mappings sent.
+// (Called from a hook the registry applies, `tiles_first::send_first`.)
+#[allow(dead_code)]
+pub(crate) fn send_maps(host: &crate::host::Host) -> usize {
+    send_part(host, false)
+}
+
+/// [`send`] (`unmaps_too`) or [`send_maps`]; the number of mappings sent.
+fn send_part(host: &crate::host::Host, unmaps_too: bool) -> usize {
     if !PENDING.load(Ordering::Acquire) {
-        return;
+        return 0;
     }
     let now = crate::host::now_us();
     // Asked before the registry's lock (the card figures take their own).
@@ -601,8 +616,14 @@ pub(crate) fn send(host: &crate::host::Host) {
     {
         let mut r = registry();
         let Registry { buffers, to_map, idle, dead, .. } = &mut *r;
+        // (New mappings only: a dead buffer's stay for [`send`], with its unmaps.)
+        let mut kept: Vec<(u64, u32)> = Vec::new();
         for (id, c) in std::mem::take(to_map) {
             let Some(e) = buffers.get_mut(&id) else { continue };
+            if !unmaps_too && e.dead {
+                kept.push((id, c));
+                continue;
+            }
             let Some(k) = e.chunks.get_mut(&c) else { continue };
             if k.mapped {
                 continue;
@@ -620,7 +641,11 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
+        to_map.extend(kept);
         while let Some(&(at, id, c)) = idle.front() {
+            if !unmaps_too {
+                break;
+            }
             if at + idle_us > now {
                 break;
             }
@@ -639,7 +664,8 @@ pub(crate) fn send(host: &crate::host::Host) {
             UNMAPS[class].fetch_add(1, Ordering::Relaxed);
             HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
         }
-        for id in std::mem::take(dead) {
+        let dead_now = if unmaps_too { std::mem::take(dead) } else { Vec::new() };
+        for id in dead_now {
             let Some(e) = buffers.remove(&id) else { continue };
             geometry_any |= e.class == Class::Geometry;
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
@@ -670,8 +696,11 @@ pub(crate) fn send(host: &crate::host::Host) {
         host.tiles_behind_copies();
     }
     if !unmaps.is_empty() {
+        // (Counted with `CMAC_AMD_TILES_FIRST` or the speed plan's counters only.)
+        crate::amd_speed::pieces_host::tiles_first::unmaps_left();
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
     }
+    let sent = maps.len();
     if !maps.is_empty() {
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
@@ -683,6 +712,7 @@ pub(crate) fn send(host: &crate::host::Host) {
         // (Only let go: by the reaper, with no creation under way; 2026-12-22.)
         crate::host::retire_gone(back.iter().map(crate::heaps::Tiles::bytes).sum(), (ended, back));
     }
+    sent
 }
 
 /// Whether the pieces' mappings go behind the copy queue's writes ([`send`]): on unless

@@ -9,9 +9,12 @@
 //!   buffers committed whole (`CMAC_AMD_WHOLE_FIRST_FIT`, code 766).
 //! - [`card_clock_off`]: sc-barriers-21, the card's clock left out for an optional Potato A/B
 //!   (`CMAC_AMD_CARD_CLOCK_OFF`, code 767).
+//! - [`tiles_first`]: sc-cpu-01, the map-only tile sends first in a folded graphics submission's
+//!   preparing (`CMAC_AMD_TILES_FIRST`, code 768).
 
 pub mod card_clock_off;
 pub mod sweep_split;
+pub mod tiles_first;
 pub mod value_watch;
 pub mod whole_first_fit;
 
