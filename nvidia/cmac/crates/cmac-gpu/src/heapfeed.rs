@@ -2277,7 +2277,7 @@ fn written_in_place(
                 take(a, dst, len);
                 Put::Done
             },
-            |stripes| {
+            |marks| {
                 let mut s = shard.lock().unwrap_or_else(|e| e.into_inner());
                 if moved() {
                     return Put::OwnMoved;
@@ -2290,8 +2290,8 @@ fn written_in_place(
                 }
                 // Moved only with every shard held: the take that gets this copy.
                 let generation = GENERATION.load(Ordering::Relaxed);
-                for stripe in stripes {
-                    stripe.queued(generation);
+                for mark in marks {
+                    mark.queued(generation);
                 }
                 publish_queued();
                 Put::Done

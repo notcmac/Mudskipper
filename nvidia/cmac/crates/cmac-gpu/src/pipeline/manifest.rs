@@ -880,6 +880,7 @@ const RUNTIME_ONLY_VODKA090_MEM: &[&str] = &[
     "CMAC_HEAPFEED_SHARD_INFLIGHT",
     "CMAC_HEAPFEED_FAST",
     // (Ours, over that one, and for objects and taken buffers: `crate::same`, 2026-12-25.)
+    "CMAC_HEAP_MARK_KIB",
     "CMAC_HEAP_SAME",
     "CMAC_HEAP_SAME_JOIN",
     "CMAC_OBJECT_SAME",

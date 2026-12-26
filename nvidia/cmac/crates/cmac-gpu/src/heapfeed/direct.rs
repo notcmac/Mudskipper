@@ -45,8 +45,10 @@
 //! before submission `n`'s cut is seen by `n` whole, exactly as a copy queued
 //! then would be.
 //!
-//! Per [`SPAN`]-byte stripe of the heap, two marks, each a host submission
-//! number:
+//! Per [`SPAN`]-byte stripe of the heap, or per smaller piece of one
+//! (`CMAC_HEAP_MARK_KIB`, ours, 2026-12-26: with whole stripes the title's many
+//! small announcements keep each other's stripe waiting for a copy, and next to
+//! nothing went in place), two marks, each a host submission number:
 //! - `COPY`: the submission whose cut took the newest queued copy into the
 //!   stripe, or [`PENDING`] while that copy waits for a cut. Its copy has run
 //!   once that submission has finished (`crate::host::finished`). Until then
@@ -117,6 +119,23 @@ pub(super) use crate::same::{Looked, Runs, Same};
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
+/// `CMAC_HEAP_MARK_KIB`: KiBs of the heap that share one pair of marks
+/// ([`Mark`]): 4, 8, 16, 32 or 64 (a whole stripe). The stripes' locks stay as
+/// they are. Not under 4: a copy may bridge a gap of 2 KiB ([`bridge`]).
+fn mark_bytes() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let bytes = mark_asked(std::env::var("CMAC_HEAP_MARK_KIB").ok().as_deref());
+        tracing::info!(kib = bytes >> 10, "the graphics heap's marks for writes in place (CMAC_HEAP_MARK_KIB)");
+        bytes
+    })
+}
+
+fn mark_asked(value: Option<&str>) -> usize {
+    let kib = value.and_then(|v| v.trim().parse::<usize>().ok()).filter(|kib| [4, 8, 16, 32, 64].contains(kib));
+    kib.map_or(SPAN, |kib| kib << 10)
+}
+
 /// `CMAC_REBAR_FED_HEAP` ([`rebar`]) or else `CMAC_HEAP_DIRECT`, where
 /// announcements go through the shards. Read once.
 pub(crate) fn wanted() -> bool {
@@ -177,17 +196,21 @@ enum Verdict {
     Named,
 }
 
-/// One stripe: its marks, and the order of what is decided for it.
+/// One stripe: the order of what is decided for it.
 #[repr(align(64))]
-pub(super) struct Stripe {
+struct Stripe {
     /// Held by [`Marks::put`] for each range that lies in the stripe, with
     /// the small writes that have yet to go over.
     order: Mutex<Small>,
+}
+
+/// The marks of [`Marks::fine`] bytes of a stripe.
+pub(super) struct Mark {
     copy: AtomicU64,
     direct: AtomicU64,
 }
 
-impl Stripe {
+impl Mark {
     fn check(&self, finished: u64, cut: u64) -> Verdict {
         let (c, d) = (self.copy.load(Acquire), self.direct.load(Acquire));
         if may_write(c, d, finished, cut) {
@@ -199,13 +222,13 @@ impl Stripe {
         }
     }
 
-    /// A copy into the stripe was queued for take `generation`. Under the
+    /// A copy into these bytes was queued for take `generation`. Under the
     /// lock that the take holds too (the queue's shard, or the feed).
     pub(super) fn queued(&self, generation: usize) {
         self.copy.store(pending(generation), Release);
     }
 
-    /// Take `taken` carried a copy into the stripe for submission `number`.
+    /// Take `taken` carried a copy into these bytes for submission `number`.
     /// A copy queued since then waits for a later take and keeps its mark.
     fn sent(&self, number: u64, taken: usize) {
         let _ = self.copy.fetch_update(AcqRel, Acquire, |mark| {
@@ -213,7 +236,7 @@ impl Stripe {
         });
     }
 
-    /// Take `taken` carried a copy into the stripe that had no upload memory:
+    /// Take `taken` carried a copy into these bytes that had no upload memory:
     /// its mark waits on, for the next take, which carries it again.
     fn lost(&self, taken: usize) {
         let _ = self.copy.fetch_update(AcqRel, Acquire, |mark| {
@@ -282,6 +305,9 @@ static CLOCK: Clock<'static> = Clock { cut: &CUT, executed: &EXECUTED };
 /// The marks of every stripe of the heap, and the writers in place.
 struct Marks {
     stripes: Box<[Stripe]>,
+    /// One for each `fine` bytes of the heap, a stripe or an even part of one.
+    marks: Box<[Mark]>,
+    fine: usize,
     /// Where the CPU maps the heap's first byte.
     map: usize,
     /// Moved on by each cut ([`Marks::cut`]).
@@ -303,20 +329,24 @@ struct Marks {
 }
 
 /// The widest gap between two queued writes that a copy may bridge with
-/// title memory. Only the stripes of the writes themselves are marked, so
-/// with writes in place no whole stripe may lie in a gap.
+/// title memory. Only the bytes of the writes themselves are marked, so
+/// with writes in place no bytes of a whole [`Mark`] may lie in a gap.
 pub(super) fn bridge(gap: u64) -> u64 {
-    if in_use() { gap.min(SPAN as u64 - 1) } else { gap }
+    if in_use() { gap.min(mark_bytes() as u64 - 1) } else { gap }
 }
 
 impl Marks {
     /// For a heap of `heap_len` bytes mapped at `map` whose first fill is
-    /// queued: every stripe waits for its cut.
-    fn new(heap_len: usize, map: usize) -> Marks {
-        let stripe = |_| Stripe { order: Mutex::default(), copy: AtomicU64::new(PENDING), direct: AtomicU64::new(0) };
+    /// queued: every stripe waits for its cut. `fine`: the bytes of a [`Mark`].
+    fn new(heap_len: usize, map: usize, fine: usize) -> Marks {
+        assert!(fine > 0 && SPAN.is_multiple_of(fine));
+        let stripe = |_| Stripe { order: Mutex::default() };
         let stripes: Box<[Stripe]> = (0..heap_len.div_ceil(SPAN)).map(stripe).collect();
+        let mark = |_| Mark { copy: AtomicU64::new(PENDING), direct: AtomicU64::new(0) };
         Marks {
             gathered: (0..stripes.len().div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            marks: (0..stripes.len() * (SPAN / fine)).map(mark).collect(),
+            fine,
             stripes,
             map,
             epoch: AtomicU64::new(0),
@@ -343,12 +373,12 @@ impl Marks {
     /// first fill is there already if `filled`.
     fn rebar(mut self, title: usize, filled: bool) -> Marks {
         self.gathers = rebar::coalesce();
-        self.named = Some(names::Named::new(self.stripes.len()));
+        self.named = Some(names::Named::new(self.stripes.len())); // (A block of names is a stripe.)
         self.title = title;
         self.same = rebar::same().then(|| Same::new(self.stripes.len() * SPAN, rebar::same_join(), super::take, &SAME_COUNTS));
         if filled {
-            for stripe in &mut self.stripes {
-                *stripe.copy.get_mut() = 0;
+            for mark in &mut self.marks {
+                *mark.copy.get_mut() = 0;
             }
         }
         self
@@ -360,6 +390,12 @@ impl Marks {
         &self.stripes[(from / SPAN).min(len)..((to - 1) / SPAN + 1).min(len)]
     }
 
+    /// The marks of heap offsets `[from, to)` (`from < to`).
+    fn marks(&self, from: usize, to: usize) -> &[Mark] {
+        let len = self.marks.len();
+        &self.marks[(from / self.fine).min(len)..((to - 1) / self.fine + 1).min(len)]
+    }
+
     /// Heap offsets `[from, to)` (`from < to`) against submissions cut up to
     /// `cut` and finished up to `finished`.
     fn check(&self, from: usize, to: usize, finished: u64, cut: u64) -> Verdict {
@@ -367,8 +403,8 @@ impl Marks {
             return Verdict::CopyPending;
         }
         let mut verdict = Verdict::InPlace;
-        for stripe in self.stripes(from, to) {
-            match stripe.check(finished, cut) {
+        for mark in self.marks(from, to) {
+            match mark.check(finished, cut) {
                 Verdict::InPlace => {}
                 Verdict::CopyPending => return Verdict::CopyPending,
                 Verdict::InFlight | Verdict::Named => verdict = Verdict::InFlight,
@@ -380,37 +416,37 @@ impl Marks {
     /// `[from, to)` written in place with submissions up to `cut` cut: the
     /// next one is the first to see it.
     fn wrote(&self, from: usize, to: usize, cut: u64) {
-        for stripe in self.stripes(from, to) {
-            stripe.direct.fetch_max(cut + 1, AcqRel);
+        for mark in self.marks(from, to) {
+            mark.direct.fetch_max(cut + 1, AcqRel);
         }
     }
 
     /// `[from, to)` queued for a copy: pending until take `generation`. (The
-    /// feed marks each stripe itself, with its order held.)
+    /// feed marks them itself, with their stripes' order held.)
     #[cfg(test)]
     fn queued(&self, from: usize, to: usize, generation: usize) {
-        for stripe in self.stripes(from, to) {
-            stripe.queued(generation);
+        for mark in self.marks(from, to) {
+            mark.queued(generation);
         }
     }
 
     /// Take `taken` took the queued copies into `[at, at + len)` of `ranges`
-    /// for submission `number`: every copy queued for it, so a stripe whose
-    /// mark names no later take has its newest copy among them.
+    /// for submission `number`: every copy queued for it, so bytes whose
+    /// mark names no later take have their newest copy among them.
     fn sent(&self, ranges: impl Iterator<Item = (u64, u64)>, number: u64, taken: usize) {
         for (at, len) in ranges.filter(|&(_, len)| len > 0) {
-            for stripe in self.stripes(at as usize, (at + len) as usize) {
-                stripe.sent(number, taken);
+            for mark in self.marks(at as usize, (at + len) as usize) {
+                mark.sent(number, taken);
             }
         }
     }
 
     /// The copies of `[at, at + len)` of `ranges` that take `taken` carried
-    /// had no upload memory ([`Stripe::lost`]). Ahead of [`Marks::sent`].
+    /// had no upload memory ([`Mark::lost`]). Ahead of [`Marks::sent`].
     fn lost(&self, ranges: &[(u64, u64)], taken: usize) {
         for &(at, len) in ranges {
-            for stripe in self.stripes(at as usize, (at + len) as usize) {
-                stripe.lost(taken);
+            for mark in self.marks(at as usize, (at + len) as usize) {
+                mark.lost(taken);
             }
         }
     }
@@ -433,7 +469,7 @@ impl Marks {
         finished: impl FnOnce() -> u64,
         range: (usize, usize),
         write: impl FnOnce(*mut u8) -> R,
-        queue: impl FnOnce(&[Stripe]) -> R,
+        queue: impl FnOnce(&[Mark]) -> R,
     ) -> R {
         self.put(lane, clock, finished, range, write, queue, |_| true)
     }
@@ -441,9 +477,9 @@ impl Marks {
     /// Puts heap offsets `[from, to)` on the card, all of it one way: `write`
     /// takes title memory into the memory it is given (the mapping, or where
     /// small writes are gathered), and `wrote` tells from its result whether it
-    /// did; or, where a write in place is not safe now in every stripe of the
-    /// range, `queue` queues one copy of it all and marks the stripes it is
-    /// given ([`Stripe::queued`]). Either runs under the locks of those stripes
+    /// did; or, where a write in place is not safe now in every part of the
+    /// range, `queue` queues one copy of it all and marks what it is given
+    /// ([`Mark::queued`]). Either runs under the locks of the range's stripes
     /// and must not announce anything itself; its result is returned.
     ///
     /// Bytes gathered in those stripes are older: they go over first, and are
@@ -459,7 +495,7 @@ impl Marks {
         finished: impl FnOnce() -> u64,
         (from, to): (usize, usize),
         write: impl FnOnce(*mut u8) -> R,
-        queue: impl FnOnce(&[Stripe]) -> R,
+        queue: impl FnOnce(&[Mark]) -> R,
         wrote: impl FnOnce(&R) -> bool,
     ) -> R {
         debug_assert!(from < to && to <= self.stripes.len() * SPAN);
@@ -511,15 +547,15 @@ impl Marks {
             small.land(self.map);
             drain();
         }
-        queue(stripes)
+        queue(self.marks(from, to))
     }
 
     /// [`Marks::put`] of an announcement that was looked at ([`same`]): only the
     /// runs of `[from, to)` that the card does not hold go over, all of them one
     /// way, decided for them alone. `write` writes them in place, the heap mapped
     /// at the address it is given; `queue` queues them and, before it lets the
-    /// shard go, marks their stripes for the take it is given last
-    /// ([`Stripe::queued`]). `nothing`: there are none.
+    /// shard go, marks them for the take it is given last ([`Mark::queued`]).
+    /// `nothing`: there are none.
     #[allow(clippy::too_many_arguments)]
     fn put_changed<R>(
         &self,
@@ -573,8 +609,8 @@ impl Marks {
         }
         queue(same, &runs, &|generation| {
             for &(a, b) in &runs {
-                for stripe in self.stripes(a, b) {
-                    stripe.queued(generation);
+                for mark in self.marks(a, b) {
+                    mark.queued(generation);
                 }
             }
         })
@@ -684,7 +720,7 @@ pub(super) fn fill(map: usize, title: usize, len: usize) -> bool {
 /// `filled`, else it is queued and every stripe waits for its cut. Before the
 /// heap's range is published.
 pub(super) fn start(map: usize, title: usize, len: usize, filled: bool) {
-    let marks = Marks::new(len, map);
+    let marks = Marks::new(len, map, mark_bytes());
     let _ = MARKS.set(if rebar::on() { marks.rebar(title, filled) } else { marks });
 }
 
@@ -695,7 +731,7 @@ pub(super) fn start(map: usize, title: usize, len: usize, filled: bool) {
 pub(super) fn start_queued(title: usize, len: usize) {
     if wanted() && rebar::on() && rebar::same() {
         let same = Same::new(len.next_multiple_of(SPAN), rebar::same_join(), super::take, &SAME_COUNTS);
-        let _ = MARKS.set(Marks::new(len, 0).queueing(title, same));
+        let _ = MARKS.set(Marks::new(len, 0, mark_bytes()).queueing(title, same));
     }
 }
 
@@ -709,7 +745,7 @@ pub(super) fn place<R>(
     shard: usize,
     range: (usize, usize),
     write: impl FnOnce(*mut u8) -> R,
-    queue: impl FnOnce(&[Stripe]) -> R,
+    queue: impl FnOnce(&[Mark]) -> R,
     wrote: impl FnOnce(&R) -> bool,
 ) -> R {
     let marks = MARKS.get().expect("the heap is written in place");
@@ -886,7 +922,39 @@ const _: () = assert!(SPAN.is_multiple_of(crate::same::BLOCK));
 
 #[cfg(test)]
 mod tests {
-    use super::{Marks, PENDING, SPAN, Verdict, may_write};
+    use super::{Marks, PENDING, SPAN, Verdict, mark_asked, may_write};
+
+    #[test]
+    fn the_size_of_a_mark_is_a_stripe_or_an_even_part_of_one() {
+        assert_eq!(mark_asked(None), SPAN);
+        assert_eq!(mark_asked(Some(" 4 ")), 4 << 10);
+        assert_eq!(mark_asked(Some("16")), 16 << 10);
+        // Under what a copy may bridge, no even part, or no number.
+        for value in ["0", "2", "5", "128", "on", ""] {
+            assert_eq!(mark_asked(Some(value)), SPAN, "{value}");
+        }
+    }
+
+    /// With marks for 4 KiB a copy that waits holds its own 4 KiB, not the
+    /// stripe's other announcements.
+    #[test]
+    fn a_copy_holds_no_more_than_the_bytes_of_its_marks() {
+        const FINE: usize = 4 << 10;
+        let m = Marks::new(2 * SPAN, 0, FINE);
+        m.sent([(0, 2 * SPAN as u64)].into_iter(), 1, 0);
+        m.queued(FINE + 5, 2 * FINE + 1, 3);
+        assert_eq!(m.check(0, FINE, 5, 5), Verdict::InPlace);
+        assert_eq!(m.check(FINE, FINE + 4, 5, 5), Verdict::CopyPending);
+        assert_eq!(m.check(2 * FINE + 8, 2 * FINE + 12, 5, 5), Verdict::CopyPending);
+        assert_eq!(m.check(3 * FINE, SPAN + 4, 5, 5), Verdict::InPlace);
+        // A range over both is held by either.
+        assert_eq!(m.check(0, FINE + 1, 5, 5), Verdict::CopyPending);
+        m.wrote(3 * FINE, 3 * FINE + 4, 5);
+        assert_eq!(m.check(3 * FINE, 4 * FINE, 5, 6), Verdict::InFlight);
+        assert_eq!(m.check(4 * FINE, 5 * FINE, 5, 6), Verdict::InPlace);
+        // Past the heap: not in place.
+        assert_eq!(m.check(2 * SPAN, 2 * SPAN + 1, 5, 5), Verdict::CopyPending);
+    }
 
     #[test]
     fn a_pending_copy_keeps_the_stripe_queued() {
@@ -917,7 +985,7 @@ mod tests {
 
     #[test]
     fn a_copy_not_cut_yet_holds_past_finished_submissions() {
-        let m = Marks::new(4 * SPAN, 0);
+        let m = Marks::new(4 * SPAN, 0, SPAN);
         m.sent([(0, 4 * SPAN as u64)].into_iter(), 10, 0);
         m.queued(SPAN + 5, SPAN + 9, 0);
         assert_eq!(m.check(SPAN, SPAN + 16, 11, 11), Verdict::CopyPending);
@@ -931,7 +999,7 @@ mod tests {
 
     #[test]
     fn the_first_fill_holds_every_stripe_until_it_has_run() {
-        let m = Marks::new(3 * SPAN + 1, 0);
+        let m = Marks::new(3 * SPAN + 1, 0, SPAN);
         assert_eq!(m.check(0, 1, 50, 50), Verdict::CopyPending);
         assert_eq!(m.check(3 * SPAN, 3 * SPAN + 1, 50, 50), Verdict::CopyPending);
         m.sent([(0, (3 * SPAN + 1) as u64)].into_iter(), 51, 0);
@@ -943,7 +1011,7 @@ mod tests {
 
     #[test]
     fn a_write_in_place_holds_its_stripe_while_its_first_viewer_runs() {
-        let m = Marks::new(2 * SPAN, 0);
+        let m = Marks::new(2 * SPAN, 0, SPAN);
         m.sent([(0, 2 * SPAN as u64)].into_iter(), 1, 0);
         // Written with submissions cut up to 7: 8 sees it first.
         m.wrote(10, 20, 7);
@@ -963,7 +1031,7 @@ mod tests {
 
     #[test]
     fn the_first_viewer_is_the_queued_copys_submission_under_submit_ahead() {
-        let m = Marks::new(SPAN, 0);
+        let m = Marks::new(SPAN, 0, SPAN);
         let mut x = 0x2545_F491_4F6C_DD1Du64;
         let (mut cut, mut calls) = (0u64, 0u64);
         let mut line: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
@@ -991,7 +1059,7 @@ mod tests {
                 }
                 _ => {
                     m.wrote(0, 8, cut);
-                    waiting.push((m.stripes[0].direct.load(std::sync::atomic::Ordering::Relaxed), line.front().copied()));
+                    waiting.push((m.marks[0].direct.load(std::sync::atomic::Ordering::Relaxed), line.front().copied()));
                 }
             }
         }
@@ -1020,12 +1088,12 @@ mod sharded_tests {
     use std::time::Duration;
 
     use super::super::{Event, Shard, wait_for_writers};
-    use super::{Clock, Marks, PENDING, SPAN, Stripe, Verdict, pending};
+    use super::{Clock, Mark, Marks, PENDING, SPAN, Verdict, pending};
 
     #[test]
     fn a_take_leaves_the_mark_of_a_copy_queued_behind_it() {
-        let marks = Marks::new(SPAN, 0);
-        let copy = &marks.stripes[0].copy;
+        let marks = Marks::new(SPAN, 0, SPAN);
+        let copy = &marks.marks[0].copy;
         marks.queued(0, 8, 3);
         // Take 3 has let the shards go, and not marked its stripes yet, when
         // another copy is queued: that one goes with take 4.
@@ -1058,7 +1126,7 @@ mod sharded_tests {
         let mut title = vec![1u8; 2 * SPAN];
         let mut card = vec![0u8; 2 * SPAN];
         let at = title.as_ptr() as usize;
-        let marks = Marks::new(2 * SPAN, 0).queueing(at, Same::new(2 * SPAN, 0, read, &COUNTS));
+        let marks = Marks::new(2 * SPAN, 0, SPAN).queueing(at, Same::new(2 * SPAN, 0, read, &COUNTS));
         // (No copy in flight: a mapped heap would be written in place.)
         marks.sent([(0, 2 * SPAN as u64)].into_iter(), 0, 0);
         let (cut, executed) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -1123,7 +1191,11 @@ mod sharded_tests {
 
     /// A heap of `stripes` stripes with no copy in flight.
     fn idle(stripes: usize, map: usize) -> Marks {
-        let marks = Marks::new(stripes * SPAN, map);
+        idle_with(stripes, map, SPAN)
+    }
+
+    fn idle_with(stripes: usize, map: usize, fine: usize) -> Marks {
+        let marks = Marks::new(stripes * SPAN, map, fine);
         marks.sent([(0, (stripes * SPAN) as u64)].into_iter(), 0, 0);
         marks
     }
@@ -1211,7 +1283,7 @@ mod sharded_tests {
             for behind_copy in [true, false] {
                 let marks = idle(4, 0x1000);
                 let word = |s: usize| {
-                    [&marks.stripes[s].copy, &marks.stripes[s].direct].map(|mark| mark.load(Ordering::Relaxed))
+                    [&marks.marks[s].copy, &marks.marks[s].direct].map(|mark| mark.load(Ordering::Relaxed))
                 };
                 let at = busy * SPAN + 16;
                 if behind_copy {
@@ -1222,10 +1294,11 @@ mod sharded_tests {
                 }
                 let before: [[u64; 2]; 4] = std::array::from_fn(word);
                 let place = |finished: u64| {
-                    let queue = |stripes: &[Stripe]| {
-                        assert!(stripes.iter().all(|stripe| stripe.order.try_lock().is_err()), "all of them are held");
-                        stripes.iter().for_each(|stripe| stripe.queued(4));
-                        Way::Queued(stripes.len())
+                    let queue = |of: &[Mark]| {
+                        let held = marks.stripes(from, to).iter().all(|stripe| stripe.order.try_lock().is_err());
+                        assert!(held, "all of them are held");
+                        of.iter().for_each(|mark| mark.queued(4));
+                        Way::Queued(of.len())
                     };
                     marks.place(0, &clock, || finished, (from, to), |dst| Way::InPlace(dst as usize), queue)
                 };
@@ -1288,7 +1361,7 @@ mod sharded_tests {
     #[test]
     fn a_copy_without_upload_memory_leaves_its_stripes_pending() {
         let marks = idle(3, 0);
-        let copy = |s: usize| marks.stripes[s].copy.load(Ordering::Relaxed);
+        let copy = |s: usize| marks.marks[s].copy.load(Ordering::Relaxed);
         // Take 5 carried copies into every stripe. Those into stripe 1, and
         // one of the two into stripe 2, had no upload memory.
         marks.queued(0, 3 * SPAN, 5);
@@ -1349,7 +1422,7 @@ mod sharded_tests {
     struct Sent {
         number: u64,
         stated: Vec<u64>,
-        /// The stripes it is the first to see written in place.
+        /// The marks whose bytes it is the first to see written in place.
         first: Vec<usize>,
     }
 
@@ -1359,7 +1432,7 @@ mod sharded_tests {
     }
 
     impl World {
-        fn new() -> World {
+        fn new(fine: usize) -> World {
             let words = || (0..STRIPES * WORDS).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
             let card = words();
             let map = card.as_ptr() as usize;
@@ -1367,7 +1440,7 @@ mod sharded_tests {
                 title: words(),
                 card,
                 stated: words(),
-                marks: idle(STRIPES, map),
+                marks: idle_with(STRIPES, map, fine),
                 cut: AtomicU64::new(0),
                 executed: AtomicU64::new(0),
                 finished: AtomicU64::new(0),
@@ -1411,7 +1484,7 @@ mod sharded_tests {
                         }
                         true
                     },
-                    |stripes| {
+                    |marks| {
                         let mut shard = self.shards[thread].lock().unwrap();
                         let snapshot = |scratch: &mut Vec<u8>| {
                             let off = scratch.len();
@@ -1424,8 +1497,8 @@ mod sharded_tests {
                             return false;
                         }
                         wait();
-                        for stripe in stripes {
-                            stripe.queued(self.generation.load(Ordering::Relaxed));
+                        for mark in marks {
+                            mark.queued(self.generation.load(Ordering::Relaxed));
                         }
                         true
                     },
@@ -1487,7 +1560,8 @@ mod sharded_tests {
             self.cut.store(number, Ordering::SeqCst);
             let parity = self.marks.cut();
             wait_for_writers(self.marks.writers(parity));
-            let first = (0..STRIPES).filter(|&s| self.marks.stripes[s].direct.load(Ordering::Acquire) == number).collect();
+            let marks = &self.marks.marks;
+            let first = (0..marks.len()).filter(|&m| marks[m].direct.load(Ordering::Acquire) == number).collect();
             // What this submission sees: its copies have run, nothing else is
             // written until it is executed.
             let mut torn = None;
@@ -1538,7 +1612,7 @@ mod sharded_tests {
             let end = self.card();
             // A later submission's copies may run beside this one.
             if self.copies.lock().unwrap().1 == ran {
-                for (i, w) in hot().enumerate().filter(|(_, w)| sent.first.contains(&(w / WORDS))) {
+                for (i, w) in hot().enumerate().filter(|(_, w)| sent.first.contains(&(w * 8 / self.marks.fine))) {
                     if start[i] != end[i] {
                         return Err(format!("{n}: word {w} was written in place while it ran"));
                     }
@@ -1556,12 +1630,22 @@ mod sharded_tests {
     /// sees half of a record that lies over a stripe's bound.
     #[test]
     fn concurrent_announcements_keep_the_last_writer_and_every_cut() {
+        announced_from_every_side(SPAN);
+    }
+
+    /// The same with marks for 4 KiB (`CMAC_HEAP_MARK_KIB=4`).
+    #[test]
+    fn concurrent_announcements_keep_them_with_fine_marks() {
+        announced_from_every_side(4 << 10);
+    }
+
+    fn announced_from_every_side(fine: usize) {
         const SUBMISSIONS: u64 = 6_000;
         /// Announcements a thread may make more at each cut and at each
         /// finish, so neither side runs dry and every moment has some. Those
         /// behind a cut are queued, and hold their stripes for a while.
         const PACE: [u64; 2] = [1, 14];
-        let world = World::new();
+        let world = World::new(fine);
         let left = AtomicUsize::new(THREADS);
         let stop = AtomicBool::new(false);
         // Told once every thread is done: a panic would leave others waiting.
