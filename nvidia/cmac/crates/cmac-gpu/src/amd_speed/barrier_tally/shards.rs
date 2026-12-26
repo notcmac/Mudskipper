@@ -358,6 +358,6 @@ mod tests {
 
     #[test]
     fn the_tally_fits_a_shard() {
-        assert!(crate::barriers::tally::SLOTS_USED <= TALLY_SLOTS);
+        const { assert!(crate::barriers::tally::SLOTS_USED <= TALLY_SLOTS) };
     }
 }

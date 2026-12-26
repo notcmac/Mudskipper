@@ -42,7 +42,7 @@ pub fn on() -> bool {
 /// A reserved buffer never does; the switch is not read for one.
 #[inline]
 pub fn untracked(sparse_none: bool) -> bool {
-    untracked_for(sparse_none, || on())
+    untracked_for(sparse_none, on)
 }
 
 /// [`untracked`] with the switch's reading given (pure, for the tests).

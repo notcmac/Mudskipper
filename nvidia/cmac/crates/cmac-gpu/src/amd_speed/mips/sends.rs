@@ -510,9 +510,7 @@ mod tests {
 
     #[test]
     fn the_minute_events_pack_the_reasons_in_order() {
-        let mut w = Window::default();
-        w.why = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-        w.cpu_bytes = 10;
+        let w = Window { why: [1, 2, 3, 4, 5, 6, 7, 8, 9], cpu_bytes: 10, ..Window::default() };
         let e = w.events();
         assert_eq!(e[2].0, EV_CPU_DETILE_WHY);
         assert_eq!(e[2].1, 9);

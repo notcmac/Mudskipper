@@ -228,6 +228,7 @@ fn with<R>(f: impl FnOnce(&mut Census) -> R) -> R {
     f(g.get_or_insert_with(Census::default))
 }
 
+#[allow(clippy::too_many_arguments)] // one call site per path, each with its own fields
 fn note_made(c: &mut Census, key: usize, depth: bool, format: u32, width: u64, height: u32, clear: Option<[u32; 5]>, made: Made, casts: usize) {
     if c.targets.len() < MOST_TARGETS || c.targets.contains_key(&key) {
         c.targets.insert(key, Target { made, clear });

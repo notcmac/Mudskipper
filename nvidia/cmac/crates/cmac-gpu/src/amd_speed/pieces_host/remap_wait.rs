@@ -389,7 +389,7 @@ mod tests {
                 let (g, r) = change(table.lock().unwrap(), || table.lock().unwrap(), |&(from, to)| {
                     Step::<()>::Change { from, to }
                 });
-                let held = r.ok().expect("a change");
+                let held = r.expect("a change");
                 assert!(released.load(SeqCst), "the change began under a read over its bytes");
                 assert!(crate::watch::title_memory_reading_now(at + 1024, 16).is_none(), "a read began under the change");
                 drop(g);
@@ -445,7 +445,7 @@ mod tests {
                     plans.fetch_add(1, SeqCst);
                     Step::<()>::Change { from, to }
                 });
-                let held = r.ok().expect("a change");
+                let held = r.expect("a change");
                 assert!(end[1].load(SeqCst), "the change began under the second read");
                 // Held over both the first range and the new one.
                 assert!(crate::watch::title_memory_reading_now(at + 16, 16).is_none());

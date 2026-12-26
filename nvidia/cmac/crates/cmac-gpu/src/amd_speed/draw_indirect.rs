@@ -839,8 +839,7 @@ mod tests {
 
     #[test]
     fn the_window_lines_and_events() {
-        let mut s = Snapshot::default();
-        s.targets = [600, 300, 0, 0];
+        let mut s = Snapshot { targets: [600, 300, 0, 0], ..Snapshot::default() };
         s.roots[0].sends = 300;
         s.roots[0].only[0] = 150;
         s.calls[3][0] = 300;

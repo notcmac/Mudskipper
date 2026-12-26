@@ -438,6 +438,7 @@ pub(crate) const fn ten_bit(format: u32) -> bool {
 
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
 /// `CMAC_AMD_W0_COUNTERS` on an AMD card, p02-a2's RGA line next to the window's rows (only read).
+#[allow(clippy::ptr_arg)] // the seam shape every lane's `card_rows` shares (`super::card_rows`)
 pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     rga::report(super::w0::on(), frames, rows);
 }

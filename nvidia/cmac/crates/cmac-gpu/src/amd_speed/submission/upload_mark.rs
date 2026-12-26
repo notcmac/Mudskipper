@@ -266,7 +266,7 @@ mod tests {
     use super::*;
 
     fn entry(value: u64, buffers: &[usize], heap: bool) -> Entry {
-        Entry { value, buffers: buffers.iter().copied().collect(), heap, all: false }
+        Entry { value, buffers: buffers.to_vec(), heap, all: false }
     }
 
     /// NVIDIA (any card but 0x1002) and the switch off: the Plain path's wait is placed for every

@@ -178,7 +178,7 @@ pub(crate) fn rules_memo<R>(raw: &[u8], programs: &[cmac_shader::NativeProgram],
 
 /// Whether the `n`th program is told: 1, 2, 4, ... and every 1024th. Pure.
 pub fn tells_at(n: u64) -> bool {
-    n.is_power_of_two() || n % 1024 == 0
+    n.is_power_of_two() || n.is_multiple_of(1024)
 }
 
 /// The log line for these counts. Pure.

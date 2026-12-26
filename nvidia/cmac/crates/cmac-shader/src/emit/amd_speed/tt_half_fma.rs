@@ -548,7 +548,7 @@ mod tests {
         words.extend_from_slice(&[0x35 << 26 | 0x34b << 16 | 1, 256 << 18 | 256 << 9 | 256]);
         // v_mov_b32 v3, v0; v_fmac_f16 v3, v0, v0 (VOP2 0x36)
         words.push(0x7E00_0000 | 3 << 17 | 0x001 << 9 | 256);
-        words.push(0x36 << 25 | 3 << 17 | 0 << 9 | 256);
+        words.push(0x36 << 25 | 3 << 17 | 256);
         // v_pk_fma_f16 v2, v0, v0, v0 (VOP3P 0x0e, op_sel_hi on every source)
         words.extend_from_slice(&[0xCC00_0000 | 0x0E << 16 | 1 << 14 | 2, 3 << 27 | 256 << 18 | 256 << 9 | 256]);
         for (k, v) in [(0u16, 1u8), (4, 2), (8, 3)] {

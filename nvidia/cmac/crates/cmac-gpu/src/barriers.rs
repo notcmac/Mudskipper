@@ -1209,13 +1209,14 @@ impl Read {
         for (i, g) in self.kept.iter_mut().enumerate() {
             if !g.global_takes() {
                 let is_twin = (self.count || self.narrow) && self.twin_globals.contains(&i);
-                if self.narrow && is_twin {
-                    if let Some((sync, access)) = crate::amd_speed::barrier_tally::twin_narrow::narrow(g.sync) {
-                        g.sync = sync;
-                        g.access = access;
-                        narrowed += 1;
-                        continue;
-                    }
+                if self.narrow
+                    && is_twin
+                    && let Some((sync, access)) = crate::amd_speed::barrier_tally::twin_narrow::narrow(g.sync)
+                {
+                    g.sync = sync;
+                    g.access = access;
+                    narrowed += 1;
+                    continue;
                 }
                 g.access = [ACCESS_COMMON, ACCESS_COMMON];
                 self.any_access += 1;

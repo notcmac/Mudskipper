@@ -37,7 +37,7 @@ static STATE_BASE: AtomicUsize = AtomicUsize::new(0);
 /// Which of [`GLOBALS`] `off` (from the image base) and `n` bytes are, if one of them exactly: the
 /// same offset, the same width, and aligned to it. Pure.
 pub(super) fn slot(off: usize, n: usize) -> Option<usize> {
-    GLOBALS.iter().position(|&(at, width)| at == off && width == n && off % n == 0)
+    GLOBALS.iter().position(|&(at, width)| at == off && width == n && off.is_multiple_of(n))
 }
 
 /// How one peek is read. Pure: `on` the switch, `state` the global's (None: not one of them).

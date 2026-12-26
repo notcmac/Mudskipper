@@ -573,7 +573,7 @@ mod raybin_model {
                 let mut ended = false;
                 let mut k = 0u32;
                 let mut passes = 0u32;
-                while c != 0 {
+                while k < c {
                     list.insert(base.wrapping_add(k).min(MAX_ELEMENT), value(k, run[l as usize], high, n, c));
                     k += 1;
                     if k == c {

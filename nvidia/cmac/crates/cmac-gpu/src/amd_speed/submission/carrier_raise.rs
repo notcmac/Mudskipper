@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(RAISED.max_words, STOCK.max_words * 2);
         assert_eq!(RAISED.max_segments, STOCK.max_segments * 2);
         assert_eq!(RAISED.run_words, STOCK.run_words * 2);
-        assert!(RAISED.max_words <= 1 << 20 && RAISED.max_segments <= 1024);
+        const { assert!(RAISED.max_words <= 1 << 20 && RAISED.max_segments <= 1024) };
     }
 
     #[test]
