@@ -18,6 +18,10 @@
 //!   counts and bytes (`crate::copyback::take_window`; `copyback_bytes`, 943).
 //! - **B-M3's reach**: lists closed with a clamped indirect budget, and of
 //!   them those whose copy back was left out (`budget_quiet`, 944).
+//! - **sc-barriers-13** (AMD only, with `CMAC_AMD_W0_COUNTERS`): each signal's
+//!   bytes by class, signal to finish and the host queue's wait
+//!   (`crate::amd_speed::submission::copy_signal`, 802-804). It shares M0's
+//!   thread; off, a value is tracked only when M0 tracks it ([`tracked`]).
 //!
 //! Switches (AMD cards only: vendor 0x1002, [`Host::is_amd`]; off unless set;
 //! on any other card they do nothing whatever their value):
@@ -47,6 +51,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
+
+use crate::amd_speed::submission::copy_signal;
 
 /// Where a host queue is put behind the copy queue ([`Host::behind_copies`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +301,16 @@ struct Pending {
     value: u64,
     signalled: Instant,
     waited: Option<Instant>,
+    /// The bytes by `CopyClass` the signal covers (sc-barriers-13, [`copy_signal`]; zeros while
+    /// it is off).
+    classes: [u64; copy_signal::CLASSES],
+}
+
+/// Whether a copy fence value is tracked to its finish: for M0 (`latency`), or for sc-barriers-13's
+/// counter (`counter`: [`copy_signal::on`], an AMD card with `CMAC_AMD_W0_COUNTERS` only). With
+/// the counter off this is M0's own test, as before. Pure.
+pub(crate) fn tracked(latency: bool, counter: bool) -> bool {
+    latency || counter
 }
 
 static PENDING: Mutex<VecDeque<Pending>> = Mutex::new(VecDeque::new());
@@ -346,16 +362,21 @@ pub(super) fn sent(counts: &[u64]) {
     if bytes != 0 {
         SEND_BYTES.fetch_add(bytes, Ordering::Relaxed);
     }
+    copy_signal::add_sent(counts);
 }
 
 /// The copy fence was signalled at `value` ([`Host::signal_copies`]).
 pub(super) fn signalled(value: u64) {
+    // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::syncs::copy_signalled(value);
     let bytes = SEND_BYTES.swap(0, Ordering::Relaxed);
-    if !latency_on() {
+    let classes = copy_signal::take_classes();
+    let latency = latency_on();
+    if !tracked(latency, copy_signal::on()) {
         return;
     }
     waiter();
-    {
+    if latency {
         let mut l = LATENCY.lock().unwrap_or_else(|e| e.into_inner());
         l.signals += 1;
         l.bytes += bytes;
@@ -364,7 +385,7 @@ pub(super) fn signalled(value: u64) {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     // (Bounded: a lost card finishes nothing.)
     if pending.len() < 4096 {
-        pending.push_back(Pending { value, signalled: Instant::now(), waited: None });
+        pending.push_back(Pending { value, signalled: Instant::now(), waited: None, classes });
     }
     drop(pending);
     PENDING_MOVED.notify_one();
@@ -373,11 +394,14 @@ pub(super) fn signalled(value: u64) {
 /// [`Host::behind_copies`] put a queue behind `value`: `waited`, a wait went
 /// on the queue; else the fence had passed (no wait).
 pub(super) fn behind(value: u64, waited: bool) {
-    if !latency_on() {
+    let latency = latency_on();
+    if !tracked(latency, copy_signal::on()) {
         return;
     }
     if !waited {
-        LATENCY.lock().unwrap_or_else(|e| e.into_inner()).reached += 1;
+        if latency {
+            LATENCY.lock().unwrap_or_else(|e| e.into_inner()).reached += 1;
+        }
         return;
     }
     let now = Instant::now();
@@ -390,6 +414,9 @@ pub(super) fn behind(value: u64, waited: bool) {
         None => None,
     };
     drop(pending);
+    if !latency {
+        return;
+    }
     let mut l = LATENCY.lock().unwrap_or_else(|e| e.into_inner());
     match lead {
         Some(us) => {
@@ -425,6 +452,21 @@ fn waiter() {
                     && unsafe { WaitForSingleObject(event, 1000) } == windows::Win32::Foundation::WAIT_OBJECT_0;
                 let now = Instant::now();
                 let Some(p) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { continue };
+                // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+                crate::amd_speed::submission::syncs::copy_done(p.value, done);
+                if copy_signal::on() {
+                    let us = |from: Instant| now.saturating_duration_since(from).as_micros() as u64;
+                    let signal = copy_signal::Signal {
+                        classes: p.classes,
+                        sent_to_ended_us: us(p.signalled),
+                        wait_us: p.waited.map(us),
+                        value: p.value,
+                    };
+                    copy_signal::ended(signal, done);
+                }
+                if !latency_on() {
+                    continue;
+                }
                 let mut l = LATENCY.lock().unwrap_or_else(|e| e.into_inner());
                 if !done {
                     l.lost += 1;
@@ -442,6 +484,16 @@ fn waiter() {
             tracing::warn!("copy latency: no thread of its own ({e}); not measured");
         }
     });
+}
+
+/// Host submissions signalled on the graphics queue that its fence has not reached yet (0: the card
+/// has nothing of ours left to run); `None` before the host is made. For p14-a1's pacer-hold counter
+/// (`crate::amd_speed::submission::syncs::pacer_held`), read only while it counts.
+pub(crate) fn graphics_backlog() -> Option<u64> {
+    let host = host_if_initialized()?;
+    let queue = crate::queues::GRAPHICS;
+    let sent = host.signalled[queue].load(Ordering::Acquire);
+    Some(sent.saturating_sub(host.completed_fence(queue)))
 }
 
 /// The `p`-th fraction (0..=1) of `us`, sorted in place; 0 when empty. Pure.
@@ -569,6 +621,16 @@ fn latency_payload(w: &LatencyWindow, frames: f64) -> [u64; 4] {
 /// counts to the black box (941-944) and to the log (info with
 /// `CMAC_CARD_TIMES`, debug otherwise), taken.
 pub(super) fn window(frames: f64) {
+    // (sc-barriers-13's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    copy_signal::window(frames);
+    // (p11-s1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::window(frames);
+    // (p07-s1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::pipe_stats::window(frames);
+    // (p14-a1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::syncs::window(frames);
+    // (sc-barriers-04: AMD with `CMAC_AMD_W0_COUNTERS` or `CMAC_AMD_UPLOAD_MARK_SCOPED` only, else nothing.)
+    crate::amd_speed::submission::upload_mark::window(frames);
     let placed: [u64; SITES] = std::array::from_fn(|i| PLACED[i].swap(0, Ordering::Relaxed));
     let waited: [u64; SITES] = std::array::from_fn(|i| WAITED[i].swap(0, Ordering::Relaxed));
     let poll: [u64; 4] = std::array::from_fn(|i| POLL[i].swap(0, Ordering::Relaxed));
@@ -763,6 +825,20 @@ mod tests {
         assert_eq!(unpack_u16x4(p[1]), [3, 1, 0, 0]);
         assert_eq!(unpack_u32x2(p[2]), [180, 720]);
         assert_eq!(unpack_u32x2(p[3]), [8800, 25_000]);
+    }
+
+    /// sc-barriers-13: with its counter off (any card but AMD, or the switch unset) a value is
+    /// tracked exactly when M0 tracks it, as before; on, it is tracked for the counter too.
+    #[test]
+    fn the_counter_off_tracks_as_before() {
+        for latency in [false, true] {
+            assert_eq!(tracked(latency, false), latency);
+            assert!(tracked(latency, true));
+        }
+        crate::amd_speed::test_card(false, || {
+            assert!(!copy_signal::on());
+            assert_eq!(tracked(latency_on(), copy_signal::on()), latency_on());
+        });
     }
 
     #[test]

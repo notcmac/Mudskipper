@@ -72,6 +72,7 @@
 //! there with `CMAC_CONTAINER_INDEX` and `CMAC_LIGHT_ROLE_AT_MAKE` ([`asked_for`]).
 
 use super::*;
+use crate::amd_speed::submission::thin_reuse;
 // 2026-12-15: isolate the wait, scheduling and caller translation intervals.
 use crate::rev3::{self, Metric};
 use std::collections::VecDeque;
@@ -327,14 +328,25 @@ pub(super) fn report_pins(frame: u64) {
 /// producer vector for the next chunk. The control still gives it away.
 #[inline]
 fn move_pins(from: &mut Vec<usize>, to: &mut Vec<usize>, pins: Option<&mut Pins>) {
+    move_refs(from, to, pins, thin_reuse::on());
+}
+
+/// [`move_pins`] with sc-barriers-06's switch read (`CMAC_AMD_THIN_REUSE`, AMD only): on, the
+/// front keeps its bounded empty storage without the pins experiment too. Off: as before.
+#[inline]
+fn move_refs(from: &mut Vec<usize>, to: &mut Vec<usize>, pins: Option<&mut Pins>, reuse: bool) {
     if from.is_empty() {
         return;
     }
+    let keep = from.capacity() <= KEEP_REFS;
     if let Some(pins) = pins
-        && from.capacity() <= KEEP_REFS
+        && keep
     {
         to.append(from);
         pins.chunks += 1;
+    } else if reuse && keep {
+        to.append(from);
+        thin_reuse::chunk_kept();
     } else {
         to.extend(std::mem::take(from));
     }
@@ -405,6 +417,10 @@ impl Front {
         }
         // SAFETY: title is actively passing this COM pointer into a list call.
         unsafe { com_add_ref(ptr) };
+        // sc-barriers-06 counter: a pin that allocates (AMD + CMAC_AMD_W0_COUNTERS only).
+        if self.refs.len() == self.refs.capacity() {
+            thin_reuse::regrow();
+        }
         self.refs.push(addr);
         // 2026-12-15: publish the pointer only after taking a real pin.
         if let Some(pins) = &mut self.pins {
@@ -430,7 +446,8 @@ impl Front {
         }
         self.words.clear();
         // 2026-12-15: keep only bounded empty storage between recordings.
-        if !self.refs.is_empty() || self.pins.is_none() || self.refs.capacity() > KEEP_REFS {
+        // sc-barriers-06: CMAC_AMD_THIN_REUSE (AMD only) keeps it without the pins experiment.
+        if !self.refs.is_empty() || (self.pins.is_none() && !thin_reuse::on()) || self.refs.capacity() > KEEP_REFS {
             release_refs(std::mem::take(&mut self.refs));
         }
     }
@@ -3002,7 +3019,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     // 2026-12-15: Kovak ce270e9, GPL-3.0-or-later. Four inline groups avoid
     // transient allocations while larger packets still fit up to MOST_GROUPS.
-    write_groups(front(this), gs, crate::rev5::packets());
+    // sc-barriers-06: CMAC_AMD_THIN_REUSE (AMD only) takes the same byte-equal stack packet.
+    write_groups(front(this), gs, crate::rev5::packets() || thin_reuse::on());
 }
 
 /// 2026-12-15: only the temporary headers change. Copy bytes and pin every
@@ -3031,6 +3049,7 @@ fn write_groups(f: &mut Front, gs: &[Group], packets: bool) {
         bytes
     };
     if packets && n <= 4 {
+        thin_reuse::packet();
         let mut args = [n as u64, 1, 0, 0, 0, 0];
         let mut blobs = [&[][..]; 4];
         for (i, g) in gs.iter().enumerate() {
@@ -3385,7 +3404,7 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
                     continue;
                 }
                 // 2026-12-15: decode the same packet without allocating small groups.
-                with_groups(w, n, crate::rev5::packets(), |groups| {
+                with_groups(w, n, crate::rev5::packets() || crate::amd_speed::submission::thin_reuse::on(), |groups| {
                     super::barrier_groups(list, n as u32, groups.as_ptr().cast());
                 });
             }
@@ -3663,6 +3682,45 @@ mod pool_tests {
         assert_eq!(from.capacity(), 0);
         assert_eq!(to, [1, 2, 3, 4, 5, 6]);
         assert_eq!(pins.chunks, 2);
+    }
+
+    /// sc-barriers-06 (2026-12-26): without the pins experiment, the switch off (every card but
+    /// AMD's, and AMD's unless CMAC_AMD_THIN_REUSE is set) gives the storage away as before; on,
+    /// the front keeps it up to KEEP_REFS. The pins moved, and their order, are the same.
+    #[test]
+    fn thin_reuse_off_gives_the_scratch_away_as_before() {
+        let run = |reuse: bool| {
+            let mut to = vec![1];
+            let mut from = Vec::with_capacity(8);
+            let mut kept = Vec::new();
+            for i in [2, 4] {
+                from.extend([i, i + 1]);
+                move_refs(&mut from, &mut to, None, reuse);
+                assert!(from.is_empty());
+                kept.push(from.capacity());
+            }
+            from.reserve(KEEP_REFS + 1);
+            from.push(6);
+            move_refs(&mut from, &mut to, None, reuse);
+            kept.push(from.capacity());
+            (to, kept)
+        };
+        let (off, off_kept) = run(false);
+        let (on, on_kept) = run(true);
+        assert_eq!(off, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(on, off);
+        assert_eq!(off_kept, [0, 0, 0]);
+        assert!(on_kept[0] >= 8 && on_kept[1] >= 8, "{on_kept:?}");
+        assert_eq!(on_kept[2], 0, "storage over KEEP_REFS is still given away");
+        // Off on a card that is not AMD's: move_pins takes the old path.
+        crate::amd_speed::test_card(false, || {
+            assert!(!thin_reuse::on());
+            let mut to = Vec::new();
+            let mut from = Vec::with_capacity(8);
+            from.push(7);
+            move_pins(&mut from, &mut to, None);
+            assert_eq!((to, from.capacity()), (vec![7], 0));
+        });
     }
 
     #[test]

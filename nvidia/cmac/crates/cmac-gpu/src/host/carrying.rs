@@ -356,6 +356,15 @@ pub(super) fn line(frames: f64) {
     tell_state();
     let [lists, recordings, most] = SENT.each_ref().map(|v| v.swap(0, Relaxed));
     let placed = crate::list::carrier_counts();
+    // p11-s3 counter: which limit stopped the folds (event 801 and its line; AMD with
+    // CMAC_AMD_W0_COUNTERS only, else nothing).
+    crate::amd_speed::submission::carrier_limit::window(frames, lists != 0 && on());
+    // sc-barriers-06 counter: the title thread's pins scratch and stack barrier packets (event
+    // 856 and its line; AMD with CMAC_AMD_W0_COUNTERS only, else nothing).
+    crate::amd_speed::submission::thin_reuse::window(frames);
+    // p11-s4: barrier-only lists folded and still sent (event 857 and its line; AMD with
+    // CMAC_AMD_FOLD_BARRIER_LISTS only, else nothing).
+    crate::amd_speed::submission::fold_lists::window(frames);
     if lists == 0 || !on() {
         return;
     }
