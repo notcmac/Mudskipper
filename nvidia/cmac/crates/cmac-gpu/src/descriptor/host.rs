@@ -2132,6 +2132,12 @@ impl HostHeap {
         self.kept.is_some(index as usize)
     }
 
+    /// [`HostHeap::keeps`] by the slot's bit, with no lock: as the slot was when its lock was
+    /// last let go (sc-barriers-11, `CMAC_AMD_SLOT_BATCH`; the bit is written under that lock).
+    pub(crate) fn keeps_by_bit(&self, index: u32) -> bool {
+        self.kept.keeps(index as usize)
+    }
+
     // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): the slots that still show a resource
     // in a replaced alias pool's heap, found and made again (CMAC_POOL_LET_GO, 2026-12-12, round 8).
     /// What title slot `index` keeps alive.
@@ -7180,6 +7186,34 @@ mod tests {
             assert_eq!((sparse_asked.locked, sparse_asked.skipped), (kept_below, end as u64 - kept_below));
         }
         assert_eq!(pass(true, 300).0, vec![0, 3, 63, 65, 200, 299]);
+    }
+
+    /// sc-barriers-11: the give-back's look by the bit (`CMAC_AMD_SLOT_BATCH` on an AMD card)
+    /// mirrors the very slots the locked look (the switch off, every other card) mirrors, and
+    /// takes the lock only for the slots that keep something.
+    #[test]
+    fn the_bit_look_mirrors_the_slots_the_locked_look_mirrors() {
+        use crate::amd_speed::descriptors::{Returning, returning_look};
+        let kept = KeptSlots::<u32>::new(200);
+        for index in [0, 5, 63, 64, 127, 199] {
+            kept.replace(index, Some(1));
+        }
+        // Kept, then made null (as `crate::texevents::slot_returning` leaves a held slot).
+        kept.replace(70, Some(1));
+        kept.replace(70, None);
+        let mut locks = 0;
+        for index in 0..200 {
+            let old = returning_look(false, || unreachable!(), || kept.is_some(index));
+            let mut locked = false;
+            let new = returning_look(true, || kept.keeps(index), || {
+                locked = true;
+                kept.is_some(index)
+            });
+            assert_eq!(old == Returning::Mirror, new == Returning::Mirror, "slot {index}");
+            assert_eq!(new == Returning::SkippedByBit, old == Returning::Nothing, "slot {index}");
+            locks += usize::from(locked);
+        }
+        assert_eq!(locks, 6, "only the kept slots are asked under their lock");
     }
 
     /// Only a sampler's records are taken for one in a heap of views.

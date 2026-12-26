@@ -10,6 +10,10 @@
 //! - 842 `amd.released_sweep` (sc-streaming-21): one heap's sparse pass over released targets.
 //!   aux = 0; p = [slots asked under their lock, slots skipped by their bit, microseconds, slots
 //!   made null]. Recorded every pass (every 2 s at most, once a heap); logged at powers of two.
+//! - 843 `amd.slot_batch` (sc-barriers-11): one timed give-back of freed view slots to the
+//!   title's pool. aux = 1 with `CMAC_AMD_SLOT_BATCH` on, 0 for the timer alone (W0 counters);
+//!   p = [slots given back, locked looks skipped by the bit, nanoseconds, give-backs so far].
+//!   Recorded each timed give-back; logged at powers of two.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -108,6 +112,91 @@ pub(crate) fn released_sweep(asked: SweepAsked, nulled: u32, took: std::time::Du
     }
 }
 
+/// sc-barriers-11's black-box code: `amd.slot_batch`.
+pub const SLOT_BATCH_CODE: u16 = 843;
+
+/// sc-barriers-11 (2026-12-26): `CMAC_AMD_SLOT_BATCH` on an AMD card makes the give-back of freed
+/// view slots to the title's pool (`crate::slotfree` `finish_send`) ask each slot's "keeps a host
+/// resource" by its bit, with no lock, and take the slot's lock only for a slot whose bit is set
+/// ([`returning_look`]). `crate::texevents::slot_returning` runs just before on the same thread
+/// and, for a slot it held, makes it null and lets its resource go, so the old locked look then
+/// finds nothing (the duplicate null mirror the plan row names is already never made [read in
+/// code]; what is left of it is this lock). The bit is written under the same lock the old look
+/// takes, so a slot is made null exactly where it was (unit test
+/// `the_bit_look_mirrors_the_slots_the_locked_look_mirrors`) and the picture does not change.
+/// Off by default and on every other card: every slot is asked under its lock, as before.
+pub static SLOT_BATCH: super::Switch = super::Switch::new("CMAC_AMD_SLOT_BATCH");
+
+/// What the give-back did with one slot's host slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Returning {
+    /// It keeps a host resource: made from its record (null), as before.
+    Mirror,
+    /// It keeps nothing, found under its lock (the old look).
+    Nothing,
+    /// It keeps nothing, found by its bit with no lock ([`SLOT_BATCH`] on).
+    SkippedByBit,
+}
+
+/// The look `crate::descriptor` makes at a returning slot: with `batch` off, `keeps_locked`
+/// alone, exactly as before (the bit is not read); with it on, the bit first, and the lock only
+/// for a slot whose bit says it keeps something.
+#[inline]
+pub(crate) fn returning_look(
+    batch: bool,
+    keeps_bit: impl FnOnce() -> bool,
+    keeps_locked: impl FnOnce() -> bool,
+) -> Returning {
+    if batch && !keeps_bit() {
+        Returning::SkippedByBit
+    } else if keeps_locked() {
+        Returning::Mirror
+    } else {
+        Returning::Nothing
+    }
+}
+
+/// Whether `finish_send` times its give-back: [`SLOT_BATCH`] on, or the W0 counters on (the
+/// timer alone, the old look: the baseline the switch is judged against). Both off, and on every
+/// other card: false, and nothing is timed or counted.
+#[inline]
+pub(crate) fn slot_batch_timed(batch: bool, w0: bool) -> bool {
+    batch || w0
+}
+
+/// Timed give-backs so far, for the log line's powers of two.
+static BATCHES: AtomicU64 = AtomicU64::new(0);
+static FREES: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static MICROS: AtomicU64 = AtomicU64::new(0);
+
+/// After one timed give-back of `frees` freed view slots (`crate::slotfree` `finish_send`), of
+/// which `skipped` were found keeping nothing by their bit, in `took`. A black-box event each
+/// give-back (code 843 `amd.slot_batch`, aux = 1 with [`SLOT_BATCH`] on, 0 for the timer alone;
+/// p = [slots given back, locked looks skipped, nanoseconds, give-backs so far]), and the log line
+/// "slot frees N, duplicate mirrors skipped M, finish_send T µs" (totals) at the first give-back
+/// and at each power of two of them.
+pub(crate) fn slot_batch(batch: bool, frees: u64, skipped: u64, took: std::time::Duration) {
+    let nanos = took.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let batches = BATCHES.fetch_add(1, Relaxed) + 1;
+    let all_frees = FREES.fetch_add(frees, Relaxed) + frees;
+    let all_skipped = SKIPPED.fetch_add(skipped, Relaxed) + skipped;
+    let all_micros = MICROS.fetch_add(nanos / 1000, Relaxed) + nanos / 1000;
+    super::event(SLOT_BATCH_CODE, u16::from(batch), [frees, skipped, nanos, batches]);
+    if batches.is_power_of_two() {
+        tracing::info!(
+            frees = all_frees,
+            skipped = all_skipped,
+            micros = all_micros,
+            batches,
+            batch,
+            "slot frees {all_frees}, duplicate mirrors skipped {all_skipped}, finish_send {all_micros} µs \
+             (in {batches} give-backs; CMAC_AMD_SLOT_BATCH {}, said at powers of two)",
+            if batch { "on" } else { "off, timer only" }
+        );
+    }
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -177,6 +266,59 @@ mod tests {
         assert_eq!(
             mudskipper_blackbox::schema::reserved_events::speed_plan_lane(RELEASED_SWEEP_CODE),
             mudskipper_blackbox::schema::reserved_events::speed_plan_lane(841),
+            "the lane's own range"
+        );
+    }
+
+    /// sc-barriers-11, the off path (switch unset, or another card): the look is the locked one
+    /// alone, the bit is never read, and every slot is mirrored or left exactly as before.
+    #[test]
+    fn with_the_slot_batch_off_the_look_is_the_locked_one() {
+        for locked in [false, true] {
+            let mut bit_read = false;
+            let mut lock_taken = false;
+            let look = returning_look(
+                false,
+                || {
+                    bit_read = true;
+                    !locked
+                },
+                || {
+                    lock_taken = true;
+                    locked
+                },
+            );
+            assert_eq!(look, if locked { Returning::Mirror } else { Returning::Nothing });
+            assert!(!bit_read, "the bit is not read with the switch off");
+            assert!(lock_taken, "every slot is asked under its lock");
+        }
+        assert!(!slot_batch_timed(false, false), "nothing timed or counted with both off");
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || assert!(!SLOT_BATCH.on()));
+        }
+        assert!(!crate::amd_speed::on_for(true, false), "set, on another card: the locked look");
+        assert_eq!(SLOT_BATCH.name(), "CMAC_AMD_SLOT_BATCH");
+    }
+
+    #[test]
+    fn with_the_slot_batch_on_a_clear_bit_takes_no_lock() {
+        let mut lock_taken = false;
+        assert_eq!(
+            returning_look(true, || false, || {
+                lock_taken = true;
+                true
+            }),
+            Returning::SkippedByBit
+        );
+        assert!(!lock_taken);
+        assert_eq!(returning_look(true, || true, || true), Returning::Mirror);
+        assert_eq!(returning_look(true, || true, || false), Returning::Nothing);
+        assert!(slot_batch_timed(true, false) && slot_batch_timed(false, true));
+        assert!(crate::amd_speed::plan_code(SLOT_BATCH_CODE));
+        assert!(![FILL_SAMPLE_OFF_CODE, RELEASED_SWEEP_CODE].contains(&SLOT_BATCH_CODE));
+        assert_eq!(
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(SLOT_BATCH_CODE),
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(848),
             "the lane's own range"
         );
     }

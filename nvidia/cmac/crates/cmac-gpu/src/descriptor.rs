@@ -343,6 +343,24 @@ pub(crate) fn view_slot_returning(handle: u64) {
     }
 }
 
+/// [`view_slot_returning`] with `CMAC_AMD_SLOT_BATCH` on (sc-barriers-11, an AMD card only):
+/// whether the slot keeps a host resource is asked by its bit first, and under its lock only
+/// where the bit is set (`crate::amd_speed::descriptors::returning_look`). Whether the lock was
+/// skipped, for the give-back's count.
+pub(crate) fn view_slot_returning_by_bit(handle: u64) -> bool {
+    use crate::amd_speed::descriptors::{Returning, returning_look};
+    let Some((heap, index)) = shader_slot(handle) else { return false };
+    let Some(Some(host)) = heap.host.get() else { return false };
+    match returning_look(true, || host.keeps_by_bit(index), || host.keeps(index)) {
+        Returning::Mirror => {
+            mirror_now(handle);
+            false
+        }
+        Returning::Nothing => false,
+        Returning::SkippedByBit => true,
+    }
+}
+
 /// Makes the host slot for the record at `handle` again, whatever it was
 /// made from (`crate::rt`: a structure view whose top level was built
 /// since; a submission's drain: a slot that shows a loaded handle whose
