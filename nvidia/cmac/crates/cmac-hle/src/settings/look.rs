@@ -269,26 +269,27 @@ struct Part {
     stats: Vec<cmac_gpu::overlay::perfpage::Section>,
 }
 
-// 2026-12-18: match the four F10 pages in vodka v0.7.7 (6a4f304,
-// settings/menu.rs, GPL-3.0-or-later). Mudskipper-specific tools fold
-// under Picture. Controls is limited to icons and feedback.
+// 2026-12-26: the launcher's pages, by the launcher's names, in its order (the owner: (words left out)
+//). They were vodka v0.7.7's four F10 pages
+// since 2026-12-18, the first of them a list of 45 rows.
 struct PageDef {
     name: &'static str,
     tabs: &'static [rows::Tab],
 }
 
 const CONTROLS: &str = "look.tab.controls";
-const PAGES: [PageDef; 4] = [
-    PageDef {
-        name: "menu.page.picture",
-        tabs: &[rows::Tab::Display, rows::Tab::Upscaling, rows::Tab::Frames, rows::Tab::Quality,
-                rows::Tab::Hud, rows::Tab::Memory, rows::Tab::Tools, rows::Tab::Engine, rows::Tab::Performance, rows::Tab::Cheats],
-    },
+const EXPERIMENTAL: &str = "menu.page.untested";
+const PAGES: [PageDef; 9] = [
+    PageDef { name: "look.tab.display", tabs: &[rows::Tab::Display] },
+    PageDef { name: "look.tab.upscaling", tabs: &[rows::Tab::Upscaling, rows::Tab::Frames, rows::Tab::Neural] },
+    PageDef { name: "look.page.graphics", tabs: &[rows::Tab::Quality] },
+    PageDef { name: "look.section.ray_tracing", tabs: &[rows::Tab::RayTracing] },
     PageDef { name: "look.page.effects", tabs: &[rows::Tab::Effects] },
-    PageDef { name: "look.page.untested", tabs: &UNTESTED_TABS },
+    PageDef { name: "look.tab.hud", tabs: &[rows::Tab::Hud, rows::Tab::Performance] },
     PageDef { name: CONTROLS, tabs: &[rows::Tab::Controls] },
+    PageDef { name: "launcher.hub.advanced", tabs: &[rows::Tab::Tools, rows::Tab::Memory, rows::Tab::Engine, rows::Tab::Cheats] },
+    PageDef { name: EXPERIMENTAL, tabs: &UNTESTED_TABS },
 ];
-
 /// A page as it stands: its place in [`PAGES`] and its parts with rows.
 struct Shown {
     def: usize,
@@ -354,7 +355,7 @@ fn pages(s: &State) -> Vec<Shown> {
     all.retain(|p| !p.sections.is_empty());
     PAGES.iter().enumerate().filter_map(|(def, page)| {
         let mut parts = Vec::new();
-        let source = if page.name == "look.page.untested" { &mut experimental } else { &mut all };
+        let source = if page.name == EXPERIMENTAL { &mut experimental } else { &mut all };
         for tab in page.tabs {
             if let Some(i) = source.iter().position(|part| part.tab == *tab) {
                 parts.push(source.remove(i));
@@ -369,8 +370,8 @@ fn pages(s: &State) -> Vec<Shown> {
 fn collapsible(page: &Shown, part: &Part) -> bool {
     use rows::Tab;
     match PAGES[page.def].name {
-        "look.page.untested" => true,
-        _ => matches!(part.tab, Tab::Hud | Tab::Memory | Tab::Tools | Tab::Engine | Tab::Performance | Tab::Cheats),
+        EXPERIMENTAL => true,
+        _ => matches!(part.tab, Tab::Neural | Tab::Memory | Tab::Tools | Tab::Engine | Tab::Performance | Tab::Cheats),
     }
 }
 
@@ -545,7 +546,7 @@ fn other_parts(s: &State) -> Vec<Part> {
                             if let Some(key) = k.strip_prefix('+') {
                                 return super::extra::start(key).map(Item::Start);
                             }
-                            let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
+                            let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
                             placed[o] = true;
                             Some(Item::Opt(o))
                         })
@@ -554,43 +555,6 @@ fn other_parts(s: &State) -> Vec<Part> {
                 .collect(),
         })
         .collect();
-    // 2026-12-18: match vodka F10's picture_page classification (v0.7.7,
-    // settings/menu.rs) without reassigning the other renderer's tabs.
-    // Move the existing rows, so reset, persistence and input still share
-    // the original state. Keep the first-person camera on Effects.
-    let mut effects = Vec::new();
-    for (title, keys) in [
-        ("look.section.image", &["gamma", "exposure"][..]),
-        ("look.section.camera", &["first_person"][..]),
-        ("look.section.upscaler", &["scaling_mode", "taa", "sync_interval"][..]),
-        ("look.section.panels", &["+panel_scale"][..]),
-    ] {
-        let mut items = Vec::new();
-        for key in keys {
-            let item = match key.strip_prefix('+') {
-                Some(name) => super::extra::start(name).map(Item::Start),
-                None => find(key).map(Item::Opt),
-            };
-            if let Some(item) = item {
-                for section in parts.iter_mut().flat_map(|p| &mut p.sections) {
-                    if let Some(i) = section.items.iter().position(|&x| x == item) {
-                        items.push(section.items.remove(i));
-                        break;
-                    }
-                }
-            }
-        }
-        effects.push(Section { title, items });
-    }
-    if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Effects) {
-        for section in effects.into_iter().rev() {
-            if let Some(own) = part.sections.iter_mut().find(|x| x.title == section.title) {
-                own.items.splice(0..0, section.items);
-            } else {
-                part.sections.insert(0, section);
-            }
-        }
-    }
     // 2026-12-18: whitelist feedback settings in display order. Future
     // additions to the shared layout must not bring input editing back.
     if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Controls) {
@@ -760,6 +724,46 @@ fn t(key: &str) -> &str {
     cmac_core::i18n::text(key)
 }
 
+/// Whether an option's choices are off and on alone.
+fn off_or_on(opt: &super::Opt) -> bool {
+    matches!(opt.def.choices, [off, on] if off.text == "off" && on.text == "on")
+}
+
+/// What such an option is at its default: the engine's own, or the title's once it is known; none
+/// for every other option, and until then.
+fn default_on(opt: &super::Opt) -> Option<bool> {
+    if !off_or_on(opt) {
+        return None;
+    }
+    if super::taa_skipped(opt.def.key) {
+        return Some(false);
+    }
+    match (opt.def.target.layer_default(), opt.title) {
+        (Some("on"), _) => Some(true),
+        (Some("off"), _) => Some(false),
+        (Some(_), _) | (None, None) => None,
+        (None, Some(v)) => opt.def.choices.iter().position(|c| (c.value - v).abs() < 1e-4).map(|i| i == 1),
+    }
+}
+
+/// Where such an option stands: a row of it is a switch, off on the left and on on the right, and
+/// its default no third place among them (2026-12-26, the owner: (words left out)
+///; at its default it was a list of three before).
+fn switch_at(opt: &super::Opt) -> Option<bool> {
+    if off_or_on(opt) { opt.wanted.map(|i| i == 1).or_else(|| default_on(opt)) } else { None }
+}
+
+/// The picks option `o`'s row goes through ([`menu::index`]), and the place among them it has.
+fn picks(s: &State, o: usize) -> (Vec<usize>, usize) {
+    if let Some(on) = switch_at(&s.opts[o]) {
+        return (vec![1, 2], usize::from(on));
+    }
+    let offered = menu::offered(s, o);
+    let set = menu::index(s.opts[o].wanted);
+    let at = offered.iter().position(|&i| i == set).unwrap_or(0);
+    (offered, at)
+}
+
 /// How many values a row has and the index of the one it has, in the order
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
@@ -767,9 +771,8 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         // The choices the menu offers (all but Native on a Series S: vodka
         // 5fc8088, 2026-12-10), and where the one set stands among them.
         Item::Opt(o) if s.opts[o].env.is_none() => {
-            let offered = menu::offered(s, o);
-            let set = menu::index(s.opts[o].wanted);
-            Some((offered.len(), offered.iter().position(|&i| i == set).unwrap_or(0)))
+            let (picks, at) = picks(s, o);
+            Some((picks.len(), at))
         }
 
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
@@ -802,8 +805,8 @@ fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
             // `to` counts the offered choices ([`values_of`]; vodka 5fc8088, 2026-12-10).
-            let Some(&to) = menu::offered(s, o).get(to) else { return };
-            if menu::index(s.opts[o].wanted) != to {
+            let (picks, at) = picks(s, o);
+            if to != at && let Some(&to) = picks.get(to) {
                 menu::change(s, o, menu::pick(to));
             }
         }
@@ -1285,8 +1288,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
                 None => {
                     // Round the offered choices (vodka 5fc8088, 2026-12-10).
-                    let now = menu::index(s.opts[o].wanted);
-                    let next = menu::step_offered(&menu::offered(s, o), now, !back);
+                    let (picks, at) = picks(s, o);
+                    let next = menu::step_offered(&picks, picks.get(at).copied().unwrap_or(0), !back);
                     menu::change(s, o, menu::pick(next));
                 }
             },
@@ -1697,20 +1700,15 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 None => {
                     // Only the choices offered (vodka 5fc8088, 2026-12-10); the
                     // one set is always among them.
-                    let offered = menu::offered(s, o);
-                    let set = offered.iter().position(|&i| i == menu::index(opt.wanted)).unwrap_or(0);
-                    let values: Vec<String> = offered
+                    let (picks, set) = picks(s, o);
+                    let values: Vec<String> = picks
                         .iter()
                         .map(|&j| {
                             let at = j.checked_sub(1);
                             with_size(s, opt, at, if at.is_none() { default_name(opt) } else { opt.display_text(at) })
                         })
                         .collect();
-                    let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
-                    let control = match opt.wanted {
-                        Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
-                        _ => Control::Choice,
-                    };
+                    let control = switch_at(opt).map_or(Control::Choice, Control::Switch);
                     let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                     *pending_any |= pending;
                     let value = values[set].clone();
@@ -1848,10 +1846,17 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             let opt = &s.opts[o];
             // The default first, as "Default · High" (2026-12-09).
             let default_text = format!("{} · {}", t("menu.value.default"), default_name(opt));
-            let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
+            let mut options = match switch_at(opt) {
+                // A switch's two places, its default marked where it is.
+                Some(on) => [false, true]
+                    .into_iter()
+                    .map(|v| (if default_on(opt) == Some(v) { default_text.clone() } else { opt.display_text(Some(usize::from(v))) }, v == on))
+                    .collect(),
+                None => vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())],
+            };
             // The choices offered, in the order [`values_of`] counts them
             // (Native left out on a Series S: vodka 5fc8088, 2026-12-10).
-            let offered = menu::offered(s, o);
+            let offered = if switch_at(opt).is_some() { Vec::new() } else { menu::offered(s, o) };
             options.extend(
                 offered
                     .iter()
@@ -2374,7 +2379,11 @@ impl rows::Backend for CmacRows<'_> {
                 None => return false,
             }
         };
-        set_to(self.0, Item::Opt(o), to);
+        // (By the choice itself: [`set_to`] counts places in the row, which leaves some choices
+        // out and shows others in another order.)
+        if menu::index(self.0.opts[o].wanted) != to {
+            menu::change(self.0, o, menu::pick(to));
+        }
         true
     }
 
@@ -2594,7 +2603,7 @@ pub(super) mod tests {
         ];
         for key in keys {
             assert!(cmac_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
-            assert_eq!(rows::place(key), Some((rows::Tab::Upscaling, "look.section.upscaler")), "{key}");
+            assert_eq!(rows::place(key), Some((rows::Tab::Neural, "setting.neural_rendering.label")), "{key}");
             assert!(NVIDIA_ONLY.contains(&key), "{key} is shown on other cards");
             for part in ["label", "about"] {
                 let message = format!("setting.{key}.{part}");
@@ -2621,13 +2630,11 @@ pub(super) mod tests {
         assert!(!unused(&s, &s.opts[at(&s, "neural_rendering_scale")]), "its resolution row as it was");
     }
 
-    // 2026-12-18: pin vodka's F10 page count and order. The Quality tab
-    // contributes tested settings to Picture and separate experimental rows.
+    // 2026-12-26: the launcher's pages, in its order (four pages of vodka's F10 until then).
     #[test]
-    fn four_f1_pages_use_mudskipper_names() {
+    fn the_f1_pages_are_the_launchers() {
         let names: Vec<_> = PAGES.iter().map(|p| t(p.name)).collect();
-        assert_eq!(names, ["Picture", "Effects", "Graphics (Experimental)", "Controls"]);
-        for tab in rows::Tab::ALL {
+        assert_eq!(names, ["Display", "Upscaling", "Graphics", "Ray tracing", "Camera & effects", "HUD and stats", "Controls", "Advanced", "Experimental"]);        for tab in rows::Tab::ALL {
             assert!(PAGES.iter().any(|page| page.tabs.contains(&tab)), "{tab:?} on no page");
         }
         for key in [
@@ -2745,23 +2752,62 @@ pub(super) mod tests {
         with_controls(b"", |s, _| {
             s.opts = super::super::startup_options(&s.path, &s.file);
             let shown = pages(s);
-            assert_eq!(shown.len(), 4);
-            let page = &shown[2];
+            assert_eq!(shown.len(), PAGES.len());
+            // (Those a game's own graphics menu has stand on Graphics and Ray tracing since
+            // 2026-12-26, the rest on Experimental: each on one page.)
             let mut found = std::collections::BTreeSet::new();
-            for part in &page.parts {
-                s.menu.look.open[page.def] = Some(part.name);
-                for entry in entries(s, page) {
-                    if let Entry::Item(Item::Opt(i)) = entry {
-                        assert_eq!(s.opts[i].def.page, Page::Untested);
-                        if let cmac_game::settings::Target::Field { at, .. } = s.opts[i].def.target {
-                            assert!(found.insert(at), "duplicate {at:#x}");
-                        }
+            for page in &shown {
+                for item in all_items(page) {
+                    let Item::Opt(i) = item else { continue };
+                    if s.opts[i].def.page != Page::Untested {
+                        assert_ne!(PAGES[page.def].name, EXPERIMENTAL, "{}", s.opts[i].def.key);
+                        continue;
+                    }
+                    if let cmac_game::settings::Target::Field { at, .. } = s.opts[i].def.target {
+                        assert!(found.insert(at), "duplicate {at:#x}");
                     }
                 }
             }
             for at in EXPECTED {
                 assert!(found.contains(&at), "missing {at:#x}");
             }
+        });
+    }
+
+    /// 2026-12-26, the owner: (words left out).
+    /// An option of off and on alone is a switch wherever its default is known: two places in the
+    /// row and on the card, one press from the one to the other, and its default back by a reset.
+    #[test]
+    fn an_option_of_off_and_on_is_a_switch_at_its_default_too() {
+        with_controls(b"", |s, _| {
+            s.opts = super::super::startup_options(&s.path, &s.file);
+            let mut seen = 0;
+            for o in 0..s.opts.len() {
+                if !off_or_on(&s.opts[o]) || s.opts[o].env.is_some() {
+                    continue;
+                }
+                // (The title's own defaults are known once it has made its settings.)
+                if s.opts[o].def.target.layer_default().is_none() {
+                    s.opts[o].title = Some(1.0);
+                }
+                let key = s.opts[o].def.key;
+                let Some(resting) = default_on(&s.opts[o]) else { continue };
+                seen += 1;
+                assert_eq!(s.opts[o].wanted, None, "{key}");
+                let item = Item::Opt(o);
+                assert_eq!(values_of(s, &item), Some((2, usize::from(resting))), "{key}");
+                let (_, _, options, _) = help_of(s, None, item);
+                assert_eq!(options.iter().map(|x| x.1).collect::<Vec<_>>(), [!resting, resting], "{key}");
+                assert!(options[usize::from(resting)].0.contains(t("menu.value.default")), "{key}");
+                // Its own place taken again changes nothing.
+                set_to(s, item, usize::from(resting));
+                assert_eq!(s.opts[o].wanted, None, "{key}");
+                set_to(s, item, usize::from(!resting));
+                assert_eq!((s.opts[o].wanted, switch_at(&s.opts[o])), (Some(usize::from(!resting)), Some(!resting)), "{key}");
+                set_to(s, item, usize::from(resting));
+                assert_eq!(switch_at(&s.opts[o]), Some(resting), "{key}");
+            }
+            assert!(seen > 12, "{seen} switches");
         });
     }
 
@@ -2790,8 +2836,8 @@ pub(super) mod tests {
             for key in ["first_person", "fov_first_on_foot", "depth_of_field", "motion_blur"] {
                 assert_eq!(shown[key], rows::Tab::Effects);
             }
-            for key in ["gamma", "exposure", "sync_interval"] {
-                assert_eq!(shown[key], rows::Tab::Effects);
+            for (key, tab) in [("gamma", rows::Tab::Display), ("exposure", rows::Tab::Display), ("sync_interval", rows::Tab::Engine), ("ray_reconstruction", rows::Tab::RayTracing), ("water_quality", rows::Tab::Quality)] {
+                assert_eq!(shown[key], tab, "{key}");
             }
             for key in ["upscaler_sharpener", "dlss_preset"] {
                 assert!(super::super::extra::start(key).is_some());
@@ -2846,9 +2892,7 @@ pub(super) mod tests {
     fn f1_clicks_follow_the_centered_picture() {
         with_controls(b"", |s, _| {
             let pages = pages(s);
-            // 2026-12-18: the transparency control is now in the HUD group.
-            let picture = pages.iter().find(|p| PAGES[p.def].tabs.contains(&rows::Tab::Hud)).unwrap();
-            s.menu.look.open[picture.def] = Some(rows::Tab::Hud.key());
+
             let (page, row) = pages.iter().find_map(|p| {
                 entries(s, p).iter().position(|e| *e == Entry::Item(Item::See)).map(|row| (p, row))
             }).expect("transparency row");

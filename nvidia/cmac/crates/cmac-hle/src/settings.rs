@@ -679,6 +679,8 @@ fn display_choice(target: Target, text: &str) -> String {
         return cmac_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
+        // (Named as every other default of the title's in the menu: 2026-12-26.)
+        "the title's own" => Some("look.value.game_choice"),
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "uncapped" => Some("menu.choice.uncapped"),

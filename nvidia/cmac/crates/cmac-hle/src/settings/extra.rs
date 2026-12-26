@@ -1705,7 +1705,7 @@ mod tests {
         assert_eq!(default_of(o), 0);
         assert_eq!(
             mudskipper_menu::rows::place("+no_letterbox"),
-            Some((mudskipper_menu::rows::Tab::Display, "look.section.display"))
+            Some((mudskipper_menu::rows::Tab::Display, "look.section.image"))
         );
         for (raw, shown) in [("1", Some("1")), (" ON ", Some("1")), ("true", Some("1")), ("yes", Some("1")), ("0", Some("0")), ("off", Some("0")), ("2", None)] {
             assert_eq!(match_first_value(o, raw).map(|i| o.values[i].0), shown, "{raw}");
@@ -1773,7 +1773,7 @@ mod tests {
         // Its place in F1: the shared table lists it on the Quality page, after ray tracing.
         assert_eq!(
             mudskipper_menu::rows::place("+rt_quality"),
-            Some((mudskipper_menu::rows::Tab::Quality, "look.tab.quality"))
+            Some((mudskipper_menu::rows::Tab::RayTracing, "look.section.ray_tracing"))
         );
         for (raw, shown) in [
             ("crisp", Some("crisp")),
