@@ -52,6 +52,11 @@ const OP_STORE_PRIMITIVE: u64 = 172;
 /// The sites of the mesh program whose host container is `container` (`None`: not this
 /// translator's bitcode, or no mesh output in it).
 pub fn of_container(container: &[u8]) -> Option<MeshSites> {
+    of_container_with(container, false)
+}
+
+/// [`of_container`] with the word-at-a-time reader (`fast`, sc-streaming-19) or the bit reader.
+fn of_container_with(container: &[u8], fast: bool) -> Option<MeshSites> {
     let c = cmac_shader::Container::parse(container).ok()?;
     let data = c.part(cmac_shader::FourCC::DXIL)?.data;
     let word = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
@@ -59,15 +64,19 @@ pub fn of_container(container: &[u8]) -> Option<MeshSites> {
         return None;
     }
     let (offset, size) = (word(16)?, word(20)?);
-    of_bitcode(data.get(8 + offset..8 + offset + size)?)
+    of_bitcode_with(data.get(8 + offset..8 + offset + size)?, fast)
 }
 
 /// [`of_container`] of the bitcode itself.
 pub fn of_bitcode(bc: &[u8]) -> Option<MeshSites> {
+    of_bitcode_with(bc, false)
+}
+
+fn of_bitcode_with(bc: &[u8], fast: bool) -> Option<MeshSites> {
     if bc.get(..4)? != b"BC\xC0\xDE" {
         return None;
     }
-    let mut r = Bits { data: bc, at: 32 };
+    let mut r = Bits { data: bc, at: 32, fast };
     let mut m = Module::default();
     while r.at + 2 <= bc.len() * 8 {
         match r.fixed(2)? {
@@ -97,10 +106,21 @@ const TYPE_BLOCK: u64 = 17;
 struct Bits<'a> {
     data: &'a [u8],
     at: usize,
+    /// sc-streaming-19 (`CMAC_AMD_MESH_SITES_LAZY` only): a field read with one 8-byte load where
+    /// 8 bytes are left, the value the bit loop gives; else (and off) the bit loop.
+    fast: bool,
 }
 
 impl Bits<'_> {
     fn fixed(&mut self, n: u32) -> Option<u64> {
+        if self.fast
+            && n <= 56
+            && let Some(b) = self.data.get(self.at / 8..(self.at / 8).saturating_add(8))
+        {
+            let w = u64::from_le_bytes(b.try_into().unwrap()) >> (self.at % 8);
+            self.at += n as usize;
+            return Some(if n == 0 { 0 } else { w & (u64::MAX >> (64 - n)) });
+        }
         let mut v = 0u64;
         for i in 0..n {
             let bit = self.at;
@@ -347,9 +367,20 @@ fn top_text(c: &Census) -> String {
 /// A mesh program `hash` translated as `dxil` in this run, whose console code used `console_vgprs`
 /// VGPRs: counted, a debug line, the meta updated, an info line at each doubling of the count.
 pub(crate) fn note(hash: &str, dxil: &[u8], console_vgprs: u16) {
+    // sc-streaming-19: with CMAC_AMD_MESH_SITES_LAZY (AMD only) the parse leaves the pipeline worker.
+    if crate::amd_speed::texture_upload::MESH_SITES_LAZY.on() {
+        LAZY.push(Job { hash: hash.to_owned(), dxil: dxil.to_vec(), console_vgprs });
+        return;
+    }
     let program = u64::from_str_radix(hash, 16).unwrap_or(0);
     let sites = of_container(dxil);
-    let mut g = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    count(&CENSUS, hash, program, sites, console_vgprs);
+}
+
+/// One program into `census`: counted, a debug line, the meta updated, an info line at each
+/// doubling of the count.
+fn count(census: &Mutex<Option<Census>>, hash: &str, program: u64, sites: Option<MeshSites>, console_vgprs: u16) {
+    let mut g = census.lock().unwrap_or_else(|e| e.into_inner());
     let c = g.get_or_insert_with(Census::default);
     c.programs += 1;
     match sites {
@@ -394,12 +425,162 @@ pub(crate) fn note(hash: &str, dxil: &[u8], console_vgprs: u16) {
 
 /// The census line so far (`None`: no mesh program counted), for the fence's and the end's lines.
 pub(crate) fn summary() -> Option<String> {
+    // sc-streaming-19: what is still queued is parsed first, so the census counts every program.
+    let lazy = crate::amd_speed::texture_upload::MESH_SITES_LAZY.on().then(|| LAZY.drain());
     let g = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut p) = lazy {
+        p.programs = g.as_ref().map_or(0, |c| c.programs);
+        tracing::info!("{}", crate::amd_speed::texture_upload::mesh_sites_census(&p));
+    }
     let c = g.as_ref().filter(|c| c.programs > 0)?;
     if mudskipper_blackbox::running() {
         mudskipper_blackbox::set_meta("shader.mesh_sites.top", &top_text(c));
     }
     Some(format!("{}; most sites: {}", census_text(c), if c.top.is_empty() { "-".to_owned() } else { top_text(c) }))
+}
+
+// ---- sc-streaming-19 (`CMAC_AMD_MESH_SITES_LAZY`, AMD only): the parse off the pipeline worker ----
+
+/// A mesh program queued for the parse.
+struct Job {
+    hash: String,
+    dxil: Vec<u8>,
+    console_vgprs: u16,
+}
+
+/// Past this many queued, a program is parsed where it is noted (the census still counts it).
+const LAZY_MOST: usize = 4096;
+/// [`Lazy::drain`] waits for the parse in flight in steps of this long, at most [`DRAIN_STEPS`].
+const DRAIN_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+const DRAIN_STEPS: u32 = 200;
+
+struct Queue {
+    jobs: std::collections::VecDeque<Job>,
+    /// Parses in flight on the background thread.
+    busy: u32,
+    started: bool,
+    parse: crate::amd_speed::texture_upload::MeshSitesParse,
+}
+
+/// The queue, its one background thread, and the census it counts into.
+struct Lazy {
+    q: Mutex<Queue>,
+    work: std::sync::Condvar,
+    idle: std::sync::Condvar,
+    census: &'static Mutex<Option<Census>>,
+    /// The parse: `of_container_with` (a test gives bitcode).
+    read: fn(&[u8], bool) -> Option<MeshSites>,
+}
+
+static LAZY: Lazy = Lazy::new(&CENSUS, of_container_with);
+
+impl Lazy {
+    const fn new(census: &'static Mutex<Option<Census>>, read: fn(&[u8], bool) -> Option<MeshSites>) -> Self {
+        Self {
+            q: Mutex::new(Queue {
+                jobs: std::collections::VecDeque::new(),
+                busy: 0,
+                started: false,
+                parse: crate::amd_speed::texture_upload::MeshSitesParse {
+                    programs: 0,
+                    background: 0,
+                    inline: 0,
+                    total_ns: 0,
+                    longest_ns: 0,
+                    queued_peak: 0,
+                },
+            }),
+            work: std::sync::Condvar::new(),
+            idle: std::sync::Condvar::new(),
+            census,
+            read,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.q.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queued for the background thread (started at the first); parsed here when the thread could
+    /// not be started or [`LAZY_MOST`] are queued.
+    fn push(&'static self, job: Job) {
+        let mut g = self.lock();
+        if !g.started {
+            g.started = true;
+            if std::thread::Builder::new().name("cmac-meshsites".into()).spawn(move || self.worker()).is_err() {
+                g.started = false;
+            }
+        }
+        if !g.started || g.jobs.len() >= LAZY_MOST {
+            drop(g);
+            self.parse(job, false);
+            return;
+        }
+        g.jobs.push_back(job);
+        g.parse.queued_peak = g.parse.queued_peak.max(g.jobs.len() as u64);
+        drop(g);
+        self.work.notify_one();
+    }
+
+    fn worker(&self) {
+        loop {
+            let job = {
+                let mut g = self.lock();
+                loop {
+                    if let Some(job) = g.jobs.pop_front() {
+                        g.busy += 1;
+                        break job;
+                    }
+                    g = self.work.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            self.parse(job, true);
+            let mut g = self.lock();
+            g.busy -= 1;
+            if g.busy == 0 {
+                self.idle.notify_all();
+            }
+        }
+    }
+
+    /// One program parsed (the word reader), timed, and counted into the census.
+    fn parse(&self, job: Job, background: bool) {
+        let at = std::time::Instant::now();
+        let sites = (self.read)(&job.dxil, true);
+        let ns = u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        {
+            let mut g = self.lock();
+            let p = &mut g.parse;
+            if background {
+                p.background += 1;
+            } else {
+                p.inline += 1;
+            }
+            p.total_ns = p.total_ns.saturating_add(ns);
+            p.longest_ns = p.longest_ns.max(ns);
+        }
+        let program = u64::from_str_radix(&job.hash, 16).unwrap_or(0);
+        count(self.census, &job.hash, program, sites, job.console_vgprs);
+    }
+
+    /// Every queued program parsed here and the one in flight waited for (at most
+    /// [`DRAIN_STEPS`] x [`DRAIN_STEP`]), so the census has them all; the parse counts so far.
+    fn drain(&self) -> crate::amd_speed::texture_upload::MeshSitesParse {
+        let mut steps = 0;
+        loop {
+            let mut g = self.lock();
+            if let Some(job) = g.jobs.pop_front() {
+                drop(g);
+                self.parse(job, false);
+                continue;
+            }
+            if g.busy == 0 || steps >= DRAIN_STEPS {
+                return g.parse;
+            }
+            steps += 1;
+            drop(self.idle.wait_timeout(g, DRAIN_STEP).unwrap_or_else(|e| e.into_inner()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -568,5 +749,77 @@ mod tests {
         w.emit(0, 5);
         w.exit();
         assert_eq!(of_bitcode(&w.bytes), None);
+    }
+
+    /// sc-streaming-19: the word-at-a-time reader gives the bit reader's answer, on good bitcode
+    /// and on bitcode with bytes changed or cut short.
+    #[test]
+    fn word_reader_matches_the_bit_reader() {
+        let shapes = [
+            module(1, true, &[(0, 0), (0, 1), (1, 0)]),
+            module(2, true, &[(0, 0)]),
+            module(1, true, &[(0, 0), (0, 1), (0, 0)]),
+            module(1, false, &[(0, 0)]),
+            module(0, true, &[]),
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for bc in &shapes {
+            assert_eq!(of_bitcode_with(bc, true), of_bitcode_with(bc, false));
+            for cut in 0..bc.len() {
+                assert_eq!(of_bitcode_with(&bc[..cut], true), of_bitcode_with(&bc[..cut], false), "cut at {cut}");
+            }
+            for _ in 0..300 {
+                let mut b = bc.clone();
+                let at = 4 + (next() as usize) % (b.len() - 4);
+                b[at] ^= (next() as u8) | 1;
+                assert_eq!(of_bitcode_with(&b, true), of_bitcode_with(&b, false), "byte {at} changed");
+            }
+        }
+        let mut r = Bits { data: &[0xA5, 0x5A, 0xFF, 0x00, 0x12, 0x34, 0x56, 0x78, 0x9A], at: 3, fast: true };
+        let mut s = Bits { at: 3, fast: false, ..r };
+        for n in [0, 1, 5, 13, 32, 2] {
+            assert_eq!(r.fixed(n), s.fixed(n), "{n} bits");
+            assert_eq!(r.at, s.at);
+        }
+    }
+
+    /// sc-streaming-19: the census through the queue counts every program, as the inline path
+    /// does, once drained (the fence's and the end's census drain first).
+    #[test]
+    fn lazy_census_still_counts() {
+        static INLINE: Mutex<Option<Census>> = Mutex::new(None);
+        static QUEUED: Mutex<Option<Census>> = Mutex::new(None);
+        static TEST_LAZY: Lazy = Lazy::new(&QUEUED, of_bitcode_with);
+        let programs = [
+            ("00000000000000a1", module(1, true, &[(0, 0), (0, 1)])),
+            ("00000000000000a2", module(2, true, &[(0, 0)])),
+            ("00000000000000a3", module(1, false, &[(0, 0)])),
+            ("00000000000000a4", b"not bitcode".to_vec()),
+            ("00000000000000a5", module(1, true, &[(0, 0), (0, 0)])),
+        ];
+        for round in 0..20u16 {
+            for (hash, bc) in &programs {
+                count(&INLINE, hash, u64::from_str_radix(hash, 16).unwrap(), of_bitcode(bc), round);
+                TEST_LAZY.push(Job { hash: (*hash).to_owned(), dxil: bc.clone(), console_vgprs: round });
+            }
+        }
+        let p = TEST_LAZY.drain();
+        assert_eq!(p.background + p.inline, 100, "every program parsed once");
+        let (a, b) = (INLINE.lock().unwrap(), QUEUED.lock().unwrap());
+        let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+        assert_eq!(
+            (a.programs, a.unread, a.staging, a.multi_emit, a.multi_store, a.non_lane),
+            (b.programs, b.unread, b.staging, b.multi_emit, b.multi_store, b.non_lane)
+        );
+        assert_eq!((a.programs, a.unread, a.staging), (100, 20, 60));
+        // The top list is ordered by (sites, program), so its programs do not depend on the order counted.
+        let tops = |c: &Census| c.top.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>();
+        assert_eq!(tops(a), tops(b));
     }
 }

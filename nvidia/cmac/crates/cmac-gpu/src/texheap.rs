@@ -467,6 +467,9 @@ pub(crate) fn texture(
         crate::cardmem::add(crate::cardmem::PLACED_SMALL_SAVED, saved);
     }
     crate::made::at("texture placed in a heap", bytes);
+    // (sc-everything-09: the piece's size kept for `crate::texevents` `Hosted::texture`, only with
+    // CMAC_AMD_ALLOC_SIZE_FROM_HEAP on an AMD card.)
+    crate::amd_speed::texture_upload::placed_bytes(texture, bytes);
     // SAFETY: a reference the call gave us.
     Some(unsafe { ID3D12Resource::from_raw(texture) })
 }

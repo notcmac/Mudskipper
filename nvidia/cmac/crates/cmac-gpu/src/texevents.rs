@@ -648,10 +648,16 @@ impl Hosted {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
-                // SAFETY: plain queries on a live resource and device.
+                // SAFETY: plain queries on a live resource and device. (sc-everything-09: with
+                // CMAC_AMD_ALLOC_SIZE_FROM_HEAP on an AMD card the allocator's size for this texture,
+                // given to `crate::texheap` `texture` just now, and no driver query; off, as before.)
                 let (made, bytes) = unsafe {
                     let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+                    let raw = windows::core::Interface::as_raw(&texture);
+                    let bytes = crate::amd_speed::texture_upload::alloc_size(raw, || {
+                        host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes
+                    });
+                    (made, bytes)
                 };
                 // What the footprints go by ([`footprints`]).
                 let d = &self.desc;
@@ -1576,6 +1582,9 @@ struct Arena {
     buffer: ID3D12Resource,
     data: *mut u8,
     used: u64,
+    /// Made in card memory the CPU maps (sc-gpu-05, `CMAC_AMD_TEXEV_REBAR` on an AMD card with
+    /// `GPU_UPLOAD` heaps); else the upload heap, as before.
+    card: bool,
 }
 
 #[derive(Default)]
@@ -1643,11 +1652,29 @@ fn make_upload(want: Want) -> Option<Made> {
             Made::Own(buffer, data)
         }
         Want::Arena => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+            let (buffer, data, card) = arena_buffer(host)?;
             crate::host::name(&buffer, || "texture events' upload memory".into());
-            Made::Arena(Arena { buffer, data, used: 0 })
+            Made::Arena(Arena { buffer, data, used: 0, card })
         }
     })
+}
+
+/// An arena's buffer, mapped, and whether it is in card memory. The upload heap, as before, unless
+/// the AMD speed plan's sc-gpu-05 (`CMAC_AMD_TEXEV_REBAR`, AMD 0x1002 only, off by default) wants
+/// card memory the CPU maps and the host has `GPU_UPLOAD` heaps: then such a buffer (the copies
+/// read the card's own memory), falling back to the upload heap if it cannot be made. Off, the
+/// host's mapped-memory query is not even asked.
+fn arena_buffer(host: &crate::host::Host) -> Option<(ID3D12Resource, *mut u8, bool)> {
+    use crate::amd_speed::texture_upload as tu;
+    if tu::arena_memory(|| host.gpu_upload_heaps()) == tu::ArenaMemory::CardMapped {
+        let made = host.card_mapped_buffer(crate::hostmem::Pool::Upload, ARENA);
+        tu::arena_made(made.is_some());
+        if let Some((buffer, data)) = made {
+            return Some((buffer, data, true));
+        }
+    }
+    let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+    Some((buffer, data, false))
 }
 
 impl Queue {
@@ -1701,7 +1728,11 @@ impl Queue {
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
+                Some(Made::Own(buffer, data)) => {
+                    // (sc-gpu-05: a buffer of its own stays in the upload heap.)
+                    crate::amd_speed::texture_upload::note_cut(false);
+                    Ok(((buffer, 0, data), None))
+                }
                 _ => Err(Want::Own(len)),
             };
         }
@@ -1717,6 +1748,7 @@ impl Queue {
         let a = self.arena.as_mut().ok_or(Want::Arena)?;
         let at = a.used;
         a.used += len;
+        crate::amd_speed::texture_upload::note_cut(a.card);
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
     }
@@ -2418,6 +2450,10 @@ pub(crate) fn placed(view: &View) {
         told(address);
         return;
     };
+    // (The AMD speed plan's sc-diagnostics-03: only the diagnostics build reads the overlap list;
+    // with CMAC_AMD_TEX_OVERLAP_OFF on an AMD card a release build skips it. Off: as before.)
+    let overlap_list = crate::amd_speed::texture_upload::overlap_list();
+    let hold = crate::amd_speed::texture_upload::overlap_hold_begin();
     let (kind, refill, others) = with_registry(|r| {
         let found = match r.entries.get(&address) {
             Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),
@@ -2426,17 +2462,21 @@ pub(crate) fn placed(view: &View) {
             None => (NEW, None),
         };
         // Other entries this event's range meets, with their events.
-        let others: Vec<(u64, u64)> = r
-            .meeting(address, address + shape.len.max(1))
-            .into_iter()
-            .filter(|&a| a != address)
-            .filter_map(|a| r.entries.get(&a).map(|e| (a, e.serial)))
-            .collect();
+        let others: Vec<(u64, u64)> = if overlap_list {
+            r.meeting(address, address + shape.len.max(1))
+                .into_iter()
+                .filter(|&a| a != address)
+                .filter_map(|a| r.entries.get(&a).map(|e| (a, e.serial)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !others.is_empty() {
             add(OVERLAPS, 1);
         }
         (found.0, found.1, others)
     });
+    crate::amd_speed::texture_upload::overlap_hold(hold, overlap_list);
     add(EVENTS + kind, 1);
     let refilled = refill.is_some();
     let hosted = match refill {
@@ -4473,19 +4513,45 @@ pub(crate) fn object_made(resource: crate::object::This, host: &Arc<crate::resou
 /// views show, the title's own object).
 /// `host_wrote`: whether a texture the host wrote is uploaded too (a
 /// lock's write, [`lock_written`]) rather than left to the host.
+/// `speed`: the class in the AMD speed plan's bytes counter
+/// (`crate::amd_speed::texture_upload`, sc-barriers-01; counts only with
+/// `CMAC_AMD_W0_COUNTERS` on an AMD card).
 struct Counts {
     textures: usize,
     bytes: usize,
     left: usize,
     host_wrote: bool,
+    speed: usize,
 }
 
-const VIDEO_COUNTS: Counts =
-    Counts { textures: VIDEO_TEXTURES, bytes: VIDEO_BYTES, left: VIDEO_LEFT, host_wrote: false };
-const UNMAP_COUNTS: Counts =
-    Counts { textures: UNMAP_TEXTURES, bytes: UNMAP_BYTES, left: UNMAP_LEFT, host_wrote: false };
-const MADE_COUNTS: Counts = Counts { textures: MADE_TEXTURES, bytes: MADE_BYTES, left: MADE_LEFT, host_wrote: false };
-const LOCK_COUNTS: Counts = Counts { textures: LOCK_TEXTURES, bytes: LOCK_BYTES, left: LOCK_LEFT, host_wrote: true };
+const VIDEO_COUNTS: Counts = Counts {
+    textures: VIDEO_TEXTURES,
+    bytes: VIDEO_BYTES,
+    left: VIDEO_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_VIDEO,
+};
+const UNMAP_COUNTS: Counts = Counts {
+    textures: UNMAP_TEXTURES,
+    bytes: UNMAP_BYTES,
+    left: UNMAP_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_UNMAP,
+};
+const MADE_COUNTS: Counts = Counts {
+    textures: MADE_TEXTURES,
+    bytes: MADE_BYTES,
+    left: MADE_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_MADE,
+};
+const LOCK_COUNTS: Counts = Counts {
+    textures: LOCK_TEXTURES,
+    bytes: LOCK_BYTES,
+    left: LOCK_LEFT,
+    host_wrote: true,
+    speed: crate::amd_speed::texture_upload::OBJECT_LOCK,
+};
 
 /// The texture memory at `address` (window B) goes up whole, read once,
 /// into the host copy of every texture of `found` (textures the title fills
@@ -4655,6 +4721,10 @@ fn feed_made(
                 .collect();
             add(counts.textures + kind, 1);
             add(counts.bytes + kind, f.total);
+            // (The AMD speed plan's sc-barriers-01 step 0: nothing unless CMAC_AMD_W0_COUNTERS on an AMD card.)
+            crate::amd_speed::texture_upload::object_bytes(counts.speed, f.total);
+            // (sc-gpu-05: nothing unless CMAC_AMD_TEXEV_REBAR on an AMD card.)
+            crate::amd_speed::texture_upload::object_cut(f.total);
             // Queued before the host copy is said fed: a list that finds it
             // fed is submitted after this upload's drain.
             with_queue(|q| q.objects.push(ObjectUpload { host: host.clone(), buffer, copies }));

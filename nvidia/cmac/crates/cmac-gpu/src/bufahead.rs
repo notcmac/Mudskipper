@@ -578,33 +578,103 @@ fn worker() {
     priority(false);
     let mut frame = 0u64;
     let (mut frame_bytes, mut frame_count) = (0u64, 0u64);
+    // (sc-streaming-18, `CMAC_AMD_BUFAHEAD_CARRY` on an AMD card: the views a frame's caps
+    // refused, made first in a later frame. Empty with the switch off, so the loop is as before.)
+    let mut carry = crate::amd_speed::texture_upload::Carry::new();
     loop {
-        let (address, len) = {
+        let carrying = !carry.is_empty();
+        let item = {
             let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if let Some(item) = q.pop_front() {
-                    break item;
+                    break Some(item);
                 }
-                q = WAKE
-                    .wait_timeout(q, Duration::from_millis(500))
-                    .map(|r| r.0)
-                    .unwrap_or_else(|e| e.into_inner().0);
+                // (With views carried, one short wait, so that a new frame's budget is used.)
+                let wait = if carrying { crate::amd_speed::texture_upload::CARRY_WAIT_MS } else { 500 };
+                q = WAKE.wait_timeout(q, Duration::from_millis(wait)).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
+                if carrying {
+                    break q.pop_front();
+                }
             }
         };
         let now_frame = crate::frame::current();
         if now_frame != frame {
             (frame, frame_bytes, frame_count) = (now_frame, 0, 0);
         }
+        if carrying {
+            make_carried(&mut carry, now_frame, &mut frame_bytes, &mut frame_count);
+        }
+        let Some((address, len)) = item else { continue };
         age(now_frame);
         if over_frame_caps(frame_bytes, frame_count, len, frame_mb(), frame_n()) {
+            if carried(&mut carry, address, len) {
+                continue;
+            }
             add(C::SkipFrame, 1);
             set_state(address, State::Skipped);
             continue;
         }
+        make_one(address, len, now_frame, &mut frame_bytes, &mut frame_count);
+    }
+}
+
+/// sc-streaming-18: a view the frame's caps refused, carried to a later frame when
+/// `CMAC_AMD_BUFAHEAD_CARRY` is on (AMD cards only) and its note is still the queued one. False
+/// (dropped as before) with the switch off, with no such note, or with the carry at its most.
+fn carried(carry: &mut crate::amd_speed::texture_upload::Carry, address: u64, len: u64) -> bool {
+    use crate::amd_speed::texture_upload as tu;
+    if !tu::BUFAHEAD_CARRY.on() {
+        return false;
+    }
+    let first = tu::carry_lock(&NOTED)
+        .get(&address)
+        .filter(|n| n.state == State::Queued && n.end == address.saturating_add(len))
+        .map(|n| n.first);
+    let Some(first) = first else { return false };
+    if !carry.push(tu::Carried { address, len, first }) {
+        tu::carry_count(tu::CarryCount::Full);
+        return false;
+    }
+    tu::carry_count(tu::CarryCount::Carried);
+    tu::carry_now(carry.len());
+    true
+}
+
+/// sc-streaming-18: the carried views, oldest first, in this frame's budget; past it, the oldest
+/// is let through once every `LET_THROUGH_MS` when written that long ago. Those written again,
+/// made, cleared or too old are dropped.
+fn make_carried(carry: &mut crate::amd_speed::texture_upload::Carry, now_frame: u64, frame_bytes: &mut u64, frame_count: &mut u64) {
+    use crate::amd_speed::texture_upload as tu;
+    while let Some(c) = carry.front() {
+        let now = Instant::now();
+        let note = tu::carry_lock(&NOTED).get(&c.address).map(|n| (n.end, n.first, n.state == State::Queued));
+        if !tu::carried_still_wanted(note, &c, now) {
+            carry.pop();
+            tu::carry_count(tu::CarryCount::Stale);
+            continue;
+        }
+        age(now_frame);
+        if over_frame_caps(*frame_bytes, *frame_count, c.len, frame_mb(), frame_n()) {
+            if !carry.may_let_through(now) {
+                break;
+            }
+            tu::carry_count(tu::CarryCount::LetThrough);
+        }
+        carry.pop();
+        tu::carry_count(tu::CarryCount::Made);
+        make_one(c.address, c.len, now_frame, frame_bytes, frame_count);
+    }
+    tu::carry_now(carry.len());
+}
+
+/// One view within the frame's caps: the idle cap, the hard total and memory checked, then its
+/// copy made (or found made).
+fn make_one(address: u64, len: u64, now_frame: u64, frame_bytes: &mut u64, frame_count: &mut u64) {
+    {
         if IDLE_BYTES.load(Relaxed) > idle_mb() << 20 {
             add(C::SkipIdle, 1);
             set_state(address, State::Skipped);
-            continue;
+            return;
         }
         // The hard total (this tree's): at it, the oldest that no draw came for are given
         // back first, and nothing is made while the count is not under it.
@@ -635,13 +705,13 @@ fn worker() {
                 drop(h);
                 add(C::SkipTotal, 1);
                 set_state(address, State::Skipped);
-                continue;
+                return;
             }
         }
         if memory_short() {
             add(C::SkipPressure, 1);
             set_state(address, State::Skipped);
-            continue;
+            return;
         }
         set_state(address, State::Making);
         let began = Instant::now();
@@ -654,7 +724,7 @@ fn worker() {
         let Some(copy) = copy else {
             add(C::NoCopy, 1);
             set_state(address, State::NoCopy);
-            continue;
+            return;
         };
         let id = Arc::as_ptr(&copy) as usize;
         if made {
@@ -667,8 +737,8 @@ fn worker() {
             add(C::MadeBytes, bytes);
             add(C::MadeNs, ns);
             MADE_LONGEST.fetch_max(ns, Relaxed);
-            frame_bytes = frame_bytes.saturating_add(len);
-            frame_count += 1;
+            *frame_bytes = frame_bytes.saturating_add(len);
+            *frame_count += 1;
             {
                 let mut h = held();
                 h.made(id, Arc::downgrade(&copy), bytes, now_frame);
@@ -787,7 +857,7 @@ pub(crate) fn minute() -> Option<String> {
     let mb = |bytes: u64| bytes as f64 / 1048576.0;
     let made = c(C::Made);
     let lead: Vec<u64> = LEAD.iter().map(|l| l.load(Relaxed)).collect();
-    Some(format!(
+    let mut line = format!(
         "buffers made ahead (CMAC_BUFFER_AHEAD): handed {} ({:.0} MB); made ahead {made} ({:.0} MB, {:.2} ms each, longest {:.1} ms), \
          {} found made, {} no copy; used by a draw {}, waiting unused now {:.1} MB of {} MB, never used {} aged + {} let go ({:.0} MB); \
          held now and never drawn {:.1} MB of {} MB at most (CMAC_BUFFER_AHEAD_TOTAL_MB), for it {} given back ({:.0} MB), {} found in \
@@ -830,7 +900,13 @@ pub(crate) fn minute() -> Option<String> {
         lead[3],
         lead[4],
         lead[5],
-    ))
+    );
+    // (sc-streaming-18: the carry's clause and black-box event, only with `CMAC_AMD_BUFAHEAD_CARRY` on.)
+    if let Some(carry) = crate::amd_speed::texture_upload::carry_minute() {
+        line.push_str("; ");
+        line.push_str(&carry);
+    }
+    Some(line)
 }
 
 // More Better's file has no tests; these are this tree's.
@@ -1076,5 +1152,25 @@ mod tests {
         }
         let h = held.lock().unwrap();
         assert_eq!((h.bytes, h.waiting, h.by_id.len(), h.by_age.len(), h.back.len()), (0, 0, 0, 0, 0));
+    }
+
+    /// sc-streaming-18 off (another card, or `CMAC_AMD_BUFAHEAD_CARRY` not set): a view the frame's
+    /// caps refuse is not carried, even with its note queued, so the worker drops it as before
+    /// (`C::SkipFrame`, `State::Skipped`) and its loop never takes the short wait.
+    #[test]
+    fn with_the_carry_off_a_refused_view_is_dropped_as_before() {
+        let address = 0x7f00_1234_0000u64;
+        NOTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(address, Note { end: address + 0x100, first: Instant::now(), state: State::Queued });
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                let mut carry = crate::amd_speed::texture_upload::Carry::new();
+                assert!(!carried(&mut carry, address, 0x100));
+                assert!(carry.is_empty());
+            });
+        }
+        NOTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&address);
     }
 }
