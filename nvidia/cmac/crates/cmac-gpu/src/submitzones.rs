@@ -212,6 +212,87 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Parts of `texture_send` and `small_send`, the two dearest preparing stages, timed with
+/// `CMAC_PREP_PLACES=1` alone and said behind the places (2026-12-26): which of them a processor
+/// slower than the card waits for.
+pub(crate) mod parts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Part {
+        /// Mip handles' uploads and copies.
+        Mips,
+        /// The texture events' uploads and slots.
+        Events,
+        /// Slots that waited for their texture's copy, and those of textures let go.
+        Slots,
+        /// Reused slots cleared.
+        Clears,
+        /// The heap's cut: the writers in place waited for.
+        CutWriters,
+        /// The heap's cut: its gathered small writes.
+        CutLand,
+        /// The heap's cut: what the lists read.
+        CutNames,
+        /// Taken buffers' and objects' bytes, their writers waited for.
+        Owned,
+        /// The heap's shards emptied.
+        Shards,
+        /// The heap's small writes made into copies.
+        Coalesce,
+        /// The heap's marks of what goes up.
+        Marks,
+        /// The heap's writers waited for.
+        Writers,
+        /// The copy lists.
+        Copies,
+        /// The copy fence's signal.
+        Signal,
+        /// Tile mappings.
+        Tiles,
+    }
+
+    const COUNT: usize = Part::Tiles as usize + 1;
+    const NAMES: [&str; COUNT] = [
+        "mip copies", "texture events", "texture slots", "clears", "cut: writers", "cut: small writes", "cut: names", "owned bytes",
+        "heap: shards", "heap: small writes joined", "heap: marks", "heap: writers", "copy lists", "copy signal", "tiles",
+    ];
+    /// Nanoseconds a part since the last line.
+    static NS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+
+    /// `f`, its time charged to `part`. (Parts do not lie in one another.)
+    pub(crate) fn timed<R>(part: Part, f: impl FnOnce() -> R) -> R {
+        if !super::places::summing() {
+            return f();
+        }
+        let from = Instant::now();
+        let r = f();
+        NS[part as usize].fetch_add(from.elapsed().as_nanos() as u64, Relaxed);
+        r
+    }
+
+    /// The parts of `frames` frames, ms a frame, the heaviest first.
+    pub(super) fn said(frames: u64) -> String {
+        words(NS.each_ref().map(|n| n.swap(0, Relaxed)), frames)
+    }
+
+    fn words(ns: [u64; COUNT], frames: u64) -> String {
+        let mut parts: Vec<(usize, f64)> =
+            ns.iter().map(|&n| n as f64 / 1e6 / frames.max(1) as f64).enumerate().filter(|p| p.1 >= 0.005).collect();
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        parts.iter().map(|&(i, ms)| format!("{} {ms:.2}", NAMES[i])).collect::<Vec<_>>().join(", ")
+    }
+
+    #[test]
+    fn the_heaviest_part_is_said_first_and_a_light_one_not() {
+        let mut ns = [0; COUNT];
+        (ns[Part::Mips as usize], ns[Part::Tiles as usize], ns[Part::Owned as usize]) = (30_000_000, 20_000, 80_000_000);
+        assert_eq!(words(ns, 100), "owned bytes 0.80, mip copies 0.30");
+        assert_eq!(words([0; COUNT], 0), "");
+    }
+}
+
 /// Lane idle2-pacing (2026-12-23, idle-2 plan item 9): the places and stages timed without the
 /// profiler, on an AMD card only (`CMAC_PREP_PLACES=0` turns it off; never on another card, whose
 /// submit path then costs one atomic load a place). Each thread charges the time since its last
@@ -277,7 +358,7 @@ pub(crate) mod places {
 
     /// `CMAC_PREP_PLACES=1` (2026-12-26): timed on any card, and every place's time a frame said
     /// each [`SUM_MS`] ([`summed`]): where a processor slower than the card spends a frame.
-    fn summing() -> bool {
+    pub(super) fn summing() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| std::env::var("CMAC_PREP_PLACES").is_ok_and(|v| v.trim() == "1"))
     }
@@ -416,6 +497,7 @@ pub(crate) mod places {
                      self time, summed over the submitting threads)",
                     list.join(", ")
                 );
+                tracing::info!("prep parts of texture_send and small_send, ms a frame: {}", super::parts::said(frames));
             }
         }
         let thresh = hitch_threshold_us();

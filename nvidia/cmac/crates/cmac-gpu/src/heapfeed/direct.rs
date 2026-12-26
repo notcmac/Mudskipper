@@ -819,11 +819,12 @@ pub(super) fn known() -> Option<Vec<u64>> {
 pub(super) fn cut<'a>(number: u64, lists: impl Iterator<Item = &'a ListNames>) {
     CUT.fetch_max(number, SeqCst);
     if let Some(marks) = MARKS.get() {
+        use crate::submitzones::parts::{Part, timed};
         let parity = marks.cut();
-        super::wait_for_writers(marks.writers(parity));
-        marks.land();
+        timed(Part::CutWriters, || super::wait_for_writers(marks.writers(parity)));
+        timed(Part::CutLand, || marks.land());
         if let Some(named) = &marks.named {
-            named.publish(number, crate::host::finished(), lists);
+            timed(Part::CutNames, || named.publish(number, crate::host::finished(), lists));
             executed(number);
         }
     }

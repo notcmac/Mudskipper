@@ -26,6 +26,7 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
+use crate::submitzones::parts;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -12499,7 +12500,7 @@ impl Host {
         let _zone = cmac_tracy::zone!("small_and_heap_send");
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
-            crate::shadow::owned_sends(number)
+            parts::timed(parts::Part::Owned, || crate::shadow::owned_sends(number))
         } else {
             Vec::new()
         };
@@ -12566,8 +12567,8 @@ impl Host {
                 }
             }
             let copies = self.heap_scatter_ahead(number, copies);
-            let copies = self.uploads_ahead(number, copies);
-            self.copy_send_refs(number, &copies);
+            let copies = parts::timed(parts::Part::Copies, || self.uploads_ahead(number, copies));
+            parts::timed(parts::Part::Copies, || self.copy_send_refs(number, &copies));
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -13129,10 +13130,18 @@ impl Host {
         let _zone = cmac_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
-        self.mips_send(number);
-        if let Some(drained) = crate::texevents::take() {
-            self.texture_drain(number, drained);
-        }
+        parts::timed(parts::Part::Mips, || self.mips_send(number));
+        parts::timed(parts::Part::Events, || {
+            if let Some(drained) = crate::texevents::take() {
+                self.texture_drain(number, drained);
+            }
+        });
+        parts::timed(parts::Part::Slots, Self::texture_slots);
+    }
+
+    /// [`Host::texture_send`]'s slots whose texture is there by now, and those of textures
+    /// that no list reads any more.
+    fn texture_slots() {
         let due = crate::texevents::due();
         if !due.is_empty() {
             let began = std::time::Instant::now();
@@ -16703,7 +16712,7 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         // Reused copy slots' clears ahead of every upload of this submission.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         if !crate::perf_flags::opt_copy_batch() {
             timing16.enter(6);
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
@@ -16758,7 +16767,7 @@ impl Host {
         timing16.enter(8);
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         // A slot reused since the clears above: cleared ahead of its uploads.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         // (`CMAC_REBAR_FED_HEAP`, `CMAC_HEAP_DIRECT`: ahead of the last take of
         // the fed heap's copies, so that what is announced from here on goes
         // with a take whichever way it goes, 2026-12-22.)
@@ -16781,14 +16790,16 @@ impl Host {
         // concurrently with sparse/card_before/Touch::of prep work.
         // (Both timed for the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace, 2026-12-18.)
         let signalling = timing16.on().then(std::time::Instant::now);
-        self.signal_copies();
+        parts::timed(parts::Part::Signal, || self.signal_copies());
         let mapping = timing16.on().then(std::time::Instant::now);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
-        crate::sparse::send(self);
-        // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
-        crate::poolheap::send(self);
+        parts::timed(parts::Part::Tiles, || {
+            crate::sparse::send(self);
+            // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
+            crate::poolheap::send(self);
+        });
         if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
             timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
             timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
