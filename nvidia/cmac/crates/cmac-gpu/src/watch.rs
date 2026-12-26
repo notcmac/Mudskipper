@@ -712,6 +712,11 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
             return Some(asked);
         }
     }
+    // sc-streaming-12 (`CMAC_AMD_WATCH_VIEW_UNLOCKED`, AMD only, off by default): a known view
+    // is guarded before the journal's write lock is taken.
+    if crate::amd_speed::descriptors::WATCH_VIEW_UNLOCKED.on() && known_view(&guards(), first) {
+        return writes_view_unlocked(first, last, out);
+    }
     let mut j = journal_write();
     let j = &mut *j;
     // Re-check after acquiring the write lock.
@@ -794,6 +799,52 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
     Some(now)
 }
 
+/// [`writes_into`] for pages `[first, last)` whose first block is a known view, with
+/// `CMAC_AMD_WATCH_VIEW_UNLOCKED` on (sc-streaming-12, AMD only): the guarding (protection
+/// changes, queries) runs with the journal's write lock not held, and the lock is taken only to
+/// number the asking, note the pages and read them back. The pages the guarding took stay in
+/// `Guards::view_pending` until they are in the journal, and every guarding in that time reports
+/// them written too: a refresh whose guarding comes after this one's but whose journal turn comes
+/// first still sees them (unit test `an_unlocked_guarding_never_hides_a_write`). So a page is
+/// only ever reported written more often, never less, and the picture does not change.
+fn writes_view_unlocked(first: usize, last: usize, out: &mut Vec<(usize, u64)>) -> Option<u64> {
+    let _zone = cmac_tracy::zone_fine!("write watch: a view's writes, the journal unlocked");
+    use crate::amd_speed::descriptors as lane;
+    // A known view: the asking would fail (as in `writes_into`).
+    crate::vmcalls::spared();
+    let guarding = std::time::Instant::now();
+    let guarded = guard_held(first * PAGE, last * PAGE, true)?;
+    let guard_took = guarding.elapsed();
+    #[cfg(feature = "diagnostics")]
+    {
+        use crate::copystat::{C, add};
+        let us = guard_took.as_micros() as u64;
+        add(C::GuardUs, us);
+        add(C::Watches, 1);
+        add(C::WatchUs, us);
+        slow(us);
+    }
+    let waiting = std::time::Instant::now();
+    let mut held = journal_write();
+    let wait = waiting.elapsed();
+    let j = &mut *held;
+    let now = bump_asked(j);
+    for &page in &guarded {
+        j.written.insert(page, now);
+    }
+    if !guarded.is_empty() {
+        sync_written_bounds(&j.written);
+    }
+    out.extend(j.written.range(first..last).map(|(&p, &w)| (p, w)));
+    // The journal's lock goes before the guards' is taken (the order is never guards, journal).
+    drop(held);
+    if !guarded.is_empty() {
+        lane::release_pending(&mut guards().view_pending, &guarded);
+    }
+    lane::view_refresh(wait, guard_took, guarded.len());
+    Some(now)
+}
+
 /// Guarded blocks of view memory.
 const BLOCK: usize = PAGE;
 
@@ -823,6 +874,10 @@ struct Guards {
     guarded_at: BTreeMap<usize, std::time::Instant>,
     /// Hot blocks → until when they rest unguarded ([`hot`]).
     hot: BTreeMap<usize, std::time::Instant>,
+    /// Pages a guarding found written and has not yet put in the journal (page → how many such
+    /// guardings hold it): only with `CMAC_AMD_WATCH_VIEW_UNLOCKED` on (sc-streaming-12,
+    /// [`writes_view_unlocked`]), empty otherwise. Every guarding reports them written too.
+    view_pending: BTreeMap<usize, u32>,
 }
 
 /// How long a block the title writes again soon after it was guarded is
@@ -862,6 +917,7 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
     views: BTreeSet::new(),
     guarded_at: BTreeMap::new(),
     hot: BTreeMap::new(),
+    view_pending: BTreeMap::new(),
 });
 
 // The other addresses of a guarded block's bytes. The title shows some
@@ -1057,6 +1113,14 @@ fn missing_runs(set: &BTreeSet<usize>, first: usize, last: usize) -> Vec<(usize,
 /// they were last guarded (all of a block's pages), guarding them again
 /// before the caller copies them. `None` if the memory is not a view.
 fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
+    guard_held(start, end, false)
+}
+
+/// [`guard`]; with `hold`, the pages it reports are also noted in `Guards::view_pending` until
+/// the caller has put them in the journal ([`writes_view_unlocked`], sc-streaming-12). Pages
+/// another such caller holds are reported written as well; with the switch off none are held,
+/// and the answer is [`guard`]'s as it was.
+fn guard_held(start: usize, end: usize, hold: bool) -> Option<Vec<usize>> {
     let _zone = cmac_tracy::zone_fine!("guards: guard a range");
     // A range whose first block the guards hold already (read-only by our
     // hand, or noted absent) is a view: no question to Windows. The
@@ -1086,7 +1150,14 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     if !in_views {
         g.views.extend(first..last);
     }
-    Some(guard_view_locked(&mut g, first, last))
+    let mut written = guard_view_locked(&mut g, first, last);
+    // sc-streaming-12: pages a guarding with the journal unlocked took and has not yet noted
+    // (none unless `CMAC_AMD_WATCH_VIEW_UNLOCKED` is on: nothing changes then). BLOCK is PAGE.
+    crate::amd_speed::descriptors::pending_into(&g.view_pending, first, last, &mut written);
+    if hold {
+        crate::amd_speed::descriptors::hold_pending(&mut g.view_pending, &written);
+    }
+    Some(written)
 }
 
 /// [`guard`] for memory known to be a view, with `GUARDS` already held.
@@ -2734,6 +2805,7 @@ mod tests {
             views: BTreeSet::new(),
             guarded_at: BTreeMap::new(),
             hot: BTreeMap::new(),
+            view_pending: BTreeMap::new(),
         }
     }
 

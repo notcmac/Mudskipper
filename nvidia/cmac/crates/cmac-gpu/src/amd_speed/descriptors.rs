@@ -14,7 +14,12 @@
 //!   title's pool. aux = 1 with `CMAC_AMD_SLOT_BATCH` on, 0 for the timer alone (W0 counters);
 //!   p = [slots given back, locked looks skipped by the bit, nanoseconds, give-backs so far].
 //!   Recorded each timed give-back; logged at powers of two.
+//! - 844 `amd.watch_view` (sc-streaming-12): one second of view refreshes guarded with the
+//!   write-watch journal unlocked. aux = 0; p = [view refreshes, microseconds waited for the
+//!   journal's write lock, microseconds of guarding no longer under it, pages guarded]. Recorded
+//!   once a second at most while refreshes come; logged at powers of two of those seconds.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// sc-diagnostics-04's black-box code: `amd.fill_sample_off`.
@@ -197,6 +202,125 @@ pub(crate) fn slot_batch(batch: bool, frees: u64, skipped: u64, took: std::time:
     }
 }
 
+/// sc-streaming-12's black-box code: `amd.watch_view`.
+pub const WATCH_VIEW_CODE: u16 = 844;
+
+/// sc-streaming-12 (2026-12-26): `CMAC_AMD_WATCH_VIEW_UNLOCKED` on an AMD card makes a refresh of
+/// view memory (`crate::watch` `writes_into`, a range whose first block is a known view) guard it
+/// before taking the write-watch journal's write lock, and take the lock only to number the
+/// asking, note the pages and read them back (`crate::watch` `writes_view_unlocked`). Before, the
+/// guarding (protection changes and queries) ran under that lock, and every other refresh, ask
+/// ahead and pruning waited behind it.
+///
+/// The plan row called the move "conservative" as it stood; it is not [read in code]: a second
+/// refresh of the same blocks that guards after the first (and so finds them clean) but takes the
+/// journal first would not see the first one's pages and would skip a copy once. So the pages a
+/// guarding took are held ([`hold_pending`]) until they are in the journal
+/// ([`release_pending`]), and every guarding in that time reports them written too
+/// ([`pending_into`]): a page is only ever reported written more often, never less (unit test
+/// `an_unlocked_guarding_never_hides_a_write`). Lock order is unchanged: the guards' lock and the
+/// journal's are never held together on this path. Off by default and on every other card: the
+/// guarding stays under the journal's lock and no page is ever held, as before.
+pub static WATCH_VIEW_UNLOCKED: super::Switch = super::Switch::new("CMAC_AMD_WATCH_VIEW_UNLOCKED");
+
+/// Adds to `written` (a guarding's pages of `[first, last)`, in order) the pages in `pending`
+/// there, kept in order without repeats. With `pending` empty (the switch off, always),
+/// `written` is left exactly as it was.
+pub(crate) fn pending_into(pending: &BTreeMap<usize, u32>, first: usize, last: usize, written: &mut Vec<usize>) {
+    if pending.is_empty() || first >= last {
+        return;
+    }
+    let before = written.len();
+    written.extend(pending.range(first..last).map(|(&p, _)| p));
+    if written.len() != before {
+        written.sort_unstable();
+        written.dedup();
+    }
+}
+
+/// Holds `pages` in `pending` until [`release_pending`] with the same pages.
+pub(crate) fn hold_pending(pending: &mut BTreeMap<usize, u32>, pages: &[usize]) {
+    for &p in pages {
+        *pending.entry(p).or_insert(0) += 1;
+    }
+}
+
+/// Lets go of `pages` held by [`hold_pending`]; a page another holder still holds stays.
+pub(crate) fn release_pending(pending: &mut BTreeMap<usize, u32>, pages: &[usize]) {
+    for p in pages {
+        if let std::collections::btree_map::Entry::Occupied(mut e) = pending.entry(*p) {
+            if *e.get() <= 1 {
+                e.remove();
+            } else {
+                *e.get_mut() -= 1;
+            }
+        }
+    }
+}
+
+/// The current second's view refreshes with the journal unlocked.
+static VIEW_REFRESHES: AtomicU64 = AtomicU64::new(0);
+static VIEW_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static VIEW_GUARD_NS: AtomicU64 = AtomicU64::new(0);
+static VIEW_PAGES: AtomicU64 = AtomicU64::new(0);
+/// When the current second began (milliseconds since [`view_clock`]'s start, plus 1; 0: none).
+static VIEW_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+static VIEW_SECONDS: AtomicU64 = AtomicU64::new(0);
+
+fn view_clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether a second that began at `since` (0: none yet) is over at `now` (both [`view_clock`]).
+fn second_over(since: u64, now: u64) -> bool {
+    since != 0 && now.saturating_sub(since) >= 1000
+}
+
+fn nanos(d: std::time::Duration) -> u64 {
+    d.as_nanos().min(u128::from(u64::MAX)) as u64
+}
+
+/// With [`WATCH_VIEW_UNLOCKED`] on, after one view refresh: how long it waited for the journal's
+/// write lock, how long it guarded with the lock not held, and how many pages it noted. Once a
+/// second at most, a black-box event (code 844 `amd.watch_view`, p = [view refreshes, journal
+/// wait µs, guarding µs, pages] for that second) and, at the first second and each power of two of
+/// them, the log line "write-watch journal lock wait Y ms, view refreshes N".
+pub(crate) fn view_refresh(wait: std::time::Duration, guarding: std::time::Duration, pages: usize) {
+    VIEW_REFRESHES.fetch_add(1, Relaxed);
+    VIEW_WAIT_NS.fetch_add(nanos(wait), Relaxed);
+    VIEW_GUARD_NS.fetch_add(nanos(guarding), Relaxed);
+    VIEW_PAGES.fetch_add(pages as u64, Relaxed);
+    let now = view_clock();
+    let since = VIEW_SINCE_MS.load(Relaxed);
+    if since == 0 {
+        let _ = VIEW_SINCE_MS.compare_exchange(0, now, Relaxed, Relaxed);
+        return;
+    }
+    if !second_over(since, now) || VIEW_SINCE_MS.compare_exchange(since, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let refreshes = VIEW_REFRESHES.swap(0, Relaxed);
+    let wait_us = VIEW_WAIT_NS.swap(0, Relaxed) / 1000;
+    let guard_us = VIEW_GUARD_NS.swap(0, Relaxed) / 1000;
+    let pages = VIEW_PAGES.swap(0, Relaxed);
+    let seconds = VIEW_SECONDS.fetch_add(1, Relaxed) + 1;
+    super::event(WATCH_VIEW_CODE, 0, [refreshes, wait_us, guard_us, pages]);
+    if seconds.is_power_of_two() {
+        let (wait_ms, guard_ms) = (wait_us as f64 / 1000.0, guard_us as f64 / 1000.0);
+        tracing::info!(
+            refreshes,
+            wait_us,
+            guard_us,
+            pages,
+            seconds,
+            "write-watch journal lock wait {wait_ms:.3} ms, view refreshes {refreshes} (guarding {guard_ms:.3} ms \
+             outside the lock, pages {pages}; over {:.1} s; CMAC_AMD_WATCH_VIEW_UNLOCKED, said at powers of two)",
+            (now - since) as f64 / 1000.0
+        );
+    }
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -321,5 +445,109 @@ mod tests {
             mudskipper_blackbox::schema::reserved_events::speed_plan_lane(848),
             "the lane's own range"
         );
+    }
+
+    /// sc-streaming-12, the off path (switch unset, or another card): no page is ever held, so a
+    /// guarding's answer is exactly the one it gave before.
+    #[test]
+    fn with_the_watch_view_switch_off_a_guarding_answers_as_before() {
+        let empty = BTreeMap::new();
+        for written in [vec![], vec![3, 4, 9], vec![9, 3]] {
+            let mut got = written.clone();
+            pending_into(&empty, 0, 100, &mut got);
+            assert_eq!(got, written, "left exactly as it was, order included");
+        }
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || assert!(!WATCH_VIEW_UNLOCKED.on()));
+        }
+        assert!(!crate::amd_speed::on_for(true, false), "set, on another card: under the lock");
+        assert_eq!(WATCH_VIEW_UNLOCKED.name(), "CMAC_AMD_WATCH_VIEW_UNLOCKED");
+        assert!(crate::amd_speed::plan_code(WATCH_VIEW_CODE));
+        assert!(![FILL_SAMPLE_OFF_CODE, RELEASED_SWEEP_CODE, SLOT_BATCH_CODE].contains(&WATCH_VIEW_CODE));
+        assert_eq!(
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(WATCH_VIEW_CODE),
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(841),
+            "the lane's own range"
+        );
+    }
+
+    #[test]
+    fn held_pages_join_answers_in_their_range_and_go_when_every_holder_lets_go() {
+        let mut pending = BTreeMap::new();
+        hold_pending(&mut pending, &[5, 6]);
+        hold_pending(&mut pending, &[6, 20]);
+        let mut got = vec![2, 6];
+        pending_into(&pending, 0, 10, &mut got);
+        assert_eq!(got, vec![2, 5, 6], "in order, no repeats, only the range's");
+        release_pending(&mut pending, &[5, 6]);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), vec![6, 20], "6 is still held once");
+        release_pending(&mut pending, &[6, 20]);
+        assert!(pending.is_empty());
+        release_pending(&mut pending, &[6]);
+        assert!(pending.is_empty(), "letting go twice does nothing");
+    }
+
+    /// A model of two refreshes of the same view block P (written by the title): A guards with
+    /// the journal unlocked, then B guards (finding P clean, as A re-guarded it) and takes the
+    /// journal first, then A notes P. Without the held pages B would miss P; with them B copies
+    /// it, and A's later note keeps the journal's number rising.
+    #[test]
+    fn an_unlocked_guarding_never_hides_a_write() {
+        const P: usize = 7;
+        struct Model {
+            dirty: std::collections::BTreeSet<usize>,
+            pending: BTreeMap<usize, u32>,
+            asked: u64,
+            journal: BTreeMap<usize, u64>,
+        }
+        // A guarding of pages 0..16: takes the dirty ones (they are clean after), adds the held.
+        fn guard(m: &mut Model, hold: bool, with_pending: bool) -> Vec<usize> {
+            let mut w: Vec<usize> = std::mem::take(&mut m.dirty).into_iter().collect();
+            if with_pending {
+                pending_into(&m.pending, 0, 16, &mut w);
+                if hold {
+                    hold_pending(&mut m.pending, &w);
+                }
+            }
+            w
+        }
+        // The journal turn: number the asking, note the pages, return what the copy sees.
+        fn note(m: &mut Model, pages: &[usize]) -> (u64, Vec<(usize, u64)>) {
+            m.asked += 1;
+            for &p in pages {
+                m.journal.insert(p, m.asked);
+            }
+            (m.asked, m.journal.range(0..16).map(|(&p, &w)| (p, w)).collect())
+        }
+        for with_pending in [false, true] {
+            let mut m = Model {
+                dirty: [P].into(),
+                pending: BTreeMap::new(),
+                asked: 0,
+                journal: BTreeMap::new(),
+            };
+            // B's copy last took the block at asking 0.
+            let b_taken = 0;
+            let a = guard(&mut m, true, with_pending);
+            let b = guard(&mut m, false, with_pending);
+            let (_, b_sees) = note(&mut m, &b);
+            let b_copies_p = b_sees.iter().any(|&(p, w)| p == P && w > b_taken);
+            let (a_now, a_sees) = note(&mut m, &a);
+            if with_pending {
+                release_pending(&mut m.pending, &a);
+                assert!(b_copies_p, "B copies the page A's guarding took");
+                assert!(m.pending.is_empty());
+            } else {
+                assert!(!b_copies_p, "the hazard the held pages close is real");
+            }
+            assert!(a_sees.contains(&(P, a_now)), "A copies it too");
+        }
+    }
+
+    #[test]
+    fn the_watch_view_line_comes_once_a_second_at_most() {
+        assert!(!second_over(0, 5000), "no second begun yet");
+        assert!(!second_over(10, 1009));
+        assert!(second_over(10, 1010));
     }
 }
