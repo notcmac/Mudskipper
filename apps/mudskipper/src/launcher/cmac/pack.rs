@@ -14,7 +14,7 @@
 //! (`launcher::provide_dlss`).
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 
@@ -331,6 +331,14 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     if whole(&dir) {
         return Ok(Some(dir));
     }
+    // One at a time in this program (2026-12-25): the early shader pass and the look at the cache
+    // both ask for the engine as the launcher opens, and wrote into one folder between them. The
+    // second waits, and finds it whole.
+    static UNPACKING: Mutex<()> = Mutex::new(());
+    let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+    if whole(&dir) {
+        return Ok(Some(dir));
+    }
     let plain = plain(pack)?;
     let files = entries(&plain)?;
     if files.is_empty() {
@@ -353,11 +361,10 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     // An earlier start that did not finish, or a folder another launcher
     // half cleared: its mark first, so it is never trusted half gone.
     clear(&dir);
-    if let Err(e) = std::fs::rename(&part, &dir) {
+    if let Err(e) = move_folder(&part, &dir, MOVE_WAIT) {
+        let done = if whole(&dir) { Ok(()) } else { write_into(&dir, &files, &tops).with_context(|| format!("moving the unpacked files to {} ({e}), and writing them there", dir.display())) };
         let _ = std::fs::remove_dir_all(&part);
-        if !whole(&dir) {
-            return Err(e).with_context(|| format!("moving the unpacked files to {}", dir.display()));
-        }
+        done?;
     }
     // Other launchers' files: given back where nothing holds them.
     if let Ok(read) = std::fs::read_dir(root) {
@@ -372,6 +379,41 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(Some(dir))
+}
+
+/// How long [`move_folder`] waits for a program that reads the new files.
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Moves the folder `from` to `to`, tried again for `wait` while another program holds a file in
+/// it: a virus scanner reads new programs as they are written, and Windows refuses to move the
+/// folder until it is done. (2026-12-25: a first start gave up at once, "Access is denied", and
+/// the shaders were not prepared ahead.)
+fn move_folder(from: &Path, to: &Path, wait: std::time::Duration) -> std::io::Result<()> {
+    /// "Access denied", "in use by another program" and "a part of it is locked".
+    const HELD: [i32; 3] = [5, 32, 33];
+    let began = std::time::Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if began.elapsed() < wait && !whole(to) && e.raw_os_error().is_some_and(|code| HELD.contains(&code)) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `files` written straight into `dir`, the mark [`DONE`] last, where the finished folder could
+/// not be moved there.
+fn write_into(dir: &Path, files: &[(Vec<&str>, &[u8])], tops: &[&str]) -> Result<()> {
+    for (parts, bytes) in files {
+        let to = parts.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("making {}", parent.display()))?;
+        }
+        std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
+    }
+    std::fs::write(dir.join(DONE), done_text(files.len(), tops))?;
+    Ok(())
 }
 
 /// The mark [`DONE`] of a folder of `count` files: its first line says so,
@@ -448,6 +490,47 @@ mod tests {
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    /// 2026-12-25: the early shader pass and the look at the cache ask for the engine at once.
+    #[test]
+    fn several_threads_unpack_one_pack_and_all_have_it() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("cmac-engine");
+        let big = vec![7u8; 1 << 20];
+        let p = pack(&[("cmac.exe", b"MZ"), ("a.bin", &big), ("b/c.bin", &big), ("b/d.bin", &big)]);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..6).map(|_| scope.spawn(|| unpack(&p, "1111222233334444", &root))).collect();
+            for thread in threads {
+                assert!(whole(&thread.join().unwrap().unwrap().unwrap()));
+            }
+        });
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "nothing half done is left beside it");
+    }
+
+    /// 2026-12-25: a scanner that still reads a new file holds the folder where it is; it is
+    /// waited for, and where it never lets go the files are written in place.
+    #[test]
+    fn a_folder_with_a_file_held_is_moved_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let (from, to) = (home.path().join("from"), home.path().join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("cmac.exe"), b"MZ").unwrap();
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(from.join("cmac.exe")).unwrap();
+        let held = hold();
+        let none = std::time::Duration::ZERO;
+        assert!(move_folder(&from, &to, none).is_err(), "held: not moved");
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        move_folder(&from, &to, MOVE_WAIT).unwrap();
+        free.join().unwrap();
+        assert_eq!(std::fs::read(to.join("cmac.exe")).unwrap(), b"MZ");
+        let at = home.path().join("written");
+        write_into(&at, &[(vec!["cmac.exe"], b"MZ"), (vec!["b", "c.bin"], b"c")], &["cmac.exe", "b"]).unwrap();
+        assert!(whole(&at) && at.join("b").join("c.bin").is_file());
     }
 
     /// 2026-12-22: a folder whose mark is there but whose files another
