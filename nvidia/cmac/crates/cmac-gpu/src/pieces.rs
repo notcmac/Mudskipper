@@ -341,6 +341,11 @@ struct Space {
     chunk_units: u32,
     chunk_used: Vec<u32>,
     chunk_emptied_ms: Vec<u64>,
+    /// The chunks' counts are kept (always, unless `CMAC_AMD_WHOLE_FIRST_FIT`
+    /// on an AMD card made the buffer whole and untracked,
+    /// `crate::amd_speed::pieces_host::whole_first_fit`): an untracked room
+    /// is placed by the first fit only, never by [`pick_place`].
+    tracked: bool,
 }
 
 impl Space {
@@ -351,7 +356,14 @@ impl Space {
             chunk_units: (chunk / UNIT) as u32,
             chunk_used: vec![0; count],
             chunk_emptied_ms: vec![0; count],
+            tracked: true,
         }
+    }
+
+    /// A room of a buffer committed whole with the switch on (sc-diagnostics-06):
+    /// its chunks' counts are not kept.
+    fn untracked(chunk: u64) -> Self {
+        Self { tracked: false, ..Self::new(chunk) }
     }
 
     fn chunk_range(&self, c: usize) -> (u32, u32) {
@@ -376,6 +388,9 @@ impl Space {
     }
 
     fn adjust_chunks(&mut self, first: u32, n: u32, add: bool, now_ms: u64) {
+        if !self.tracked {
+            return;
+        }
         let end = first + n;
         let mut at = first;
         while at < end {
@@ -600,7 +615,17 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let space = large.then(|| Space::new(chunk));
+        // sc-diagnostics-06: a buffer committed whole holds all its memory, so with
+        // `CMAC_AMD_WHOLE_FIRST_FIT` on an AMD card it keeps no chunk counts and
+        // takes the first fit (off, and on every other card: as before).
+        let space = large.then(|| {
+            if crate::amd_speed::pieces_host::whole_first_fit::untracked(sparse.is_none()) {
+                crate::amd_speed::pieces_host::whole_first_fit::made_whole();
+                Space::untracked(chunk)
+            } else {
+                Space::new(chunk)
+            }
+        });
         self.buffers.insert(slot, Buffer { resource, slots, space, sparse });
         if large {
             self.large_made += 1;
@@ -622,16 +647,12 @@ impl State {
             return Some((slot, 0, None));
         }
         let n = (len / UNIT) as u32;
-        let mut spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
-        let found = if fullest_first() {
-            pick_place(spaces, n, crate::host::now_ms())
-        } else {
-            // The first free run that has them, in the lowest buffer.
-            spaces.find_map(|(slot, s)| {
-                let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
-                Some((slot, first))
-            })
-        };
+        let spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
+        let timer = crate::amd_speed::pieces_host::whole_first_fit::Timer::start();
+        let (found, by_first_fit) = place(spaces, n, fullest_first(), crate::host::now_ms);
+        if found.is_some() {
+            crate::amd_speed::pieces_host::whole_first_fit::placed(timer, by_first_fit);
+        }
         let (slot, first) = match found {
             Some(found) => found,
             None => (self.new_buffer(1, LARGE, true)?, 0),
@@ -805,6 +826,36 @@ fn first_fit_in_chunk(free: &BTreeMap<u32, u32>, (start, end): (u32, u32), n: u3
         return Some(start);
     }
     free.range(start..=end - n).find_map(|(&a, &len)| (len >= n).then_some(a))
+}
+
+/// The first free run that has `n` units, in the lowest buffer.
+fn first_fit<'a>(mut spaces: impl Iterator<Item = (u32, &'a Space)>, n: u32) -> Option<(u32, u32)> {
+    spaces.find_map(|(slot, s)| {
+        let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
+        Some((slot, first))
+    })
+}
+
+/// Where a piece of `n` units goes: with `fullest` ([`fullest_first`]) the
+/// fullest-first search over the tracked rooms, then (sc-diagnostics-06) the
+/// first fit over the untracked ones; else the first fit over all. And whether
+/// the untracked rooms' first fit placed it. Every room is tracked unless
+/// `CMAC_AMD_WHOLE_FIRST_FIT` is on an AMD card, so off this is the search it
+/// was (`now_ms` read only for the search, as before).
+fn place<'a>(
+    spaces: impl Iterator<Item = (u32, &'a Space)> + Clone,
+    n: u32,
+    fullest: bool,
+    now_ms: impl FnOnce() -> u64,
+) -> (Option<(u32, u32)>, bool) {
+    if !fullest {
+        return (first_fit(spaces, n), false);
+    }
+    if let Some(found) = pick_place(spaces.clone().filter(|(_, s)| s.tracked), n, now_ms()) {
+        return (Some(found), false);
+    }
+    let found = first_fit(spaces.filter(|(_, s)| !s.tracked), n);
+    (found, found.is_some())
 }
 
 /// Search across all slots before falling back to the next tier. Keep the
@@ -1022,6 +1073,8 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    // sc-diagnostics-06's line, at most once a second (off: two atomic loads).
+    crate::amd_speed::pieces_host::whole_first_fit::say();
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
@@ -2606,5 +2659,84 @@ mod space_tests {
                 assert!(first + n <= run + len);
             }
         }
+    }
+
+    /// sc-diagnostics-06, the off path (every room tracked: the switch off, and
+    /// every card but AMD's): [`place`] gives what the search and the first fit
+    /// gave before, over a long run of makings and releases in two buffers.
+    #[test]
+    fn with_every_room_tracked_the_placement_is_as_it_was() {
+        for fullest in [true, false] {
+            let mut rooms = [Space::new(CHUNK_TIGHT), Space::new(CHUNK_TIGHT)];
+            let mut held: Vec<(usize, u32, u32)> = Vec::new();
+            let mut seed = 0x9e37_79b9u32;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed
+            };
+            for step in 0..6_000u64 {
+                let now = step * 7;
+                if held.is_empty() || next() % 5 < 3 {
+                    let n = 1 + next() % 20_000;
+                    let spaces = || rooms.iter().enumerate().map(|(i, s)| (i as u32 * 3, s));
+                    let before = if fullest {
+                        pick_place(spaces(), n, now)
+                    } else {
+                        spaces().find_map(|(slot, s)| {
+                            let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
+                            Some((slot, first))
+                        })
+                    };
+                    let mut read = false;
+                    let (found, by_first_fit) = place(spaces(), n, fullest, || {
+                        read = true;
+                        now
+                    });
+                    assert_eq!(found, before);
+                    assert!(!by_first_fit);
+                    assert_eq!(read, fullest, "the clock is read for the search only, as before");
+                    if let Some((slot, first)) = found {
+                        let i = (slot / 3) as usize;
+                        rooms[i].take(first, n);
+                        held.push((i, first, n));
+                    }
+                } else {
+                    let (i, first, n) = held.swap_remove(next() as usize % held.len());
+                    rooms[i].release(first, n, now);
+                }
+            }
+            for (i, room) in rooms.iter().enumerate() {
+                let used: u32 = held.iter().filter(|h| h.0 == i).map(|h| h.2).sum();
+                assert_eq!(room.chunk_used.iter().sum::<u32>(), used);
+            }
+        }
+    }
+
+    /// sc-diagnostics-06, on: an untracked room (a buffer committed whole) keeps
+    /// no chunk counts and takes the first fit; a tracked room still goes first
+    /// by the search.
+    #[test]
+    fn an_untracked_room_takes_the_first_fit_and_keeps_no_chunk_counts() {
+        let mut whole = Space::untracked(CHUNK_TIGHT);
+        let u = whole.chunk_units;
+        whole.take(0, 10);
+        whole.take(10, u);
+        whole.release(0, 10, 50);
+        assert!(whole.chunk_used.iter().all(|&c| c == 0));
+        assert!(whole.chunk_emptied_ms.iter().all(|&c| c == 0));
+        assert_eq!(whole.free, BTreeMap::from([(0, 10), (10 + u, UNITS - 10 - u)]));
+        // The first fit, from the lowest run that has them.
+        assert_eq!(place(std::iter::once((2, &whole)), 8, true, || 0), (Some((2, 0)), true));
+        assert_eq!(place(std::iter::once((2, &whole)), 11, true, || 0), (Some((2, 10 + u)), true));
+        // With the fullest first off, the first fit as before (not counted as the switch's).
+        assert_eq!(place(std::iter::once((2, &whole)), 8, false, || 0), (Some((2, 0)), false));
+        // A tracked room beside it is searched first.
+        let mut reserved = Space::new(CHUNK_TIGHT);
+        reserved.take(0, 1);
+        assert_eq!(place([(2, &whole), (4, &reserved)].into_iter(), 8, true, || 0), (Some((4, 1)), false));
+        // Nothing fits anywhere: a new buffer is made, by neither.
+        assert_eq!(place([(2, &whole), (4, &reserved)].into_iter(), UNITS, true, || 0), (None, false));
     }
 }
