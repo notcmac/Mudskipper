@@ -223,13 +223,19 @@ fn minute_if(on: bool, line: &mut String) {
     if !on {
         return;
     }
-    let mut t = TALLY.lock().unwrap_or_else(|e| e.into_inner());
-    let t = t.get_or_insert_with(Tally::default);
-    line.push_str(&t.fields());
-    for (code, aux, p) in t.events() {
+    // The tally's lock is let go before the black box is written, so it stays a leaf lock (the
+    // kept store takes it under its own; nothing else is taken under it).
+    let events = {
+        let mut t = TALLY.lock().unwrap_or_else(|e| e.into_inner());
+        let t = t.get_or_insert_with(Tally::default);
+        line.push_str(&t.fields());
+        let events = t.events();
+        t.last = t.now;
+        events
+    };
+    for (code, aux, p) in events {
         super::event(code, aux, p);
     }
-    t.last = t.now;
     // p15-a1's fields and events, after the kept-drop fields.
     sends::minute(line);
     // sc-everything-10's fields, after p15-a1's.
