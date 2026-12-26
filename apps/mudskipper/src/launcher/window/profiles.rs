@@ -419,6 +419,9 @@ thread_local! {
     /// The card a test's presets are made for: a small one or not ([`small_card`]).
     #[cfg(test)]
     static SMALL_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A card of 16 GB or more or not ([`large_card`]).
+    #[cfg(test)]
+    static LARGE_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this PC's card has under 10.5 GB (10,752 MB, the launcher's line for a small card).
@@ -430,6 +433,30 @@ fn small_card() -> bool {
     #[cfg(not(test))]
     {
         crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752)
+    }
+}
+
+/// Whether this PC's card has 16 GB or more (15,000 MB: such a card reports a little under
+/// 16 GiB).
+fn large_card() -> bool {
+    #[cfg(test)]
+    {
+        LARGE_FOR_TEST.get()
+    }
+    #[cfg(not(test))]
+    {
+        crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 >= 15_000)
+    }
+}
+
+/// The sun's shadow maps at Ultra where the card has the memory for them. (2026-12-26, a player:
+/// "the shadows here like build as i drive or move as i drive": the step from the first map to
+/// the next, coarser one, which travels ahead of the car. At High the shadow's edge past it is
+/// smeared and streaky, at Ultra it is sharp. Measured on an RTX 5070 Ti: a tenth of a
+/// millisecond a frame and about 550 MB of card memory, which a full 12 GB card does not have.)
+fn fine_sun_shadows(c: &mut Choices) {
+    if large_card() {
+        set(c, &pro_key("directional_shadow_quality"), "ultra");
     }
 }
 
@@ -537,10 +564,13 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
                 c.rt_level = HIGH_RT;
             }
             set(c, &pro_key("rt_directional_shadows"), "");
+            fine_sun_shadows(c);
         }
         ULTRA => {
             more_better::choose(c, ultra_graphics());
             c.fsr = QUALITY;
+            // (A level of the launcher's goes before the preset's own: `cmac::hand_preset`.)
+            fine_sun_shadows(c);
         }
         // (No other: Custom is the settings as they are, [`put`].)
         _ => debug_assert!(false, "no preset {index}"),
@@ -2249,6 +2279,31 @@ mod tests {
         let chosen = cmac::experimental::chosen(&c.extra);
         for (key, value) in POTATO_LEVELS {
             assert!(chosen.iter().any(|(k, v)| *k == key && v == value), "{key}={value}");
+        }
+    }
+
+    /// 2026-12-26: the sun's shadow maps at Ultra in Quality and Best picture on a card of 16 GB
+    /// or more, and in no other preset or on a smaller card.
+    #[test]
+    fn a_large_card_gets_the_suns_finest_shadow_maps() {
+        let key = pro_key("directional_shadow_quality");
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for large in [false, true] {
+                LARGE_FOR_TEST.set(large);
+                for n in [POTATO, LOW, MEDIUM, HIGH, ULTRA] {
+                    let mut c = layered(maker);
+                    preset(&mut c, n);
+                    let fine = large && (n == HIGH || n == ULTRA);
+                    assert_eq!(extra(&c, &key) == Some("ultra"), fine, "{maker:?} {n} large {large}");
+                    if n == HIGH {
+                        assert!(pro_active(&c), "{maker:?}: still the console it plays as");
+                    }
+                    // Taken off again with the preset.
+                    preset(&mut c, MEDIUM);
+                    assert_eq!(extra(&c, &key), None, "{maker:?} {n} large {large}");
+                }
+            }
+            LARGE_FOR_TEST.set(false);
         }
     }
 
