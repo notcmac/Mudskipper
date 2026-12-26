@@ -157,15 +157,19 @@ pub(crate) fn title_seen(forward: bool) {
 /// A title PIX `SetMarker` (`begin` false) or `BeginEvent` (true) about to go to the host list
 /// (`HostList::pix_set_marker` / `pix_begin_event`). With [`Plan::ansi`] it is sent here as ANSI
 /// and this says true: the caller then sends no UTF-16 copy. Else false, and the caller sends it
-/// as before.
+/// as before. Takes the host list's `Rec` itself, not the list: its `Deref` is a command (it
+/// counts one for the barrier cut's window and the query segments and lets held commands out),
+/// so it runs here only on the ANSI path, once, where the old call ran it; off, the caller's own
+/// statement is the only use and nothing it counts moves (review fix, 2026-12-26).
 #[allow(dead_code)] // (Until the registry applies the hooks.)
 #[inline]
-pub(crate) fn title_to_host(list: &ID3D12GraphicsCommandList, begin: bool, name: &str) -> bool {
+pub(crate) fn title_to_host(rec: &crate::rec::Rec, begin: bool, name: &str) -> bool {
     TO_HOST.add(1);
     if !plan().ansi {
         return false;
     }
     noted();
+    let list: &ID3D12GraphicsCommandList = rec;
     let text = ansi(name);
     // SAFETY: an open list; the runtime copies the bytes on record.
     unsafe {
