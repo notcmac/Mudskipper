@@ -697,6 +697,9 @@ fn free(m: &mut Mips, handle: u64) {
     slot.generation = slot.generation.wrapping_add(1).max(1);
     m.free.push_back(index);
     crate::texevents::handle_released(handle);
+    // The speed plan's colour ramp cache (sc-everything-10): its answers are old now. Writes
+    // only with CMAC_AMD_RAMP_FAST set.
+    crate::amd_speed::mips::ramp::bump();
 }
 
 /// The in-place handle's level set becomes the levels from `first` on
