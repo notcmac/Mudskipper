@@ -975,6 +975,9 @@ struct Pending {
     list: Vec<(usize, usize)>,
     set: crate::host::FastSet<(usize, usize)>,
     closed: crate::host::FastSet<(usize, usize)>,
+    /// sc-memory-06 (`CMAC_AMD_PENDING_COVER`, AMD only): `[lowest start, highest end)` of
+    /// `list`, kept only while the switch is on.
+    cover: crate::amd_speed::memory_shadow::Cover,
 }
 
 impl Pending {
@@ -984,20 +987,32 @@ impl Pending {
 
     fn push(&mut self, range: (usize, usize)) {
         if self.set.insert(range) {
+            self.cover.push(self.list.is_empty(), range);
             self.list.push(range);
         }
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&(usize, usize)) -> bool) {
         let (set, closed) = (&mut self.set, &mut self.closed);
+        let mut again = self.cover.again();
         self.list.retain(|r| {
             let kept = keep(r);
             if !kept {
                 set.remove(r);
                 closed.remove(r);
+            } else if let Some(again) = again.as_mut() {
+                again.add(*r);
             }
             kept
         });
+        self.cover.set(again);
+    }
+
+    /// Whether the ranges must be walked for those meeting `[from, to)`: always while
+    /// `CMAC_AMD_PENDING_COVER` is off (and on every other card), as before; on, only when the
+    /// cover meets it (every range that meets it lies inside the cover). Counted (W0).
+    fn walk(&self, from: usize, to: usize) -> bool {
+        crate::amd_speed::memory_shadow::pending_walk(self.list.len(), || self.cover.meets(from, to))
     }
 
     /// Whether `range` is declared only as closed ([`Shadow::closing`]).
@@ -3465,6 +3480,8 @@ impl Shadow {
             SNAP_STATS[0].fetch_add(1, Ordering::Relaxed);
             SNAP_STATS[1].fetch_add(pending.len() as u64, Ordering::Relaxed);
         }
+        // sc-memory-06: SNAP_STATS[0]/[1] in any build (W0 counters on an AMD card only).
+        crate::amd_speed::memory_shadow::pending_writing(pending.len());
         // Counted for this submission (once), whether or not an earlier one
         // still holds the range (the copy-back runs on its own thread).
         {
@@ -3493,7 +3510,9 @@ impl Shadow {
         // just after the range's refresh (a part declared earlier has not
         // been refreshed since, and keeps the bytes taken then).
         let mut parts = vec![self.inside(address, len)];
-        for &(a, e) in pending.iter() {
+        // sc-memory-06 (`CMAC_AMD_PENDING_COVER`): none to walk when no declared range can meet it.
+        let declared: &[(usize, usize)] = if pending.walk(range.0, range.1) { &pending[..] } else { &[] };
+        for &(a, e) in declared {
             // (Most declared ranges lie elsewhere in the copy. A closed
             // range has no bytes in the snapshot.)
             if e <= address || a >= address + len || (a, e) == range || pending.closed(&(a, e)) {
@@ -3775,14 +3794,8 @@ impl Shadow {
         if from >= to {
             return None;
         }
-        let busy: Vec<(usize, usize)> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|&&(a, e)| a < to && e > from)
-            .map(|&(a, e)| (a.max(from), e.min(to)))
-            .collect();
+        // The same walk as `busy` (sc-memory-06's cover there).
+        let busy = self.busy(from, to);
         if busy.is_empty() {
             return None;
         }
@@ -3828,7 +3841,9 @@ impl Shadow {
         // that reads them is itself done on the card behind it.
         let busy: Vec<(usize, usize)> = {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending
+            // sc-memory-06 (`CMAC_AMD_PENDING_COVER`): no walk when no range can meet it.
+            let declared: &[(usize, usize)] = if pending.walk(from, to) { &pending[..] } else { &[] };
+            declared
                 .iter()
                 .filter(|&&(a, e)| a < to && e > from && !pending.closed(&(a, e)))
                 .map(|&(a, e)| (a.max(from), e.min(to)))
@@ -3953,14 +3968,16 @@ impl Shadow {
         if from >= to {
             return 0;
         }
-        let mut busy: Vec<(usize, usize)> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // sc-memory-06 (`CMAC_AMD_PENDING_COVER`): no walk when no range can meet it.
+        let declared: &[(usize, usize)] = if pending.walk(from, to) { &pending[..] } else { &[] };
+        let mut busy: Vec<(usize, usize)> = declared
             .iter()
             .copied()
             .filter(|&(a, e)| a < to && e > from)
             .collect();
+        // Let go here, as before (the refreshes below take no `pending` lock with it held).
+        drop(pending);
         // Diagnostics: the bytes left alone under shader writes
         // (`crate::askwhy`).
         #[cfg(feature = "diagnostics")]
@@ -4589,9 +4606,10 @@ impl Shadow {
     /// writing, cut to title memory `[from, to)`: what a refresh leaves
     /// alone, as [`Shadow::update`] does.
     fn busy(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // sc-memory-06 (`CMAC_AMD_PENDING_COVER`): no walk when no range can meet it.
+        let declared: &[(usize, usize)] = if pending.walk(from, to) { &pending[..] } else { &[] };
+        declared
             .iter()
             .filter(|&&(a, e)| a < to && e > from)
             .map(|&(a, e)| (a.max(from), e.min(to)))

@@ -6,7 +6,7 @@
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
 //! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02), 828 `amd.placed_extent`
 //! (sc-memory-01), 829 `amd.readback_hash` (sc-memory-11), 830 `amd.probe_early_stop`
-//! (sc-memory-07).
+//! (sc-memory-07), 831 `amd.pending_cover` (sc-memory-06).
 
 use super::w0::Counter;
 
@@ -425,6 +425,127 @@ fn note_probe_early_stop(frames: f64) {
     super::event(CODE_PROBE_EARLY_STOP, aux, [misses, miss_bytes, stopped, us]);
 }
 
+/// sc-memory-06 (2026-12-26): a copy's ranges shaders may be writing (`crate::shadow`'s
+/// `Pending`) keep a cover, `[lowest start, highest end)` of them all. A refresh (`update`), its
+/// staleness ask (`stale_why`), the merge under writes (`merge_under_writes`), the exact take
+/// (`busy`) and a new declaration (`writing`) walk every range to find those meeting their
+/// stretch; with the switch on they skip the walk when the cover does not meet it. Every range
+/// that meets the stretch lies inside the cover, so a skipped walk would have found none: the
+/// ranges found, their order, and the snapshot parts are the same. Off (and on every other card),
+/// no cover is kept and every walk runs, as before.
+pub static PENDING_COVER: super::Switch = super::Switch::new("CMAC_AMD_PENDING_COVER");
+
+/// Black-box code of the pending-cover line: words asks (walks asked for), skipped walks, the
+/// average ranges a walk had (x100), the average ranges at a `writing` call (x100, the
+/// diagnostics build's `SNAP_STATS[1] / SNAP_STATS[0]`); aux the frames.
+pub const CODE_PENDING_COVER: u16 = 831;
+
+/// Walks asked for, skipped by the cover, and the ranges the copies held at each (W0 counters;
+/// counted with the switch off too: step 1 of the row).
+static PC_ASKS: Counter = Counter::new();
+static PC_SKIPPED: Counter = Counter::new();
+static PC_RANGES: Counter = Counter::new();
+/// `writing` calls and the ranges held at each (`SNAP_STATS[0]` and `[1]`, in any build).
+static PC_WRITES: Counter = Counter::new();
+static PC_WRITE_RANGES: Counter = Counter::new();
+
+/// The cover of a copy's pending ranges: kept only while [`PENDING_COVER`] was on when the
+/// list's first range came (fixed once the host device is made); not kept, it meets everything.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cover {
+    kept: bool,
+    lo: usize,
+    hi: usize,
+}
+
+impl Cover {
+    /// `range` joins the list; `first`: the list was empty.
+    pub(crate) fn push(&mut self, first: bool, range: (usize, usize)) {
+        if first {
+            self.start(PENDING_COVER.on(), range);
+        } else if self.kept {
+            self.add(range);
+        }
+    }
+
+    fn start(&mut self, on: bool, range: (usize, usize)) {
+        *self = Self { kept: on, lo: range.0, hi: range.1 };
+    }
+
+    /// Widened to hold `range`.
+    pub(crate) fn add(&mut self, range: (usize, usize)) {
+        self.lo = self.lo.min(range.0);
+        self.hi = self.hi.max(range.1);
+    }
+
+    /// An empty cover to rebuild from the ranges kept by a `retain`, while kept (else `None`:
+    /// nothing to do in the walk, as before).
+    pub(crate) fn again(&self) -> Option<Self> {
+        self.kept.then_some(Self { kept: true, lo: usize::MAX, hi: 0 })
+    }
+
+    /// The rebuilt cover, if one was ([`Self::again`]).
+    pub(crate) fn set(&mut self, again: Option<Self>) {
+        if let Some(again) = again {
+            *self = again;
+        }
+    }
+
+    /// Whether a range of the list may meet `[from, to)` (`a < to && e > from`, the walks'
+    /// test): always when not kept.
+    pub(crate) fn meets(&self, from: usize, to: usize) -> bool {
+        !self.kept || (self.lo < to && self.hi > from)
+    }
+}
+
+/// Whether a walk of `ranges` ranges for those meeting a stretch runs: always with
+/// [`PENDING_COVER`] off, as before; on, as `meets` (the cover) says.
+pub(crate) fn pending_walk(ranges: usize, meets: impl FnOnce() -> bool) -> bool {
+    walk_for(PENDING_COVER.on(), super::w0::on(), ranges, meets)
+}
+
+fn walk_for(on: bool, count: bool, ranges: usize, meets: impl FnOnce() -> bool) -> bool {
+    let walk = !on || meets();
+    if count {
+        PC_ASKS.add_if(true, 1);
+        PC_RANGES.add_if(true, ranges as u64);
+        PC_SKIPPED.add_if(!walk, 1);
+    }
+    walk
+}
+
+/// A `writing` call finding `ranges` ranges in the copy (W0 counters only).
+pub(crate) fn pending_writing(ranges: usize) {
+    if super::w0::on() {
+        PC_WRITES.add_if(true, 1);
+        PC_WRITE_RANGES.add_if(true, ranges as u64);
+    }
+}
+
+/// The pending-cover line ("pending cover: asks A, skipped walks S, avg pending P") and its
+/// black-box event, while the W0 counters are on; nothing otherwise.
+fn note_pending_cover(frames: f64) {
+    if !super::w0::on() {
+        return;
+    }
+    let (asks, skipped, ranges) = (PC_ASKS.take(), PC_SKIPPED.take(), PC_RANGES.take());
+    let (writes, write_ranges) = (PC_WRITES.take(), PC_WRITE_RANGES.take());
+    let avg = (ranges * 100).checked_div(asks).unwrap_or(0);
+    let avg_writing = (write_ranges * 100).checked_div(writes).unwrap_or(0);
+    let frames_n = frames.max(0.0) as u64;
+    let cover = if PENDING_COVER.on() { "on" } else { "off" };
+    tracing::info!(
+        target: "amd.pending_cover",
+        "pending cover: asks {asks}, skipped walks {skipped}, avg pending {}.{:02} (writing calls {writes}, avg pending at writing {}.{:02}) ({frames_n} frames, cover {cover})",
+        avg / 100,
+        avg % 100,
+        avg_writing / 100,
+        avg_writing % 100
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_PENDING_COVER, aux, [asks, skipped, avg, avg_writing]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
@@ -434,6 +555,7 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_placed_extent(frames);
     note_readback_hash(frames);
     note_probe_early_stop(frames);
+    note_pending_cover(frames);
 }
 
 #[cfg(test)]
@@ -623,5 +745,132 @@ mod tests {
             });
         }
         assert_eq!(PROBE_MISSES.get() + PROBE_MISS_BYTES.get() + PROBE_STOPPED.get() + PROBE_US.get(), 0);
+    }
+
+    #[test]
+    fn pending_cover_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card; no cover kept, every walk runs, nothing counted.
+        for amd in [false, true] {
+            test_card(amd, || {
+                assert!(!PENDING_COVER.on());
+                let mut c = Cover::default();
+                c.push(true, (100, 200));
+                c.push(false, (300, 400));
+                assert!(!c.kept, "off: no cover kept");
+                assert!(c.again().is_none());
+                assert!(c.meets(0, 1), "off: meets everything, so every walk runs");
+                assert!(pending_walk(5, || unreachable!("off: the cover is never asked")));
+                pending_writing(5);
+                note_pending_cover(60.0);
+            });
+        }
+        assert!(walk_for(false, false, 3, || false), "off: walked, as before");
+        assert_eq!(PC_ASKS.get() + PC_SKIPPED.get() + PC_RANGES.get() + PC_WRITES.get() + PC_WRITE_RANGES.get(), 0);
+    }
+
+    /// `writing`'s snapshot parts of `range`: `range` less every other declared range met.
+    fn parts(declared: &[(usize, usize)], range: (usize, usize)) -> Vec<(usize, usize)> {
+        let mut parts = vec![range];
+        for &(a, e) in declared {
+            if e <= range.0 || a >= range.1 || (a, e) == range {
+                continue;
+            }
+            let mut rest = Vec::new();
+            for (from, to) in parts {
+                if e <= from || a >= to {
+                    rest.push((from, to));
+                    continue;
+                }
+                if from < a {
+                    rest.push((from, a));
+                }
+                if e < to {
+                    rest.push((e, to));
+                }
+            }
+            parts = rest;
+        }
+        parts
+    }
+
+    #[test]
+    fn pending_cover_finds_the_same_ranges() {
+        // Random declarations, releases and asks, as `Pending` does them: the walks the cover
+        // skips find nothing, so the ranges found and the parts are the old ones, in order.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as usize
+        };
+        let (mut skipped, mut asked) = (0, 0);
+        for _ in 0..200 {
+            let mut list: Vec<(usize, usize)> = Vec::new();
+            let mut cover = Cover::default();
+            for _ in 0..60 {
+                match next(4) {
+                    0 | 1 => {
+                        let a = next(1 << 16);
+                        let range = (a, a + next(4096));
+                        if !list.contains(&range) {
+                            if list.is_empty() {
+                                cover.start(true, range);
+                            } else {
+                                cover.add(range);
+                            }
+                            list.push(range);
+                        }
+                    }
+                    2 => {
+                        let cut = next(1 << 16);
+                        let mut again = cover.again();
+                        list.retain(|r| {
+                            let kept = r.0 < cut;
+                            if kept && let Some(again) = again.as_mut() {
+                                again.add(*r);
+                            }
+                            kept
+                        });
+                        cover.set(again);
+                    }
+                    _ => {}
+                }
+                let a = next(1 << 17);
+                let (from, to) = (a, a + 1 + next(8192));
+                let old: Vec<_> = list.iter().filter(|&&(a, e)| a < to && e > from).copied().collect();
+                asked += 1;
+                let walk = walk_for(true, false, list.len(), || cover.meets(from, to));
+                let declared: &[(usize, usize)] = if walk { &list } else { &[] };
+                let new: Vec<_> = declared.iter().filter(|&&(a, e)| a < to && e > from).copied().collect();
+                assert_eq!(new, old, "the same ranges, in the same order");
+                assert_eq!(parts(declared, (from, to)), parts(&list, (from, to)), "the same parts");
+                if !walk {
+                    skipped += 1;
+                }
+                for &(a, e) in &list {
+                    assert!(cover.lo <= a && cover.hi >= e, "every range inside the cover");
+                }
+            }
+        }
+        assert!(skipped > 0 && skipped < asked, "both paths taken ({skipped} of {asked})");
+    }
+
+    #[test]
+    fn pending_cover_meets_like_the_walk() {
+        // An empty range (a, a) meets as the walks' test says, at its single point.
+        let mut c = Cover::default();
+        c.start(true, (50, 50));
+        assert!(c.meets(40, 60));
+        assert!(!c.meets(50, 60), "the walk's test: 50 > 50 is false");
+        assert!(!c.meets(40, 50));
+        c.add((100, 120));
+        assert!(c.meets(60, 101));
+        assert!(!c.meets(120, 130));
+        // Emptied by a retain: meets nothing (there is nothing to find).
+        let again = c.again();
+        c.set(again);
+        assert!(!c.meets(0, usize::MAX));
     }
 }
