@@ -150,9 +150,16 @@ pub fn budget_copy_for(on: bool, stock: u64) -> u64 {
     if on { stock.max(((TAG_WORD0 + TAG_WORDS) * 4) as u64) } else { stock }
 }
 
-/// `crate::host`'s `card_budget_out`: the bytes to copy back (`stock` off).
+/// The bytes to copy back, with p12-g2's words (`super::empty`) too while `empty_on`. Pure.
+pub fn budget_copy_with(tags: bool, empty_on: bool, stock: u64) -> u64 {
+    let b = budget_copy_for(tags, stock);
+    if empty_on { b.max(super::empty::END_BYTES) } else { b }
+}
+
+/// `crate::host`'s `card_budget_out`: the bytes to copy back (`stock` off). With
+/// `CMAC_AMD_W0_COUNTERS` on an AMD card, p12-g2's words too, in every build.
 pub fn budget_copy_bytes(stock: u64) -> u64 {
-    budget_copy_for(tags_on(), stock)
+    budget_copy_with(tags_on(), super::super::w0::on(), stock)
 }
 
 /// The zeroing of the gathers' words of the card's copy of the budget at `at` while `on`
@@ -166,9 +173,24 @@ pub fn tag_zeros_for(on: bool, at: u64) -> Option<[D3D12_WRITEBUFFERIMMEDIATE_PA
     })
 }
 
-/// `crate::host`'s `zero_card_budget`: the gathers' words to zero too, `None` off.
-pub fn tag_zeros(at: u64) -> Option<[D3D12_WRITEBUFFERIMMEDIATE_PARAMETER; TAG_WORDS]> {
-    tag_zeros_for(tags_on(), at)
+/// The words to zero at `at`: the gathers' while `tags`, p12-g2's (`super::empty`) while
+/// `empty_on`; `None` with neither. Pure.
+pub fn zeros_with(tags: bool, empty_on: bool, at: u64) -> Option<Vec<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER>> {
+    let mut z: Vec<_> = tag_zeros_for(tags, at).map(Vec::from).unwrap_or_default();
+    if empty_on {
+        let w0 = super::empty::WORD0;
+        z.extend(
+            (0..super::empty::WORDS)
+                .map(|k| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: at + ((w0 + k) * 4) as u64, Value: 0 }),
+        );
+    }
+    (!z.is_empty()).then_some(z)
+}
+
+/// `crate::host`'s `zero_card_budget`: the gathers' words (diagnostics) and p12-g2's (every
+/// build) to zero too, `None` off.
+pub fn tag_zeros(at: u64) -> Option<Vec<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER>> {
+    zeros_with(tags_on(), super::super::w0::on(), at)
 }
 
 /// Since the last window: each gather's dispatches, groups, dispatches with no group, the most
@@ -202,12 +224,15 @@ pub fn take_words_for(on: bool, words: &mut [u32]) {
 /// `words` points to the list's 256-byte mapped budget (64 words), which nothing else touches
 /// while this runs (its read before the list runs again).
 pub unsafe fn take_tag_words(words: *mut u32) {
-    if !tags_on() {
+    let (tags, empty_on) = (tags_on(), super::super::w0::on());
+    if !tags && !empty_on {
         return;
     }
     // SAFETY: the caller's: 64 live words of the list's own.
     let words = unsafe { std::slice::from_raw_parts_mut(words, 64) };
-    take_words_for(true, words);
+    take_words_for(tags, words);
+    // p12-g2's words (`super::empty`), in every build.
+    super::empty::take_words_for(empty_on, words);
 }
 
 /// A window's counts of one gather.
@@ -325,6 +350,20 @@ mod tests {
         assert!(source.contains("uint w = 10u + (tag_slot - 1u) * 4u;"));
         assert_eq!(check_source("none"), None);
         assert_eq!(check_source(&format!("{ANCHOR}{ANCHOR}")), None);
+    }
+
+    #[test]
+    fn p12_g2_words_ride_the_budget_hooks() {
+        assert_eq!(budget_copy_with(false, false, 40), 40, "off: the stock bytes");
+        assert_eq!(budget_copy_with(false, true, 40), 104);
+        assert_eq!(budget_copy_with(true, true, 40), 104);
+        assert_eq!(budget_copy_with(true, false, 40), 72);
+        assert!(zeros_with(false, false, 0x1000).is_none(), "off: no command");
+        let z = zeros_with(false, true, 0x1000).unwrap();
+        assert_eq!(z.len(), 8);
+        assert_eq!(z[0].Dest, 0x1000 + 72);
+        assert_eq!(z[7].Dest, 0x1000 + 100);
+        assert_eq!(zeros_with(true, true, 0x1000).unwrap().len(), 16);
     }
 
     #[test]

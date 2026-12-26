@@ -45,6 +45,8 @@ use super::w0::Counter;
 
 // p12-s1: more area phases and the water gathers' group counts (its own doc).
 pub mod gathers;
+// p12-g2: indirect dispatches with no group, counted on the card (its own doc).
+pub mod empty;
 pub use gathers::{
     budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
 };

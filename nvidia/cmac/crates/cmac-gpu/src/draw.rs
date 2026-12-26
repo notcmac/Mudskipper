@@ -11012,8 +11012,19 @@ impl State {
             let checked = exempt.is_some() && crate::indirect::record_check(list, (&bounded, at), flags.check_tag);
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
-            // (A clamp or a check bound its own compute pipeline and root.)
-            if !unclamped || checked {
+            // (2026-12-26, p12-g2, `CMAC_AMD_W0_COUNTERS` on an AMD card: one group of ours counts
+            // the title's records that run no group. Off, and on any other card, nothing.)
+            let counted = kind == DISPATCH
+                && crate::amd_speed::w0::on()
+                && crate::indirect::empty_count(
+                    list,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                    self.pipeline,
+                );
+            // (A clamp, a check or a count bound its own compute pipeline and root.)
+            if !unclamped || checked || counted {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
             }
