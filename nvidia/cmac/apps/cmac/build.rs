@@ -758,6 +758,15 @@ fn replacements() {
         .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
             (out.join(shader_sources::AMD_REGS_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
         }))
+        // 2026-12-26 (speed plan sc-gpu-21). 6d7f once more with its views' reads merged into one
+        // waterfall each (`CMAC_AMD_6D7F_HEAP_MERGE`), into `amd-heap-6d7f/` and its `heap-2097152/`:
+        // only an AMD card with the switch on reads them; every other output stays what it was.
+        .chain((name == shader_sources::AMD_REGS_6D7F).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
+        }))
+        .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
+        }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
             (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))

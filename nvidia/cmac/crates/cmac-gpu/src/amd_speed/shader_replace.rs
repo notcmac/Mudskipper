@@ -213,3 +213,197 @@ mod rt_only_tests {
             && super::super::plan_code(EV_RT_REPLACE_TAKEN)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// sc-gpu-21 (F0116): `CMAC_AMD_6D7F_HEAP_MERGE`, 6d7f's heap-merge build. In the RaytraceVBuffer
+// replacement (`shaders/replace/6d7fe7745ab9c6d8.compute.hlsl`) each view a lane indexes by its own
+// heap index is read in one waterfall (a loop over the wave's first pending index) where AMD's
+// compiler made one waterfall, with its own descriptor load, for each read. The build
+// (`target/shader-replace/amd-heap-6d7f/`, the source with the define) is taken by
+// `crate::shader_replace` in place of the program's own, on an AMD card with the switch on.
+// Off by default; never read on another card, so an NVIDIA run's files and identity are as before.
+// ---------------------------------------------------------------------------------------------
+
+/// The switch (an on word: `1`, `on`, `true`, `yes`).
+pub const HEAP_MERGE_6D7F: &str = "CMAC_AMD_6D7F_HEAP_MERGE";
+
+/// RGA gfx1100 on the two builds (2026-12-26, the default 6d7f replacement and the define's
+/// build, both heaps): the waterfall loops (a back branch over a readfirstlane and a descriptor
+/// load) before and after. VGPRs 123 both; descriptor loads 147 -> 67.
+pub const HEAP_MERGE_WATERFALLS: (u32, u32) = (101, 21);
+
+/// Black-box code: the switch read on an AMD card with it set (once, when the replacement folder
+/// is read). aux = [`HeapMerge::code`]; p0 = the program's hash; p1 = taken (0/1); p2 = its wide
+/// heap's build taken too (0/1); p3 = `pack_u32x2(W, W')`, [`HEAP_MERGE_WATERFALLS`].
+pub const EV_HEAP_MERGE_6D7F: u16 = 774;
+
+/// What became of the heap-merge build (event 774's aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeapMerge {
+    /// The build is the program's now (and its wide heap's, where the program has one).
+    Taken,
+    /// No build in the folder (or none for the wide heap where the program has a wide build).
+    NoBuild,
+    /// The build's bindings or 16-bit types are not the program's.
+    Bindings,
+    /// The folder has no 6d7f replacement.
+    NoReplacement,
+    /// `CMAC_AMD_REGS_6D7F` is on too: its register-step build stays, one change at a time.
+    RegsOn,
+}
+
+impl HeapMerge {
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Taken => 1,
+            Self::NoBuild => 2,
+            Self::Bindings => 3,
+            Self::NoReplacement => 4,
+            Self::RegsOn => 5,
+        }
+    }
+}
+
+/// Whether the heap-merge build is wanted, the card and the switch given; the switch is read
+/// only on an AMD card (pure, for the tests).
+pub fn heap_merge_6d7f_for(amd: bool, asked: impl FnOnce() -> bool) -> bool {
+    amd && asked()
+}
+
+/// Whether this run takes 6d7f's heap-merge build: `CMAC_AMD_6D7F_HEAP_MERGE` on an AMD card.
+/// Off by default; on any other card the variable is not read. Read once, so the folder's
+/// identity and the files agree.
+pub fn heap_merge_6d7f() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| heap_merge_6d7f_for(super::amd(), || super::switch(HEAP_MERGE_6D7F)))
+}
+
+/// The log line the plan row names (`amd.replacement` + "6d7f heap merge: on, waterfalls W -> W'").
+pub fn heap_merge_line(why: HeapMerge, wide: bool) -> String {
+    let (w, w2) = HEAP_MERGE_WATERFALLS;
+    match why {
+        HeapMerge::Taken => format!(
+            "6d7f heap merge: on, waterfalls {w} -> {w2} (RGA gfx1100; amd-heap-6d7f{})",
+            if wide { ", both heaps" } else { "" }
+        ),
+        why => format!("6d7f heap merge: asked, not used ({why:?}), waterfalls {w}"),
+    }
+}
+
+/// Says what became of the build: once in the log, as the black box's meta
+/// `amd.replacement.6d7f` (its own key, so sc-gpu-06's `amd.replacement` line stays) and as event
+/// 774. Called by `crate::shader_replace` only when [`heap_merge_6d7f`] is on.
+pub fn note_heap_merge(program: &str, why: HeapMerge, wide: bool) {
+    let line = heap_merge_line(why, wide);
+    if why == HeapMerge::Taken {
+        tracing::info!(program, wide, "{line} ({HEAP_MERGE_6D7F}, AMD only; the same reads and values)");
+    } else {
+        tracing::warn!(program, ?why, "{line} ({HEAP_MERGE_6D7F}, AMD only; the program's own build runs)");
+    }
+    mudskipper_blackbox::set_meta("amd.replacement.6d7f", &line);
+    let (w, w2) = HEAP_MERGE_WATERFALLS;
+    super::event(
+        EV_HEAP_MERGE_6D7F,
+        why.code(),
+        [
+            hash_word(program),
+            u64::from(why == HeapMerge::Taken),
+            u64::from(wide),
+            mudskipper_blackbox::payload::pack_u32x2(u64::from(w), u64::from(w2)),
+        ],
+    );
+}
+
+#[cfg(test)]
+mod heap_merge_tests {
+    use super::*;
+
+    fn source() -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace/6d7fe7745ab9c6d8.compute.hlsl"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn heap_merge_is_amd_only_and_off_by_default() {
+        // Another card: never on, and the variable is not even read.
+        assert!(!heap_merge_6d7f_for(false, || panic!("not read off AMD")));
+        assert!(!heap_merge_6d7f_for(true, || false));
+        assert!(heap_merge_6d7f_for(true, || true));
+        // As a test card that is not AMD's, the cached switch says off whatever is set.
+        super::super::test_card(false, || assert!(!super::super::switch(HEAP_MERGE_6D7F)));
+        assert!(super::super::plan_code(EV_HEAP_MERGE_6D7F) && (772..=779).contains(&EV_HEAP_MERGE_6D7F));
+        let codes: Vec<u16> = [HeapMerge::Taken, HeapMerge::NoBuild, HeapMerge::Bindings, HeapMerge::NoReplacement, HeapMerge::RegsOn]
+            .map(HeapMerge::code)
+            .to_vec();
+        assert_eq!(codes, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn heap_merge_line_is_the_plan_s() {
+        assert_eq!(
+            heap_merge_line(HeapMerge::Taken, true),
+            "6d7f heap merge: on, waterfalls 101 -> 21 (RGA gfx1100; amd-heap-6d7f, both heaps)"
+        );
+        assert!(heap_merge_line(HeapMerge::RegsOn, false).starts_with("6d7f heap merge: asked, not used (RegsOn)"));
+    }
+
+    // The default build (NVIDIA's and every card's without the switch) compiles the old lines: each
+    // region is `#ifdef` (the merge) / `#else` (the old lines, the compiler's waterfalls) / `#endif`,
+    // none nested, and the old lines hold no wave read; the merged part reads its view only through
+    // the wave's index. (dxc on the edited file without the define gives the old file's bytes, both
+    // heaps and with CMAC_AMD_REGS_6D7F or CMAC_RT_COUNTS, measured 2026-12-26; the app's test
+    // `the_build_writes_6d7f_s_heap_merge_builds_beside_its_own` checks the build's outputs.)
+    #[test]
+    fn heap_merge_regions_keep_the_old_lines_as_the_default() {
+        let text = source();
+        let open = format!("#ifdef {HEAP_MERGE_6D7F}");
+        let (mut regions, mut state) = (0, 0);
+        let (mut merged, mut old) = (String::new(), String::new());
+        for line in text.lines() {
+            match (state, line) {
+                (0, l) if l == open => {
+                    state = 1;
+                    regions += 1;
+                    merged.clear();
+                    old.clear();
+                }
+                (1, "#else") => state = 2,
+                (2, "#endif") => {
+                    assert_eq!(merged.matches("WaveReadLaneFirst(").count(), 1, "region {regions}");
+                    assert_eq!(merged.matches("break;").count(), 1, "region {regions}");
+                    assert!(!merged.contains("NonUniformResourceIndex"), "region {regions}");
+                    assert!(old.contains("NonUniformResourceIndex"), "region {regions}");
+                    assert!(!old.contains("WaveReadLaneFirst") && !old.contains("break;"), "region {regions}");
+                    state = 0;
+                }
+                (1 | 2, l) => {
+                    assert!(!l.trim_start().starts_with('#'), "nested directive in region {regions}: {l}");
+                    let part = if state == 1 { &mut merged } else { &mut old };
+                    part.push_str(l);
+                    part.push('\n');
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(state, 0);
+        assert_eq!(regions, 21);
+        // Outside the regions no lane-indexed view read is left for the define to merge.
+        let outside: usize = {
+            let mut n = 0;
+            let mut inside = false;
+            for l in text.lines() {
+                if l == open {
+                    inside = true;
+                } else if l == "#endif" && inside {
+                    inside = false;
+                } else if !inside && !l.trim_start().starts_with("//") {
+                    n += l.matches("NonUniformResourceIndex").count();
+                }
+            }
+            n
+        };
+        assert_eq!(outside, 0);
+    }
+}

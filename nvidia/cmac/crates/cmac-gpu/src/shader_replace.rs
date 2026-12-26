@@ -784,6 +784,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if amd_regs_6d7f() {
         hash.update(b"amd-regs-6d7f-v1");
     }
+    // (2026-12-26, sc-gpu-21: and 6d7f's heap-merge build, an AMD card with
+    // CMAC_AMD_6D7F_HEAP_MERGE; likewise only then.)
+    if crate::amd_speed::shader_replace::heap_merge_6d7f() {
+        hash.update(b"amd-heap-6d7f-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -887,6 +892,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_LEAN_DIR, AMD_LEAN_WIDE_DIR].into_iter().filter(|_| !amd_lean().is_empty()))
     // 2026-12-25. 6d7f's register-step builds, likewise only where they are read.
     .chain([AMD_REGS_6D7F_DIR, AMD_REGS_6D7F_WIDE_DIR].into_iter().filter(|_| amd_regs_6d7f()))
+    // 2026-12-26 (sc-gpu-21). 6d7f's heap-merge builds, likewise only where they are read.
+    .chain([AMD_HEAP_6D7F_DIR, AMD_HEAP_6D7F_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::heap_merge_6d7f()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -1789,6 +1796,53 @@ fn take_amd_regs_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), Fi
     }
 }
 
+/// 2026-12-26 (speed plan sc-gpu-21). The AMD heap-merge build of the RaytraceVBuffer replacement
+/// (`apps/cmac/build.rs`, the source with `CMAC_AMD_6D7F_HEAP_MERGE`, without the register step),
+/// and its wide heap's: each view a lane indexes by its own heap index read in one waterfall, the
+/// same reads and values (`crate::amd_speed::shader_replace`). RGA gfx1100: 101 -> 21 waterfall
+/// loops, 123 VGPRs both.
+const AMD_HEAP_6D7F_DIR: &str = "amd-heap-6d7f";
+const AMD_HEAP_6D7F_WIDE_DIR: &str = "amd-heap-6d7f/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_6D7F_HEAP_MERGE` ([`crate::amd_speed::shader_replace::heap_merge_6d7f`]):
+/// [`AMD_REGS_6D7F`]'s file takes its heap-merge build from [`AMD_HEAP_6D7F_DIR`] (its wide heap's
+/// from [`AMD_HEAP_6D7F_WIDE_DIR`]), by the register step's rules ([`amd_regs_choice`]); the other
+/// variant builds are dropped and the promoted form kept, as there. Not with `CMAC_AMD_REGS_6D7F`
+/// on (one change at a time: that build stays). Off: nothing is read, logged or recorded.
+fn take_amd_heap_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{HeapMerge, heap_merge_6d7f, note_heap_merge};
+    if !heap_merge_6d7f() {
+        return;
+    }
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    let why = match files.get_mut(&(AMD_REGS_6D7F.to_owned(), "compute")) {
+        _ if amd_regs_6d7f() => HeapMerge::RegsOn,
+        None => HeapMerge::NoReplacement,
+        Some(file) => {
+            let merged = load_variant(&dir.join(AMD_HEAP_6D7F_DIR).join(&name), file, "AMD heap-merge", refused);
+            let wide = file.wide.as_deref().map(|bw| {
+                load_variant(&dir.join(AMD_HEAP_6D7F_WIDE_DIR).join(&name), bw, "AMD heap-merge wide", refused)
+            });
+            let why = match amd_regs_choice(file, merged.as_ref(), wide.as_ref().map(Option::as_ref)) {
+                Regs6d7f::Taken => HeapMerge::Taken,
+                Regs6d7f::NoBuild => HeapMerge::NoBuild,
+                Regs6d7f::Bindings => HeapMerge::Bindings,
+                Regs6d7f::NoReplacement => HeapMerge::NoReplacement,
+            };
+            if why == HeapMerge::Taken {
+                let mut merged = merged.expect("checked");
+                merged.wide = wide.flatten().map(Box::new);
+                merged.promoted = file.promoted.take();
+                *file = merged;
+            }
+            why
+        }
+    };
+    let wide = why == HeapMerge::Taken
+        && files.get(&(AMD_REGS_6D7F.to_owned(), "compute")).is_some_and(|f| f.wide.is_some());
+    note_heap_merge(AMD_REGS_6D7F, why, wide);
+}
+
 // 2026-12-25. The register-step build: on an AMD card only, with the switch, never read off AMD;
 // the source keeps the step behind its define (so the program's own builds are what they were).
 #[cfg(test)]
@@ -1860,6 +1914,38 @@ fn amd_regs_6d7f_builds_load_beside_the_program_s_own() {
         assert_eq!(refused, 0);
         assert!(amd_regs_matches(&base, &r));
         assert_ne!(r.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). The build's heap-merge builds, both heaps, load beside the program's
+// own: the same bindings and 16-bit types (so `take_amd_heap_6d7f` takes them), other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_heap_6d7f_builds_load_beside_the_program_s_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    for (own, merged) in [
+        (root.clone(), root.join(AMD_HEAP_6D7F_DIR)),
+        (root.join("heap-2097152"), root.join(AMD_HEAP_6D7F_WIDE_DIR)),
+    ] {
+        let (_, base) = load(&own.join(&name)).unwrap();
+        let mut refused = 0;
+        let m = load_variant(&merged.join(&name), &base, "AMD heap-merge", &mut refused).expect("heap-merge build");
+        assert_eq!(refused, 0);
+        assert!(amd_regs_matches(&base, &m));
+        assert_ne!(m.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). Off (the default, and on every card that is not AMD's) the folder's
+// identity reads no heap-merge folder, so a warm manifest made before stays valid.
+#[cfg(test)]
+#[test]
+fn amd_heap_6d7f_off_leaves_the_identity_alone() {
+    assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f_for(false, || panic!("not read off AMD")));
+    if std::env::var_os(crate::amd_speed::shader_replace::HEAP_MERGE_6D7F).is_none() {
+        assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f());
     }
 }
 
@@ -2457,6 +2543,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_lean(dir, &mut files, &mut refused);
     // 2026-12-25. On an AMD card with CMAC_AMD_REGS_6D7F, 6d7f's register-step build ([`AMD_REGS_6D7F_DIR`]).
     take_amd_regs_6d7f(dir, &mut files, &mut refused);
+    // 2026-12-26 (sc-gpu-21). On an AMD card with CMAC_AMD_6D7F_HEAP_MERGE, 6d7f's heap-merge build ([`AMD_HEAP_6D7F_DIR`]).
+    take_amd_heap_6d7f(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

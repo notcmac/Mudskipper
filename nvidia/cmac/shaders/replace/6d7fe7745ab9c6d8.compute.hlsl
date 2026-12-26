@@ -123,6 +123,16 @@
 // second site of a pair runs only when the first missed, so the values are the same on every path; AMD's
 // compiler no longer holds the constants through the candidate loops (gfx1100: 123 -> 113 VGPRs).
 // Without the define the file is what it was.
+// 2026-12-26, CMAC_AMD_6D7F_HEAP_MERGE (an AMD build only, amd-heap-6d7f/; speed plan sc-gpu-21): each
+// view the lanes index by their own heap index (the record views of the six alpha-test bodies and of the
+// final hit, 13; the hit's two typed buffers, 2; the lane's texture, 6) is read in one waterfall: a loop
+// over the wave's first pending index (WaveReadLaneFirst) whose lanes with that index make all the view's
+// reads, through one handle, and leave. AMD's compiler made one waterfall, with its own descriptor load,
+// for each read (gfx1100: 101 such loops; 21 with the define, 123 VGPRs both). The same reads with the same
+// offsets and bounds (each dword's shifted_by and min kept, no Load2); the record's +124 word read once
+// where three sibling branches each read it; the float operations the same, only moved (dxc's order). The
+// view's shift is read with the wave's index, the same value in the lanes that read. Without the define
+// the file is what it was (the regions' #else parts are the old lines).
 // 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
 // view_heap_layout.hlsli constants kept):
 // - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
@@ -1282,6 +1292,48 @@ void comp_main()
                                                                 precise float _15018 = 1.0f - _14472;
                                                                 precise float _15020 = _15018 - _14464;
                                                                 uint _15022 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_14851 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                uint _15025;
+                                                                uint sh_15022;
+                                                                float2 _15032;
+                                                                uint _15039;
+                                                                uint _15047;
+                                                                uint _15052;
+                                                                float2 _15059;
+                                                                uint _15072;
+                                                                uint _15074;
+                                                                uint _15081;
+                                                                uint _15088;
+                                                                uint _15092;
+                                                                uint _15099;
+                                                                uint _15106;
+                                                                uint _15117;
+                                                                // AMD heap merge: one waterfall for this view (srv_raw _15022), its reads in one pass
+                                                                [loop] for (;;)
+                                                                {
+                                                                    uint wf_15022 = WaveReadLaneFirst(_15022);
+                                                                    [branch] if (wf_15022 == _15022)
+                                                                    {
+                                                                        ByteAddressBuffer hm_15022 = heap_srv_raw(wf_15022);
+                                                                        _15025 = 0u >> 2u;
+                                                                        sh_15022 = view_shift(wf_15022);
+                                                                        _15032 = asfloat(uint2(hm_15022.Load<uint>(shifted_by(sh_15022, _15025 * 4 + 0)), hm_15022.Load<uint>(shifted_by(sh_15022, (_15025 + 1u) * 4 + 0))));
+                                                                        _15039 = ((asuint(_15032.x) << 4u) & 2097136u) | 12u;
+                                                                        _15047 = asuint(asfloat(hm_15022.Load<uint>(shifted_by(sh_15022, (min(((_15017 << 2u) + _15039), 2147483584u) >> 2u) * 4 + 0))));
+                                                                        _15052 = (12u + (32752u & (_15047 >> 17u))) >> 2u;
+                                                                        _15059 = asfloat(uint2(hm_15022.Load<uint>(shifted_by(sh_15022, _15052 * 4 + 0)), hm_15022.Load<uint>(shifted_by(sh_15022, (_15052 + 1u) * 4 + 0))));
+                                                                        _15072 = (_15039 + (asuint(_15032.y) << 2u)) + ((((asuint(_15059.x) << 2u) & 65536u) | (65535u & asuint(_15059.y))) << 1u);
+                                                                        _15074 = _15072 + (254u & (_15047 << 1u));
+                                                                        _15081 = asuint(asfloat(hm_15022.Load<uint>(shifted_by(sh_15022, (min((2147483644u & _15074), 2147483584u) >> 2u) * 4 + 0))));
+                                                                        _15088 = _15072 + (254u & (_15047 >> 6u));
+                                                                        _15092 = (_14707 && (_14708 && (1u == (1u & (_15074 >> 1u))))) ? (_15081 >> 16u) : (65535u & _15081);
+                                                                        _15099 = asuint(asfloat(hm_15022.Load<uint>(shifted_by(sh_15022, (min((2147483644u & _15088), 2147483584u) >> 2u) * 4 + 0))));
+                                                                        _15106 = _15072 + (254u & (_15047 >> 13u));
+                                                                        _15117 = asuint(asfloat(hm_15022.Load<uint>(shifted_by(sh_15022, (min((2147483644u & _15106), 2147483584u) >> 2u) * 4 + 0))));
+                                                                        break;
+                                                                    }
+                                                                }
+#else
                                                                 uint _15025 = 0u >> 2u;
                                                                 uint sh_15022 = view_shift(_15022);
                                                                 float2 _15032 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_15022)).Load<uint>(shifted_by(sh_15022, _15025 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_15022)).Load<uint>(shifted_by(sh_15022, (_15025 + 1u) * 4 + 0))));
@@ -1297,8 +1349,145 @@ void comp_main()
                                                                 uint _15099 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_15022)).Load<uint>(shifted_by(sh_15022, (min((2147483644u & _15088), 2147483584u) >> 2u) * 4 + 0))));
                                                                 uint _15106 = _15072 + (254u & (_15047 >> 13u));
                                                                 uint _15117 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_15022)).Load<uint>(shifted_by(sh_15022, (min((2147483644u & _15106), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                 uint _15123 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_14851 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                 uint _15127 = (min((_15123 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                uint _15132;
+                                                                bool _15135;
+                                                                uint _15136;
+                                                                uint sh_15127;
+                                                                uint _15143;
+                                                                uint _15146;
+                                                                uint _15147;
+                                                                bool _15149;
+                                                                uint _15153;
+                                                                uint _15155;
+                                                                uint _15169;
+                                                                uint _15170;
+                                                                uint _15200;
+                                                                uint _15201;
+                                                                uint _15202;
+                                                                uint _15206;
+                                                                uint _15220;
+                                                                uint _15221;
+                                                                uint _15250;
+                                                                uint _15251;
+                                                                uint _15255;
+                                                                uint _15269;
+                                                                uint _15270;
+                                                                uint _15299;
+                                                                uint _15300;
+                                                                // AMD heap merge: one waterfall for this view (srv_raw _15127), its reads in one pass
+                                                                [loop] for (;;)
+                                                                {
+                                                                    uint wf_15127 = WaveReadLaneFirst(_15127);
+                                                                    [branch] if (wf_15127 == _15127)
+                                                                    {
+                                                                        ByteAddressBuffer hm_15127 = heap_srv_raw(wf_15127);
+                                                                        _15132 = (_14707 && (_14708 && (1u == (1u & (_15106 >> 1u))))) ? (_15117 >> 16u) : (65535u & _15117);
+                                                                        _15135 = _14707 && (_14708 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_14851 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                        _15136 = _15135 ? _15132 : _15092;
+                                                                        sh_15127 = view_shift(wf_15127);
+                                                                        uint w124_15127 = hm_15127.Load<uint>(shifted_by(sh_15127, (124u >> 2u) * 4 + 0));
+                                                                        _15143 = asuint(asfloat(hm_15127.Load<uint>(shifted_by(sh_15127, (12u >> 2u) * 4 + 0))));
+                                                                        _15146 = 15u & _15143;
+                                                                        _15147 = 33554428u & (_15143 >> 7u);
+                                                                        _15149 = 2u == _15146;
+                                                                        _15153 = ((60u & (_15143 >> 3u)) << 8u) >> 8u;
+                                                                        _15155 = (((_15136 << 8u) >> 8u) * _15153) + _15147;
+                                                                        if (_15149)
+                                                                        {
+                                                                            uint _15157 = _15155 >> 2u;
+                                                                            float2 _15164 = asfloat(uint2(hm_15127.Load<uint>(shifted_by(sh_15127, _15157 * 4 + 0)), hm_15127.Load<uint>(shifted_by(sh_15127, (_15157 + 1u) * 4 + 0))));
+                                                                            _15169 = asuint(_15164.x);
+                                                                            _15170 = asuint(_15164.y);
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            _15169 = _15155;
+                                                                            _15170 = _15146;
+                                                                        }
+                                                                        if (_15149)
+                                                                        {
+                                                                            _15200 = _15169;
+                                                                            _15201 = _15170;
+                                                                            _15202 = _15132;
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            float _15175 = asfloat(w124_15127);
+                                                                            uint _15182 = asuint(asfloat(hm_15127.Load<uint>(shifted_by(sh_15127, (min(_15169, 2147483584u) >> 2u) * 4 + 0))));
+                                                                            precise float _15187 = float(int(uint(int((_15182 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15194 = float(int(uint(int(((_15182 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15196 = _15175 * max(_15187, -1.0f);
+                                                                            precise float _15198 = _15175 * max(_15194, -1.0f);
+                                                                            _15200 = asuint(_15196);
+                                                                            _15201 = asuint(_15198);
+                                                                            _15202 = asuint(_15175);
+                                                                        }
+                                                                        _15206 = (_15153 * ((((_14707 && (_14708 && (1u == (1u & (_15088 >> 1u))))) ? (_15099 >> 16u) : (65535u & _15099)) << 8u) >> 8u)) + _15147;
+                                                                        if (_15149)
+                                                                        {
+                                                                            uint _15208 = _15206 >> 2u;
+                                                                            float2 _15215 = asfloat(uint2(hm_15127.Load<uint>(shifted_by(sh_15127, _15208 * 4 + 0)), hm_15127.Load<uint>(shifted_by(sh_15127, (_15208 + 1u) * 4 + 0))));
+                                                                            _15220 = asuint(_15215.x);
+                                                                            _15221 = asuint(_15215.y);
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            _15220 = _15202;
+                                                                            _15221 = _15136;
+                                                                        }
+                                                                        if (_15149)
+                                                                        {
+                                                                            _15250 = _15220;
+                                                                            _15251 = _15221;
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            float _15226 = asfloat(w124_15127);
+                                                                            uint _15232 = asuint(asfloat(hm_15127.Load<uint>(shifted_by(sh_15127, (_15206 >> 2u) * 4 + 0))));
+                                                                            precise float _15237 = float(int(uint(int((_15232 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15244 = float(int(uint(int(((_15232 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15246 = _15226 * max(_15237, -1.0f);
+                                                                            precise float _15248 = _15226 * max(_15244, -1.0f);
+                                                                            _15250 = asuint(_15246);
+                                                                            _15251 = asuint(_15248);
+                                                                        }
+                                                                        _15255 = (_15153 * (((_15135 ? _15092 : _15132) << 8u) >> 8u)) + _15147;
+                                                                        if (_15149)
+                                                                        {
+                                                                            uint _15257 = _15255 >> 2u;
+                                                                            float2 _15264 = asfloat(uint2(hm_15127.Load<uint>(shifted_by(sh_15127, _15257 * 4 + 0)), hm_15127.Load<uint>(shifted_by(sh_15127, (_15257 + 1u) * 4 + 0))));
+                                                                            _15269 = asuint(_15264.x);
+                                                                            _15270 = asuint(_15264.y);
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            _15269 = _15255;
+                                                                            _15270 = _15206;
+                                                                        }
+                                                                        if (_15149)
+                                                                        {
+                                                                            _15299 = _15269;
+                                                                            _15300 = _15270;
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            float _15275 = asfloat(w124_15127);
+                                                                            uint _15281 = asuint(asfloat(hm_15127.Load<uint>(shifted_by(sh_15127, (min(_15269, 2147483584u) >> 2u) * 4 + 0))));
+                                                                            precise float _15286 = float(int(uint(int((_15281 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15293 = float(int(uint(int(((_15281 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                            precise float _15295 = _15275 * max(_15286, -1.0f);
+                                                                            precise float _15297 = _15275 * max(_15293, -1.0f);
+                                                                            _15299 = asuint(_15295);
+                                                                            _15300 = asuint(_15297);
+                                                                        }
+                                                                        break;
+                                                                    }
+                                                                }
+#else
                                                                 uint _15132 = (_14707 && (_14708 && (1u == (1u & (_15106 >> 1u))))) ? (_15117 >> 16u) : (65535u & _15117);
                                                                 bool _15135 = _14707 && (_14708 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_14851 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                 uint _15136 = _15135 ? _15132 : _15092;
@@ -1410,6 +1599,7 @@ void comp_main()
                                                                     _15299 = asuint(_15295);
                                                                     _15300 = asuint(_15297);
                                                                 }
+#endif
                                                                 precise float _15315 = _12618 * _12618;
                                                                 precise float _15317 = _14472 * asfloat(_15250);
                                                                 precise float _15319 = _14472 * asfloat(_15251);
@@ -1435,6 +1625,65 @@ void comp_main()
                                                                 precise float _15345 = _15329 * _14451;
                                                                 precise float _15346 = _15345 + _15344;
                                                                 uint _15347 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_14851 + 52u) >> 2u) * 4 + 0)))) << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                uint _15351;
+                                                                uint _15394;
+                                                                uint _15411;
+                                                                uint _15414;
+                                                                precise float _15417;
+                                                                float _15419;
+                                                                float _15421;
+                                                                precise float _15432;
+                                                                float _15437;
+                                                                precise float _15439;
+                                                                precise float _15440;
+                                                                float _15445;
+                                                                bool _15455;
+                                                                bool _15473;
+                                                                // AMD heap merge: one waterfall for this view (tex _15347), its reads in one pass
+                                                                [loop] for (;;)
+                                                                {
+                                                                    uint wf_t_15347 = WaveReadLaneFirst((min((_15347 >> 5u), TITLE_LIMIT)));
+                                                                    [branch] if (wf_t_15347 == (min((_15347 >> 5u), TITLE_LIMIT)))
+                                                                    {
+                                                                        Texture2D<float4> hm_t_15347 = heap_tex2d(wf_t_15347);
+                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                        {
+                                                                            uint _15352 = _15347;
+                                                                            uint _15358_dummy_parameter;
+                                                                            uint2 _15358 = spvTextureSize(hm_t_15347, 0u, _15358_dummy_parameter);
+                                                                            uint _15361 = _15358.x - 1u;
+                                                                            _15351 = ((_15361 << 30u) >> 30u) | ((((_15361 >> 2u) & 16383u) | ((_15358.y - 1u) << 14u)) << 2u);
+                                                                        }
+                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                        {
+                                                                            uint _15378 = _15347;
+                                                                            uint _15384_dummy_parameter;
+                                                                            uint2 _15384 = spvTextureSize(hm_t_15347, 0u, _15384_dummy_parameter);
+                                                                            _15394 = (((((_15384.x - 1u) >> 2u) & 16383u) | ((_15384.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                        }
+                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                        {
+                                                                            uint _15400 = _15347;
+                                                                            uint _15406;
+                                                                            spvTextureSize(hm_t_15347, 0u, _15406);
+                                                                            _15411 = ((2415923116u | ((_15406 - 1u) << 16u)) >> 12u) & 15u;
+                                                                        }
+                                                                        _15414 = _15411 & 31u;
+                                                                        _15417 = _15346 + _15346;
+                                                                        _15419 = float(int((((_15351 << 16u) >> 16u) + 1u) >> _15414));
+                                                                        _15421 = float(int((_15394 + 1u) >> _15414));
+                                                                        _15432 = 7.0f + log2(_15417);
+                                                                        _15437 = max(0.0f, _15432);
+                                                                        _15439 = (-1.0f) + log2(min(_15419, _15421));
+                                                                        _15440 = (-5.0f) + _15439;
+                                                                        _15445 = max(0.0f, _15440);
+                                                                        _15455 = _14707 && (_14708 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_14851 >> 2u) * 4 + 0)))))));
+                                                                        _15473 = _14707 && (_14708 && (0.100000001490116119384765625f <= hm_t_15347.SampleLevel(_70, float2(_15340, _15342), asfloat(_15455 ? 1077936128u : asuint(min(_15437, _15445)))).w));
+                                                                        break;
+                                                                    }
+                                                                }
+#else
                                                                 uint _15351;
                                                                 // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                 {
@@ -1471,6 +1720,7 @@ void comp_main()
                                                                 float _15445 = max(0.0f, _15440);
                                                                 bool _15455 = _14707 && (_14708 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_14851 >> 2u) * 4 + 0)))))));
                                                                 bool _15473 = _14707 && (_14708 && (0.100000001490116119384765625f <= heap_tex2d(NonUniformResourceIndex((min((_15347 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_15340, _15342), asfloat(_15455 ? 1077936128u : asuint(min(_15437, _15445)))).w));
+#endif
                                                                 _15476 = _15473 ? _12686 : ((_15455 ? _832 : 1u) + _12686);
                                                                 _15477 = uint(_15473);
                                                                 _15478 = _15299;
@@ -3342,6 +3592,48 @@ void comp_main()
                                                                     precise float _19641 = 1.0f - _18904;
                                                                     precise float _19643 = _19641 - _18896;
                                                                     uint _19645 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_19474 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _19648;
+                                                                    uint sh_19645;
+                                                                    float2 _19655;
+                                                                    uint _19662;
+                                                                    uint _19670;
+                                                                    uint _19675;
+                                                                    float2 _19682;
+                                                                    uint _19695;
+                                                                    uint _19697;
+                                                                    uint _19704;
+                                                                    uint _19711;
+                                                                    uint _19715;
+                                                                    uint _19722;
+                                                                    uint _19729;
+                                                                    uint _19740;
+                                                                    // AMD heap merge: one waterfall for this view (srv_raw _19645), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_19645 = WaveReadLaneFirst(_19645);
+                                                                        [branch] if (wf_19645 == _19645)
+                                                                        {
+                                                                            ByteAddressBuffer hm_19645 = heap_srv_raw(wf_19645);
+                                                                            _19648 = 0u >> 2u;
+                                                                            sh_19645 = view_shift(wf_19645);
+                                                                            _19655 = asfloat(uint2(hm_19645.Load<uint>(shifted_by(sh_19645, _19648 * 4 + 0)), hm_19645.Load<uint>(shifted_by(sh_19645, (_19648 + 1u) * 4 + 0))));
+                                                                            _19662 = ((asuint(_19655.x) << 4u) & 2097136u) | 12u;
+                                                                            _19670 = asuint(asfloat(hm_19645.Load<uint>(shifted_by(sh_19645, (min(((_19640 << 2u) + _19662), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _19675 = (12u + (32752u & (_19670 >> 17u))) >> 2u;
+                                                                            _19682 = asfloat(uint2(hm_19645.Load<uint>(shifted_by(sh_19645, _19675 * 4 + 0)), hm_19645.Load<uint>(shifted_by(sh_19645, (_19675 + 1u) * 4 + 0))));
+                                                                            _19695 = (_19662 + (asuint(_19655.y) << 2u)) + ((((asuint(_19682.x) << 2u) & 65536u) | (65535u & asuint(_19682.y))) << 1u);
+                                                                            _19697 = _19695 + (254u & (_19670 << 1u));
+                                                                            _19704 = asuint(asfloat(hm_19645.Load<uint>(shifted_by(sh_19645, (min((2147483644u & _19697), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _19711 = _19695 + (254u & (_19670 >> 6u));
+                                                                            _19715 = (_17096 && (_19331 && (1u == (1u & (_19697 >> 1u))))) ? (_19704 >> 16u) : (65535u & _19704);
+                                                                            _19722 = asuint(asfloat(hm_19645.Load<uint>(shifted_by(sh_19645, (min((2147483644u & _19711), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _19729 = _19695 + (254u & (_19670 >> 13u));
+                                                                            _19740 = asuint(asfloat(hm_19645.Load<uint>(shifted_by(sh_19645, (min((2147483644u & _19729), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _19648 = 0u >> 2u;
                                                                     uint sh_19645 = view_shift(_19645);
                                                                     float2 _19655 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_19645)).Load<uint>(shifted_by(sh_19645, _19648 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_19645)).Load<uint>(shifted_by(sh_19645, (_19648 + 1u) * 4 + 0))));
@@ -3357,8 +3649,145 @@ void comp_main()
                                                                     uint _19722 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_19645)).Load<uint>(shifted_by(sh_19645, (min((2147483644u & _19711), 2147483584u) >> 2u) * 4 + 0))));
                                                                     uint _19729 = _19695 + (254u & (_19670 >> 13u));
                                                                     uint _19740 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_19645)).Load<uint>(shifted_by(sh_19645, (min((2147483644u & _19729), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                     uint _19746 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_19474 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                     uint _19750 = (min((_19746 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _19755;
+                                                                    bool _19758;
+                                                                    uint _19759;
+                                                                    uint sh_19750;
+                                                                    uint _19766;
+                                                                    uint _19769;
+                                                                    uint _19770;
+                                                                    bool _19772;
+                                                                    uint _19776;
+                                                                    uint _19778;
+                                                                    uint _19792;
+                                                                    uint _19793;
+                                                                    uint _19823;
+                                                                    uint _19824;
+                                                                    uint _19825;
+                                                                    uint _19829;
+                                                                    uint _19843;
+                                                                    uint _19844;
+                                                                    uint _19873;
+                                                                    uint _19874;
+                                                                    uint _19878;
+                                                                    uint _19892;
+                                                                    uint _19893;
+                                                                    uint _19922;
+                                                                    uint _19923;
+                                                                    // AMD heap merge: one waterfall for this view (srv_raw _19750), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_19750 = WaveReadLaneFirst(_19750);
+                                                                        [branch] if (wf_19750 == _19750)
+                                                                        {
+                                                                            ByteAddressBuffer hm_19750 = heap_srv_raw(wf_19750);
+                                                                            _19755 = (_17096 && (_19331 && (1u == (1u & (_19729 >> 1u))))) ? (_19740 >> 16u) : (65535u & _19740);
+                                                                            _19758 = _17096 && (_19331 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_19474 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                            _19759 = _19758 ? _19755 : _19715;
+                                                                            sh_19750 = view_shift(wf_19750);
+                                                                            uint w124_19750 = hm_19750.Load<uint>(shifted_by(sh_19750, (124u >> 2u) * 4 + 0));
+                                                                            _19766 = asuint(asfloat(hm_19750.Load<uint>(shifted_by(sh_19750, (12u >> 2u) * 4 + 0))));
+                                                                            _19769 = 15u & _19766;
+                                                                            _19770 = 33554428u & (_19766 >> 7u);
+                                                                            _19772 = 2u == _19769;
+                                                                            _19776 = ((60u & (_19766 >> 3u)) << 8u) >> 8u;
+                                                                            _19778 = (((_19759 << 8u) >> 8u) * _19776) + _19770;
+                                                                            if (_19772)
+                                                                            {
+                                                                                uint _19780 = _19778 >> 2u;
+                                                                                float2 _19787 = asfloat(uint2(hm_19750.Load<uint>(shifted_by(sh_19750, _19780 * 4 + 0)), hm_19750.Load<uint>(shifted_by(sh_19750, (_19780 + 1u) * 4 + 0))));
+                                                                                _19792 = asuint(_19787.x);
+                                                                                _19793 = asuint(_19787.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _19792 = _19778;
+                                                                                _19793 = _19755;
+                                                                            }
+                                                                            if (_19772)
+                                                                            {
+                                                                                _19823 = _19792;
+                                                                                _19824 = _19793;
+                                                                                _19825 = _19759;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _19798 = asfloat(w124_19750);
+                                                                                uint _19805 = asuint(asfloat(hm_19750.Load<uint>(shifted_by(sh_19750, (min(_19792, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                precise float _19810 = float(int(uint(int((_19805 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19817 = float(int(uint(int(((_19805 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19819 = _19798 * max(_19810, -1.0f);
+                                                                                precise float _19821 = _19798 * max(_19817, -1.0f);
+                                                                                _19823 = asuint(_19819);
+                                                                                _19824 = asuint(_19821);
+                                                                                _19825 = asuint(_19798);
+                                                                            }
+                                                                            _19829 = (_19776 * ((((_17096 && (_19331 && (1u == (1u & (_19711 >> 1u))))) ? (_19722 >> 16u) : (65535u & _19722)) << 8u) >> 8u)) + _19770;
+                                                                            if (_19772)
+                                                                            {
+                                                                                uint _19831 = _19829 >> 2u;
+                                                                                float2 _19838 = asfloat(uint2(hm_19750.Load<uint>(shifted_by(sh_19750, _19831 * 4 + 0)), hm_19750.Load<uint>(shifted_by(sh_19750, (_19831 + 1u) * 4 + 0))));
+                                                                                _19843 = asuint(_19838.x);
+                                                                                _19844 = asuint(_19838.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _19843 = _19825;
+                                                                                _19844 = _19769;
+                                                                            }
+                                                                            if (_19772)
+                                                                            {
+                                                                                _19873 = _19843;
+                                                                                _19874 = _19844;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _19849 = asfloat(w124_19750);
+                                                                                uint _19855 = asuint(asfloat(hm_19750.Load<uint>(shifted_by(sh_19750, (_19829 >> 2u) * 4 + 0))));
+                                                                                precise float _19860 = float(int(uint(int((_19855 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19867 = float(int(uint(int(((_19855 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19869 = _19849 * max(_19860, -1.0f);
+                                                                                precise float _19871 = _19849 * max(_19867, -1.0f);
+                                                                                _19873 = asuint(_19869);
+                                                                                _19874 = asuint(_19871);
+                                                                            }
+                                                                            _19878 = (_19776 * (((_19758 ? _19715 : _19755) << 8u) >> 8u)) + _19770;
+                                                                            if (_19772)
+                                                                            {
+                                                                                uint _19880 = _19878 >> 2u;
+                                                                                float2 _19887 = asfloat(uint2(hm_19750.Load<uint>(shifted_by(sh_19750, _19880 * 4 + 0)), hm_19750.Load<uint>(shifted_by(sh_19750, (_19880 + 1u) * 4 + 0))));
+                                                                                _19892 = asuint(_19887.x);
+                                                                                _19893 = asuint(_19887.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _19892 = _19878;
+                                                                                _19893 = _19829;
+                                                                            }
+                                                                            if (_19772)
+                                                                            {
+                                                                                _19922 = _19892;
+                                                                                _19923 = _19893;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _19898 = asfloat(w124_19750);
+                                                                                uint _19904 = asuint(asfloat(hm_19750.Load<uint>(shifted_by(sh_19750, (min(_19892, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                precise float _19909 = float(int(uint(int((_19904 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19916 = float(int(uint(int(((_19904 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _19918 = _19898 * max(_19909, -1.0f);
+                                                                                precise float _19920 = _19898 * max(_19916, -1.0f);
+                                                                                _19922 = asuint(_19918);
+                                                                                _19923 = asuint(_19920);
+                                                                            }
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _19755 = (_17096 && (_19331 && (1u == (1u & (_19729 >> 1u))))) ? (_19740 >> 16u) : (65535u & _19740);
                                                                     bool _19758 = _17096 && (_19331 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_19474 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                     uint _19759 = _19758 ? _19755 : _19715;
@@ -3470,6 +3899,7 @@ void comp_main()
                                                                         _19922 = asuint(_19918);
                                                                         _19923 = asuint(_19920);
                                                                     }
+#endif
                                                                     precise float _19938 = _17092 * _17092;
                                                                     precise float _19940 = _18904 * asfloat(_19873);
                                                                     precise float _19942 = _18904 * asfloat(_19874);
@@ -3495,6 +3925,67 @@ void comp_main()
                                                                     precise float _19968 = _19952 * _18883;
                                                                     precise float _19969 = _19968 + _19967;
                                                                     uint _19970 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_19474 + 52u) >> 2u) * 4 + 0)))) << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _19974;
+                                                                    uint _20017;
+                                                                    uint _20034;
+                                                                    uint _20037;
+                                                                    precise float _20040;
+                                                                    float _20042;
+                                                                    float _20044;
+                                                                    precise float _20055;
+                                                                    float _20060;
+                                                                    uint _20061;
+                                                                    precise float _20062;
+                                                                    precise float _20063;
+                                                                    float _20068;
+                                                                    bool _20078;
+                                                                    float4 _20087;
+                                                                    // AMD heap merge: one waterfall for this view (tex _19970), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_t_19970 = WaveReadLaneFirst((min((_19970 >> 5u), TITLE_LIMIT)));
+                                                                        [branch] if (wf_t_19970 == (min((_19970 >> 5u), TITLE_LIMIT)))
+                                                                        {
+                                                                            Texture2D<float4> hm_t_19970 = heap_tex2d(wf_t_19970);
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _19975 = _19970;
+                                                                                uint _19981_dummy_parameter;
+                                                                                uint2 _19981 = spvTextureSize(hm_t_19970, 0u, _19981_dummy_parameter);
+                                                                                uint _19984 = _19981.x - 1u;
+                                                                                _19974 = ((_19984 << 30u) >> 30u) | ((((_19984 >> 2u) & 16383u) | ((_19981.y - 1u) << 14u)) << 2u);
+                                                                            }
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _20001 = _19970;
+                                                                                uint _20007_dummy_parameter;
+                                                                                uint2 _20007 = spvTextureSize(hm_t_19970, 0u, _20007_dummy_parameter);
+                                                                                _20017 = (((((_20007.x - 1u) >> 2u) & 16383u) | ((_20007.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                            }
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _20023 = _19970;
+                                                                                uint _20029;
+                                                                                spvTextureSize(hm_t_19970, 0u, _20029);
+                                                                                _20034 = ((2415923116u | ((_20029 - 1u) << 16u)) >> 12u) & 15u;
+                                                                            }
+                                                                            _20037 = _20034 & 31u;
+                                                                            _20040 = _19969 + _19969;
+                                                                            _20042 = float(int((_20017 + 1u) >> _20037));
+                                                                            _20044 = float(int((((_19974 << 16u) >> 16u) + 1u) >> _20037));
+                                                                            _20055 = 7.0f + log2(_20040);
+                                                                            _20060 = max(0.0f, _20055);
+                                                                            _20061 = asuint(_20060);
+                                                                            _20062 = (-1.0f) + log2(min(_20044, _20042));
+                                                                            _20063 = (-5.0f) + _20062;
+                                                                            _20068 = max(0.0f, _20063);
+                                                                            _20078 = _17096 && (_19331 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_19474 >> 2u) * 4 + 0)))))));
+                                                                            _20087 = hm_t_19970.SampleLevel(_70, float2(_19963, _19965), asfloat(_20078 ? 1077936128u : asuint(min(_20060, _20068))));
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _19974;
                                                                     // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                     {
@@ -3532,6 +4023,7 @@ void comp_main()
                                                                     float _20068 = max(0.0f, _20063);
                                                                     bool _20078 = _17096 && (_19331 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_19474 >> 2u) * 4 + 0)))))));
                                                                     float4 _20087 = heap_tex2d(NonUniformResourceIndex((min((_19970 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_19963, _19965), asfloat(_20078 ? 1077936128u : asuint(min(_20060, _20068))));
+#endif
                                                                     float _20089 = _20087.w;
                                                                     bool _20095 = _17096 && (_19331 && (0.100000001490116119384765625f <= _20089));
                                                                     _20098 = _20095 ? _17129 : ((_20078 ? _16854 : 1u) + _17129);
@@ -4039,6 +4531,48 @@ void comp_main()
                                                                                 precise float _22664 = 1.0f - _22113;
                                                                                 precise float _22666 = _22664 - _22105;
                                                                                 uint _22668 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_22497 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                uint _22671;
+                                                                                uint sh_22668;
+                                                                                float2 _22678;
+                                                                                uint _22685;
+                                                                                uint _22693;
+                                                                                uint _22698;
+                                                                                float2 _22705;
+                                                                                uint _22718;
+                                                                                uint _22720;
+                                                                                uint _22727;
+                                                                                uint _22734;
+                                                                                uint _22738;
+                                                                                uint _22745;
+                                                                                uint _22752;
+                                                                                uint _22763;
+                                                                                // AMD heap merge: one waterfall for this view (srv_raw _22668), its reads in one pass
+                                                                                [loop] for (;;)
+                                                                                {
+                                                                                    uint wf_22668 = WaveReadLaneFirst(_22668);
+                                                                                    [branch] if (wf_22668 == _22668)
+                                                                                    {
+                                                                                        ByteAddressBuffer hm_22668 = heap_srv_raw(wf_22668);
+                                                                                        _22671 = 0u >> 2u;
+                                                                                        sh_22668 = view_shift(wf_22668);
+                                                                                        _22678 = asfloat(uint2(hm_22668.Load<uint>(shifted_by(sh_22668, _22671 * 4 + 0)), hm_22668.Load<uint>(shifted_by(sh_22668, (_22671 + 1u) * 4 + 0))));
+                                                                                        _22685 = ((asuint(_22678.x) << 4u) & 2097136u) | 12u;
+                                                                                        _22693 = asuint(asfloat(hm_22668.Load<uint>(shifted_by(sh_22668, (min(((_22663 << 2u) + _22685), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                        _22698 = (12u + (32752u & (_22693 >> 17u))) >> 2u;
+                                                                                        _22705 = asfloat(uint2(hm_22668.Load<uint>(shifted_by(sh_22668, _22698 * 4 + 0)), hm_22668.Load<uint>(shifted_by(sh_22668, (_22698 + 1u) * 4 + 0))));
+                                                                                        _22718 = (_22685 + (asuint(_22678.y) << 2u)) + ((((asuint(_22705.x) << 2u) & 65536u) | (65535u & asuint(_22705.y))) << 1u);
+                                                                                        _22720 = _22718 + (254u & (_22693 << 1u));
+                                                                                        _22727 = asuint(asfloat(hm_22668.Load<uint>(shifted_by(sh_22668, (min((2147483644u & _22720), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                        _22734 = _22718 + (254u & (_22693 >> 6u));
+                                                                                        _22738 = (_17096 && (_22354 && (1u == (1u & (_22720 >> 1u))))) ? (_22727 >> 16u) : (65535u & _22727);
+                                                                                        _22745 = asuint(asfloat(hm_22668.Load<uint>(shifted_by(sh_22668, (min((2147483644u & _22734), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                        _22752 = _22718 + (254u & (_22693 >> 13u));
+                                                                                        _22763 = asuint(asfloat(hm_22668.Load<uint>(shifted_by(sh_22668, (min((2147483644u & _22752), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                        break;
+                                                                                    }
+                                                                                }
+#else
                                                                                 uint _22671 = 0u >> 2u;
                                                                                 uint sh_22668 = view_shift(_22668);
                                                                                 float2 _22678 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_22668)).Load<uint>(shifted_by(sh_22668, _22671 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_22668)).Load<uint>(shifted_by(sh_22668, (_22671 + 1u) * 4 + 0))));
@@ -4054,8 +4588,145 @@ void comp_main()
                                                                                 uint _22745 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_22668)).Load<uint>(shifted_by(sh_22668, (min((2147483644u & _22734), 2147483584u) >> 2u) * 4 + 0))));
                                                                                 uint _22752 = _22718 + (254u & (_22693 >> 13u));
                                                                                 uint _22763 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_22668)).Load<uint>(shifted_by(sh_22668, (min((2147483644u & _22752), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                                 uint _22769 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_22497 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                                 uint _22773 = (min((_22769 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                uint _22778;
+                                                                                bool _22781;
+                                                                                uint _22782;
+                                                                                uint sh_22773;
+                                                                                uint _22789;
+                                                                                uint _22792;
+                                                                                uint _22793;
+                                                                                bool _22795;
+                                                                                uint _22799;
+                                                                                uint _22801;
+                                                                                uint _22815;
+                                                                                uint _22816;
+                                                                                uint _22846;
+                                                                                uint _22847;
+                                                                                uint _22848;
+                                                                                uint _22852;
+                                                                                uint _22866;
+                                                                                uint _22867;
+                                                                                uint _22896;
+                                                                                uint _22897;
+                                                                                uint _22901;
+                                                                                uint _22915;
+                                                                                uint _22916;
+                                                                                uint _22945;
+                                                                                uint _22946;
+                                                                                // AMD heap merge: one waterfall for this view (srv_raw _22773), its reads in one pass
+                                                                                [loop] for (;;)
+                                                                                {
+                                                                                    uint wf_22773 = WaveReadLaneFirst(_22773);
+                                                                                    [branch] if (wf_22773 == _22773)
+                                                                                    {
+                                                                                        ByteAddressBuffer hm_22773 = heap_srv_raw(wf_22773);
+                                                                                        _22778 = (_17096 && (_22354 && (1u == (1u & (_22752 >> 1u))))) ? (_22763 >> 16u) : (65535u & _22763);
+                                                                                        _22781 = _17096 && (_22354 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_22497 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                                        _22782 = _22781 ? _22778 : _22738;
+                                                                                        sh_22773 = view_shift(wf_22773);
+                                                                                        uint w124_22773 = hm_22773.Load<uint>(shifted_by(sh_22773, (124u >> 2u) * 4 + 0));
+                                                                                        _22789 = asuint(asfloat(hm_22773.Load<uint>(shifted_by(sh_22773, (12u >> 2u) * 4 + 0))));
+                                                                                        _22792 = 15u & _22789;
+                                                                                        _22793 = 33554428u & (_22789 >> 7u);
+                                                                                        _22795 = 2u == _22792;
+                                                                                        _22799 = ((60u & (_22789 >> 3u)) << 8u) >> 8u;
+                                                                                        _22801 = (((_22782 << 8u) >> 8u) * _22799) + _22793;
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            uint _22803 = _22801 >> 2u;
+                                                                                            float2 _22810 = asfloat(uint2(hm_22773.Load<uint>(shifted_by(sh_22773, _22803 * 4 + 0)), hm_22773.Load<uint>(shifted_by(sh_22773, (_22803 + 1u) * 4 + 0))));
+                                                                                            _22815 = asuint(_22810.x);
+                                                                                            _22816 = asuint(_22810.y);
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            _22815 = _22801;
+                                                                                            _22816 = _22792;
+                                                                                        }
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            _22846 = _22815;
+                                                                                            _22847 = _22816;
+                                                                                            _22848 = _22778;
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            float _22821 = asfloat(w124_22773);
+                                                                                            uint _22828 = asuint(asfloat(hm_22773.Load<uint>(shifted_by(sh_22773, (min(_22815, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            precise float _22833 = float(int(uint(int((_22828 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22840 = float(int(uint(int(((_22828 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22842 = _22821 * max(_22833, -1.0f);
+                                                                                            precise float _22844 = _22821 * max(_22840, -1.0f);
+                                                                                            _22846 = asuint(_22842);
+                                                                                            _22847 = asuint(_22844);
+                                                                                            _22848 = asuint(_22821);
+                                                                                        }
+                                                                                        _22852 = (_22799 * ((((_17096 && (_22354 && (1u == (1u & (_22734 >> 1u))))) ? (_22745 >> 16u) : (65535u & _22745)) << 8u) >> 8u)) + _22793;
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            uint _22854 = _22852 >> 2u;
+                                                                                            float2 _22861 = asfloat(uint2(hm_22773.Load<uint>(shifted_by(sh_22773, _22854 * 4 + 0)), hm_22773.Load<uint>(shifted_by(sh_22773, (_22854 + 1u) * 4 + 0))));
+                                                                                            _22866 = asuint(_22861.x);
+                                                                                            _22867 = asuint(_22861.y);
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            _22866 = _22848;
+                                                                                            _22867 = _22782;
+                                                                                        }
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            _22896 = _22866;
+                                                                                            _22897 = _22867;
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            float _22872 = asfloat(w124_22773);
+                                                                                            uint _22878 = asuint(asfloat(hm_22773.Load<uint>(shifted_by(sh_22773, (_22852 >> 2u) * 4 + 0))));
+                                                                                            precise float _22883 = float(int(uint(int((_22878 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22890 = float(int(uint(int(((_22878 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22892 = _22872 * max(_22883, -1.0f);
+                                                                                            precise float _22894 = _22872 * max(_22890, -1.0f);
+                                                                                            _22896 = asuint(_22892);
+                                                                                            _22897 = asuint(_22894);
+                                                                                        }
+                                                                                        _22901 = (_22799 * (((_22781 ? _22738 : _22778) << 8u) >> 8u)) + _22793;
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            uint _22903 = _22901 >> 2u;
+                                                                                            float2 _22910 = asfloat(uint2(hm_22773.Load<uint>(shifted_by(sh_22773, _22903 * 4 + 0)), hm_22773.Load<uint>(shifted_by(sh_22773, (_22903 + 1u) * 4 + 0))));
+                                                                                            _22915 = asuint(_22910.x);
+                                                                                            _22916 = asuint(_22910.y);
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            _22915 = _22901;
+                                                                                            _22916 = _22852;
+                                                                                        }
+                                                                                        if (_22795)
+                                                                                        {
+                                                                                            _22945 = _22915;
+                                                                                            _22946 = _22916;
+                                                                                        }
+                                                                                        else
+                                                                                        {
+                                                                                            float _22921 = asfloat(w124_22773);
+                                                                                            uint _22927 = asuint(asfloat(hm_22773.Load<uint>(shifted_by(sh_22773, (min(_22915, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            precise float _22932 = float(int(uint(int((_22927 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22939 = float(int(uint(int(((_22927 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                            precise float _22941 = _22921 * max(_22932, -1.0f);
+                                                                                            precise float _22943 = _22921 * max(_22939, -1.0f);
+                                                                                            _22945 = asuint(_22941);
+                                                                                            _22946 = asuint(_22943);
+                                                                                        }
+                                                                                        break;
+                                                                                    }
+                                                                                }
+#else
                                                                                 uint _22778 = (_17096 && (_22354 && (1u == (1u & (_22752 >> 1u))))) ? (_22763 >> 16u) : (65535u & _22763);
                                                                                 bool _22781 = _17096 && (_22354 && (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_22497 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                                 uint _22782 = _22781 ? _22778 : _22738;
@@ -4167,6 +4838,7 @@ void comp_main()
                                                                                     _22945 = asuint(_22941);
                                                                                     _22946 = asuint(_22943);
                                                                                 }
+#endif
                                                                                 precise float _22961 = _20286 * _20286;
                                                                                 precise float _22963 = _22113 * asfloat(_22896);
                                                                                 precise float _22965 = _22113 * asfloat(_22897);
@@ -4192,6 +4864,65 @@ void comp_main()
                                                                                 precise float _22991 = _22975 * _22092;
                                                                                 precise float _22992 = _22991 + _22990;
                                                                                 uint _22993 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_22497 + 52u) >> 2u) * 4 + 0)))) << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                uint _22997;
+                                                                                uint _23040;
+                                                                                uint _23057;
+                                                                                uint _23060;
+                                                                                precise float _23063;
+                                                                                float _23065;
+                                                                                float _23067;
+                                                                                precise float _23078;
+                                                                                float _23083;
+                                                                                precise float _23085;
+                                                                                precise float _23086;
+                                                                                float _23091;
+                                                                                bool _23101;
+                                                                                bool _23117;
+                                                                                // AMD heap merge: one waterfall for this view (tex _22993), its reads in one pass
+                                                                                [loop] for (;;)
+                                                                                {
+                                                                                    uint wf_t_22993 = WaveReadLaneFirst((min((_22993 >> 5u), TITLE_LIMIT)));
+                                                                                    [branch] if (wf_t_22993 == (min((_22993 >> 5u), TITLE_LIMIT)))
+                                                                                    {
+                                                                                        Texture2D<float4> hm_t_22993 = heap_tex2d(wf_t_22993);
+                                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                        {
+                                                                                            uint _22998 = _22993;
+                                                                                            uint _23004_dummy_parameter;
+                                                                                            uint2 _23004 = spvTextureSize(hm_t_22993, 0u, _23004_dummy_parameter);
+                                                                                            uint _23007 = _23004.x - 1u;
+                                                                                            _22997 = ((_23007 << 30u) >> 30u) | ((((_23007 >> 2u) & 16383u) | ((_23004.y - 1u) << 14u)) << 2u);
+                                                                                        }
+                                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                        {
+                                                                                            uint _23024 = _22993;
+                                                                                            uint _23030_dummy_parameter;
+                                                                                            uint2 _23030 = spvTextureSize(hm_t_22993, 0u, _23030_dummy_parameter);
+                                                                                            _23040 = (((((_23030.x - 1u) >> 2u) & 16383u) | ((_23030.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                                        }
+                                                                                        // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                        {
+                                                                                            uint _23046 = _22993;
+                                                                                            uint _23052;
+                                                                                            spvTextureSize(hm_t_22993, 0u, _23052);
+                                                                                            _23057 = ((2415923116u | ((_23052 - 1u) << 16u)) >> 12u) & 15u;
+                                                                                        }
+                                                                                        _23060 = _23057 & 31u;
+                                                                                        _23063 = _22992 + _22992;
+                                                                                        _23065 = float(int((_23040 + 1u) >> _23060));
+                                                                                        _23067 = float(int((((_22997 << 16u) >> 16u) + 1u) >> _23060));
+                                                                                        _23078 = 7.0f + log2(_23063);
+                                                                                        _23083 = max(0.0f, _23078);
+                                                                                        _23085 = (-1.0f) + log2(min(_23067, _23065));
+                                                                                        _23086 = (-5.0f) + _23085;
+                                                                                        _23091 = max(0.0f, _23086);
+                                                                                        _23101 = _17096 && (_22354 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_22497 >> 2u) * 4 + 0)))))));
+                                                                                        _23117 = _17096 && (_22354 && (0.100000001490116119384765625f <= hm_t_22993.SampleLevel(_70, float2(_22986, _22988), asfloat(_23101 ? 1077936128u : asuint(min(_23083, _23091)))).w));
+                                                                                        break;
+                                                                                    }
+                                                                                }
+#else
                                                                                 uint _22997;
                                                                                 // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                                 {
@@ -4228,6 +4959,7 @@ void comp_main()
                                                                                 float _23091 = max(0.0f, _23086);
                                                                                 bool _23101 = _17096 && (_22354 && (3u == (7u & asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, (_22497 >> 2u) * 4 + 0)))))));
                                                                                 bool _23117 = _17096 && (_22354 && (0.100000001490116119384765625f <= heap_tex2d(NonUniformResourceIndex((min((_22993 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_22986, _22988), asfloat(_23101 ? 1077936128u : asuint(min(_23083, _23091)))).w));
+#endif
                                                                                 _23120 = _23117 ? _20348 : ((_23101 ? _16854 : 1u) + _20348);
                                                                                 _23121 = uint(_23117);
                                                                             }
@@ -5905,6 +6637,48 @@ void comp_main()
                                                                     precise float _3356 = 1.0f - _3009;
                                                                     precise float _3358 = _3356 - _3001;
                                                                     uint _3360 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_3165 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _3363;
+                                                                    uint sh_3360;
+                                                                    float2 _3370;
+                                                                    uint _3378;
+                                                                    uint _3386;
+                                                                    uint _3393;
+                                                                    float2 _3400;
+                                                                    uint _3414;
+                                                                    uint _3416;
+                                                                    uint _3424;
+                                                                    uint _3431;
+                                                                    uint _3435;
+                                                                    uint _3442;
+                                                                    uint _3449;
+                                                                    uint _3460;
+                                                                    // AMD heap merge: one waterfall for this view (srv_raw _3360), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_3360 = WaveReadLaneFirst(_3360);
+                                                                        [branch] if (wf_3360 == _3360)
+                                                                        {
+                                                                            ByteAddressBuffer hm_3360 = heap_srv_raw(wf_3360);
+                                                                            _3363 = 0u >> 2u;
+                                                                            sh_3360 = view_shift(wf_3360);
+                                                                            _3370 = asfloat(uint2(hm_3360.Load<uint>(shifted_by(sh_3360, _3363 * 4 + 0)), hm_3360.Load<uint>(shifted_by(sh_3360, (_3363 + 1u) * 4 + 0))));
+                                                                            _3378 = ((asuint(_3370.x) << 4u) & 2097136u) | 12u;
+                                                                            _3386 = asuint(asfloat(hm_3360.Load<uint>(shifted_by(sh_3360, (min(((_3355 << 2u) + _3378), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _3393 = (12u + (32752u & (_3386 >> 17u))) >> 2u;
+                                                                            _3400 = asfloat(uint2(hm_3360.Load<uint>(shifted_by(sh_3360, _3393 * 4 + 0)), hm_3360.Load<uint>(shifted_by(sh_3360, (_3393 + 1u) * 4 + 0))));
+                                                                            _3414 = (_3378 + (asuint(_3370.y) << 2u)) + ((((asuint(_3400.x) << 2u) & 65536u) | (65535u & asuint(_3400.y))) << 1u);
+                                                                            _3416 = _3414 + (254u & (_3386 << 1u));
+                                                                            _3424 = asuint(asfloat(hm_3360.Load<uint>(shifted_by(sh_3360, (min((2147483644u & _3416), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _3431 = _3414 + (254u & (_3386 >> 6u));
+                                                                            _3435 = (_1166 && (_3187 ? false : (1u == (1u & (_3416 >> 1u))))) ? (_3424 >> 16u) : (65535u & _3424);
+                                                                            _3442 = asuint(asfloat(hm_3360.Load<uint>(shifted_by(sh_3360, (min((2147483644u & _3431), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            _3449 = _3414 + (254u & (_3386 >> 13u));
+                                                                            _3460 = asuint(asfloat(hm_3360.Load<uint>(shifted_by(sh_3360, (min((2147483644u & _3449), 2147483584u) >> 2u) * 4 + 0))));
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _3363 = 0u >> 2u;
                                                                     uint sh_3360 = view_shift(_3360);
                                                                     float2 _3370 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_3360)).Load<uint>(shifted_by(sh_3360, _3363 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_3360)).Load<uint>(shifted_by(sh_3360, (_3363 + 1u) * 4 + 0))));
@@ -5920,8 +6694,145 @@ void comp_main()
                                                                     uint _3442 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_3360)).Load<uint>(shifted_by(sh_3360, (min((2147483644u & _3431), 2147483584u) >> 2u) * 4 + 0))));
                                                                     uint _3449 = _3414 + (254u & (_3386 >> 13u));
                                                                     uint _3460 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_3360)).Load<uint>(shifted_by(sh_3360, (min((2147483644u & _3449), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                     uint _3466 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_3165 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                     uint _3470 = (min((_3466 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _3475;
+                                                                    bool _3478;
+                                                                    uint _3479;
+                                                                    uint sh_3470;
+                                                                    uint _3486;
+                                                                    uint _3489;
+                                                                    uint _3490;
+                                                                    bool _3493;
+                                                                    uint _3497;
+                                                                    uint _3499;
+                                                                    uint _3513;
+                                                                    uint _3514;
+                                                                    uint _3546;
+                                                                    uint _3547;
+                                                                    uint _3548;
+                                                                    uint _3552;
+                                                                    uint _3566;
+                                                                    uint _3567;
+                                                                    uint _3596;
+                                                                    uint _3597;
+                                                                    uint _3601;
+                                                                    uint _3615;
+                                                                    uint _3616;
+                                                                    uint _3645;
+                                                                    uint _3646;
+                                                                    // AMD heap merge: one waterfall for this view (srv_raw _3470), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_3470 = WaveReadLaneFirst(_3470);
+                                                                        [branch] if (wf_3470 == _3470)
+                                                                        {
+                                                                            ByteAddressBuffer hm_3470 = heap_srv_raw(wf_3470);
+                                                                            _3475 = (_1166 && (_3187 ? false : (1u == (1u & (_3449 >> 1u))))) ? (_3460 >> 16u) : (65535u & _3460);
+                                                                            _3478 = _1166 && (_3187 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_3165 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                            _3479 = _3478 ? _3475 : _3435;
+                                                                            sh_3470 = view_shift(wf_3470);
+                                                                            uint w124_3470 = hm_3470.Load<uint>(shifted_by(sh_3470, (124u >> 2u) * 4 + 0));
+                                                                            _3486 = asuint(asfloat(hm_3470.Load<uint>(shifted_by(sh_3470, (12u >> 2u) * 4 + 0))));
+                                                                            _3489 = 15u & _3486;
+                                                                            _3490 = 33554428u & (_3486 >> 7u);
+                                                                            _3493 = 2u == _3489;
+                                                                            _3497 = ((60u & (_3486 >> 3u)) << 8u) >> 8u;
+                                                                            _3499 = (((_3479 << 8u) >> 8u) * _3497) + _3490;
+                                                                            if (_3493)
+                                                                            {
+                                                                                uint _3501 = _3499 >> 2u;
+                                                                                float2 _3508 = asfloat(uint2(hm_3470.Load<uint>(shifted_by(sh_3470, _3501 * 4 + 0)), hm_3470.Load<uint>(shifted_by(sh_3470, (_3501 + 1u) * 4 + 0))));
+                                                                                _3513 = asuint(_3508.x);
+                                                                                _3514 = asuint(_3508.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _3513 = _3499;
+                                                                                _3514 = _3489;
+                                                                            }
+                                                                            if (_3493)
+                                                                            {
+                                                                                _3546 = _3513;
+                                                                                _3547 = _3514;
+                                                                                _3548 = _3475;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _3520 = asfloat(w124_3470);
+                                                                                uint _3527 = asuint(asfloat(hm_3470.Load<uint>(shifted_by(sh_3470, (min(_3513, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                precise float _3532 = float(int(uint(int((_3527 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3540 = float(int(uint(int(((_3527 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3542 = _3520 * max(_3532, -1.0f);
+                                                                                precise float _3544 = _3520 * max(_3540, -1.0f);
+                                                                                _3546 = asuint(_3542);
+                                                                                _3547 = asuint(_3544);
+                                                                                _3548 = asuint(_3520);
+                                                                            }
+                                                                            _3552 = (_3497 * ((((_1166 && (_3187 ? false : (1u == (1u & (_3431 >> 1u))))) ? (_3442 >> 16u) : (65535u & _3442)) << 8u) >> 8u)) + _3490;
+                                                                            if (_3493)
+                                                                            {
+                                                                                uint _3554 = _3552 >> 2u;
+                                                                                float2 _3561 = asfloat(uint2(hm_3470.Load<uint>(shifted_by(sh_3470, _3554 * 4 + 0)), hm_3470.Load<uint>(shifted_by(sh_3470, (_3554 + 1u) * 4 + 0))));
+                                                                                _3566 = asuint(_3561.x);
+                                                                                _3567 = asuint(_3561.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _3566 = _3548;
+                                                                                _3567 = _3479;
+                                                                            }
+                                                                            if (_3493)
+                                                                            {
+                                                                                _3596 = _3566;
+                                                                                _3597 = _3567;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _3572 = asfloat(w124_3470);
+                                                                                uint _3578 = asuint(asfloat(hm_3470.Load<uint>(shifted_by(sh_3470, (_3552 >> 2u) * 4 + 0))));
+                                                                                precise float _3583 = float(int(uint(int((_3578 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3590 = float(int(uint(int(((_3578 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3592 = _3572 * max(_3583, -1.0f);
+                                                                                precise float _3594 = _3572 * max(_3590, -1.0f);
+                                                                                _3596 = asuint(_3592);
+                                                                                _3597 = asuint(_3594);
+                                                                            }
+                                                                            _3601 = (_3497 * (((_3478 ? _3435 : _3475) << 8u) >> 8u)) + _3490;
+                                                                            if (_3493)
+                                                                            {
+                                                                                uint _3603 = _3601 >> 2u;
+                                                                                float2 _3610 = asfloat(uint2(hm_3470.Load<uint>(shifted_by(sh_3470, _3603 * 4 + 0)), hm_3470.Load<uint>(shifted_by(sh_3470, (_3603 + 1u) * 4 + 0))));
+                                                                                _3615 = asuint(_3610.x);
+                                                                                _3616 = asuint(_3610.y);
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                _3615 = _3601;
+                                                                                _3616 = _3552;
+                                                                            }
+                                                                            if (_3493)
+                                                                            {
+                                                                                _3645 = _3615;
+                                                                                _3646 = _3616;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                float _3621 = asfloat(w124_3470);
+                                                                                uint _3627 = asuint(asfloat(hm_3470.Load<uint>(shifted_by(sh_3470, (min(_3615, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                precise float _3632 = float(int(uint(int((_3627 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3639 = float(int(uint(int(((_3627 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                precise float _3641 = _3621 * max(_3632, -1.0f);
+                                                                                precise float _3643 = _3621 * max(_3639, -1.0f);
+                                                                                _3645 = asuint(_3641);
+                                                                                _3646 = asuint(_3643);
+                                                                            }
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _3475 = (_1166 && (_3187 ? false : (1u == (1u & (_3449 >> 1u))))) ? (_3460 >> 16u) : (65535u & _3460);
                                                                     bool _3478 = _1166 && (_3187 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_3165 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                     uint _3479 = _3478 ? _3475 : _3435;
@@ -6033,6 +6944,7 @@ void comp_main()
                                                                         _3645 = asuint(_3641);
                                                                         _3646 = asuint(_3643);
                                                                     }
+#endif
                                                                     uint _3660 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_3165 + 52u) >> 2u) * 4 + 0))));
                                                                     precise float _3661 = _1122 * _1122;
                                                                     precise float _3663 = _3009 * asfloat(_3596);
@@ -6059,6 +6971,63 @@ void comp_main()
                                                                     precise float _3691 = _3675 * _2988;
                                                                     precise float _3692 = _3691 + _3686;
                                                                     uint _3694 = _3660 << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                    uint _3698;
+                                                                    uint _3742;
+                                                                    uint _3760;
+                                                                    uint _3763;
+                                                                    float _3766;
+                                                                    float _3768;
+                                                                    precise float _3776;
+                                                                    precise float _3779;
+                                                                    precise float _3780;
+                                                                    precise float _3783;
+                                                                    float _3789;
+                                                                    float _3794;
+                                                                    float4 _3809;
+                                                                    // AMD heap merge: one waterfall for this view (tex _3694), its reads in one pass
+                                                                    [loop] for (;;)
+                                                                    {
+                                                                        uint wf_t_3694 = WaveReadLaneFirst((min((_3694 >> 5u), TITLE_LIMIT)));
+                                                                        [branch] if (wf_t_3694 == (min((_3694 >> 5u), TITLE_LIMIT)))
+                                                                        {
+                                                                            Texture2D<float4> hm_t_3694 = heap_tex2d(wf_t_3694);
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _3699 = _3694;
+                                                                                uint _3705_dummy_parameter;
+                                                                                uint2 _3705 = spvTextureSize(hm_t_3694, 0u, _3705_dummy_parameter);
+                                                                                uint _3708 = _3705.x - 1u;
+                                                                                _3698 = ((_3708 << 30u) >> 30u) | ((((_3708 >> 2u) & 16383u) | ((_3705.y - 1u) << 14u)) << 2u);
+                                                                            }
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _3726 = _3694;
+                                                                                uint _3732_dummy_parameter;
+                                                                                uint2 _3732 = spvTextureSize(hm_t_3694, 0u, _3732_dummy_parameter);
+                                                                                _3742 = (((((_3732.x - 1u) >> 2u) & 16383u) | ((_3732.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                            }
+                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                            {
+                                                                                uint _3748 = _3694;
+                                                                                uint _3754;
+                                                                                spvTextureSize(hm_t_3694, 0u, _3754);
+                                                                                _3760 = ((2415923116u | ((_3754 - 1u) << 16u)) >> 12u) & 15u;
+                                                                            }
+                                                                            _3763 = _3760 & 31u;
+                                                                            _3766 = float(int((((_3698 << 16u) >> 16u) + 1u) >> _3763));
+                                                                            _3768 = float(int((_3742 + 1u) >> _3763));
+                                                                            _3776 = _3692 + _3692;
+                                                                            _3779 = (-1.0f) + log2(min(_3766, _3768));
+                                                                            _3780 = (-5.0f) + _3779;
+                                                                            _3783 = 7.0f + log2(_3776);
+                                                                            _3789 = max(0.0f, _3780);
+                                                                            _3794 = max(0.0f, _3783);
+                                                                            _3809 = hm_t_3694.SampleLevel(_70, float2(_3688, _3690), min(_3794, _3789));
+                                                                            break;
+                                                                        }
+                                                                    }
+#else
                                                                     uint _3698;
                                                                     // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                     {
@@ -6094,6 +7063,7 @@ void comp_main()
                                                                     float _3789 = max(0.0f, _3780);
                                                                     float _3794 = max(0.0f, _3783);
                                                                     float4 _3809 = heap_tex2d(NonUniformResourceIndex((min((_3694 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_3688, _3690), min(_3794, _3789));
+#endif
                                                                     float _3811 = _3809.w;
                                                                     _33020 = _1203 + uint(_1166 && (_3187 ? false : (!(_3811 >= _3244))));
                                                                     _33021 = (_1166 && (_3187 ? false : (_3811 >= _3244))) ? 4294967295u : 0u;
@@ -7788,6 +8758,48 @@ void comp_main()
                                                                         precise float _7657 = 1.0f - _7313;
                                                                         precise float _7659 = _7657 - _7305;
                                                                         uint _7661 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_7469 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                        uint _7664;
+                                                                        uint sh_7661;
+                                                                        float2 _7671;
+                                                                        uint _7678;
+                                                                        uint _7686;
+                                                                        uint _7691;
+                                                                        float2 _7698;
+                                                                        uint _7711;
+                                                                        uint _7713;
+                                                                        uint _7720;
+                                                                        uint _7727;
+                                                                        uint _7731;
+                                                                        uint _7738;
+                                                                        uint _7745;
+                                                                        uint _7756;
+                                                                        // AMD heap merge: one waterfall for this view (srv_raw _7661), its reads in one pass
+                                                                        [loop] for (;;)
+                                                                        {
+                                                                            uint wf_7661 = WaveReadLaneFirst(_7661);
+                                                                            [branch] if (wf_7661 == _7661)
+                                                                            {
+                                                                                ByteAddressBuffer hm_7661 = heap_srv_raw(wf_7661);
+                                                                                _7664 = 0u >> 2u;
+                                                                                sh_7661 = view_shift(wf_7661);
+                                                                                _7671 = asfloat(uint2(hm_7661.Load<uint>(shifted_by(sh_7661, _7664 * 4 + 0)), hm_7661.Load<uint>(shifted_by(sh_7661, (_7664 + 1u) * 4 + 0))));
+                                                                                _7678 = ((asuint(_7671.x) << 4u) & 2097136u) | 12u;
+                                                                                _7686 = asuint(asfloat(hm_7661.Load<uint>(shifted_by(sh_7661, (min(((_7656 << 2u) + _7678), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                _7691 = (12u + (32752u & (_7686 >> 17u))) >> 2u;
+                                                                                _7698 = asfloat(uint2(hm_7661.Load<uint>(shifted_by(sh_7661, _7691 * 4 + 0)), hm_7661.Load<uint>(shifted_by(sh_7661, (_7691 + 1u) * 4 + 0))));
+                                                                                _7711 = (_7678 + (asuint(_7671.y) << 2u)) + ((((asuint(_7698.x) << 2u) & 65536u) | (65535u & asuint(_7698.y))) << 1u);
+                                                                                _7713 = _7711 + (254u & (_7686 << 1u));
+                                                                                _7720 = asuint(asfloat(hm_7661.Load<uint>(shifted_by(sh_7661, (min((2147483644u & _7713), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                _7727 = _7711 + (254u & (_7686 >> 6u));
+                                                                                _7731 = (_5507 && (_7489 ? false : (1u == (1u & (_7713 >> 1u))))) ? (_7720 >> 16u) : (65535u & _7720);
+                                                                                _7738 = asuint(asfloat(hm_7661.Load<uint>(shifted_by(sh_7661, (min((2147483644u & _7727), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                _7745 = _7711 + (254u & (_7686 >> 13u));
+                                                                                _7756 = asuint(asfloat(hm_7661.Load<uint>(shifted_by(sh_7661, (min((2147483644u & _7745), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                break;
+                                                                            }
+                                                                        }
+#else
                                                                         uint _7664 = 0u >> 2u;
                                                                         uint sh_7661 = view_shift(_7661);
                                                                         float2 _7671 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_7661)).Load<uint>(shifted_by(sh_7661, _7664 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_7661)).Load<uint>(shifted_by(sh_7661, (_7664 + 1u) * 4 + 0))));
@@ -7803,9 +8815,149 @@ void comp_main()
                                                                         uint _7738 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_7661)).Load<uint>(shifted_by(sh_7661, (min((2147483644u & _7727), 2147483584u) >> 2u) * 4 + 0))));
                                                                         uint _7745 = _7711 + (254u & (_7686 >> 13u));
                                                                         uint _7756 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_7661)).Load<uint>(shifted_by(sh_7661, (min((2147483644u & _7745), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                         uint _7760 = _7756 >> 16u;
                                                                         uint _7762 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_7469 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                         uint _7766 = (min((_7762 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                        uint _7771;
+                                                                        bool _7774;
+                                                                        uint _7775;
+                                                                        uint sh_7766;
+                                                                        uint _7782;
+                                                                        uint _7785;
+                                                                        uint _7787;
+                                                                        bool _7788;
+                                                                        uint _7792;
+                                                                        uint _7794;
+                                                                        uint _7808;
+                                                                        uint _7809;
+                                                                        uint _7839;
+                                                                        uint _7840;
+                                                                        uint _7841;
+                                                                        uint _7845;
+                                                                        uint _7859;
+                                                                        uint _7860;
+                                                                        uint _7890;
+                                                                        uint _7891;
+                                                                        uint _7892;
+                                                                        uint _7896;
+                                                                        uint _7910;
+                                                                        uint _7911;
+                                                                        uint _7940;
+                                                                        uint _7941;
+                                                                        // AMD heap merge: one waterfall for this view (srv_raw _7766), its reads in one pass
+                                                                        [loop] for (;;)
+                                                                        {
+                                                                            uint wf_7766 = WaveReadLaneFirst(_7766);
+                                                                            [branch] if (wf_7766 == _7766)
+                                                                            {
+                                                                                ByteAddressBuffer hm_7766 = heap_srv_raw(wf_7766);
+                                                                                _7771 = (_5507 && (_7489 ? false : (1u == (1u & (_7745 >> 1u))))) ? _7760 : (65535u & _7756);
+                                                                                _7774 = _5507 && (_7489 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_7469 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                                _7775 = _7774 ? _7771 : _7731;
+                                                                                sh_7766 = view_shift(wf_7766);
+                                                                                uint w124_7766 = hm_7766.Load<uint>(shifted_by(sh_7766, (124u >> 2u) * 4 + 0));
+                                                                                _7782 = asuint(asfloat(hm_7766.Load<uint>(shifted_by(sh_7766, (12u >> 2u) * 4 + 0))));
+                                                                                _7785 = 15u & _7782;
+                                                                                _7787 = 33554428u & (_7782 >> 7u);
+                                                                                _7788 = 2u == _7785;
+                                                                                _7792 = ((60u & (_7782 >> 3u)) << 8u) >> 8u;
+                                                                                _7794 = (((_7775 << 8u) >> 8u) * _7792) + _7787;
+                                                                                if (_7788)
+                                                                                {
+                                                                                    uint _7796 = _7794 >> 2u;
+                                                                                    float2 _7803 = asfloat(uint2(hm_7766.Load<uint>(shifted_by(sh_7766, _7796 * 4 + 0)), hm_7766.Load<uint>(shifted_by(sh_7766, (_7796 + 1u) * 4 + 0))));
+                                                                                    _7808 = asuint(_7803.x);
+                                                                                    _7809 = asuint(_7803.y);
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    _7808 = _7794;
+                                                                                    _7809 = _7785;
+                                                                                }
+                                                                                if (_7788)
+                                                                                {
+                                                                                    _7839 = _7808;
+                                                                                    _7840 = _7809;
+                                                                                    _7841 = _7731;
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    float _7814 = asfloat(w124_7766);
+                                                                                    uint _7821 = asuint(asfloat(hm_7766.Load<uint>(shifted_by(sh_7766, (min(_7808, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                    precise float _7826 = float(int(uint(int((_7821 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    precise float _7833 = float(int(uint(int(((_7821 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    precise float _7835 = _7814 * max(_7826, -1.0f);
+                                                                                    precise float _7837 = _7814 * max(_7833, -1.0f);
+                                                                                    _7839 = asuint(_7835);
+                                                                                    _7840 = asuint(_7837);
+                                                                                    _7841 = asuint(_7814);
+                                                                                }
+                                                                                _7845 = (_7792 * ((((_5507 && (_7489 ? false : (1u == (1u & (_7727 >> 1u))))) ? (_7738 >> 16u) : (65535u & _7738)) << 8u) >> 8u)) + _7787;
+                                                                                if (_7788)
+                                                                                {
+                                                                                    uint _7847 = _7845 >> 2u;
+                                                                                    float2 _7854 = asfloat(uint2(hm_7766.Load<uint>(shifted_by(sh_7766, _7847 * 4 + 0)), hm_7766.Load<uint>(shifted_by(sh_7766, (_7847 + 1u) * 4 + 0))));
+                                                                                    _7859 = asuint(_7854.x);
+                                                                                    _7860 = asuint(_7854.y);
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    _7859 = _7845;
+                                                                                    _7860 = _7841;
+                                                                                }
+                                                                                if (_7788)
+                                                                                {
+                                                                                    _7890 = _7859;
+                                                                                    _7891 = _7860;
+                                                                                    _7892 = _7760;
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    uint _7866 = asuint(asfloat(hm_7766.Load<uint>(shifted_by(sh_7766, (min(_7859, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                    precise float _7871 = float(int(uint(int((_7866 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    precise float _7878 = float(int(uint(int(((_7866 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    float _7884 = asfloat(w124_7766);
+                                                                                    precise float _7886 = _7884 * max(_7871, -1.0f);
+                                                                                    precise float _7888 = _7884 * max(_7878, -1.0f);
+                                                                                    _7890 = asuint(_7886);
+                                                                                    _7891 = asuint(_7888);
+                                                                                    _7892 = asuint(_7884);
+                                                                                }
+                                                                                _7896 = (_7792 * (((_7774 ? _7731 : _7771) << 8u) >> 8u)) + _7787;
+                                                                                if (_7788)
+                                                                                {
+                                                                                    uint _7898 = _7896 >> 2u;
+                                                                                    float2 _7905 = asfloat(uint2(hm_7766.Load<uint>(shifted_by(sh_7766, _7898 * 4 + 0)), hm_7766.Load<uint>(shifted_by(sh_7766, (_7898 + 1u) * 4 + 0))));
+                                                                                    _7910 = asuint(_7905.x);
+                                                                                    _7911 = asuint(_7905.y);
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    _7910 = _7892;
+                                                                                    _7911 = _7775;
+                                                                                }
+                                                                                if (_7788)
+                                                                                {
+                                                                                    _7940 = _7910;
+                                                                                    _7941 = _7911;
+                                                                                }
+                                                                                else
+                                                                                {
+                                                                                    float _7916 = asfloat(w124_7766);
+                                                                                    uint _7922 = asuint(asfloat(hm_7766.Load<uint>(shifted_by(sh_7766, (_7896 >> 2u) * 4 + 0))));
+                                                                                    precise float _7927 = float(int(uint(int((_7922 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    precise float _7934 = float(int(uint(int(((_7922 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                    precise float _7936 = _7916 * max(_7927, -1.0f);
+                                                                                    precise float _7938 = _7916 * max(_7934, -1.0f);
+                                                                                    _7940 = asuint(_7936);
+                                                                                    _7941 = asuint(_7938);
+                                                                                }
+                                                                                break;
+                                                                            }
+                                                                        }
+#else
                                                                         uint _7771 = (_5507 && (_7489 ? false : (1u == (1u & (_7745 >> 1u))))) ? _7760 : (65535u & _7756);
                                                                         bool _7774 = _5507 && (_7489 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_7469 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                         uint _7775 = _7774 ? _7771 : _7731;
@@ -7920,6 +9072,7 @@ void comp_main()
                                                                             _7940 = asuint(_7936);
                                                                             _7941 = asuint(_7938);
                                                                         }
+#endif
                                                                         precise float _7956 = _5456 * _5456;
                                                                         precise float _7958 = _7313 * asfloat(_7890);
                                                                         precise float _7960 = _7313 * asfloat(_7891);
@@ -7945,6 +9098,63 @@ void comp_main()
                                                                         precise float _7987 = _7970 * _7292;
                                                                         precise float _7988 = _7987 + _7981;
                                                                         uint _7989 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_7469 + 52u) >> 2u) * 4 + 0)))) << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                        uint _7993;
+                                                                        uint _8036;
+                                                                        uint _8053;
+                                                                        uint _8056;
+                                                                        float _8059;
+                                                                        float _8061;
+                                                                        precise float _8069;
+                                                                        precise float _8072;
+                                                                        precise float _8073;
+                                                                        precise float _8075;
+                                                                        float _8080;
+                                                                        float _8085;
+                                                                        float4 _8099;
+                                                                        // AMD heap merge: one waterfall for this view (tex _7989), its reads in one pass
+                                                                        [loop] for (;;)
+                                                                        {
+                                                                            uint wf_t_7989 = WaveReadLaneFirst((min((_7989 >> 5u), TITLE_LIMIT)));
+                                                                            [branch] if (wf_t_7989 == (min((_7989 >> 5u), TITLE_LIMIT)))
+                                                                            {
+                                                                                Texture2D<float4> hm_t_7989 = heap_tex2d(wf_t_7989);
+                                                                                // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                {
+                                                                                    uint _7994 = _7989;
+                                                                                    uint _8000_dummy_parameter;
+                                                                                    uint2 _8000 = spvTextureSize(hm_t_7989, 0u, _8000_dummy_parameter);
+                                                                                    uint _8003 = _8000.x - 1u;
+                                                                                    _7993 = ((_8003 << 30u) >> 30u) | ((((_8003 >> 2u) & 16383u) | ((_8000.y - 1u) << 14u)) << 2u);
+                                                                                }
+                                                                                // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                {
+                                                                                    uint _8020 = _7989;
+                                                                                    uint _8026_dummy_parameter;
+                                                                                    uint2 _8026 = spvTextureSize(hm_t_7989, 0u, _8026_dummy_parameter);
+                                                                                    _8036 = (((((_8026.x - 1u) >> 2u) & 16383u) | ((_8026.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                                }
+                                                                                // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                {
+                                                                                    uint _8042 = _7989;
+                                                                                    uint _8048;
+                                                                                    spvTextureSize(hm_t_7989, 0u, _8048);
+                                                                                    _8053 = ((2415923116u | ((_8048 - 1u) << 16u)) >> 12u) & 15u;
+                                                                                }
+                                                                                _8056 = _8053 & 31u;
+                                                                                _8059 = float(int((_8036 + 1u) >> _8056));
+                                                                                _8061 = float(int((((_7993 << 16u) >> 16u) + 1u) >> _8056));
+                                                                                _8069 = _7988 + _7988;
+                                                                                _8072 = (-1.0f) + log2(min(_8061, _8059));
+                                                                                _8073 = (-5.0f) + _8072;
+                                                                                _8075 = 7.0f + log2(_8069);
+                                                                                _8080 = max(0.0f, _8073);
+                                                                                _8085 = max(0.0f, _8075);
+                                                                                _8099 = hm_t_7989.SampleLevel(_70, float2(_7983, _7986), min(_8085, _8080));
+                                                                                break;
+                                                                            }
+                                                                        }
+#else
                                                                         uint _7993;
                                                                         // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                         {
@@ -7980,6 +9190,7 @@ void comp_main()
                                                                         float _8080 = max(0.0f, _8073);
                                                                         float _8085 = max(0.0f, _8075);
                                                                         float4 _8099 = heap_tex2d(NonUniformResourceIndex((min((_7989 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_7983, _7986), min(_8085, _8080));
+#endif
                                                                         float _8101 = _8099.w;
                                                                         _32697 = _5524;
                                                                         _32698 = asuint(_7983);
@@ -8574,6 +9785,48 @@ void comp_main()
                                                                                     precise float _10690 = 1.0f - _10348;
                                                                                     precise float _10692 = _10690 - _10340;
                                                                                     uint _10694 = (min(((asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_10502 + 12u) >> 2u) * 4 + 0)))) << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                    uint _10697;
+                                                                                    uint sh_10694;
+                                                                                    float2 _10704;
+                                                                                    uint _10711;
+                                                                                    uint _10719;
+                                                                                    uint _10724;
+                                                                                    float2 _10731;
+                                                                                    uint _10744;
+                                                                                    uint _10746;
+                                                                                    uint _10753;
+                                                                                    uint _10760;
+                                                                                    uint _10764;
+                                                                                    uint _10771;
+                                                                                    uint _10778;
+                                                                                    uint _10789;
+                                                                                    // AMD heap merge: one waterfall for this view (srv_raw _10694), its reads in one pass
+                                                                                    [loop] for (;;)
+                                                                                    {
+                                                                                        uint wf_10694 = WaveReadLaneFirst(_10694);
+                                                                                        [branch] if (wf_10694 == _10694)
+                                                                                        {
+                                                                                            ByteAddressBuffer hm_10694 = heap_srv_raw(wf_10694);
+                                                                                            _10697 = 0u >> 2u;
+                                                                                            sh_10694 = view_shift(wf_10694);
+                                                                                            _10704 = asfloat(uint2(hm_10694.Load<uint>(shifted_by(sh_10694, _10697 * 4 + 0)), hm_10694.Load<uint>(shifted_by(sh_10694, (_10697 + 1u) * 4 + 0))));
+                                                                                            _10711 = ((asuint(_10704.x) << 4u) & 2097136u) | 12u;
+                                                                                            _10719 = asuint(asfloat(hm_10694.Load<uint>(shifted_by(sh_10694, (min(((_10689 << 2u) + _10711), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            _10724 = (12u + (32752u & (_10719 >> 17u))) >> 2u;
+                                                                                            _10731 = asfloat(uint2(hm_10694.Load<uint>(shifted_by(sh_10694, _10724 * 4 + 0)), hm_10694.Load<uint>(shifted_by(sh_10694, (_10724 + 1u) * 4 + 0))));
+                                                                                            _10744 = (_10711 + (asuint(_10704.y) << 2u)) + ((((asuint(_10731.x) << 2u) & 65536u) | (65535u & asuint(_10731.y))) << 1u);
+                                                                                            _10746 = _10744 + (254u & (_10719 << 1u));
+                                                                                            _10753 = asuint(asfloat(hm_10694.Load<uint>(shifted_by(sh_10694, (min((2147483644u & _10746), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            _10760 = _10744 + (254u & (_10719 >> 6u));
+                                                                                            _10764 = (_5507 && (_10522 ? false : (1u == (1u & (_10746 >> 1u))))) ? (_10753 >> 16u) : (65535u & _10753);
+                                                                                            _10771 = asuint(asfloat(hm_10694.Load<uint>(shifted_by(sh_10694, (min((2147483644u & _10760), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            _10778 = _10744 + (254u & (_10719 >> 13u));
+                                                                                            _10789 = asuint(asfloat(hm_10694.Load<uint>(shifted_by(sh_10694, (min((2147483644u & _10778), 2147483584u) >> 2u) * 4 + 0))));
+                                                                                            break;
+                                                                                        }
+                                                                                    }
+#else
                                                                                     uint _10697 = 0u >> 2u;
                                                                                     uint sh_10694 = view_shift(_10694);
                                                                                     float2 _10704 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_10694)).Load<uint>(shifted_by(sh_10694, _10697 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_10694)).Load<uint>(shifted_by(sh_10694, (_10697 + 1u) * 4 + 0))));
@@ -8589,8 +9842,145 @@ void comp_main()
                                                                                     uint _10771 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_10694)).Load<uint>(shifted_by(sh_10694, (min((2147483644u & _10760), 2147483584u) >> 2u) * 4 + 0))));
                                                                                     uint _10778 = _10744 + (254u & (_10719 >> 13u));
                                                                                     uint _10789 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_10694)).Load<uint>(shifted_by(sh_10694, (min((2147483644u & _10778), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                                                     uint _10795 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_10502 + 16u) >> 2u) * 4 + 0)))) << 5u;
                                                                                     uint _10799 = (min((_10795 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                    uint _10804;
+                                                                                    bool _10807;
+                                                                                    uint _10808;
+                                                                                    uint sh_10799;
+                                                                                    uint _10815;
+                                                                                    uint _10818;
+                                                                                    uint _10819;
+                                                                                    bool _10821;
+                                                                                    uint _10825;
+                                                                                    uint _10827;
+                                                                                    uint _10841;
+                                                                                    uint _10842;
+                                                                                    uint _10872;
+                                                                                    uint _10873;
+                                                                                    uint _10874;
+                                                                                    uint _10878;
+                                                                                    uint _10892;
+                                                                                    uint _10893;
+                                                                                    uint _10922;
+                                                                                    uint _10923;
+                                                                                    uint _10927;
+                                                                                    uint _10941;
+                                                                                    uint _10942;
+                                                                                    uint _10971;
+                                                                                    uint _10972;
+                                                                                    // AMD heap merge: one waterfall for this view (srv_raw _10799), its reads in one pass
+                                                                                    [loop] for (;;)
+                                                                                    {
+                                                                                        uint wf_10799 = WaveReadLaneFirst(_10799);
+                                                                                        [branch] if (wf_10799 == _10799)
+                                                                                        {
+                                                                                            ByteAddressBuffer hm_10799 = heap_srv_raw(wf_10799);
+                                                                                            _10804 = (_5507 && (_10522 ? false : (1u == (1u & (_10778 >> 1u))))) ? (_10789 >> 16u) : (65535u & _10789);
+                                                                                            _10807 = _5507 && (_10522 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_10502 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
+                                                                                            _10808 = _10807 ? _10804 : _10764;
+                                                                                            sh_10799 = view_shift(wf_10799);
+                                                                                            uint w124_10799 = hm_10799.Load<uint>(shifted_by(sh_10799, (124u >> 2u) * 4 + 0));
+                                                                                            _10815 = asuint(asfloat(hm_10799.Load<uint>(shifted_by(sh_10799, (12u >> 2u) * 4 + 0))));
+                                                                                            _10818 = 15u & _10815;
+                                                                                            _10819 = 33554428u & (_10815 >> 7u);
+                                                                                            _10821 = 2u == _10818;
+                                                                                            _10825 = ((60u & (_10815 >> 3u)) << 8u) >> 8u;
+                                                                                            _10827 = (((_10808 << 8u) >> 8u) * _10825) + _10819;
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                uint _10829 = _10827 >> 2u;
+                                                                                                float2 _10836 = asfloat(uint2(hm_10799.Load<uint>(shifted_by(sh_10799, _10829 * 4 + 0)), hm_10799.Load<uint>(shifted_by(sh_10799, (_10829 + 1u) * 4 + 0))));
+                                                                                                _10841 = asuint(_10836.x);
+                                                                                                _10842 = asuint(_10836.y);
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                _10841 = _10827;
+                                                                                                _10842 = _10818;
+                                                                                            }
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                _10872 = _10841;
+                                                                                                _10873 = _10842;
+                                                                                                _10874 = _10804;
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                float _10847 = asfloat(w124_10799);
+                                                                                                uint _10854 = asuint(asfloat(hm_10799.Load<uint>(shifted_by(sh_10799, (min(_10841, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                                precise float _10859 = float(int(uint(int((_10854 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10866 = float(int(uint(int(((_10854 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10868 = _10847 * max(_10859, -1.0f);
+                                                                                                precise float _10870 = _10847 * max(_10866, -1.0f);
+                                                                                                _10872 = asuint(_10868);
+                                                                                                _10873 = asuint(_10870);
+                                                                                                _10874 = asuint(_10847);
+                                                                                            }
+                                                                                            _10878 = (_10825 * ((((_5507 && (_10522 ? false : (1u == (1u & (_10760 >> 1u))))) ? (_10771 >> 16u) : (65535u & _10771)) << 8u) >> 8u)) + _10819;
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                uint _10880 = _10878 >> 2u;
+                                                                                                float2 _10887 = asfloat(uint2(hm_10799.Load<uint>(shifted_by(sh_10799, _10880 * 4 + 0)), hm_10799.Load<uint>(shifted_by(sh_10799, (_10880 + 1u) * 4 + 0))));
+                                                                                                _10892 = asuint(_10887.x);
+                                                                                                _10893 = asuint(_10887.y);
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                _10892 = _10874;
+                                                                                                _10893 = _10808;
+                                                                                            }
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                _10922 = _10892;
+                                                                                                _10923 = _10893;
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                float _10898 = asfloat(w124_10799);
+                                                                                                uint _10904 = asuint(asfloat(hm_10799.Load<uint>(shifted_by(sh_10799, (_10878 >> 2u) * 4 + 0))));
+                                                                                                precise float _10909 = float(int(uint(int((_10904 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10916 = float(int(uint(int(((_10904 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10918 = _10898 * max(_10909, -1.0f);
+                                                                                                precise float _10920 = _10898 * max(_10916, -1.0f);
+                                                                                                _10922 = asuint(_10918);
+                                                                                                _10923 = asuint(_10920);
+                                                                                            }
+                                                                                            _10927 = (_10825 * (((_10807 ? _10764 : _10804) << 8u) >> 8u)) + _10819;
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                uint _10929 = _10927 >> 2u;
+                                                                                                float2 _10936 = asfloat(uint2(hm_10799.Load<uint>(shifted_by(sh_10799, _10929 * 4 + 0)), hm_10799.Load<uint>(shifted_by(sh_10799, (_10929 + 1u) * 4 + 0))));
+                                                                                                _10941 = asuint(_10936.x);
+                                                                                                _10942 = asuint(_10936.y);
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                _10941 = _10927;
+                                                                                                _10942 = _10878;
+                                                                                            }
+                                                                                            if (_10821)
+                                                                                            {
+                                                                                                _10971 = _10941;
+                                                                                                _10972 = _10942;
+                                                                                            }
+                                                                                            else
+                                                                                            {
+                                                                                                float _10947 = asfloat(w124_10799);
+                                                                                                uint _10953 = asuint(asfloat(hm_10799.Load<uint>(shifted_by(sh_10799, (min(_10941, 2147483584u) >> 2u) * 4 + 0))));
+                                                                                                precise float _10958 = float(int(uint(int((_10953 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10965 = float(int(uint(int(((_10953 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                                                                                                precise float _10967 = _10947 * max(_10958, -1.0f);
+                                                                                                precise float _10969 = _10947 * max(_10965, -1.0f);
+                                                                                                _10971 = asuint(_10967);
+                                                                                                _10972 = asuint(_10969);
+                                                                                            }
+                                                                                            break;
+                                                                                        }
+                                                                                    }
+#else
                                                                                     uint _10804 = (_5507 && (_10522 ? false : (1u == (1u & (_10778 >> 1u))))) ? (_10789 >> 16u) : (65535u & _10789);
                                                                                     bool _10807 = _5507 && (_10522 ? false : (1u == (1u & (asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_10502 + 4u) >> 2u) * 4 + 0)))) >> 6u))));
                                                                                     uint _10808 = _10807 ? _10804 : _10764;
@@ -8702,6 +10092,7 @@ void comp_main()
                                                                                         _10971 = asuint(_10967);
                                                                                         _10972 = asuint(_10969);
                                                                                     }
+#endif
                                                                                     precise float _10987 = _8523 * _8523;
                                                                                     precise float _10989 = _10348 * asfloat(_10922);
                                                                                     precise float _10991 = _10348 * asfloat(_10923);
@@ -8727,6 +10118,63 @@ void comp_main()
                                                                                     precise float _11017 = _11001 * _10327;
                                                                                     precise float _11018 = _11017 + _11012;
                                                                                     uint _11020 = asuint(asfloat(h_srv_raw_204_576.Load<uint>(shifted_by(sh_204_576, ((_10502 + 52u) >> 2u) * 4 + 0)))) << 5u;
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                                                    uint _11024;
+                                                                                    uint _11067;
+                                                                                    uint _11084;
+                                                                                    uint _11087;
+                                                                                    float _11090;
+                                                                                    float _11092;
+                                                                                    precise float _11100;
+                                                                                    precise float _11103;
+                                                                                    precise float _11104;
+                                                                                    precise float _11106;
+                                                                                    float _11111;
+                                                                                    float _11116;
+                                                                                    float4 _11130;
+                                                                                    // AMD heap merge: one waterfall for this view (tex _11020), its reads in one pass
+                                                                                    [loop] for (;;)
+                                                                                    {
+                                                                                        uint wf_t_11020 = WaveReadLaneFirst((min((_11020 >> 5u), TITLE_LIMIT)));
+                                                                                        [branch] if (wf_t_11020 == (min((_11020 >> 5u), TITLE_LIMIT)))
+                                                                                        {
+                                                                                            Texture2D<float4> hm_t_11020 = heap_tex2d(wf_t_11020);
+                                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                            {
+                                                                                                uint _11025 = _11020;
+                                                                                                uint _11031_dummy_parameter;
+                                                                                                uint2 _11031 = spvTextureSize(hm_t_11020, 0u, _11031_dummy_parameter);
+                                                                                                uint _11034 = _11031.x - 1u;
+                                                                                                _11024 = ((_11034 << 30u) >> 30u) | ((((_11034 >> 2u) & 16383u) | ((_11031.y - 1u) << 14u)) << 2u);
+                                                                                            }
+                                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                            {
+                                                                                                uint _11051 = _11020;
+                                                                                                uint _11057_dummy_parameter;
+                                                                                                uint2 _11057 = spvTextureSize(hm_t_11020, 0u, _11057_dummy_parameter);
+                                                                                                _11067 = (((((_11057.x - 1u) >> 2u) & 16383u) | ((_11057.y - 1u) << 14u)) >> 14u) & 65535u;
+                                                                                            }
+                                                                                            // The lane's own texture (on the console a waterfall loop over the wave's textures).
+                                                                                            {
+                                                                                                uint _11073 = _11020;
+                                                                                                uint _11079;
+                                                                                                spvTextureSize(hm_t_11020, 0u, _11079);
+                                                                                                _11084 = ((2415923116u | ((_11079 - 1u) << 16u)) >> 12u) & 15u;
+                                                                                            }
+                                                                                            _11087 = _11084 & 31u;
+                                                                                            _11090 = float(int((_11067 + 1u) >> _11087));
+                                                                                            _11092 = float(int((((_11024 << 16u) >> 16u) + 1u) >> _11087));
+                                                                                            _11100 = _11018 + _11018;
+                                                                                            _11103 = (-1.0f) + log2(min(_11092, _11090));
+                                                                                            _11104 = (-5.0f) + _11103;
+                                                                                            _11106 = 7.0f + log2(_11100);
+                                                                                            _11111 = max(0.0f, _11104);
+                                                                                            _11116 = max(0.0f, _11106);
+                                                                                            _11130 = hm_t_11020.SampleLevel(_70, float2(_11014, _11016), min(_11116, _11111));
+                                                                                            break;
+                                                                                        }
+                                                                                    }
+#else
                                                                                     uint _11024;
                                                                                     // The lane's own texture (on the console a waterfall loop over the wave's textures).
                                                                                     {
@@ -8762,6 +10210,7 @@ void comp_main()
                                                                                     float _11111 = max(0.0f, _11104);
                                                                                     float _11116 = max(0.0f, _11106);
                                                                                     float4 _11130 = heap_tex2d(NonUniformResourceIndex((min((_11020 >> 5u), TITLE_LIMIT)))).SampleLevel(_70, float2(_11014, _11016), min(_11116, _11111));
+#endif
                                                                                     float _11132 = _11130.w;
                                                                                     _32565 = _8585 + uint(_5507 && (_10522 ? false : (!(_11132 >= _10578))));
                                                                                     _32566 = (_5507 && (_10522 ? false : (_11132 >= _10578))) ? 4294967295u : 0u;
@@ -11551,6 +13000,48 @@ void comp_main()
                                             if (_28491)
                                             {
                                                 uint _28493 = (min((_28490 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                uint _28496;
+                                                uint sh_28493;
+                                                float2 _28503;
+                                                uint _28510;
+                                                uint _28518;
+                                                uint _28523;
+                                                float2 _28530;
+                                                uint _28544;
+                                                uint _28545;
+                                                uint _28552;
+                                                uint _28558;
+                                                uint _28559;
+                                                uint _28570;
+                                                uint _28577;
+                                                uint _28588;
+                                                // AMD heap merge: one waterfall for this view (srv_raw _28493), its reads in one pass
+                                                [loop] for (;;)
+                                                {
+                                                    uint wf_28493 = WaveReadLaneFirst(_28493);
+                                                    [branch] if (wf_28493 == _28493)
+                                                    {
+                                                        ByteAddressBuffer hm_28493 = heap_srv_raw(wf_28493);
+                                                        _28496 = 0u >> 2u;
+                                                        sh_28493 = view_shift(wf_28493);
+                                                        _28503 = asfloat(uint2(hm_28493.Load<uint>(shifted_by(sh_28493, _28496 * 4 + 0)), hm_28493.Load<uint>(shifted_by(sh_28493, (_28496 + 1u) * 4 + 0))));
+                                                        _28510 = ((asuint(_28503.x) << 4u) & 2097136u) | 12u;
+                                                        _28518 = asuint(asfloat(hm_28493.Load<uint>(shifted_by(sh_28493, (min(((_24479 << 2u) + _28510), 2147483584u) >> 2u) * 4 + 0))));
+                                                        _28523 = (12u + (32752u & (_28518 >> 17u))) >> 2u;
+                                                        _28530 = asfloat(uint2(hm_28493.Load<uint>(shifted_by(sh_28493, _28523 * 4 + 0)), hm_28493.Load<uint>(shifted_by(sh_28493, (_28523 + 1u) * 4 + 0))));
+                                                        _28544 = (_28510 + (asuint(_28503.y) << 2u)) + ((((asuint(_28530.x) << 2u) & 65536u) | (65535u & asuint(_28530.y))) << 1u);
+                                                        _28545 = _28544 + (254u & (_28518 << 1u));
+                                                        _28552 = asuint(asfloat(hm_28493.Load<uint>(shifted_by(sh_28493, (min((2147483644u & _28545), 2147483584u) >> 2u) * 4 + 0))));
+                                                        _28558 = 1u & (_28545 >> 1u);
+                                                        _28559 = _28544 + (254u & (_28518 >> 6u));
+                                                        _28570 = asuint(asfloat(hm_28493.Load<uint>(shifted_by(sh_28493, (min((2147483644u & _28559), 2147483584u) >> 2u) * 4 + 0))));
+                                                        _28577 = _28544 + (254u & (_28518 >> 13u));
+                                                        _28588 = asuint(asfloat(hm_28493.Load<uint>(shifted_by(sh_28493, (min((2147483644u & _28577), 2147483584u) >> 2u) * 4 + 0))));
+                                                        break;
+                                                    }
+                                                }
+#else
                                                 uint _28496 = 0u >> 2u;
                                                 uint sh_28493 = view_shift(_28493);
                                                 float2 _28503 = asfloat(uint2(heap_srv_raw(NonUniformResourceIndex(_28493)).Load<uint>(shifted_by(sh_28493, _28496 * 4 + 0)), heap_srv_raw(NonUniformResourceIndex(_28493)).Load<uint>(shifted_by(sh_28493, (_28496 + 1u) * 4 + 0))));
@@ -11566,6 +13057,7 @@ void comp_main()
                                                 uint _28570 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_28493)).Load<uint>(shifted_by(sh_28493, (min((2147483644u & _28559), 2147483584u) >> 2u) * 4 + 0))));
                                                 uint _28577 = _28544 + (254u & (_28518 >> 13u));
                                                 uint _28588 = asuint(asfloat(heap_srv_raw(NonUniformResourceIndex(_28493)).Load<uint>(shifted_by(sh_28493, (min((2147483644u & _28577), 2147483584u) >> 2u) * 4 + 0))));
+#endif
                                                 uint _28592 = 1u & (_28577 >> 1u);
                                                 _28597 = _28592;
                                                 _28598 = _28558;
@@ -11594,11 +13086,111 @@ void comp_main()
                                             {
                                                 uint _28605 = (2147483647u & _28598) + ((_24479 << 1u) + _24479);
                                                 uint _28607 = (min((_28597 >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                                // AMD heap merge: one waterfall for this view (buf _28607), its reads in one pass
+                                                [loop] for (;;)
+                                                {
+                                                    uint wf_28607 = WaveReadLaneFirst(_28607);
+                                                    [branch] if (wf_28607 == _28607)
+                                                    {
+                                                        Buffer<float4> hm_28607 = heap_buf(wf_28607);
+                                                        _28624 = asuint(hm_28607.Load(min((2u + _28605), 134217727u)).x);
+                                                        _28625 = asuint(hm_28607.Load(min((1u + _28605), 134217727u)).x);
+                                                        _28626 = asuint(hm_28607.Load(min(_28605, 134217727u)).x);
+                                                        break;
+                                                    }
+                                                }
+#else
                                                 _28624 = asuint(heap_buf(NonUniformResourceIndex(_28607)).Load(min((2u + _28605), 134217727u)).x);
                                                 _28625 = asuint(heap_buf(NonUniformResourceIndex(_28607)).Load(min((1u + _28605), 134217727u)).x);
                                                 _28626 = asuint(heap_buf(NonUniformResourceIndex(_28607)).Load(min(_28605, 134217727u)).x);
+#endif
                                             }
                                             uint _28632 = (min(((_28379 << 5u) >> 5u), TITLE_LIMIT));
+#ifdef CMAC_AMD_6D7F_HEAP_MERGE
+                                            uint _28638;
+                                            uint _28641;
+                                            uint _28642;
+                                            float _28652;
+                                            float _28656;
+                                            float _28658;
+                                            float _28659;
+                                            precise float _28661;
+                                            float _28665;
+                                            precise float _28671;
+                                            bool _28672;
+                                            float _28675;
+                                            precise float _28676;
+                                            float _28679;
+                                            precise float _28683;
+                                            float _28686;
+                                            float _28687;
+                                            precise float _28688;
+                                            float _28693;
+                                            precise float _28694;
+                                            float _28699;
+                                            precise float _28700;
+                                            uint _28708;
+                                            uint _28711;
+                                            uint _28712;
+                                            float _28726;
+                                            float _28728;
+                                            float _28729;
+                                            float _28730;
+                                            precise float _28736;
+                                            float _28740;
+                                            precise float _28744;
+                                            bool _28745;
+                                            precise float _28749;
+                                            precise float _28753;
+                                            uint _28766;
+                                            // AMD heap merge: one waterfall for this view (buf _28632), its reads in one pass
+                                            [loop] for (;;)
+                                            {
+                                                uint wf_28632 = WaveReadLaneFirst(_28632);
+                                                [branch] if (wf_28632 == _28632)
+                                                {
+                                                    Buffer<float4> hm_28632 = heap_buf(wf_28632);
+                                                    _28638 = asuint(hm_28632.Load(min((1u + ((_28626 + _28483) * _28485)), 134217727u)).x);
+                                                    _28641 = _28638 >> 9u;
+                                                    _28642 = _28638 >> 18u;
+                                                    _28652 = float(510u & _28638);
+                                                    _28656 = exp2(float(int((_28638 >> 27u) - 24u)));
+                                                    _28658 = float(510u & _28641);
+                                                    _28659 = float(510u & _28642);
+                                                    _28661 = _28656 * _28489;
+                                                    _28665 = ((_28656 == 0.0f) || (_28489 == 0.0f)) ? 0.0f : _28661;
+                                                    _28671 = _28665 * _28652;
+                                                    _28672 = _28665 == 0.0f;
+                                                    _28675 = (_28672 || (_28652 == 0.0f)) ? 0.0f : _28671;
+                                                    _28676 = _28665 * _28658;
+                                                    _28679 = (_28672 || (_28658 == 0.0f)) ? 0.0f : _28676;
+                                                    _28683 = _28665 * _28659;
+                                                    _28686 = (_28672 || (_28659 == 0.0f)) ? 0.0f : _28683;
+                                                    _28687 = asfloat((_28388 && (_28425 && (1u == (1u & _28638)))) ? 3212836864u : 1065353216u);
+                                                    _28688 = _28675 * _28687;
+                                                    _28693 = asfloat((_28388 && (_28425 && (1u == (1u & _28641)))) ? 3212836864u : 1065353216u);
+                                                    _28694 = _28679 * _28693;
+                                                    _28699 = asfloat((_28388 && (_28425 && (1u == (1u & _28642)))) ? 3212836864u : 1065353216u);
+                                                    _28700 = _28686 * _28699;
+                                                    _28708 = asuint(hm_28632.Load(min((1u + ((_28625 + _28483) * _28485)), 134217727u)).x);
+                                                    _28711 = _28708 >> 18u;
+                                                    _28712 = _28708 >> 9u;
+                                                    _28726 = exp2(float(int((_28708 >> 27u) - 24u)));
+                                                    _28728 = float(510u & _28712);
+                                                    _28729 = float(510u & _28708);
+                                                    _28730 = float(510u & _28711);
+                                                    _28736 = _28726 * _28486;
+                                                    _28740 = ((_28726 == 0.0f) || (_28486 == 0.0f)) ? 0.0f : _28736;
+                                                    _28744 = _28740 * _28729;
+                                                    _28745 = _28740 == 0.0f;
+                                                    _28749 = _28740 * _28728;
+                                                    _28753 = _28740 * _28730;
+                                                    _28766 = asuint(hm_28632.Load(min((1u + ((_28624 + _28483) * _28485)), 134217727u)).x);
+                                                    break;
+                                                }
+                                            }
+#else
                                             uint _28638 = asuint(heap_buf(NonUniformResourceIndex(_28632)).Load(min((1u + ((_28626 + _28483) * _28485)), 134217727u)).x);
                                             uint _28641 = _28638 >> 9u;
                                             uint _28642 = _28638 >> 18u;
@@ -11635,6 +13227,7 @@ void comp_main()
                                             precise float _28749 = _28740 * _28728;
                                             precise float _28753 = _28740 * _28730;
                                             uint _28766 = asuint(heap_buf(NonUniformResourceIndex(_28632)).Load(min((1u + ((_28624 + _28483) * _28485)), 134217727u)).x);
+#endif
                                             uint _28769 = _28766 >> 9u;
                                             uint _28770 = _28766 >> 18u;
                                             float _28773 = float(510u & _28766);
