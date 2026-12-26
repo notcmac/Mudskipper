@@ -40,7 +40,7 @@ const GITHUB: u32 = 2;
 /// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
 /// Mudskipper's own hotkeys, and VISE's README (Insert). Every key works on
 /// both engines.
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 10] = [
     ("F1 / F10", "launcher.info.key.menu"),
     ("F2", "launcher.info.key.record"),
     ("F3 / F9", "launcher.info.key.perf"),
@@ -48,6 +48,7 @@ const KEYS: [(&str, &str); 9] = [
     ("F5", "launcher.info.key.specs"),
     ("F6", "launcher.info.key.mouse"),
     ("F7", "launcher.info.key.first_person"),
+    ("View + R3", "launcher.info.key.first_person_pad"),
     ("F8", "launcher.info.key.car_camera"),
     ("Insert", "launcher.info.key.vise"),
 ];

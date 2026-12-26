@@ -377,13 +377,15 @@ enum Own {
     Field(i32),
 }
 
-/// The Settings page's tabs (2026-12-23, after vodka's Settings page, one
-/// topic open at a time with the whole page for it): each stands for groups
-/// of the catalog (`settings::groups_of`). (Sub-tabs of other names from
-/// 2026-12-10; all the groups down one page, opening and closing, from
-/// 2026-12-18.)
+/// The Settings page's places, down its left side since 2026-12-25 (tabs along its top since
+/// the 23rd, after vodka's): Quick setup, the player's own profiles, then one topic each, which
+/// stand for groups of the catalog (`settings::groups_of`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Tab {
+    /// The presets and the few settings that matter most.
+    Start,
+    /// The player's saved profiles.
+    Profiles,
     Upscaling,
     Quality,
     Display,
@@ -391,29 +393,27 @@ enum Tab {
     Game,
     Launcher,
     Advanced,
-    /// Custom's own menu (2026-12-24): the settings a game's graphics menu has, from the
-    /// tabs above (`catalog::custom_place`). Not one of [`Tab::ALL`], which Advanced shows.
-    Graphics,
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [Tab::Upscaling, Tab::Quality, Tab::Display, Tab::Controller, Tab::Game, Tab::Launcher, Tab::Advanced];
+    /// In the page's order; the last shows with every setting alone (settings::View::All).
+    const ALL: [Tab; 9] = [Tab::Start, Tab::Profiles, Tab::Quality, Tab::Upscaling, Tab::Display, Tab::Game, Tab::Controller, Tab::Launcher, Tab::Advanced];
 
     /// Its name (a catalog key).
     fn name(self) -> &'static str {
         match self {
-            Tab::Upscaling => "look.tab.upscaling",
-            Tab::Quality => "look.tab.quality",
+            Tab::Start => "launcher.settings.tab.start",
+            Tab::Profiles => "launcher.settings.tab.profiles",
+            Tab::Upscaling => "launcher.settings.tab.performance",
+            Tab::Quality => "launcher.settings.tab.graphics",
             Tab::Display => "look.tab.display",
             Tab::Controller => "look.section.pad",
             Tab::Game => "launcher.ready.game",
             Tab::Launcher => "launcher.hub.launcher",
             Tab::Advanced => "launcher.hub.advanced",
-            Tab::Graphics => "launcher.settings.tab.graphics",
         }
     }
 }
-
 /// What a row sets or a button does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum What {
@@ -2549,7 +2549,6 @@ fn go_back(window: HWND) {
     let inside = match page {
         Page::Achievements => page_achievements::back(),
         Page::Benchmark => page_benchmark::back(),
-        Page::Settings => settings::menu_away(),
         _ => false,
     };
     if inside {
@@ -2719,13 +2718,8 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         // own questions come before its own.
         Own::Play if PLAYING.load(Ordering::Acquire) => stop_pressed(window),
         // (A scene flight, whose game is the tool's: STOP stands there too,
-        // and on the Benchmark page the button starts what is set up there,
         // 2026-12-23.)
         Own::Play if super::benchmark::running().is_some() => super::benchmark::stop(),
-        Own::Play if with(|s| shell::measures(s)).unwrap_or(false) => {
-            let c = chosen(window);
-            page_benchmark::begin(window, &c);
-        }
         Own::Play => {
             if with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 play_menu::forget();
@@ -2768,7 +2762,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         }
         Own::Discord => act(window, What::Discord),
         // (2026-12-11: "Next run" is the left panel's.)
-        Own::NextRun => open_settings(window, Tab::Upscaling),
+        Own::NextRun => open_settings(window, Tab::Start),
         // The left panel slides in or out (2026-12-12).
         Own::Panel => {
             with(|s| s.panel = !s.panel);
@@ -4567,7 +4561,7 @@ pub(super) fn run() -> Result<()> {
         trail: Trail::default(),
         #[cfg(test)]
         sample: None,
-        tab: Tab::Upscaling,
+        tab: Tab::Start,
         edits: std::cell::Cell::new([None; 4]),
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
@@ -5703,7 +5697,14 @@ mod tests {
             // with nothing to change, cmac not read, after Apply).
             for n in 1..=8 {
                 page_checks::sample(n);
-                let tables = shot(&format!("{prefix}-checks-{n}"), &state_of(c, Page::Checks));
+                let name = format!("{prefix}-checks-{n}");
+                let mut tables = shot(&name, &state_of(c, Page::Checks));
+                // (The card's recommendation stands under the components since 2026-12-25.)
+                if n == 6 {
+                    kit::scroll_to("checks", 100_000);
+                    let state = state_of(c, Page::Checks);
+                    picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
+                }
                 let ids: Vec<u32> = tables.regions().iter().filter_map(|r| if let Hit::Page(id) = r.hit { Some(id) } else { None }).collect();
                 // (Sample 8 shows optional components to install: an AMD
                 // card is offered none since 2026-12-19, as Mudskipper's
@@ -5800,72 +5801,67 @@ mod tests {
         use settings::Id;
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             let state = state_of(c, Page::Settings);
-            settings::look_as("", false, false, None);
+            settings::look_as("", false, None);
             kit::scroll_to(settings::ROWS, 0);
-            // 2026-12-24. Each preset: what it is, no graphics setting but the screen's and the
-            // player's own (ray tracing, the upscaler and its mode, frame generation), and no Advanced; Custom: its own menu, with Advanced; then Advanced, every tab as below.
-            let graphics = [What::Sharpen, What::Draw, What::MediumGraphics, What::Console];
+            // 2026-12-25. Each preset with its settings, all of them there to change; a search
+            // finds the expert ones too.
             let row_of = |tables: &Tables, w: What| tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Step(at, _) | Own::Toggle(at) | Own::Pick(at, _)) if at == w));
-            let advanced = Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Advanced)));
+            let every = Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Advanced)));
+            let pick = |n: usize| Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Pick(n))));
             settings::advanced_as(false);
-            for n in 0..profiles::CUSTOM {
+            for n in 0..=profiles::CUSTOM {
                 let mut p = c.clone();
-                profiles::preset(&mut p, n);
+                if n < profiles::CUSTOM {
+                    profiles::preset(&mut p, n);
+                }
                 profiles::use_for_test(Some(n), None);
-                for tab in [Tab::Upscaling, Tab::Display] {
-                    settings::look_as("", false, false, None);
+                for (tab, there) in [(Tab::Quality, What::RayTracing), (Tab::Upscaling, What::Fsr), (Tab::Display, What::Output)] {
+                    settings::look_as("", false, None);
                     let name = format!("{prefix}-settings-preset-{n}-{tab:?}").to_ascii_lowercase();
-                    let tables = shot(&name, &State { tab, panel: false, ..state_of(&p, Page::Settings) });
+                    let state = State { tab, panel: false, ..state_of(&p, Page::Settings) };
+                    let mut tables = shot(&name, &state);
                     controls_lie_clear(&tables, &name);
-                    for w in graphics {
-                        assert!(!row_of(&tables, w), "{name}: {w:?} in a preset");
+                    assert!(row_of(&tables, there), "{name}: {there:?}");
+                    assert!(tables.regions().iter().any(|r| r.hit == every), "{name}: every setting");
+                    for other in [Tab::Start, Tab::Profiles, Tab::Quality, Tab::Upscaling, Tab::Display, Tab::Game, Tab::Controller, Tab::Launcher] {
+                        assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                     }
-                    assert!(!tables.regions().iter().any(|r| r.hit == advanced), "{name}: Advanced");
-                    for other in [Tab::Upscaling, Tab::Quality, Tab::Advanced] {
-                        assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
-                    }
-                    // (Upscaling is no tab of a preset's: it opens on the screen's.)
-                    assert!(row_of(&tables, What::Output), "{name}: the output resolution");
-                    // (And the frame cap, the player's, 2026-12-24.)
-                    assert!(row_of(&tables, What::Cap), "{name}: the frame cap");
-                    // (And the player's upscaler and frame generation, 2026-12-24; ray tracing below them,
-                    // found by a search below.)
-                    for w in [What::Fsr, What::FsrVersion, What::FramegenLevel] {
-                        assert!(row_of(&tables, w), "{name}: {w:?} in a preset");
+                    assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Advanced))), "{name}");
+                    if n == profiles::MEDIUM {
+                        kit::scroll_to(settings::ROWS, 100_000);
+                        picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
+                        controls_lie_clear(&tables, &name);
+                        kit::scroll_to(settings::ROWS, 0);
                     }
                 }
-                // A search finds no graphics setting the preset hides either, and the player's.
-                settings::look_as("sharpen", false, false, None);
-                let tables = shot(&format!("{prefix}-settings-preset-{n}-search"), &state_of(&p, Page::Settings));
-                assert!(!row_of(&tables, What::Sharpen), "{prefix} {n}: found by a search");
-                settings::look_as("upscal", false, false, None);
-                let tables = shot(&format!("{prefix}-settings-preset-{n}-search-upscaler"), &state_of(&p, Page::Settings));
-                assert!(row_of(&tables, What::Fsr), "{prefix} {n}: the upscaler found by a search");
-                settings::look_as("ray tracing", false, false, None);
-                let tables = shot(&format!("{prefix}-settings-preset-{n}-search-rays"), &state_of(&p, Page::Settings));
-                assert!(row_of(&tables, What::RayTracing), "{prefix} {n}: ray tracing found by a search");
+                // The Quick setup: every preset, and what matters most.
+                for panel in [false, true] {
+                    settings::look_as("", false, None);
+                    let name = format!("{prefix}-settings-start-{n}{}", if panel { "-narrow" } else { "" });
+                    let state = State { tab: Tab::Start, panel, ..state_of(&p, Page::Settings) };
+                    let mut tables = shot(&name, &state);
+                    controls_lie_clear(&tables, &name);
+                    for b in 0..profiles::CUSTOM {
+                        assert!(tables.regions().iter().any(|r| r.hit == pick(b)), "{name}: the preset {b}");
+                    }
+                    kit::scroll_to(settings::ROWS, 100_000);
+                    picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
+                    controls_lie_clear(&tables, &name);
+                    for there in [What::Fsr, What::FramegenLevel, What::RayTracing] {
+                        assert!(row_of(&tables, there), "{name}: {there:?}");
+                    }
+                    kit::scroll_to(settings::ROWS, 0);
+                }
+                for (query, there) in [("sharpen", What::Sharpen), ("upscal", What::Fsr), ("ray tracing", What::RayTracing)] {
+                    settings::look_as(query, false, None);
+                    let tables = shot(&format!("{prefix}-settings-preset-{n}-search-{}", query.replace(' ', "-")), &state_of(&p, Page::Settings));
+                    assert!(row_of(&tables, there), "{prefix} {n}: {there:?} found by a search");
+                }
             }
-            profiles::use_for_test(Some(profiles::CUSTOM), None);
-            settings::look_as("", false, false, None);
-            let name = format!("{prefix}-settings-custom");
-            let tables = shot(&name, &State { tab: Tab::Upscaling, panel: false, ..state_of(c, Page::Settings) });
-            controls_lie_clear(&tables, &name);
-            assert!(tables.regions().iter().any(|r| r.hit == advanced), "{name}: Advanced");
-            for w in [What::Fsr, What::Output] {
-                assert!(row_of(&tables, w), "{name}: {w:?}");
-            }
-            for other in [Tab::Graphics, Tab::Game, Tab::Controller, Tab::Launcher] {
-                assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
-            }
-            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Advanced))), "{name}");
-            kit::scroll_to(settings::ROWS, 100_000);
-            let mut tables = tables;
-            let graphics_tab = State { tab: Tab::Graphics, panel: false, ..state_of(c, Page::Settings) };
-            picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &graphics_tab));
-            kit::scroll_to(settings::ROWS, 0);
+            profiles::use_for_test(None, None);
             settings::advanced_as(true);
             for tab in Tab::ALL {
-                settings::look_as("", false, false, None);
+                settings::look_as("", false, None);
                 let state = State { tab, panel: false, ..state_of(c, Page::Settings) };
                 let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
                 let mut tables = shot(&name, &state);
@@ -5874,42 +5870,41 @@ mod tests {
                 for other in Tab::ALL {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                 }
-                // (Its first setting stands high on the page; a switch's control stands at x 802, the
-                // scroll bar's thumb at 857: "Adaptive Engine" first on Advanced, 2026-12-24.)
-                let first = tables.regions().iter().filter(|r| r.at[1] > 200 && r.at[0] < 850 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
-                assert!(first.is_some_and(|y| y < 260), "{name}: {first:?}");
+                // (Its first control stands high on the page, right of the places.)
+                let first = tables.regions().iter().filter(|r| r.at[1] > TOP_H && r.at[0] > 260 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
+                assert!(first.is_some_and(|y| y < 160), "{name}: {first:?}");
                 kit::scroll_to(settings::ROWS, 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                 controls_lie_clear(&tables, &name);
                 kit::scroll_to(settings::ROWS, 0);
             }
             // With the left panel slid in: the narrowest the page gets.
-            settings::look_as("", false, false, Some(Id::Row(What::Fsr)));
+            settings::look_as("", false, Some(Id::Row(What::Fsr)));
             let name = format!("{prefix}-settings-narrow");
             controls_lie_clear(&shot(&name, &state), &name);
             // Every output size open under its setting.
-            settings::look_as("", false, false, Some(Id::Row(What::Output)));
+            settings::look_as("", false, Some(Id::Row(What::Output)));
             let name = format!("{prefix}-settings-sizes");
             controls_lie_clear(&shot(&name, &State { tab: Tab::Display, panel: false, ..state_of(c, Page::Settings) }), &name);
             // The keys on a setting: it is the one explained.
-            settings::look_as("", false, false, None);
+            settings::look_as("", false, None);
             controls::focus(Hit::Own(Own::Step(What::Cap, false)));
             shot(&format!("{prefix}-settings-keys"), &state);
             assert_eq!(settings::explained(), Some(Id::Row(What::Cap)), "{prefix}: the setting the keys are on");
             controls::clear();
             // A search looks through every tab.
-            settings::look_as("frame", false, false, None);
+            settings::look_as("frame", false, None);
             let tables = shot(&format!("{prefix}-settings-search"), &state);
             controls_lie_clear(&tables, "search");
-            settings::look_as("qqqq", false, false, None);
+            settings::look_as("qqqq", false, None);
             shot(&format!("{prefix}-settings-nothing"), &state);
             // The search goes to the pages too (2026-12-22): "Go to" over
             // what is found, the Saves page a button in the page.
-            settings::look_as(t(Page::Saves.name()), false, false, None);
+            settings::look_as(t(Page::Saves.name()), false, None);
             let name = format!("{prefix}-settings-goto");
             let tables = shot(&name, &state);
             controls_lie_clear(&tables, &name);
-            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Saves)) && r.at[1] > TOP_H + 100), "{name}: the Saves page among what is found");
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Saves)) && r.at[1] > TOP_H && r.at[0] > 260), "{name}: the Saves page among what is found");
             // Some settings changed, and the filter on them.
             let mut changed = c.clone();
             changed.borderless = false;
@@ -5917,16 +5912,13 @@ mod tests {
             super::profiles::set(&mut changed, "CMAC_VSYNC", "1");
             super::profiles::set(&mut changed, "ini.water_reflection_quality", "low");
             let changed = State { tab: Tab::Display, ..state_of(&changed, Page::Settings) };
-            settings::look_as("", false, false, None);
+            settings::look_as("", false, None);
             shot(&format!("{prefix}-settings-changes"), &changed);
-            settings::look_as("", true, false, None);
+            settings::look_as("", true, None);
             let tables = shot(&format!("{prefix}-settings-changed"), &changed);
             controls_lie_clear(&tables, "changed");
-            // The profile menu over the page.
-            settings::look_as("", false, true, None);
-            shot(&format!("{prefix}-settings-menu"), &state);
             // 2026-12-19, after vodka 0.8.0: a preset taken back with Undo
-            // beside the menu, the PS5 Pro console profile, and 4K with ray
+            // on the Quick setup, the PS5 Pro console profile, and 4K with ray
             // tracing over the memory bar's aim, with Trim to fit.
             let mut pro = c.clone();
             super::profiles::keep_for_undo(&pro);
@@ -5935,27 +5927,38 @@ mod tests {
             pro.output = 3;
             pro.ray_tracing = true;
             pro.rt_level = RT_LEVELS.len() - 1;
-            settings::look_as("", false, false, None);
-            let tables = shot(&format!("{prefix}-settings-undo-pro"), &State { tab: Tab::Display, ..state_of(&pro, Page::Settings) });
+            settings::look_as("", false, None);
+            let tables = shot(&format!("{prefix}-settings-undo-pro"), &State { tab: Tab::Start, ..state_of(&pro, Page::Settings) });
+            controls_lie_clear(&shot(&format!("{prefix}-settings-over"), &State { tab: Tab::Quality, panel: false, ..state_of(&pro, Page::Settings) }), "over");
             controls_lie_clear(&tables, "undo-pro");
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
             // 2026-12-24: a preset changed (by the in-game menu) can be put back, and is
             // never saved over; a saved profile changed, with its buttons.
             let has = |tables: &Tables, a: profiles::Action| tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(a))));
             super::profiles::use_for_test(Some(super::profiles::MEDIUM), None);
-            let tables = shot(&format!("{prefix}-settings-profile-changed"), &state_of(&pro, Page::Settings));
+            let tables = shot(&format!("{prefix}-settings-profile-changed"), &State { tab: Tab::Start, panel: false, ..state_of(&pro, Page::Settings) });
             controls_lie_clear(&tables, "profile changed");
             assert!(has(&tables, profiles::Action::Use(super::profiles::MEDIUM)) && !has(&tables, profiles::Action::Save), "{prefix}");
+            // My profiles (2026-12-25): each with what can be done with it, in use or not, and the
+            // one in use with its changes to be saved; none yet.
             super::profiles::use_for_test(None, Some((c, "Rainy night drive")));
+            super::profiles::add_for_test(&pro, "Benchmarks");
+            let (first, second) = (profiles::CUSTOM + 1, profiles::CUSTOM + 2);
             for panel in [true, false] {
                 let name = format!("{prefix}-settings-profile-saved{}", if panel { "" } else { "-out" });
-                let tables = shot(&name, &State { panel, ..state_of(&pro, Page::Settings) });
+                let tables = shot(&name, &State { tab: Tab::Profiles, panel, ..state_of(&pro, Page::Settings) });
                 controls_lie_clear(&tables, &name);
-                assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Rename) && has(&tables, profiles::Action::Delete), "{name}");
+                assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Use(first)) && !has(&tables, profiles::Action::Duplicate(first)), "{name}");
+                assert!(has(&tables, profiles::Action::Pick(second)) && has(&tables, profiles::Action::Duplicate(second)), "{name}");
+                for n in [first, second] {
+                    assert!(has(&tables, profiles::Action::Rename(n)) && has(&tables, profiles::Action::Delete(n)), "{name}: {n}");
+                }
             }
-            let tables = shot(&format!("{prefix}-settings-profile-same"), &state);
-            assert!(!has(&tables, profiles::Action::Save), "{prefix}: nothing changed");
+            let tables = shot(&format!("{prefix}-settings-profile-same"), &State { tab: Tab::Profiles, panel: false, ..state_of(c, Page::Settings) });
+            assert!(!has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Duplicate(first)), "{prefix}: nothing changed");
             super::profiles::use_for_test(None, None);
+            let tables = shot(&format!("{prefix}-settings-profile-none"), &State { tab: Tab::Profiles, panel: false, ..state_of(c, Page::Settings) });
+            assert!(has(&tables, profiles::Action::Create) && has(&tables, profiles::Action::Import) && has(&tables, profiles::Action::Export), "{prefix}");
             super::profiles::forget_undo();
             // 2026-12-22: Beer RR's one click and its row around Ray
             // Reconstruction's (LARP More Better v0.8.1): greyed without the
@@ -5977,7 +5980,7 @@ mod tests {
                 if name == "on" {
                     more_better::beer(&mut c, true);
                 }
-                settings::look_as("beer", false, false, Some(once));
+                settings::look_as("beer", false, Some(once));
                 kit::scroll_to(settings::ROWS, 0);
                 let name = format!("{prefix}-settings-beer-rr-{name}");
                 let tables = shot(&name, &state_of(&c, Page::Settings));
@@ -5991,13 +5994,13 @@ mod tests {
             for preset in ["ps5_pro", "low_spec_8gb"] {
                 let at = GRAPHICS.iter().position(|g| g.0 == preset).unwrap();
                 more_better::choose(&mut c, at);
-                settings::look_as("", false, false, Some(Id::Row(What::MediumGraphics)));
+                settings::look_as("", false, Some(Id::Row(What::MediumGraphics)));
                 kit::scroll_to(settings::ROWS, 0);
                 let name = format!("{prefix}-settings-preset-{preset}");
                 controls_lie_clear(&shot(&name, &State { tab: Tab::Quality, ..state_of(&c, Page::Settings) }), &name);
             }
             RR_THERE.set(None);
-            settings::look_as("", false, false, None);
+            settings::look_as("", false, None);
         }
         // No text box shows on another page, or under a box that asks.
         let home = state_of(&sample, Page::Home);

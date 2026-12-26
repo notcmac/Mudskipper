@@ -1,4 +1,5 @@
-//! Mods installed from a ZIP file (2026-12-24): what is in it is shown first
+//! Mods installed from a ZIP file (2026-12-24), and since 2026-12-25 from a
+//! folder or a single file in the same way: what is in it is shown first
 //! ([`plan`]), then its files are put into a mods folder ([`install`]), and the
 //! mod is switched ([`set`]) or taken out ([`remove`]) as a whole later.
 //! `MUD_MOD_INSTALLER=0` turns it off (`library::installer_on`).
@@ -101,7 +102,38 @@ fn plain(path: &str) -> bool {
         })
 }
 
-/// The name a mod goes by: its ZIP's.
+/// The most a mod's folder may hold ([`read_folder`]): as much as a ZIP may.
+const MAX_FILES: usize = 4_000;
+const MAX_BYTES: u64 = 2 << 30;
+
+/// Every file under the folder `dir` with its bytes, as `addons::read_zip` gives
+/// a ZIP's (2026-12-25). A link is not followed.
+pub(super) fn read_folder(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    use std::os::windows::fs::MetadataExt as _;
+    let (mut files, mut left) = (Vec::new(), MAX_BYTES);
+    let mut todo = vec![(dir.to_path_buf(), String::new())];
+    while let Some((folder, rel)) = todo.pop() {
+        for entry in fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))? {
+            let entry = entry?;
+            let meta = fs::symlink_metadata(entry.path())?;
+            if meta.file_attributes() & 0x400 != 0 {
+                continue;
+            }
+            let name = format!("{rel}{}", entry.file_name().to_string_lossy());
+            if meta.is_dir() {
+                todo.push((entry.path(), format!("{name}/")));
+                continue;
+            }
+            ensure!(files.len() < MAX_FILES, "{}", t("launcher.mods.import.large"));
+            left = left.checked_sub(meta.len()).with_context(|| t("launcher.mods.import.large"))?;
+            files.push((name, fs::read(entry.path()).with_context(|| format!("reading {}", entry.path().display()))?));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// The name a mod goes by: its ZIP's, its folder's or its file's.
 pub(super) fn name_of(zip: &Path) -> String {
     let stem = zip.file_stem().unwrap_or_default().to_string_lossy();
     let short: String = stem.chars().take(60).collect();
