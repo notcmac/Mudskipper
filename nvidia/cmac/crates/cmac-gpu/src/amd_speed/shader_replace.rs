@@ -3,8 +3,15 @@
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.
 
-/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
-pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
+/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none; at each
+/// report, the `CMAC_AMD_RGP_MARKS` counts' line (sc-everything-16, with `CMAC_AMD_W0_COUNTERS`).
+pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
+    rgp_marks::report_now(frames);
+}
+
+/// sc-everything-16 (F0178): `CMAC_AMD_RGP_MARKS`, cmac's "ours:" marks without the card timer
+/// and the title's PIX markers as ANSI, for AMD's GPU profiler (profiling only, off by default).
+pub mod rgp_marks;
 
 /// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
 /// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
