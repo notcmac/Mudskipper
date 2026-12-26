@@ -650,13 +650,30 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
     }
     let forced = u64::from_str_radix(hash, 16).ok().and_then(|p| cmac_gpu::tune::forced::of(p, &cmac_gpu::tune::forced::entries().0));
     if let Some(f) = forced {
+        // (2026-12-25, the cut plan's PO-K7: an entry's rewrite chain, `<hash>.<stage>.tuned-<knobs>-r<chain>.dxil`.)
+        let chain = f.rewrite_chain();
         let tuned = emit::AmdKnobs::from_word(f.knobs).map_err(|r| r.words().to_owned()).and_then(|knobs| {
-            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || emit::translate_amd_tuned(bytes, knobs))
-                .map_err(|e| e.refusal.words().to_owned())
+            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || match chain {
+                Some(c) => emit::translate_amd_searched(bytes, knobs, c).map(|r| (r.shader, Some(r.outcome))).map_err(|e| e.refusal.words().to_owned()),
+                None => emit::translate_amd_tuned(bytes, knobs).map(|t| (t.shader, None)).map_err(|e| e.refusal.words().to_owned()),
+            })
         });
+        let name = match chain {
+            Some(c) => format!("tuned-{:08x}-r{:x}.dxil", f.knobs, c.word()),
+            None => format!("tuned-{:08x}.dxil", f.knobs),
+        };
         match tuned {
-            Ok(tuned) if write(&format!("tuned-{:08x}.dxil", f.knobs), &tuned.shader.dxil).is_ok() => {
+            Ok((shader, outcome)) if write(&name, &shader.dxil).is_ok() => {
                 t.saved[2] += 1;
+                if let Some(o) = outcome {
+                    println!(
+                        "rewrite      {hash}: chain r{:x}: {} (cost {} -> {})",
+                        f.chain,
+                        cmac_gpu::tune::forced::chain_sites_words(&o),
+                        o.score_before,
+                        o.score_after
+                    );
+                }
                 // (2026-12-25, the cut plan's X5: place's first-lane form, what it did to the reads.)
                 if let Some(n) = emit::tune_first_lane_note(f.program) {
                     println!("first lane   {hash}: {} first-lane reads placed, {} merged into them, {} left", n.placed, n.merged, n.left);

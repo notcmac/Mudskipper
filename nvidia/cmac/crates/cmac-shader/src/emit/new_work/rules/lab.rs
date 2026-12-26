@@ -83,6 +83,14 @@ pub enum Expr {
     UMin(Box<Expr>, Box<Expr>),
     /// A branch on the condition to two blocks, each computing its arm, joined.
     Branch(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// 2026-12-25 (the cut plan's PO-K7). A counted loop: its counter runs from `init` by `step`
+    /// and the loop leaves when the next value is `end` (`br (next == end), out, latch`, the latch
+    /// a block of its own); the value is the xor of the body over the passes. [`Expr::Counter`] in
+    /// the body is the counter. With `true` the loop has no latch block: `br (next == end), out,
+    /// head` (e622's form).
+    Counted(u32, u32, u32, bool, Box<Expr>),
+    /// The innermost [`Expr::Counted`] loop's counter.
+    Counter,
 }
 
 // (Builders, not arithmetic on expressions: no operator traits.)
@@ -136,6 +144,12 @@ impl Expr {
     pub fn branch(c: Expr, t: Expr, f: Expr) -> Expr {
         Expr::Branch(Box::new(c), Box::new(t), Box::new(f))
     }
+    pub fn counted(init: u32, step: u32, end: u32, body: Expr) -> Expr {
+        Expr::Counted(init, step, end, false, Box::new(body))
+    }
+    pub fn counted_tight(init: u32, step: u32, end: u32, body: Expr) -> Expr {
+        Expr::Counted(init, step, end, true, Box::new(body))
+    }
 }
 
 /// The edge values every exactness test runs: zero, one, all ones, the signed extremes, powers
@@ -170,6 +184,8 @@ struct Build {
     input: V,
     output: V,
     umin: V,
+    /// The innermost counted loop's counter ([`Expr::Counter`]).
+    counter: Option<V>,
 }
 
 impl Build {
@@ -187,7 +203,7 @@ impl Build {
         m.ptr(umin_ty);
         let umin = m.function("dx.op.binary.i32", umin_ty, Some(Attr::ReadNone), false);
         let block = m.new_block();
-        Build { m, block, cache: HashMap::new(), input, output, umin }
+        Build { m, block, cache: HashMap::new(), input, output, umin, counter: None }
     }
 
     fn value(&mut self, e: &Expr) -> V {
@@ -235,6 +251,35 @@ impl Build {
                 let phi = self.m.phi(jb, i32t);
                 self.m.set_phi(phi, vec![(tv, tend), (fv, fend)]);
                 phi
+            }
+            Expr::Counter => self.counter.expect("lab: a counter outside a counted loop"),
+            Expr::Counted(init, step, end, tight, body) => {
+                let (head, out) = (self.m.new_block(), self.m.new_block());
+                let entry = self.block;
+                self.m.terminate(entry, Term::Br(head));
+                let i32t = self.m.int(32);
+                let (ctr, acc) = (self.m.phi(head, i32t), self.m.phi(head, i32t));
+                self.block = head;
+                let was = self.counter.replace(ctr);
+                let v = self.value(body);
+                self.counter = was;
+                let acc2 = self.m.bin(self.block, Bin::Xor, acc, v);
+                let k = self.m.i32(*step);
+                let next = self.m.bin(self.block, Bin::Add, ctr, k);
+                let e = self.m.i32(*end);
+                let c = self.m.cmp(self.block, pred::EQ, next, e);
+                let tail = self.block;
+                let latch = if *tight { tail } else { self.m.new_block() };
+                self.m.terminate(tail, Term::CondBr(c, out, if *tight { head } else { latch }));
+                if !*tight {
+                    self.m.terminate(latch, Term::Br(head));
+                }
+                let (i0, z) = (self.m.i32(*init), self.m.i32(0));
+                self.m.set_phi(ctr, vec![(i0, entry), (next, latch)]);
+                self.m.set_phi(acc, vec![(z, entry), (acc2, latch)]);
+                self.block = out;
+                // (Values made in the loop are not reused after it: the cache is by block.)
+                acc2
             }
         };
         self.cache.insert((self.block, e.clone()), v);

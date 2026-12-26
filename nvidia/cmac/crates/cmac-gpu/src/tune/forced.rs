@@ -14,6 +14,17 @@
 //! A word B1 does not take (a reserved bit, an unknown value, no knob) and a second entry for one
 //! program are refused and logged; at most [`MOST`] entries.
 //!
+//! **A forced rewrite chain (2026-12-25, the cut plan's PO-K7).** An entry's value may carry one
+//! of the translator's exact rewrite chains (`cmac_shader::emit::RewriteChain`: the self-tuning
+//! search's rules, which otherwise run only with `CMAC_TUNE` on and the search choosing them):
+//! `<program>=r<chain>` (the stock knobs and the chain) or `<program>=<knob word>+r<chain>` (both),
+//! `<chain>` the chain's word in hex, one rule id a byte from the low byte up, applied in that
+//! order (`r9`: rule 9 `lds-index-split` alone; `r905`: rule 5 `add-chain`, then rule 9, e622's pair). The
+//! sibling is then `translate_amd_searched`'s: the chain applied to the finished module of the
+//! knobs' translation, refused (the stock program runs) where no rule found a site. A chain with
+//! an unknown rule, a gap, or more than 8 rules is refused. No entry of [`AMD_DEFAULT`] has a
+//! chain, and no card but AMD's takes an entry, so nothing changes unless a chain is named.
+//!
 //! What it does not change: the stock translation of every program (a sibling is a translation of
 //! its own, never cached, so no program's shader cache key moves, the forced one's included);
 //! anything on a card that is not AMD's (the entries are read and refused there: nothing is
@@ -57,11 +68,56 @@ pub struct Forced {
     pub program: u64,
     /// B1's knob word.
     pub knobs: u32,
+    /// 2026-12-25 (the cut plan's PO-K7). The rewrite chain's word (`RewriteChain::word`), 0 none.
+    pub chain: u64,
 }
 
 impl Forced {
     pub(crate) fn variant(self) -> VariantId {
         VariantId { knobs: self.knobs, ..VariantId::ORIGINAL }
+    }
+
+    /// The entry's rewrite chain, if it has one ([`parse`] keeps only words the translator takes).
+    pub fn rewrite_chain(self) -> Option<cmac_shader::emit::RewriteChain> {
+        cmac_shader::emit::RewriteChain::from_word(self.chain).ok().filter(|c| !c.is_empty())
+    }
+}
+
+/// The words of what a forced chain did: "lds-index-split 12, mask-elide 3" (the rules with sites).
+pub fn chain_sites_words(outcome: &cmac_shader::emit::RewriteOutcome) -> String {
+    let words: Vec<String> = cmac_shader::emit::RewriteRule::ALL
+        .iter()
+        .filter(|r| outcome.sites_of(**r) != 0)
+        .map(|r| format!("{} {}", r.name(), outcome.sites_of(*r)))
+        .collect();
+    if words.is_empty() { "no site".to_owned() } else { words.join(", ") }
+}
+
+/// An entry's value: `<knob word>`, `r<chain>` or `<knob word>+r<chain>` (the module's words):
+/// the knob word and the chain's word (0 none).
+fn value_of(word: &str) -> Result<(u32, u64), String> {
+    let (knobs, chain) = match word.split_once('+') {
+        Some((k, c)) => (Some(k), Some(c)),
+        None if word.starts_with(['r', 'R']) => (None, Some(word)),
+        None => (Some(word), None),
+    };
+    let knobs = match knobs {
+        None => 0,
+        Some(k) => match k.strip_prefix("0x").or_else(|| k.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => k.parse::<u32>(),
+        }
+        .map_err(|_| "the knob word is no 32-bit number".to_owned())?,
+    };
+    let Some(chain) = chain else { return Ok((knobs, 0)) };
+    let word = chain
+        .strip_prefix(['r', 'R'])
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+        .ok_or_else(|| "the chain is not r<hex>".to_owned())?;
+    match cmac_shader::emit::RewriteChain::from_word(word) {
+        Ok(c) if !c.is_empty() => Ok((knobs, word)),
+        Ok(_) => Err("no rule in the chain".to_owned()),
+        Err(why) => Err(format!("a chain the translator does not take ({why:?})")),
     }
 }
 
@@ -82,16 +138,15 @@ pub fn parse(text: &str) -> (Vec<Forced>, Vec<String>) {
                 continue;
             }
         };
-        let knobs = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
-            Some(hex) => u32::from_str_radix(hex, 16),
-            None => word.parse::<u32>(),
-        };
-        let Ok(knobs) = knobs else {
-            refused.push(format!("{item}: the knob word is no 32-bit number"));
-            continue;
+        let (knobs, chain) = match value_of(word) {
+            Ok(v) => v,
+            Err(why) => {
+                refused.push(format!("{item}: {why}"));
+                continue;
+            }
         };
         match cmac_shader::emit::AmdKnobs::from_word(knobs) {
-            Ok(k) if !k.is_empty() => {}
+            Ok(k) if !k.is_empty() || chain != 0 => {}
             Ok(_) => {
                 refused.push(format!("{item}: no knob in the word"));
                 continue;
@@ -109,7 +164,7 @@ pub fn parse(text: &str) -> (Vec<Forced>, Vec<String>) {
             refused.push(format!("{item}: past {MOST} programs"));
             continue;
         }
-        out.push(Forced { program, knobs });
+        out.push(Forced { program, knobs, chain });
     }
     (out, refused)
 }
@@ -177,7 +232,7 @@ mod tests {
         let w32 = AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }.word();
         let (f, refused) = parse(&format!("39f0e9aeb156a61c={wide:#x}, 8bbcbda6008eaa37={w32}"));
         assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(f, vec![Forced { program: P, knobs: wide }, Forced { program: 0x8bbc_bda6_008e_aa37, knobs: w32 }]);
+        assert_eq!(f, vec![Forced { program: P, knobs: wide, chain: 0 }, Forced { program: 0x8bbc_bda6_008e_aa37, knobs: w32, chain: 0 }]);
         assert_eq!(f[0].variant(), VariantId { knobs: wide, ..VariantId::ORIGINAL });
         assert_eq!(of(P, &f), Some(f[0]));
         assert_eq!(of(1, &f), None);
@@ -202,7 +257,7 @@ mod tests {
         std::fs::write(&path, "# forced for a pair\n39f0e9aeb156a61c=1 # the declared wave at 32\n\n").unwrap();
         let (f, refused) = of_value(Some(&format!("@{}", path.display())));
         assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(f, vec![Forced { program: P, knobs: 1 }]);
+        assert_eq!(f, vec![Forced { program: P, knobs: 1, chain: 0 }]);
         let (none, missing) = of_value(Some("@C:/no/such/forced.txt"));
         assert!(none.is_empty() && missing.len() == 1);
         let _ = std::fs::remove_dir_all(dir);
@@ -211,7 +266,7 @@ mod tests {
     #[test]
     fn bad_entries_are_refused_and_the_rest_kept() {
         let (f, refused) = parse("39f0e9aeb156a61c=1;39f0e9aeb156a61c=2 39f0=1 0000000000000000=1 8bbcbda6008eaa37=0 8bbcbda6008eaa37=0x4 8bbcbda6008eaa37=x 915ed81ea580a276");
-        assert_eq!(f, vec![Forced { program: P, knobs: 1 }]);
+        assert_eq!(f, vec![Forced { program: P, knobs: 1, chain: 0 }]);
         // A second entry, short and zero hashes, no knob, a reserved bit (2), no number, no word.
         assert_eq!(refused.len(), 7, "{refused:?}");
     }
@@ -220,7 +275,7 @@ mod tests {
     fn unset_or_blank_is_no_entry_and_only_an_amd_card_takes_them() {
         assert_eq!(of_value(None), (Vec::new(), Vec::new()));
         assert_eq!(of_value(Some("  ")), (Vec::new(), Vec::new()));
-        let f = vec![Forced { program: P, knobs: 1 }];
+        let f = vec![Forced { program: P, knobs: 1, chain: 0 }];
         assert_eq!(for_vendor(0x1002, &f), &f[..]);
         assert!(for_vendor(0x10de, &f).is_empty());
         assert!(for_vendor(0, &f).is_empty());
@@ -242,8 +297,33 @@ mod tests {
         for off in ["0", "off", "NO", " false ", ""] {
             assert_eq!(of_value_with_default(Some(off)), (Vec::new(), Vec::new()), "{off:?}");
         }
-        assert_eq!(of_value_with_default(Some("39f0e9aeb156a61c=1")).0, vec![Forced { program: P, knobs: 1 }]);
+        assert_eq!(of_value_with_default(Some("39f0e9aeb156a61c=1")).0, vec![Forced { program: P, knobs: 1, chain: 0 }]);
         assert!(for_vendor(0x10de, &f).is_empty(), "never on a card that is not AMD's");
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K7): a forced rewrite chain, alone or with a knob word; a
+    /// chain the translator does not take is refused, and no default entry has one.
+    #[test]
+    fn a_forced_entry_takes_a_rewrite_chain() {
+        use cmac_shader::emit::{RewriteChain, RewriteRule};
+        let e = 0xe622_b718_b6d9_b057;
+        let (f, refused) = parse("e622b718b6d9b057=r9 39f0e9aeb156a61c=0x400000+R409");
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(f, vec![Forced { program: e, knobs: 0, chain: 9 }, Forced { program: P, knobs: 0x40_0000, chain: 0x409 }]);
+        assert_eq!(f[0].rewrite_chain(), RewriteChain::new(&[RewriteRule::LdsIndexSplit]).ok());
+        assert_eq!(
+            f[1].rewrite_chain().map(|c| c.rules().collect::<Vec<_>>()),
+            Some(vec![RewriteRule::LdsIndexSplit, RewriteRule::MaskElide]),
+            "the low byte first"
+        );
+        assert_eq!(f[0].variant(), VariantId::ORIGINAL, "the knobs at rest: the chain alone");
+        // An unknown rule (13), a gap, no rule, no hex, more than 8 rules, and no knob nor chain.
+        let (none, refused) =
+            parse("e622b718b6d9b057=r0d e622b718b6d9b057=r900 e622b718b6d9b057=r0 e622b718b6d9b057=rx e622b718b6d9b057=0+r 39f0e9aeb156a61c=0");
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(refused.len(), 6, "{refused:?}");
+        assert!(parse("e622b718b6d9b057=r010101010101010101").0.is_empty(), "past 8 rules (a word past 64 bits)");
+        assert!(of_value_with_default(None).0.iter().all(|f| f.chain == 0 && f.rewrite_chain().is_none()));
     }
 
     #[test]

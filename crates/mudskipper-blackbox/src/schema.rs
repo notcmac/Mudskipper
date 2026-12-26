@@ -4710,6 +4710,13 @@ event_kinds! {
     /// loops (each once), `moves` their moves (one a loop of a nest), the knob word. Every read is
     /// kept, once, before its loop.
     TuneViewReads = 988, "tune_view_reads", ["program", "reads", "moves", "knobs"];
+    /// Cut plan PO-K7 (the CMAC engine's `tune::siblings::forced_chain_made`, 2026-12-25; AMD
+    /// cards with a `CMAC_TUNE_FORCE` entry naming a rewrite chain, `<program>=r<chain>`): once a
+    /// forced program's sibling is made with the translator's exact rewrite chain, the program, the
+    /// chain's word (one rule id a byte from the low byte up: 9 `lds-index-split`), the sites the
+    /// rules rewrote, and the module's cost before (high 32) and after (low 32, saturating). The log
+    /// line names the sites by rule. Every value of the program is kept.
+    TuneForcedChain = 993, "tune_forced_chain", ["program", "chain", "sites", "cost_before_after"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1
