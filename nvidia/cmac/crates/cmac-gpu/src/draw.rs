@@ -657,6 +657,10 @@ pub(crate) struct State {
     /// 2026-12-26, the AMD speed plan's p08-s2 (`CMAC_AMD_W0_COUNTERS` on an AMD card, counts only):
     /// the last target set and pipeline set, for `crate::amd_speed::draw_indirect`. Read nowhere else.
     w0: crate::amd_speed::draw_indirect::Track,
+    /// 2026-12-26, the AMD speed plan's p08-s4 (`CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card): what the
+    /// host list was given by the last target set, for `crate::amd_speed::draw_indirect::same_targets`.
+    /// Untouched while the switch is off.
+    same_targets: crate::amd_speed::draw_indirect::same_targets::Same,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4837,6 +4841,7 @@ impl State {
             cut_prev,
             window_drawn,
             w0,
+            same_targets,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4938,6 +4943,7 @@ impl State {
         *cut_prev = Default::default();
         *window_drawn = None;
         *w0 = Default::default();
+        same_targets.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -5306,8 +5312,18 @@ impl State {
         // 0.8.1 `targets_viewed`, 2026-12-19): only while it is asked.
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
         let mut gb_slots: Vec<(usize, u32)> = Vec::new();
+        // (2026-12-26, p08-s4, `CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card: the words of this set,
+        // to leave it out when the host list has them already. Off: one atomic load.)
+        let same_on = crate::amd_speed::draw_indirect::same_targets::SWITCH.on();
+        if same_on {
+            self.same_targets.begin(list.id());
+        }
         for record in &self.target_views {
-            let Some(texture) = crate::resource::host_resource(record.resource) else {
+            let host_texture = crate::resource::host_resource(record.resource);
+            if same_on {
+                self.same_targets.target(record, host_texture.map_or(0, |t| t.as_raw() as usize));
+            }
+            let Some(texture) = host_texture else {
                 if collect_rr {
                     gb_slots.push((0, 0));
                 }
@@ -5365,16 +5381,27 @@ impl State {
             }
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
-        // SAFETY: an open list; the views were just made. (State alone:
-        // `crate::rec`.)
-        unsafe {
-            list.list.quiet().OMSetRenderTargets(
-                rtvs.len() as u32,
-                (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
-                false,
-                dsv.as_ref().map(std::ptr::from_ref),
-            )
+        // (p08-s4: the host list has every view of this set already, so the call is left out; the
+        // state above is as for a set made.)
+        let leave_out = same_on && {
+            let depth = self.depth_view.as_ref().map(|r| {
+                (r, crate::resource::host_resource(r.resource).map_or(0, |t| t.as_raw() as usize))
+            });
+            self.same_targets.depth(rtvs.len(), depth);
+            self.same_targets.decide()
         };
+        if !leave_out {
+            // SAFETY: an open list; the views were just made. (State alone:
+            // `crate::rec`.)
+            unsafe {
+                list.list.quiet().OMSetRenderTargets(
+                    rtvs.len() as u32,
+                    (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
+                    false,
+                    dsv.as_ref().map(std::ptr::from_ref),
+                )
+            };
+        }
         self.scratch.rtvs = rtvs;
     }
 
@@ -5520,6 +5547,8 @@ impl State {
         self.host_vertex.list = None;
         // (The title's scissor rectangles are set below.)
         self.quad_hidden = false;
+        // (p08-s4: the host list has other targets or none, so the set below is always made.)
+        self.same_targets.forget();
         if self.targets_set {
             self.targets_viewed(list);
         } else {

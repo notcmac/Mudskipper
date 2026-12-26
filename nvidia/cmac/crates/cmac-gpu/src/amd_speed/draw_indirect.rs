@@ -51,6 +51,8 @@ pub mod empty;
 pub mod tune_pick;
 // p16-s1: the argument clamp's pipeline made on a worker at the render phases' fence (its own doc).
 pub mod clamp_early;
+// p08-s4: a title target set the host list has already is left out (its own doc).
+pub mod same_targets;
 pub use gathers::{
     budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
 };
@@ -324,14 +326,15 @@ impl Track {
     }
 }
 
-/// Target sets of ours on title lists since the start (behind [`super::w0::on`]).
+/// Target sets of ours on title lists since the start (behind [`super::w0::on`] or p08-s4's switch).
 static OWN_TARGETS: AtomicU64 = AtomicU64::new(0);
 
 /// A target set of ours on a title's list (the twin pass, a recording's settle): the title's next
-/// set is not identical to what the list has. Nothing while [`super::w0::on`] is off.
+/// set is not identical to what the list has. Nothing while [`super::w0::on`] and p08-s4's
+/// [`same_targets::SWITCH`] are off (with the latter on, the epoch is part of what it compares).
 #[inline]
 pub fn own_targets_set() {
-    if super::w0::on() {
+    if super::w0::on() || same_targets::SWITCH.on() {
         OWN_TARGETS.fetch_add(1, Relaxed);
     }
 }
