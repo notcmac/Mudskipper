@@ -162,3 +162,20 @@ fn the_default_budget_keeps_8192_frames() {
     let rec = Recorder::new(Config::new("test").ring_bytes);
     assert!(rec.frames.capacity() >= 8192, "frames {}", rec.frames.capacity());
 }
+
+/// sc-diagnostics-08: the stop's flush is today's unless the AMD engine asks (its switch on a
+/// 0x1002 card); asked, a coalescer never made is not made just to flush zero counts.
+#[test]
+fn the_exit_flush_is_todays_unless_the_amd_engine_asks() {
+    // Unset (every other card, and the default): today's path, made or not.
+    assert!(!exit_lazy(), "off by default");
+    assert_eq!(exit_flush(false, false), ExitFlush::Make);
+    assert_eq!(exit_flush(false, true), ExitFlush::Make);
+    // Asked: a made coalescer is flushed, one never made stays unmade.
+    assert_eq!(exit_flush(true, true), ExitFlush::Flush);
+    assert_eq!(exit_flush(true, false), ExitFlush::Skip);
+    // A coalescer that saw nothing flushes no tally, so skipping it loses no event.
+    let rec = Recorder::new(4 << 20);
+    assert_eq!(SlotEvents::new().flush(&rec), None);
+    assert!(kinds(&rec, EventKind::SlotTally).is_empty());
+}
