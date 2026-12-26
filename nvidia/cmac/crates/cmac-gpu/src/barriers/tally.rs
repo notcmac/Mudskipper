@@ -116,9 +116,16 @@ const RT_WHYS: usize = 6;
 
 static COUNT: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
+/// The slots, for the shards' fit (sc-barriers-10).
+#[cfg(test)]
+pub(crate) const SLOTS_USED: usize = SLOTS;
+const _: () = assert!(SLOTS <= crate::amd_speed::barrier_tally::shards::TALLY_SLOTS);
+
 fn add(slot: usize, n: u64) {
     if n != 0 {
-        COUNT[slot].fetch_add(n, Relaxed);
+        // (sc-barriers-10, `CMAC_AMD_COUNTER_SHARDS` on an AMD card: this thread's shard, summed at
+        // the window; off, the plain shared add of before.)
+        crate::amd_speed::barrier_tally::shards::tally(&COUNT[slot], slot, n);
     }
 }
 
@@ -439,12 +446,16 @@ pub(crate) fn line(frames: f64) {
         w.1 = Some(now);
         std::mem::take(&mut w.0).round() as u64
     };
-    let counts = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed));
+    let mut counts = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed));
+    // (sc-barriers-10: what the shards counted since the last window; nothing while none was made.)
+    crate::amd_speed::barrier_tally::shards::take_tally(&mut counts);
     if frames == 0 {
         return;
     }
     let window = Window::of(counts, frames);
     tracing::info!("{}", window.line());
+    // (sc-barriers-15, the AMD speed plan's W0 counters: nothing unless they are on.)
+    crate::amd_speed::barrier_tally::window(frames);
     // (Lane idle2-rtbar: counted on AMD cards; on another the marks are not kept.)
     if super::held::track() {
         tracing::info!("{}", window.rt_line());
