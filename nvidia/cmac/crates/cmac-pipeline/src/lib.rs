@@ -14,7 +14,7 @@ mod cache;
 // More Better v0.8.1's `packfile.rs`, GPL-3.0-or-later).
 pub mod packfile;
 
-pub use cache::{Cache, CacheKey};
+pub use cache::{Cache, CacheKey, Unsynced};
 
 /// A deterministic transformation of one input into one output.
 pub trait Converter: Send + Sync {

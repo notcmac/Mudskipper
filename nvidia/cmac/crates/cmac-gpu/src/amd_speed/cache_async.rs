@@ -8,10 +8,81 @@
 //!   save (`CMAC_AMD_SAVE_UNLOCKED`), 0 = today's save timed under `CMAC_AMD_W0_COUNTERS`;
 //!   words: shaders written, µs the container locks were held, µs of the file's `sync_data`
 //!   (0 on the locked save: it runs inside the held time), bytes written.
+//! - 743 `amd.cache_nosync` (sc-barriers-20): the shader cache writes entries without a flush
+//!   (`CMAC_AMD_CACHE_NOSYNC`), each with a checksum mark a later process checks. aux 0 = turned
+//!   on (at the host), 1 = every 256 writes, 2 = a check failed; words: entries written without
+//!   a flush, marked entries found whole, marked entries found damaged (made again), 0.
 
 use std::time::{Duration, Instant};
 
 use super::{Switch, w0};
+
+/// sc-barriers-20: the shader cache (`cmac_pipeline::Cache`) publishes a translated entry
+/// without `sync_all`, and checks a checksum mark beside it in a later process
+/// (`Cache::set_unsynced`). The plan's proposed name `CMAC_CACHE_NOSYNC`, with the plan's prefix.
+pub const CACHE_NOSYNC: &str = "CMAC_AMD_CACHE_NOSYNC";
+
+/// `amd.cache_nosync` (sc-barriers-20).
+pub const CACHE_NOSYNC_CODE: u16 = 743;
+
+static NOSYNC: Switch = Switch::new(CACHE_NOSYNC);
+
+/// sc-barriers-20, at the host's making (`host.rs`, beside `set_host_amd`): turns the shader
+/// cache's unflushed writes on, on an AMD card with `CMAC_AMD_CACHE_NOSYNC` set. Otherwise
+/// nothing at all: the cache keeps today's flush before every publish and writes no mark.
+pub fn on_host(is_amd: bool) {
+    if !nosync_for(NOSYNC.asked(), is_amd) {
+        return;
+    }
+    cmac_pipeline::Cache::set_unsynced(report_nosync);
+    note_nosync(NoSync::Started, cmac_pipeline::Cache::unsynced_counts());
+}
+
+/// Whether the shader cache writes without a flush: asked and an AMD card. Pure.
+pub(crate) const fn nosync_for(asked: bool, amd: bool) -> bool {
+    super::on_for(asked, amd)
+}
+
+/// Why `amd.cache_nosync` is recorded (its aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoSync {
+    Started = 0,
+    Counts = 1,
+    Failed = 2,
+}
+
+/// The cache's report (every 256 writes, and on each failed check): a failed check where the fail
+/// count grew since the last report.
+fn report_nosync(counts: cmac_pipeline::Unsynced) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_FAILS: AtomicU64 = AtomicU64::new(0);
+    let before = LAST_FAILS.swap(counts.fails, Ordering::Relaxed);
+    note_nosync(nosync_why(before, counts.fails), counts);
+}
+
+/// A failed check where the fail count grew, else the periodic counts. Pure.
+pub(crate) const fn nosync_why(fails_before: u64, fails: u64) -> NoSync {
+    if fails > fails_before { NoSync::Failed } else { NoSync::Counts }
+}
+
+/// The event's aux and words.
+pub(crate) fn nosync_words(why: NoSync, c: cmac_pipeline::Unsynced) -> (u16, [u64; 4]) {
+    (why as u16, [c.writes, c.verified, c.fails, 0])
+}
+
+/// The log line the plan row names.
+pub(crate) fn nosync_line(c: cmac_pipeline::Unsynced) -> String {
+    format!(
+        "shader cache: writes {}, checksum fails {} (whole {}, no flush: {CACHE_NOSYNC})",
+        c.writes, c.fails, c.verified
+    )
+}
+
+fn note_nosync(why: NoSync, counts: cmac_pipeline::Unsynced) {
+    let (aux, p) = nosync_words(why, counts);
+    super::event(CACHE_NOSYNC_CODE, aux, p);
+    tracing::info!("{}", nosync_line(counts));
+}
 
 /// sc-barriers-16: the shader catalog's append (`pipeline::created::append_shaders`) holds each
 /// shader's container lock only to copy its bytes, not over the write and the `sync_data`.
@@ -105,6 +176,32 @@ mod tests {
             // Nothing recorded, nothing logged.
             note_locked(None, 3, 30);
         }
+    }
+
+    #[test]
+    fn cache_nosync_is_off_on_other_cards_and_unset() {
+        // Another card: off whatever is asked, and the host's call leaves the cache as it is.
+        assert!(!nosync_for(true, false));
+        assert!(!nosync_for(false, true));
+        assert!(nosync_for(true, true));
+        if std::env::var_os(CACHE_NOSYNC).is_none() {
+            on_host(false);
+            on_host(true);
+            assert!(!cmac_pipeline::Cache::unsynced(), "unset: today's flushed writes, no mark");
+            assert_eq!(cmac_pipeline::Cache::unsynced_counts(), cmac_pipeline::Unsynced::default());
+        }
+    }
+
+    #[test]
+    fn cache_nosync_words_and_line() {
+        let c = cmac_pipeline::Unsynced { writes: 512, verified: 30, fails: 2 };
+        assert_eq!(nosync_words(NoSync::Counts, c), (1, [512, 30, 2, 0]));
+        assert_eq!(nosync_words(NoSync::Started, c).0, 0);
+        assert_eq!(nosync_words(NoSync::Failed, c).0, 2);
+        assert_eq!(nosync_line(c), "shader cache: writes 512, checksum fails 2 (whole 30, no flush: CMAC_AMD_CACHE_NOSYNC)");
+        assert_eq!(nosync_why(1, 2), NoSync::Failed);
+        assert_eq!(nosync_why(2, 2), NoSync::Counts);
+        assert!(super::super::plan_code(CACHE_NOSYNC_CODE));
     }
 
     #[test]
