@@ -407,11 +407,16 @@ pub(super) struct Choices {
     pub prepare_mode: u8,
     /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
     pub lazy_pipelines: bool,
-    /// The launcher's opening tune when it opens, the fish's glow following
-    /// it (2026-12-12, the user: (words left out)
-    ///; `super::music::theme`). On by default at the
-    /// user's word; Settings > Game & tools > Sound turns it off.
+    /// The launcher's opening tune every time it opens, the fish's glow
+    /// following it (2026-12-12, the user: (words left out)
+    ///; `super::music::theme`). Off since
+    /// 2026-12-26, the owner: only (words left out)
+    ///; the very first opening has it whatever this says. Kept
+    /// under a name of its own then: the old one was on for everyone.
     pub theme_tune: bool,
+    /// The mudskipper in 3D as the launcher opens (2026-12-26, the owner:
+    /// (words left out); `window::film`).
+    pub opening_film: bool,
     /// The saves the next Play starts with (2026-12-12, the to-do list: "have
     /// an option to pick your save in settings before you play - make it a
     /// check that you click (one for fresh game) or one for (import game)";
@@ -885,7 +890,8 @@ impl Default for Choices {
             // 2026-12-17. Existing profiles keep full preparation and eager replay.
             prepare_mode: 0,
             lazy_pipelines: false,
-            theme_tune: true,
+            theme_tune: false,
+            opening_film: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
             import_save: false,
@@ -1126,7 +1132,9 @@ impl Choices {
         };
         c.lazy_pipelines = on("lazy_pipelines", false);
         // The opening tune (2026-12-12).
-        c.theme_tune = on("theme_tune", c.theme_tune);
+        c.theme_tune = on("tune_every_time", c.theme_tune);
+        // The opening film (2026-12-26).
+        c.opening_film = on("opening_film", c.opening_film);
         // The saves choice for the next Play (2026-12-12): import only with
         // its folder.
         c.fresh_game = on("fresh_game", c.fresh_game);
@@ -1269,7 +1277,9 @@ impl Choices {
             ("prepare_mode", match self.prepare_mode { 1 => "balanced", 2 => "fast", _ => "full" }),
             ("lazy_pipelines", bit(self.lazy_pipelines)),
             // The opening tune (2026-12-12).
-            ("theme_tune", bit(self.theme_tune)),
+            ("tune_every_time", bit(self.theme_tune)),
+            // The opening film (2026-12-26).
+            ("opening_film", bit(self.opening_film)),
             // The saves choice for the next Play (2026-12-12).
             ("fresh_game", bit(self.fresh_game)),
             ("import_save", bit(self.import_save)),
@@ -2036,8 +2046,9 @@ mod tests {
             // 2026-12-17. Check nondefault preparation and Play decisions together.
             prepare_mode: 1,
             lazy_pipelines: true,
-            // The opening tune turned off, kept (2026-12-12).
-            theme_tune: false,
+            // The opening tune at every opening, kept (2026-12-26).
+            theme_tune: true,
+            opening_film: false,
             // An import chosen for the next Play, kept with its folder (2026-12-12).
             fresh_game: false,
             import_save: true,

@@ -314,7 +314,8 @@ const THEME: &[u8] = include_bytes!("../../assets/launcher-theme.mp3");
 /// How loud it plays: about 10 dB under its master, whose peaks reach
 /// -0.8 dBFS and loudest stretch -11 dB RMS (the user: (words left out)
 ///).
-const THEME_GAIN: f32 = 0.32;
+// (0.32 until the owner, 2026-12-26: (words left out).)
+const THEME_GAIN: f32 = 0.16;
 /// The tune's top for the glow, dB: about its loudest peaks. Measured from
 /// it and not from the loudest of late, the glow follows the tune's own
 /// volume automation.

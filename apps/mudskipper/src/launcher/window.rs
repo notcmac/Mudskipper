@@ -66,6 +66,8 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
+// The opening film (2026-12-26).
+mod film;
 /// The achievements' card on Home: what the NVIDIA engine has recorded, read
 /// only (2026-12-22).
 mod achievements;
@@ -498,6 +500,8 @@ enum What {
     /// The opening tune when the launcher opens (2026-12-12, Game & tools,
     /// Sound; `super::music::theme`).
     ThemeTune,
+    /// The film when the launcher opens (2026-12-26, [`film`]).
+    OpeningFilm,
     /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
     /// `super::saves`): a fresh game, or a save imported from a folder.
     FreshGame,
@@ -673,6 +677,8 @@ const OPEN_TICK: usize = 3;
 /// between the two, went on 2026-12-12 afternoon: the tune begins with the
 /// black now.)
 const OPEN_DARK: u8 = 0;
+/// The opening film plays ([`film`], 2026-12-26): the launcher is under it.
+const OPEN_FILM: u8 = 1;
 const OPEN_IN: u8 = 2;
 /// Where the opening is. The launcher is in unless `run` begins an opening,
 /// so the tests' pictures and every paint after the opening draw it.
@@ -706,6 +712,16 @@ fn open_key() -> u64 {
 /// The opening's timer fired: the launcher comes in. (The tune began here
 /// until 2026-12-12 afternoon; it begins as the window shows now, `run`.)
 fn open_step(window: HWND) {
+    if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
+        // (The film has had its time to begin, 2026-12-26: with a picture
+        // shown it goes on, without one the launcher opens as it does alone.)
+        if film::seen() {
+            // SAFETY: our window's own timer.
+            unsafe { KillTimer(window, OPEN_TICK) };
+            return;
+        }
+        film::stop();
+    }
     let (next, after) = opening_step(OPENING.load(Ordering::Relaxed));
     OPENING.store(next, Ordering::Relaxed);
     // SAFETY: our window's own timer and attributes.
@@ -728,6 +744,25 @@ fn open_step(window: HWND) {
             }
         }
     }
+}
+
+/// The film is over (2026-12-26): `seen`, the launcher is there already; not
+/// seen (it could not be made), it comes in as it does without one.
+fn film_over(window: HWND, seen: bool) {
+    film::end();
+    if OPENING.load(Ordering::Relaxed) == OPEN_IN {
+        return;
+    }
+    if !seen {
+        OPENING.store(OPEN_DARK, Ordering::Relaxed);
+        open_step(window);
+        return;
+    }
+    OPENING.store(OPEN_IN, Ordering::Relaxed);
+    // SAFETY: our window's own timer.
+    unsafe { KillTimer(window, OPEN_TICK) };
+    frame_border(window);
+    again(window);
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -1298,6 +1333,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::CompileFirst => &mut c.compile_first,
         // The opening tune (2026-12-12).
         What::ThemeTune => &mut c.theme_tune,
+        What::OpeningFilm => &mut c.opening_film,
         // The saves choice for the next Play (2026-12-12; Import a save is
         // turned on through its folder, `toggle_saves`).
         What::FreshGame => &mut c.fresh_game,
@@ -2256,6 +2292,8 @@ struct Layer {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
+    /// Its pixels, row by row from the top (the film lies over them, 2026-12-26).
+    bits: *mut std::ffi::c_void,
 }
 
 impl Layer {
@@ -2278,7 +2316,7 @@ impl Layer {
             }
             let old = SelectObject(dc, bitmap);
             SetBkMode(dc, TRANSPARENT as i32);
-            Some(Layer { dc, bitmap, old })
+            Some(Layer { dc, bitmap, old, bits })
         }
     }
 
@@ -2383,6 +2421,11 @@ fn paint(window: HWND) {
         let dc = BeginPaint(window, &mut p);
         // Fully black while the opening is (2026-12-12, [`OPENING`]): no
         // launcher, no text boxes, nothing to click.
+        if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
+            film::paint(window, dc);
+            EndPaint(window, &p);
+            return;
+        }
         if OPENING.load(Ordering::Relaxed) != OPEN_IN {
             let mut client = RECT::default();
             GetClientRect(window, &mut client);
@@ -2392,39 +2435,9 @@ fn paint(window: HWND) {
             EndPaint(window, &p);
             return;
         }
-        // (The layout's size now: the screen's where the window fills it,
-        // 2026-12-11.)
-        let (w, h) = (px(lw()), px(lh()));
-        // Filling the screen (2026-12-11): the night around the launcher,
-        // then the launcher drawn from its place in the middle.
-        let (ox, oy) = origin();
-        if (ox, oy) != (0, 0) {
-            let mut client = RECT::default();
-            GetClientRect(window, &mut client);
-            let brush = CreateSolidBrush(colour(skin::rgb(kit::NIGHT)));
-            let (right, bottom) = (client.right, client.bottom);
-            for r in [
-                RECT { left: 0, top: 0, right, bottom: oy },
-                RECT { left: 0, top: oy + h, right, bottom },
-                RECT { left: 0, top: oy, right: ox, bottom: oy + h },
-                RECT { left: ox + w, top: oy, right, bottom: oy + h },
-            ] {
-                if r.right > r.left && r.bottom > r.top {
-                    FillRect(dc, &r, brush);
-                }
-            }
-            DeleteObject(brush);
-            SetViewportOrgEx(dc, ox, oy, null_mut());
-        }
-        // (What can be seen of the window, for the fish's glow, 2026-12-12.)
-        SIGHT.store(sight_of(window), Ordering::Relaxed);
-        GLOW_HELD.store(false, Ordering::Relaxed);
-        {
-            let mut tables = kit_tables();
-            render(dc, w, h, &mut tables, now_ms(), |ui| {
-                with(|s| draw_over(ui, s));
-            });
-        }
+        let mut client = RECT::default();
+        GetClientRect(window, &mut client);
+        paint_page(window, dc, client);
         EndPaint(window, &p);
         // The glow held still for want of sight: look again twice a second
         // (2026-12-12).
@@ -2460,6 +2473,51 @@ fn paint(window: HWND) {
         }
     }
     place_edits(window);
+}
+
+/// The launcher itself onto `dc`, which is as large as the window's `client`
+/// area: the night around it where the window fills the screen, and the page
+/// with everything over it. (Out of [`paint`] on 2026-12-26: the opening film
+/// draws it under itself.)
+///
+/// # Safety
+/// `dc` is a live device context of that size, and GDI+ is started.
+unsafe fn paint_page(window: HWND, dc: HDC, client: RECT) {
+    // SAFETY: drawing onto the caller's device context.
+    unsafe {
+        // (The layout's size now: the screen's where the window fills it,
+        // 2026-12-11.)
+        let (w, h) = (px(lw()), px(lh()));
+        // Filling the screen (2026-12-11): the night around the launcher,
+        // then the launcher drawn from its place in the middle.
+        let (ox, oy) = origin();
+        if (ox, oy) != (0, 0) {
+            let brush = CreateSolidBrush(colour(skin::rgb(kit::NIGHT)));
+            let (right, bottom) = (client.right, client.bottom);
+            for r in [
+                RECT { left: 0, top: 0, right, bottom: oy },
+                RECT { left: 0, top: oy + h, right, bottom },
+                RECT { left: 0, top: oy, right: ox, bottom: oy + h },
+                RECT { left: ox + w, top: oy, right, bottom: oy + h },
+            ] {
+                if r.right > r.left && r.bottom > r.top {
+                    FillRect(dc, &r, brush);
+                }
+            }
+            DeleteObject(brush);
+            SetViewportOrgEx(dc, ox, oy, null_mut());
+        }
+        // (What can be seen of the window, for the fish's glow, 2026-12-12.)
+        SIGHT.store(sight_of(window), Ordering::Relaxed);
+        GLOW_HELD.store(false, Ordering::Relaxed);
+        {
+            let mut tables = kit_tables();
+            render(dc, w, h, &mut tables, now_ms(), |ui| {
+                with(|s| draw_over(ui, s));
+            });
+        }
+        SetViewportOrgEx(dc, 0, 0, null_mut());
+    }
 }
 
 fn again(window: HWND) {
@@ -3948,6 +4006,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         // 2026-12-17. Keyboard and controller input operate the same hit regions as the mouse.
+        // The opening film (2026-12-26): any click, key or controller button
+        // ends it and does nothing else, not even where it is held down.
+        film::OVER => { film_over(window, w == 1); 0 }
+        WM_KEYDOWN if film::on() => { film::skip(true); 0 }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN if film::on() => { film::skip(false); 0 }
+        WM_CHAR | WM_LBUTTONUP | WM_MOUSEWHEEL if film::on() => 0,
+        WM_KEYDOWN if film::held(l & (1 << 30) != 0) => 0,
         ask::NOTICE => { ask::notice(window); 0 }
         ask::WAKE => { ask::wake(window, w == 1); 0 }
         WM_TIMER if w == ask::TOAST_TICK => { ask::tick(window); 0 }
@@ -4442,6 +4507,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_DESTROY => {
+            film::stop();
             settings::window_place::keep(window);
             // 2026-12-17. Never orphan a speculative preparation job.
             super::cmac::stop_preparing();
@@ -4542,6 +4608,9 @@ pub(super) fn run() -> Result<()> {
     // (`kept` may write them; 2026-12-22, `setup`).
     setup::begin();
     let mut first = kept();
+    if first.opening_film {
+        film::prepare();
+    }
     // A new player starts in a preset, Medium (2026-12-24: the Series X, the
     // launcher's console before the presets), not in Custom; the first setup's
     // own choice still comes after.
@@ -4655,19 +4724,32 @@ pub(super) fn run() -> Result<()> {
         // content eases in from black: the side bar's items one after the
         // other, the page sliding up a little ([`open_step`]).
         OPENING.store(OPEN_DARK, Ordering::Relaxed);
-        if first.theme_tune {
-            super::music::theme();
-        }
         hub::init(window, &first);
         session::look(window);
         achievements::look(window);
         setup::opened(window);
         settings::window_place::restore(window);
+        // The opening film in the black's place (2026-12-26, the owner:
+        // (words left out), (words left out)
+        //; [`film`]): the window
+        // opens with its first picture. Not with Windows' animations off.
+        let film = first.opening_film && !kit_tables().instant && !PLAYING.load(Ordering::Relaxed) && film::begin(window);
+        if film {
+            OPENING.store(OPEN_FILM, Ordering::Relaxed);
+            film::first_picture(std::time::Duration::from_millis(400));
+        } else {
+            film::never_mind();
+        }
+        // (The first opening ever has its tune, the later ones where it is
+        // asked for; the owner, 2026-12-26.)
+        if first.theme_tune || setup::new_pc() {
+            super::music::theme();
+        }
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
         UpdateWindow(window);
-        SetTimer(window, OPEN_TICK, OPEN_DARK_MS, None);
+        SetTimer(window, OPEN_TICK, if film { film::PATIENCE_MS } else { OPEN_DARK_MS }, None);
         super::update::check_soon(window, test_builds, false);
         before_the_workers();
         let mut message = MSG::default();
