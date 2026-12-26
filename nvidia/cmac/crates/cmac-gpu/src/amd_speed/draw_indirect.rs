@@ -49,6 +49,8 @@ pub mod gathers;
 pub mod empty;
 // sc-everything-08: the pixel siblings' pick refuses a pipeline with no row before the search (its own doc).
 pub mod tune_pick;
+// p16-s1: the argument clamp's pipeline made on a worker at the render phases' fence (its own doc).
+pub mod clamp_early;
 pub use gathers::{
     budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
 };

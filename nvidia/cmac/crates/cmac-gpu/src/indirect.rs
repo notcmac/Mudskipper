@@ -329,8 +329,17 @@ unsafe impl Send for Clamp {}
 // SAFETY: as above.
 unsafe impl Sync for Clamp {}
 
+/// The clamp, made once ([`clamp`]).
+static CLAMP: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+
+/// Whether the clamp's make has ended (made or not), without making it: p16-s1's early make
+/// (`crate::amd_speed::draw_indirect::clamp_early`) says whether a recording thread was first.
+/// One load; nothing else reads it.
+pub(crate) fn own_pipeline_tried() -> bool {
+    CLAMP.get().is_some()
+}
+
 fn clamp() -> Option<&'static Clamp> {
-    static CLAMP: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
     CLAMP
         .get_or_init(|| {
             // 2026-12-22. Timed and said once. It was made on the thread that records the
