@@ -654,6 +654,13 @@ pub(crate) struct State {
     /// was a distant window draw, with the list's dispatches at its wait; its call marks the list
     /// when it is done ([`State::take_window_drawn`]).
     window_drawn: Option<u64>,
+    /// 2026-12-26, the AMD speed plan's p08-s2 (`CMAC_AMD_W0_COUNTERS` on an AMD card, counts only):
+    /// the last target set and pipeline set, for `crate::amd_speed::draw_indirect`. Read nowhere else.
+    w0: crate::amd_speed::draw_indirect::Track,
+    /// 2026-12-26, the AMD speed plan's p08-s4 (`CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card): what the
+    /// host list was given by the last target set, for `crate::amd_speed::draw_indirect::same_targets`.
+    /// Untouched while the switch is off.
+    same_targets: crate::amd_speed::draw_indirect::same_targets::Same,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4173,6 +4180,13 @@ impl Sent {
         std::mem::take(&mut self.changed[usize::from(compute)])
     }
 
+    /// 2026-12-26, the AMD speed plan's p08-s2 (`CMAC_AMD_W0_COUNTERS`, counts only): the constants
+    /// the list has at `param` as last sent, if known.
+    fn previous(&self, compute: bool, param: u32) -> Option<&[u32]> {
+        let had = self.had[usize::from(compute)].get(param as usize)?;
+        (had.kind == Arg::Constants as u8).then_some(had.words.as_slice())
+    }
+
     fn forget(&mut self, compute: bool, param: u32) {
         if let Some(h) = self.had[usize::from(compute)].get_mut(param as usize) {
             h.kind = 0;
@@ -4826,6 +4840,8 @@ impl State {
             inherited,
             cut_prev,
             window_drawn,
+            w0,
+            same_targets,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4926,6 +4942,8 @@ impl State {
         *inherited = 0;
         *cut_prev = Default::default();
         *window_drawn = None;
+        *w0 = Default::default();
+        same_targets.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -5270,6 +5288,11 @@ impl State {
         if self.depth_view.is_some_and(|record| crate::resource::depth_and_unordered(record.resource)) {
             crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
         }
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: identical re-sets, on the full
+        // view descriptions.)
+        if crate::amd_speed::w0::on() {
+            self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
+        }
         self.targets_viewed(list);
     }
 
@@ -5289,8 +5312,18 @@ impl State {
         // 0.8.1 `targets_viewed`, 2026-12-19): only while it is asked.
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
         let mut gb_slots: Vec<(usize, u32)> = Vec::new();
+        // (2026-12-26, p08-s4, `CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card: the words of this set,
+        // to leave it out when the host list has them already. Off: one atomic load.)
+        let same_on = crate::amd_speed::draw_indirect::same_targets::SWITCH.on();
+        if same_on {
+            self.same_targets.begin(list.id());
+        }
         for record in &self.target_views {
-            let Some(texture) = crate::resource::host_resource(record.resource) else {
+            let host_texture = crate::resource::host_resource(record.resource);
+            if same_on {
+                self.same_targets.target(record, host_texture.map_or(0, |t| t.as_raw() as usize));
+            }
+            let Some(texture) = host_texture else {
                 if collect_rr {
                     gb_slots.push((0, 0));
                 }
@@ -5348,16 +5381,27 @@ impl State {
             }
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
-        // SAFETY: an open list; the views were just made. (State alone:
-        // `crate::rec`.)
-        unsafe {
-            list.list.quiet().OMSetRenderTargets(
-                rtvs.len() as u32,
-                (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
-                false,
-                dsv.as_ref().map(std::ptr::from_ref),
-            )
+        // (p08-s4: the host list has every view of this set already, so the call is left out; the
+        // state above is as for a set made.)
+        let leave_out = same_on && {
+            let depth = self.depth_view.as_ref().map(|r| {
+                (r, crate::resource::host_resource(r.resource).map_or(0, |t| t.as_raw() as usize))
+            });
+            self.same_targets.depth(rtvs.len(), depth);
+            self.same_targets.decide()
         };
+        if !leave_out {
+            // SAFETY: an open list; the views were just made. (State alone:
+            // `crate::rec`.)
+            unsafe {
+                list.list.quiet().OMSetRenderTargets(
+                    rtvs.len() as u32,
+                    (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
+                    false,
+                    dsv.as_ref().map(std::ptr::from_ref),
+                )
+            };
+        }
         self.scratch.rtvs = rtvs;
     }
 
@@ -5503,6 +5547,8 @@ impl State {
         self.host_vertex.list = None;
         // (The title's scissor rectangles are set below.)
         self.quad_hidden = false;
+        // (p08-s4: the host list has other targets or none, so the set below is always made.)
+        self.same_targets.forget();
         if self.targets_set {
             self.targets_viewed(list);
         } else {
@@ -5510,6 +5556,8 @@ impl State {
             // of the pass that draws a twin into its depth plane).
             // SAFETY: an open list.
             unsafe { list.list.quiet().OMSetRenderTargets(0, None, false, None) };
+            // (p08-s2's count: a target set of ours; nothing while `CMAC_AMD_W0_COUNTERS` is off.)
+            crate::amd_speed::draw_indirect::own_targets_set();
         }
         if self.topology_set {
             emit_topology(list, self.topology);
@@ -5942,10 +5990,19 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
+        let base = p;
         let (p, hidden) = self.quad_pipeline(p);
+        let quad = p;
         // (Its inline sibling, where the start made one: `CMAC_INLINE_GRAPHICS_BIND=1`, 2026-12-22.)
         let p = inline_bind::pick_pair(p);
         *tile &= p.tile_pso.is_some() && p.rects && !mesh && !indexed && self.topology == RECTANGLES;
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: the variant's cause, for its bind.)
+        if crate::amd_speed::w0::on() {
+            use crate::amd_speed::draw_indirect::{CAUSE_QUAD, CAUSE_SIBLING, CAUSE_TILE};
+            self.w0.cause = if std::ptr::eq(base, quad) { 0 } else { CAUSE_QUAD }
+                | if std::ptr::eq(quad, p) { 0 } else { CAUSE_SIBLING }
+                | if *tile { CAUSE_TILE } else { 0 };
+        }
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
         let bound = self.bind_variant(list, p, false, *tile);
         drop(timed);
@@ -6241,7 +6298,13 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         drop(timed);
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: the variant's cause, taken by the bind.)
+        let w0_cause = if crate::amd_speed::w0::on() { Some(std::mem::take(&mut self.w0.cause)) } else { None };
         if self.host_pipeline != selected.as_raw() as usize {
+            // (p08-s2: what this pipeline set is, by cause.)
+            if let Some(cause) = w0_cause {
+                self.w0.pipeline_set(compute, self.pipeline, selected.as_raw() as usize, p, cause);
+            }
             // (2026-12-18, `CMAC_LAST_PIPELINE`: noted before the call, marked after it.)
             let noted = last_set::setting(compute, &p.name, selected.as_raw() as usize, (root, root_set), self.host_pipeline);
             // (Timed for `CMAC_THIN_HITCH_MS`; a slow one is said with whether the pipeline was bound
@@ -6501,6 +6564,11 @@ impl State {
                 }
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
+                }
+                // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: which words changed, by source.)
+                if crate::amd_speed::w0::on() {
+                    let old = self.sent.previous(compute, param);
+                    crate::amd_speed::draw_indirect::root_words(compute, old, &values, &t.host.user_data, &made);
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
@@ -10840,8 +10908,11 @@ impl State {
         }
         // Beer RR's sibling, as at a direct dispatch ([`Self::dispatch`]).
         let raw = if kind == DISPATCH && crate::rrraw::armed() { self.raw_dispatch(p) } else { None };
-        let p = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
-        let p = inline_bind::pick(p, raw.is_some());
+        let stock = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
+        let p = inline_bind::pick(stock, raw.is_some());
+        // (2026-12-26, p02-s1, `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card: a forced sibling is bound
+        // in `p`'s place; every hook below keeps reading `p`. Off, and on any other card: `p`.)
+        let bound = if kind == DISPATCH { inline_bind::pick_indirect(stock, p, raw.is_some()) } else { p };
         // 2026-12-22, vodka v0.9.0 59c056f (`CMAC_PIPELINE_FLAGS`): what is asked of its programs
         // below, of the pipeline that runs.
         let flags = crate::indirect::PipelineFlags::of(p);
@@ -10973,8 +11044,19 @@ impl State {
             let checked = exempt.is_some() && crate::indirect::record_check(list, (&bounded, at), flags.check_tag);
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
-            // (A clamp or a check bound its own compute pipeline and root.)
-            if !unclamped || checked {
+            // (2026-12-26, p12-g2, `CMAC_AMD_W0_COUNTERS` on an AMD card: one group of ours counts
+            // the title's records that run no group. Off, and on any other card, nothing.)
+            let counted = kind == DISPATCH
+                && crate::amd_speed::w0::on()
+                && crate::indirect::empty_count(
+                    list,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                    self.pipeline,
+                );
+            // (A clamp, a check or a count bound its own compute pipeline and root.)
+            if !unclamped || checked || counted {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
             }
@@ -11001,7 +11083,7 @@ impl State {
             DISPATCH => {
                 // (`CMAC_THIN_HITCH_MS`: a draw's bind is timed in its preparing.)
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
-                let bound = self.bind(list, p, true);
+                let bound = self.bind(list, bound, true);
                 drop(timed);
                 if bound {
                     // Ray Reconstruction's hooks, as at a direct dispatch
@@ -11128,6 +11210,11 @@ impl State {
         drop(dispatching);
         drop(timed);
         crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: records by writer, and stride.)
+        if crate::amd_speed::w0::on() {
+            let count_gpu = counter.as_ref().map(|(s, _)| s.only_held());
+            crate::amd_speed::draw_indirect::indirect(kind, stride, max, args.only_held(), count_gpu);
+        }
         // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-K6: the indirect mesh execution by
         // phase, `crate::cutdiag::indirect`.)
         if kind == MESH && crate::cutdiag::on() {
@@ -11283,6 +11370,9 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
+    // p12-s1: the water gathers' groups, as their checks read them (nothing unless
+    // `CMAC_AMD_W0_COUNTERS` on an AMD card).
+    crate::amd_speed::draw_indirect::gather_report(frames);
 }
 
 /// Where a compute pipeline's program takes the number of its first thread
