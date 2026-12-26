@@ -750,6 +750,15 @@ pub(crate) fn identity() -> [u8; 32] {
     // NVIDIA run's identity stays what it was.)
     if !amd_rt_replace() {
         hash.update(b"amd-rt-replacements-left-out");
+        // (2026-12-26, sc-gpu-06: and those `CMAC_AMD_RT_REPLACE_ONLY` puts back, only when it
+        // names one on an AMD card: off, the identity is the one it was, on every card.)
+        let only = crate::amd_speed::shader_replace::rt_replace_only();
+        if !only.is_empty() {
+            hash.update(b"amd-rt-replace-only-v1");
+            for h in only {
+                hash.update(h.as_bytes());
+            }
+        }
     }
     // (2026-12-22: and the AMD builds without out-of-line calls taken, an AMD card's default;
     // likewise only then.)
@@ -774,6 +783,16 @@ pub(crate) fn identity() -> [u8; 32] {
     // only then.)
     if amd_regs_6d7f() {
         hash.update(b"amd-regs-6d7f-v1");
+    }
+    // (2026-12-26, sc-gpu-21: and 6d7f's heap-merge build, an AMD card with
+    // CMAC_AMD_6D7F_HEAP_MERGE; likewise only then.)
+    if crate::amd_speed::shader_replace::heap_merge_6d7f() {
+        hash.update(b"amd-heap-6d7f-v1");
+    }
+    // (2026-12-26, p09-g1-a: and 2809's parallel ray-bin scan, an AMD card with
+    // CMAC_AMD_RAYBIN_SCAN; likewise only then.)
+    if crate::amd_speed::shader_replace::raybin_scan() {
+        hash.update(b"amd-raybin-v1");
     }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
@@ -878,6 +897,10 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_LEAN_DIR, AMD_LEAN_WIDE_DIR].into_iter().filter(|_| !amd_lean().is_empty()))
     // 2026-12-25. 6d7f's register-step builds, likewise only where they are read.
     .chain([AMD_REGS_6D7F_DIR, AMD_REGS_6D7F_WIDE_DIR].into_iter().filter(|_| amd_regs_6d7f()))
+    // 2026-12-26 (sc-gpu-21). 6d7f's heap-merge builds, likewise only where they are read.
+    .chain([AMD_HEAP_6D7F_DIR, AMD_HEAP_6D7F_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::heap_merge_6d7f()))
+    // 2026-12-26 (p09-g1-a). 2809's parallel ray-bin scan, likewise only where it is read.
+    .chain([AMD_RAYBIN_DIR, AMD_RAYBIN_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::raybin_scan()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -927,8 +950,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
         return None;
     }
     // 2026-12-22. larp-amd 4.7.4's seven ray-walking replacements, left out on an AMD card
-    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back).
-    if amd_left_out_for(hash, stage, amd_rt_replace()) {
+    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back). 2026-12-26, sc-gpu-06: but those
+    // `CMAC_AMD_RT_REPLACE_ONLY` names on an AMD card (off by default; never 3592/b58e).
+    if amd_left_out_for(hash, stage, amd_rt_replace())
+        && !crate::amd_speed::shader_replace::rt_only_takes(hash, stage)
+    {
         return None;
     }
     // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
@@ -998,7 +1024,7 @@ fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str
 /// the title's own programs, as translated, run in their place; an NVIDIA card keeps them.
 /// `CMAC_AMD_RT_REPLACE=1` (or `on`) puts them back on AMD; `0` leaves them out on any card. The
 /// shader files stay.
-const AMD_LEFT_OUT: [&str; 7] = [
+pub(crate) const AMD_LEFT_OUT: [&str; 7] = [
     "0873f80dd84a3c5c",
     "32ed072b9f845048",
     "3592426e3e9142d8",
@@ -1777,6 +1803,155 @@ fn take_amd_regs_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), Fi
     }
 }
 
+/// 2026-12-26 (speed plan sc-gpu-21). The AMD heap-merge build of the RaytraceVBuffer replacement
+/// (`apps/cmac/build.rs`, the source with `CMAC_AMD_6D7F_HEAP_MERGE`, without the register step),
+/// and its wide heap's: each view a lane indexes by its own heap index read in one waterfall, the
+/// same reads and values (`crate::amd_speed::shader_replace`). RGA gfx1100: 101 -> 21 waterfall
+/// loops, 123 VGPRs both.
+const AMD_HEAP_6D7F_DIR: &str = "amd-heap-6d7f";
+const AMD_HEAP_6D7F_WIDE_DIR: &str = "amd-heap-6d7f/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_6D7F_HEAP_MERGE` ([`crate::amd_speed::shader_replace::heap_merge_6d7f`]):
+/// [`AMD_REGS_6D7F`]'s file takes its heap-merge build from [`AMD_HEAP_6D7F_DIR`] (its wide heap's
+/// from [`AMD_HEAP_6D7F_WIDE_DIR`]), by the register step's rules ([`amd_regs_choice`]); the other
+/// variant builds are dropped and the promoted form kept, as there. Not with `CMAC_AMD_REGS_6D7F`
+/// on (one change at a time: that build stays). Off: nothing is read, logged or recorded.
+fn take_amd_heap_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{HeapMerge, heap_merge_6d7f, note_heap_merge};
+    if !heap_merge_6d7f() {
+        return;
+    }
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    let why = match files.get_mut(&(AMD_REGS_6D7F.to_owned(), "compute")) {
+        _ if amd_regs_6d7f() => HeapMerge::RegsOn,
+        None => HeapMerge::NoReplacement,
+        Some(file) => {
+            let merged = load_variant(&dir.join(AMD_HEAP_6D7F_DIR).join(&name), file, "AMD heap-merge", refused);
+            let wide = file.wide.as_deref().map(|bw| {
+                load_variant(&dir.join(AMD_HEAP_6D7F_WIDE_DIR).join(&name), bw, "AMD heap-merge wide", refused)
+            });
+            let why = match amd_regs_choice(file, merged.as_ref(), wide.as_ref().map(Option::as_ref)) {
+                Regs6d7f::Taken => HeapMerge::Taken,
+                Regs6d7f::NoBuild => HeapMerge::NoBuild,
+                Regs6d7f::Bindings => HeapMerge::Bindings,
+                Regs6d7f::NoReplacement => HeapMerge::NoReplacement,
+            };
+            if why == HeapMerge::Taken {
+                let mut merged = merged.expect("checked");
+                merged.wide = wide.flatten().map(Box::new);
+                merged.promoted = file.promoted.take();
+                *file = merged;
+            }
+            why
+        }
+    };
+    let wide = why == HeapMerge::Taken
+        && files.get(&(AMD_REGS_6D7F.to_owned(), "compute")).is_some_and(|f| f.wide.is_some());
+    note_heap_merge(AMD_REGS_6D7F, why, wide);
+}
+
+/// 2026-12-26 (speed plan p09-g1-a). The AMD-only replacement of 2809db6c31de483d
+/// (CS_GenerateRayBinOffsets), a program with no replacement in the folder itself: its source is
+/// `shaders/amd-raybin/` (not `shaders/replace/`), built only into these two folders
+/// (`apps/cmac/build.rs`), so no other card and no run without the switch has it.
+const AMD_RAYBIN_DIR: &str = "amd-raybin";
+const AMD_RAYBIN_WIDE_DIR: &str = "amd-raybin/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_RAYBIN_SCAN` ([`crate::amd_speed::shader_replace::raybin_scan`]):
+/// 2809's build from [`AMD_RAYBIN_DIR`], with its wide heap's from [`AMD_RAYBIN_WIDE_DIR`], becomes
+/// the program's replacement (both or neither: one without its wide build would hold the run to
+/// the narrow heap). A replacement already in the folder for it stays. Off: nothing is read,
+/// logged or recorded.
+fn take_amd_raybin(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !crate::amd_speed::shader_replace::raybin_scan() {
+        return;
+    }
+    let (why, wide) = raybin_choice(dir, files, refused);
+    crate::amd_speed::shader_replace::note_raybin(why, wide);
+}
+
+/// The work of [`take_amd_raybin`], whatever the switch: what became of the build, and whether its
+/// wide heap's was taken with it.
+fn raybin_choice(
+    dir: &Path,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> (crate::amd_speed::shader_replace::RayBin, bool) {
+    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RayBin};
+    let key = (RAYBIN_PROGRAM.to_owned(), "compute");
+    if files.contains_key(&key) {
+        return (RayBin::HasReplacement, false);
+    }
+    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    let (narrow, wide) = (dir.join(AMD_RAYBIN_DIR).join(&name), dir.join(AMD_RAYBIN_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return (RayBin::NoBuild, false);
+    }
+    let mut file = match load(&narrow) {
+        Ok((loaded, file)) if loaded == key => file,
+        Ok(_) => return (RayBin::Refused, false),
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %narrow.display(), "AMD ray-bin shader replacement refused: {why}");
+            return (RayBin::Refused, false);
+        }
+    };
+    let Some(wide) = load_variant(&wide, &file, "AMD ray-bin wide", refused) else {
+        return (RayBin::Refused, false);
+    };
+    file.wide = Some(Box::new(wide));
+    files.insert(key, file);
+    (RayBin::Taken, true)
+}
+
+// 2026-12-26 (p09-g1-a). Off (the default, and on every card that is not AMD's) nothing is taken
+// and the folder's identity reads no ray-bin folder, so the files and a warm manifest stay as they
+// were; the choice takes both heaps' builds or none.
+#[cfg(test)]
+#[test]
+fn amd_raybin_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RAYBIN_SCAN, RayBin, raybin_scan, raybin_scan_for};
+    assert!(!raybin_scan_for(false, || panic!("not read off AMD")));
+    let root = std::env::temp_dir().join(format!("cmac-raybin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    if std::env::var_os(RAYBIN_SCAN).is_none() {
+        assert!(!raybin_scan());
+        take_amd_raybin(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::NoBuild, false));
+    // One heap's build alone: not taken.
+    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_RAYBIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::NoBuild, false));
+    // Both, but not containers: refused, nothing taken.
+    std::fs::write(root.join(AMD_RAYBIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-26 (p09-g1-a). The app build's outputs: the ray-bin builds load, with the wide heap's,
+// and the folder's own set has no 2809 (so every card without the switch runs the translation).
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_raybin_builds_load_and_stay_out_of_the_own_set() {
+    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RayBin};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    assert!(!root.join(&name).exists() && !root.join("heap-2097152").join(&name).exists());
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::Taken, true));
+    assert_eq!(refused, 0);
+    let file = &files[&(RAYBIN_PROGRAM.to_owned(), "compute")];
+    assert!(file.wide.is_some() && !file.native_16bit);
+}
+
 // 2026-12-25. The register-step build: on an AMD card only, with the switch, never read off AMD;
 // the source keeps the step behind its define (so the program's own builds are what they were).
 #[cfg(test)]
@@ -1848,6 +2023,38 @@ fn amd_regs_6d7f_builds_load_beside_the_program_s_own() {
         assert_eq!(refused, 0);
         assert!(amd_regs_matches(&base, &r));
         assert_ne!(r.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). The build's heap-merge builds, both heaps, load beside the program's
+// own: the same bindings and 16-bit types (so `take_amd_heap_6d7f` takes them), other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_heap_6d7f_builds_load_beside_the_program_s_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    for (own, merged) in [
+        (root.clone(), root.join(AMD_HEAP_6D7F_DIR)),
+        (root.join("heap-2097152"), root.join(AMD_HEAP_6D7F_WIDE_DIR)),
+    ] {
+        let (_, base) = load(&own.join(&name)).unwrap();
+        let mut refused = 0;
+        let m = load_variant(&merged.join(&name), &base, "AMD heap-merge", &mut refused).expect("heap-merge build");
+        assert_eq!(refused, 0);
+        assert!(amd_regs_matches(&base, &m));
+        assert_ne!(m.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). Off (the default, and on every card that is not AMD's) the folder's
+// identity reads no heap-merge folder, so a warm manifest made before stays valid.
+#[cfg(test)]
+#[test]
+fn amd_heap_6d7f_off_leaves_the_identity_alone() {
+    assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f_for(false, || panic!("not read off AMD")));
+    if std::env::var_os(crate::amd_speed::shader_replace::HEAP_MERGE_6D7F).is_none() {
+        assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f());
     }
 }
 
@@ -2445,6 +2652,10 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_lean(dir, &mut files, &mut refused);
     // 2026-12-25. On an AMD card with CMAC_AMD_REGS_6D7F, 6d7f's register-step build ([`AMD_REGS_6D7F_DIR`]).
     take_amd_regs_6d7f(dir, &mut files, &mut refused);
+    // 2026-12-26 (sc-gpu-21). On an AMD card with CMAC_AMD_6D7F_HEAP_MERGE, 6d7f's heap-merge build ([`AMD_HEAP_6D7F_DIR`]).
+    take_amd_heap_6d7f(dir, &mut files, &mut refused);
+    // 2026-12-26 (p09-g1-a). On an AMD card with CMAC_AMD_RAYBIN_SCAN, 2809's parallel scan ([`AMD_RAYBIN_DIR`]).
+    take_amd_raybin(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

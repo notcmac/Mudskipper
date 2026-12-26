@@ -758,6 +758,15 @@ fn replacements() {
         .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
             (out.join(shader_sources::AMD_REGS_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
         }))
+        // 2026-12-26 (speed plan sc-gpu-21). 6d7f once more with its views' reads merged into one
+        // waterfall each (`CMAC_AMD_6D7F_HEAP_MERGE`), into `amd-heap-6d7f/` and its `heap-2097152/`:
+        // only an AMD card with the switch on reads them; every other output stays what it was.
+        .chain((name == shader_sources::AMD_REGS_6D7F).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
+        }))
+        .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
+        }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
             (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))
@@ -903,6 +912,25 @@ fn replacements() {
         let to = promoted_out.join(format!("{name}.dxil"));
         if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             jobs.push((path.clone(), to, profile, None, "-O3", None));
+        }
+    }
+    // 2026-12-26 (speed plan p09-g1-a). The AMD-only replacement of a program that has none in
+    // `shaders/replace` (`shaders/amd-raybin`, 2809's parallel ray-bin scan): compiled for both heaps
+    // into `amd-raybin/` and its `heap-2097152/`, never into the folder itself, which only an AMD
+    // card with `CMAC_AMD_RAYBIN_SCAN` reads (`cmac-gpu` `shader_replace`). Every other output and the
+    // folder's own set stay what they were.
+    let raybin_out = out.join(shader_sources::AMD_RAYBIN_DIR);
+    let raybin_src = shaders.join(shader_sources::AMD_RAYBIN_DIR).join(format!("{}.hlsl", shader_sources::AMD_RAYBIN));
+    if !raybin_src.is_file() {
+        failed.push(format!("{}: missing (the AMD ray-bin replacement's source)", raybin_src.display()));
+    } else {
+        let from = modified(&raybin_src);
+        for (dir, size) in [(raybin_out.clone(), 1_000_000), (raybin_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_RAYBIN));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((raybin_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
         }
     }
     // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better

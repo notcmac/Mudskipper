@@ -127,6 +127,19 @@ pub(crate) const AMD_REGS_6D7F_DEFINE: &str = "CMAC_AMD_REGS_6D7F";
 /// The replacement built into [`AMD_REGS_6D7F_DIR`].
 pub(crate) const AMD_REGS_6D7F: &str = "6d7fe7745ab9c6d8.compute";
 
+/// The folder (under `target/shader-replace`) of the AMD heap-merge build of
+/// `6d7fe7745ab9c6d8` (2026-12-26, speed plan sc-gpu-21: `CMAC_AMD_6D7F_HEAP_MERGE`),
+/// with its own `heap-2097152/`: read only on an AMD card with the switch on, in
+/// place of the program's own build (`cmac-gpu` `shader_replace`). The source reads
+/// each view a lane indexes by its own heap index in one waterfall (one loop over
+/// the wave's first pending index) where AMD's compiler made one for each read:
+/// the same reads and values, 101 -> 21 waterfall loops on gfx1100 (123 VGPRs both).
+/// Independent of [`AMD_REGS_6D7F_DIR`]: built without that define.
+pub(crate) const AMD_HEAP_6D7F_DIR: &str = "amd-heap-6d7f";
+
+/// The define of that build ([`AMD_HEAP_6D7F_DIR`]).
+pub(crate) const AMD_HEAP_6D7F_DEFINE: &str = "CMAC_AMD_6D7F_HEAP_MERGE";
+
 /// `text` with every [`NOINLINE`] left out (a comment in its place, so the
 /// lines stay where they were), and how many there were. Ported from
 /// Mudskipper's AMD engine (`crates/mudskipper-gpu/build.rs`, `inlined`),
@@ -146,3 +159,14 @@ pub(crate) fn inlined(text: &str) -> (String, usize) {
         n,
     )
 }
+
+/// The folder of the AMD-only ray-bin replacement (2026-12-26, speed plan p09-g1-a:
+/// `CMAC_AMD_RAYBIN_SCAN`): its source in `shaders/amd-raybin/` (not `shaders/replace/`, so the
+/// folder's own set never has it), built for both heaps into `target/shader-replace/amd-raybin/`
+/// and its `heap-2097152/`, read only on an AMD card with the switch on (`cmac-gpu`
+/// `shader_replace`). 2809db6c31de483d (CS_GenerateRayBinOffsets) with its 8 types' counts loaded
+/// at once, one atomic and the list stores over 256 threads: the same values at the same indices.
+pub(crate) const AMD_RAYBIN_DIR: &str = "amd-raybin";
+
+/// The program built into [`AMD_RAYBIN_DIR`].
+pub(crate) const AMD_RAYBIN: &str = "2809db6c31de483d.compute";
