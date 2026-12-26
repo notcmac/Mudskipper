@@ -190,6 +190,8 @@ pub mod cardzones;
 mod rtstate;
 // The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
 mod cutdiag;
+// Cut plan PO-K3 (2026-12-25): `CMAC_AMD_BAKE_PROBE`, the bytes the ACES LUT bake reads, counted (AMD cards).
+mod bakeprobe;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;

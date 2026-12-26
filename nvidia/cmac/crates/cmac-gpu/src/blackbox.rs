@@ -346,6 +346,12 @@ pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::bakeprobe`'s window, one watched program (PO-K3, `CMAC_AMD_BAKE_PROBE`; `amd_bake_probe`, 994;
+/// `aux` the reason bits).
+pub(crate) fn note_amd_bake_probe(why: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::AmdBakeProbe, why, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::groups`'s window, one program read back (T8; `cut_groups`, 966; `aux` its phase).
 pub(crate) fn note_cut_groups(phase: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutGroups, phase, bb::StrId::NONE, p);

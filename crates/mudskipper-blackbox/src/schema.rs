@@ -4789,6 +4789,17 @@ event_kinds! {
     /// it, 3 no replacement of it in the folder, 4 no usable lean build, 5 other bindings); the
     /// bytes of the build that runs; the programs the switch names. `text` the hash.
     AmdLeanReplace = 984, "amd_lean_replace", ["program", "taken", "bytes", "named"];
+    /// Cut plan PO-K3 (the CMAC engine's `bakeprobe`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_BAKE_PROBE`), each window (about 5 s), one per watched program baked (the ACES LUT
+    /// bake c381deaed1adb29e), a measurement: the program; bakes (high 32) and frames with one (low
+    /// 32); bakes whose read bytes equal the bake before's, two before's, those also with the same
+    /// destination and nothing left unfollowed as the bake before, two before (16 bits each, highest
+    /// first); bakes not provable, with the destination of the bake before, with exactly one write of
+    /// the destination since the bake before (its own bind), with another number (16 bits each).
+    /// `aux` the reasons not provable (bits: 1 no view, 2 view too big, 4 card-written range, 8 view
+    /// shorter than the fixed reads, 16 not a buffer, 32 root view, 64 unreadable, 128 UAV buffer,
+    /// 256 buffer stores).
+    AmdBakeProbe = 994, "amd_bake_probe", ["program", "bakes_frames", "same_reads", "unprovable_dest_writes"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

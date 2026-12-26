@@ -18166,6 +18166,8 @@ impl HostList {
         // it dirty; ahead of the short way out below. One load with no twin marked.)
         if wanted & WRITE_STATES != 0 {
             self.twin_marks.written(copy.texture.as_raw() as usize);
+            // (PO-K3, `CMAC_AMD_BAKE_PROBE`: a write of the last bake's destination, counted.)
+            crate::bakeprobe::written(copy.texture.as_raw() as usize);
         }
         let legal = legal_for(copy.flags(), wanted);
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: a use the
@@ -22261,6 +22263,7 @@ impl Meter {
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinreaders::frame();
+        crate::bakeprobe::frame();
         crate::twinfast::frame();
         crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
@@ -22622,6 +22625,7 @@ impl Meter {
             crate::cardzones::report();
             crate::rtstate::report();
             crate::cutdiag::report();
+            crate::bakeprobe::report();
             crate::twinfast::report();
             crate::twinreaders::report();
             crate::barriercut::report();

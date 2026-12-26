@@ -7395,6 +7395,112 @@ impl State {
             .collect()
     }
 
+    /// 2026-12-25, `CMAC_AMD_BAKE_PROBE` (PO-K3, a measurement): what a watched bake reads and
+    /// writes, from the program's own list of the entries it uses (`crate::bakeprobe`): the group
+    /// counts, root constants, the bytes of each buffer view it reads (up to the end of its fixed
+    /// reads where it has no computed one, else the whole view and its size), its destination
+    /// (the record and the host texture), or a reason it is not followed. And the destination's
+    /// host texture (0: none known).
+    fn bake_parts(&self, t: &crate::pipeline::Translated, groups: [u32; 3]) -> (Vec<crate::bakeprobe::Part>, usize) {
+        use crate::bakeprobe::{
+            CARDS_OWN, MOST_BYTES, NO_VIEW, OTHER_KIND, Part, ROOT_VIEW, SHORT_VIEW, STORES, TOO_BIG, UAV_BUFFER,
+            UNREADABLE,
+        };
+        let bytes = |at: u64, n: u64| {
+            let mut b = vec![0u8; n as usize];
+            (at != 0 && crate::host::read_title(at as *const u8, &mut b)).then_some(b)
+        };
+        let mut parts = vec![Part::Words(groups.to_vec())];
+        let mut dest = 0usize;
+        if t.stores || t.stores_by_address {
+            parts.push(Part::Unknown(STORES));
+        }
+        for (slot, r) in self.compute.iter().enumerate() {
+            let used = || t.used.iter().filter(move |u| usize::from(u.slot) == slot);
+            match r {
+                Root::None => {}
+                Root::Constants(words) => parts.push(Part::Words(words.clone())),
+                Root::Inline(n, words) => parts.push(Part::Words(words[..usize::from(*n).min(3)].to_vec())),
+                Root::Four(words) => parts.push(Part::Words(words.to_vec())),
+                Root::View(..) => {
+                    if used().next().is_some() {
+                        parts.push(Part::Unknown(ROOT_VIEW));
+                    }
+                }
+                Root::Table(table) => {
+                    for u in used().filter(|u| u.root == RootType::Table) {
+                        let handle = table + u64::from(u.table_offset_dwords) * 4;
+                        let Some(view) = crate::descriptor::view(handle) else {
+                            parts.push(Part::Unknown(NO_VIEW));
+                            continue;
+                        };
+                        match u.kind {
+                            ResourceType::Uav => {
+                                let texture = match &view {
+                                    View::Unordered(r, _, desc)
+                                        if crate::resource::buffer_bytes(*r as This).is_none() && desc.is_none_or(|d| d[1] != 1) =>
+                                    {
+                                        crate::resource::host_copy_made(*r as This)
+                                    }
+                                    View::Placed(true, resource, _) if resource[0] != 1 => None,
+                                    _ => {
+                                        parts.push(Part::Unknown(UAV_BUFFER));
+                                        continue;
+                                    }
+                                };
+                                let record = bytes(handle, u64::from(u.dwords.max(1)) * 4).unwrap_or_default();
+                                let pooled = texture.as_ref().is_some_and(|c| crate::poolheap::pooled(&c.texture));
+                                dest = texture.as_ref().map_or(0, |c| c.texture.as_raw() as usize);
+                                parts.push(Part::Dest(record, dest, pooled));
+                            }
+                            ResourceType::Srv | ResourceType::Cbv => {
+                                let range = match &view {
+                                    View::Constant(at, size) => Some((*at, u64::from(*size))),
+                                    View::Shader(r, None) => crate::resource::buffer_bytes(*r as This).map(|(p, n)| (p as u64, n)),
+                                    v => crate::descriptor::host::buffer_range(v),
+                                };
+                                let Some((at, len)) = range else {
+                                    parts.push(Part::Unknown(OTHER_KIND));
+                                    continue;
+                                };
+                                // The end of its fixed reads, where it has no read at a computed offset.
+                                let fixed = t
+                                    .host
+                                    .constant_reads
+                                    .iter()
+                                    .find(|c| usize::from(c.0) == slot && c.1 == u.table_offset_dwords && c.3 == 0)
+                                    .map(|c| u64::from(c.2));
+                                let (n, size) = match fixed {
+                                    Some(end) if end > len => {
+                                        parts.push(Part::Unknown(SHORT_VIEW));
+                                        continue;
+                                    }
+                                    Some(end) => (end, None),
+                                    None if len > MOST_BYTES => {
+                                        parts.push(Part::Unknown(TOO_BIG));
+                                        continue;
+                                    }
+                                    None => (len, Some(len)),
+                                };
+                                if crate::heapfeed::touches_cards_own(at, n) {
+                                    parts.push(Part::Unknown(CARDS_OWN));
+                                    continue;
+                                }
+                                match bytes(at, n) {
+                                    Some(b) => parts.push(Part::Read(size, b)),
+                                    None if n == 0 => parts.push(Part::Read(size, Vec::new())),
+                                    None => parts.push(Part::Unknown(UNREADABLE)),
+                                }
+                            }
+                            _ => parts.push(Part::Unknown(OTHER_KIND)),
+                        }
+                    }
+                }
+            }
+        }
+        (parts, dest)
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -7469,6 +7575,15 @@ impl State {
             && crate::cutdiag::bake::watched(program)
         {
             crate::cutdiag::bake::dispatched(program, &self.cut_inputs(), [x, y, z]);
+        }
+        // (2026-12-25, `CMAC_AMD_BAKE_PROBE`, a measurement for PO-K3: the bytes a watched bake reads.)
+        if crate::bakeprobe::on()
+            && let Some(stage) = hooks.stages.first()
+            && let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok()
+            && crate::bakeprobe::watched(program)
+        {
+            let (parts, dest) = self.bake_parts(stage.translated(), [x, y, z]);
+            crate::bakeprobe::baked(program, &parts, dest);
         }
         #[cfg(feature = "diagnostics")]
         if threads {
