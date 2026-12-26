@@ -6,7 +6,7 @@
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
 //! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02), 828 `amd.placed_extent`
 //! (sc-memory-01), 829 `amd.readback_hash` (sc-memory-11), 830 `amd.probe_early_stop`
-//! (sc-memory-07), 831 `amd.pending_cover` (sc-memory-06).
+//! (sc-memory-07), 831 `amd.pending_cover` (sc-memory-06), 832 `amd.tell_batch` (sc-streaming-20).
 
 use super::w0::Counter;
 
@@ -546,6 +546,82 @@ fn note_pending_cover(frames: f64) {
     super::event(CODE_PENDING_COVER, aux, [asks, skipped, avg, avg_writing]);
 }
 
+/// sc-streaming-20 (2026-12-26): change tells (`crate::descriptor::stage`'s `changed` and
+/// `textures_changed`) of several ranges at once take each of their locks once for them all
+/// (`tell_many`) instead of once a range: the placed textures one release detaches
+/// (`crate::resource::PlacedEvicted`'s drop) and the copies a new buffer's registration replaces
+/// (`crate::shadow`'s `insert`). The log gets the same changes with the same counts in the same
+/// order, and the same entries, views and slots are cleared. Off (and on every other card), each
+/// range is told by itself, as before.
+pub static TELL_BATCH: super::Switch = super::Switch::new("CMAC_AMD_TELL_BATCH");
+
+/// Black-box code of the change-tell line: words ranges told, of them batched, lock round trips
+/// saved, entries and views looked at (all three indexes and the frame sets); aux the frames.
+pub const CODE_TELL_BATCH: u16 = 832;
+
+/// What change tells did, for the line (W0 counters; counted with the switch off too: step 1 of
+/// the row, the plan's "read the counters first").
+static TB_RANGES: Counter = Counter::new();
+static TB_BATCHED: Counter = Counter::new();
+static TB_SAVED: Counter = Counter::new();
+static TB_LOCKS: Counter = Counter::new();
+static TB_LOOKED: Counter = Counter::new();
+static TB_LOOKED_PLACED: Counter = Counter::new();
+static TB_LOOKED_FRAMED: Counter = Counter::new();
+static TB_SEARCHED: Counter = Counter::new();
+static TB_PAST_FRAMES: Counter = Counter::new();
+
+/// What one tell (of one range or of a batch) did: the diagnostics build's `N::Looked`,
+/// `N::LookedPlaced`, `N::LookedFramed`, `N::Searched` and `N::PastFrames`, and its locks.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TellSeen {
+    pub(crate) ranges: u64,
+    pub(crate) batched: u64,
+    pub(crate) saved: u64,
+    pub(crate) locks: u64,
+    pub(crate) looked: u64,
+    pub(crate) looked_placed: u64,
+    pub(crate) looked_framed: u64,
+    pub(crate) searched: u64,
+    pub(crate) past_frames: u64,
+}
+
+/// A tell's counts, kept while the W0 counters are on (one atomic load otherwise).
+pub(crate) fn tell_seen(seen: &TellSeen) {
+    let on = super::w0::on();
+    if !on {
+        return;
+    }
+    TB_RANGES.add_if(on, seen.ranges);
+    TB_BATCHED.add_if(on, seen.batched);
+    TB_SAVED.add_if(on, seen.saved);
+    TB_LOCKS.add_if(on, seen.locks);
+    TB_LOOKED.add_if(on, seen.looked);
+    TB_LOOKED_PLACED.add_if(on, seen.looked_placed);
+    TB_LOOKED_FRAMED.add_if(on, seen.looked_framed);
+    TB_SEARCHED.add_if(on, seen.searched);
+    TB_PAST_FRAMES.add_if(on, seen.past_frames);
+}
+
+/// The change-tell line ("change tells: batched N, lock round trips saved M") and its black-box
+/// event, while the W0 counters are on; nothing otherwise.
+fn note_tell_batch(frames: f64) {
+    if !super::w0::on() {
+        return;
+    }
+    let (ranges, batched, saved, locks) = (TB_RANGES.take(), TB_BATCHED.take(), TB_SAVED.take(), TB_LOCKS.take());
+    let (looked, placed, framed) = (TB_LOOKED.take(), TB_LOOKED_PLACED.take(), TB_LOOKED_FRAMED.take());
+    let (searched, past) = (TB_SEARCHED.take(), TB_PAST_FRAMES.take());
+    let frames_n = frames.max(0.0) as u64;
+    let batch = if TELL_BATCH.on() { "on" } else { "off" };
+    tracing::info!(
+        target: "amd.tell_batch",
+        "change tells: batched {batched}, lock round trips saved {saved} (ranges told {ranges}, locks {locks}; looked {looked}, looked placed {placed}, looked framed {framed}, searched {searched}, past frames {past}) ({frames_n} frames, batch {batch})"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_TELL_BATCH, aux, [ranges, batched, saved, looked + placed + framed]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
@@ -556,6 +632,7 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_readback_hash(frames);
     note_probe_early_stop(frames);
     note_pending_cover(frames);
+    note_tell_batch(frames);
 }
 
 #[cfg(test)]
@@ -872,5 +949,19 @@ mod tests {
         let again = c.again();
         c.set(again);
         assert!(!c.meets(0, usize::MAX));
+    }
+
+    #[test]
+    fn tell_batch_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card (each range told by itself); nothing counted, no line.
+        for amd in [false, true] {
+            test_card(amd, || {
+                assert!(!TELL_BATCH.on());
+                tell_seen(&TellSeen { ranges: 3, batched: 3, saved: 9, locks: 4, looked: 5, ..TellSeen::default() });
+                note_tell_batch(60.0);
+            });
+        }
+        assert_eq!(TB_RANGES.get() + TB_BATCHED.get() + TB_SAVED.get() + TB_LOCKS.get() + TB_LOOKED.get(), 0);
     }
 }

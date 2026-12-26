@@ -5106,16 +5106,27 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
                 .filter(|(k, e)| e.end > start && (k.1 != resource || uploaded))
                 .map(|(k, _)| *k)
                 .collect();
+            // sc-streaming-20: with CMAC_AMD_TELL_BATCH on (AMD only), the
+            // ranges are told together after the loop, still under the lock.
+            let batch = crate::amd_speed::memory_shadow::TELL_BATCH.on();
+            let mut tells: Vec<(u64, u64)> = Vec::new();
             for key in over {
                 let gone = map.remove(&key);
                 if let Some(entry) = &gone {
-                    crate::descriptor::stage::changed(key.0, entry.end);
+                    if batch {
+                        tells.push((key.0, entry.end));
+                    } else {
+                        crate::descriptor::stage::changed(key.0, entry.end);
+                    }
                 }
                 let gone = gone.and_then(|e| e.shadow);
                 if take.is_some() {
                     crate::wcheap::stale_entry(gone.is_some());
                 }
                 stale.extend(gone);
+            }
+            if !tells.is_empty() {
+                crate::descriptor::stage::changed_many(&tells);
             }
         }
         let (taken, upload, object) = match class {
