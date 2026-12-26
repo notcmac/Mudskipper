@@ -8,8 +8,9 @@
 //! could go if every shader view of the depth texture read the twin itself (PO-M1). Whether
 //! anything reads the copy, and as what, the `CMAC_CUT_DIAG` twin counter could not see.
 //!
-//! What it counts. Every depth texture whose twin was copied out at least once (at most
-//! [`MOST_DEPTHS`], first seen first; numbered `#n` in that order, not `cut diag twin`'s numbers)
+//! What it counts. Every depth texture whose twin was copied out at least once (at most 64, or
+//! the raised cap with `CMAC_AMD_W0_COUNTERS`, `crate::amd_speed::twin_frame`; first seen first;
+//! numbered `#n` in that order, not `cut diag twin`'s numbers)
 //! has its uses counted where the layer notes them on a list (`crate::host::HostList::uses`, the
 //! one place every title use of a host texture passes: shader views made readable by a draw or
 //! dispatch, copy and resolve sources and destinations, clears, depth and render targets,
@@ -45,8 +46,10 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 /// The switch.
 pub(crate) const SWITCH: &str = "CMAC_TWIN_READERS";
 
-/// Depth textures counted at most.
-pub(crate) const MOST_DEPTHS: usize = 64;
+/// Room for the depth textures counted: 64 are counted, or with `CMAC_AMD_W0_COUNTERS` on as well
+/// (an AMD card) the raised cap of the speed plan's p09-s6 step 1 (`crate::amd_speed::twin_frame`:
+/// 256, its last 16 slots kept for textures of 1920x1080 or more).
+pub(crate) const MOST_DEPTHS: usize = crate::amd_speed::twin_frame::RAISED_DEPTHS;
 
 /// Readers listed a texture a window.
 pub(crate) const MOST_READERS: usize = 16;
@@ -221,11 +224,22 @@ pub(crate) fn out(depth: &crate::resource::HostTexture, twin: &crate::resource::
     let d = match depths.entry(key) {
         std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
         std::collections::hash_map::Entry::Vacant(v) => {
-            if n >= MOST_DEPTHS {
+            use crate::amd_speed::twin_frame as cap;
+            let raised = cap::raised();
+            // (Not raised: the old rule, before the texture's query.)
+            if !raised && n >= cap::cap(raised) {
                 return;
             }
             // SAFETY: a plain query of a live texture.
             let desc = unsafe { depth.texture.GetDesc() };
+            let big = cap::big(desc.Width, desc.Height);
+            if !cap::admit(n, raised, big) {
+                cap::turned_away(big);
+                return;
+            }
+            if raised {
+                cap::filter_add(key);
+            }
             KEYS[n].store(key, Relaxed);
             KNOWN.store(n + 1, Relaxed);
             v.insert(Depth {
@@ -247,6 +261,10 @@ pub(crate) fn out(depth: &crate::resource::HostTexture, twin: &crate::resource::
 /// list as `wanted` asks.
 #[inline]
 pub(crate) fn used(texture: usize, wanted: u32) {
+    use crate::amd_speed::twin_frame as cap;
+    if cap::raised() && !cap::filter_may(texture) {
+        return;
+    }
     let known = KNOWN.load(Relaxed);
     if !KEYS[..known].iter().any(|k| k.load(Relaxed) == texture) {
         return;
@@ -385,6 +403,11 @@ pub(crate) fn report() {
     {
         let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(depths) = guard.as_mut() else { return };
+        {
+            use crate::amd_speed::twin_frame as cap;
+            let big = depths.values().filter(|d| cap::big(d.width, d.height)).count();
+            cap::cap_report(depths.len(), big, frames);
+        }
         for d in depths.values_mut() {
             let all: u64 = d.uses.iter().sum::<u64>() + d.outs;
             if all > 0 {

@@ -1,7 +1,193 @@
 //! The AMD speed plan's `twin-frame` lane (`research/speed-plan/exec/lanes.md` section 4, row 2):
 //! its black-box codes 785-792 (overflow 923-929) (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
-//! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.
+//! [`super::w0::on`].
+//!
+//! p09-s6 step 1: the raised cap of `CMAC_TWIN_READERS` (`crate::twinreaders`). That counter keeps
+//! at most 64 depth textures, each taken at its first copy out, and the 64 slots fill with shadow
+//! twins before the 4K one of phase 15 is seen, so it was never counted [measured in the 12-25
+//! flights: slots #0 2224x1248 and #1-#63 shadow twins]. With `CMAC_AMD_W0_COUNTERS` on as well
+//! (an AMD card, [`super::w0::on`]) the table keeps [`RAISED_DEPTHS`], of them the last
+//! [`BIG_SLOTS`] only for textures of 1920x1080 or more, so the 4K twin always gets a slot; a use's
+//! quick look then goes through a bit filter first, so the longer table costs no longer scan on
+//! the textures not counted. The textures turned away are counted, and every report window says so
+//! (the line [`cap_line`], `twin readers cap ...`; the black box's [`CAP_EVENT`]).
+//!
+//! Off (`CMAC_AMD_W0_COUNTERS` unset, or another card) the cap stays 64 and the quick look is the
+//! old scan: the counter's lines and events are as they were. Counters and log lines only, with
+//! `CMAC_TWIN_READERS` on: nothing the card draws changes.
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// `CMAC_TWIN_READERS`'s old cap, kept while the raised one is off.
+pub(crate) const OLD_DEPTHS: usize = 64;
+
+/// The raised cap (texture numbers 0-255 fit the black box's 8-bit `aux` number).
+pub(crate) const RAISED_DEPTHS: usize = 256;
+
+/// Of [`RAISED_DEPTHS`], the last slots kept for textures of [`BIG_PIXELS`] or more.
+pub(crate) const BIG_SLOTS: usize = 16;
+
+/// A texture this large or larger is big (1920x1080).
+pub(crate) const BIG_PIXELS: u64 = 1920 * 1080;
+
+/// The black box's `amd.w0.twin_readers_cap` (785), one a report window: `aux` 0; words
+/// (16 bits each, highest first) the textures counted, the cap, the big ones counted, the slots
+/// kept for them; the textures turned away in the window; of them big; the window's frames.
+pub(crate) const CAP_EVENT: u16 = 785;
+
+/// Whether the raised cap is on: [`super::w0::on`] (`CMAC_AMD_W0_COUNTERS` on an AMD card).
+#[inline]
+pub(crate) fn raised() -> bool {
+    super::w0::on()
+}
+
+/// The table's size as asked (`raised`): what `crate::twinreaders`'s scan bounds and caps by.
+pub(crate) const fn cap(raised: bool) -> usize {
+    if raised { RAISED_DEPTHS } else { OLD_DEPTHS }
+}
+
+/// Whether a texture of `width` x `height` is big.
+pub(crate) const fn big(width: u64, height: u32) -> bool {
+    width.saturating_mul(height as u64) >= BIG_PIXELS
+}
+
+/// Whether the table, `n` textures in it, takes one more (`big` or not), the cap `raised` or not.
+/// Not raised it is the old rule, `n < 64`, whatever the texture.
+pub(crate) const fn admit(n: usize, raised: bool, big: bool) -> bool {
+    if !raised {
+        n < OLD_DEPTHS
+    } else if big {
+        n < RAISED_DEPTHS
+    } else {
+        n < RAISED_DEPTHS - BIG_SLOTS
+    }
+}
+
+/// The bit filter in front of the scan (raised alone): 4096 bits of the textures' pointers.
+static FILTER: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+
+/// A pointer's bit in the filter (word, bit).
+const fn filter_bit(key: usize) -> (usize, u32) {
+    let h = (key >> 4) ^ (key >> 16) ^ (key >> 28);
+    ((h >> 6) & 63, (h & 63) as u32)
+}
+
+/// A texture is counted (raised): its bit set, before it is published to the scan.
+pub(crate) fn filter_add(key: usize) {
+    let (w, b) = filter_bit(key);
+    FILTER[w].fetch_or(1 << b, Relaxed);
+}
+
+/// Whether a texture may be counted (raised): false means it is not.
+#[inline]
+pub(crate) fn filter_may(key: usize) -> bool {
+    let (w, b) = filter_bit(key);
+    FILTER[w].load(Relaxed) >> b & 1 != 0
+}
+
+static TURNED: super::w0::Counter = super::w0::Counter::new();
+static TURNED_BIG: super::w0::Counter = super::w0::Counter::new();
+
+/// `crate::twinreaders::out`: a texture (`big` or not) was turned away at the cap.
+pub(crate) fn turned_away(big: bool) {
+    TURNED.add(1);
+    TURNED_BIG.add(u64::from(big));
+}
+
+/// The window's line.
+pub(crate) fn cap_line(counted: u64, cap: u64, big: u64, turned: u64, turned_big: u64, frames: u64) -> String {
+    format!(
+        "twin readers cap (p09-s6, CMAC_AMD_W0_COUNTERS): depth textures counted {counted} of {cap} ({big} of them \
+         1920x1080 or more, {BIG_SLOTS} slots kept for those); turned away over {frames} frames: {turned} \
+         ({turned_big} of them 1920x1080 or more)"
+    )
+}
+
+/// The window's event's words.
+pub(crate) fn cap_words(counted: u64, cap: u64, big: u64, turned: u64, turned_big: u64, frames: u64) -> [u64; 4] {
+    [crate::cutdiag::pack16([counted, cap, big, BIG_SLOTS as u64]), turned, turned_big, frames]
+}
+
+/// `crate::twinreaders::report`, each window it reports, `counted` textures in its table (`big` of
+/// them big): the line and the event, raised alone.
+pub(crate) fn cap_report(counted: usize, big: usize, frames: u64) {
+    if !raised() {
+        return;
+    }
+    let (counted, big) = (counted as u64, big as u64);
+    let (turned, turned_big) = (TURNED.take(), TURNED_BIG.take());
+    let cap = RAISED_DEPTHS as u64;
+    crate::overlay::record::logged("TWINREAD", cap_line(counted, cap, big, turned, turned_big, frames));
+    if mudskipper_blackbox::running() {
+        super::event(CAP_EVENT, 0, cap_words(counted, cap, big, turned, turned_big, frames));
+    }
+}
 
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_raised_the_cap_is_the_old_one_for_any_texture() {
+        assert_eq!(cap(false), 64);
+        for n in 0..300 {
+            for b in [false, true] {
+                assert_eq!(admit(n, false, b), n < 64, "n {n} big {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn off_an_amd_card_the_cap_is_not_raised() {
+        // (CMAC_AMD_W0_COUNTERS is never set in the tests: off on either card; on another card off
+        // whatever it is.)
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                assert!(!raised());
+                assert_eq!(cap(raised()), OLD_DEPTHS);
+                // Nothing counted while off.
+                turned_away(true);
+            });
+        }
+        assert_eq!(TURNED.get(), 0);
+        assert_eq!(TURNED_BIG.get(), 0);
+    }
+
+    #[test]
+    fn raised_the_last_slots_are_the_big_textures() {
+        assert_eq!(cap(true), 256);
+        assert!(admit(239, true, false));
+        assert!(!admit(240, true, false));
+        assert!(admit(240, true, true));
+        assert!(admit(255, true, true));
+        assert!(!admit(256, true, true));
+        assert!(big(3840, 2160));
+        assert!(big(1920, 1080));
+        assert!(!big(2224, 900));
+        assert!(!big(1024, 1024));
+    }
+
+    #[test]
+    fn the_filter_finds_what_it_was_given() {
+        let keys: Vec<usize> = (0..200).map(|i| 0x1_2340_0000 + i * 0x1_0040).collect();
+        for &k in &keys {
+            filter_add(k);
+        }
+        assert!(keys.iter().all(|&k| filter_may(k)));
+    }
+
+    #[test]
+    fn the_cap_line_and_event() {
+        let l = cap_line(130, 256, 2, 7, 0, 300);
+        assert!(l.starts_with("twin readers cap (p09-s6, CMAC_AMD_W0_COUNTERS): depth textures counted 130 of 256"), "{l}");
+        assert!(l.contains("(2 of them 1920x1080 or more, 16 slots kept for those)"), "{l}");
+        assert!(l.contains("turned away over 300 frames: 7 (0 of them"), "{l}");
+        let w = cap_words(130, 256, 2, 7, 0, 300);
+        assert_eq!(w, [crate::cutdiag::pack16([130, 256, 2, 16]), 7, 0, 300]);
+        assert!(crate::amd_speed::plan_code(CAP_EVENT));
+    }
+}
