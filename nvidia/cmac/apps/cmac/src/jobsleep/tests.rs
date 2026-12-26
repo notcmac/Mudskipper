@@ -511,3 +511,17 @@ fn a_time_limit_that_finds_a_stranded_job_is_counted() {
     assert!(STRANDED.load(Relaxed) > before.1);
     assert_eq!(own.pool.pop(0), Some(7));
 }
+
+/// sc-everything-04: with `CMAC_AMD_JOB_WATCH_MS` unset (and on every card but AMD's) the watch is
+/// today's 1 ms, so the off path sleeps as before.
+#[test]
+fn the_watch_stays_one_millisecond_unless_asked_on_an_amd_card() {
+    use cmac_gpu::amd_speed::registry::{JOB_WATCH_MAX_MS, JOB_WATCH_MS, job_watch_ms, job_watch_plan};
+    assert!(std::env::var_os(JOB_WATCH_MS).is_none(), "run with {JOB_WATCH_MS} unset");
+    assert_eq!(WATCH_MS, 1);
+    assert_eq!(WATCH.load(Relaxed), WATCH_MS);
+    assert_eq!(job_watch_ms(WATCH_MS), WATCH_MS);
+    assert_eq!(job_watch_plan(Some("4"), false, WATCH_MS), Some((WATCH_MS, 0, 4)));
+    assert_eq!(job_watch_plan(Some("4"), true, WATCH_MS), Some((4, 1, 4)));
+    assert_eq!(JOB_WATCH_MAX_MS, SYSDEP_WAIT_TIMEOUT_MS, "the watch never outlasts the rest limit");
+}

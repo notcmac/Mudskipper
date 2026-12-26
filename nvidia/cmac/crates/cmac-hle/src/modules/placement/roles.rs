@@ -93,6 +93,14 @@ pub(super) fn made(thread: *mut c_void, routine: Option<usize>) {
     if thread.is_null() {
         return;
     }
+    // sc-everything-14: the core meter follows the thread by role (`CMAC_AMD_CORE_METER`, AMD
+    // cards only, off by default: one switch check and nothing else).
+    if let Some(routine) = routine {
+        cmac_gpu::amd_speed::registry::core_meter::thread_made(thread, meter_role(routine));
+    }
+    // sc-everything-06: the title's sleeps by the sleeping thread's role (`CMAC_AMD_HIRES_SLEEP`
+    // or the role tag, AMD cards only, off by default: two switch checks and nothing else).
+    cmac_gpu::amd_speed::registry::title_sleep::thread_made(thread, routine.map(meter_role));
     let mut starts = STARTS.lock().unwrap_or_else(|e| e.into_inner());
     match routine {
         Some(routine) => {
@@ -103,6 +111,17 @@ pub(super) fn made(thread: *mut c_void, routine: Option<usize>) {
                 starts.remove(&(thread as usize));
             }
         }
+    }
+}
+
+/// The core meter's role of a thread that starts at `routine` (sc-everything-14). Pure.
+fn meter_role(routine: usize) -> cmac_gpu::amd_speed::registry::core_meter::Role {
+    use cmac_gpu::amd_speed::registry::core_meter::Role;
+    match routine {
+        RECORDING => Role::Recording,
+        r if RENDER.contains(&r) => Role::Render,
+        JOBS_AND_MIXER => Role::Jobs,
+        _ => Role::Other,
     }
 }
 
@@ -183,6 +202,24 @@ mod tests {
         assert_eq!(level(JOBS_AND_MIXER, 15, 0), 15, "the mixer");
         assert_eq!(level(RECORDING, 15, 0), 15);
         assert_eq!(level(0x1234, 2, 0), 2, "a thread we do not know");
+    }
+
+    /// sc-everything-14: each start has its meter role, and with `CMAC_AMD_CORE_METER` unset a
+    /// thread made is followed as before (the start map) and the meter copies nothing.
+    #[test]
+    fn the_core_meter_roles_and_its_off_path() {
+        use cmac_gpu::amd_speed::registry::core_meter::{CORE_METER, Role, SWITCH};
+        assert_eq!(meter_role(RECORDING), Role::Recording);
+        assert_eq!(meter_role(RENDER[0]), Role::Render);
+        assert_eq!(meter_role(RENDER[1]), Role::Render);
+        assert_eq!(meter_role(JOBS_AND_MIXER), Role::Jobs);
+        assert_eq!(meter_role(0x1234), Role::Other);
+        assert!(std::env::var_os(CORE_METER).is_none());
+        assert!(!SWITCH.on());
+        let handle = 0x7fff_0030_usize as *mut c_void;
+        made(handle, Some(RENDER[0]));
+        assert_eq!(STARTS.lock().unwrap().as_ref().and_then(|s| s.get(&(handle as usize)).copied()), Some(RENDER[0]));
+        made(handle, None);
     }
 
     #[test]

@@ -32,7 +32,7 @@ use crate::Recorder;
 use crate::payload::{self, pack_u32x2};
 use crate::schema::{EventId, EventKind, StrId};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// Slots in the state table (a power of two).
 pub const SLOTS: usize = 1 << 20;
@@ -323,11 +323,55 @@ impl SlotEvents {
     }
 }
 
+/// The global black box's coalescer, made on the first use while it runs ([`global`]).
+static G: OnceLock<SlotEvents> = OnceLock::new();
+
+/// The AMD speed plan's exit flush (sc-diagnostics-08, 2026-12-26): set only by the AMD engine
+/// (`CMAC_AMD_BB_EXIT_SLOTS` on a 0x1002 card). Unset (every other card, and the default), the
+/// stop's flush is today's, byte for byte.
+static EXIT_LAZY: AtomicBool = AtomicBool::new(false);
+
 /// The global black box's coalescer (allocated on the first use while it runs).
 pub fn global() -> Option<&'static SlotEvents> {
-    static G: OnceLock<SlotEvents> = OnceLock::new();
     crate::recorder()?;
     Some(G.get_or_init(SlotEvents::new))
+}
+
+/// Whether the global coalescer has been made (a slot event used it this run).
+pub fn global_set_up() -> bool {
+    G.get().is_some()
+}
+
+/// The AMD engine asks the stop's flush not to make the coalescer just to flush zero counts (its
+/// [`SLOTS`] words of each kind, about 12 MB, touched once at exit). Unset: [`flush_global`] is
+/// today's.
+pub fn set_exit_lazy(on: bool) {
+    EXIT_LAZY.store(on, Relaxed);
+}
+
+/// Whether [`set_exit_lazy`] asked for the lazy exit flush.
+pub fn exit_lazy() -> bool {
+    EXIT_LAZY.load(Relaxed)
+}
+
+/// What the stop's flush does ([`exit_flush`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitFlush {
+    /// Today's path: make the coalescer if it is not made, then flush it.
+    Make,
+    /// Lazy, and the coalescer was made: flush it.
+    Flush,
+    /// Lazy, and it was never made: no counts to flush, nothing made.
+    Skip,
+}
+
+/// The stop's flush, chosen (pure): `lazy` comes only from [`set_exit_lazy`].
+pub const fn exit_flush(lazy: bool, set_up: bool) -> ExitFlush {
+    match (lazy, set_up) {
+        (false, _) => ExitFlush::Make,
+        (true, true) => ExitFlush::Flush,
+        (true, false) => ExitFlush::Skip,
+    }
 }
 
 /// [`SlotEvents::given`] on the global black box (a no-op while it is off).
@@ -362,10 +406,22 @@ pub fn shown_other(slot: u32, asked: u64, shown: u64, kin: u64) -> EventId {
     }
 }
 
-/// Writes the global tally of the current second (at the stop).
+/// Writes the global tally of the current second (at the stop). With [`set_exit_lazy`] (the AMD
+/// engine's switch) a coalescer never made is not made here: it would hold no counts and flush no
+/// event, so the session is the same without the 12 MB it would touch.
 pub fn flush_global() {
-    if let (Some(r), Some(g)) = (crate::recorder(), global()) {
-        g.flush(r);
+    match exit_flush(exit_lazy(), global_set_up()) {
+        ExitFlush::Make => {
+            if let (Some(r), Some(g)) = (crate::recorder(), global()) {
+                g.flush(r);
+            }
+        }
+        ExitFlush::Flush => {
+            if let (Some(r), Some(g)) = (crate::recorder(), G.get()) {
+                g.flush(r);
+            }
+        }
+        ExitFlush::Skip => {}
     }
 }
 

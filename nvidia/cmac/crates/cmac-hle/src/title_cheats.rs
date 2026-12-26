@@ -38,6 +38,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+/// sc-everything-12: the peeks under `CMAC_AMD_PEEK_DIRECT` (AMD cards only, off by default).
+mod peek_direct;
+
 /// A cheat of the Cheats tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cheat {
@@ -645,6 +648,12 @@ pub(crate) fn read(at: usize, n: usize) -> Option<Vec<u8>> {
 
 /// `n` (1 to 8) bytes at `at`, little-endian, if they can be read.
 pub(crate) fn peek(at: usize, n: usize) -> Option<u64> {
+    // sc-everything-12: on an AMD card with `CMAC_AMD_PEEK_DIRECT`, the fixed globals loaded
+    // from the image and the rest read into the stack (`peek_direct`). Off: today's read.
+    if peek_direct::PEEK_DIRECT.on() {
+        return peek_direct::peek(at, n);
+    }
+    cmac_gpu::amd_speed::registry::PEEK_SYSCALLS.add(1);
     let b = read(at, n.min(8))?;
     let mut v = [0u8; 8];
     v[..b.len()].copy_from_slice(&b);
@@ -807,6 +816,11 @@ pub fn update_point() {
     });
     // The game's origin followed on every update, so a teleport, noclip and
     // the slots stay put when it moves (2026-12-09, [`track_origin`]).
+    // sc-everything-12's count of updates (`CMAC_AMD_W0_COUNTERS` on an AMD card; one load off):
+    // the peeks' line, `title peeks: direct D, syscalls S a frame`, now and then.
+    if cmac_gpu::amd_speed::w0::on() {
+        cmac_gpu::amd_speed::registry::peek_frame(peek_direct::PEEK_DIRECT.on(), peek_direct::proven());
+    }
     if let Some(base) = base() {
         let _ = std::panic::catch_unwind(|| track_origin(base));
         // The clock held at `CMAC_TIME_OF_DAY` (the test scripts' noon lock,

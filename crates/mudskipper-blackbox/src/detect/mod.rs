@@ -17,6 +17,7 @@
 use crate::read::Session;
 use crate::schema::{EventKind, EventRec, FrameRec, StrId};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 pub mod history;
 pub mod memory;
@@ -1079,11 +1080,99 @@ pub struct Online {
     history: History,
     /// key → when last recorded.
     fired: HashMap<String, u64>,
+    /// The AMD speed plan's timer and pass spacing (sc-diagnostics-05): `None` reads the globals
+    /// [`set_online_speed`] sets (unset: today's, every tick, untimed); tests give their own.
+    speed: Option<OnlineSpeed>,
+    /// When the detectors last ran (the spaced pass only).
+    ran_at: Option<u64>,
+    /// This feeder's cost so far (only while timed).
+    cost: OnlineCost,
+}
+
+/// How the online pass runs (sc-diagnostics-05, AMD speed plan, 2026-12-26). The default is
+/// today's: every tick that brought data, untimed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnlineSpeed {
+    /// Time each pass (a clock read before and after; nothing else changes).
+    pub timer: bool,
+    /// Run the pass at most once in this many µs (0: every tick, today's). The window stays
+    /// [`ONLINE_WINDOW_US`], so the verdicts are the same, only up to this much later.
+    pub every_us: u64,
+}
+
+/// What the timed online passes cost ([`take_online_cost`], [`Online::cost`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnlineCost {
+    /// Passes timed.
+    pub ticks: u64,
+    /// Ticks with data that the spaced pass left for later.
+    pub skipped: u64,
+    /// The timed passes' total, µs.
+    pub total_us: u64,
+    /// The longest timed pass, µs.
+    pub max_us: u64,
+}
+
+impl OnlineCost {
+    /// The mean pass, µs (0 with none).
+    pub fn mean_us(&self) -> u64 {
+        self.total_us.checked_div(self.ticks).unwrap_or(0)
+    }
+}
+
+/// Set only by the AMD engine (its `CMAC_AMD_W0_COUNTERS` / `CMAC_AMD_BB_ONLINE_SLOW` on a 0x1002
+/// card). Unset, on every other card and by default: the online pass is today's.
+static SPEED_TIMER: AtomicBool = AtomicBool::new(false);
+static SPEED_EVERY_US: AtomicU64 = AtomicU64::new(0);
+/// The global feeder's timed cost since the last [`take_online_cost`]: ticks, skipped, total µs,
+/// max µs.
+static COST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// The AMD engine's online timer and pass spacing (sc-diagnostics-05). Never called on another
+/// card: there the pass stays today's.
+pub fn set_online_speed(speed: OnlineSpeed) {
+    SPEED_EVERY_US.store(speed.every_us, Relaxed);
+    SPEED_TIMER.store(speed.timer, Relaxed);
+}
+
+/// What [`set_online_speed`] set (the default: today's).
+pub fn online_speed() -> OnlineSpeed {
+    OnlineSpeed { timer: SPEED_TIMER.load(Relaxed), every_us: SPEED_EVERY_US.load(Relaxed) }
+}
+
+/// The global feeder's timed cost since the last call, and starts again (all 0 while untimed).
+pub fn take_online_cost() -> OnlineCost {
+    let [t, s, tot, m] = &COST;
+    OnlineCost {
+        ticks: t.swap(0, Relaxed),
+        skipped: s.swap(0, Relaxed),
+        total_us: tot.swap(0, Relaxed),
+        max_us: m.swap(0, Relaxed),
+    }
+}
+
+/// Whether the spaced pass runs at `end` (pure): `every_us` 0 is today's (always).
+pub const fn online_due(every_us: u64, ran_at: Option<u64>, end: u64) -> bool {
+    match ran_at {
+        Some(last) if every_us != 0 => end.saturating_sub(last) >= every_us,
+        _ => true,
+    }
 }
 
 impl Online {
     pub fn new() -> Online {
         Online::default()
+    }
+
+    /// A feeder with its own timer and spacing (tests, tools); [`Online::new`] reads the AMD
+    /// engine's ([`set_online_speed`]).
+    pub fn with_speed(speed: OnlineSpeed) -> Online {
+        Online { speed: Some(speed), ..Online::default() }
+    }
+
+    /// This feeder's timed cost so far.
+    pub fn cost(&self) -> OnlineCost {
+        self.cost
     }
 
     /// Adds a tick's frames and events and runs the detectors; gives the
@@ -1105,6 +1194,20 @@ impl Online {
         if frames.is_empty() && events.is_empty() {
             return Vec::new();
         }
+        // (sc-diagnostics-05: the AMD engine's timer and spacing; unset, both are skipped.)
+        let global = self.speed.is_none();
+        let speed = self.speed.unwrap_or_else(online_speed);
+        if speed.every_us != 0 {
+            if !online_due(speed.every_us, self.ran_at, end) {
+                self.cost.skipped += 1;
+                if global && speed.timer {
+                    COST[1].fetch_add(1, Relaxed);
+                }
+                return Vec::new();
+            }
+            self.ran_at = Some(end);
+        }
+        let started = speed.timer.then(std::time::Instant::now);
         let view = View {
             frames: self.frames.make_contiguous(),
             events: self.events.make_contiguous(),
@@ -1118,6 +1221,17 @@ impl Online {
             if again {
                 self.fired.insert(v.key.clone(), end);
                 fresh.push(v);
+            }
+        }
+        if let Some(t0) = started {
+            let us = t0.elapsed().as_micros() as u64;
+            self.cost.ticks += 1;
+            self.cost.total_us += us;
+            self.cost.max_us = self.cost.max_us.max(us);
+            if global {
+                COST[0].fetch_add(1, Relaxed);
+                COST[2].fetch_add(us, Relaxed);
+                COST[3].fetch_max(us, Relaxed);
             }
         }
         fresh

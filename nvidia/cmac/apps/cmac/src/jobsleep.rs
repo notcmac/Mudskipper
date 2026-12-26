@@ -66,8 +66,12 @@ const JOB_FUTEX_DEFAULT: bool = true;
 const SYSDEP_WAIT_TIMEOUT_MS: u32 = 16;
 /// Ours. The same for the one sleeper of a pool that keeps watch ([`sleep_limit_ms`]).
 const WATCH_MS: u32 = 1;
+/// The watch in use: [`WATCH_MS`], unless `CMAC_AMD_JOB_WATCH_MS` asks another on an AMD card
+/// (sc-everything-04, `cmac_gpu::amd_speed::registry::job_watch_ms`), set once at [`install_with`]
+/// before the first write. Unset, or on another card, it stays [`WATCH_MS`].
+static WATCH: AtomicU32 = AtomicU32::new(WATCH_MS);
 
-/// Ours. How long the worker of `slot`, about to sleep, may sleep: [`WATCH_MS`] when no worker with
+/// Ours. How long the worker of `slot`, about to sleep, may sleep: [`WATCH`] when no worker with
 /// a higher slot sleeps, else [`SYSDEP_WAIT_TIMEOUT_MS`]. Every wake claims the sleepers from the
 /// first slot on, so the highest sleeper is the last to be called away: while anyone of a pool
 /// sleeps one of them looks at the queues every millisecond, and the rest are left in peace. Two
@@ -78,7 +82,7 @@ const WATCH_MS: u32 = 1;
 /// As [`worker_sleep`].
 unsafe fn sleep_limit_ms(slot: usize) -> u32 {
     // SAFETY: as this function's contract.
-    if unsafe { policy::keeps_watch(slot) } { WATCH_MS } else { SYSDEP_WAIT_TIMEOUT_MS }
+    if unsafe { policy::keeps_watch(slot) } { WATCH.load(Ordering::Relaxed) } else { SYSDEP_WAIT_TIMEOUT_MS }
 }
 
 /// The places of build 1.0.2.1 (offsets in its image) and the bytes the build has there.
@@ -392,6 +396,7 @@ unsafe fn time_limit(slot: usize) {
             time_limits = limits,
             stranded = STRANDED.load(Ordering::Relaxed),
             limit_ms = SYSDEP_WAIT_TIMEOUT_MS,
+            watch_ms = WATCH.load(Ordering::Relaxed),
             "job workers: sleeps ended by the time limit so far (an idle worker's do), and those that found a job \
              nobody was awake for"
         );
@@ -508,6 +513,7 @@ unsafe fn install_with(on: bool, known: bool, base: usize, sites: &Sites) -> Out
     }
     // Before the first write: the switches, the count of the render half, the events.
     policy::start();
+    WATCH.store(cmac_gpu::amd_speed::registry::job_watch_ms(WATCH_MS), Ordering::Relaxed);
     events::init(true);
     let (wake, wait) = (sysdep_wake_workers as *const () as usize, sysdep_worker_wait as *const () as usize);
     // SAFETY: as this function's contract; the bytes were compared just now.
@@ -543,7 +549,7 @@ pub fn install(blake3_hex: &str, base: usize) {
         ),
         Outcome::Installed => tracing::info!(
             mode = ?events::mode(),
-            watch_ms = WATCH_MS,
+            watch_ms = WATCH.load(Ordering::Relaxed),
             limit_ms = SYSDEP_WAIT_TIMEOUT_MS,
             "hook: {JOB_FUTEX_OPT} active: the job workers' wake (title+{:#x}) and sleep (title+{:#x}) are the \
              layer's; every sleep ends by itself, the watching worker's after watch_ms",

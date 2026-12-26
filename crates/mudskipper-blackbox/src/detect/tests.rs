@@ -461,3 +461,52 @@ fn the_defaults_of_2026_12_18_are_read_by_the_value_in_use() {
     assert!(!none.default_on_was_off("MUD_PRESENT_NO_WAIT", "present_no_wait"));
     assert_eq!(mem_rest::blocks_ahead(&none), 1);
 }
+
+/// Feeds `f` one second a tick into `o` and gives every fresh verdict's key, in order.
+fn feed_secs(o: &mut Online, f: &[FrameRec]) -> Vec<String> {
+    let (mut sec, mut a, mut keys) = (0u64, 0usize, Vec::new());
+    while a < f.len() {
+        sec += 1;
+        let b = f.partition_point(|x| x.time_us() < sec * 1_000_000);
+        keys.extend(o.feed(sec * 1_000_000, &f[a..b], &[]).into_iter().map(|v| v.key));
+        a = b;
+    }
+    keys
+}
+
+/// sc-diagnostics-05: unset (every card but an AMD one that asks, and the default) the online
+/// pass is today's: every tick, untimed, the same verdicts.
+#[test]
+fn the_online_pass_is_todays_unless_the_amd_engine_asks() {
+    assert_eq!(online_speed(), OnlineSpeed::default(), "unset by default");
+    assert!(online_due(0, Some(10), 10));
+    assert!(online_due(5_000_000, None, 0));
+    assert!(!online_due(5_000_000, Some(1_000_000), 5_999_999));
+    assert!(online_due(5_000_000, Some(1_000_000), 6_000_000));
+    let f = frames(60.0, collapse);
+    let today = feed_secs(&mut Online::new(), &f);
+    let mut plain = Online::with_speed(OnlineSpeed::default());
+    assert_eq!(feed_secs(&mut plain, &f), today);
+    assert_eq!(plain.cost(), OnlineCost::default(), "untimed: nothing counted");
+    // Timed only: the same verdicts, every pass timed.
+    let mut timed = Online::with_speed(OnlineSpeed { timer: true, every_us: 0 });
+    assert_eq!(feed_secs(&mut timed, &f), today);
+    let c = timed.cost();
+    let n = c.ticks;
+    assert!(n >= 60 && c.skipped == 0, "{c:?}");
+    assert!(c.max_us >= c.mean_us());
+    // Every 5 s: the same findings (by detector), four passes in five left for later.
+    let mut slow = Online::with_speed(OnlineSpeed { timer: true, every_us: 5_000_000 });
+    let spaced = feed_secs(&mut slow, &f);
+    let names = |k: &[String]| {
+        let mut n: Vec<String> = k.iter().map(|k| k.split(':').next().unwrap_or("").to_owned()).collect();
+        n.sort();
+        n.dedup();
+        n
+    };
+    assert_eq!(names(&spaced), names(&today));
+    assert_eq!(slow.cost().ticks, n.div_ceil(5));
+    assert_eq!(slow.cost().ticks + slow.cost().skipped, n);
+    // The global feeder's tally stays untouched by these (they carry their own speed).
+    assert_eq!(take_online_cost(), OnlineCost::default());
+}
