@@ -89,6 +89,13 @@ pub(crate) fn cap(ceiling: bool) -> Option<u64> {
             if let Some(text) = said(choice, dedicated) {
                 tracing::info!("{text}");
                 mudskipper_blackbox::set_meta("amd.kept_mips_default", &text);
+                let aux = match choice {
+                    Choice::Off => 0,
+                    Choice::NoCeiling => 1,
+                    Choice::SmallCard => 2,
+                    Choice::Cap(_) => 3,
+                };
+                super::super::event(super::EV_KEPT_DEFAULT, aux, [choice.bytes().unwrap_or(0), dedicated, LEAST_CARD, 0]);
             }
             choice
         })

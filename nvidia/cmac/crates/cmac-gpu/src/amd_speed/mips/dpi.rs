@@ -54,6 +54,16 @@ impl Awareness {
         }
     }
 
+    /// Its number in the black box's `amd.dpi_aware` (0 unaware, 1 system, 2 per-monitor, 3 not known).
+    const fn code(self) -> u64 {
+        match self {
+            Awareness::Unaware => 0,
+            Awareness::System => 1,
+            Awareness::PerMonitor => 2,
+            Awareness::Unknown => 3,
+        }
+    }
+
     const fn text(self) -> &'static str {
         match self {
             Awareness::Unaware => "unaware",
@@ -135,8 +145,15 @@ pub(crate) fn note() {
     if !PENDING.swap(false, Ordering::AcqRel) {
         return;
     }
-    if let Some(text) = DONE.get().copied().and_then(said) {
+    let done = DONE.get().copied();
+    if let Some(text) = done.and_then(said) {
         mudskipper_blackbox::set_meta("amd.dpi_aware", &text);
+        let (aux, was, dpi, error) = match done {
+            Some(Outcome::Set { was, dpi }) => (1, was, dpi, 0),
+            Some(Outcome::Refused { was, dpi, error }) => (2, was, dpi, error),
+            _ => (0, Awareness::Unknown, 0, 0),
+        };
+        super::super::event(super::EV_DPI_AWARE, aux, [was.code(), u64::from(dpi), u64::from(scaling(dpi)), u64::from(error)]);
         crate::blackbox::note_speed_switch(SWITCH.name(), true);
     }
 }

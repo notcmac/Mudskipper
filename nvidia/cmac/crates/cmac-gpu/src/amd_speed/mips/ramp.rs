@@ -116,8 +116,10 @@ pub(super) fn minute(line: &mut String) {
         let before = last.replace(frames_now).unwrap_or(0);
         frames_now.saturating_sub(before)
     };
-    let text = fields(SAMPLES.take(), HITS.take(), frames, GENERATION.load(Ordering::Relaxed), fast());
+    let (samples, hits, generation, fast) = (SAMPLES.take(), HITS.take(), GENERATION.load(Ordering::Relaxed), fast());
+    let text = fields(samples, hits, frames, generation, fast);
     mudskipper_blackbox::set_meta("amd.ramp_samples", text.trim_start_matches("; "));
+    super::super::event(super::EV_RAMP_SAMPLES, u16::from(fast), [samples, hits, frames, generation]);
     line.push_str(&text);
 }
 

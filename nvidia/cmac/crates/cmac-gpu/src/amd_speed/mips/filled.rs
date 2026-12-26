@@ -283,17 +283,17 @@ fn fields(
 
 /// The flicker line's minute (`super::minute_if`, already only while [`w0::on`]).
 pub(super) fn minute(line: &mut String) {
-    let text = fields(
-        PASSES.take(),
-        ENTRIES.take(),
-        WATCH_TESTS.take(),
-        WATCH_US.take(),
-        MOST_US.swap(0, Relaxed),
-        READ_TESTS.take(),
-        BLOCKS.take(),
-        fast(),
-    );
+    let (passes, entries, probes, us, most) =
+        (PASSES.take(), ENTRIES.take(), WATCH_TESTS.take(), WATCH_US.take(), MOST_US.swap(0, Relaxed));
+    let (reads, blocks, fast) = (READ_TESTS.take(), BLOCKS.take(), fast());
+    let text = fields(passes, entries, probes, us, most, reads, blocks, fast);
     mudskipper_blackbox::set_meta("amd.filled_watch", text.trim_start_matches("; "));
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    super::super::event(
+        super::EV_FILLED_WATCH,
+        u16::from(fast),
+        [pack(passes, entries), probes, pack(us, most), pack(reads, blocks)],
+    );
     line.push_str(&text);
 }
 

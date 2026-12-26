@@ -117,14 +117,12 @@ pub(super) fn minute(line: &mut String) {
     if !on() {
         return;
     }
-    let text = fields(
-        GROUPS.load(Relaxed),
-        PIECES.load(Relaxed),
-        MOST.load(Relaxed),
-        ALONE.load(Relaxed),
-        REFUSED.load(Relaxed),
-    );
+    let (groups, pieces, most, alone, refused) =
+        (GROUPS.load(Relaxed), PIECES.load(Relaxed), MOST.load(Relaxed), ALONE.load(Relaxed), REFUSED.load(Relaxed));
+    let text = fields(groups, pieces, most, alone, refused);
     mudskipper_blackbox::set_meta("amd.detile_grouped", text.trim_start_matches("; "));
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    super::super::event(super::EV_DETILE_GROUPED, 0, [groups, pieces, pack(most, alone), refused]);
     line.push_str(&text);
 }
 

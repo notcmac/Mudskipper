@@ -59,6 +59,29 @@ pub const EV_KEPT_DROP_BYTES: u16 = 818;
 /// at its bound (15 bits, saturating).
 pub const EV_KEPT_ASKED_AGAIN: u16 = 819;
 
+// The registry's spares given to this lane's items that had no code (817-824 all used), named at the
+// hook pass (2026-12-26). Each is recorded where its meta is set, under the same switch.
+/// p17-a4 `amd.kept_mips_default` (spare 715), once: aux the choice (1 no ceiling asked, 2 the card
+/// under the least, 3 the default set); words: the ceiling set (bytes, 0 none), the card's own
+/// memory, the least card memory the default takes, 0.
+pub const EV_KEPT_DEFAULT: u16 = 715;
+/// sc-everything-10 `amd.ramp_samples` (spare 716), once a minute with the counters: aux 1 with the
+/// cache on; words: samples, cache hits, the minute's frames, the generation.
+pub const EV_RAMP_SAMPLES: u16 = 716;
+/// sc-gpu-01 `amd.dpi_aware` (spare 717), once: aux 1 set, 2 refused; words: the awareness before
+/// (0 unaware, 1 system, 2 per-monitor, 3 not known), the effective DPI, the scaling %, the error.
+pub const EV_DPI_AWARE: u16 = 717;
+/// p15-a3 `amd.detile_grouped` (spare 718), once a minute while on (totals): groups, pieces,
+/// `pack_u32x2(most in a group, alone)`, groups refused by the overlap check. aux 0.
+pub const EV_DETILE_GROUPED: u16 = 718;
+/// p09-a1 `amd.mip_budget_cut` (spare 719), once a minute while on (totals): lists cut, ops moved,
+/// bytes moved, `pack_u32x2(shows moved, sent whole)`. aux 0.
+pub const EV_MIP_BUDGET_CUT: u16 = 719;
+/// sc-streaming-07 `amd.filled_watch` (spare 737), once a minute with the counters: aux 1 with the
+/// fast watch on; words: `pack_u32x2(passes, entries)`, probes, `pack_u32x2(µs, slowest pass
+/// µs)`, `pack_u32x2(read tests, blocks asked)`.
+pub const EV_FILLED_WATCH: u16 = 737;
+
 /// The most names remembered as dropped for the ceiling; one more empties the record (counted).
 const MOST_DROPPED: usize = 1 << 16;
 /// The most names remembered as held by the store before; one more empties the record (counted).

@@ -220,15 +220,12 @@ pub(super) fn minute(line: &mut String) {
     if !SWITCH.on() {
         return;
     }
-    let text = fields(
-        budget(),
-        LISTS.load(Relaxed),
-        OPS.load(Relaxed),
-        BYTES.load(Relaxed),
-        SHOWS.load(Relaxed),
-        WHOLE.load(Relaxed),
-    );
+    let (lists, ops, bytes, shows, whole) =
+        (LISTS.load(Relaxed), OPS.load(Relaxed), BYTES.load(Relaxed), SHOWS.load(Relaxed), WHOLE.load(Relaxed));
+    let text = fields(budget(), lists, ops, bytes, shows, whole);
     mudskipper_blackbox::set_meta("amd.mip_budget_cut", text.trim_start_matches("; "));
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    super::super::event(super::EV_MIP_BUDGET_CUT, 0, [lists, ops, bytes, pack(shows, whole)]);
     line.push_str(&text);
 }
 

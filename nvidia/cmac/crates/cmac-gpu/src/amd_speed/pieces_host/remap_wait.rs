@@ -44,6 +44,9 @@ pub const SWITCH: &str = "CMAC_AMD_REMAP_WAIT_UNLOCKED";
 /// The black box's meta key (the plan row's `amd.remap_wait`).
 pub const META: &str = "amd.remap_wait";
 
+/// The black box's code for the second's counts (the registry's spare 714, `amd.remap_wait`).
+pub const EV_REMAP_WAIT: u16 = 714;
+
 /// A wait for the readers this long or longer is a "long" one (the plan's 0.1 ms gate).
 pub const LONG_US: u64 = 100;
 
@@ -304,6 +307,19 @@ pub fn say() {
     tracing::info!(changes = t.changes, wait_max_us = t.wait_max_us, long = t.long, "{text}");
     if mudskipper_blackbox::running() {
         mudskipper_blackbox::set_meta(META, &text);
+        // The registry's spare 714 (`amd.remap_wait`, named at the hook pass): aux bit 0 the table
+        // let go for the wait, bit 1 counted.
+        let pack = mudskipper_blackbox::payload::pack_u32x2;
+        super::super::event(
+            EV_REMAP_WAIT,
+            u16::from(unlocked()) | 2,
+            [
+                pack(t.changes, t.wait_us),
+                pack(t.wait_max_us, t.long),
+                pack(t.table_n, t.table_us),
+                pack(t.nothing, t.widened),
+            ],
+        );
     }
 }
 
