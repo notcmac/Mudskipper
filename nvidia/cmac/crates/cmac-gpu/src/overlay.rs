@@ -44,6 +44,7 @@ mod glide;
 pub mod toast_achievement;
 // Mudskipper's own picture over the black screen before the world (2026-12-26).
 pub(crate) mod loading;
+mod logo;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

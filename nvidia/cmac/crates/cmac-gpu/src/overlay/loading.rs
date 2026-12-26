@@ -2,12 +2,17 @@
 //! 
 //!.
 //!
-//! While the title starts, its picture is looked at five times a second ([`look`]): the back buffer
-//! is copied into memory the processor reads, before anything of ours goes over it, and read once
-//! the list has run. Is it black for more than [`SHOWS_AFTER`], Mudskipper's own picture comes over
-//! it: the badge's mudskipper, the name, "Loading the world" and a light that runs. As soon as the
-//! title shows anything, it goes again. A picture of the title's own (its intro, its menu, its
-//! loading pictures) is never covered: it is not black.
+//! Seen by the user that night: (words left out)
+//! 
+//!. So it never shows while pipelines are prepared (their own
+//! panel tells how far they are), and it carries the launcher's logo ([`super::logo`]).
+//!
+//! From then on the title's picture is looked at five times a second ([`look`]): the back buffer is
+//! copied into memory the processor reads, before anything of ours goes over it, and read once the
+//! list has run. Is it black for more than [`SHOWS_AFTER`], Mudskipper's own picture fades in over
+//! it: the logo, the name, "Loading the world" and a light that runs. As soon as the title shows
+//! anything, it fades out. A picture of the title's own (its intro, its menu, its loading pictures)
+//! is never covered: it is not black.
 //!
 //! Once the world has been seen the watch ends for the run ([`over`]) and a present reads one flag:
 //! nothing of this costs anything in play, and a cutscene's cut to black stays the title's.
@@ -20,7 +25,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mudskipper_menu::badge;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -33,16 +37,17 @@ const SHOWS_AFTER: Duration = Duration::from_millis(1200);
 /// How often the title's picture is looked at.
 const LOOKS_EVERY: Duration = Duration::from_millis(200);
 /// How long ours takes to come and to go, in seconds.
-const COMES: f32 = 0.35;
-const GOES: f32 = 0.25;
+const COMES: f32 = 0.6;
+const GOES: f32 = 0.5;
 /// The share of the picture that may be lit in a black one: a small wheel in a corner.
 const LIT_AT_MOST: f32 = 0.0005;
 /// Every how many rows are read: a line of small text is taller.
 const ROWS: usize = 3;
 /// A frame of the world has more draws; a menu 80, a black screen 3 to 11 (`crate::cardawake`).
 const WORLD_DRAWS: u64 = 1000;
-/// The watch ends this long after the title's start is over, whatever it saw.
-const AT_MOST: Duration = Duration::from_secs(90);
+/// The watch ends this long after the title's start is over, whatever it saw (a player may stay in
+/// the title's menu before the world is loaded).
+const AT_MOST: Duration = Duration::from_secs(1200);
 
 /// The watch is over for this run.
 static OVER: AtomicBool = AtomicBool::new(false);
@@ -229,7 +234,15 @@ pub(super) fn look(
         end(&mut watch, "its time is over");
         return (0.0, None);
     }
+    // Black while pipelines are prepared is no load that hangs: it counts from when they are done.
+    let preparing = crate::pipeline::bulk_building();
+    if preparing {
+        watch.cover.black_since = None;
+    }
     let shown = watch.cover.step(now);
+    if preparing && shown <= 0.0 && !watch.under_way {
+        return (0.0, None);
+    }
     if shown > 0.0 && watch.came.is_none() {
         watch.came = Some(now);
         tracing::info!("loading picture: the title's picture is black, ours comes over it (CMAC_LOADING_PICTURE=0: never)");
@@ -291,21 +304,25 @@ fn scale(height: u32) -> f32 {
 
 type Sheet = (u32, u32, Vec<[u8; 4]>);
 
-/// The mark, the name and the line under it, for an output `height` lines tall.
+/// How wide the logo is and how high, in units.
+const LOGO: [f32; 2] = [430.0, 194.0];
+
+/// The logo, the name and the line under it, for an output `height` lines tall.
 fn paint(height: u32, line: &str) -> Sheet {
     let k = scale(height);
-    let mark = (132.0 * k).round() as u32;
+    let logo = super::logo::wide((LOGO[0] * k).round() as u32);
+    let (mark, mark_high) = logo.as_ref().map_or((0, 0), |p| (p.w as u32, p.h as u32));
     let (name, name_size, line_size) = ("Mudskipper", 76.0 * k, 25.0 * k);
     let (name_wide, name_high) = canvas::measure(Face::Names, name_size, 600, name);
     let (line_wide, line_high) = canvas::measure(Face::Body, line_size, 400, line);
     let w = (name_wide.max(line_wide).max(mark as f32) + 40.0 * k).ceil() as u32;
-    let name_at = mark as f32 + 12.0 * k;
+    let name_at = mark_high as f32 + 10.0 * k;
     let line_at = name_at + name_high + 4.0 * k;
     let h = (line_at + line_high + 14.0 * k).ceil() as u32;
     let mut c = Canvas::new(w, h);
     c.k = k;
     let left = (w - mark) / 2;
-    for (i, [r, g, b, a]) in badge::paint(badge::Kind::Done(badge::Metal::Crown), mark).into_iter().enumerate() {
+    for (i, [r, g, b, a]) in logo.into_iter().flat_map(|p| p.pixels).enumerate() {
         let i = i as u32;
         c.put((left + i % mark) as i32, (i / mark) as i32, [r, g, b], f32::from(a) / 255.0);
     }
@@ -325,7 +342,7 @@ fn parts(size: (u32, u32), sheet: (u32, u32), alpha: f32, t: f32) -> Vec<Part> {
     };
     let (sheet_wide, sheet_high) = (sheet.0 as f32, sheet.1 as f32);
     let top = h * 0.47 - sheet_high / 2.0;
-    let middle = [w / 2.0, top + 66.0 * k];
+    let middle = [w / 2.0, top + LOGO[1] / 2.0 * k];
     let (track, thick, run) = (300.0 * k, 4.0 * k, 96.0 * k);
     let (left, under) = ((w - track) / 2.0, top + sheet_high + 14.0 * k);
     // To and fro, slower at the ends.
@@ -409,12 +426,12 @@ mod tests {
         assert_eq!(run(&mut cover, &mut now, 1000, true), 0.0, "between two pictures of the intro");
         assert_eq!(run(&mut cover, &mut now, 500, false), 0.0);
         assert_eq!(run(&mut cover, &mut now, 1100, true), 0.0, "black counts from when it began");
-        let coming = run(&mut cover, &mut now, 300, true);
+        let coming = run(&mut cover, &mut now, 400, true);
         assert!(coming > 0.0 && coming < 1.0, "it comes softly: {coming}");
         assert_eq!(run(&mut cover, &mut now, 1000, true), 1.0);
         let going = run(&mut cover, &mut now, 100, false);
         assert!(going > 0.0 && going < 1.0, "and goes softly: {going}");
-        assert_eq!(run(&mut cover, &mut now, 300, false), 0.0);
+        assert_eq!(run(&mut cover, &mut now, 500, false), 0.0);
     }
 
     /// A long present (the title compiles) does not make ours jump.
@@ -475,7 +492,7 @@ mod tests {
         for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160), (1280, 800)] {
             let (w, h) = (size.0 as f32, size.1 as f32);
             let k = scale(size.1);
-            let sheet = ((420.0 * k) as u32, (290.0 * k) as u32);
+            let sheet = ((470.0 * k) as u32, (350.0 * k) as u32);
             for step in 0..60 {
                 let made = parts(size, sheet, 1.0, step as f32 * 0.1);
                 let frames: Vec<_> = made.iter().filter_map(|p| if let Part::Shape(s) = p { Some(s.frame) } else { None }).collect();
@@ -495,8 +512,10 @@ mod tests {
         let (w, h, pixels) = paint(1080, "Loading the world");
         assert_eq!(pixels.len(), (w * h) as usize);
         let solid = |rows: std::ops::Range<u32>| rows.flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| pixels[(y * w + x) as usize][3] > 200).count();
-        assert!(solid(0..132) > 3000, "the mark");
-        assert!(solid(144..h) > 1500, "the texts");
+        let logo = super::super::logo::wide(LOGO[0] as u32).expect("the logo");
+        assert!((logo.h as f32 - LOGO[1]).abs() <= 2.0, "{} high", logo.h);
+        assert!(solid(0..194) > 25_000, "the logo");
+        assert!(solid(204..h) > 1500, "the texts");
         if let Some(dir) = std::env::var_os("CMAC_PANEL_PICTURES") {
             let mut out = format!("P6 {w} {h} 255\n").into_bytes();
             for [r, g, b, a] in &pixels {
