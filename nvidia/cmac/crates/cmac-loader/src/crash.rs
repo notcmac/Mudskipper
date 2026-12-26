@@ -70,14 +70,26 @@ pub fn crash_report_build(build: &str) {
     let _ = BUILD.set(build.to_owned());
 }
 
-/// Whether reports tag the title's known faults ([`tag_known_title_faults`]).
-static KNOWN_TITLE_FAULTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What [`tag_known_title_faults`] was given (a `fn() -> bool`), 0 until then.
+static KNOWN_TITLE_FAULTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// 2026-12-26 (the AMD speed plan; the app calls it on an AMD card only, so another card's
-/// report is as it was): reports tag the title's known faults (`hooks::known_title_fault`) with a
-/// `known title fault:` line under the frames, so a crash there is not blamed on a switch.
-pub fn tag_known_title_faults() {
-    KNOWN_TITLE_FAULTS.store(true, Ordering::Relaxed);
+/// 2026-12-26 (the AMD speed plan): reports tag the title's known faults (`hooks::known_title_fault`)
+/// with a `known title fault:` line under the frames, so a crash there is not blamed on a switch,
+/// when `when` says so at the report. `when` must not allocate or ask a card (the app's says
+/// whether the card is known to be AMD's), so another card's report is as it was.
+pub fn tag_known_title_faults(when: fn() -> bool) {
+    KNOWN_TITLE_FAULTS.store(when as usize, Ordering::Release);
+}
+
+/// Whether this report tags known title faults ([`tag_known_title_faults`]).
+fn known_title_faults_tagged() -> bool {
+    let when = KNOWN_TITLE_FAULTS.load(Ordering::Acquire);
+    if when == 0 {
+        return false;
+    }
+    // SAFETY: only `tag_known_title_faults` stores here, a `fn() -> bool`.
+    let when: fn() -> bool = unsafe { std::mem::transmute::<usize, fn() -> bool>(when) };
+    when()
 }
 
 /// Reports say `begun`'s count, the frames so far.
@@ -1381,7 +1393,7 @@ fn report_details(
     if to_file && !known && detail() && writes_zero(record) {
         known_end_lines(caller, line);
     }
-    if to_file && KNOWN_TITLE_FAULTS.load(Ordering::Relaxed) {
+    if to_file && known_title_faults_tagged() {
         known_fault_lines(record, context, at, caller, line);
     }
     // A breakpoint is a title assertion. One of them fires on a pointer
@@ -1754,7 +1766,13 @@ fn known_fault_lines(
     let caller_rva = heap_report::module(&mut caller_name, caller).filter(|_| caller_name.as_str() == name.as_str());
     let access = (record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2)
         .then(|| (record.ExceptionInformation[0], record.ExceptionInformation[1]));
-    let facts = crate::hooks::FaultFacts { code: record.ExceptionCode as u32, r14: context.R14, access, caller_rva };
+    // The frame heap's base word for the heap in r12 (`hooks::FRAME_HEAP_BASES`), read safely.
+    let heap_base = (context.R12 < crate::hooks::FRAME_HEAP_COUNT)
+        .then(|| (at - rva) + crate::hooks::FRAME_HEAP_BASES + context.R12 as usize * 8)
+        .and_then(diagnostic_bytes::<8>)
+        .map(u64::from_le_bytes);
+    let facts =
+        crate::hooks::FaultFacts { code: record.ExceptionCode as u32, r14: context.R14, heap_base, access, caller_rva };
     let Some(fault) = crate::hooks::known_title_fault(name.as_str(), rva, &facts) else {
         return false;
     };

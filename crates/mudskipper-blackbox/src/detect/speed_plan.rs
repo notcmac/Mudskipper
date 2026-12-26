@@ -119,7 +119,8 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
     let waits: Vec<&EventRec> = view.events_of(EventKind::FrameheapUninitWait).collect();
     if let (Some(a), Some(b)) = (waits.first(), waits.last()) {
         let outcome = |n: u16| waits.iter().filter(|e| e.aux & 3 == n).count();
-        let (served, no_room, timed_out) = (outcome(1), outcome(2), outcome(3));
+        let (title_serves, served, no_room, timed_out) = (outcome(0), outcome(1), outcome(2), outcome(3));
+        let in_gate = waits.iter().filter(|e| e.aux & (1 << 11) != 0).count();
         let longest_ms = waits.iter().map(|e| e.p[1]).max().unwrap_or(0) as f64 / 1000.0;
         let severity = if timed_out + no_room > 0 { Severity::Warning } else { Severity::Info };
         let mut v = Verdict::new(
@@ -130,7 +131,8 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         heaps.sort_unstable();
         heaps.dedup();
         v.what = format!(
-            "{served} served after the set-up, {no_room} set up but without room, {timed_out} not set up within 2 s; heaps {heaps:?}; \
+            "{served} served after the set-up, {no_room} set up but without room, {timed_out} not set up within 2 s, \
+             {title_serves} set up and served by the title; {in_gate} inside a global table rewrite; heaps {heaps:?}; \
              first caller title+{:#x}",
             a.p[3]
         );
@@ -144,6 +146,12 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         v.events = waits.iter().map(|e| e.id).take(8).collect();
         if timed_out + no_room > 0 {
             v.next.push("a wait that did not serve went to the title's own path: read the log's frameheap_uninit_wait line".into());
+        }
+        if timed_out > 0 && in_gate > 0 {
+            v.next.push(
+                "a wait inside a global table rewrite holds that gate: a set-up that binds through it cannot run until the cap"
+                    .into(),
+            );
         }
         v.key = "speed:speed_plan:frameheap_wait".into();
         out.push(v);
@@ -244,6 +252,7 @@ mod tests {
         assert!(w.title.starts_with("frameheap_uninit_wait: 2 waits"), "{}", w.title);
         assert!(w.title.ends_with("longest 4.2 ms"), "{}", w.title);
         assert!(w.what.starts_with("2 served after the set-up, 0 set up but without room, 0 not set up"), "{}", w.what);
+        assert!(w.what.contains("0 set up and served by the title; 0 inside a global table rewrite"), "{}", w.what);
         assert!(w.what.contains("heaps [1, 2]") && w.what.contains("title+0x4e319db"), "{}", w.what);
         assert!(v[0].what.contains("amd.frameheap_uninit_wait 2"), "{}", v[0].what);
 
@@ -253,5 +262,17 @@ mod tests {
         assert_eq!(w.severity, Severity::Warning);
         assert!(w.what.contains("1 not set up within 2 s"), "{}", w.what);
         assert_eq!(w.next.len(), 1);
+
+        // A timeout inside the gate says why; a title-served wait is info.
+        let in_gate = [rec(1, EventKind::FrameheapUninitWait, 3 | (1 << 3) | (1 << 11), [0x7fc, 2_000_100, 0, 0])];
+        let v = run(&in_gate);
+        let w = v.iter().find(|v| v.key == "speed:speed_plan:frameheap_wait").unwrap();
+        assert!(w.what.contains("1 inside a global table rewrite"), "{}", w.what);
+        assert_eq!(w.next.len(), 2);
+        let title = [rec(1, EventKind::FrameheapUninitWait, 1 << 3, [0x100, 900, 0, 0])];
+        let v = run(&title);
+        let w = v.iter().find(|v| v.key == "speed:speed_plan:frameheap_wait").unwrap();
+        assert_eq!(w.severity, Severity::Info);
+        assert!(w.what.contains("1 set up and served by the title"), "{}", w.what);
     }
 }

@@ -147,6 +147,8 @@ pub(crate) struct FaultFacts {
     pub code: u32,
     /// The register r14 at the fault.
     pub r14: u64,
+    /// The frame heap base word of the heap in r12 ([`FRAME_HEAP_BASES`]), when it could be read.
+    pub heap_base: Option<u64>,
     /// An access violation's kind (0 read, 1 write, 8 execute) and address.
     pub access: Option<(usize, usize)>,
     /// Frame #1's offset, when it is in the same image as the fault.
@@ -166,9 +168,15 @@ pub(crate) struct KnownFault {
     pub cause: &'static str,
 }
 
-/// The frame heap's own `int3` with its state word 0 (r14): the heap not set up yet.
+/// 1.0.2.1's frame heap base words (one `u64` a heap; the state words follow at +0x77ae340).
+pub(crate) const FRAME_HEAP_BASES: usize = 0x77a_e310;
+/// Its frame heaps: base words up to the state words.
+pub(crate) const FRAME_HEAP_COUNT: u64 = (0x77a_e340 - FRAME_HEAP_BASES as u64) / 8;
+
+/// The frame heap's own `int3` with its state word 0 (r14) and its base word 0: the heap not set
+/// up yet. (A heap set up and then drained to state 0 still has its base: not this fault.)
 fn frame_heap_unset(facts: &FaultFacts) -> bool {
-    facts.r14 == 0
+    facts.r14 == 0 && facts.heap_base == Some(0)
 }
 
 /// A write to address 0 from the pool walk's call (+0x15811fb, returning to +0x1581200).
@@ -184,7 +192,7 @@ const KNOWN_FAULTS: &[KnownFault] = &[
         shows: frame_heap_unset,
         tag: "title frame heap used before set up",
         cause: "a title thread asked frame heap (r12) for room before the title's init and first frame-ring turn ran \
-                (state word r14 = 0); its allocator breaks on its own assert (a start-up race, about 1 run in 200)",
+                (base word and state word r14 = 0); its allocator breaks on its own assert (a start-up race, about 1 run in 200)",
     },
     KnownFault {
         rva: 0x43_b750,
@@ -291,12 +299,16 @@ mod tests {
     /// The frame heap's assert is known only with its state word 0, in this build's image.
     #[test]
     fn the_frame_heap_assert_is_known_with_r14_zero() {
-        let facts = FaultFacts { code: 0x8000_0003, r14: 0, ..Default::default() };
+        let facts = FaultFacts { code: 0x8000_0003, r14: 0, heap_base: Some(0), ..Default::default() };
         let fault = known_title_fault(IMAGE, 0x31f50, &facts).expect("the frame heap's assert");
         assert!(fault.tag.contains("frame heap"));
         assert!(known_title_fault("CMAC-IMAGE-B99F876B74D4A77F.DLL", 0x31f50, &facts).is_some());
         // A heap that was set up and is full is another story.
         assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { r14: 0x8000_0000_0000_0100, ..facts }).is_none());
+        // A heap set up and drained to state 0 keeps its base; a base not read is not known.
+        assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { heap_base: Some(0x2_0000_0000), ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { heap_base: None, ..facts }).is_none());
+        assert_eq!(FRAME_HEAP_COUNT, 6);
         // Another code, place, module or build.
         assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { code: 0xc000_0005, ..facts }).is_none());
         assert!(known_title_fault(IMAGE, 0x31f51, &facts).is_none());
@@ -308,7 +320,7 @@ mod tests {
     #[test]
     fn the_pool_walk_null_write_is_known_from_its_caller() {
         let facts =
-            FaultFacts { code: 0xc000_0005, r14: 0x9_0738_6580, access: Some((1, 0)), caller_rva: Some(0x158_1200) };
+            FaultFacts { code: 0xc000_0005, r14: 0x9_0738_6580, heap_base: None, access: Some((1, 0)), caller_rva: Some(0x158_1200) };
         let fault = known_title_fault(IMAGE, 0x43b750, &facts).expect("the pool walk's null write");
         assert!(fault.cause.contains("pass-2"));
         // The byte setter has other callers, and a read or a write elsewhere is not this one.

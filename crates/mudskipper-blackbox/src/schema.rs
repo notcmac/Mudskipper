@@ -5347,8 +5347,10 @@ event_kinds! {
     /// Speed plan registry spare 939 for the start-up guard (`CMAC_AMD_FRAMEHEAP_WAIT`, on unless
     /// `0`, AMD only; the app's `spinfix::frameheap_no_room`): a title thread asked a frame heap for
     /// room before the title set it up (base and state word 0) and waited. Every wait: `aux` the
-    /// outcome (bits 0-1: 1 served after the set-up, 2 set up but no room, 3 not set up within 2 s,
-    /// the title's own path), from the top (bit 2), the heap (bits 3-10); the size asked in bytes,
+    /// outcome (bits 0-1: 0 set up and the title's own function serves it, an alignment not the
+    /// guard's; 1 served after the set-up, 2 set up but no room, 3 not set up within 2 s, the
+    /// title's own path), from the top (bit 2), the heap (bits 3-10), waited inside a global table
+    /// rewrite (bit 11: its writer and a stripe held); the size asked in bytes,
     /// µs waited, `pack_u32x2(thread id, frame)`, the caller's offset in the title (0 not found).
     FrameheapUninitWait = 939, "amd.frameheap_uninit_wait", ["size", "us_waited", "thread_frame", "caller"];
 }
@@ -5540,14 +5542,18 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (128: the lanes'
-    /// 120, the 7 spares given to mips and pieces-host, and 939 the frame heap guard).
+    /// range, names its first word, and every code a lane records has a name (at least 128: the
+    /// lanes' 120, the 7 spares given to mips and pieces-host, and 939 the frame heap guard).
+    /// Counted, not a constant (2026-12-26): branches that each add a kind would all edit one
+    /// constant the same way and merge silently to a wrong count.
     #[test]
     fn speed_plan_kinds_are_named_in_their_ranges() {
         use reserved_events::speed_plan_lane;
         let named: Vec<EventKind> =
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
-        assert_eq!(named.len(), 128);
+        let in_ranges = EventKind::ALL.iter().filter(|k| speed_plan_lane(**k as u16).is_some()).count();
+        assert_eq!(named.len(), in_ranges, "every kind in a speed plan range is named as the speed plan's");
+        assert!(named.len() >= 128, "{} speed plan kinds: one was lost", named.len());
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
