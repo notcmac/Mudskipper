@@ -4,7 +4,7 @@
 //! [`super::w0::on`].
 //!
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
-//! (sc-memory-08).
+//! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02).
 
 use super::w0::Counter;
 
@@ -162,11 +162,60 @@ fn note_host_copy_queries(frames: f64) {
     super::event(CODE_HOST_COPY_QUERIES, aux, [copies, format, size, frames_n]);
 }
 
+/// sc-memory-02 (2026-12-26): the per-thread cache of `crate::resource::texture_at`, with its hit
+/// fixed to do what the shared table's hit does (a remapped texture in use is no longer remapped, a
+/// reused one is counted, one touch, one frame read). `CMAC_TEXTURE_AT_CACHE` alone still takes the
+/// old cache, as before. Off (and on every other card), the table is asked every time, as before.
+pub static TEXTURE_AT_CACHE: super::Switch = super::Switch::new("CMAC_AMD_TEXTURE_AT_CACHE");
+
+/// Black-box code of the texture_at cache line: words hits, misses, epoch bumps, placed again;
+/// aux the frames.
+pub const CODE_TEXTURE_AT_CACHE: u16 = 827;
+
+/// Cache hits, misses (the table asked), and epoch bumps that emptied a thread's cache (W0).
+static AT_HITS: Counter = Counter::new();
+static AT_MISSES: Counter = Counter::new();
+static AT_EPOCH_BUMPS: Counter = Counter::new();
+/// `placed_figures` "again" at the last line, for its rise since.
+static AT_AGAIN_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn texture_at_hit() {
+    AT_HITS.add(1);
+}
+
+pub(crate) fn texture_at_miss() {
+    AT_MISSES.add(1);
+}
+
+pub(crate) fn texture_at_epoch_bump() {
+    AT_EPOCH_BUMPS.add(1);
+}
+
+/// The texture_at cache line ("texture_at cache: hits H, misses M, epoch bumps E, placed again A")
+/// and its black-box event, while [`TEXTURE_AT_CACHE`] and the W0 counters are on; nothing
+/// otherwise. A: textures made anew where one had just left, since the last line.
+fn note_texture_at_cache(frames: f64) {
+    if !(TEXTURE_AT_CACHE.on() && super::w0::on()) {
+        return;
+    }
+    let (hits, misses, bumps) = (AT_HITS.take(), AT_MISSES.take(), AT_EPOCH_BUMPS.take());
+    let again_now = crate::resource::placed_figures()[5];
+    let again = again_now.saturating_sub(AT_AGAIN_SEEN.swap(again_now, std::sync::atomic::Ordering::Relaxed));
+    let frames_n = frames.max(0.0) as u64;
+    tracing::info!(
+        target: "amd.texture_at_cache",
+        "texture_at cache: hits {hits}, misses {misses}, epoch bumps {bumps}, placed again {again} ({frames_n} frames)"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_TEXTURE_AT_CACHE, aux, [hits, misses, bumps, again]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_merge_scratch(frames);
     note_host_copy_queries(frames);
+    note_texture_at_cache(frames);
 }
 
 #[cfg(test)]
@@ -282,5 +331,15 @@ mod tests {
             assert_eq!((n, planes), (2, 1));
             note_host_copy_queries(60.0);
         });
+    }
+
+    #[test]
+    fn texture_at_cache_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card, so texture_at asks the table as before; no line.
+        test_card(false, || assert!(!TEXTURE_AT_CACHE.on()));
+        test_card(true, || assert!(!TEXTURE_AT_CACHE.on()));
+        test_card(false, || note_texture_at_cache(60.0));
+        assert_eq!(AT_AGAIN_SEEN.load(std::sync::atomic::Ordering::Relaxed), 0, "off: nothing read");
     }
 }

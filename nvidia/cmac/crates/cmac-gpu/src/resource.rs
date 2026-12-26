@@ -4634,6 +4634,30 @@ impl TextureAtCache {
         self.entries.insert((address, key), r);
         Some(r)
     }
+
+    /// sc-memory-02: takes `epoch` as the cache's own; true when entries were dropped for it
+    /// (an epoch bump this thread saw).
+    fn take_epoch(&mut self, epoch: u64) -> bool {
+        if self.epoch == epoch {
+            return false;
+        }
+        self.epoch = epoch;
+        let had = !self.entries.is_empty();
+        self.entries.clear();
+        had
+    }
+
+    /// sc-memory-02: keeps `r` for `(address, key)` while the cache is still at `epoch`, within
+    /// its bound.
+    fn keep(&mut self, epoch: u64, address: u64, key: [u32; 14], r: usize) {
+        if self.epoch != epoch {
+            return;
+        }
+        if self.entries.len() >= self.max {
+            self.entries.clear();
+        }
+        self.entries.insert((address, key), r);
+    }
 }
 
 // Three helpers of the tests of `crate::rrraw`, from larp-more-better v0.8.1, commit 82a3657
@@ -4706,6 +4730,11 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         }
     }
     let frame = crate::frame::current();
+    // sc-memory-02 (2026-12-26): `CMAC_AMD_TEXTURE_AT_CACHE` on an AMD card takes the per-thread
+    // cache with its hit fixed ([`texture_at_cached`]). Off, as before.
+    if crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on() {
+        return texture_at_cached(address, key, frame);
+    }
     if !texture_at_cache_on() {
         let found = texture_at_table(address, &key);
         if let Some(p) = found {
@@ -4740,7 +4769,59 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
 /// [`texture_at`] from the shared `PLACED_TEXTURES` table (expects
 /// canonicalized `desc` from [`placed_desc_key`]).
 fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
-    let frame = crate::frame::current();
+    texture_at_table_at(address, desc, crate::frame::current())
+}
+
+/// sc-memory-02: [`texture_at`] through a per-thread cache whose hit does what the table's hit
+/// does: the texture is no longer remapped (its idle limit is the normal one again), an unmapped
+/// one counts as handed out again ([`PLACED_REUSED`]), and it is touched once, at `frame`. A miss
+/// goes to the table at the same `frame` (one touch there, no second one here). The old
+/// `CMAC_TEXTURE_AT_CACHE` hit only touched, so a remapped texture still in use kept the short
+/// idle limit (8 frames instead of 300) and a reused one went uncounted.
+fn texture_at_cached(address: u64, key: [u32; 14], frame: u64) -> Option<This> {
+    use crate::amd_speed::memory_shadow as lane;
+    thread_local! {
+        static SEEN: std::cell::RefCell<TextureAtCache> =
+            std::cell::RefCell::new(TextureAtCache::new(TEXTURE_AT_TLS_MAX));
+    }
+    let epoch = PLACED_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    let hit = SEEN.with(|s| {
+        let mut cache = s.borrow_mut();
+        if cache.take_epoch(epoch) {
+            lane::texture_at_epoch_bump();
+        }
+        let this = *cache.entries.get(&(address, key))? as This;
+        if !live(this) {
+            cache.entries.remove(&(address, key));
+            return None;
+        }
+        Some(this)
+    });
+    if let Some(this) = hit {
+        placed_hit(this, frame);
+        lane::texture_at_hit();
+        return Some(this);
+    }
+    lane::texture_at_miss();
+    let found = texture_at_table_at(address, &key, frame)?;
+    SEEN.with(|s| s.borrow_mut().keep(epoch, address, key, found as usize));
+    Some(found)
+}
+
+/// What a found placed texture's lookup does to it: no longer remapped, counted when it was
+/// unmapped ([`PLACED_REUSED`]), touched at `frame`.
+fn placed_hit(this: This, frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let host = &resource(this).host;
+    host.remapped.store(false, Relaxed);
+    if host.unmapped.swap(false, Relaxed) {
+        PLACED_REUSED.fetch_add(1, Relaxed);
+    }
+    touch_placed(this, frame);
+}
+
+/// [`texture_at_table`] at `frame`.
+fn texture_at_table_at(address: u64, desc: &[u32; 14], frame: u64) -> Option<This> {
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(record) = map.get(&(address, *desc)) {
         let this = record.ptr as This;
@@ -5206,6 +5287,86 @@ mod texture_at_cache_tests {
             Some(0xB002)
         );
         assert_eq!(lookups, 2);
+    }
+
+    /// sc-memory-02: the AMD cache's epoch and bound, as the old cache keeps them.
+    #[test]
+    fn texture_at_amd_cache_epoch_and_bound() {
+        let mut cache = TextureAtCache::new(2);
+        let key = placed_desc_key(&[3, 0, 0, 0, 64, 0, 64, 0x10001, 87, 1, 0, 0, 0, 0]);
+        assert!(!cache.take_epoch(0), "same epoch: kept");
+        assert!(!cache.take_epoch(1), "empty cache: nothing dropped");
+        cache.keep(1, 0x1000, key, 0xA);
+        cache.keep(0, 0x2000, key, 0xB);
+        assert_eq!(cache.entries.len(), 1, "a lookup of an older epoch is not kept");
+        cache.keep(1, 0x2000, key, 0xB);
+        cache.keep(1, 0x3000, key, 0xC);
+        assert_eq!(cache.entries.len(), 1, "bounded: cleared at the max");
+        assert!(cache.take_epoch(2), "a bump empties it");
+        assert!(cache.entries.is_empty());
+    }
+
+    /// sc-memory-02: the AMD cache's hit does what the table's hit does (the old cache's hit did
+    /// not), and the switch is off unless asked on an AMD card, so texture_at asks the table.
+    #[test]
+    fn texture_at_amd_cache_hit_clears_remapped_and_counts_reuse() {
+        use std::sync::atomic::Ordering;
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on()));
+        crate::amd_speed::test_card(true, || assert!(!crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on()));
+        let desc = ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: 64,
+            height: 64,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 0,
+        };
+        let mut raw_desc = [0u32; 14];
+        unsafe { raw_desc.as_mut_ptr().cast::<ResourceDesc>().write_unaligned(desc) };
+        let key = placed_desc_key(&raw_desc);
+        let address = 0x6E02_0000_u64;
+        let props = HeapProperties { kind: 0, cpu_pages: 0, pool: 0, creation_nodes: 0, visible_nodes: 0 };
+        let boxed = new_resource(desc, props, 0, Backing::Address(address as *mut u8), 0, std::ptr::null(), &[]);
+        let ptr = Box::into_raw(boxed) as usize;
+        let this = ptr as This;
+        resource(this).host.placed.store(true, Ordering::Relaxed);
+        // Pinned, so no other test's sweep takes it (or bumps the epoch for it).
+        resource(this).host.stage_pins.fetch_add(1, Ordering::SeqCst);
+        PLACED_TEXTURES.lock().unwrap().insert((address, key), PlacedRecord::new(ptr, &key));
+
+        // Miss: the table's hit, at the frame given.
+        let epoch = PLACED_EPOCH.load(Ordering::Acquire);
+        resource(this).host.remapped.store(true, Ordering::Relaxed);
+        let first = texture_at_cached(address, key, 7);
+        if PLACED_EPOCH.load(Ordering::Acquire) != epoch {
+            // (Another test's sweep ran between: nothing is said.)
+            PLACED_TEXTURES.lock().unwrap().remove(&(address, key));
+            return;
+        }
+        assert_eq!(first, Some(this));
+        assert!(!resource(this).host.remapped.load(Ordering::Relaxed));
+        assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 7);
+
+        // Hit (no table): the same work.
+        PLACED_TEXTURES.lock().unwrap().remove(&(address, key));
+        resource(this).host.remapped.store(true, Ordering::Relaxed);
+        resource(this).host.unmapped.store(true, Ordering::Relaxed);
+        let reused = PLACED_REUSED.load(Ordering::Relaxed);
+        let got = texture_at_cached(address, key, 9);
+        // (Another test's sweep may bump the epoch between the two calls: then it is a miss of
+        // an empty table, and nothing is said about the hit.)
+        if PLACED_EPOCH.load(Ordering::Acquire) == epoch {
+            assert_eq!(got, Some(this));
+            assert!(!resource(this).host.remapped.load(Ordering::Relaxed), "hit: no longer remapped");
+            assert!(!resource(this).host.unmapped.load(Ordering::Relaxed));
+            assert!(PLACED_REUSED.load(Ordering::Relaxed) > reused, "hit: reuse counted");
+            assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 9);
+        }
     }
 
     /// 2026-12-15: a reused address with a new descriptor must receive
