@@ -162,6 +162,10 @@ pub(super) fn translate(
                 note(&Wave32Retry { program, translated: tried.second.is_none(), first: tried.first, second: tried.second, counts });
             }
         }
+        // cmac-key:added-begin
+        // CMAC_AMD_WAVE32_RETRY_FILTER (speed plan sc-gpu-23): a skip or a timed second try told.
+        super::amd_speed::translator_pipeline::told(|| Container::parse(container).map_or(0, |c| by_hash::hash(&c)));
+        // cmac-key:added-end
         out
     })
 }
@@ -181,6 +185,14 @@ pub(super) fn second_try<T>(translate: impl Fn() -> Result<T, ShaderError>) -> (
     if lower::host_uses_wave32() {
         return (first, None);
     }
+    // cmac-key:added-begin
+    // CMAC_AMD_WAVE32_RETRY_FILTER (speed plan sc-gpu-23, off by default): no second try for a
+    // refusal wave size does not touch; the second try timed while measured.
+    if super::amd_speed::translator_pipeline::skips(e) {
+        return (first, None);
+    }
+    let _timed = super::amd_speed::translator_pipeline::Timed::start();
+    // cmac-key:added-end
     let first_error = e.to_string();
     match with_forced_wave32(&translate) {
         Ok(out) => (Ok(out), Some(Tried { first: first_error, second: None })),
