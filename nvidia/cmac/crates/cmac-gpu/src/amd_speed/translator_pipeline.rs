@@ -198,6 +198,151 @@ pub fn memo_words(c: &MemoCounts) -> [u64; 4] {
     [mudskipper_blackbox::payload::pack_u32x2(c.programs, c.hits), c.saved, c.decode_ns, c.decodes]
 }
 
+// ## p07-s3: the mesh cull proof (`CMAC_AMD_W0_COUNTERS`, 2026-12-26)
+//
+// p07-s3 (a back-face cull inside the translated mesh programs, `CMAC_AMD_MESH_CULL`) is not
+// built: the title's own raster state already goes into every mesh pipeline unchanged
+// (`pipeline/host.rs` `mesh_pipeline`), so the card culls back faces after the mesh stage, and
+// RGP (12-26) has the mesh draws bound per call, not by primitive setup [measured]. What the plan
+// asks before any flight of it is the proof that the draws it would cull are one-sided, solid,
+// not conservative and read no front face. This is that proof's census: each mesh pipeline made
+// is sorted by [`proof`], counted, and told at the 1st, 2nd, 4th ... and every 1024th: the log
+// line "mesh cull proof: ..." and black-box event [`EV_MESH_CULL_PROOF`]. Off (and on any other
+// card) nothing is read, counted, logged or recorded, and no pipeline changes either way.
+
+/// `amd.mesh_cull_proof`: the census so far (aux the verdict of the pipeline that told it,
+/// [`CullProof`] as a number). Words: the mesh program's hash (0 when not hex);
+/// pack_u32x2(pipelines, provable); pack_u32x2(two-sided, wireframe);
+/// pack_u32x2(conservative, front face read).
+pub const EV_MESH_CULL_PROOF: u16 = 706;
+
+/// The state of a mesh pipeline a shader back-face cull would have to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshRaster {
+    /// `D3D12_CULL_MODE` (1 none, 2 front, 3 back).
+    pub cull: i32,
+    /// `D3D12_FILL_MODE` (2 wireframe, 3 solid).
+    pub fill: i32,
+    /// Conservative rasterization on.
+    pub conservative: bool,
+    /// The pixel stage reads `SV_IsFrontFace` (or its signature could not be read).
+    pub front_face: bool,
+}
+
+/// Whether a shader cull of the faces the pipeline culls is proven to draw the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum CullProof {
+    /// One-sided, solid, not conservative, no front face read.
+    Provable = 0,
+    /// `CULL_MODE_NONE`: both faces draw, nothing may be culled.
+    TwoSided = 1,
+    Wireframe = 2,
+    Conservative = 3,
+    /// The pixel stage reads the face (or its signature was not readable).
+    FrontFace = 4,
+}
+
+/// The verdict for one pipeline's state, the first reason that refuses it. Pure.
+pub fn proof(r: &MeshRaster) -> CullProof {
+    if r.cull != 2 && r.cull != 3 {
+        CullProof::TwoSided
+    } else if r.fill != 3 {
+        CullProof::Wireframe
+    } else if r.conservative {
+        CullProof::Conservative
+    } else if r.front_face {
+        CullProof::FrontFace
+    } else {
+        CullProof::Provable
+    }
+}
+
+/// Whether a pixel stage's code reads the front face: an `ISG1` row whose system value is 9
+/// (`SV_IsFrontFace`). No code (no pixel stage) reads none; code whose signature cannot be read
+/// counts as reading it, so the proof never passes on a guess. Pure.
+pub fn reads_front_face(ps: &[u8]) -> bool {
+    if ps.is_empty() {
+        return false;
+    }
+    let Ok(c) = cmac_shader::Container::parse(ps) else {
+        return true;
+    };
+    let Some(sig) = c.part(cmac_shader::FourCC::ISG1) else {
+        return false;
+    };
+    let word = |at: usize| sig.data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")));
+    let (Some(n), Some(first)) = (word(0), word(4)) else {
+        return true;
+    };
+    (0..n as usize).any(|k| word(first as usize + 32 * k + 12).is_none_or(|sv| sv == 9))
+}
+
+static PROOF_COUNTS: [super::w0::Counter; 5] = [
+    super::w0::Counter::new(),
+    super::w0::Counter::new(),
+    super::w0::Counter::new(),
+    super::w0::Counter::new(),
+    super::w0::Counter::new(),
+];
+
+/// The census since the start: mesh pipelines per [`CullProof`] (in its order).
+pub fn proof_counts() -> [u64; 5] {
+    std::array::from_fn(|k| PROOF_COUNTS[k].get())
+}
+
+/// A mesh pipeline was made with this raster state and pixel code (`pipeline/host.rs`, after
+/// "host mesh pipeline: made"). Does nothing unless [`super::w0::on`].
+pub(crate) fn mesh_cull_census(r: &windows::Win32::Graphics::Direct3D12::D3D12_RASTERIZER_DESC, ps: &[u8], program: &str) {
+    if !super::w0::on() {
+        return;
+    }
+    let m = MeshRaster {
+        cull: r.CullMode.0,
+        fill: r.FillMode.0,
+        conservative: r.ConservativeRaster.0 != 0,
+        front_face: reads_front_face(ps),
+    };
+    let Some((verdict, c)) = census(true, &m) else {
+        return;
+    };
+    if tells_at(c.iter().sum()) {
+        tracing::info!(switch = super::w0::SWITCH, "{}", proof_line(&c));
+        let hash = u64::from_str_radix(program.trim_start_matches("0x"), 16).unwrap_or(0);
+        super::event(EV_MESH_CULL_PROOF, verdict as u16, proof_words(hash, &c));
+    }
+}
+
+/// Counts one pipeline when `on`: its verdict and the census after it (`None` when off).
+fn census(on: bool, m: &MeshRaster) -> Option<(CullProof, [u64; 5])> {
+    if !on {
+        return None;
+    }
+    let verdict = proof(m);
+    PROOF_COUNTS[verdict as usize].add_if(on, 1);
+    Some((verdict, proof_counts()))
+}
+
+/// The log line for this census. Pure.
+pub fn proof_line(c: &[u64; 5]) -> String {
+    format!(
+        "mesh cull proof: {} mesh pipelines, a shader back-face cull provable for {} (two-sided {}, wireframe {}, \
+         conservative {}, front face read {})",
+        c.iter().sum::<u64>(),
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        c[4]
+    )
+}
+
+/// The event's words for this census. Pure.
+pub fn proof_words(program: u64, c: &[u64; 5]) -> [u64; 4] {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    [program, pack_u32x2(c.iter().sum(), c[0]), pack_u32x2(c[1], c[2]), pack_u32x2(c[3], c[4])]
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (the second
 /// tries are worker time at load, not card time).
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
@@ -289,5 +434,78 @@ mod tests {
         assert_eq!(MemoCounts::default().saved_ms(), 0.0);
         assert!(super::super::plan_code(EV_RULES_MEMO), "in a lane's reserved range");
         assert!(tells_at(1) && tells_at(2) && tells_at(4) && !tells_at(3) && tells_at(3072) && !tells_at(3000));
+    }
+
+    /// A container holding only an `ISG1` part with these rows' system values.
+    fn ps_with(system_values: &[u32]) -> Vec<u8> {
+        let mut sig = Vec::new();
+        sig.extend((system_values.len() as u32).to_le_bytes());
+        sig.extend(8u32.to_le_bytes());
+        for &sv in system_values {
+            for w in [0u32, 0, 0, sv, 0, 0, 0, 0] {
+                sig.extend(w.to_le_bytes());
+            }
+        }
+        let part_at = 0x20 + 4;
+        let total = part_at + 8 + sig.len();
+        let mut c = Vec::new();
+        c.extend(b"DXBC");
+        c.extend([0u8; 16]);
+        c.extend(1u16.to_le_bytes());
+        c.extend(0u16.to_le_bytes());
+        c.extend((total as u32).to_le_bytes());
+        c.extend(1u32.to_le_bytes());
+        c.extend((part_at as u32).to_le_bytes());
+        c.extend(b"ISG1");
+        c.extend((sig.len() as u32).to_le_bytes());
+        c.extend(sig);
+        c
+    }
+
+    #[test]
+    fn the_proof_needs_one_sided_solid_plain_and_no_face_read() {
+        let ok = MeshRaster { cull: 3, fill: 3, conservative: false, front_face: false };
+        assert_eq!(proof(&ok), CullProof::Provable);
+        assert_eq!(proof(&MeshRaster { cull: 2, ..ok }), CullProof::Provable);
+        assert_eq!(proof(&MeshRaster { cull: 1, ..ok }), CullProof::TwoSided);
+        assert_eq!(proof(&MeshRaster { cull: 1, fill: 2, ..ok }), CullProof::TwoSided, "first reason");
+        assert_eq!(proof(&MeshRaster { fill: 2, ..ok }), CullProof::Wireframe);
+        assert_eq!(proof(&MeshRaster { conservative: true, ..ok }), CullProof::Conservative);
+        assert_eq!(proof(&MeshRaster { front_face: true, ..ok }), CullProof::FrontFace);
+    }
+
+    #[test]
+    fn the_front_face_is_read_from_the_pixel_signature() {
+        assert!(!reads_front_face(&[]), "no pixel stage");
+        assert!(!reads_front_face(&ps_with(&[1, 0])), "position and an attribute");
+        assert!(reads_front_face(&ps_with(&[0, 9])), "SV_IsFrontFace");
+        assert!(reads_front_face(b"not a container"), "unreadable counts as read");
+    }
+
+    /// p07-s3 off (and on every other card): no count, no verdict. The census only reads a
+    /// pipeline's state and never changes it, so the recorded commands and the picture are as before.
+    #[test]
+    fn the_census_is_off_on_another_card_and_counts_nothing_off() {
+        let m = MeshRaster { cull: 1, fill: 3, conservative: false, front_face: false };
+        let before = proof_counts();
+        assert_eq!(census(false, &m), None);
+        assert_eq!(proof_counts(), before, "off: nothing counted");
+        super::super::test_card(false, || assert!(!super::super::w0::on()));
+        if std::env::var_os(super::super::w0::SWITCH).is_none() {
+            super::super::test_card(true, || assert!(!super::super::w0::on()));
+        }
+    }
+
+    #[test]
+    fn the_proof_line_and_words() {
+        let c = [5, 3, 1, 0, 2];
+        assert_eq!(
+            proof_line(&c),
+            "mesh cull proof: 11 mesh pipelines, a shader back-face cull provable for 5 (two-sided 3, wireframe 1, \
+             conservative 0, front face read 2)"
+        );
+        use mudskipper_blackbox::payload::pack_u32x2;
+        assert_eq!(proof_words(7, &c), [7, pack_u32x2(11, 5), pack_u32x2(3, 1), pack_u32x2(0, 2)]);
+        assert!(super::super::plan_code(EV_MESH_CULL_PROOF), "in a lane's reserved range");
     }
 }
