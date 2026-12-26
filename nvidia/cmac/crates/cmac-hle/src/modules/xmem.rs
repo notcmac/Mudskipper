@@ -1344,10 +1344,16 @@ pub extern "system" fn XMemMapPhysicalPages(
     let Some(end) = physical_mapping_end(base, n) else {
         return std::ptr::null_mut();
     };
-    let size = end - base;
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
-    let mut physical = physical();
+    // sc-streaming-11 (AMD only, `CMAC_AMD_W0_COUNTERS` / `CMAC_AMD_REMAP_WAIT_UNLOCKED`; off and
+    // on every other card: the plain lock and today's order below).
+    use cmac_gpu::amd_speed::pieces_host::remap_wait;
+    remap_wait::say();
+    let mut physical = remap_wait::table(physical);
+    if remap_wait::unlocked() {
+        return map_unlocked(physical, address, n, pages);
+    }
     // An unmap of a range no view reaches changes nothing: skip the wait for
     // readers in place and the walk (vodka 0.8.1, skuza-oss/vodka,
     // GPL-3.0-or-later, #2826 by @fantastic-candy).
@@ -1388,8 +1394,65 @@ pub extern "system" fn XMemMapPhysicalPages(
     // spans' wait before the table, never the table and then the wait.
     let (from, to) = reach(&physical, base, end - base);
     let (from, to) = if pages.is_null() { (from, to) } else { joins(&physical, from, to) };
-    let _changing = cmac_gpu::title_memory_remapping(from, to - from);
-    unmap(&mut physical, base, size);
+    let _changing = remap_wait::timed(from, to - from);
+    map_held(&mut physical, address, n, pages)
+}
+
+/// `XMemMapPhysicalPages` with `CMAC_AMD_REMAP_WAIT_UNLOCKED` (AMD only): the same checks and the
+/// same change, its wait for reads in place made with the table let go
+/// (`cmac_gpu::amd_speed::pieces_host::remap_wait::change`: the steps of the comment above).
+/// `change` times its own retakes of the table, so the plain lock is passed to retake it.
+fn map_unlocked(
+    physical: std::sync::MutexGuard<'static, Physical>,
+    address: *mut c_void,
+    n: usize,
+    pages: *const usize,
+) -> *mut c_void {
+    use cmac_gpu::amd_speed::pieces_host::remap_wait::{self, Step};
+    let base = address as usize;
+    let Some(end) = physical_mapping_end(base, n) else {
+        return std::ptr::null_mut();
+    };
+    let (mut physical, changing) = remap_wait::change(physical, self::physical, |physical| {
+        if pages.is_null() && empty_clear(physical, base, n) {
+            return Step::Done(None);
+        }
+        if !pages.is_null() && n > 0 {
+            // SAFETY: the title passes `n` page numbers.
+            let wanted = unsafe { std::slice::from_raw_parts(pages, n) };
+            if shown_already(physical, base, wanted) {
+                return Step::Done(Some(n as u64));
+            }
+        }
+        let (from, to) = reach(physical, base, end - base);
+        let (from, to) = if pages.is_null() { (from, to) } else { joins(physical, from, to) };
+        Step::Change { from, to }
+    });
+    match changing {
+        Ok(_changing) => map_held(&mut physical, address, n, pages),
+        Err(shown) => {
+            if let Some(n) = shown {
+                cmac_gpu::mapping_note(3, n);
+            }
+            address
+        }
+    }
+}
+
+/// The unmap and the maps of `XMemMapPhysicalPages`, with the table held and a change held over
+/// every byte they touch (the caller's).
+fn map_held(
+    physical: &mut Physical,
+    address: *mut c_void,
+    n: usize,
+    pages: *const usize,
+) -> *mut c_void {
+    let base = address as usize;
+    let Some(end) = physical_mapping_end(base, n) else {
+        return std::ptr::null_mut();
+    };
+    let size = end - base;
+    unmap(physical, base, size);
     if pages.is_null() {
         return address;
     }
@@ -1425,7 +1488,7 @@ pub extern "system" fn XMemMapPhysicalPages(
             };
             cmac_gpu::title_memory_view_short(why, 1);
         }
-        if !map_joined(&mut physical, base + i * PAGE, run * PAGE, first) {
+        if !map_joined(physical, base + i * PAGE, run * PAGE, first) {
             return std::ptr::null_mut();
         }
         i += run;
