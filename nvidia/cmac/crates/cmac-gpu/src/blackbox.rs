@@ -329,6 +329,12 @@ pub(crate) fn note_barrier_cut(p: [u64; 4]) {
     bb::event_with(bb::EventKind::BarrierCut, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::cardzones::by_name_report`'s window (cut plan T2 for the sums:
+/// `CMAC_CARD_TIMES_BY_NAME`; `card_times_by_name`, 996).
+pub(crate) fn note_card_times_by_name(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CardTimesByName, 0, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
 pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);

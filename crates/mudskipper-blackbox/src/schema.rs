@@ -4717,6 +4717,12 @@ event_kinds! {
     /// selects made phis at their joins (low 32); the instructions moved into the regions. The
     /// note says it in words.
     GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
+    /// Cut plan T2 for the sums (the CMAC engine's `cardzones::marks_by_name`, 2026-12-25; AMD
+    /// cards with `CMAC_CARD_TIMES` and `CMAC_CARD_TIMES_BY_NAME`), each report of the sums
+    /// (about 5 s): the draw and dispatch timestamps left out because the pipeline right before
+    /// in the same list and phase had the same programs (`merged`), those taken (`taken`), the
+    /// report's frames, and 0. The lines by program keep every row.
+    CardTimesByName = 996, "card_times_by_name", ["merged", "taken", "frames", "zero"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

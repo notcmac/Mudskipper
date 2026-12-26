@@ -1022,6 +1022,9 @@ const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
 /// Nor does the cut plan's measurement switch (2026-12-25; `crate::cutdiag`): counters and logs, never a
 /// pipeline's description. Its diagnostics flight keeps the warm manifest.
 const RUNTIME_ONLY_CUT_DIAG: [&str; 1] = ["CMAC_CUT_DIAG"];
+/// Nor does the sums' marks by name (cut plan T2 for `CMAC_CARD_TIMES`, 2026-12-25;
+/// `crate::cardzones::marks_by_name`): fewer timestamps, never a pipeline's description.
+const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -2061,6 +2064,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_IDLE2_MEASURE.contains(&key.as_str())
         // (The cut plan's measurement, 2026-12-25.)
         && !RUNTIME_ONLY_CUT_DIAG.contains(&key.as_str())
+        // (The sums' marks by name, cut plan T2, 2026-12-25.)
+        && !RUNTIME_ONLY_CUT_TIMER.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2753,6 +2758,7 @@ mod tests {
             .chain(RUNTIME_ONLY_IDLE2_RTBAR)
             .chain(RUNTIME_ONLY_IDLE2_MEASURE)
             .chain(RUNTIME_ONLY_CUT_DIAG)
+            .chain(RUNTIME_ONLY_CUT_TIMER)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
