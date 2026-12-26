@@ -1,0 +1,399 @@
+//! Sending a problem report by itself (2026-12-26, the user: (words left out); and "spam protection, also protection against
+//! anyone using slurs or sending in illicit illegal links").
+//!
+//! "Report a problem" makes one zip (`crate::ziplogs::bug_report`). Where this launcher knows an address to send it to, the box has "Send" and the zip
+//! goes there; nothing goes anywhere without that press. Without an address, or where sending fails, the zip is copied for the player to paste.
+//!
+//! **The address** is the team's report server, named at build time (`MUD_REPORT_URL`). This program is public, so a Discord webhook must never be built in:
+//! whoever reads it out could post past every check here. One named at build time is not used ([`built_in`]). The file `report-address.txt` in the
+//! launcher's folder names another address, a webhook too, for the PC it lies on alone (the team's own). It goes into no zip and no log.
+//!
+//! **What is checked** before anything goes: links are taken out of the player's words ([`clean`]), slurs are refused ([`rude`]), one report in ten minutes
+//! and three a day ([`due`]), the same words once ([`again`]). Nobody is called by it (`allowed_mentions`). The files are the launcher's own zip. The
+//! server has to check all of it again: what runs on somebody's PC can be changed there.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+
+/// Between two reports, and how many go in a day.
+const APART: u64 = 10 * 60;
+const DAY: u64 = 24 * 60 * 60;
+const A_DAY: usize = 3;
+/// The player's words in the message (Discord's own limit is 2,000 signs for all of it).
+const WORDS: usize = 1500;
+/// Discord takes files of 10 MB; the zip is made for 8.
+const MOST: usize = 10_000_000;
+const ADDRESS_FILE: &str = "report-address.txt";
+const SENT_FILE: &str = "reports-sent.txt";
+const REMOVED: &str = "[link removed]";
+
+/// The words nobody may send, as [`mark`]s of them: this file is public. In front of each how it counts: `w` the whole word, `s` a word that begins so,
+/// `a` anywhere in one.
+const BLOCKED: &str = include_str!("../../assets/blocked-words.txt");
+
+fn home() -> Option<std::path::PathBuf> {
+    mudskipper_core::config::user_dir()
+}
+
+/// An address as host and path: HTTPS alone, no name or password in it, nothing a header could be broken with.
+fn parts(address: &str) -> Option<(&str, &str)> {
+    let (host, path) = address.trim().strip_prefix("https://")?.split_once('/')?;
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
+    (host.contains('.') && plain(host) && !host.contains(['@', ':']) && plain(path)).then_some((host, path))
+}
+
+fn is_discord(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    ["discord.com", "discordapp.com", "discord.gg"].iter().any(|d| host == *d || host.strip_suffix(d).is_some_and(|front| front.ends_with('.')))
+}
+
+/// The address this program was built with, if it may be used: a webhook of Discord's may not (it would be public).
+fn built_in(named: Option<&str>) -> Option<String> {
+    let address = named?.trim();
+    (!is_discord(parts(address)?.0)).then(|| address.to_owned())
+}
+
+fn address() -> Option<String> {
+    let own = home().and_then(|h| std::fs::read_to_string(h.join(ADDRESS_FILE)).ok()).map(|t| t.trim().to_owned()).filter(|a| parts(a).is_some());
+    own.or_else(|| built_in(option_env!("MUD_REPORT_URL")))
+}
+
+/// Whether a report can go by itself from here.
+pub(super) fn available() -> bool {
+    address().is_some()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// When reports went, and the [`mark`] of their words.
+fn sent() -> Vec<(u64, u64)> {
+    let text = home().and_then(|h| std::fs::read_to_string(h.join(SENT_FILE)).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once(' ')).filter_map(|(at, words)| Some((at.parse().ok()?, u64::from_str_radix(words, 16).ok()?))).collect()
+}
+
+fn due(sent: &[(u64, u64)], now: u64) -> bool {
+    let within = |time: u64| sent.iter().filter(|(at, _)| *at <= now && now - at < time).count();
+    within(APART) == 0 && within(DAY) < A_DAY
+}
+
+/// Whether another one may go now.
+pub(super) fn may_send() -> bool {
+    due(&sent(), now())
+}
+
+/// The same words went already (none at all are not the same as none).
+pub(super) fn again(words: &str) -> bool {
+    let words = clean(words);
+    !words.is_empty() && sent().iter().any(|(_, w)| *w == mark(&words.to_lowercase()))
+}
+
+/// FNV-1a, 64 bits: names a word without saying it.
+fn mark(word: &str) -> u64 {
+    word.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The words with every link taken out, no signs that only steer, and not too long.
+pub(super) fn clean(words: &str) -> String {
+    let mut out = String::new();
+    for (n, line) in words.lines().enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        for (k, word) in line.split([' ', '\t']).enumerate() {
+            if k > 0 {
+                out.push(' ');
+            }
+            if is_link(word) { out.push_str(REMOVED) } else { out.extend(word.chars().filter(|c| !c.is_control() && !is_unseen(*c))) }
+        }
+    }
+    out.trim().chars().take(WORDS).collect()
+}
+
+/// Signs that show nothing or turn the text around: with them a link or a word hides from a look at it.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// The ends of names on the web that are likely in a chat; `cmac.exe` or `settings.ini` is none.
+const WEB: [&str; 44] = [
+    "com", "net", "org", "io", "gg", "ru", "cn", "xyz", "co", "me", "tv", "info", "biz", "top", "site", "online", "shop", "app", "dev", "link", "club",
+    "live", "pro", "uk", "de", "fr", "es", "pl", "br", "tr", "tw", "to", "ly", "cc", "su", "ws", "tk", "ml", "ga", "cf", "gift", "store", "vip", "onion",
+];
+
+fn is_link(word: &str) -> bool {
+    let word: String = word.chars().filter(|c| !is_unseen(*c)).flat_map(char::to_lowercase).collect();
+    if word.contains("://") || word.contains("www.") || word.contains("discord.gg") || word.contains("](") {
+        return true;
+    }
+    word.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))).any(|name| {
+        let mut ends = name.trim_matches('.').rsplit('.');
+        let end = ends.next().unwrap_or_default();
+        WEB.contains(&end) && ends.next().is_some_and(|before| before.len() > 1 && before.bytes().any(|b| b.is_ascii_alphabetic()))
+    })
+}
+
+/// A sign as the plain letter it stands for: accents off, and the usual tricks (`4` for a, `$` for s, letters of another alphabet that look the same).
+fn plain(c: char) -> char {
+    match c {
+        '4' | '@' | 'à'..='å' | 'ą' | 'а' => 'a',
+        '8' => 'b',
+        'ç' | 'ć' | 'č' | 'с' => 'c',
+        '3' | '€' | 'è'..='ë' | 'ę' | 'ě' | 'е' | 'ё' => 'e',
+        'ğ' | '9' => 'g',
+        '1' | '!' | '|' | 'ì'..='ï' | 'ı' | 'і' => 'i',
+        'ł' => 'l',
+        'ñ' | 'ń' => 'n',
+        '0' | 'ò'..='ö' | 'ø' | 'ő' | 'о' => 'o',
+        'р' => 'p',
+        '5' | '$' | 'ś' | 'ş' | 'š' => 's',
+        '7' => 't',
+        'ù'..='ü' | 'ű' => 'u',
+        'х' => 'x',
+        'ý' | 'ÿ' | 'у' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        c => c,
+    }
+}
+
+/// `word` with every sign that comes more than twice in a row there `keep` times.
+fn shorter(word: &[char], keep: usize) -> Vec<char> {
+    let mut out = Vec::with_capacity(word.len());
+    for run in word.chunk_by(|a, b| a == b) {
+        out.extend(run.iter().take(if run.len() > 2 { keep } else { 2 }));
+    }
+    out
+}
+
+/// Whether the player's words have a slur in them, in any of the launcher's languages and the usual disguises. No list has them all.
+pub(super) fn rude(words: &str) -> bool {
+    static LIST: std::sync::LazyLock<std::collections::HashMap<u64, u8>> = std::sync::LazyLock::new(|| {
+        BLOCKED.lines().filter_map(|l| l.split_once(' ')).filter_map(|(how, word)| Some((u64::from_str_radix(word.trim(), 16).ok()?, how.bytes().next()?))).collect()
+    });
+    const LONGEST: usize = 16;
+    let hit = |word: &[char]| {
+        (0..word.len()).any(|from| {
+            (from + 2..=word.len().min(from + LONGEST)).any(|to| {
+                let part: String = word[from..to].iter().collect();
+                match LIST.get(&mark(&part)) {
+                    Some(b'a') => true,
+                    Some(b's') => from == 0,
+                    Some(_) => from == 0 && to == word.len(),
+                    None => false,
+                }
+            })
+        })
+    };
+    let lower: Vec<char> = words.chars().filter(|c| !is_unseen(*c)).flat_map(char::to_lowercase).collect();
+    let sign = |c: &char| matches!(c, '@' | '$' | '!' | '|' | '€');
+    let mut all: Vec<Vec<char>> = lower.split(|c| !(c.is_alphanumeric() || sign(c))).filter(|w| !w.is_empty()).map(<[char]>::to_vec).collect();
+    // Letters one by one ("a b c"): as one word too.
+    let single: Vec<Vec<char>> = all.chunk_by(|a, b| a.len() == 1 && b.len() == 1).filter(|run| run.len() > 2).map(|run| run.concat()).collect();
+    all.extend(single);
+    all.iter().any(|word| {
+        let from = word.iter().position(|c| !sign(c)).unwrap_or(0);
+        let to = word.iter().rposition(|c| !sign(c)).map_or(word.len(), |n| n + 1);
+        [&word[..], &word[from..to]].into_iter().any(|word| {
+            let as_plain: Vec<char> = word.iter().map(|c| plain(*c)).collect();
+            [word, &as_plain].into_iter().any(|w| hit(&shorter(w, 2)) || hit(&shorter(w, 1)))
+        })
+    })
+}
+
+/// A text between quotes in JSON.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+/// The message above the file.
+fn message(words: &str, card: &str) -> String {
+    let words = clean(words);
+    let said = if words.is_empty() { "(nothing written)".to_owned() } else { words.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n") };
+    let card = if card.trim().is_empty() { "unknown card" } else { card.trim() };
+    format!("**Bug report** | {} | {card}\n{said}", env!("CARGO_PKG_VERSION")).chars().take(1990).collect()
+}
+
+/// The form with the message and the zip, as Discord's webhooks and our server take it.
+fn form(message: &str, name: &str, zip: &[u8], line: &str) -> Vec<u8> {
+    let json = format!("{{\"content\":{},\"allowed_mentions\":{{\"parse\":[]}},\"flags\":4}}", quoted(message));
+    let mut out = format!(
+        "--{line}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{json}\r\n--{line}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\nContent-Type: application/zip\r\n\r\n"
+    )
+    .into_bytes();
+    out.extend_from_slice(zip);
+    out.extend_from_slice(format!("\r\n--{line}--\r\n").as_bytes());
+    out
+}
+
+/// Sends the report and keeps that it went. Not on the window's thread. An error never says the address.
+pub(super) fn send(zip: &Path, words: &str, card: &str) -> Result<()> {
+    let address = address().context("there is no address to send it to")?;
+    let (host, path) = parts(&address).context("the address to send it to cannot be used")?;
+    ensure!(may_send() && !again(words) && !rude(words), "it may not be sent now");
+    let bytes = std::fs::read(zip).context("the report's file could not be read")?;
+    ensure!(bytes.len() <= MOST, "the report is too large to send ({} MB)", bytes.len() / 1_000_000);
+    let name: String = zip.file_name().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
+    let at = now();
+    let line = format!("mudskipper-report-{at:x}-{:x}", std::process::id());
+    let body = form(&message(words, card), &name, &bytes, &line);
+    // (Discord then answers once the message stands in the channel, and not before.)
+    let wait = if !is_discord(host) { "" } else if path.contains('?') { "&wait=true" } else { "?wait=true" };
+    match post(host, &format!("/{path}{wait}"), &line, &body)? {
+        200..=299 => {}
+        429 => bail!("too many reports are coming in just now (HTTP 429)"),
+        status => bail!("{host} did not take it (HTTP {status})"),
+    }
+    let mut all = sent();
+    all.push((at, mark(&clean(words).to_lowercase())));
+    let from = all.len().saturating_sub(20);
+    if let Some(home) = home() {
+        let _ = std::fs::write(home.join(SENT_FILE), all[from..].iter().map(|(at, w)| format!("{at} {w:016x}\n")).collect::<String>());
+    }
+    Ok(())
+}
+
+struct Handle(*mut std::ffi::c_void);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: a handle of WinHTTP's, closed once.
+            unsafe { windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+/// POST of a form over HTTPS: the status that came back. Redirects are not followed: a report goes where it was sent or nowhere.
+fn post(host: &str, path: &str, line: &str, body: &[u8]) -> Result<u32> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let error = || {
+        // SAFETY: no arguments.
+        unsafe { GetLastError() }
+    };
+    let wide = super::wide;
+    let agent = wide(&format!("Mudskipper-Launcher/{}", env!("CARGO_PKG_VERSION")));
+    // SAFETY: NUL-terminated texts; the system's proxy.
+    let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0) });
+    ensure!(!session.0.is_null(), "WinHTTP could not start (Windows error {})", error());
+    // SAFETY: our session; milliseconds.
+    unsafe { WinHttpSetTimeouts(session.0, 15_000, 15_000, 60_000, 60_000) };
+    let host_w = wide(host);
+    // SAFETY: our session and a NUL-terminated host.
+    let connect = Handle(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) });
+    ensure!(!connect.0.is_null(), "{host} could not be reached (Windows error {})", error());
+    let (verb, object) = (wide("POST"), wide(path));
+    // SAFETY: our connection and NUL-terminated texts.
+    let request = Handle(unsafe { WinHttpOpenRequest(connect.0, verb.as_ptr(), object.as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE) });
+    ensure!(!request.0.is_null(), "{host} could not be asked (Windows error {})", error());
+    let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: our request; the value and its size are ours.
+    let kept = unsafe { WinHttpSetOption(request.0, WINHTTP_OPTION_REDIRECT_POLICY, (&raw const never).cast(), size_of::<u32>() as u32) };
+    ensure!(kept != 0, "{host} could not be asked safely (Windows error {})", error());
+    let headers = wide(&format!("Content-Type: multipart/form-data; boundary={line}"));
+    let size = u32::try_from(body.len()).context("the report is too large")?;
+    // SAFETY: our request; the headers NUL-terminated (length -1 says so); the body outlives the call.
+    let sent = unsafe { WinHttpSendRequest(request.0, headers.as_ptr(), u32::MAX, body.as_ptr().cast(), size, size, 0) != 0 && WinHttpReceiveResponse(request.0, null_mut()) != 0 };
+    ensure!(sent, "{host} could not be reached (Windows error {})", error());
+    let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: our request; the value and its size are ours.
+    unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut()) };
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_webhook_is_never_built_in() {
+        assert_eq!(built_in(Some("https://discord.com/api/webhooks/1/x")), None);
+        assert_eq!(built_in(Some("https://ptb.discord.com/api/webhooks/1/x")), None);
+        assert_eq!(built_in(Some("http://reports.example.org/new")), None);
+        assert_eq!(built_in(None), None);
+        assert_eq!(built_in(Some(" https://reports.example.org/new ")).as_deref(), Some("https://reports.example.org/new"));
+        assert!(!is_discord("notdiscord.com") && is_discord("Discord.com"));
+        if let Some(named) = option_env!("MUD_REPORT_URL") {
+            assert!(!named.contains("discord"), "this build names a Discord address");
+        }
+    }
+
+    #[test]
+    fn an_address_is_https_and_plain() {
+        assert_eq!(parts("https://a.example/b/c?d=1"), Some(("a.example", "b/c?d=1")));
+        for bad in ["http://a.example/b", "https://a.example", "https://u:p@a.example/b", "https://a.example/b\r\nX: y", "https://a.example/b c", "a.example/b"] {
+            assert_eq!(parts(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn links_are_taken_out() {
+        for link in ["https://evil.example/x", "HTTP://EVIL.EXAMPLE", "hxxps://evil.example", "www.evil.example", "discord.gg/abc", "evil.com", "(evil.ru/x)", "[free](evil)", "e\u{200b}vil.com"] {
+            assert_eq!(clean(&format!("look {link} here")), format!("look {REMOVED} here"), "{link}");
+        }
+        for fine in ["cmac.exe stopped", "settings.ini and play.log", "60.5 fps at 2.2.5", "It stopped.Then black", "3440x1440, 1.5x", "a road/bridge"] {
+            assert_eq!(clean(fine), fine);
+        }
+        assert_eq!(clean("one\r\ntwo\u{7}\u{202e}"), "one\ntwo");
+        assert_eq!(clean(&"x".repeat(9000)).len(), WORDS);
+    }
+
+    #[test]
+    fn what_players_write_about_a_game_is_not_refused() {
+        for fine in [
+            "The brake pedal does nothing, the screen is black and the shadows flicker.",
+            "Retard d'affichage de deux secondes, l'écran est noir.",
+            "La pantalla se queda negra, el coche negro desaparece.",
+            "Der Bildschirm bleibt schwarz, 5070 Ti, Ryzen 7 9800X3D, 1080p!",
+            "Shit, it crashed again!!! Nigeria mod, Niger river, 4090, raccoon, spice, Pakistan",
+            "",
+        ] {
+            assert!(!rude(fine), "{fine}");
+        }
+    }
+
+    /// The list says no word here either: a made-up one stands for them.
+    #[test]
+    fn a_blocked_word_is_found_in_its_disguises() {
+        assert!(BLOCKED.lines().count() > 60 && BLOCKED.lines().all(|l| l.len() == 18 && l.is_ascii() && "wsa".contains(&l[..1])));
+        assert!(BLOCKED.contains(&format!("w {:016x}", mark("zorbleek"))));
+        for bad in ["zorbleek", "you ZORBLEEK!", "z0rbl33k", "zorbleeeeek", "z o r b l e e k", "z.o.r.b.l.e.e.k", "zörbléék", "zor\u{200b}bleek", "$zorbleek$"] {
+            assert!(rude(bad), "{bad:?}");
+        }
+        assert!(!rude("zorbleeks") && !rude("azorbleek"));
+    }
+
+    #[test]
+    fn reports_wait_for_each_other() {
+        let t = 2_000_000;
+        assert!(due(&[], t));
+        assert!(!due(&[(t - 60, 1)], t) && due(&[(t - APART, 1)], t));
+        assert!(!due(&[(t - 9000, 1), (t - 6000, 2), (t - 3000, 3)], t) && due(&[(t - DAY, 1), (t - 6000, 2), (t - 3000, 3)], t));
+        // (A clock that was set back holds nobody up.)
+        assert!(due(&[(t + 500, 1)], t));
+    }
+
+    #[test]
+    fn the_form_calls_nobody_and_is_whole() {
+        let said = message("Say \"hi\" @everyone\nsecond line", "GeForce RTX 5070 Ti");
+        assert!(said.starts_with("**Bug report** | ") && said.ends_with("> Say \"hi\" @everyone\n> second line"));
+        let body = form(&said, "a.zip", b"PK\x03\x04", "line");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("\"allowed_mentions\":{\"parse\":[]}") && text.contains("Say \\\"hi\\\" @everyone\\n> second"));
+        assert!(text.contains("filename=\"a.zip\"") && text.contains("PK\u{3}\u{4}\r\n--line--\r\n") && text.starts_with("--line\r\n"));
+        assert!(message("", "").contains("unknown card") && message("", "").contains("(nothing written)"));
+    }
+}

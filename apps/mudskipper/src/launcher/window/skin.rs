@@ -289,6 +289,10 @@ pub(super) fn load() {
 /// painted at once and kept for the next start.
 pub(super) fn choose_own(wanted: Option<[u8; 3]>) {
     set_own(wanted);
+    if cfg!(test) {
+        // (The tests press every button: this file is the player's own.)
+        return;
+    }
     if let Ok(root) = super::super::home() {
         let file = root.join(OWN_FILE);
         match own_text() {
@@ -306,6 +310,10 @@ pub(super) fn choose_own(wanted: Option<[u8; 3]>) {
 /// Skin `n` chosen in Settings: painted at once and kept for the next start.
 pub(super) fn choose(n: usize) {
     set(n);
+    if cfg!(test) {
+        // (2026-12-26: a test run set the player's own colours back to Dusk.)
+        return;
+    }
     if let Ok(root) = super::super::home() {
         let _ = std::fs::create_dir_all(&root);
         let _ = std::fs::write(root.join(FILE), format!("{}\n", ALL[current()].id));

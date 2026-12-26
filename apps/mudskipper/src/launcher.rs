@@ -49,6 +49,9 @@ mod profile_check;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
+/// Sending a problem report by itself, and what may not be in one
+/// (2026-12-26).
+mod reportsend;
 /// Names, folders, mail and network addresses taken out of what is copied
 /// (2026-12-22, from vodka v0.9.0).
 mod redact;

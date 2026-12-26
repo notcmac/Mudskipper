@@ -3603,31 +3603,50 @@ fn bug_report_due(last: Option<std::time::Instant>, now: std::time::Instant) -> 
     last.is_none_or(|at| now.saturating_duration_since(at) >= BUG_REPORT_AGAIN_AFTER)
 }
 
+/// What becomes of a report that is made (`super::reportsend`, 2026-12-26).
+#[derive(Clone, Debug, PartialEq)]
+enum Way {
+    /// It went by itself.
+    Sent,
+    /// The player pastes it.
+    Paste,
+    /// The player pastes it: one went from here a moment ago, or enough today.
+    Limit,
+    /// The player pastes it, for it did not go; why.
+    NotSent(String),
+}
+
 /// "Report a problem": what the player may say about it, and what goes with
-/// it.
-fn problem_box() -> ask::Popup {
+/// it. `sends`: it goes by itself.
+fn problem_box(sends: bool) -> ask::Popup {
     ask::Popup::info(t("launcher.problem.title"))
         .icon(kit::Icon::Chat)
         .text(t("launcher.problem.text"))
         .story(t("launcher.problem.hint"))
-        .note(t("launcher.problem.note"))
-        .ok(t("launcher.problem.go"))
+        .note(t(if sends { "launcher.problem.note_send" } else { "launcher.problem.note" }))
+        .ok(t(if sends { "launcher.problem.send" } else { "launcher.problem.go" }))
         .cancel(t("launcher.pop.cancel"))
 }
 
 /// The report is made: `path` is the file, `copied` whether it is on the
-/// clipboard.
-fn problem_ready_box(path: &str, copied: bool) -> ask::Popup {
-    let popup = if copied {
-        ask::Popup::info(t("launcher.problem.ready")).icon(kit::Icon::Check).text(t("launcher.problem.paste"))
-    } else {
-        ask::Popup::info(t("launcher.problem.made")).icon(kit::Icon::Check).text(t("launcher.problem.drop"))
+/// clipboard, `way` what became of it.
+fn problem_ready_box(path: &str, copied: bool, way: &Way) -> ask::Popup {
+    let how = t(if copied { "launcher.problem.paste" } else { "launcher.problem.drop" });
+    let popup = match way {
+        Way::Sent => return ask::Popup::info(t("launcher.problem.sent")).icon(kit::Icon::Check).text(t("launcher.problem.sent_text")).ok(t("launcher.pop.close")),
+        Way::NotSent(why) => ask::Popup::warning(t("launcher.problem.not_sent")).text(how).details(why.as_str()),
+        Way::Paste | Way::Limit => {
+            let title = t(if copied { "launcher.problem.ready" } else { "launcher.problem.made" });
+            let popup = ask::Popup::info(title).icon(kit::Icon::Check).text(how);
+            if *way == Way::Limit { popup.note(t("launcher.problem.limit")) } else { popup }
+        }
     };
     popup.place(path).discord().cancel(t("launcher.pop.close"))
 }
 
-/// The report's file that is made, until the window's thread has taken it.
-static PROBLEM: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+/// The report's file that is made and what became of it, until the window's
+/// thread has taken it.
+static PROBLEM: Mutex<Option<(std::path::PathBuf, Way)>> = Mutex::new(None);
 
 /// "Report a problem" (2026-12-26, the user: (words left out)
 /// 
@@ -3637,7 +3656,8 @@ static PROBLEM: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// window), the diagnostics and the player's words in one zip on the Desktop
 /// (`crate::ziplogs::bug_report`), and that file on the clipboard, so that
 /// Ctrl+V in Discord sends it. Off the window's thread: the card's memory
-/// counters can take a moment. The launcher itself sends nothing.
+/// counters can take a moment. Where this launcher has an address for it, the
+/// player's Send sends it (`super::reportsend`, 2026-12-26).
 fn bug_report(window: HWND) {
     let due = || bug_report_due(*BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now());
     if !due() {
@@ -3645,7 +3665,19 @@ fn bug_report(window: HWND) {
         ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
         return;
     }
-    let Some(story) = ask::ask_text(window, problem_box(), "", &|_| None) else { return };
+    let has_address = super::reportsend::available();
+    let sends = has_address && super::reportsend::may_send();
+    let wrong = |words: &str| {
+        if !sends {
+            None
+        } else if super::reportsend::rude(words) {
+            Some(t("launcher.problem.words").to_owned())
+        } else {
+            super::reportsend::again(words).then(|| t("launcher.problem.same").to_owned())
+        }
+    };
+    let Some(story) = ask::ask_text(window, problem_box(sends), "", &wrong) else { return };
+    let story = super::reportsend::clean(&story);
     *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // (Toasts since 2026-12-22: the status line had a path of 100 letters in
     // it, cut off, and nothing at all while a job's bar stood there.)
@@ -3666,7 +3698,15 @@ fn bug_report(window: HWND) {
         let diagnostics = super::diagnostics::report(&c);
         match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &story), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
             Result::Ok(zip) => {
-                *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(zip);
+                let way = if sends {
+                    ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report_send"));
+                    super::reportsend::send(&zip, &story, &card).map_or_else(|e| Way::NotSent(format!("{e:#}")), |()| Way::Sent)
+                } else if has_address {
+                    Way::Limit
+                } else {
+                    Way::Paste
+                };
+                *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some((zip, way));
                 // SAFETY: a message to our window (gone: not delivered).
                 unsafe { PostMessageW(window, PROBLEM_READY, 0, 0) };
             }
@@ -3683,17 +3723,18 @@ fn bug_report(window: HWND) {
 /// [`PROBLEM_READY`]: the file goes on the clipboard, and a box says what to
 /// do with it.
 fn problem_ready(window: HWND) {
-    let Some(zip) = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    // (A few tries, as [`report_ready`]'s.)
-    let copied = (0..5).any(|n| {
+    let Some((zip, way)) = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    // (What went by itself needs no clipboard. A few tries, as [`report_ready`]'s.)
+    let copied = way != Way::Sent && (0..5).any(|n| {
         if n > 0 {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         kit::copy_file(window, &zip)
     });
     ask::toast_gone(window, "report");
-    ask::tell(window, problem_ready_box(&zip.to_string_lossy().replace('/', "\\"), copied));
+    ask::tell(window, problem_ready_box(&zip.to_string_lossy().replace('/', "\\"), copied, &way));
 }
+
 /// "Copy diagnostics" (2026-12-22, from vodka v0.9.0's; `super::diagnostics`):
 /// one text that says what a helper asks first (the version, the PC, the
 /// choices `c`, the last failure, the console's last lines), with names,
