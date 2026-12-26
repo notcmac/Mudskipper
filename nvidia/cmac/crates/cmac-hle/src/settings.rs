@@ -2118,22 +2118,6 @@ pub unsafe fn asking(manager: usize) {
     crate::rrtitle::probe();
 }
 
-/// Whether the title can take a change: its world is up, its render phases built. Before that its
-/// settings code reads an object of theirs that is not there yet and the game crashes (Ray
-/// Reconstruction turned off 8 seconds into a start, `ray_reconstruction=off` of `CMAC_TURNS`;
-/// a change in the F1 menu goes the same way; 2026-12-26). A change made earlier waits for it.
-fn takes_changes() -> bool {
-    #[cfg(test)]
-    if BEFORE_WORLD.load(Ordering::Relaxed) {
-        return false;
-    }
-    cmac_gpu::overlay::toast_achievement::world_shown()
-}
-
-/// For the tests: the world is not up yet ([`takes_changes`]).
-#[cfg(test)]
-static BEFORE_WORLD: AtomicBool = AtomicBool::new(false);
-
 /// [`asking`]'s hand-over of a waiting change to the manager's set.
 ///
 /// # Safety
@@ -2141,7 +2125,7 @@ static BEFORE_WORLD: AtomicBool = AtomicBool::new(false);
 unsafe fn hand_over(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
-    if !QUEUED.load(Ordering::Acquire) || !takes_changes() {
+    if !QUEUED.load(Ordering::Acquire) {
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -2850,15 +2834,9 @@ mod tests {
         assert_eq!(held(), 0.75, "the hold runs on the frame that waits");
         assert_eq!(want(), 0.75f32.to_bits());
         assert!(QUEUED.load(Ordering::Acquire));
-        // Nor before the world is up, the manager free or not.
+        // Then handed over: the new value held in that frame.
         busy(false);
         let sets = SETS.load(Ordering::Relaxed);
-        super::BEFORE_WORLD.store(true, Ordering::Relaxed);
-        frame();
-        super::BEFORE_WORLD.store(false, Ordering::Relaxed);
-        assert_eq!(SETS.load(Ordering::Relaxed), sets, "nothing handed over while the game loads");
-        assert!(QUEUED.load(Ordering::Acquire), "and the change is kept");
-        // Then handed over: the new value held in that frame.
         frame();
         assert_eq!(SETS.load(Ordering::Relaxed), sets + 1, "handed to the set");
         assert!(!QUEUED.load(Ordering::Acquire));
