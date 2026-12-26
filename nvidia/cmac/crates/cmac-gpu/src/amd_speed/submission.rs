@@ -6,5 +6,9 @@
 /// p11-s3 counter: which carrier limit stopped each fold (black-box 801, `amd.carrier_limit`).
 pub mod carrier_limit;
 
+/// sc-barriers-13 counter: each copy queue signal's bytes by class, sent->ended and the graphics
+/// queue's wait (black-box 802-804, `amd.copy_signal*`).
+pub mod copy_signal;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
