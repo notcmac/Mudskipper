@@ -5315,10 +5315,11 @@ event_kinds! {
     /// held, 0, frames)`.
     ShadowTwinInSkipped = 925, "amd.shadow_twin_in_skipped", ["left_armed", "read_bind_failed", "short_level_slice", "stencil_part_frames"];
     /// Speed plan twin-frame p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`), one a 5 s window with a slot or a
-    /// copy out not taken: `aux` 0; `pack_u32x2` of (copies out left out, copies in left out),
+    /// copy out not taken: `aux` (title entries made to wait behind a late copy << 8 | owed copies
+    /// out not recorded from UNDEFINED, each at most 0xFF); `pack_u32x2` of (copies out left out, copies in left out),
     /// (late copies at a use, at a title barrier), (discards, inexact); `pack_u16x4(learning << 8 |
     /// armed, tripped << 8 | rejected, raced, frames)`.
-    TwinOutSkipped = 927, "amd.twin_out_skipped", ["skipped_ins", "late_use_barrier", "discards_inexact", "slots_frames"];
+    TwinOutSkipped = 927, "amd.twin_out_skipped", ["skipped_ins", "late_use_barrier", "discards_inexact", "slots_raced_frames"];
     /// Speed plan registry sc-diagnostics-08 (`CMAC_AMD_BB_EXIT_SLOTS`): the stop's slot flush. `aux`
     /// 1 the coalescer was never made (flush skipped), 0 made (flushed as before); bytes not made.
     RegistryExitSlots = 970, "bb.exit_slots", ["bytes_not_made", "", "", ""];

@@ -26,7 +26,12 @@
 //! - a title barrier entry on the depth texture that is not the window's own ([`entry`], in
 //!   `crate::barriers`'s `title_groups` ahead of the call's barriers);
 //! - a copy into the twin while it is owed ([`at_in`]): left out, the twin holds those bytes
-//!   already (the copy would move the stale depth texture into it).
+//!   already (the copy would move the stale depth texture into it); a copy in that trips the slot
+//!   (a range, another twin) gets the owed copy out recorded ahead of it.
+//!
+//! A title entry behind a late copy that waits for nothing is made to wait for all, so its layout
+//! change follows the copy ("widened"); no late copy is recorded from UNDEFINED (dropped contents,
+//! nothing owed; counted).
 //!
 //! Each of them trips the slot: copied as today for the rest of the run. Two cases cannot be made
 //! exact and are counted ("inexact"): a read inside a window after a write of the twin, and a read
@@ -50,7 +55,8 @@ pub(crate) const SWITCH: &str = "CMAC_AMD_TWIN_OUT_SKIP";
 static SKIP: super::super::Switch = super::super::Switch::new(SWITCH);
 
 /// The black box's `amd.twin_out_skipped` (927, the lane's overflow), one a 5 s window with a slot
-/// or a copy out not taken: `aux` 0; words: pack32(copies out left out, copies in left out);
+/// or a copy out not taken: `aux` entries widened << 8 | owed copies out from UNDEFINED (each at
+/// most 0xFF, [`aux`]); words: pack32(copies out left out, copies in left out);
 /// pack32(late copies at a use, at a title barrier); pack32(discards, inexact);
 /// pack16(learning << 8 | armed, tripped << 8 | rejected, raced, the window's frames).
 pub(crate) const EVENT: u16 = 927;
@@ -225,7 +231,8 @@ pub(crate) fn classify(layout: [u32; 2], whole: bool) -> Option<Ev> {
         (U, UAV) => Ev::Open { discard: true },
         (_, UAV) => Ev::Open { discard: false },
         (UAV, t) if t != U => return None,
-        (f, _) => Ev::Other { discard: f == U },
+        // (From or into UNDEFINED: the title drops the contents, nothing owed is kept.)
+        (f, t) => Ev::Other { discard: f == U || t == U },
     })
 }
 
@@ -318,6 +325,10 @@ static LATE_BARRIER: AtomicU64 = AtomicU64::new(0);
 static DISCARDS: AtomicU64 = AtomicU64::new(0);
 static INEXACT: AtomicU64 = AtomicU64::new(0);
 static RACED: AtomicU64 = AtomicU64::new(0);
+/// Title entries behind a late copy out that waited for nothing, made to wait for all.
+static WIDENED: AtomicU64 = AtomicU64::new(0);
+/// Owed copies out not recorded because the depth texture was in UNDEFINED (dropped contents).
+static UNDEFINED: AtomicU64 = AtomicU64::new(0);
 static NOT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -363,6 +374,33 @@ fn looked(depth: &HostTexture) -> bool {
         let key = raw(depth);
         KEYS.iter().any(|k| k.load(Relaxed) == key)
     }
+}
+
+/// Whether an owed copy out can be recorded from host side `before`: not from UNDEFINED (the
+/// contents are dropped there, nothing is owed, and a barrier back into UNDEFINED is invalid).
+/// Pure.
+pub(crate) fn late_from(before: Side) -> bool {
+    before.0 != crate::barriers::LAYOUT_UNDEFINED
+}
+
+/// The owed copy out for `act` (a `Late` from [`step`]), from `before`: `None` when not owed, its
+/// twin freed, or `before` is UNDEFINED (counted in [`UNDEFINED`]; an entry from UNDEFINED into
+/// unordered access is counted in the discards by [`stepped`] already).
+fn late_of(slot: &Slot, act: Act, depth: &Arc<HostTexture>, before: Side) -> Option<Late> {
+    if act != Act::Late {
+        return None;
+    }
+    if !late_from(before) {
+        UNDEFINED.fetch_add(1, Relaxed);
+        return None;
+    }
+    slot.twin.upgrade().map(|twin| Late { depth: depth.clone(), twin, before })
+}
+
+/// `crate::barriers`'s `Read::out_skip_entries`: a title entry behind a late copy out that waited
+/// for nothing was made to wait for all. Only reached with a slot active.
+pub(crate) fn widened() {
+    WIDENED.fetch_add(1, Relaxed);
 }
 
 /// A slot's step, counted: a trip on another list than the still open one of the last entry is
@@ -475,32 +513,37 @@ pub(crate) fn out_elsewhere(list: usize, depth: &Arc<HostTexture>) -> Option<Lat
     let slot = slots.iter_mut().find(|s| s.is(depth))?;
     let before = slot.pending.take().map_or(slot.cur, |(_, b)| b);
     let act = stepped(slot, list, Ev::OutElsewhere);
-    let late = (act == Act::Late).then(|| slot.twin.upgrade()).flatten().map(|twin| Late { depth: depth.clone(), twin, before });
+    let late = late_of(slot, act, depth, before);
     mirror(&slots);
     LATE_BARRIER.fetch_add(u64::from(late.is_some()), Relaxed);
     late
 }
 
 /// `crate::host`'s `twin_in` (hook request), first thing, ahead of p04-a1's `defer`: true when the
-/// copy of `depth` into `twin` is left out (the twin holds the bytes owed to the depth texture).
-/// One load with no slot.
+/// copy of `depth` into `twin` is left out (the twin holds the bytes owed to the depth texture);
+/// else `Some` owed copy out where the slot trips here (a range, or another twin), to record
+/// ahead of the copy in, so the copy in does not move the stale depth texture into the twin
+/// (counted with the late copies at a title barrier). One load with no slot.
 #[inline]
-pub(crate) fn at_in(list: usize, depth: &Arc<HostTexture>, twin: &Arc<Twin>, sub: [u32; 6]) -> bool {
+pub(crate) fn at_in(list: usize, depth: &Arc<HostTexture>, twin: &Arc<Twin>, sub: [u32; 6]) -> (bool, Option<Late>) {
     if !looked(depth) {
-        return false;
+        return (false, None);
     }
     let mut slots = slots();
-    let Some(slot) = slots.iter_mut().find(|s| s.is(depth)) else { return false };
+    let Some(slot) = slots.iter_mut().find(|s| s.is(depth)) else { return (false, None) };
     let ev = if sub == crate::barriers::WHOLE && Weak::as_ptr(&slot.twin) == Arc::as_ptr(twin) {
         Ev::In
     } else {
         Ev::Other { discard: false }
     };
     let act = stepped(slot, list, ev);
+    let before = slot.cur;
+    let late = late_of(slot, act, depth, before);
     mirror(&slots);
     let left = act == Act::LeaveIn;
     INS_LEFT.fetch_add(u64::from(left), Relaxed);
-    left
+    LATE_BARRIER.fetch_add(u64::from(late.is_some()), Relaxed);
+    (left, late)
 }
 
 /// `crate::barriers`'s `Read::out_skip_entries` (in `title_groups`, ahead of the copies out and
@@ -523,7 +566,7 @@ pub(crate) fn entry(list: usize, depth: &Arc<HostTexture>, layout: [u32; 2], bef
             // (A copy out's entry with no `twin_out` behind it: the slot does not know the bytes.)
             let ev = if slot.pending.take().is_some() { Ev::Other { discard: false } } else { ev };
             let act = stepped(slot, list, ev);
-            (act == Act::Late).then(|| slot.twin.upgrade()).flatten().map(|twin| Late { depth: depth.clone(), twin, before })
+            late_of(slot, act, depth, before)
         }
     };
     slot.cur = after;
@@ -552,7 +595,7 @@ fn use_slow(list: usize, copy: &Arc<HostTexture>, wanted: u32) -> Option<Late> {
     let ev = if slot.pending.take().is_some() { Ev::Other { discard: false } } else { Ev::Use { uav: wanted == UNORDERED_ACCESS } };
     let act = stepped(slot, list, ev);
     let before = slot.cur;
-    let late = (act == Act::Late).then(|| slot.twin.upgrade()).flatten().map(|twin| Late { depth: copy.clone(), twin, before });
+    let late = late_of(slot, act, copy, before);
     mirror(&slots);
     LATE_USE.fetch_add(u64::from(late.is_some()), Relaxed);
     late
@@ -573,16 +616,17 @@ pub(crate) fn at_close(list: usize) {
 }
 
 /// A title present (through `rt_post_frame`): counted while the switch is on; slots of freed
-/// textures go.
+/// textures go, tripped and rejected ones too (so a texture made after a resolution change finds
+/// room), whether or not a slot is active.
 pub(crate) fn frame() {
     if !on() {
         return;
     }
     FRAMES.fetch_add(1, Relaxed);
-    if LIVE.load(Relaxed) == 0 {
+    let mut slots = slots();
+    if slots.is_empty() {
         return;
     }
-    let mut slots = slots();
     let before = slots.len();
     slots.retain(|s| s.depth.strong_count() > 0);
     if slots.len() != before {
@@ -601,6 +645,10 @@ pub(crate) struct Counts {
     pub discards: u64,
     pub inexact: u64,
     pub raced: u64,
+    /// Title entries behind a late copy out made to wait (sync NONE to ALL).
+    pub widened: u64,
+    /// Owed copies out not recorded from UNDEFINED (the contents were dropped).
+    pub undefined: u64,
     /// Slots now: learning, armed, tripped, rejected.
     pub slots: [u64; 4],
     /// Not taken: range, stencil/plane, idle, pooled, small, no slot ([`NotTaken`]'s order).
@@ -616,8 +664,8 @@ pub(crate) fn line(c: &Counts) -> String {
     format!(
         "twin copy out skipped {} (p04-s3, CMAC_AMD_TWIN_OUT_SKIP) over {} frames ({:.2} a frame): of {} outs of armed \
          twins; copies in left out {}; late copies at a use {}, at a barrier {}; discards {}; inexact {}, raced {} \
-         (both should be 0); slots learning {}, armed {}, tripped {}, rejected {}; not taken: range {}, stencil/plane \
-         {}, pooled {}, idle {}, small {}, no slot {}",
+         (both should be 0); entries widened {}, owed from undefined {}; slots learning {}, armed {}, tripped {}, \
+         rejected {}; not taken: range {}, stencil/plane {}, pooled {}, idle {}, small {}, no slot {}",
         c.skipped,
         c.frames,
         c.skipped as f64 / f,
@@ -628,6 +676,8 @@ pub(crate) fn line(c: &Counts) -> String {
         c.discards,
         c.inexact,
         c.raced,
+        c.widened,
+        c.undefined,
         learning,
         armed,
         tripped,
@@ -651,6 +701,11 @@ pub(crate) fn words(c: &Counts) -> [u64; 4] {
         pack32(c.discards, c.inexact),
         pack16([(learning << 8) | armed, (tripped << 8) | rejected, c.raced, c.frames]),
     ]
+}
+
+/// The event's `aux`: entries widened << 8 | owed copies out from UNDEFINED, each at most 0xFF.
+pub(crate) fn aux(c: &Counts) -> u16 {
+    ((c.widened.min(0xFF) << 8) | c.undefined.min(0xFF)) as u16
 }
 
 /// Every second (through `rt_post_window`): every 5 s with a slot or a copy out not taken, the
@@ -687,6 +742,8 @@ pub(crate) fn window() {
         discards: DISCARDS.swap(0, Relaxed),
         inexact: INEXACT.swap(0, Relaxed),
         raced: RACED.swap(0, Relaxed),
+        widened: WIDENED.swap(0, Relaxed),
+        undefined: UNDEFINED.swap(0, Relaxed),
         slots: states,
         not: NOT.each_ref().map(|n| n.swap(0, Relaxed)),
         frames: FRAMES.swap(0, Relaxed),
@@ -696,7 +753,7 @@ pub(crate) fn window() {
     }
     crate::overlay::record::logged("TWINOUT", line(&c));
     if mudskipper_blackbox::running() {
-        super::super::event(EVENT, 0, words(&c));
+        super::super::event(EVENT, aux(&c), words(&c));
     }
 }
 
@@ -853,11 +910,42 @@ mod tests {
         assert_eq!(classify([SR, UAV], true), Some(Ev::Open { discard: false }));
         assert_eq!(classify([UAV, SR], true), None, "the copy out's own");
         assert_eq!(classify([UAV, C], true), None, "the copy out's own");
-        assert_eq!(classify([UAV, U], true), Some(Ev::Other { discard: false }), "no copy out today");
+        assert_eq!(classify([UAV, U], true), Some(Ev::Other { discard: true }), "no copy out today: a discard");
         assert_eq!(classify([SR, C], true), Some(Ev::Other { discard: false }));
         assert_eq!(classify([U, SR], true), Some(Ev::Other { discard: true }));
         assert_eq!(classify([U, UAV], false), Some(Ev::Other { discard: false }), "a range");
         assert_eq!(classify([UAV, SR], false), Some(Ev::Other { discard: false }), "a range");
+        // Out of unordered access into UNDEFINED inside a written window: a discard, not inexact,
+        // and no late copy before it (nothing owed is kept).
+        let owed = run(armed(), &FRAME).0;
+        let ev = classify([UAV, U], true).unwrap();
+        let (s, acts) = run(owed, &[Ev::Open { discard: false }, Ev::Use { uav: true }, ev]);
+        assert_eq!((s.mode, acts[2]), (Mode::Tripped, (Act::None, false)));
+        let (s, acts) = run(owed, &[Ev::Open { discard: false }, ev]);
+        assert_eq!((s.mode, acts[1]), (Mode::Tripped, (Act::None, false)));
+    }
+
+    #[test]
+    fn a_copy_in_that_trips_an_owed_slot_gets_the_copy_out_first() {
+        // (`at_in` passes a range or another twin as `Other`: the owed copy out is `Late`, which
+        // `twin_in` records ahead of the copy in.)
+        let owed = run(armed(), &FRAME).0;
+        let (s, acts) = run(owed, &[Ev::Open { discard: false }, Ev::Other { discard: false }]);
+        assert_eq!((s.mode, acts[1]), (Mode::Tripped, (Act::Late, false)));
+    }
+
+    #[test]
+    fn no_late_copy_is_recorded_from_undefined() {
+        use crate::barriers::SYNC_NONE;
+        const NO_ACCESS: u32 = 0x8000_0000;
+        assert!(!late_from((U, NO_ACCESS, SYNC_NONE)));
+        assert!(late_from((UAV, crate::barriers::ACCESS_UNORDERED_ACCESS, crate::barriers::SYNC_ALL)));
+        assert!(late_from((C, NO_ACCESS, SYNC_NONE)));
+        // The title sequence that gives one: a second entry from UNDEFINED into unordered access
+        // while a window is open and owed, not written.
+        let owed = run(armed(), &FRAME).0;
+        let (_, acts) = run(owed, &[Ev::Open { discard: false }, classify([U, UAV], true).unwrap()]);
+        assert_eq!(acts[1].0, Act::Late, "the step asks for it; `late_of` records none from UNDEFINED");
     }
 
     #[test]
@@ -886,6 +974,8 @@ mod tests {
             discards: 298,
             inexact: 0,
             raced: 0,
+            widened: 1,
+            undefined: 0,
             slots: [0, 1, 0, 1],
             not: [0, 900, 0, 0, 3, 0],
             frames: 300,
@@ -894,6 +984,9 @@ mod tests {
         assert!(l.starts_with("twin copy out skipped 300 (p04-s3, CMAC_AMD_TWIN_OUT_SKIP) over 300 frames (1.00 a frame)"), "{l}");
         assert!(l.contains("slots learning 0, armed 1, tripped 0, rejected 1"), "{l}");
         assert!(l.contains("not taken: range 0, stencil/plane 900, pooled 0, idle 0, small 3, no slot 0"), "{l}");
+        assert!(l.contains("entries widened 1, owed from undefined 0;"), "{l}");
+        assert_eq!(aux(&c), 1 << 8);
+        assert_eq!(aux(&Counts { widened: 999, undefined: 3, ..c }), 0xFF03);
         let w = words(&c);
         assert_eq!(w[0], crate::cutdiag::pack32(300, 2));
         assert_eq!(w[1], crate::cutdiag::pack32(1, 0));

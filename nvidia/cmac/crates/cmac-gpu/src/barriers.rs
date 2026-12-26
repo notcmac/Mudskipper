@@ -1483,15 +1483,26 @@ impl Read {
 
     /// p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): each kept entry ([`Read::out_skip`]) told to its
     /// depth texture's slot, with its host sides (`crate::amd_speed::twin_frame::out_skip::entry`):
-    /// the copies out owed, to record now, ahead of the call's copies out and barriers.
+    /// the copies out owed, to record now, ahead of the call's copies out and barriers. An entry
+    /// whose own copy out is recorded late and that waits for nothing (sync NONE) is made to wait
+    /// for all work ahead of it ([`wait_for_the_memory`]), so its layout change follows that copy
+    /// on the same list (counted, `out_skip::widened`).
     pub(crate) fn out_skip_entries(&mut self, list: &HostList) -> Vec<crate::amd_speed::twin_frame::out_skip::Late> {
         let at = list as *const HostList as usize;
         let mut late = Vec::new();
-        for (i, layout) in self.out_skip.drain(..) {
+        let kept: Vec<(usize, [u32; 2])> = self.out_skip.drain(..).collect();
+        for (i, layout) in kept {
             let t = &self.textures[i];
             let copy = &self.copies[self.says[i].0];
             let (before, after) = ((t.layout[0], t.access[0], t.sync[0]), (t.layout[1], t.access[1], t.sync[1]));
-            late.extend(crate::amd_speed::twin_frame::out_skip::entry(at, copy, layout, before, after, t.sub == WHOLE));
+            let whole = t.sub == WHOLE;
+            if let Some(owed) = crate::amd_speed::twin_frame::out_skip::entry(at, copy, layout, before, after, whole) {
+                if self.textures[i].sync[0] == SYNC_NONE {
+                    wait_for_the_memory(&mut self.textures[i]);
+                    crate::amd_speed::twin_frame::out_skip::widened();
+                }
+                late.push(owed);
+            }
         }
         late
     }

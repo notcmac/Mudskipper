@@ -18685,9 +18685,13 @@ impl HostList {
         sub: [u32; 6],
     ) {
         // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): the twin of a depth texture owed its bytes holds what
-        // the copy in would give it: left out, ahead of p04-a1 (which then holds nothing); off, false.
-        if crate::amd_speed::twin_frame::out_skip::at_in(self as *const Self as usize, depth, twin, sub) {
-            return;
+        // the copy in would give it: left out, ahead of p04-a1 (which then holds nothing). A slot that
+        // trips here gets its owed copy out first, so the copy in moves the twin's own bytes back;
+        // off, `(false, None)`.
+        match crate::amd_speed::twin_frame::out_skip::at_in(self as *const Self as usize, depth, twin, sub) {
+            (true, _) => return,
+            (false, Some(late)) => self.twin_out_late(late),
+            (false, None) => {}
         }
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): the copy in held until a use; off, false.
         if crate::amd_speed::twin_frame::twin_skip::defer(self as *const Self as usize, depth, twin, sub) {
