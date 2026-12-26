@@ -4710,6 +4710,12 @@ event_kinds! {
     /// loops (each once), `moves` their moves (one a loop of a nest), the knob word. Every read is
     /// kept, once, before its loop.
     TuneViewReads = 988, "tune_view_reads", ["program", "reads", "moves", "knobs"];
+    /// Cut plan X8 / L-K9 (the CMAC engine's `shader_replace`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_REGS_6D7F`), once as the replacements are read: whether replacement
+    /// 6d7fe7745ab9c6d8 (RaytraceVBuffer) runs its register-step build (`amd-regs-6d7f/`, the
+    /// same values, 123 -> 113 VGPRs on gfx1100): `taken` 1 or 0, `wide` 1 when the 2M-slot
+    /// heap's build came too, `why` 1 taken, 2 no build, 3 bindings differ, 4 no such replacement.
+    AmdRegs6d7f = 990, "amd_regs_6d7f", ["program", "taken", "wide", "why"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1

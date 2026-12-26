@@ -761,6 +761,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if amd_lds_trim() {
         hash.update(b"amd-lds-trim-v1");
     }
+    // (2026-12-25: and 6d7f's register-step build taken, an AMD card with CMAC_AMD_REGS_6D7F; likewise
+    // only then.)
+    if amd_regs_6d7f() {
+        hash.update(b"amd-regs-6d7f-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -860,6 +865,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
     // 2026-12-23. The LDS-trimmed shadow traces, likewise only where they are read.
     .chain([AMD_LDS_DIR, AMD_LDS_WIDE_DIR].into_iter().filter(|_| amd_lds_trim()))
+    // 2026-12-25. 6d7f's register-step builds, likewise only where they are read.
+    .chain([AMD_REGS_6D7F_DIR, AMD_REGS_6D7F_WIDE_DIR].into_iter().filter(|_| amd_regs_6d7f()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -1399,6 +1406,198 @@ fn amd_lds_trimmed_builds_load_beside_the_packed_ones() {
             assert!(lds_trim_matches(&base, &t), "{h}");
             assert_ne!(t.bytes, base.bytes, "{h}");
         }
+    }
+}
+
+/// 2026-12-25 (cut plan X8 / L-K9). The AMD register-step build of the RaytraceVBuffer replacement
+/// (`apps/cmac/build.rs`, the source with `CMAC_AMD_REGS_6D7F`), and its wide heap's. Sites 2 and 5
+/// (and 4 and 6) share their hit's fields (instance id, contribution, index, geometry, primitive,
+/// triangle copy, object-to-world); the source gave them their miss values (0, `RT_NONE`) at the
+/// declaration, so AMD's compiler held those constants in 18 registers through both candidate loops.
+/// The build declares them without a value and gives each site's miss values after its query
+/// (`if (!hit)`); the second site of a pair runs only when the first missed (`0u == _17128`,
+/// `0u == _5537`), so they held those values already. The same values on every path: the DXIL
+/// differs only in phi operands (every other instruction, each float operation among them, the
+/// same; the gfx1100 ISA has the same float operations by kind). RGA gfx1100: 123 -> 113 VGPRs
+/// requested (144 -> 120 allocated, 10 -> 12 waves a SIMD), both heaps.
+const AMD_REGS_6D7F: &str = "6d7fe7745ab9c6d8";
+const AMD_REGS_6D7F_DIR: &str = "amd-regs-6d7f";
+const AMD_REGS_6D7F_WIDE_DIR: &str = "amd-regs-6d7f/heap-2097152";
+
+/// Whether [`AMD_REGS_6D7F`]'s register-step build is taken: on an AMD card with
+/// `CMAC_AMD_REGS_6D7F=1` (or `on`); off by default; never on another card, where the switch is
+/// not read. Read once.
+fn amd_regs_6d7f() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| amd_regs_6d7f_for(crate::hwinfo::amd_card(), || cmac_core::switch::on("CMAC_AMD_REGS_6D7F")))
+}
+
+/// [`amd_regs_6d7f`] with the card and the switch given; the switch is read only on an AMD card.
+fn amd_regs_6d7f_for(amd: bool, switch: impl FnOnce() -> bool) -> bool {
+    amd && switch()
+}
+
+/// Whether `regs` may stand for `base`: the same bindings and 16-bit types, both validated.
+fn amd_regs_matches(base: &File, regs: &File) -> bool {
+    !base.digest_set && !regs.digest_set && regs.bindings == base.bindings && regs.native_16bit == base.native_16bit
+}
+
+/// Why [`take_amd_regs_6d7f`] took the build or not (event 990's `why`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Regs6d7f {
+    Taken,
+    NoBuild,
+    Bindings,
+    NoReplacement,
+}
+
+/// What to do with the program's file, given its build and the build's wide one: take them where
+/// the build matches, and the wide build only where the program has a wide one and it matches too
+/// (a wide heap without it would run the program's own wide build, so then nothing is taken).
+fn amd_regs_choice(base: &File, regs: Option<&File>, wide: Option<Option<&File>>) -> Regs6d7f {
+    let Some(regs) = regs else { return Regs6d7f::NoBuild };
+    if !amd_regs_matches(base, regs) {
+        return Regs6d7f::Bindings;
+    }
+    match (base.wide.as_deref(), wide) {
+        (Some(_), None | Some(None)) => Regs6d7f::NoBuild,
+        (Some(bw), Some(Some(w))) if !amd_regs_matches(bw, w) => Regs6d7f::Bindings,
+        _ => Regs6d7f::Taken,
+    }
+}
+
+/// On an AMD card with [`amd_regs_6d7f`]: [`AMD_REGS_6D7F`]'s file takes its register-step build
+/// from [`AMD_REGS_6D7F_DIR`] (its wide heap's from [`AMD_REGS_6D7F_WIDE_DIR`]). The other variant
+/// builds of the program (native triangles, counters) are from the source without the step and
+/// are dropped; its promoted form is kept. Said once in the log, as the meta `shader.amd_regs_6d7f`
+/// and as event 990 (2026-12-25).
+fn take_amd_regs_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !amd_regs_6d7f() {
+        if crate::hwinfo::amd_card() {
+            tracing::info!(
+                "shader replacements: CMAC_AMD_REGS_6D7F off (the default), the RaytraceVBuffer replacement's own build"
+            );
+            mudskipper_blackbox::set_meta("shader.amd_regs_6d7f", "off");
+        }
+        return;
+    }
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    let why = match files.get_mut(&(AMD_REGS_6D7F.to_owned(), "compute")) {
+        None => Regs6d7f::NoReplacement,
+        Some(file) => {
+            let regs = load_variant(&dir.join(AMD_REGS_6D7F_DIR).join(&name), file, "AMD register-step", refused);
+            let wide = file.wide.as_deref().map(|bw| {
+                load_variant(&dir.join(AMD_REGS_6D7F_WIDE_DIR).join(&name), bw, "AMD register-step wide", refused)
+            });
+            let why = amd_regs_choice(file, regs.as_ref(), wide.as_ref().map(Option::as_ref));
+            if why == Regs6d7f::Taken {
+                let mut regs = regs.expect("checked");
+                regs.wide = wide.flatten().map(Box::new);
+                regs.promoted = file.promoted.take();
+                *file = regs;
+            }
+            why
+        }
+    };
+    let taken = why == Regs6d7f::Taken;
+    let wide = taken && files.get(&(AMD_REGS_6D7F.to_owned(), "compute")).is_some_and(|f| f.wide.is_some());
+    tracing::info!(
+        program = AMD_REGS_6D7F,
+        taken,
+        wide,
+        ?why,
+        "shader replacements: CMAC_AMD_REGS_6D7F, the RaytraceVBuffer replacement's register-step build \
+         (amd-regs-6d7f, the same values; 123 -> 113 VGPRs on gfx1100)"
+    );
+    mudskipper_blackbox::set_meta("shader.amd_regs_6d7f", &format!("{} ({why:?})", if taken { "used" } else { "not used" }));
+    if mudskipper_blackbox::running() {
+        let code = match why {
+            Regs6d7f::Taken => 1,
+            Regs6d7f::NoBuild => 2,
+            Regs6d7f::Bindings => 3,
+            Regs6d7f::NoReplacement => 4,
+        };
+        let program = u64::from_str_radix(AMD_REGS_6D7F, 16).expect("hex");
+        mudskipper_blackbox::event_with(
+            mudskipper_blackbox::EventKind::AmdRegs6d7f,
+            0,
+            mudskipper_blackbox::intern(AMD_REGS_6D7F),
+            [program, u64::from(taken), u64::from(wide), code],
+        );
+    }
+}
+
+// 2026-12-25. The register-step build: on an AMD card only, with the switch, never read off AMD;
+// the source keeps the step behind its define (so the program's own builds are what they were).
+#[cfg(test)]
+#[test]
+fn amd_regs_6d7f_is_amd_only_and_off_by_default() {
+    assert!(!amd_regs_6d7f_for(false, || panic!("not read off AMD")));
+    assert!(!amd_regs_6d7f_for(true, || false));
+    assert!(amd_regs_6d7f_for(true, || true));
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../shaders/replace/{AMD_REGS_6D7F}.compute.hlsl")),
+    )
+    .unwrap();
+    assert_eq!(text.matches("#ifdef CMAC_AMD_REGS_6D7F").count(), 6);
+    // Each site of the two pairs gives the miss values after its query.
+    for hit in ["rq2_hit", "rq5_hit", "rq4_hit", "rq6_hit"] {
+        assert_eq!(text.matches(&format!("if (!{hit}) {{")).count(), 1, "{hit}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn amd_regs_6d7f_takes_its_build_only_where_it_matches() {
+    let file = |bytes: u8, digest_set: bool| File {
+        path: PathBuf::from("x.dxil"),
+        bytes: vec![bytes],
+        digest_set,
+        bindings: Vec::new(),
+        native_16bit: false,
+        views: Vec::new(),
+        heap: false,
+        interface: None,
+        wide: None,
+        gi: None,
+        od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
+        promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
+    };
+    let base = file(1, false);
+    assert_eq!(amd_regs_choice(&base, None, None), Regs6d7f::NoBuild);
+    assert_eq!(amd_regs_choice(&base, Some(&file(2, true)), None), Regs6d7f::Bindings);
+    assert_eq!(amd_regs_choice(&base, Some(&file(2, false)), None), Regs6d7f::Taken);
+    let mut wide_base = file(1, false);
+    wide_base.wide = Some(Box::new(file(3, false)));
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(None)), Regs6d7f::NoBuild);
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(Some(&file(4, true)))), Regs6d7f::Bindings);
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(Some(&file(4, false)))), Regs6d7f::Taken);
+}
+
+// 2026-12-25. The build's register-step builds, both heaps, load beside the program's own: the
+// same bindings, other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_regs_6d7f_builds_load_beside_the_program_s_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    for (own, regs) in [
+        (root.clone(), root.join(AMD_REGS_6D7F_DIR)),
+        (root.join("heap-2097152"), root.join(AMD_REGS_6D7F_WIDE_DIR)),
+    ] {
+        let (_, base) = load(&own.join(&name)).unwrap();
+        let mut refused = 0;
+        let r = load_variant(&regs.join(&name), &base, "AMD register-step", &mut refused).expect("register-step build");
+        assert_eq!(refused, 0);
+        assert!(amd_regs_matches(&base, &r));
+        assert_ne!(r.bytes, base.bytes);
     }
 }
 
@@ -1992,6 +2191,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_inlined(dir, &mut files, &mut refused);
     // 2026-12-23. On an AMD card, the local shadow traces' LDS-trimmed builds ([`AMD_LDS_DIR`]).
     take_amd_lds_trim(dir, &mut files, &mut refused);
+    // 2026-12-25. On an AMD card with CMAC_AMD_REGS_6D7F, 6d7f's register-step build ([`AMD_REGS_6D7F_DIR`]).
+    take_amd_regs_6d7f(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

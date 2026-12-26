@@ -117,6 +117,12 @@
 //   the listing makes it the same in every lane. The stride and offset the body then reads, from the
 //   dword at +12 of the buffer that descriptor names (0x1794, no per-lane address; 0x17A0-0x17B4), are
 //   the same in every lane once that descriptor is.
+// 2026-12-25, CMAC_AMD_REGS_6D7F (an AMD build only, amd-regs-6d7f/; cut plan X8): the hit fields
+// sites 2 and 5 share (rq25_*) and sites 4 and 6 share (rq46_*) are declared without a value and each
+// site gives them their miss values after its query, where the declaration gave them before. The
+// second site of a pair runs only when the first missed, so the values are the same on every path; AMD's
+// compiler no longer holds the constants through the candidate loops (gfx1100: 123 -> 113 VGPRs).
+// Without the define the file is what it was.
 // 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
 // view_heap_layout.hlsli constants kept):
 // - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
@@ -2906,6 +2912,18 @@ void comp_main()
                                             uint _17117 = 0u;
                                             uint _17115 = 1176256512u;
                                             uint _17113 = 0u;
+#ifdef CMAC_AMD_REGS_6D7F
+                                            // CMAC_AMD_REGS_6D7F (AMD register step, 2026-12-25): declared without a value; each site that sets them
+                                            // gives them their miss values after its query (below), so no constant waits in a register
+                                            // across the candidate loops. Same values on every path.
+                                            uint rq25_id;
+                                            uint rq25_contrib;
+                                            uint rq25_index;
+                                            uint rq25_geom;
+                                            uint rq25_prim;
+                                            uint rq25_tri;
+                                            float3x4 rq25_o2w;
+#else
                                             uint rq25_id = 0u;
                                             uint rq25_contrib = 0u;
                                             uint rq25_index = 0u;
@@ -2913,6 +2931,7 @@ void comp_main()
                                             uint rq25_prim = 0u;
                                             uint rq25_tri = RT_NONE;
                                             float3x4 rq25_o2w = (float3x4)0;
+#endif
                                             bool rq2_hit = false;
                                             float rq2_t = 0.0f;
                                             float2 rq2_bary = float2(0.0f, 0.0f);
@@ -3586,6 +3605,10 @@ void comp_main()
                                                     }
                                                 }
                                             }
+#ifdef CMAC_AMD_REGS_6D7F
+                                            // The miss values the declaration gave before (no hit: rq2_hit false).
+                                            if (!rq2_hit) { rq25_id = 0u; rq25_contrib = 0u; rq25_index = 0u; rq25_geom = 0u; rq25_prim = 0u; rq25_tri = RT_NONE; rq25_o2w = (float3x4)0; }
+#endif
                                             // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
                                             // values at E; the body's records as it left them; the pass count _17110 as the stop left it.
                                             _17148 = _17147;
@@ -4254,6 +4277,10 @@ void comp_main()
                                                                 }
                                                             }
                                                         }
+#ifdef CMAC_AMD_REGS_6D7F
+                                                        // The miss values: this site runs only after the first site of rq25_* missed, so they held these already.
+                                                        if (!rq5_hit) { rq25_id = 0u; rq25_contrib = 0u; rq25_index = 0u; rq25_geom = 0u; rq25_prim = 0u; rq25_tri = RT_NONE; rq25_o2w = (float3x4)0; }
+#endif
                                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
                                                         // values at E; the body's records as it left them; the pass count _20331 as the stop left it.
                                                         _20357 = rq5_hit ? asuint(rq5_t) : _20356;
@@ -7572,6 +7599,18 @@ void comp_main()
                                             uint _5528 = 0u;
                                             uint _5526 = 0u;
                                             uint _5524 = 0u;
+#ifdef CMAC_AMD_REGS_6D7F
+                                            // CMAC_AMD_REGS_6D7F (AMD register step, 2026-12-25): declared without a value; each site that sets them
+                                            // gives them their miss values after its query (below), so no constant waits in a register
+                                            // across the candidate loops. Same values on every path.
+                                            uint rq46_id;
+                                            uint rq46_contrib;
+                                            uint rq46_index;
+                                            uint rq46_geom;
+                                            uint rq46_prim;
+                                            uint rq46_tri;
+                                            float3x4 rq46_o2w;
+#else
                                             uint rq46_id = 0u;
                                             uint rq46_contrib = 0u;
                                             uint rq46_index = 0u;
@@ -7579,6 +7618,7 @@ void comp_main()
                                             uint rq46_prim = 0u;
                                             uint rq46_tri = RT_NONE;
                                             float3x4 rq46_o2w = (float3x4)0;
+#endif
                                             bool rq4_hit = false;
                                             float rq4_t = 0.0f;
                                             float2 rq4_bary = float2(0.0f, 0.0f);
@@ -8185,6 +8225,10 @@ void comp_main()
                                                     }
                                                 }
                                             }
+#ifdef CMAC_AMD_REGS_6D7F
+                                            // The miss values the declaration gave before (no hit: rq4_hit false).
+                                            if (!rq4_hit) { rq46_id = 0u; rq46_contrib = 0u; rq46_index = 0u; rq46_geom = 0u; rq46_prim = 0u; rq46_tri = RT_NONE; rq46_o2w = (float3x4)0; }
+#endif
                                             // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
                                             // values at E; the body's records as it left them; the pass count _5521 as the stop left it.
                                             _5555 = _5554;
@@ -8842,6 +8886,10 @@ void comp_main()
                                                                 }
                                                             }
                                                         }
+#ifdef CMAC_AMD_REGS_6D7F
+                                                        // The miss values: this site runs only after the first site of rq46_* missed, so they held these already.
+                                                        if (!rq6_hit) { rq46_id = 0u; rq46_contrib = 0u; rq46_index = 0u; rq46_geom = 0u; rq46_prim = 0u; rq46_tri = RT_NONE; rq46_o2w = (float3x4)0; }
+#endif
                                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
                                                         // values at E; the body's records as it left them; the pass count _8568 as the stop left it.
                                                         _8592 = rq6_hit ? asuint(rq6_t) : _8591;
