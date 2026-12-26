@@ -66,6 +66,12 @@ use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, Read
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+/// The AMD speed plan's sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`, AMD cards only, off by
+/// default): the phases of [`commit_plan`] timed, and the plan made on a worker from the moment
+/// the image is redirected. Asked for by the app (`cmac_loader::set_tls_plan`); unasked, none of
+/// it runs.
+pub(crate) mod speed;
+
 const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const TLS64_ADDRESS_OF_INDEX: usize = 16;
 /// `mov r64, gs:[0x58]` is `65 REX 8B ModRM 25 58 00 00 00`.
@@ -216,9 +222,28 @@ pub(crate) unsafe fn before_redirect(base: usize, info: &ImageInfo, hash: &blake
     if !direct_enabled() {
         return;
     }
+    let began = speed::phases_on().then(std::time::Instant::now);
     // SAFETY: forwarded from the caller.
     let snapshot = unsafe { snapshot_of(base, info, hash) };
     *SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
+    if let Some(began) = began {
+        speed::snapshot_took(began.elapsed());
+    }
+}
+
+/// Right after the parent's redirect, with `CMAC_AMD_TLS_PLAN_PARALLEL` only (the AMD speed
+/// plan's sc-everything-13): starts the plan of [`commit`] on a worker, from the copy
+/// [`before_redirect`] kept, so that it overlaps the rest of the setup. Unasked (every other card
+/// and run), or with `CMAC_TLS_DIRECT=0`, it does nothing.
+///
+/// # Safety
+/// `base` is the image `info` describes, mapped, redirected and not yet running.
+pub(crate) unsafe fn after_redirect(base: usize, info: &ImageInfo) {
+    if !direct_enabled() || !speed::parallel_on() {
+        return;
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { speed::spawn(base, info) };
 }
 
 /// The copy [`before_redirect`] keeps: the executable sections, and only on the 1.0.2.1 build.
@@ -310,6 +335,9 @@ struct UnitPlan {
     planned: PlannedImage,
     /// Loads the parent's redirect found.
     found: usize,
+    /// With `timed` (the speed plan's phase log only): microseconds of the baseline patch and of
+    /// [`plan_sections`]; 0 else.
+    micros: [u64; 2],
 }
 
 /// Plans the direct reads for an image whose code was `sections` before the
@@ -339,6 +367,7 @@ fn plan_direct(
         iat_arity,
         elide_on,
         legacy_47118ed,
+        false,
     )?;
     take_units(sections, &plan, live, pdata_funcs)
 }
@@ -357,7 +386,9 @@ fn plan_units(
     iat_arity: &HashMap<u32, u8>,
     elide_on: bool,
     legacy_47118ed: bool,
+    timed: bool,
 ) -> Result<UnitPlan> {
+    let began = timed.then(std::time::Instant::now);
     let mut baseline: Vec<Vec<u8>> = Vec::with_capacity(sections.len());
     let mut found = 0;
     for sec in sections {
@@ -365,6 +396,7 @@ fn plan_units(
         found += patch(&mut code, sec.start_va, thunks, &[])?;
         baseline.push(code);
     }
+    let patched = began.map(|b| (b.elapsed(), std::time::Instant::now()));
     let planned = plan_sections(
         sections,
         thunks,
@@ -380,7 +412,8 @@ fn plan_units(
         IndexMode::Pinned,
         true,
     )?;
-    Ok(UnitPlan { baseline, planned, found })
+    let micros = patched.map_or([0; 2], |(patch, at)| [speed::micros(patch), speed::micros(at.elapsed())]);
+    Ok(UnitPlan { baseline, planned, found, micros })
 }
 
 /// Takes the plan over into the code as it is `live` now, one unit (a
@@ -547,11 +580,127 @@ unsafe fn commit_plan(
     snapshot: Option<Snapshot>,
     elide_on: bool,
     legacy_47118ed: bool,
+    phases: &mut speed::Phases,
+    early: Option<speed::Early>,
 ) -> Result<Done> {
     let began = std::time::Instant::now();
     let Some(snap) = snapshot else {
         bail!("there is no copy of the title's code from before the loader's redirect");
     };
+    // SAFETY: forwarded from the caller.
+    let prep = unsafe { prep_of(base, info, &snap) }?;
+    phases.mark(speed::PREP);
+    let Prep { index, tls_idx_rva, ref pdata_funcs, ref chained_pdata, ref iat_arity } = prep;
+    let Some(tls) = &info.tls else {
+        unreachable!("prep_of checked the TLS directory");
+    };
+    let read_live = || -> Vec<Vec<u8>> {
+        snap.sections
+            .iter()
+            .map(|(rva, orig)| {
+                // SAFETY: the same mapped section the copy was made from.
+                unsafe { std::slice::from_raw_parts((base + rva) as *const u8, orig.len()) }.to_vec()
+            })
+            .collect()
+    };
+    let inputs: Vec<SectionInput<'_>> = snap
+        .sections
+        .iter()
+        .map(|(rva, orig)| SectionInput { start_va: base + rva, section_rva: *rva, bytes: orig.as_slice() })
+        .collect();
+    let thunks = {
+        let live = read_live();
+        let live_refs: Vec<&[u8]> = live.iter().map(Vec::as_slice).collect();
+        find_thunks(&inputs, &live_refs, index, read_own)?
+    };
+    phases.mark(speed::THUNKS);
+    // The speed plan's worker made the same plan from the same inputs, or it is made here, as
+    // without it: an early plan is taken only when every input it was made from is this one.
+    let early = early.and_then(|e| e.take_if_same(&prep, thunks, &tls.callback_rvas, elide_on, legacy_47118ed));
+    let units = match early {
+        Some(units) => {
+            phases.used_early(units.micros);
+            units
+        }
+        None => {
+            let units = plan_units(
+                &inputs,
+                thunks,
+                tls_idx_rva,
+                index,
+                &tls.callback_rvas,
+                pdata_funcs,
+                chained_pdata,
+                iat_arity,
+                elide_on,
+                legacy_47118ed,
+                phases.on(),
+            )?;
+            phases.planned_here(units.micros);
+            units
+        }
+    };
+    // The plan took its time. The live code is read only now, the moment before the
+    // commit, so that a hook placed meanwhile is seen like every other.
+    let live = read_live();
+    let live_refs: Vec<&[u8]> = live.iter().map(Vec::as_slice).collect();
+    let plan = take_units(&inputs, &units, &live_refs, pdata_funcs)?;
+    drop(units);
+    phases.mark(speed::TAKE);
+    // SAFETY: mapped sections whose code no thread runs yet, with owned copies and plans.
+    let (dirty_pages, total_pages) = unsafe {
+        commit_dirty_pages(
+            inputs
+                .iter()
+                .zip(&live)
+                .zip(&plan.sections)
+                .map(|((sec, now), fin)| (sec.start_va, now.as_slice(), fin.as_slice())),
+        )?
+    };
+    record_rewrites(
+        inputs
+            .iter()
+            .zip(&live)
+            .zip(&plan.sections)
+            .flat_map(|((sec, now), fin)| rewrites_between(sec.start_va, now, fin))
+            .collect(),
+    );
+    if plan.counts.elided > 0
+        && let Some(rva) = plan.dyn_tls_init_rva
+    {
+        DYN_TLS_INIT_TARGET_RVA.store(rva, Ordering::Release);
+    }
+    phases.mark(speed::COMMIT);
+    let ms = began.elapsed().as_millis();
+    phases.committed(&plan.sections);
+    Ok(Done {
+        index,
+        plan_counts: plan.counts,
+        keep_index: plan.keep_index,
+        elide_stats: plan.elide_stats,
+        keep_idx_stats: plan.keep_idx_stats,
+        dirty_pages,
+        total_pages,
+        ms,
+    })
+}
+
+/// What the plan is made from, besides the copy of the code and the thunks: read from the
+/// mapped image after the parent's redirect, and the same until the title runs.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prep {
+    index: u32,
+    tls_idx_rva: usize,
+    pdata_funcs: Vec<(u32, u32)>,
+    chained_pdata: HashSet<(u32, u32)>,
+    iat_arity: HashMap<u32, u8>,
+}
+
+/// The checks [`commit_plan`] makes before it plans, in its order, and what they read.
+///
+/// # Safety
+/// `base` is the image `info` describes, mapped and redirected.
+unsafe fn prep_of(base: usize, info: &ImageInfo, snap: &Snapshot) -> Result<Prep> {
     if snap.base != base {
         bail!("the copy from before the loader's redirect is of another image");
     }
@@ -584,76 +733,7 @@ unsafe fn commit_plan(
         bail!("the title has no function table (.pdata)");
     }
     let iat_arity = build_iat_arity_map(info);
-    let read_live = || -> Vec<Vec<u8>> {
-        snap.sections
-            .iter()
-            .map(|(rva, orig)| {
-                // SAFETY: the same mapped section the copy was made from.
-                unsafe { std::slice::from_raw_parts((base + rva) as *const u8, orig.len()) }.to_vec()
-            })
-            .collect()
-    };
-    let inputs: Vec<SectionInput<'_>> = snap
-        .sections
-        .iter()
-        .map(|(rva, orig)| SectionInput { start_va: base + rva, section_rva: *rva, bytes: orig.as_slice() })
-        .collect();
-    let thunks = {
-        let live = read_live();
-        let live_refs: Vec<&[u8]> = live.iter().map(Vec::as_slice).collect();
-        find_thunks(&inputs, &live_refs, index, read_own)?
-    };
-    let units = plan_units(
-        &inputs,
-        thunks,
-        tls_idx_rva,
-        index,
-        &tls.callback_rvas,
-        &pdata_funcs,
-        &chained_pdata,
-        &iat_arity,
-        elide_on,
-        legacy_47118ed,
-    )?;
-    // The plan took its time. The live code is read only now, the moment before the
-    // commit, so that a hook placed meanwhile is seen like every other.
-    let live = read_live();
-    let live_refs: Vec<&[u8]> = live.iter().map(Vec::as_slice).collect();
-    let plan = take_units(&inputs, &units, &live_refs, &pdata_funcs)?;
-    drop(units);
-    // SAFETY: mapped sections whose code no thread runs yet, with owned copies and plans.
-    let (dirty_pages, total_pages) = unsafe {
-        commit_dirty_pages(
-            inputs
-                .iter()
-                .zip(&live)
-                .zip(&plan.sections)
-                .map(|((sec, now), fin)| (sec.start_va, now.as_slice(), fin.as_slice())),
-        )?
-    };
-    record_rewrites(
-        inputs
-            .iter()
-            .zip(&live)
-            .zip(&plan.sections)
-            .flat_map(|((sec, now), fin)| rewrites_between(sec.start_va, now, fin))
-            .collect(),
-    );
-    if plan.counts.elided > 0
-        && let Some(rva) = plan.dyn_tls_init_rva
-    {
-        DYN_TLS_INIT_TARGET_RVA.store(rva, Ordering::Release);
-    }
-    Ok(Done {
-        index,
-        plan_counts: plan.counts,
-        keep_index: plan.keep_index,
-        elide_stats: plan.elide_stats,
-        keep_idx_stats: plan.keep_idx_stats,
-        dirty_pages,
-        total_pages,
-        ms: began.elapsed().as_millis(),
-    })
+    Ok(Prep { index, tls_idx_rva, pdata_funcs, chained_pdata, iat_arity })
 }
 
 /// Makes the direct reads, after every hook is in and before the title runs,
@@ -672,10 +752,16 @@ pub(crate) unsafe fn commit(base: usize, info: &ImageInfo) {
         );
         return;
     }
-    let snapshot = SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    // The speed plan's phases (`cmac_loader::set_tls_plan`; off unless asked, and then nothing
+    // is timed, joined or hashed), and its worker's plan if one was started.
+    let mut phases = speed::Phases::start();
+    let (worked, early) = speed::join(&mut phases);
+    let snapshot = worked.or_else(|| SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner).take());
     let (elide_on, legacy_47118ed) = (elide_enabled(), legacy_47118ed_enabled());
     // SAFETY: forwarded from the caller.
-    match unsafe { commit_plan(base, info, snapshot, elide_on, legacy_47118ed) } {
+    let result = unsafe { commit_plan(base, info, snapshot, elide_on, legacy_47118ed, &mut phases, early) };
+    phases.report(result.is_ok());
+    match result {
         Ok(done) => {
             let c = done.plan_counts;
             tracing::info!(
@@ -5501,10 +5587,10 @@ mod tests {
             }
             // Another build, or no copy from before the redirect: an error, and nothing changed.
             // SAFETY: no thread runs the image's code now.
-            let refused = unsafe { commit_plan(base, info, Some(other_build), false, false) };
+            let refused = unsafe { commit_plan(base, info, Some(other_build), false, false, &mut speed::Phases::start(), None) };
             assert!(format!("{:#}", refused.err().unwrap()).contains("1.0.2.1"));
             // SAFETY: as above.
-            assert!(unsafe { commit_plan(base, info, None, false, false) }.is_err());
+            assert!(unsafe { commit_plan(base, info, None, false, false, &mut speed::Phases::start(), None) }.is_err());
             assert_eq!(image.text(), redirected);
 
             // Two hooks, placed after the redirect as ours are. One takes over the very
@@ -5533,7 +5619,7 @@ mod tests {
 
             // On.
             // SAFETY: no thread runs the image's code now.
-            let done = unsafe { commit_plan(base, info, Some(snapshot), false, false) }.unwrap();
+            let done = unsafe { commit_plan(base, info, Some(snapshot), false, false, &mut speed::Phases::start(), None) }.unwrap();
             let c = done.plan_counts;
             let direct = image.text();
             assert_eq!(done.index, index);
@@ -5671,6 +5757,81 @@ mod tests {
             plan_direct(&inputs, &[&baseline[1..]], thunks, tls_idx_rva, index, &[], &pdata, &HashSet::new(), &HashMap::new(), false, false)
                 .is_err()
         );
+    }
+
+    /// The AMD speed plan's sc-everything-13: the worker's plan (made on another thread from the
+    /// copy and the inputs alone) is the serial plan byte for byte, so the code committed hashes
+    /// the same; and it is taken only when every input it was made from is the commit's.
+    #[test]
+    fn the_worker_plan_is_the_serial_plan_byte_for_byte() {
+        let index = 18u32;
+        let (at, sec_rva, tls_idx_rva) = (0x7ff6_4000_0000usize, 0x1000usize, 0x40_0000usize);
+        let thunks = at + 0x10_0000;
+        let (code, funcs) = emit_funcs(sec_rva, tls_idx_rva);
+        let pdata: Vec<(u32, u32)> =
+            funcs.iter().map(|f| ((sec_rva + f.begin) as u32, (sec_rva + f.end) as u32)).collect();
+        let prep = || Prep {
+            index,
+            tls_idx_rva,
+            pdata_funcs: pdata.clone(),
+            chained_pdata: HashSet::new(),
+            iat_arity: HashMap::new(),
+        };
+        let inputs = [SectionInput { start_va: at, section_rva: sec_rva, bytes: &code }];
+        let mut baseline = code.clone();
+        patch(&mut baseline, at, thunks, &[]).unwrap();
+        let serial =
+            plan_units(&inputs, thunks, tls_idx_rva, index, &[], &pdata, &HashSet::new(), &HashMap::new(), false, false, false)
+                .unwrap();
+        assert_eq!(serial.micros, [0; 2], "untimed unless asked");
+
+        let job = speed::Job {
+            snapshot: Snapshot { base: at - sec_rva, build: true, sections: vec![(sec_rva, code.clone())] },
+            prep: prep(),
+            thunks,
+            callback_rvas: Vec::new(),
+            elide_on: false,
+            legacy_47118ed: false,
+        };
+        let worked = std::thread::spawn(move || speed::work(job)).join().unwrap();
+        assert_eq!(worked.snapshot.sections, vec![(sec_rva, code.clone())], "the copy comes back whole");
+        let early = worked.early.expect("the worker planned");
+        let units = &early.units;
+        assert_eq!(units.found, serial.found);
+        assert_eq!(units.baseline, serial.baseline);
+        assert_eq!(units.planned.sections, serial.planned.sections);
+        assert_eq!(units.planned.keep_idx_active, serial.planned.keep_idx_active);
+        assert_eq!(units.planned.patched_thunks, serial.planned.patched_thunks);
+        let fin = |u: &UnitPlan| take_units(&inputs, u, &[&baseline], &pdata).unwrap();
+        let (a, b) = (fin(units), fin(&serial));
+        assert_ne!(a.sections[0], baseline, "the plan changes something");
+        assert_eq!(speed::plan_hash(&a.sections), speed::plan_hash(&b.sections));
+        assert_eq!(a.sections, b.sections);
+        assert_eq!(a.counts, b.counts);
+
+        // Any input other than the commit's: the worker's plan is not taken.
+        let other = |e: speed::Early| {
+            let mut p = prep();
+            p.pdata_funcs.pop();
+            e.take_if_same(&p, thunks, &[], false, false).is_none()
+        };
+        let again = || {
+            let job = speed::Job {
+                snapshot: Snapshot { base: at - sec_rva, build: true, sections: vec![(sec_rva, code.clone())] },
+                prep: prep(),
+                thunks,
+                callback_rvas: Vec::new(),
+                elide_on: false,
+                legacy_47118ed: false,
+            };
+            speed::work(job).early.unwrap()
+        };
+        assert!(other(again()));
+        assert!(again().take_if_same(&prep(), thunks + 32, &[], false, false).is_none());
+        assert!(again().take_if_same(&prep(), thunks, &[7], false, false).is_none());
+        assert!(again().take_if_same(&prep(), thunks, &[], true, false).is_none());
+        assert!(again().take_if_same(&prep(), thunks, &[], false, true).is_none());
+        assert!(again().take_if_same(&prep(), thunks, &[], false, false).is_some());
     }
 
     /// Phase 2b. `f` loads the index and falls into `l0`, which loads the array and reads
