@@ -125,7 +125,9 @@ pub(super) const ULTRA: usize = 4;
 /// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
 /// where cmac plays only.
 /// (Without vodka's `volumetrics_raymarch_resolution_unclamped` on since 2026-12-26: the game's own
-/// is off, and players saw blocky bands in lamp light with it. `lmb_presets::LEFT_OUT`.)
+/// is off, and players saw blocky bands in lamp light with it. `lmb_presets::LEFT_OUT`. And none of
+/// them below the game's own since the same day: vodka's table held people's clothes at `high` where
+/// the game has `ultra`, and shaded in larger blocks (`vrs_enabled`), which the game does not.)
 pub(in crate::launcher) const PRO: [(&str, &str); 44] = [
     ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"),
@@ -153,8 +155,8 @@ pub(in crate::launcher) const PRO: [(&str, &str); 44] = [
     ("hair_gpu_memory_budget", "high"),
     ("hair_simulation_quality", "high"),
     ("texture_streaming_quality", "medium"),
-    ("people_texture_limit", "high"),
-    ("people_props_texture_limit", "high"),
+    ("people_texture_limit", "ultra"),
+    ("people_props_texture_limit", "ultra"),
     ("pom_quality", "high"),
     ("shadow_alpha_shadow_quality", "high"),
     ("shadow_alpha_tinted_shadows", "on"),
@@ -170,7 +172,7 @@ pub(in crate::launcher) const PRO: [(&str, &str); 44] = [
     ("water_surface_wave_sim_quality", "high"),
     ("weapon_texture_limit", "medium"),
     ("map_msaa", "on"),
-    ("vrs_enabled", "on"),
+    ("vrs_enabled", "off"),
 ];
 
 fn pro_key(key: &str) -> String {
@@ -2128,6 +2130,21 @@ mod tests {
             assert_eq!(more_better::ray_reconstruction_on(&c), rtx, "{maker:?}: Ray Reconstruction where the card has it");
             assert!(c.ray_tracing, "{maker:?}");
         }
+    }
+
+    /// 2026-12-26: the PS5 Pro's levels are never below the game's own (vodka's table held
+    /// people's clothes at `high`, the game has `ultra`), and nothing is shaded in larger
+    /// blocks. (The two the game holds at a `custom` of its own have no place to compare.)
+    #[test]
+    fn no_level_of_the_ps5_pro_is_below_the_games_own() {
+        for (key, value) in PRO {
+            let f = cmac::experimental::field(key).unwrap_or_else(|| panic!("{key}: no field"));
+            let at = f.values.iter().position(|v| *v == value).unwrap_or_else(|| panic!("{key}={value}: not offered"));
+            if !["volumetrics_quality", "water_quality"].contains(&key) {
+                assert!(at >= cmac::experimental::own_at(key), "{key}={value}: below the game's own");
+            }
+        }
+        assert!(PRO.contains(&("vrs_enabled", "off")));
     }
 
     /// Potato: every graphics setting off or at its lowest, and frame generation at 4x (the
