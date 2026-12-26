@@ -182,16 +182,24 @@ fn sub(pool: usize, place: usize, bytes: u64) {
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
 /// into `pool` until the host destroys it.
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
+    committed_sized(pool, heap, resource);
+}
+
+/// [`committed`], and the bytes counted where the device was asked for them
+/// (a texture), for a caller that would ask the same
+/// (`crate::amd_speed::memory_shadow::host_copy_bytes`, sc-memory-08).
+pub(crate) fn committed_sized(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) -> Option<u64> {
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { resource.GetDesc() };
-    let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
-        desc.Width.next_multiple_of(64 << 10)
+    let (bytes, asked) = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+        (desc.Width.next_multiple_of(64 << 10), false)
     } else {
-        let Some(host) = crate::host::host() else { return };
+        let host = crate::host::host()?;
         // SAFETY: a plain query on a live device.
-        unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }
+        (unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }, true)
     };
     tag(resource, pool, place_of(heap), bytes);
+    asked.then_some(bytes)
 }
 
 /// `heap`, made for `pool` and used whole by it, is counted into it until

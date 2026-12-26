@@ -3,7 +3,8 @@
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].
 //!
-//! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12).
+//! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
+//! (sc-memory-08).
 
 use super::w0::Counter;
 
@@ -66,10 +67,106 @@ fn note_merge_scratch(frames: f64) {
     super::event(CODE_LAZY_MERGE_SCRATCH, aux, [calls, allocated, frames_n, 0]);
 }
 
+/// sc-memory-08 (2026-12-26): a host copy's creation asks the device less. Its plane count comes
+/// from a table filled once per DXGI format (`CheckFeatureSupport(FORMAT_INFO)` the first time),
+/// and a committed copy's byte count is the one `crate::hostmem::committed` already asked
+/// `GetResourceAllocationInfo` for, with the same description on the same device. Placed, pooled
+/// and own-heap copies still ask (`host_bytes`), so the bytes counted for them stay as they were.
+/// Off (and on every other card), every query runs as before.
+pub static HOST_COPY_QUERIES: super::Switch = super::Switch::new("CMAC_AMD_HOST_COPY_QUERIES");
+
+/// Black-box code of the host-copy query line: words copies made, format queries saved, size
+/// queries saved, frames; aux the frames.
+pub const CODE_HOST_COPY_QUERIES: u16 = 826;
+
+/// Host copies made with [`HOST_COPY_QUERIES`] on (W0 counters).
+static COPIES: Counter = Counter::new();
+/// Plane-count queries the table answered instead.
+static FORMAT_SAVED: Counter = Counter::new();
+/// Size queries answered by `crate::hostmem::committed`'s count instead.
+static SIZE_SAVED: Counter = Counter::new();
+
+/// Plane counts by DXGI format (0: not asked yet), for [`HOST_COPY_QUERIES`].
+pub(crate) struct Planes([std::sync::atomic::AtomicU8; 256]);
+
+impl Planes {
+    pub(crate) const fn new() -> Self {
+        Self([const { std::sync::atomic::AtomicU8::new(0) }; 256])
+    }
+
+    /// The plane count of `format` (at least 1). `ask` is the device's answer, `None` where the
+    /// query could not be made (then 1, as before, and nothing kept). With `cached` off, `ask`
+    /// runs every time and the table is not touched (the old path).
+    fn count(&self, cached: bool, format: i32, ask: impl FnOnce() -> Option<u8>) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let slot = usize::try_from(format).ok().and_then(|f| self.0.get(f));
+        if cached && let Some(slot) = slot {
+            let kept = slot.load(Relaxed);
+            if kept != 0 {
+                FORMAT_SAVED.add(1);
+                return u32::from(kept);
+            }
+            let asked = ask();
+            if let Some(n) = asked {
+                slot.store(n.max(1), Relaxed);
+            }
+            return u32::from(asked.unwrap_or(1)).max(1);
+        }
+        u32::from(ask().unwrap_or(1)).max(1)
+    }
+}
+
+/// The table [`plane_count`] keeps (one host device a process).
+static PLANES: Planes = Planes::new();
+
+/// A host copy's plane count of `format` ([`Planes::count`] on the process's table), cached while
+/// [`HOST_COPY_QUERIES`] is on.
+pub(crate) fn plane_count(format: i32, ask: impl FnOnce() -> Option<u8>) -> u32 {
+    PLANES.count(HOST_COPY_QUERIES.on(), format, ask)
+}
+
+/// A host copy's bytes: `committed`, the count `crate::hostmem::committed` took for it, while
+/// [`HOST_COPY_QUERIES`] is on and it has one; else `ask` (`GetResourceAllocationInfo`), as before.
+pub(crate) fn host_copy_bytes(committed: Option<u64>, ask: impl FnOnce() -> u64) -> u64 {
+    bytes_for(HOST_COPY_QUERIES.on(), committed, ask)
+}
+
+fn bytes_for(on: bool, committed: Option<u64>, ask: impl FnOnce() -> u64) -> u64 {
+    if !on {
+        return ask();
+    }
+    COPIES.add(1);
+    match committed {
+        Some(bytes) => {
+            SIZE_SAVED.add(1);
+            bytes
+        }
+        None => ask(),
+    }
+}
+
+/// The host-copy query line ("host copies made N, format queries saved F, size queries saved S")
+/// and its black-box event, while [`HOST_COPY_QUERIES`] and the W0 counters are on; nothing
+/// otherwise.
+fn note_host_copy_queries(frames: f64) {
+    if !(HOST_COPY_QUERIES.on() && super::w0::on()) {
+        return;
+    }
+    let (copies, format, size) = (COPIES.take(), FORMAT_SAVED.take(), SIZE_SAVED.take());
+    let frames_n = frames.max(0.0) as u64;
+    tracing::info!(
+        target: "amd.host_copy_queries",
+        "host copies made {copies}, format queries saved {format}, size queries saved {size} ({frames_n} frames)"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_HOST_COPY_QUERIES, aux, [copies, format, size, frames_n]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_merge_scratch(frames);
+    note_host_copy_queries(frames);
 }
 
 #[cfg(test)]
@@ -114,5 +211,76 @@ mod tests {
         super::super::test_card(false, || note_merge_scratch(60.0));
         assert_eq!(MERGE_CALLS.get(), 0);
         assert_eq!(MERGE_ALLOCATED.get(), 0);
+    }
+
+    #[test]
+    fn host_copy_queries_off_asks_every_time() {
+        let planes = Planes::new();
+        let mut asked = 0;
+        for _ in 0..3 {
+            let n = planes.count(false, 45, || {
+                asked += 1;
+                Some(2)
+            });
+            assert_eq!(n, 2);
+        }
+        assert_eq!(asked, 3, "off: the device is asked for every copy, as before");
+        assert!(planes.0.iter().all(|s| s.load(std::sync::atomic::Ordering::Relaxed) == 0), "off: no table");
+        assert_eq!(planes.count(false, 45, || None), 1, "a refused query is one plane, as before");
+        assert_eq!(planes.count(false, 45, || Some(0)), 1);
+        let mut sized = 0;
+        let bytes = bytes_for(false, Some(7), || {
+            sized += 1;
+            9
+        });
+        assert_eq!(bytes, 9, "off: hostmem's count is not used");
+        assert_eq!(sized, 1);
+    }
+
+    #[test]
+    fn host_copy_queries_on_gives_the_same_answers() {
+        let planes = Planes::new();
+        let mut asked = 0;
+        for _ in 0..3 {
+            let n = planes.count(true, 45, || {
+                asked += 1;
+                Some(2)
+            });
+            assert_eq!(n, 2);
+        }
+        assert_eq!(asked, 1, "on: asked once per format");
+        // A refused query is kept for nobody: asked again next time.
+        assert_eq!(planes.count(true, 10, || None), 1);
+        assert_eq!(planes.count(true, 10, || Some(1)), 1);
+        // Out of the table: asked every time.
+        assert_eq!(planes.count(true, 1 << 20, || Some(3)), 3);
+        assert_eq!(planes.count(true, -1, || Some(2)), 2);
+        // Committed copies take hostmem's count; others still ask.
+        assert_eq!(bytes_for(true, Some(9), || unreachable!()), 9);
+        assert_eq!(bytes_for(true, None, || 11), 11);
+    }
+
+    #[test]
+    fn host_copy_queries_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card, so the old queries run.
+        test_card(false, || assert!(!HOST_COPY_QUERIES.on()));
+        test_card(true, || assert!(!HOST_COPY_QUERIES.on()));
+        test_card(false, || {
+            let mut asked = 0;
+            let bytes = host_copy_bytes(Some(5), || {
+                asked += 1;
+                8
+            });
+            assert_eq!(bytes, 8);
+            assert_eq!(asked, 1);
+            let mut planes = 0;
+            let n = plane_count(45, || {
+                planes += 1;
+                Some(2)
+            });
+            assert_eq!((n, planes), (2, 1));
+            note_host_copy_queries(60.0);
+        });
     }
 }

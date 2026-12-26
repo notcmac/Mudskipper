@@ -2075,7 +2075,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
             _ => 0,
         };
-        let Some((texture, casts, committed)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
+        let Some((texture, casts, committed, sized)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
             r.host.refused.store(true, Relaxed);
             return None;
         };
@@ -2103,7 +2103,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 "depth textures: one with unordered access made"
             );
         }
-        let mut host = HostTexture::new(texture, layout);
+        let mut host = HostTexture::sized(texture, layout, sized);
         host.filled = fills(&r.desc);
         host.idle = idle::Idle::of(committed && !r.host.placed.load(Relaxed), host.flags, None);
         if !casts.is_empty() {
@@ -2394,10 +2394,22 @@ impl HostTexture {
 
     /// The host copy of a title texture, made in host layout `layout`.
     fn new(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
+        HostTexture::sized(texture, layout, None)
+    }
+
+    /// [`HostTexture::new`], with the bytes the memory account already asked
+    /// the device for it, if any (`committed`; used only with
+    /// `CMAC_AMD_HOST_COPY_QUERIES` on, sc-memory-08: the same query, same
+    /// description, same device).
+    fn sized(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        layout: u32,
+        committed: Option<u64>,
+    ) -> HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         // SAFETY: a plain query on a live resource.
         let desc = unsafe { texture.GetDesc() };
-        let bytes = host_bytes(desc);
+        let bytes = crate::amd_speed::memory_shadow::host_copy_bytes(committed, || host_bytes(desc));
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
@@ -2595,23 +2607,31 @@ fn shape_of(
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_FEATURE_DATA_FORMAT_INFO, D3D12_FEATURE_FORMAT_INFO, D3D12_RESOURCE_DIMENSION_TEXTURE3D, ID3D12Device,
     };
-    let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: desc.Format, PlaneCount: 1 };
-    let mut device: Option<ID3D12Device> = None;
-    // SAFETY: plain queries: the texture's device, and a format's planes
-    // into a structure of the given size.
-    unsafe {
-        if texture.GetDevice(&mut device).is_ok()
-            && let Some(device) = &device
-        {
-            let asked =
-                device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, (&raw mut info).cast(), size_of_val(&info) as u32);
-            if asked.is_err() {
-                info.PlaneCount = 1;
+    // The device's answer, `None` where it could not be asked (one plane).
+    // Asked for every copy, or once per format with
+    // `CMAC_AMD_HOST_COPY_QUERIES` on (sc-memory-08).
+    let ask = || {
+        let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: desc.Format, PlaneCount: 1 };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain queries: the texture's device, and a format's planes
+        // into a structure of the given size.
+        unsafe {
+            if texture.GetDevice(&mut device).is_ok()
+                && let Some(device) = &device
+            {
+                let asked = device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_INFO,
+                    (&raw mut info).cast(),
+                    size_of_val(&info) as u32,
+                );
+                return asked.is_ok().then_some(info.PlaneCount);
             }
         }
-    }
+        None
+    };
+    let planes = crate::amd_speed::memory_shadow::plane_count(desc.Format.0, ask);
     let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
-    [u32::from(desc.MipLevels).max(1), slices.max(1), u32::from(info.PlaneCount).max(1)]
+    [u32::from(desc.MipLevels).max(1), slices.max(1), planes]
 }
 
 /// Keeps a title texture referenced until dropped (vodka 0.8.1
@@ -2803,14 +2823,16 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
 /// `at`: the address of a title's object at an address (0: none): one in
 /// the alias pool is placed in the pool's heap where its host copies share
 /// memory (`crate::poolheap`), else and otherwise committed. Last, whether it
-/// is committed (a memory of its own, for `idle`).
+/// is committed (a memory of its own, for `idle`), and then the bytes the
+/// memory account asked the device for (committed textures only).
+#[allow(clippy::type_complexity)]
 fn host_texture(
     desc: &ResourceDesc,
     state: u32,
     clear: *const c_void,
     title: Option<&[u32]>,
     at: usize,
-) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool)> {
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool, Option<u64>)> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
     if desc.dimension == BUFFER {
@@ -2865,7 +2887,7 @@ fn host_texture(
         let texture = crate::texheap::texture(host, (&raw const d).cast(), state)?;
         name(&texture, false);
         crate::host::note_texture(what, &texture);
-        return Some((texture, Box::default(), false));
+        return Some((texture, Box::default(), false, None));
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
@@ -3017,6 +3039,9 @@ fn host_texture(
         Ok(Some(t)) => {
             // (One placed in the alias pool's heap is counted with the heap.)
             let mut committed = false;
+            // (The bytes the memory account asked the device for, for the
+            // host copy's own count: sc-memory-08, `CMAC_AMD_HOST_COPY_QUERIES`.)
+            let mut sized = None;
             if !pooled.get() {
                 // (One placed in a heap of its own: the heap is its memory,
                 // freed with it, and takes its residency priority.)
@@ -3024,7 +3049,7 @@ fn host_texture(
                 committed = own_heap.is_none();
                 match &own_heap {
                     Some(h) => crate::hostmem::heap(crate::hostmem::Pool::Textures, h),
-                    None => crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t),
+                    None => sized = crate::hostmem::committed_sized(crate::hostmem::Pool::Textures, &heap, &t),
                 }
                 if let Some(priority) = crate::residency::for_texture_flags(d.flags) {
                     match &own_heap {
@@ -3035,7 +3060,7 @@ fn host_texture(
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
-            Some((t, casts.into_boxed_slice(), committed))
+            Some((t, casts.into_boxed_slice(), committed, sized))
         }
         made => {
             tracing::warn!(error = ?made.err(), desc = ?d, layout = state, "no host texture");
