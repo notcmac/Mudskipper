@@ -124,6 +124,61 @@ pub(crate) fn cap_report(counted: usize, big: usize, frames: u64) {
     }
 }
 
+// sc-gpu-03: whether the title hands FSR an exposure texture.
+//
+// The title makes its upscaler context with flags 0x29, auto exposure among them [measured in the
+// 12-26 flights' "the title's upscaler context made" line], and no release log says whether its
+// dispatches also name an exposure texture (`resources[3]`; the only line is a diagnostics-only
+// debug one in `crate::dlss`). The plan's existing `CMAC_FSR_AUTO_EXPOSURE=0` (clears the flag, FSR
+// alone) is only worth a flight if the texture is there: with no texture, FSR would run with no
+// exposure at all and the picture would change. This line says which, once, on an AMD card
+// (0x1002) at the first FSR dispatch. A log line and an event only: nothing recorded changes.
+
+/// The black box's `amd.fsr_exposure` (786), once a run: `aux` 0; words: 1 if the title named an
+/// exposure texture, 1 if it has a host copy (what FSR is handed), 1 if auto exposure is on for the
+/// context (the title's flag less `CMAC_FSR_AUTO_EXPOSURE=0`), the runtime (0 FSR, 1 DittoSR).
+pub(crate) const FSR_EXPOSURE_EVENT: u16 = 786;
+
+static FSR_EXPOSURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the line is said: an AMD card and not said yet. Pure.
+pub(crate) const fn fsr_exposure_says(amd: bool, said: bool) -> bool {
+    amd && !said
+}
+
+/// The line.
+pub(crate) fn fsr_exposure_line(named: bool, host: bool, auto_exposure: bool, runtime: &str) -> String {
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let on = if auto_exposure { "on" } else { "off" };
+    format!(
+        "fsr exposure (sc-gpu-03): title texture present {}, host copy {}, auto_exposure {on} ({runtime}, first dispatch)",
+        yes(named),
+        yes(host)
+    )
+}
+
+/// The event's words.
+pub(crate) const fn fsr_exposure_words(named: bool, host: bool, auto_exposure: bool, ditto: bool) -> [u64; 4] {
+    [named as u64, host as u64, auto_exposure as u64, ditto as u64]
+}
+
+/// `crate::fsr::dispatch`, each dispatch with a host list: says [`fsr_exposure_line`] and records
+/// [`FSR_EXPOSURE_EVENT`] the first time, on an AMD card alone. True when it said them. On another
+/// card it does nothing (and costs one atomic load and the card check).
+pub(crate) fn fsr_exposure(named: bool, host: bool, auto_exposure: bool, ditto: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed as R;
+    let said = FSR_EXPOSURE_SAID.load(R);
+    if !fsr_exposure_says(!said && super::amd(), said) || FSR_EXPOSURE_SAID.swap(true, R) {
+        return false;
+    }
+    let runtime = if ditto { "DittoSR" } else { "FSR" };
+    crate::overlay::record::logged("FSREXPO", fsr_exposure_line(named, host, auto_exposure, runtime));
+    if mudskipper_blackbox::running() {
+        super::event(FSR_EXPOSURE_EVENT, 0, fsr_exposure_words(named, host, auto_exposure, ditto));
+    }
+    true
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -178,6 +233,35 @@ mod tests {
             filter_add(k);
         }
         assert!(keys.iter().all(|&k| filter_may(k)));
+    }
+
+    #[test]
+    fn fsr_exposure_is_said_on_an_amd_card_alone_and_once() {
+        assert!(!fsr_exposure_says(false, false));
+        assert!(!fsr_exposure_says(false, true));
+        assert!(!fsr_exposure_says(true, true));
+        assert!(fsr_exposure_says(true, false));
+        // Another card: nothing said, and the one-shot is still open.
+        crate::amd_speed::test_card(false, || {
+            for _ in 0..3 {
+                assert!(!fsr_exposure(true, true, true, false));
+            }
+        });
+        assert!(!FSR_EXPOSURE_SAID.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_fsr_exposure_line_and_event() {
+        let l = fsr_exposure_line(false, false, true, "FSR");
+        assert_eq!(
+            l,
+            "fsr exposure (sc-gpu-03): title texture present no, host copy no, auto_exposure on (FSR, first dispatch)"
+        );
+        let l = fsr_exposure_line(true, true, false, "DittoSR");
+        assert!(l.contains("title texture present yes, host copy yes, auto_exposure off (DittoSR"), "{l}");
+        assert_eq!(fsr_exposure_words(true, false, true, false), [1, 0, 1, 0]);
+        assert_eq!(fsr_exposure_words(false, false, false, true), [0, 0, 0, 1]);
+        assert!(crate::amd_speed::plan_code(FSR_EXPOSURE_EVENT));
     }
 
     #[test]
