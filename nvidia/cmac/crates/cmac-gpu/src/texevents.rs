@@ -629,7 +629,7 @@ impl Hosted {
     /// before. (Every build, for `CMAC_FILLED_LEVELS`: from vodka
     /// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10.)
     fn read_for_copy(&self, address: u64, shape: &Shape, missing: u64) -> u32 {
-        let present = if missing == 0 { shape.held } else { complete_from(address, shape) };
+        let present = if missing == 0 { shape.held } else { complete_from(address, shape, NEVER_READ) };
         self.present.swap(present, Relaxed)
     }
 
@@ -2090,16 +2090,20 @@ fn not_there(r: &Registry, entry: (u64, u64), shape: &Shape, missing: u64, at_dr
 /// [`NONE_THERE`]: not even the smallest level. (Every build, for
 /// `CMAC_FILLED_LEVELS`: from vodka (skuza-oss/vodka, GPL-3.0-or-later)
 /// 840466e, 2026-12-10.)
-fn complete_from(address: u64, shape: &Shape) -> u32 {
-    let there = |pieces: &[(u64, u64)]| {
-        pieces.iter().all(|&(at, len)| crate::texture::mapped_bytes((address + at) as *const u8, len as usize) >= len)
+///
+/// `below`: `NEVER_READ` for the exact level; the watch's `present` when only `< present` is asked
+/// (`crate::amd_speed::mips::filled::complete_from`).
+fn complete_from(address: u64, shape: &Shape, below: u32) -> u32 {
+    // sc-streaming-07: CMAC_AMD_FILLED_FAST asks fewer levels and stops at a missing block (off: as before).
+    use crate::amd_speed::mips::filled;
+    let fast = filled::fast();
+    let there = |pieces: &[(u64, u64)]| pieces.iter().all(|&(at, len)| filled::there(fast, address + at, len));
+    let complete = |level| match runs(&shape.layout, level) {
+        Some(pieces) => there(&pieces),
+        None => level == shape.held && there(&shape.runs),
     };
-    (shape.held..shape.layout.desc.mips.max(shape.held + 1))
-        .find(|&level| match runs(&shape.layout, level) {
-            Some(pieces) => there(&pieces),
-            None => level == shape.held && there(&shape.runs),
-        })
-        .unwrap_or(NONE_THERE)
+    let end = shape.layout.desc.mips.max(shape.held + 1);
+    filled::complete_from(fast, shape.held, end, below, || runs(&shape.layout, 1).is_some(), complete)
 }
 
 /// `CMAC_FILLED_LEVELS` (default on; `0` or `off` turns it off). From vodka
@@ -2287,7 +2291,9 @@ fn filled_watch() {
     if frame < last + WATCH_FRAMES || LAST.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
+    let w0_pass = crate::amd_speed::mips::filled::pass_began();
     let addresses = lacking().batch();
+    let w0_entries = addresses.len();
     let mut done = Vec::new();
     for (address, watch) in addresses {
         let mut keep_watch = false;
@@ -2316,7 +2322,7 @@ fn filled_watch() {
             continue;
         }
         // (Not read yet, or a read queued: that read notes the levels.)
-        if !retry_needed(present, hosted.queued.load(Relaxed), || complete_from(address, &shape)) {
+        if !retry_needed(present, hosted.queued.load(Relaxed), || complete_from(address, &shape, present)) {
             continue;
         }
         let _one = EVENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -2340,6 +2346,7 @@ fn filled_watch() {
             l.finish(address, watch);
         }
     }
+    crate::amd_speed::mips::filled::pass_ended(w0_pass, w0_entries);
 }
 
 /// Diagnostics, `crate::draw` `readable`: a stage binds `view` (a placed

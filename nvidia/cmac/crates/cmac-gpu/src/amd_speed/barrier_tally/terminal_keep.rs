@@ -51,7 +51,7 @@ pub const BB_TERMINAL_KEEP: u16 = 798;
 /// Whether `dlssfg.rs`'s and `texture.rs`'s marks and `host/carrying.rs`'s carrier stop are in
 /// this build (`research/speed-plan/exec/hooks/barrier-tally.md`, sc-gpu-08). The registry sets
 /// it to `true` when it applies them; until then the switch keeps nothing.
-pub(crate) const HOOKS_APPLIED: bool = false;
+pub(crate) const HOOKS_APPLIED: bool = true;
 
 static KEEP: Switch = Switch::new(SWITCH);
 
@@ -207,7 +207,6 @@ static ANY_MARKED: AtomicBool = AtomicBool::new(false);
 /// The layer copies `resource` (a title texture's host texture) inside title lists: its terminal
 /// entries are widened as before. For the hooks in `dlssfg.rs` (frame generation's inputs) and
 /// `texture.rs` (an alias view's source). Nothing while off.
-#[allow(dead_code)] // (until the hooks are applied: hooks/barrier-tally.md, sc-gpu-08)
 pub(crate) fn layer_reads(resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) {
     use windows::core::Interface;
     if on() {
@@ -215,7 +214,6 @@ pub(crate) fn layer_reads(resource: &windows::Win32::Graphics::Direct3D12::ID3D1
     }
 }
 
-#[allow(dead_code)] // (until the hooks are applied)
 fn mark(raw: usize) {
     let mut set = LAYER_READS.lock().unwrap_or_else(|e| e.into_inner());
     set.get_or_insert_with(HashSet::new).insert(raw);
@@ -251,7 +249,6 @@ fn note_list(id: u64) {
 /// recording (`CMAC_CARRIERS`; the hook in `host/carrying.rs` `may_go_on`). One load while none
 /// was kept (off, on every other card, and before the first).
 #[inline]
-#[allow(dead_code)] // (until the hooks are applied)
 pub(crate) fn holds_kept(list_id: u64) -> bool {
     ANY_LIST.load(Relaxed) && KEPT_LISTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(s, _)| s.contains(&list_id))
 }

@@ -54,7 +54,6 @@ pub const EV_RGP_MARK_COUNTS: u16 = 776;
 pub const REPORT_FRAMES: u64 = 600;
 
 /// `SetMarker`'s ANSI metadata (the form the "ours:" marks reached RGP in).
-#[allow(dead_code)] // (Until the registry applies the hooks, hooks/shader-replace.md.)
 const METADATA_ANSI: u32 = 0;
 
 /// The longest marker text sent, in bytes (the PIX decoder's own cap, `pix::wire`).
@@ -93,7 +92,6 @@ fn plan() -> Plan {
 
 /// Whether "ours:" marks are written without the timer (`crate::cardzones::mark`'s `!on()` path
 /// and `draws_by_pipeline`).
-#[allow(dead_code)] // (Until the registry applies the hooks.)
 #[inline]
 pub(crate) fn untimed() -> bool {
     let on = plan().untimed;
@@ -132,7 +130,6 @@ static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
 /// An untimed "ours:" mark into `list` (the list's quiet use: no held command is let out and the
 /// list does not count as worked, so nothing else it records moves). Only where [`untimed`] said
 /// yes.
-#[allow(dead_code)] // (Until the registry applies the hooks.)
 pub(crate) fn untimed_mark(list: &ID3D12GraphicsCommandList, scope: Option<&str>, name: &str) {
     let text = mark_text(scope, name);
     // SAFETY: an open list; the runtime copies the bytes on record.
@@ -143,7 +140,6 @@ pub(crate) fn untimed_mark(list: &ID3D12GraphicsCommandList, scope: Option<&str>
 
 /// A title PIX marker decoded (`crate::list`'s `apply_pix_marker_if`, before it forwards):
 /// counted, with whether forwarding is on.
-#[allow(dead_code)] // (Until the registry applies the hooks.)
 #[inline]
 pub(crate) fn title_seen(forward: bool) {
     if !w0::on() {
@@ -161,7 +157,6 @@ pub(crate) fn title_seen(forward: bool) {
 /// counts one for the barrier cut's window and the query segments and lets held commands out),
 /// so it runs here only on the ANSI path, once, where the old call ran it; off, the caller's own
 /// statement is the only use and nothing it counts moves (review fix, 2026-12-26).
-#[allow(dead_code)] // (Until the registry applies the hooks.)
 #[inline]
 pub(crate) fn title_to_host(rec: &crate::rec::Rec, begin: bool, name: &str) -> bool {
     TO_HOST.add(1);
@@ -233,7 +228,6 @@ pub fn counts_line(frames: u64, [seen, not_forwarded, to_host, as_ansi, untimed]
 }
 
 /// Every [`REPORT_FRAMES`] frames, the counts (one load when it is not time).
-#[allow(dead_code)] // (Until the registry applies the hooks.)
 fn report_maybe() {
     let frame = crate::rev5::frame();
     let last = LAST_REPORT.load(Relaxed);

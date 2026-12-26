@@ -220,6 +220,7 @@ fn watch_values() {
             }
         }
         std::thread::sleep(VALUE_WATCH);
+        crate::amd_speed::pieces_host::value_watch::poll();
         // Without a wait for a lock a looker holds: it looks itself.
         let met = WAITING.try_lock().is_ok_and(|waiting| {
             waiting.iter().any(|&q| {
@@ -229,6 +230,7 @@ fn watch_values() {
             })
         });
         if met {
+            crate::amd_speed::pieces_host::value_watch::met();
             static SEEN: AtomicU64 = AtomicU64::new(0);
             let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
             if seen <= 4 || seen.is_power_of_two() {
@@ -251,6 +253,8 @@ fn stands_at_value(stands: bool) {
     }
     *now = stands;
     drop(now);
+    // sc-barriers-12: the arm (or its end) for the value watcher's count (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+    crate::amd_speed::pieces_host::value_watch::stands(stands);
     if stands {
         static WATCHER: std::sync::Once = std::sync::Once::new();
         WATCHER.call_once(|| {

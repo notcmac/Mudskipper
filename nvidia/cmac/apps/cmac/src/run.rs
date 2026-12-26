@@ -104,6 +104,12 @@ pub fn run(
     // Its counts in the launcher's `learning.txt` (written by the library, if on): nothing while
     // the tuning is off.
     cmac_hle::modules::dstorage::add_learning_status(cmac_gpu::tune::learning_status);
+    // The speed plan's sc-everything-13 (CMAC_AMD_TLS_PLAN_PARALLEL, AMD only, off by default):
+    // the direct reads' commit timed phase by phase, and planned on a worker; nothing unless asked.
+    let tls_plan = cmac_gpu::amd_speed::loader_title::tls_plan();
+    if tls_plan != (false, false) {
+        cmac_loader::set_tls_plan(tls_plan.0, tls_plan.1, cmac_gpu::amd_speed::loader_title::tls_planned);
+    }
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(cmac_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its
@@ -364,6 +370,16 @@ pub fn run(
     folders.extend(own.as_deref().map(|own| ("<cmac>", own)));
     cmac_loader::crash_report_folders(&folders);
     cmac_loader::crash_report_build(&format!("{} {}", crate::header::build_name(), crate::header::commit()));
+    // The speed plan's sc-streaming-23 (CMAC_AMD_EXTRQ_THUNK, AMD only, off by default): the
+    // console traps counted apart and the immediate extrq made a call; nothing unless asked.
+    let console_plan = cmac_gpu::amd_speed::loader_title::console_plan();
+    if console_plan != (false, false) {
+        cmac_loader::set_console_speed(console_plan.0, console_plan.1);
+        cmac_gpu::amd_speed::loader_title::console_ready(console_plan, || {
+            let s = cmac_loader::console_trap_stats();
+            [s.extrq_imm, s.extrq_reg, s.insertq_imm, s.insertq_reg, s.other, s.extrq_thunks, s.extrq_refused]
+        });
+    }
     cmac_loader::report_crashes();
     cmac_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     // A dump of every thread beside it when the frames stop, before the
@@ -600,6 +616,16 @@ pub fn run(
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     // (Upstream #2248, taken with main to f9fca02, 2026-12-08.)
+    // The speed plan's sc-everything-11 (CMAC_AMD_AFTER_FROZEN, AMD only, off by default): the
+    // call_after sites read without their lock from here on; nothing unless asked for.
+    let after_plan = cmac_gpu::amd_speed::loader_title::after_plan();
+    if after_plan != (false, false) {
+        let frozen = cmac_loader::freeze_sites(after_plan.0, after_plan.1);
+        cmac_gpu::amd_speed::loader_title::after_frozen(after_plan, frozen, |take| {
+            let s = cmac_loader::after_stats(take);
+            [s.sites, s.frozen, s.calls, s.lock_waits, s.frozen_reads]
+        });
+    }
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
     // SAFETY: imports are bound; from here on we run title code.
     let main =

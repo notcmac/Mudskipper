@@ -1574,7 +1574,14 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         return;
     };
     let Some(copies) = input_copies(epoch, depth, vectors) else { return };
+    // (Speed plan sc-gpu-08, CMAC_AMD_TERMINAL_KEEP on AMD: these inputs are copied inside title
+    // lists, so their terminal entries stay widened. Only marks; frame generation is unchanged.)
+    crate::amd_speed::barrier_tally::terminal_keep::layer_reads(depth);
+    crate::amd_speed::barrier_tally::terminal_keep::layer_reads(vectors);
     const COPY_SOURCE: u32 = 0x800;
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS with CMAC_TWIN_READERS on AMD: the two uses below
+    // named as frame generation's inputs in the twin readers' count; nothing recorded changes.)
+    let _named = crate::amd_speed::twin_frame::layer_reading(crate::amd_speed::twin_frame::LayerReader::FrameGenInputs);
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
     if crate::rtstate::on() {

@@ -252,6 +252,9 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
     // title-owned presented textures, so `layout_now` is unchanged).
     let [to, back] = crate::barriers::around(texture, crate::barriers::WHOLE, layout, crate::barriers::ACCESS_COPY_SOURCE);
     crate::barriers::record_textures(&list.list, std::slice::from_ref(&to));
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS with CMAC_TWIN_READERS on AMD: this copy's source
+    // counted as the HUD-less copy's read; nothing recorded changes.)
+    crate::amd_speed::twin_frame::layer_read(texture.as_raw() as usize, crate::amd_speed::twin_frame::LayerReader::Hudless);
     // SAFETY: an open list; the source is in a copy-source layout in it,
     // ours is a copy's destination; same size, one level, formats of one
     // family.

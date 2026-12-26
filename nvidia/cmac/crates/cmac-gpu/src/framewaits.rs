@@ -253,8 +253,11 @@ thread_local! {
 /// thread's role (`amd_speed::registry::title_sleep`). Off, `sleep` is called as before.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
     use crate::amd_speed::registry::title_sleep as amd;
+    // (p14-a1 counter: the title's Sleep(0) / Sleep(1+) timed; AMD + CMAC_AMD_W0_COUNTERS only,
+    // else `sleep` once, as before.)
+    use crate::amd_speed::submission::syncs::title_sleep as timed;
     if !crate::cardzones::times() {
-        return amd::sleep(ms, sleep);
+        return timed(ms, || amd::sleep(ms, sleep));
     }
     let role = amd::tag();
     let key = at + 1;
@@ -268,7 +271,7 @@ pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
             sums[2].fetch_add(gap.as_nanos() as u64, Relaxed);
         }
     }
-    amd::sleep(ms, sleep);
+    timed(ms, || amd::sleep(ms, sleep));
     let returned = Instant::now();
     let took = returned.duration_since(began).as_nanos() as u64;
     if let Some(role) = role {

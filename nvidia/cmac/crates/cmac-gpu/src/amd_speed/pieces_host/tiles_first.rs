@@ -152,7 +152,6 @@ pub(crate) fn unmaps_left() {
 /// Hook (`crate::foldsends::flush`, where it gives lists back): held lists sent apart, for a tile
 /// mapping when `tiles`. Nothing unless counting and `tiles`.
 #[inline]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn flushed(tiles: bool) {
     if tiles && counting() {
         COUNTS.splits.fetch_add(1, Relaxed);

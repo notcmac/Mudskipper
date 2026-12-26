@@ -3890,6 +3890,9 @@ pub fn wait_until_all_made() {
         // wait needs, and the trimmer gives it back after. Once a run, before
         // the world shows, never in play.
         crate::drivercache::warm_at_startup();
+        // p16-s1: on an AMD card with CMAC_AMD_CLAMP_EARLY, the argument clamp is made on a
+        // worker now, not on the first clamped list in play; off, nothing (one switch read).
+        crate::amd_speed::draw_indirect::clamp_early::at_fence();
         // Ray Reconstruction's own pass, asked for when the title made its
         // upscaler's context, is waited for here: the first frame of the world
         // found it still being made (2026-12-22, `crate::rr`).

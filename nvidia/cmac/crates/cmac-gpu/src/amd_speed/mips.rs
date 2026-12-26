@@ -42,9 +42,6 @@ pub(crate) mod detile_group;
 // p09-a1 (= p15-a2): a byte and piece budget for each mip handles' list (its own module comment).
 pub(crate) mod budget;
 // sc-streaming-07: the filled-levels watch with fewer memory looks (its own module comment).
-// (`crate::texevents`'s three calls wait on the registry's hook pass: until then only the tests
-// call it.)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod filled;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};

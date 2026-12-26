@@ -316,6 +316,8 @@ extern "system" fn flipping() -> u64 {
         // cursors are those of the ending frame.
         unsafe { flip_ranges(t, *image) };
         let flips = FLIPS.fetch_add(1, Ordering::Relaxed) + 1;
+        // (Speed plan sc-memory-10, CMAC_AMD_SETTER_STRIPES / CMAC_AMD_W0_COUNTERS on AMD: a flip counted.)
+        cmac_gpu::amd_speed::descriptors::setters::flipped();
         // (Tidied for the code checker, 2026-12-07: same behaviour.)
         if flips.is_multiple_of(FLIPS_PER_LINE) {
             print_seen();
@@ -1110,7 +1112,11 @@ impl Setting {
     /// locked instruction, so it is visible before any store or load of
     /// the function (the handle's store, the stamp's test).
     fn new(material: usize) -> Self {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        // (Speed plan sc-memory-10, CMAC_AMD_SETTER_STRIPES on AMD: the striped registry; off, the lock as before.)
+        if cmac_gpu::amd_speed::descriptors::setters::enter(material, &SETTING) {
+            return Setting(material);
+        }
+        let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, true);
         materials.push(material);
         SETTING.fetch_add(1, Ordering::SeqCst);
         Setting(material)
@@ -1120,7 +1126,10 @@ impl Setting {
 impl Drop for Setting {
     /// Left after the setter's announcement is queued.
     fn drop(&mut self) {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        if cmac_gpu::amd_speed::descriptors::setters::leave(self.0, &SETTING) {
+            return;
+        }
+        let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, false);
         if let Some(i) = materials.iter().position(|&m| m == self.0) {
             materials.swap_remove(i);
         }
@@ -1134,11 +1143,18 @@ impl Drop for Setting {
 /// waits until no setter of `material` is (its announcement is queued).
 fn setters_done(material: usize) {
     seen(BIND_WHILE_SETTING, 1);
-    let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(waited) = cmac_gpu::amd_speed::descriptors::setters::wait(material) {
+        if waited {
+            seen(BIND_WAITED, 1);
+        }
+        return;
+    }
+    let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, false);
     if !materials.contains(&material) {
         return;
     }
     seen(BIND_WAITED, 1);
+    cmac_gpu::amd_speed::descriptors::setters::waited();
     while materials.contains(&material) {
         materials = SETTERS.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
     }

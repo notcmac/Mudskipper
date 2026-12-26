@@ -270,6 +270,9 @@ impl HostList {
             && !self.released()
             && !self.ends_at_write()
             && !self.shares_budget()
+            // (Speed plan sc-gpu-08, CMAC_AMD_TERMINAL_KEEP on AMD: a list holding a kept terminal
+            // entry takes no further title recording, Debug Layer ID 1417. Off: one load.)
+            && !crate::amd_speed::barrier_tally::terminal_keep::holds_kept(self.id())
     }
 
     /// Whether a title recording may go on behind the one that just ended

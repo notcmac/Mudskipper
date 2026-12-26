@@ -424,7 +424,6 @@ pub(crate) fn layer_now() -> u64 {
 
 /// A layer copy out of host texture `texture` (its pointer) that passes no `crate::list::uses`
 /// (`crate::hudless`, the present's copy): noted as the reader's copy source. Off: one load.
-#[allow(dead_code)] // (called once the registry applies the hudless.rs and host.rs hooks)
 pub(crate) fn layer_read(texture: usize, r: LayerReader) {
     if let Some(_named) = layer_reading(r) {
         const COPY_SOURCE: u32 = 0x800;

@@ -259,6 +259,8 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_KEPT_HOLES", "auto"),
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
+    // (The AMD speed plan's p17-a4: off with the rest of the card-memory pieces; AMD only already.)
+    (Newest, "CMAC_AMD_KEPT_MIPS_DEFAULT", "0"),
     // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,
     // §2.2), each one switch on every card (`cmac_gpu::new_work`). Held in both lists below until
     // their gates pass; `apply` writes none of them: `new_work` reads the lists and the group.

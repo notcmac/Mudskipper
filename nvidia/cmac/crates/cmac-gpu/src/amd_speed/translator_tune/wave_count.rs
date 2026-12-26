@@ -40,9 +40,6 @@ pub const fn fixed_for(on: bool, sampler: bool, fixed: u32) -> u32 {
 
 /// The hook in `descriptor/host.rs` (`HostHeap` made): `fixed` as it was, or with the switch on
 /// for a view heap, the counter's slot kept too (and the translator told it may count).
-// (Called only by the descriptor/host.rs hook, `research/speed-plan/exec/hooks/translator-tune.md`;
-// the registry's hook pass removes this allow with it.)
-#[allow(dead_code)]
 pub(crate) fn fixed_slots(fixed: u32, sampler: bool) -> u32 {
     if sampler || !COUNT.on() {
         return fixed;
@@ -78,8 +75,6 @@ fn made() -> Option<&'static Made> {
 
 /// The hook in `descriptor/host.rs` (a view heap made, `first_dynamic` its first dynamic slot):
 /// with the switch on, the counter buffer shown at its slot. Nothing otherwise.
-// (As `fixed_slots`: the hook pass removes this allow.)
-#[allow(dead_code)]
 pub(crate) fn show(heap: &crate::descriptor::host::HostHeap, first_dynamic: u32) {
     if !COUNT.on() {
         return;

@@ -283,6 +283,8 @@ fn on_init(state: &AtomicU8) -> bool {
 #[inline(always)]
 pub(crate) fn phased() -> bool {
     on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
+        // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
+        || crate::amd_speed::submission::pipe_stats::on()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -310,7 +312,8 @@ pub(crate) fn phase_told(words: [u64; 2]) {
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times() || sparse()
+    // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS: `untimed()` is false whenever `on()` is.)
+    times() || sparse() || crate::amd_speed::shader_replace::rgp_marks::untimed()
 }
 
 /// 2026-12-25, cut plan T2 (phase 11 K12a): whether a compute dispatch is marked by the
@@ -577,6 +580,8 @@ pub(crate) fn scope() -> Option<&'static str> {
 /// `CMAC_AMD_QUERY_REPORT` (`crate::queryreport`, by phase number; 2026-12-25).
 pub fn phases_named() -> bool {
     on() || crate::rtstate::on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
+        // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
+        || crate::amd_speed::submission::pipe_stats::on()
 }
 
 /// The timestamps of a list and where they are read.
@@ -766,6 +771,10 @@ impl OnList {
         // none held; 2026-12-23.)
         self.duel.reset();
         if !on() {
+            // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS: a reused list starts its untimed marks afresh.)
+            if crate::amd_speed::shader_replace::rgp_marks::untimed() {
+                self.key.store(0, Ordering::Relaxed);
+            }
             return;
         }
         self.key.store(0, Ordering::Relaxed);
@@ -824,6 +833,13 @@ fn stamps(count: u32) -> Option<Stamps> {
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
     if !on() {
+        // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS on AMD: an "ours:" mark with no timestamp.)
+        if crate::amd_speed::shader_replace::rgp_marks::untimed() {
+            let (scope, key) = (SCOPE.get(), mark_key(what, SCOPE.get()));
+            if list.zones.key.swap(key, Ordering::Relaxed) != key {
+                crate::amd_speed::shader_replace::rgp_marks::untimed_mark(list.list.quiet(), scope, &name());
+            }
+        }
         return;
     }
     // 2026-12-15: freeze selection at the first mark through close or discard.
@@ -1114,7 +1130,8 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
         Some(layer) => layer,
         None => {
             // One mark, the close's, and a measured read-back's.
-            let Some(stamps) = stamps(3) else {
+            // (Speed plan sc-gpu-05: two marks more with CMAC_AMD_W0_COUNTERS on AMD; off, 3.)
+            let Some(stamps) = stamps(crate::amd_speed::texture_upload::layer_stamps()) else {
                 return;
             };
             let zones = OnList::default();
@@ -1132,6 +1149,28 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
     (layer.first, layer.sent) = (false, Sending::default());
     marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
+}
+
+/// A mark under `name` inside `list`, a list of the layer's own that [`layer`] began and that is
+/// not closed yet: its work from here on is summed under `name` (the AMD speed plan's sc-gpu-05,
+/// `crate::amd_speed::texture_upload::split_on`). Only where the layer's heap has room for it, its
+/// close's and a measured read-back's timestamps ([`stamps`]); nothing otherwise.
+pub(crate) fn layer_mark(list: &ID3D12GraphicsCommandList, name: &'static str) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow().iter().rev().find(|x| x.list == at && x.zones.marks().closed == 0) {
+            let room = {
+                let m = layer.zones.marks();
+                m.on && !m.marks.is_empty() && m.stamps.as_ref().is_some_and(|s| m.marks.len() + 3 <= s.count as usize)
+            };
+            if room {
+                marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
+            }
+        }
+    });
 }
 
 /// Before `list`, a list of the layer's own that [`layer`] began, is
@@ -2376,7 +2415,10 @@ fn phase_number(phase: &str) -> Option<u32> {
 
 /// Whether a render phase is one of [`AREA_PHASES`].
 fn area_phase(phase: &str) -> bool {
-    phase_number(phase).is_some_and(|n| AREA_PHASES.iter().any(|r| r.contains(&n)))
+    // (p12-s1: with CMAC_AMD_W0_COUNTERS on an AMD card, phases 17/18/33/36/44/58 too; off, false.)
+    phase_number(phase).is_some_and(|n| {
+        AREA_PHASES.iter().any(|r| r.contains(&n)) || crate::amd_speed::draw_indirect::more_area_phase(n)
+    })
 }
 
 /// The rows of a phase's line the black box keeps ([`crate::blackbox::note_phase_programs`]).

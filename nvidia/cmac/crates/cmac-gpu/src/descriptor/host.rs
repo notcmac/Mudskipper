@@ -1005,6 +1005,9 @@ impl HostHeap {
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && cmac_shader::emit::loop_report() { 2 } else { 1 };
+        // 2026-12-26 (the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`): with the
+        // switch on, a view heap keeps the counter's slot too (after the loop report's); as before off.
+        let fixed = crate::amd_speed::translator_tune::wave_count::fixed_slots(fixed, sampler);
         // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
         // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
         let mode = mode_from(std::env::var("CMAC_DESCRIPTOR_STRIPES").ok().as_deref());
@@ -1075,6 +1078,9 @@ impl HostHeap {
             crate::shows::heap(h.cpu, h.step, [dynamic_base, dynamic_base + SINGLES, slots_end]);
             #[cfg(feature = "diagnostics")]
             crate::loopreport::show(&h, dynamic_base);
+            // 2026-12-26 (sc-gpu-07's counter, `CMAC_AMD_WAVE_SKIP_COUNT`): its buffer at its slot;
+            // nothing with the switch off.
+            crate::amd_speed::translator_tune::wave_count::show(&h, dynamic_base);
         }
         Some(h)
     }
