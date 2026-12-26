@@ -451,6 +451,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 ## The graphics heap in card memory · 2026-12-22
 
 - LARP More Better v0.8.1, `82a3657`, `crates/larp-gpu/src/heapfeed.rs`: the title's graphics heap written straight into card memory, small writes gathered, writers counted apart, one store fence less (`CMAC_REBAR_FED_HEAP`, `CMAC_HEAPFEED_COALESCE`, `CMAC_HEAPFEED_SHARD_INFLIGHT`, `CMAC_HEAPFEED_FAST`; CMAC's `cmac-gpu/src/heapfeed/direct/rebar.rs`, on vodka v0.9.0's writes in place; what lists on the card read is kept from being written over in `names.rs`, ours).
+- LARP More Better v0.8.1, `82a3657`, `crates/larp-gpu/src/poolheap.rs` (`is_rr_guide_target`, `exempt_from_pool`) and `cardmem.rs` (`shares_by_need`): that a 12 GB card shares the render-target pool's memory too, and that Ray Reconstruction's guides stay out of it. In CMAC: `nvidia/cmac/crates/cmac-gpu/src/poolheap/apart.rs`, with a rule of our own for the raw reflections' targets.
 
 ## Buffer objects written in place · 2026-12-22
 

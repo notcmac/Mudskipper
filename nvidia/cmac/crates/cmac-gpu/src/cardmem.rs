@@ -877,18 +877,54 @@ mod placement_tests {
 /// writes must lie in memory of its own. Armed before there were figures, the
 /// answer stays no for the run.
 pub fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("CMAC_ALIAS_SHARE").as_deref()));
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
+    share_asked().unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
         None if crate::rrraw::armed() => *BY_BUDGET.get_or_init(|| false),
         // (Kept from the first budget that is one: a budget of zero said "shared" for the run
         // on a card with room. vodka 7b6aca2, larp-more-better v0.8.1; 2026-12-22.)
         None => cached_tight_budget(&BY_BUDGET, figures, zero_unknown()),
     })
+}
+
+/// What `CMAC_ALIAS_SHARE` says for the run, if anything.
+fn share_asked() -> Option<bool> {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("CMAC_ALIAS_SHARE").as_deref()));
+    *ASKED
+}
+
+/// Whether the alias pool's host copies share memory with those this layer reads late kept apart (`crate::poolheap`,
+/// `apart`), where [`share_pool`] does not share them (2026-12-26): on an NVIDIA card of its own memory with a budget under
+/// [`SHARE_APART_UNDER`], on Windows' own driver; in tiles only, which share a heap tile only for the very same page, so the
+/// outlines of issue 1816 have nothing to come from. LARP More Better v0.8.1 shares there too, by need (`shares_by_need`).
+/// `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the card; `CMAC_ALIAS_SHARE=0` shares nothing.
+pub(crate) fn share_apart() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| pack_copies_asked(std::env::var("CMAC_ALIAS_SHARE_APART").ok().as_deref()));
+    // By the first budget that is one, and then for the run, as [`share_pool`].
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if share_asked() == Some(false) {
+        return false;
+    }
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&share) => share,
+        None => pressure_figures(figures()).is_some_and(|f| {
+            *BY_CARD.get_or_init(|| {
+                let nvidia = crate::host::host().is_some_and(|h| h.is_discrete_nvidia());
+                let share = shares_apart(nvidia, crate::host::on_wine(), f.budget);
+                tracing::info!(share, nvidia, budget_mb = f.budget >> 20, "alias pool: shared on a card under 14 GB, what is read late kept apart (CMAC_ALIAS_SHARE_APART)");
+                share
+            })
+        }),
+    })
+}
+
+/// [`share_apart`]'s rule by the card.
+fn shares_apart(nvidia: bool, wine: bool, budget: u64) -> bool {
+    nvidia && !wine && budget < SHARE_APART_UNDER
 }
 
 /// Parses `CMAC_ALIAS_SHARE` using the shared switch words (case-insensitive,
@@ -953,6 +989,9 @@ fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]; the default again since 2026-12-09).
 const SHARE_UNDER: u64 = 10 << 30;
+
+/// The budget under which [`share_apart`] shares: cards of 12 GB and less. (One of 16 GB has the room.)
+const SHARE_APART_UNDER: u64 = 14 << 30;
 
 /// Whether the card's budget is under 10 GiB ([`SHARE_UNDER`]) by this
 /// frame's figures (false with none): the placed textures' heaps are made
@@ -1106,6 +1145,15 @@ mod tests {
         for auto in [None, Some(""), Some("   "), Some("auto"), Some("maybe"), Some("10"), Some(" 10 ")] {
             assert_eq!(parse_alias_share_override(auto.map(OsStr::new)), None, "{auto:?}");
         }
+    }
+
+    #[test]
+    fn a_12_gb_nvidia_card_shares_with_what_is_read_late_apart() {
+        let mb = |n: u64| n << 20;
+        assert!(shares_apart(true, false, mb(11_315)) && shares_apart(true, false, mb(7_100)));
+        assert!(!shares_apart(true, false, mb(15_227)), "a 16 GB card has the room");
+        assert!(!shares_apart(false, false, mb(11_315)), "not measured on other makers' cards");
+        assert!(!shares_apart(true, true, mb(11_315)), "nor under Wine");
     }
 
     // larp-amd b53f699's test (TibixDev, its pull request 727), 2026-12-10.

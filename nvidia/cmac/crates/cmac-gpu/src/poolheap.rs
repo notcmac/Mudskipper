@@ -54,6 +54,10 @@
 //! as in cmac again since 2026-12-09; `CMAC_ALIAS_SHARE=1` every card, `=0`
 //! none); with room, nothing here is used.
 //!
+//! Since 2026-12-26 also on an NVIDIA card with a budget under 14 GB (`crate::cardmem::share_apart`), in tiles or not at
+//! all: at 2560x1440 the copies took 2,461 MB with memory of their own each and 691 MB shared, which is what such a card
+//! lacks for its textures. What this layer reads after the title's own last use of it keeps its own there ([`apart`]).
+//!
 //! The memory of a texture taken into use holds what the member before it
 //! left: `crate::barriers` gives it zeros where the title's shaders may read
 //! it unwritten.
@@ -104,6 +108,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT;
 
 const PAGE: usize = 64 << 10;
 
+mod apart;
 mod pack;
 
 /// A title object at an address of the pool.
@@ -145,6 +150,8 @@ struct Layout {
     placement: u64,
     heaps: Vec<ID3D12Heap>,
     places: HashMap<usize, Place>,
+    /// The members whose copies keep memory of their own ([`apart`]).
+    apart: std::collections::HashSet<usize>,
 }
 
 /// A layout the title replaced: it placed the pool again, or freed the
@@ -469,7 +476,7 @@ mod replaced_tests {
 
     /// A state with a layout per (range, placement); no heaps.
     fn laid_out(layouts: &[((usize, usize), u64)]) -> State {
-        let layout = |&(range, placement): &_| Layout { range, placement, heaps: Vec::new(), places: HashMap::new() };
+        let layout = |&(range, placement): &_| Layout { range, placement, heaps: Vec::new(), places: HashMap::new(), apart: Default::default() };
         State { layouts: layouts.iter().map(layout).collect(), ..Default::default() }
     }
 
@@ -575,9 +582,14 @@ fn same(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
         == (b.Dimension, b.Width, b.Height, b.DepthOrArraySize, b.MipLevels, b.Format, b.SampleDesc.Count, b.SampleDesc.Quality, b.Flags)
 }
 
+/// Whether the pool's host copies share memory on this card.
+fn shared() -> bool {
+    crate::cardmem::share_pool() || crate::cardmem::share_apart()
+}
+
 fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
     let range = crate::regions::pool_range_of(address)?;
-    if !crate::cardmem::share_pool() {
+    if !shared() {
         return None;
     }
     let placement = crate::regions::pool_placements();
@@ -610,6 +622,9 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         }
     }
     let layout = s.layouts.iter().find(|l| l.range == range && l.placement == placement)?;
+    if layout.apart.contains(&address) {
+        return None;
+    }
     let Some(place) = layout.places.get(&address) else {
         COUNT[LATE].fetch_add(1, Relaxed);
         return None;
@@ -634,7 +649,7 @@ fn alias_tiled_asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let vram = crate::host::host().map_or(0, |h| h.adapter_memory());
-        let shared = crate::cardmem::share_pool();
+        let shared = shared();
         let asked = tiled_asked_in(std::env::var_os("CMAC_ALIAS_TILED").as_deref());
         let on = asked.unwrap_or_else(|| tiled_by_default(shared));
         tracing::info!(on, asked, shared, vram_mb = vram >> 20, "alias pool: laid out in tiles where the host can (CMAC_ALIAS_TILED; unset: whenever the pool is shared)");
@@ -834,6 +849,14 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
     let tiled = alias_tiled(alias_tiled_asked(), one_heap, tier);
+    // (Placed whole, copies of a card with more room would overlap others in part: not for a saving.)
+    if !tiled && !crate::cardmem::share_pool() {
+        tracing::info!("alias pool: not shared, as its copies cannot be laid out in tiles here");
+        return Err(Why::NoHeap);
+    }
+    let keep = apart::Apart::of(members.range(range.0..range.1).map(|(_, m)| &m.desc));
+    let mut apart = std::collections::HashSet::new();
+    let mut apart_bytes = 0u64;
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once (for the tiles).
@@ -866,6 +889,20 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
+        let own = keep.keeps(&m.desc);
+        if apart::listed() {
+            let d = &m.desc;
+            tracing::info!(
+                "pool member {address:#x}: {}x{}x{} {} mips format {} flags {:#x}, {} KB, {} pages, {}",
+                d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0, d.Flags.0, size >> 10, its.len(),
+                if own { "own memory" } else { "shared" },
+            );
+        }
+        if own {
+            apart.insert(address);
+            apart_bytes += size;
+            continue;
+        }
         for &page in &its {
             by_page.entry(page).or_default().push(ones.len());
         }
@@ -1061,6 +1098,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         heaps.push(heap);
     }
     let own: u64 = ones.iter().map(|o| o.size).sum();
+    if !apart.is_empty() {
+        tracing::info!(members = apart.len(), mb = apart_bytes >> 20, "alias pool: kept with memory of their own, as they are read late (Ray Reconstruction, raw reflections)");
+    }
     COUNT[LAID_OUT].fetch_add(1, Relaxed);
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
@@ -1102,7 +1142,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .enumerate()
         .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles }))
         .collect();
-    Ok(Layout { range, placement, heaps, places })
+    Ok(Layout { range, placement, heaps, places, apart })
 }
 
 /// `CMAC_ALIAS_PACK` (on; `0` or `off`: largest first alone, as before
