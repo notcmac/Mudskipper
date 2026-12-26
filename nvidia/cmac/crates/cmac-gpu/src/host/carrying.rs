@@ -359,6 +359,9 @@ pub(super) fn line(frames: f64) {
     // p11-s3 counter: which limit stopped the folds (event 801 and its line; AMD with
     // CMAC_AMD_W0_COUNTERS only, else nothing).
     crate::amd_speed::submission::carrier_limit::window(frames, lists != 0 && on());
+    // sc-barriers-06 counter: the title thread's pins scratch and stack barrier packets (event
+    // 856 and its line; AMD with CMAC_AMD_W0_COUNTERS only, else nothing).
+    crate::amd_speed::submission::thin_reuse::window(frames);
     if lists == 0 || !on() {
         return;
     }

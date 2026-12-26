@@ -28,5 +28,9 @@ pub mod submit_splits;
 /// `amd.w0.ecl_split`, `amd.w0.title_waits`).
 pub mod syncs;
 
+/// sc-barriers-06: the title thread's pins scratch and small barrier packets reused by
+/// `CMAC_AMD_THIN_REUSE` on AMD, and their counter (black-box 856, `amd.thin_reuse`).
+pub mod thin_reuse;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
