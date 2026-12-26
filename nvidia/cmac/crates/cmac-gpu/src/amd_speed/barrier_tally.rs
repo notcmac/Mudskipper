@@ -22,8 +22,12 @@
 //!
 //! p10-s3 ([`class`]): a barrier class on the `CMAC_CARD_TIMES` costs line, sampled marks around
 //! the layer's `Barrier` calls; diagnostics build only; the black box's `barrier_class` (794).
+//!
+//! sc-gpu-18 ([`twin_narrow`], `CMAC_AMD_TWIN_GLOBAL_NARROW`): the twin global narrowed from any
+//! access to the twin's own accesses; the black box's `twin_global_narrow` (795).
 
 pub mod class;
+pub mod twin_narrow;
 
 use super::w0::{self, Counter};
 
@@ -139,6 +143,7 @@ impl Counts {
 /// The 5 s window of `crate::barriers::tally::line` (`frames` its frames, not 0): the line and
 /// the event. Nothing while the counters are off.
 pub(crate) fn window(frames: u64) {
+    twin_narrow::window(frames);
     if !on() {
         return;
     }

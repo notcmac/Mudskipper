@@ -1014,6 +1014,10 @@ pub(crate) struct Read {
     /// taken from texture entries with a twin (kept only while counted).
     count: bool,
     twin_globals: Vec<usize>,
+    /// sc-gpu-18, `CMAC_AMD_TWIN_GLOBAL_NARROW` (AMD only, off by default): the globals in
+    /// `twin_globals` that [`Read::host_access`] would give any access are narrowed to the twin's
+    /// own accesses instead (`crate::amd_speed::barrier_tally::twin_narrow`).
+    narrow: bool,
     // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: the entries given zeros (CMAC_DISCARD_ZEROS)
     // (2026-12-12, round 8).
     /// The places in `textures` of the entries whose texture is
@@ -1056,6 +1060,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.refused = 0;
     read.copy_widened = [0; 2];
     read.count = crate::amd_speed::barrier_tally::on();
+    read.narrow = crate::amd_speed::barrier_tally::twin_narrow::on();
     read.twin_globals.clear();
     read.zeroed.clear();
     read.copied.clear();
@@ -1182,14 +1187,29 @@ impl Read {
     fn host_access(&mut self) {
         // (sc-barriers-15: of the rewritten globals, those taken from texture entries with a twin,
         // counted only.)
+        // (sc-gpu-18, `CMAC_AMD_TWIN_GLOBAL_NARROW`, AMD only: such a global taken from a texture
+        // entry with a twin is narrowed to the twin's accesses in place of any access.)
         let mut twin = 0u32;
+        let mut twin_common = 0u32;
+        let mut narrowed = 0u32;
         for (i, g) in self.kept.iter_mut().enumerate() {
             if !g.global_takes() {
+                let is_twin = (self.count || self.narrow) && self.twin_globals.contains(&i);
+                if self.narrow && is_twin {
+                    if let Some((sync, access)) = crate::amd_speed::barrier_tally::twin_narrow::narrow(g.sync) {
+                        g.sync = sync;
+                        g.access = access;
+                        narrowed += 1;
+                        continue;
+                    }
+                }
                 g.access = [ACCESS_COMMON, ACCESS_COMMON];
                 self.any_access += 1;
-                twin += u32::from(self.count && self.twin_globals.contains(&i));
+                twin += u32::from(self.count && is_twin);
+                twin_common += u32::from(is_twin);
             }
         }
+        crate::amd_speed::barrier_tally::twin_narrow::note(self.narrow, twin_common, narrowed);
         crate::amd_speed::barrier_tally::any_access(self.count, u64::from(twin), u64::from(self.any_access - twin));
         #[cfg(feature = "diagnostics")]
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
@@ -1283,7 +1303,7 @@ impl Read {
             // global barrier cannot express a depth-to-colour layout change.
             let at_global = self.kept.len();
             self.take(Global { sync: r.sync, access: r.access });
-            if self.count && self.kept.len() > at_global {
+            if (self.count || self.narrow) && self.kept.len() > at_global {
                 self.twin_globals.push(at_global);
             }
             let [from, to] = r.layout;
@@ -4076,6 +4096,54 @@ mod tests {
             self::read(0, std::ptr::null(), &mut r);
             assert!(!r.count);
             assert_eq!(r.kept, vec![FULL]);
+        });
+    }
+
+    /// sc-gpu-18: off (unset, or any card but AMD's) the twin globals are given any access as
+    /// before; on, only twin globals D3D12 takes no global of are narrowed, buffer globals stay.
+    #[test]
+    fn twin_global_narrow_off_leaves_the_globals_and_on_narrows_twins_only() {
+        let globals = [
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_COMPUTE_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS] },
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_ALL], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] },
+        ];
+        let run = |narrow: bool| {
+            let mut r = Read { narrow, ..Default::default() };
+            for (n, g) in globals.into_iter().enumerate() {
+                let at = r.kept.len();
+                r.take(g);
+                // The first and third come from texture entries with a twin; the second a buffer's.
+                if n != 1 && (r.count || r.narrow) && r.kept.len() > at {
+                    r.twin_globals.push(at);
+                }
+            }
+            r.host_access();
+            (r.kept, r.any_access)
+        };
+        let off = run(false);
+        assert_eq!(off.1, 2);
+        assert_eq!(off.0[0], Global { sync: globals[0].sync, access: [ACCESS_COMMON, ACCESS_COMMON] });
+        assert_eq!(off.0[1], Global { sync: globals[1].sync, access: [ACCESS_COMMON, ACCESS_COMMON] });
+        assert_eq!(off.0[2], globals[2]);
+        let on = run(true);
+        assert_eq!(on.1, 1);
+        let copies = ACCESS_COPY_SOURCE | ACCESS_COPY_DEST;
+        assert_eq!(
+            on.0[0],
+            Global {
+                sync: [SYNC_DEPTH_STENCIL | SYNC_COPY, SYNC_COMPUTE_SHADING | SYNC_COPY],
+                access: [copies, ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE | copies],
+            }
+        );
+        assert!(on.0[0].global_takes());
+        assert_eq!(on.0[1], off.0[1]);
+        assert_eq!(on.0[2], off.0[2]);
+        // Off an AMD card a read call never narrows, whatever is set.
+        crate::amd_speed::test_card(false, || {
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.narrow);
         });
     }
 
