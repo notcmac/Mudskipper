@@ -7,6 +7,9 @@
 //! - 841 `amd.fill_sample_off` (sc-diagnostics-04): the frame heaps' 1-in-64 fill sample is off.
 //!   aux = 0; p = [frame-heap fills held for a close and not counted (total), lists that held
 //!   them (total), 0, 0]. Recorded at the first list and then at each power of two of the fills.
+//! - 842 `amd.released_sweep` (sc-streaming-21): one heap's sparse pass over released targets.
+//!   aux = 0; p = [slots asked under their lock, slots skipped by their bit, microseconds, slots
+//!   made null]. Recorded every pass (every 2 s at most, once a heap); logged at powers of two.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -56,6 +59,52 @@ pub(crate) fn fills_not_counted(n: u64) {
             "frame fills sampling: off (fills {now} not counted; CMAC_AMD_FILL_SAMPLE_OFF, said at powers of two)"
         );
         super::event(FILL_SAMPLE_OFF_CODE, 0, [now, lists, 0, 0]);
+    }
+}
+
+/// sc-streaming-21's black-box code: `amd.released_sweep`.
+pub const RELEASED_SWEEP_CODE: u16 = 842;
+
+/// sc-streaming-21 (2026-12-26): `CMAC_AMD_SPARSE_SWEEP` on an AMD card makes the pass over
+/// released render targets (`crate::descriptor::host::HostHeap::unmake_released`, on the
+/// released-slots thread every 2 s at most) skip, with no lock, every title slot whose bit says it
+/// keeps nothing, as `CMAC_REV5=sweep` does; the full pass takes each slot's lock to find that
+/// out. A slot with nothing kept shows no released target, so the same slots are made null (unit
+/// test `the_sparse_sweep_meets_the_slots_the_full_sweep_meets`) and the picture does not change.
+/// Off by default and on every other card: the full pass, as before.
+pub static SPARSE_SWEEP: super::Switch = super::Switch::new("CMAC_AMD_SPARSE_SWEEP");
+
+/// What one heap's pass over released targets asked: slots asked under their lock, and slots
+/// skipped by their bit with no lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SweepAsked {
+    pub locked: u64,
+    pub skipped: u64,
+}
+
+/// With [`SPARSE_SWEEP`] on: heaps' passes over released targets so far.
+static SWEEPS: AtomicU64 = AtomicU64::new(0);
+
+/// With [`SPARSE_SWEEP`] on, after one heap's pass over released targets: what it asked, how many
+/// slots it made null, how long it took. A black-box event each pass (code 842
+/// `amd.released_sweep`, p = [slots locked, slots skipped, microseconds, slots made null]), and
+/// the log line "released sweep: slots locked N, skipped M, T ms" at the first pass and at each
+/// power of two of the passes.
+pub(crate) fn released_sweep(asked: SweepAsked, nulled: u32, took: std::time::Duration) {
+    let passes = SWEEPS.fetch_add(1, Relaxed) + 1;
+    let micros = took.as_micros().min(u128::from(u64::MAX)) as u64;
+    super::event(RELEASED_SWEEP_CODE, 0, [asked.locked, asked.skipped, micros, u64::from(nulled)]);
+    if passes.is_power_of_two() {
+        let ms = micros as f64 / 1000.0;
+        tracing::info!(
+            locked = asked.locked,
+            skipped = asked.skipped,
+            nulled,
+            passes,
+            "released sweep: slots locked {}, skipped {}, {ms:.3} ms (CMAC_AMD_SPARSE_SWEEP, said at powers of two)",
+            asked.locked,
+            asked.skipped
+        );
     }
 }
 
@@ -109,5 +158,26 @@ mod tests {
         assert!(passed_power_of_two(7, 9));
         assert!(passed_power_of_two(9, 40));
         assert!(!passed_power_of_two(40, 40));
+    }
+
+    /// sc-streaming-21: unset, or on another card than AMD's, the pass over released targets is
+    /// the full one it was (`descriptor::host` tests the slots met are the same either way).
+    #[test]
+    fn the_sparse_sweep_is_off_unset_and_on_another_card() {
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                // Never set in the tests.
+                assert!(!SPARSE_SWEEP.on());
+            });
+        }
+        assert!(!crate::amd_speed::on_for(true, false), "set, on another card: the full pass");
+        assert_eq!(SPARSE_SWEEP.name(), "CMAC_AMD_SPARSE_SWEEP");
+        assert!(crate::amd_speed::plan_code(RELEASED_SWEEP_CODE));
+        assert_ne!(RELEASED_SWEEP_CODE, FILL_SAMPLE_OFF_CODE);
+        assert_eq!(
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(RELEASED_SWEEP_CODE),
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(841),
+            "the lane's own range"
+        );
     }
 }

@@ -222,6 +222,31 @@ impl<T> KeptSlots<T> {
     }
 }
 
+/// The pass over released targets ([`HostHeap::unmake_released`]) over `kept`'s slots below
+/// `end`: `each` for every slot `shows` says yes to. `sparse`: a slot whose bit says it keeps
+/// nothing is skipped with no lock ([`KeptSlots::keeps`]); `shows` would have said no of it under
+/// its lock. How many slots were asked under their lock and how many were skipped.
+fn sweep_released<T>(
+    kept: &KeptSlots<T>,
+    end: usize,
+    sparse: bool,
+    shows: impl Fn(usize) -> bool,
+    mut each: impl FnMut(usize),
+) -> crate::amd_speed::descriptors::SweepAsked {
+    let mut asked = crate::amd_speed::descriptors::SweepAsked::default();
+    for index in 0..end {
+        if sparse && !kept.keeps(index) {
+            asked.skipped += 1;
+            continue;
+        }
+        asked.locked += 1;
+        if shows(index) {
+            each(index);
+        }
+    }
+    asked
+}
+
 impl<T: Clone> KeptSlots<T> {
     #[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
     fn get_cloned(&self, index: usize) -> Option<T> {
@@ -2077,15 +2102,16 @@ impl HostHeap {
         // 2026-12-15: skip empty standing slots using the existing release/acquire bits.
         // Both pointer checks under lock are retained. The candidate must be an
         // already released render target, never a texture selected by age alone.
-        let sparse = crate::rev5::sweep();
-        for index in 0..(self.count as usize).min(self.kept.len()) {
-            if (sparse && !self.kept.keeps(index)) || !shows(index) {
-                continue;
-            }
+        // (sc-streaming-21, 2026-12-26: also on an AMD card with CMAC_AMD_SPARSE_SWEEP.)
+        let ours = crate::amd_speed::descriptors::SPARSE_SWEEP.on();
+        let sparse = crate::rev5::sweep() || ours;
+        let started = ours.then(std::time::Instant::now);
+        let end = (self.count as usize).min(self.kept.len());
+        let asked = sweep_released(&self.kept, end, sparse, &shows, |index| {
             let _stripe =
                 self.made_locks[self.stripes.at(index as u32)].0.lock().unwrap_or_else(|e| e.into_inner());
             if !shows(index) {
-                continue;
+                return;
             }
             self.unmake(index as u32);
             // A slot not counted made keeps what it shows past `unmake` (larp-amd 5c926aa).
@@ -2094,6 +2120,9 @@ impl HostHeap {
                 self.keep(index as u32, None);
             }
             n += 1;
+        });
+        if let Some(started) = started {
+            crate::amd_speed::descriptors::released_sweep(asked, n, started.elapsed());
         }
         n
     }
@@ -7120,6 +7149,37 @@ mod tests {
         // Emptied, as the pass leaves it.
         assert_eq!(kept.take(1), Some(8));
         assert!(!kept.holds(1, |_| true));
+    }
+
+    /// sc-streaming-21: the sparse pass (`CMAC_AMD_SPARSE_SWEEP` on an AMD card, or
+    /// `CMAC_REV5=sweep`) meets the very slots the full pass meets, and asks only the kept slots
+    /// under their lock; the full pass (the switch off, every other card) asks every slot, as
+    /// before.
+    #[test]
+    fn the_sparse_sweep_meets_the_slots_the_full_sweep_meets() {
+        let kept = KeptSlots::<u32>::new(300);
+        for (index, value) in [(0, 7), (3, 9), (63, 7), (64, 1), (65, 7), (128, 2), (200, 9), (299, 7)] {
+            kept.replace(index, Some(value));
+        }
+        // Kept, then given back: its bit is clear again.
+        kept.replace(150, Some(7));
+        kept.take(150);
+        let gone: std::collections::HashSet<u32> = [7, 9].into_iter().collect();
+        let shows = |index: usize| kept.holds(index, |held| gone.contains(held));
+        let pass = |sparse: bool, end: usize| {
+            let mut met = Vec::new();
+            let asked = sweep_released(&kept, end, sparse, shows, |index| met.push(index));
+            (met, asked)
+        };
+        for end in [0, 1, 64, 66, 300] {
+            let (full, full_asked) = pass(false, end);
+            let (sparse, sparse_asked) = pass(true, end);
+            assert_eq!(full, sparse, "end {end}");
+            assert_eq!((full_asked.locked, full_asked.skipped), (end as u64, 0), "the full pass asks every slot");
+            let kept_below = (0..end).filter(|&i| kept.keeps(i)).count() as u64;
+            assert_eq!((sparse_asked.locked, sparse_asked.skipped), (kept_below, end as u64 - kept_below));
+        }
+        assert_eq!(pass(true, 300).0, vec![0, 3, 63, 65, 200, 299]);
     }
 
     /// Only a sampler's records are taken for one in a heap of views.
