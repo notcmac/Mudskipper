@@ -12,6 +12,10 @@
 //!   `jobsleep`) lets the one watching sleeper of each pool look at the queues again after 1 ms.
 //!   [`JOB_WATCH_MS`] on an AMD card sets that watch to 1..=16 ms (to try 2 and 4); unset, or on
 //!   another card, the watch stays the app's 1 ms. Unset, nothing is logged or recorded.
+//! - sc-everything-12 (2026-12-26): [`PEEK_DIRECT`]. The title cheats' peeks (cmac-hle
+//!   `title_cheats::peek`) went through `ReadProcessMemory` into a new `Vec` each, a few a frame
+//!   on the update thread. On an AMD card the fixed image globals are loaded directly and the rest
+//!   read into the stack; [`peek_frame`] logs the counts (`CMAC_AMD_W0_COUNTERS`, event 972).
 
 /// sc-diagnostics-08's switch: the black box's exit flush leaves an unused slot coalescer unmade.
 pub const EXIT_SLOTS: &str = "CMAC_AMD_BB_EXIT_SLOTS";
@@ -107,6 +111,53 @@ pub fn job_watch_ms(stock: u32) -> u32 {
     ms
 }
 
+/// sc-everything-12's switch: the title cheats' peeks load the image's fixed globals directly and
+/// read the rest into the stack (cmac-hle `title_cheats::peek_direct`), AMD cards only.
+pub const PEEK_DIRECT: &str = "CMAC_AMD_PEEK_DIRECT";
+
+/// Black-box code 972 `RegistryPeekDirect` (`amd.peek_direct`): the title cheats' peeks over the
+/// last [`PEEK_EVERY`] updates, with `CMAC_AMD_W0_COUNTERS` on. aux: 1 [`PEEK_DIRECT`] is on, 0
+/// off; p0 direct loads, p1 system calls (`ReadProcessMemory`), p2 updates, p3 the fixed globals
+/// loaded directly now (0..=4).
+pub const EV_PEEK_DIRECT: u16 = 972;
+
+/// The updates between two of [`peek_frame`]'s lines.
+pub const PEEK_EVERY: u64 = 1_800;
+
+/// The title cheats' peeks loaded directly from the image (counted only while `w0::on()`).
+pub static PEEK_DIRECT_LOADS: super::w0::Counter = super::w0::Counter::new();
+/// The title cheats' peeks through `ReadProcessMemory` (counted only while `w0::on()`), both
+/// switch states, so off and on compare.
+pub static PEEK_SYSCALLS: super::w0::Counter = super::w0::Counter::new();
+static PEEK_FRAMES: super::w0::Counter = super::w0::Counter::new();
+
+/// The line's numbers (pure): a frame's direct loads and system calls, `None` without updates.
+pub fn peek_rates(direct: u64, syscalls: u64, frames: u64) -> Option<(f64, f64)> {
+    (frames > 0).then(|| (direct as f64 / frames as f64, syscalls as f64 / frames as f64))
+}
+
+/// One update of the title cheats (cmac-hle `title_cheats::update_point`), called only while
+/// `w0::on()`: every [`PEEK_EVERY`] updates logs `title peeks: direct D, syscalls S a frame` and
+/// records event 972. `on` the switch, `proven` the globals loaded directly now.
+pub fn peek_frame(on: bool, proven: u64) {
+    PEEK_FRAMES.add(1);
+    if PEEK_FRAMES.get() < PEEK_EVERY {
+        return;
+    }
+    let (frames, direct, syscalls) = (PEEK_FRAMES.take(), PEEK_DIRECT_LOADS.take(), PEEK_SYSCALLS.take());
+    let Some((d, s)) = peek_rates(direct, syscalls, frames) else { return };
+    tracing::info!(
+        on,
+        frames,
+        direct,
+        syscalls,
+        proven,
+        "amd.peek_direct: title peeks: direct {d:.2}, syscalls {s:.2} a frame ({PEEK_DIRECT} {})",
+        if on { "on" } else { "off" }
+    );
+    super::event(EV_PEEK_DIRECT, u16::from(on), [direct, syscalls, frames, proven]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -161,5 +212,21 @@ mod tests {
         assert_eq!(super::super::test_card(true, || job_watch_ms(1)), 1);
         assert!(super::super::plan_code(EV_JOB_WATCH));
         assert_ne!(EV_JOB_WATCH, EV_EXIT_SLOTS);
+    }
+
+    #[test]
+    fn peek_counters_count_nothing_off() {
+        // Not an AMD card: the switch is off whatever is asked.
+        assert!(!super::super::on_for(true, false));
+        // The counters are off in the tests (unset): nothing counted, no line.
+        assert!(!super::super::w0::on());
+        PEEK_SYSCALLS.add(5);
+        PEEK_DIRECT_LOADS.add(5);
+        assert_eq!((PEEK_SYSCALLS.get(), PEEK_DIRECT_LOADS.get()), (0, 0));
+        assert_eq!(peek_rates(0, 0, 0), None);
+        assert_eq!(peek_rates(1_800, 3_600, 1_800), Some((1.0, 2.0)));
+        assert!(super::super::plan_code(EV_PEEK_DIRECT));
+        assert!(![EV_EXIT_SLOTS, EV_JOB_WATCH].contains(&EV_PEEK_DIRECT));
+        assert!(PEEK_DIRECT.starts_with(super::super::PREFIX));
     }
 }
