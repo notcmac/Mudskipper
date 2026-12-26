@@ -340,6 +340,13 @@ struct Name {
     first: u32,
 }
 
+impl Name {
+    /// As words, for the speed plan's kept-store counters (`crate::amd_speed::mips`, p17-a1).
+    fn words(self) -> crate::amd_speed::mips::Name {
+        [self.path, self.index, self.first]
+    }
+}
+
 /// With [`kept_check`]: a hash of the detiled bytes of each (level, slice)
 /// piece of a texture, with the kind and `shifted` of the handle whose read
 /// brought it.
@@ -2143,6 +2150,7 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             self.trimmed.asked(name);
             return None;
         };
@@ -2152,6 +2160,7 @@ impl Store {
                 format!("{name:?} (texinfo {texinfo:#x}) asked for with description {key:x?}; the store's is of {other:x?}")
             });
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             return None;
         }
         // (Nor one a drain left a copy out of: counted whole when it entered,
@@ -2160,6 +2169,7 @@ impl Store {
         // 2026-12-22.)
         if s.hosted.unmade() || s.hosted.left_out() {
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             return None;
         }
         if s.users == 0 {
@@ -2189,6 +2199,7 @@ impl Store {
             add(SUPERSEDED, 1);
         }
         let back = self.trimmed.made(name);
+        crate::amd_speed::mips::entered(name.words());
         self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, kept_at: 0, back, hashes });
         true
     }
@@ -2269,7 +2280,7 @@ impl Store {
         let Some(holes) = free_block_bytes(credits_holes(dedicated), crate::texheap::bytes) else { return };
         let mut free = holes + going;
         while free < asked {
-            let Some(bytes) = self.drop_oldest(frame) else { break };
+            let Some(bytes) = self.drop_oldest(frame, crate::amd_speed::mips::Cause::Budget) else { break };
             free += bytes;
         }
     }
@@ -2279,23 +2290,26 @@ impl Store {
     fn trim_to_limit(&mut self, frame: u64) {
         let Some(limit) = self.limit else { return };
         while self.kept_bytes > limit {
-            if self.drop_oldest(frame).is_none() {
+            if self.drop_oldest(frame, crate::amd_speed::mips::Cause::Limit).is_none() {
                 break;
             }
         }
     }
 
-    /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
-    fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
+    /// The least recently kept texture leaves the store for `cause`
+    /// (counted): its bytes, none with nothing kept.
+    fn drop_oldest(&mut self, frame: u64, cause: crate::amd_speed::mips::Cause) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
-        self.leave(name, frame).map(|s| s.bytes)
+        self.leave(name, frame, cause).map(|s| s.bytes)
     }
 
     /// Kept texture `name`, out of [`Store::kept`] already, leaves the store
     /// (counted). (Out of [`Store::drop_oldest`] for `trimmed.rs`, 2026-12-22.)
-    fn leave(&mut self, name: Name, frame: u64) -> Option<Stored> {
+    /// `cause` is for the speed plan's split of the drops (p17-a1; counted
+    /// only with `CMAC_AMD_W0_COUNTERS` on an AMD card).
+    fn leave(&mut self, name: Name, frame: u64, cause: crate::amd_speed::mips::Cause) -> Option<Stored> {
         let s = self.by_name.remove(&name)?;
+        crate::amd_speed::mips::dropped(cause, name.words(), s.bytes);
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
         add(DROPPED, 1);
