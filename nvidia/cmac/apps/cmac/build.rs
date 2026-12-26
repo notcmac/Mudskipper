@@ -750,6 +750,14 @@ fn replacements() {
         .chain((lean && uses_layout).then(|| {
             (out.join(shader_sources::AMD_LEAN_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LEAN_DEFINE))
         }))
+        // 2026-12-25. 6d7f once more with its AMD register step (`CMAC_AMD_REGS_6D7F`), into
+        // `amd-regs-6d7f/` and its `heap-2097152/`: only an AMD card with the switch on reads them.
+        .chain((name == shader_sources::AMD_REGS_6D7F).then(|| {
+            (out.join(shader_sources::AMD_REGS_6D7F_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
+        }))
+        .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_REGS_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
+        }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
             (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))

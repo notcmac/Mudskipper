@@ -113,6 +113,19 @@ pub(crate) const LEAN_DEFINE: &str = "CMAC_AMD_LEAN";
 /// in scalar registers: 6f225b641c5b0708 210 -> 192 VGPRs, 3 -> 4 waves a SIMD
 /// (RGA gfx1100). Its own build has no other form (no wide heap, `-Od`, atlas).
 pub(crate) const AMD_LEAN: [&str; 1] = ["6f225b641c5b0708.compute"];
+/// The folder (under `target/shader-replace`) of the AMD register-step build of
+/// `6d7fe7745ab9c6d8` (2026-12-25, cut plan X8 / L-K9: `CMAC_AMD_REGS_6D7F`),
+/// with its own `heap-2097152/`: read only on an AMD card with the switch on,
+/// in place of the program's own build (`cmac-gpu` `shader_replace`). The source
+/// gives two sites' shared hit fields their miss values after the query, not
+/// before it: the same values, 123 -> 113 VGPRs on gfx1100.
+pub(crate) const AMD_REGS_6D7F_DIR: &str = "amd-regs-6d7f";
+
+/// The define of that build ([`AMD_REGS_6D7F_DIR`]).
+pub(crate) const AMD_REGS_6D7F_DEFINE: &str = "CMAC_AMD_REGS_6D7F";
+
+/// The replacement built into [`AMD_REGS_6D7F_DIR`].
+pub(crate) const AMD_REGS_6D7F: &str = "6d7fe7745ab9c6d8.compute";
 
 /// `text` with every [`NOINLINE`] left out (a comment in its place, so the
 /// lines stay where they were), and how many there were. Ported from

@@ -483,3 +483,20 @@ fn the_build_writes_the_lds_trimmed_builds_beside_the_packed_ones() {
         }
     }
 }
+
+// 2026-12-25. The build wrote 6d7f's register-step builds (`shader_sources::AMD_REGS_6D7F_DIR`),
+// both heaps, other bytes than the program's own; the source has the step only behind its define.
+#[test]
+fn the_build_writes_6d7f_s_register_step_builds_beside_its_own() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = shader_sources::AMD_REGS_6D7F;
+    let text = std::fs::read_to_string(root.join("shaders/replace").join(format!("{name}.hlsl"))).unwrap();
+    assert!(text.contains(&format!("#ifdef {}", shader_sources::AMD_REGS_6D7F_DEFINE)));
+    let out = root.join("target/shader-replace");
+    for heap in ["", "heap-2097152"] {
+        let own = std::fs::read(out.join(heap).join(format!("{name}.dxil"))).unwrap();
+        let regs = std::fs::read(out.join(shader_sources::AMD_REGS_6D7F_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(regs.starts_with(b"DXBC"), "{heap}");
+        assert_ne!(regs, own, "{heap}");
+    }
+}
