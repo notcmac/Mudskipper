@@ -4804,6 +4804,14 @@ fn texture_at_cached(address: u64, key: [u32; 14], frame: u64) -> Option<This> {
             cache.entries.remove(&(address, key));
             return None;
         }
+        // Only a texture in use (touched this frame or, with ages in frames, the last) is
+        // handed out without the table's lock: the sweep lets go of one only past 8 idle frames,
+        // so it cannot be letting this one go now. A colder one goes to the table, whose lock the
+        // sweep holds while it lets go (as with every switch off); the entry is kept.
+        let used = resource(this).host.last_used_frame.load(std::sync::atomic::Ordering::Relaxed);
+        if !cache_hit_in_use(used, frame, placed_age_in_time()) {
+            return None;
+        }
         Some(this)
     });
     if let Some(this) = hit {
@@ -4815,6 +4823,15 @@ fn texture_at_cached(address: u64, key: [u32; 14], frame: u64) -> Option<This> {
     let found = texture_at_table_at(address, &key, frame)?;
     SEEN.with(|s| s.borrow_mut().keep(epoch, address, key, found as usize));
     Some(found)
+}
+
+/// sc-memory-02: whether a cached placed texture last touched at frame `used` may be handed out
+/// at `frame` without the table's lock. Touched this frame (or later): yes. Touched the frame
+/// before: yes when ages are frames only (the sweep needs 8 idle frames at least), no with
+/// `CMAC_PLACED_AGE_IN_TIME` (one slow frame may meet the age in wall time). Older: no.
+fn cache_hit_in_use(used: u64, frame: u64, in_time: bool) -> bool {
+    const _: () = assert!(PLACED_UNMAPPED_IDLE_FRAMES > 2);
+    used >= frame || (!in_time && used.saturating_add(1) == frame)
 }
 
 /// What a found placed texture's lookup does to it: no longer remapped, counted when it was
@@ -5298,6 +5315,18 @@ mod texture_at_cache_tests {
         assert_eq!(lookups, 2);
     }
 
+    /// sc-memory-02 review fix: only a texture in use is a cache hit (no sweep can be letting
+    /// it go); a colder one goes to the table under its lock.
+    #[test]
+    fn texture_at_amd_cache_hits_only_textures_in_use() {
+        assert!(cache_hit_in_use(10, 10, false));
+        assert!(cache_hit_in_use(11, 10, true), "touched by a thread a frame ahead");
+        assert!(cache_hit_in_use(9, 10, false), "the frame before, ages in frames");
+        assert!(!cache_hit_in_use(9, 10, true), "the frame before, ages in time: the table");
+        assert!(!cache_hit_in_use(8, 10, false), "colder: the table");
+        assert!(!cache_hit_in_use(0, 300, false));
+    }
+
     /// sc-memory-02: the AMD cache's epoch and bound, as the old cache keeps them.
     #[test]
     fn texture_at_amd_cache_epoch_and_bound() {
@@ -5366,7 +5395,8 @@ mod texture_at_cache_tests {
         resource(this).host.remapped.store(true, Ordering::Relaxed);
         resource(this).host.unmapped.store(true, Ordering::Relaxed);
         let reused = PLACED_REUSED.load(Ordering::Relaxed);
-        let got = texture_at_cached(address, key, 9);
+        // (The same frame: a hit hands out only a texture in use, `cache_hit_in_use`.)
+        let got = texture_at_cached(address, key, 7);
         // (Another test's sweep may bump the epoch between the two calls: then it is a miss of
         // an empty table, and nothing is said about the hit.)
         if PLACED_EPOCH.load(Ordering::Acquire) == epoch {
@@ -5374,8 +5404,9 @@ mod texture_at_cache_tests {
             assert!(!resource(this).host.remapped.load(Ordering::Relaxed), "hit: no longer remapped");
             assert!(!resource(this).host.unmapped.load(Ordering::Relaxed));
             assert!(PLACED_REUSED.load(Ordering::Relaxed) > reused, "hit: reuse counted");
-            assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 9);
+            assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 7);
         }
+        // (A cold one goes to the table instead: `texture_at_amd_cache_hits_only_textures_in_use`.)
     }
 
     /// 2026-12-15: a reused address with a new descriptor must receive
