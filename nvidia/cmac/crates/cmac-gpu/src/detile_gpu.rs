@@ -310,6 +310,12 @@ fn pass() -> Option<&'static Pass> {
     .as_ref()
 }
 
+/// Whether the pass was made (none is made here): for the speed plan's CPU detile reasons
+/// (`crate::amd_speed::mips::declined`, p15-a1).
+pub(crate) fn pass_made() -> bool {
+    PASS.get().is_some_and(Option::is_some)
+}
+
 fn make_pass() -> windows::core::Result<Pass> {
     let host = crate::host::host().ok_or_else(windows::core::Error::empty)?;
     make_pass_for(&host.device)

@@ -26,6 +26,15 @@ use std::sync::Mutex;
 
 use super::w0;
 
+// p15-a1: the mip handles' lists and the CPU's detiles (its own module comment).
+// (`Host::mips_send`'s two calls wait on the registry's host.rs hook: until then only the detile
+// counts are called.)
+#[cfg_attr(not(test), allow(dead_code))]
+mod sends;
+#[allow(unused_imports)]
+pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
+pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
+
 /// `amd.w0.kept_drops`: the kept mip textures dropped since the start, by cause. Words: for the
 /// ceiling, for the budget, by age, all three. aux 0.
 pub const EV_KEPT_DROPS: u16 = 817;
@@ -200,6 +209,8 @@ fn minute_if(on: bool, line: &mut String) {
         super::event(code, aux, p);
     }
     t.last = t.now;
+    // p15-a1's fields and events, after the kept-drop fields.
+    sends::minute(line);
 }
 
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.

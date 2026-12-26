@@ -1608,19 +1608,28 @@ fn detile(
     // Rev 5 streamed uploads, 2026-12-15: retain diagnostics only for an
     // eligible GPU request that failed. Ordinary runs allocate no samples.
     let mut misses = Vec::new();
+    // The speed plan's CPU detile reasons (p15-a1; counted only with `CMAC_AMD_W0_COUNTERS` on an
+    // AMD card): `why` is set where a piece leaves for the CPU and read by nothing else.
+    use crate::amd_speed::mips::Why;
+    let w0_on = crate::amd_speed::w0::on();
     for (level, slice, sub, f, rows, row_bytes, n) in parts {
+        let mut why = Why::Declined;
         let source = (|| {
             if !gpu || cpu || hashes {
+                why = Why::not_asked(hashes, cpu);
                 return None;
             }
             let m = &layout.mips[(level - shift) as usize];
             if rows != m.height || row_bytes != u64::from(m.width) * u64::from(layout.desc.element_bytes) || f.Footprint.Depth != 1 {
+                why = Why::Shape;
                 return None;
             }
+            why = Why::Range;
             let (start, end) = place(layout, level - shift, slice);
             let start = usize::try_from(start.checked_sub(offset)?).ok()?;
             let end = usize::try_from(end.checked_sub(offset)?).ok()?;
             let source = bytes.get(start..end)?;
+            why = Why::Declined;
             let mut miss = None;
             let prepared = crate::detile_gpu::prepare(layout, level - shift, source, f, n, &mut miss);
             if let Some(mut miss) = miss {
@@ -1633,7 +1642,9 @@ fn detile(
             d.done.push((level, slice));
             add(count, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
             d.gpu.push(Op::GpuUpload { into: hosted.clone(), subresource: sub, prepared });
+            crate::amd_speed::mips::to_card(w0_on, n);
         } else {
+            crate::amd_speed::mips::to_cpu(w0_on, why, n, || crate::amd_speed::mips::declined(layout, level - shift));
             cpu_parts.push((level, slice, sub, f, rows, row_bytes, n));
         }
     }
@@ -1648,6 +1659,8 @@ fn detile(
         total += p.6;
     }
     let parts = cpu_parts;
+    // (p15-a1: the CPU's detile time, with the counters on alone.)
+    let cpu_began = crate::amd_speed::mips::cpu_began(w0_on);
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
         // 2026-12-15: distinguish failed CPU staging from zero conversion time.
         for (_, _, miss) in misses {
@@ -1742,6 +1755,7 @@ fn detile(
             }
         }
     }
+    crate::amd_speed::mips::cpu_took(cpu_began);
     // 2026-12-15: report attempted conversions and any skipped after an error.
     for (_, _, miss) in misses {
         miss.report();
