@@ -22,6 +22,13 @@
 //!   [`BLOCK_ORDER_BLOCKS`] on an AMD card only the listed blocks wait (default 0x01, 0x2b, 0x2f);
 //!   a wait for any other block returns at once and is counted as skipped. Out-of-order sets are
 //!   still counted for every block. Unset, or on another card, every block waits as today.
+//! - sc-diagnostics-05 + sc-streaming-26 (2026-12-26): [`before_online_detectors`] and
+//!   [`online_tick`]. The online detectors (`mudskipper_blackbox::detect::Online::feed`) run on
+//!   `mud-bb` before its disk sync, every 1 s tick that brought data. Step 1: with
+//!   `CMAC_AMD_W0_COUNTERS` (or [`ONLINE_SLOW`]) on an AMD card each pass is timed, and once a
+//!   minute the log says "online detectors: ticks N, mean X ms, max Y ms" and event 974 records
+//!   it. Step 2: [`ONLINE_SLOW`] runs the pass once in 5 s instead (same 30 s window, so the same
+//!   verdicts, up to 5 s later). Unset, or on another card, the pass is today's and untimed.
 
 /// sc-diagnostics-08's switch: the black box's exit flush leaves an unused slot coalescer unmade.
 pub const EXIT_SLOTS: &str = "CMAC_AMD_BB_EXIT_SLOTS";
@@ -275,6 +282,71 @@ pub fn block_order_minute_text(mask: u64, waited_us: u64, skipped: u64, skipped_
     )
 }
 
+/// sc-diagnostics-05's slow-down switch (also sc-streaming-26's): the online detectors run once
+/// in [`ONLINE_SLOW_EVERY_US`] instead of every tick, timed.
+pub const ONLINE_SLOW: &str = "CMAC_AMD_BB_ONLINE_SLOW";
+
+/// The spaced pass's spacing: 5 s (the window stays 30 s).
+pub const ONLINE_SLOW_EVERY_US: u64 = 5_000_000;
+
+/// Black-box code 974 `RegistryOnlineTick` (`bb.online_tick`): the online detectors' minute.
+/// aux: 1 spaced ([`ONLINE_SLOW`]) / 0 every tick; p0 passes timed, p1 mean µs, p2 max µs, p3
+/// ticks with data left for the next spaced pass.
+pub const EV_ONLINE_TICK: u16 = 974;
+
+/// What [`before_online_detectors`] sets (pure): `None` (today's, nothing set) unless the
+/// counters or the slow switch are on, which both need an AMD card.
+pub const fn online_plan(counters: bool, slow: bool) -> Option<mudskipper_blackbox::detect::OnlineSpeed> {
+    if !counters && !slow {
+        return None;
+    }
+    Some(mudskipper_blackbox::detect::OnlineSpeed { timer: true, every_us: if slow { ONLINE_SLOW_EVERY_US } else { 0 } })
+}
+
+/// The minute's line (pure).
+pub fn online_minute_text(c: &mudskipper_blackbox::detect::OnlineCost) -> String {
+    format!(
+        "online detectors: ticks {}, mean {:.3} ms, max {:.3} ms ({} left for the 5 s pass)",
+        c.ticks,
+        c.mean_us() as f64 / 1000.0,
+        c.max_us as f64 / 1000.0,
+        c.skipped
+    )
+}
+
+/// Just before the black box installs the online detectors (`crate::blackbox::start`): on an AMD
+/// card with `CMAC_AMD_W0_COUNTERS` or [`ONLINE_SLOW`], times the online pass (and spaces it,
+/// with the slow switch). Otherwise does nothing, so the pass is today's.
+pub fn before_online_detectors() {
+    let Some(speed) = online_plan(super::w0::on(), super::switch(ONLINE_SLOW)) else {
+        return;
+    };
+    mudskipper_blackbox::detect::set_online_speed(speed);
+    tracing::info!(every_us = speed.every_us, "online detectors: timed, the pass every {} s", if speed.every_us == 0 { 1 } else { speed.every_us / 1_000_000 });
+}
+
+/// On `mud-bb`'s tick (`crate::blackbox::tick`): once a minute, while the pass is timed, the
+/// minute's line and event 974. Untimed (the default, and every other card): one atomic load.
+pub fn online_tick(now_us: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SAID_AT: AtomicU64 = AtomicU64::new(0);
+    let speed = mudskipper_blackbox::detect::online_speed();
+    if !speed.timer {
+        return;
+    }
+    let minute = now_us / 60_000_000;
+    if minute <= SAID_AT.load(Relaxed) {
+        return;
+    }
+    SAID_AT.store(minute, Relaxed);
+    let c = mudskipper_blackbox::detect::take_online_cost();
+    if c.ticks == 0 && c.skipped == 0 {
+        return;
+    }
+    tracing::info!("{}", online_minute_text(&c));
+    super::event(EV_ONLINE_TICK, u16::from(speed.every_us != 0), [c.ticks, c.mean_us(), c.max_us, c.skipped]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -380,5 +452,28 @@ mod tests {
         assert!(super::super::plan_code(EV_PEEK_DIRECT));
         assert!(![EV_EXIT_SLOTS, EV_JOB_WATCH].contains(&EV_PEEK_DIRECT));
         assert!(PEEK_DIRECT.starts_with(super::super::PREFIX));
+    }
+
+    #[test]
+    fn the_online_detectors_stay_todays_unless_asked_on_an_amd_card() {
+        use mudskipper_blackbox::detect::{OnlineCost, OnlineSpeed, online_speed};
+        // Not an AMD card: neither the counters nor the slow switch can be on.
+        assert!(!super::super::on_for(true, false));
+        assert_eq!(online_plan(false, false), None);
+        // Unset in the tests, on both cards: nothing set, the pass is today's and untimed.
+        assert!(std::env::var_os(ONLINE_SLOW).is_none());
+        super::super::test_card(false, before_online_detectors);
+        super::super::test_card(true, before_online_detectors);
+        assert_eq!(online_speed(), OnlineSpeed::default());
+        online_tick(120_000_000);
+        // On (AMD only): the counters time every tick; the slow switch spaces the pass to 5 s.
+        assert_eq!(online_plan(true, false), Some(OnlineSpeed { timer: true, every_us: 0 }));
+        assert_eq!(online_plan(false, true), Some(OnlineSpeed { timer: true, every_us: 5_000_000 }));
+        assert_eq!(online_plan(true, true), Some(OnlineSpeed { timer: true, every_us: 5_000_000 }));
+        let c = OnlineCost { ticks: 12, skipped: 48, total_us: 3_000, max_us: 900 };
+        assert_eq!(online_minute_text(&c), "online detectors: ticks 12, mean 0.250 ms, max 0.900 ms (48 left for the 5 s pass)");
+        assert!(super::super::plan_code(EV_ONLINE_TICK));
+        assert!(![EV_EXIT_SLOTS, EV_JOB_WATCH, EV_PEEK_DIRECT, EV_BLOCK_ORDER_MASK].contains(&EV_ONLINE_TICK));
+        assert!(ONLINE_SLOW.starts_with(super::super::PREFIX));
     }
 }
