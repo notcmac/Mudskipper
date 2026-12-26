@@ -26,8 +26,17 @@
 //!   setter registry. aux = 1 with `CMAC_AMD_SETTER_STRIPES` on, 0 for the counters alone (W0);
 //!   p = [material sets, contended registry lock takes, binds that waited for their material's
 //!   setter, flips]. Recorded once a second at most while flips come; logged at powers of two.
+//! - 847 `amd.views_lock` (sc-streaming-09, [`views_lock`]): one second of the views' table lock.
+//!   aux = 1 with `CMAC_AMD_VIEWS_LOCKFREE` on, 0 for the metric alone (W0); p = [lock takes |
+//!   contended takes << 32, wait p99 ns | wait p99.9 ns << 32 (`pack_u32x2`), wait µs in all,
+//!   longest `forget` hold ns]. Recorded once a second at most while the lock is taken; logged
+//!   ("VIEWS lock: wait µs p99, forget hold max") at powers of two of those seconds.
+//! - 848 `amd.views_lockfree` (sc-streaming-09): the same second's lock-free reads, with
+//!   `CMAC_AMD_VIEWS_LOCKFREE` on only. aux = 0; p = [reads answered by the copy (a view), of
+//!   them no view (generation moved), reads sent to the lock, entries copied].
 
 pub mod setters;
+pub mod views_lock;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
