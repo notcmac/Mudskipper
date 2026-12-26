@@ -280,6 +280,8 @@ static RT_FRAMES: super::w0::Counter = super::w0::Counter::new();
 pub(crate) fn rt_post_frame() {
     // (p09-s3's window counts its frames with `CMAC_AMD_CLEAR_HINT` alone.)
     clear_hint::frame();
+    // (p04-a1's window counts its frames with `CMAC_AMD_TWIN_IN_SKIP` alone.)
+    twin_skip::frame();
     RT_FRAMES.add(1);
 }
 
@@ -290,6 +292,8 @@ pub(crate) fn rt_post_frame() {
 pub(crate) fn rt_post_window() {
     // (p09-s3: the clear hints' own 5 s window, with `CMAC_AMD_CLEAR_HINT` alone.)
     clear_hint::window();
+    // (p04-a1: the twin_in skip's own 5 s window, with `CMAC_AMD_TWIN_IN_SKIP` alone.)
+    twin_skip::window();
     if !super::w0::on() {
         return;
     }
@@ -336,6 +340,10 @@ pub(crate) mod census;
 
 // p09-s3 (+ p09-a2 part 1): the clear value a target is made with, `CMAC_AMD_CLEAR_HINT`, `clear_hint`.
 pub(crate) mod clear_hint;
+
+// p04-a1: the copy into a depth twin left out where the window has no use, `CMAC_AMD_TWIN_IN_SKIP`,
+// `twin_skip`.
+pub(crate) mod twin_skip;
 
 // p09-a0: the twin readers named, the layer's own readers among them.
 //
