@@ -1,6 +1,7 @@
 //! Cut plan X13 follow-up (2026-12-25): the title's occlusion queries on the host, by render
-//! phase, and one exact cut of their host segments. AMD cards alone (vendor 0x1002), each off
-//! unless asked; on any other card both are off whatever their value, and nothing here runs.
+//! phase, and one exact cut of their host segments. AMD cards alone (vendor 0x1002): the report
+//! off unless asked, the cut on unless turned off (its AMD default since 2026-12-26); on any other
+//! card both are off whatever their value, and nothing here runs.
 //!
 //! **What the host records per title query** (`crate::query`, read in code). At every title
 //! `BeginQuery`/`EndQuery` of the occlusion kind the host query open on the host list (a
@@ -29,7 +30,8 @@
 //!   phases are named (`crate::cardzones::phases_named`) and every report (about 5 s, [`report`])
 //!   logs one `amd query report` line per phase and one for the run, and gives the black box its
 //!   `amd_query_report` (1001) events (`aux` the phase; 256 the run's line).
-//! - `CMAC_AMD_QUERY_IDLE_KEEP=1`: at a title Begin or End that would end the open segment and
+//! - `CMAC_AMD_QUERY_IDLE_KEEP` (unset: on, the AMD default since 2026-12-26; `0`/`off` turns it
+//!   off, any value set is read as a switch): at a title Begin or End that would end the open segment and
 //!   begin another for the queries still open, the segment is kept open instead where nothing was
 //!   recorded into the host list since its `BeginQuery` ([`idle`]). Its count is given, when it
 //!   ends, to the title queries open then, as every segment's is.
@@ -62,17 +64,37 @@ fn parse(asked: bool, amd: bool) -> bool {
     asked && amd
 }
 
+/// The cut's switch as asked (2026-12-26, its AMD default): `value` its reading where it is set
+/// (cmac's switch words, `0`/`off` off), on where it is unset (`None`). [`parse`] keeps it off on
+/// any other card.
+fn keep_asked(value: Option<bool>) -> bool {
+    value.unwrap_or(true)
+}
+
+/// Whether this process takes the cut's AMD default (its switch unset; never in tests, so a test
+/// never reads the card or the environment for it).
+fn keep_from_default() -> bool {
+    !cfg!(test) && std::env::var_os(IDLE_KEEP).is_none()
+}
+
+/// The meta's and the start line's words for a switch: `on`/`off`, and where it is on by the AMD
+/// default (unset) that it is.
+fn switch_words(on: bool, default: bool) -> String {
+    crate::blackbox::by_default(if on { "on" } else { "off" }.to_owned(), on && default)
+}
+
+/// A switch read once: `asked` its value as asked (set or by its default, `default`).
 #[cold]
-fn switch_on(name: &str, what: &str) -> bool {
-    let asked = cmac_core::switch::on(name);
+fn switch_on(name: &str, what: &str, asked: bool, default: bool) -> bool {
     let on = parse(asked, asked && crate::hwinfo::amd_card());
     if on {
-        tracing::info!("amd queries: {what} ({name}, cut plan X13; AMD cards only)");
-    } else if asked {
+        let by = if default { ", the AMD default" } else { "" };
+        tracing::info!("amd queries: {what} ({name}, cut plan X13{by}; AMD cards only)");
+    } else if asked && !default {
         tracing::info!("amd queries: {name} is for AMD cards alone; off on this card");
     }
     if mudskipper_blackbox::running() {
-        mudskipper_blackbox::set_meta(&format!("query.{}", name.to_ascii_lowercase()), if on { "on" } else { "off" });
+        mudskipper_blackbox::set_meta(&format!("query.{}", name.to_ascii_lowercase()), &switch_words(on, default));
     }
     on
 }
@@ -90,18 +112,36 @@ pub(crate) fn on() -> bool {
 #[cold]
 #[inline(never)]
 fn on_init(state: &AtomicU8) -> bool {
-    let on = switch_on(REPORT, "the title's occlusion queries are counted by render phase (counts only)");
+    let on = switch_on(
+        REPORT,
+        "the title's occlusion queries are counted by render phase (counts only)",
+        cmac_core::switch::on(REPORT),
+        false,
+    );
     state.store(1 + u8::from(on), Relaxed);
     on
 }
 
-/// Whether the cut is on, read once.
+/// Whether the cut is on, and whether by the AMD default, read once.
+fn keep_state() -> (bool, bool) {
+    static ON: OnceLock<(bool, bool)> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let default = keep_from_default();
+        let value = if default { None } else { Some(cmac_core::switch::on(IDLE_KEEP)) };
+        let on = switch_on(
+            IDLE_KEEP,
+            "a query segment with nothing recorded in it yet is kept open across a title Begin or End",
+            keep_asked(value),
+            default,
+        );
+        (on, default)
+    })
+}
+
+/// Whether the cut is on, read once (on by default on an AMD card since 2026-12-26).
 #[inline]
 pub(crate) fn keep_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        switch_on(IDLE_KEEP, "a query segment with nothing recorded in it yet is kept open across a title Begin or End")
-    })
+    keep_state().0
 }
 
 /// Whether host lists count their commands for this module (the report's idle count, the cut).
@@ -344,7 +384,8 @@ pub(crate) fn report() {
     let bb = mudskipper_blackbox::running();
     if bb {
         mudskipper_blackbox::set_meta("query.cmac_amd_query_report", "on");
-        mudskipper_blackbox::set_meta("query.cmac_amd_query_idle_keep", if keep_on() { "on" } else { "off" });
+        let (keep, default) = keep_state();
+        mudskipper_blackbox::set_meta("query.cmac_amd_query_idle_keep", &switch_words(keep, default));
     }
     let mut kept = 0;
     for (phase, counts) in PHASES.iter().enumerate() {
@@ -383,6 +424,27 @@ mod tests {
         assert!(!parse(true, false));
         assert!(!parse(false, false));
         assert!(parse(true, true));
+    }
+
+    #[test]
+    fn the_cut_is_on_unset_on_amd_a_value_wins_and_no_other_card_takes_it() {
+        // Unset: the AMD default, on, on an AMD card alone.
+        assert!(parse(keep_asked(None), true));
+        assert!(!parse(keep_asked(None), false), "the default never reaches another card");
+        // A value set wins: `0`/`off` off, `1` on, on AMD; nothing on another card.
+        assert!(!parse(keep_asked(Some(false)), true));
+        assert!(parse(keep_asked(Some(true)), true));
+        assert!(!parse(keep_asked(Some(true)), false));
+        assert!(!parse(keep_asked(Some(false)), false));
+        assert!(!keep_from_default(), "tests never take the default: keep_on is off in them");
+        // The black box's words say where it came from the default, and only where it is on.
+        assert_eq!(
+            switch_words(true, true),
+            "on, the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+        );
+        assert_eq!(switch_words(true, false), "on");
+        assert_eq!(switch_words(false, true), "off", "another card: off, no default named");
+        assert_eq!(switch_words(false, false), "off");
     }
 
     #[test]

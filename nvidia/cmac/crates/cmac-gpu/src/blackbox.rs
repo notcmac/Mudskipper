@@ -652,7 +652,8 @@ fn list_words(name: &str, default: bool, value: Option<&str>) -> String {
 }
 
 /// `what`, and where the switch is unset (`default`) that its list is the AMD default.
-fn by_default(what: String, default: bool) -> String {
+/// (Also `crate::queryreport`'s `CMAC_AMD_QUERY_IDLE_KEEP`, 2026-12-26.)
+pub(crate) fn by_default(what: String, default: bool) -> String {
     if default { format!("{what}, the AMD default: {AMD_DEFAULT_WORDS}") } else { what }
 }
 
