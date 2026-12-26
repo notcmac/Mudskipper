@@ -1,0 +1,197 @@
+//! The AMD speed plan (2026-12-26, hook pass): what its lanes recorded in this run, from their
+//! named kinds (`schema::reserved_events::SPEED_PLAN`, every one AMD-only and recorded only with
+//! its lane's switch or `CMAC_AMD_W0_COUNTERS`). One info verdict lists the kinds by lane with
+//! their counts, so a flight's report shows which items were live; a warning comes with each sign
+//! the plan's Stage C judges treat as a stop:
+//! - p15-a3's card detile groups refused by the overlap check (`amd.detile_grouped`, must stay 0);
+//! - sc-barriers-20's shader cache entries found damaged (`amd.cache_nosync` aux 2);
+//! - sc-barriers-18's game saves that failed (`game.save_submit` aux bit 1);
+//! - sc-everything-14's core meter verdict, P cores over 90 % while E cores are under 40 %
+//!   (`amd.core_meter_verdict`; info: it measures, it changes nothing).
+//!
+//! Nothing recorded (every switch off, any other card): no verdict.
+
+use std::collections::BTreeMap;
+
+use super::{Severity, Verdict, View};
+use crate::schema::{EventKind, EventRec, reserved_events::speed_plan_lane};
+
+/// Whether `kind` is one of the speed plan's named kinds.
+fn is_speed_plan(kind: EventKind) -> bool {
+    speed_plan_lane(kind as u16).is_some() && kind.help().starts_with(" Speed plan ")
+}
+
+/// The verdicts: the summary, then the warnings.
+pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
+    let mut by_lane: BTreeMap<&'static str, BTreeMap<u16, (EventKind, u64)>> = BTreeMap::new();
+    let mut first: Option<&EventRec> = None;
+    let mut last: Option<&EventRec> = None;
+    for e in view.events {
+        let Some(kind) = e.kind().filter(|k| is_speed_plan(*k)) else { continue };
+        let Some(lane) = speed_plan_lane(e.kind) else { continue };
+        by_lane.entry(lane).or_default().entry(e.kind).or_insert((kind, 0)).1 += 1;
+        first = first.or(Some(e));
+        last = Some(e);
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let kinds: usize = by_lane.values().map(|k| k.len()).sum();
+    let mut v = Verdict::new(
+        Severity::Info,
+        format!("AMD speed plan: {kinds} kinds recorded by {} lanes", by_lane.len()),
+    );
+    v.what = by_lane
+        .iter()
+        .map(|(lane, kinds)| {
+            let list: Vec<String> = kinds.values().map(|(k, n)| format!("{} {n}", k.name())).collect();
+            format!("{}: {}", lane.trim_start_matches("speed plan: "), list.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    v.cause = "the speed plan's switches or CMAC_AMD_W0_COUNTERS were on (AMD cards only)".into();
+    v.confidence = 1.0;
+    v.frames = (u64::from(first.frame), u64::from(last.frame));
+    v.us = (first.us, last.us);
+    v.key = "speed:speed_plan".into();
+    out.push(v);
+
+    // p15-a3: groups refused by the overlap check (totals since the start: the last says it).
+    if let Some(e) = view.events_of(EventKind::MipsDetileGrouped).filter(|e| e.p[3] > 0).last() {
+        let mut v = Verdict::new(
+            Severity::Warning,
+            format!("card detile groups refused for overlapping pieces: {}", e.p[3]),
+        );
+        v.what = format!("{} pieces in {} groups, {} groups refused by the overlap check", e.p[1], e.p[0], e.p[3]);
+        v.cause = "pieces of one group shared an output range or a texture subresource (CMAC_AMD_DETILE_GROUP); \
+                   they were recorded alone, but the plan's judge needs 0"
+            .into();
+        v.confidence = 0.9;
+        v.frames = (u64::from(e.frame), u64::from(e.frame));
+        v.us = (e.us, e.us);
+        v.events.push(e.id);
+        v.next.push("keep CMAC_AMD_DETILE_GROUP off until the overlap is understood".into());
+        v.key = "speed:speed_plan:detile_overlap".into();
+        out.push(v);
+    }
+    // sc-barriers-20: a shader cache entry found damaged (aux 2).
+    let damaged: Vec<&EventRec> = view.events_of(EventKind::AmdCacheNosync).filter(|e| e.aux & 0x7fff == 2).collect();
+    if let (Some(a), Some(b)) = (damaged.first(), damaged.last()) {
+        let mut v = Verdict::new(
+            Severity::Warning,
+            format!("shader cache entries found damaged with CMAC_AMD_CACHE_NOSYNC: {}", b.p[2]),
+        );
+        v.what = format!("{} checks failed; entries found whole {}, damaged {}", damaged.len(), b.p[1], b.p[2]);
+        v.cause = "a cache entry written without a flush did not survive (an earlier run ended before the system wrote it)"
+            .into();
+        v.confidence = 0.8;
+        v.frames = (u64::from(a.frame), u64::from(b.frame));
+        v.us = (a.us, b.us);
+        v.events = damaged.iter().map(|e| e.id).take(8).collect();
+        v.next.push("damaged entries are made again; keep CMAC_AMD_CACHE_NOSYNC off if this repeats".into());
+        v.key = "speed:speed_plan:cache_damaged".into();
+        out.push(v);
+    }
+    // sc-barriers-18: a game save that failed (aux bit 1).
+    let failed: Vec<&EventRec> = view.events_of(EventKind::GameSaveSubmit).filter(|e| e.aux & 2 != 0).collect();
+    if let (Some(a), Some(b)) = (failed.first(), failed.last()) {
+        let mut v = Verdict::new(Severity::Warning, format!("game saves failed: {}", failed.len()));
+        v.what = format!(
+            "{} of {} recorded saves failed ({} of them written off the title's call)",
+            failed.len(),
+            view.events_of(EventKind::GameSaveSubmit).count(),
+            failed.iter().filter(|e| e.aux & 1 != 0).count()
+        );
+        v.cause = "the save's write returned an error".into();
+        v.confidence = 0.9;
+        v.frames = (u64::from(a.frame), u64::from(b.frame));
+        v.us = (a.us, b.us);
+        v.events = failed.iter().map(|e| e.id).take(8).collect();
+        v.next.push("compare with CMAC_AMD_SAVE_ASYNC off; read the log's game save lines".into());
+        v.key = "speed:speed_plan:save_failed".into();
+        out.push(v);
+    }
+    // sc-everything-14: the core meter's verdict.
+    if let Some(e) = view.events_of(EventKind::RegistryCoreMeterVerdict).last() {
+        let mut v = Verdict::new(
+            Severity::Info,
+            format!("P cores over 90 % while E cores under 40 %: {} of {} seconds", e.p[2], e.p[3]),
+        );
+        v.what = format!("last window: {} of {} seconds fired; run: {} of {} seconds", e.p[0], e.p[1], e.p[2], e.p[3]);
+        v.cause = "the title's busy threads sat on the P cores while the E cores idled (CMAC_AMD_CORE_METER measures only)"
+            .into();
+        v.confidence = 0.7;
+        v.frames = (u64::from(e.frame), u64::from(e.frame));
+        v.us = (e.us, e.us);
+        v.events.push(e.id);
+        v.key = "speed:speed_plan:core_meter".into();
+        out.push(v);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Source;
+    use super::*;
+
+    fn rec(id: u64, kind: EventKind, aux: u16, p: [u64; 4]) -> EventRec {
+        EventRec { id, us: id * 1000, frame: id as u32, kind: kind as u16, aux, p, ..Default::default() }
+    }
+
+    fn run(e: &[EventRec]) -> Vec<Verdict> {
+        speed_plan(&View { frames: &[], events: e, history: &[], source: Source::None, online: false })
+    }
+
+    #[test]
+    fn nothing_recorded_says_nothing() {
+        assert!(run(&[]).is_empty());
+        // Kinds outside the plan are not its.
+        assert!(run(&[rec(1, EventKind::Mark, 0, [0; 4])]).is_empty());
+    }
+
+    #[test]
+    fn the_summary_lists_kinds_by_lane() {
+        let e = [
+            rec(1, EventKind::RegistryOnlineTick, 0, [10, 50, 90, 0]),
+            rec(2, EventKind::RegistryOnlineTick, 0, [10, 50, 90, 0]),
+            rec(3, EventKind::RegistryCoreMeter, 2, [0, 0, 0, 0]),
+        ];
+        let v = run(&e);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Info);
+        assert_eq!(v[0].title, "AMD speed plan: 2 kinds recorded by 1 lanes");
+        assert!(v[0].what.contains("registry: bb.online_tick 2, amd.core_meter 1"), "{}", v[0].what);
+        assert_eq!(v[0].frames, (1, 3));
+    }
+
+    #[test]
+    fn the_stop_signs_warn() {
+        let e = [
+            rec(1, EventKind::MipsDetileGrouped, 0, [4, 12, 3, 0]),
+            rec(2, EventKind::MipsDetileGrouped, 0, [5, 15, 3, 1]),
+            rec(3, EventKind::AmdCacheNosync, 2, [300, 40, 1, 0]),
+            rec(4, EventKind::GameSaveSubmit, 1 | 2, [10, 20, 30, 0]),
+            rec(5, EventKind::GameSaveSubmit, 1, [10, 20, 30, 0]),
+            rec(6, EventKind::RegistryCoreMeterVerdict, 1, [5, 60, 9, 120]),
+        ];
+        let v = run(&e);
+        let keys: Vec<&str> = v.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "speed:speed_plan",
+                "speed:speed_plan:detile_overlap",
+                "speed:speed_plan:cache_damaged",
+                "speed:speed_plan:save_failed",
+                "speed:speed_plan:core_meter"
+            ]
+        );
+        assert_eq!(v[1].severity, Severity::Warning);
+        assert!(v[1].title.ends_with(": 1"), "{}", v[1].title);
+        assert!(v[3].what.starts_with("1 of 2 recorded saves failed"), "{}", v[3].what);
+        assert_eq!(v[4].severity, Severity::Info);
+        assert!(v[4].title.contains("9 of 120 seconds"), "{}", v[4].title);
+    }
+}

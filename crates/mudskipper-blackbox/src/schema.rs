@@ -810,8 +810,11 @@ pub mod reserved_events {
     /// The AMD speed plan's coding lanes (registry step 0, 2026-12-26;
     /// `research/speed-plan/exec/lanes.md` section 3): each records its own
     /// kinds with codes of its ranges alone (`cmac-gpu`'s `amd_speed::event`),
-    /// and the registry names them in [`super::EventKind`] at the end. The
-    /// registry's spares are given out on request.
+    /// and the registry names them in [`super::EventKind`] at the end (named at
+    /// the hook pass, 2026-12-26: every code a lane used, 704-978). The
+    /// registry's spares are given out on request: 712-713 the registry's own,
+    /// 714 pieces-host, 715-719 and 737 mips; 738-739, 758-759 and 933-939 are
+    /// still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -4849,6 +4852,498 @@ event_kinds! {
     /// 32); boundaries kept open by `CMAC_AMD_QUERY_IDLE_KEEP` ×10 (high 32) and the most slots a
     /// list (low 32); the frames (bit 63 the keep switch). Code 1001, of the experiments' range.
     AmdQueryReport = 1001, "amd_query_report", ["begins_ends_x10", "segments_idle_x10", "by_draws_x10", "inside_draws_x10"];
+    // -- The AMD speed plan's lane kinds (registry step 0 ranges, `reserved_events::SPEED_PLAN`),
+    // named at the hook pass (2026-12-26); the codes are the lanes' own (`cmac-gpu`'s
+    // `amd_speed::<lane>`). Every one is recorded on an AMD card only, under its lane's switch or
+    // `CMAC_AMD_W0_COUNTERS`; `pack_u32x2(a, b)` puts `a` low; "×10" = ×10 a frame. --
+    /// Speed plan translator-pipeline sc-gpu-23 (`CMAC_AMD_WAVE32_RETRY_FILTER`): one program the
+    /// 32-lane retry filter skipped (`aux` 0, `text` the reason) or one timed second try (`aux` 1,
+    /// `text` "second try"). `tried_skipped`: `pack_u32x2(tried, skipped)` since the start;
+    /// `try_ns` this try's ns (0 when skipped); `timed_ns` the timed tries' ns in all.
+    AmdWave32Retry = 704, "amd.wave32_retry", ["program", "tried_skipped", "try_ns", "timed_ns"];
+    /// Speed plan translator-pipeline sc-gpu-24 (`CMAC_AMD_RULES_MEMO`), at the 1st, 2nd, 4th ... and
+    /// every 1024th program: `programs_served` `pack_u32x2(programs run with the memo, of them with
+    /// a decode served)`; decodes served in all; ns of the timed decodes; their count. `aux` 0.
+    AmdRulesMemo = 705, "amd.rules_memo", ["programs_served", "decodes_served", "decode_ns", "decodes_timed"];
+    /// Speed plan translator-pipeline p07-s3 (`CMAC_AMD_W0_COUNTERS`): the mesh cull proof census so
+    /// far. `aux` the verdict of the pipeline that told it (0 provable, 1 two-sided, 2 wireframe,
+    /// 3 conservative, 4 front face read); the mesh program's hash (0 when not hex);
+    /// `pack_u32x2(mesh pipelines, provable)`, `(two-sided, wireframe)`, `(conservative, front face read)`.
+    AmdMeshCullProof = 706, "amd.mesh_cull_proof", ["program", "pipelines_provable", "two_sided_wireframe", "conservative_front_face"];
+    /// Speed plan registry sc-everything-06 (`CMAC_CARD_TIMES` + `CMAC_AMD_W0_COUNTERS`, spare
+    /// 712): one row of the title sleep role tag's report, heaviest first. `aux` the role (0
+    /// recording, 1 render, 2 jobs, 3 other, 4 unknown); `place` the offset in the title's image + 1
+    /// (0: the further places); calls; µs taken in all; the most ms asked.
+    RegistryTitleSleepRole = 712, "amd.title_sleep_role", ["place", "calls", "us_taken", "most_ms_asked"];
+    /// Speed plan registry sc-everything-06 step 2 (`CMAC_AMD_HIRES_SLEEP`, spare 713), every 10 s
+    /// while serving: `aux` the roles served (mask); calls served; the mean and the most
+    /// over-sleep µs (taken less asked); calls left to the system's sleep (no timer on the thread).
+    RegistryHiresSleep = 713, "amd.hires_sleep", ["calls", "mean_over_us", "most_over_us", "left_to_system"];
+    /// Speed plan pieces-host sc-streaming-11 (`CMAC_AMD_W0_COUNTERS`, `CMAC_AMD_REMAP_WAIT_UNLOCKED`;
+    /// spare 714, the GPU crate's `amd_speed::pieces_host::remap_wait::say`), at most once a second
+    /// while counted: `aux` bit 0 the table let go for the wait (switch on), bit 1 counted;
+    /// `pack_u32x2(mapping changes, µs waited for reads in place)`, `(longest wait µs, waits of
+    /// 100 µs or more)`, `(mapping table waits, their µs)`, `(rechecks with nothing to change,
+    /// rechecks widened)`. The meta `amd.remap_wait` holds the same second's line.
+    PiecesRemapWait = 714, "amd.remap_wait", ["changes_wait_us", "longest_us_long", "table_waits_us", "rechecks_nothing_widened"];
+    /// Speed plan mips p17-a4 (`CMAC_AMD_KEPT_MIPS_DEFAULT`; spare 715), once, at the first budget
+    /// look after the device is made: `aux` the choice (1 no ceiling asked, 2 the card under the
+    /// least, 3 the default ceiling set); the ceiling set in bytes (0 none); the card's own memory
+    /// in bytes; the least card memory the default takes, in bytes.
+    MipsKeptDefault = 715, "amd.kept_mips_default", ["ceiling_bytes", "card_bytes", "least_card_bytes", ""];
+    /// Speed plan mips sc-everything-10 (`CMAC_AMD_W0_COUNTERS`, `CMAC_AMD_RAMP_FAST`; spare 716),
+    /// once a minute with the flicker line: `aux` 1 with the cache on; the colour ramp's CPU samples
+    /// in the minute, the cache's hits, the minute's frames, the generation now.
+    MipsRampSamples = 716, "amd.ramp_samples", ["samples", "hits", "frames", "generation"];
+    /// Speed plan mips sc-gpu-01 (`CMAC_AMD_DPI_AWARE`; spare 717), once, at the session watch's
+    /// first minute: `aux` 1 the process made per-monitor aware (v2), 2 Windows refused; the
+    /// awareness before (0 unaware, 1 system, 2 per-monitor, 3 not known); the primary monitor's
+    /// effective DPI (0 not read); the screen scaling in percent; the refusal's error (0 when set).
+    MipsDpiAware = 717, "amd.dpi_aware", ["was", "dpi", "scaling_pct", "error"];
+    /// Speed plan mips p15-a3 (`CMAC_AMD_DETILE_GROUP`; spare 718), once a minute while on, totals
+    /// since the start: groups recorded, pieces in them, `pack_u32x2(most pieces in a group, pieces
+    /// recorded alone)`, groups refused by the overlap check (must stay 0). `aux` 0.
+    MipsDetileGrouped = 718, "amd.detile_grouped", ["groups", "pieces", "most_alone", "overlaps_refused"];
+    /// Speed plan mips p09-a1 (= p15-a2, `CMAC_AMD_MIP_BUDGET`; spare 719), once a minute while on,
+    /// totals since the start: mip handles' lists cut, ops moved to the next submission, their
+    /// bytes, `pack_u32x2(shows moved, lists sent whole after the cuts in a row)`. `aux` 0.
+    MipsBudgetCut = 719, "amd.mip_budget_cut", ["lists_cut", "ops_moved", "bytes_moved", "shows_whole"];
+    /// Speed plan translator-tune p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`): the 39f0 loop bound form.
+    /// `aux` 0 armed (once a process), 1 a lowering read through the first lane; the program's hash,
+    /// bounds read through the first lane so far, the site's byte offset, the site's dword.
+    AmdTt39f0Hoist = 721, "amd_tt_39f0_hoist", ["program", "first_lane_reads", "site_offset", "site_dword"];
+    /// Speed plan translator-tune sc-gpu-07 (counter step): a lowering of a53a that counts. `aux` the
+    /// sites found; the program's hash, lowerings that counted so far, `pack_u32x2` of the first two
+    /// cones' sizes, of the next two.
+    AmdTtWaveCountArmed = 722, "amd_tt_wave_count_armed", ["program", "lowerings", "cones_01", "cones_23"];
+    /// Speed plan translator-tune sc-gpu-07: a site's counts at a `CMAC_CARD_TIMES` report, since the
+    /// start. `aux` the site (0-3); waves, waves whose every lane has `m == 0`, lanes, lanes with
+    /// `m == 0`.
+    AmdTtWaveCount = 723, "amd_tt_wave_count", ["waves", "waves_all_m0", "lanes", "lanes_m0"];
+    /// Speed plan translator-tune p05-a5 (`CMAC_AMD_HALF_ALU_FMA`): the native half fma in 59b1.
+    /// `aux` 0 armed (once), 1 a lowering surveyed; the program's hash, native `v_fma_f16` |
+    /// `v_fmac_f16` << 32, native `v_pk_fma_f16` | kept << 32, lowerings so far.
+    AmdTtHalfFma = 724, "amd_tt_half_fma", ["program", "fma_fmac", "pk_kept", "lowerings"];
+    /// Speed plan registry spare 737 for mips sc-streaming-07 (`CMAC_AMD_W0_COUNTERS`,
+    /// `CMAC_AMD_FILLED_FAST`), once a minute with the flicker line: `aux` 1 with the fast watch on;
+    /// `pack_u32x2(watch passes, entries looked at)`, the watch's level tests, `pack_u32x2(watch µs,
+    /// slowest pass µs)`, `pack_u32x2(read tests, 64 KiB blocks asked)`.
+    MipsFilledWatch = 737, "amd.filled_watch", ["passes_entries", "probes", "us_slowest", "reads_blocks"];
+    /// Speed plan cache-async sc-barriers-16 (`CMAC_AMD_SAVE_UNLOCKED`): one shader-catalog append.
+    /// `aux` 1 the unlocked save, 0 today's locked save timed (W0 counters); shaders written, µs the
+    /// locks were held, µs of `sync_data` (0 on the locked save), bytes written.
+    AmdCatalogSave = 742, "amd.catalog_save", ["shaders", "locks_us", "sync_us", "bytes"];
+    /// Speed plan cache-async sc-barriers-20 (`CMAC_AMD_CACHE_NOSYNC`): `aux` 0 turned on at the
+    /// host, 1 every 256 writes, 2 a failed check; writes without a flush, marked entries found
+    /// whole, marked entries found damaged.
+    AmdCacheNosync = 743, "amd.cache_nosync", ["writes", "whole", "damaged", ""];
+    /// Speed plan cache-async sc-barriers-19 (W0 counters): the pipeline blob writer's queue. `aux` 0
+    /// a list save, 1 the engine's end, 2 a preparation's end, 3 the diagnostics report; entries
+    /// queued, written, left, most at once.
+    AmdBlobQueue = 744, "amd.blob_queue", ["queued", "written", "left", "peak"];
+    /// Speed plan cache-async sc-streaming-25 (`CMAC_AMD_BB_REPORT_AT_START`): the previous run's
+    /// report. `aux` 0 the launcher's word read and the game's own write skipped, 1 no usable word
+    /// (the game writes it a minute in); ms the launcher took; outcome (0 none missing, 1 written,
+    /// 2 failed, 3 no word).
+    BbReportMissing = 745, "bb.report_missing", ["launcher_ms", "outcome", "", ""];
+    /// Speed plan cache-async sc-barriers-18 (`CMAC_AMD_SAVE_ASYNC`, or timed with the W0
+    /// counters): one game save. `aux` bit 0 async, bit 1 failed, bits 2-14 saves queued ahead; µs of
+    /// the title's call, µs of the write, bytes, `pack_u32x2(title thread, writer thread)`.
+    GameSaveSubmit = 746, "game.save_submit", ["call_us", "write_us", "bytes", "threads"];
+    /// Speed plan cache-async sc-barriers-18 (`CMAC_AMD_SAVE_ASYNC` only): the title waited for queued
+    /// saves. `aux` 0 another save operation waited, 1 the ending; µs waited, saves queued.
+    GameSaveWait = 747, "game.save_wait", ["waited_us", "queued", "", ""];
+    /// Speed plan cache-async sc-memory-09 / sc-barriers-23 (`CMAC_AMD_VIEW_GUARD_PREFETCH`, W0
+    /// counters): `aux` 0 a 5 s window with today's walk, 1 the prefetch turned on (once, words 0),
+    /// 2 a 5 s window with the prefetch; lists walked, entries walked, µs of the find walks, unheld
+    /// entries found.
+    AmdViewGuard = 748, "amd.view_guard", ["lists", "entries", "find_us", "unheld"];
+    /// Speed plan cache-async sc-barriers-22 (`CMAC_AMD_XASYNC_TIMER`, W0 counters): `aux` 0 a 5 s
+    /// window with a thread per delay, 1 the timer turned on (once, words 0), 2 a 5 s window with
+    /// the timer; delayed submits, threads started for them, most delay threads alive at once,
+    /// `pack_u32x2(the caller thread that submitted most, its submits)`.
+    XasyncDelay = 749, "xasync.delay", ["submits", "threads", "most_alive", "top_caller"];
+    /// Speed plan loader-title sc-everything-11: the loader's sites frozen. `aux` `AUX_SWITCH` with
+    /// the freeze on; sites, frozen, mode (bit 0 freeze, bit 1 counted). Meta `amd.after_frozen`.
+    LoaderAfterFrozen = 750, "after_frozen", ["sites", "frozen", "mode", ""];
+    /// Speed plan loader-title sc-everything-11 (W0 counters): a `CMAC_CARD_TIMES` window's calls,
+    /// lock waits and frozen reads. `aux` the window's frames (at most `AUX_FRAMES`); the frames.
+    LoaderAfterCalls = 751, "after_calls", ["calls", "lock_waits", "frozen_reads", "frames"];
+    /// Speed plan loader-title sc-everything-07 (`CMAC_AMD_INSTANCE_PERMIT_SKIP`): the instance list
+    /// guard's mode at install. `aux` `AUX_SWITCH` with the skip on; mode (bit 0 skip, bit 1
+    /// counted), permits, headroom.
+    LoaderInstancePlan = 752, "instance_plan", ["mode", "permits", "headroom", ""];
+    /// Speed plan loader-title sc-everything-07: a window's appends, permits skipped and refusals
+    /// (since install). `aux` the window's frames (at most `AUX_FRAMES`); the frames.
+    LoaderInstanceAppends = 753, "instance_appends", ["appends", "permits_skipped", "refused", "frames"];
+    /// Speed plan loader-title sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`): the direct reads'
+    /// commit. `aux` `AUX_SWITCH` when the worker's plan was taken; total µs, plan µs, the plan's
+    /// hash, `pack_u32x2(wait µs, flags)`. Meta `amd.tls_plan`.
+    LoaderTlsPlan = 754, "tls_plan", ["total_us", "plan_us", "plan_hash", "wait_us_flags"];
+    /// Speed plan loader-title sc-everything-13: the same commit phase by phase, `pack_u32x2` µs of
+    /// (copy, checks), (thunks, baseline), (take, commit); the worker's µs. `aux` 0.
+    LoaderTlsPhases = 755, "tls_phases", ["copy_checks", "thunks_baseline", "take_commit", "worker_us"];
+    /// Speed plan loader-title sc-streaming-23 (`CMAC_AMD_EXTRQ_THUNK`): the console traps' mode at
+    /// the hook. `aux` `AUX_SWITCH` with the thunk; mode (bit 0 counted, bit 1 extrq thunk).
+    LoaderConsolePlan = 756, "console_plan", ["mode", "", "", ""];
+    /// Speed plan loader-title sc-streaming-23: a window's console traps (deltas), `pack_u32x2` of
+    /// (extrq immediate, extrq register), (insertq register, insertq immediate), the rest of
+    /// "other", the run's (extrq sites patched, refused). `aux` the window's frames (capped).
+    LoaderConsoleTraps = 757, "console_traps", ["extrq_imm_reg", "insertq_reg_imm", "other", "thunks_refused"];
+    /// Speed plan pieces-host sc-barriers-08 (W0 counters): a hitch frame's prep places sweep split
+    /// into sub-steps. `aux` the sub-steps with time; `pack_u32x2(frame µs, the sweep's µs)`,
+    /// `(sub-steps' µs, once-a-second bodies)`; the two heaviest as `pack_u32x2(step, µs)` (step
+    /// 0xFFFF_FFFF: none).
+    SweepSplit = 764, "sweep_split", ["frame_sweep_us", "steps_us_bodies", "heaviest", "second"];
+    /// Speed plan pieces-host sc-barriers-12 (W0 counters): the memory value watcher, once a
+    /// frame-rate line. `aux` met wakes (capped); `pack_u32x2(met wakes, arms)`, `(arm->met max µs,
+    /// sum µs)`, `(arms met by another look, watcher polls)`, `(frames, 0)`.
+    ValueWatch = 765, "value_watch", ["met_arms", "met_max_sum_us", "other_look_polls", "frames"];
+    /// Speed plan pieces-host sc-diagnostics-06 (`CMAC_AMD_WHOLE_FIRST_FIT`, W0 counters), at most
+    /// once a second: `aux` 1 with the switch on; `pack_u32x2(pieces placed by first fit, untracked
+    /// buffers)`, `(timed searches, their µs)`, `(longest search µs, interval ms)`, `(pieces placed
+    /// by fullest-first, 0)`.
+    WholeFirstFit = 766, "whole_first_fit", ["first_fit_untracked", "searches_us", "longest_interval", "fullest_first"];
+    /// Speed plan pieces-host sc-barriers-21 (`CMAC_AMD_CARD_CLOCK_OFF`), once a frame-rate line while
+    /// off: `aux` frames | `AUX_SWITCH`; `pack_u32x2(asks for the clock skipped, frames)`. A refusal
+    /// is one note event with `aux` 0 ("card clock kept on: ...").
+    CardClockOff = 767, "card_clock_off", ["skipped_frames", "", "", ""];
+    /// Speed plan pieces-host sc-cpu-01 (`CMAC_AMD_TILES_FIRST`, W0 counters): `aux` 1 with the switch
+    /// on; `pack_u32x2(map-only sends moved, unmap sends left late)`, `(FLUSH_TILES splits,
+    /// submissions that sent mappings first)`, `(alias pool sends moved, reserved-buffer sends
+    /// moved)`, `(mappings moved, 0)`.
+    TilesFirst = 768, "tiles_first", ["moved_left_late", "splits_first", "alias_reserved", "mappings"];
+    /// Speed plan pieces-host sc-diagnostics-07 (`CMAC_AMD_WARP_PASSES_LATE`): `aux` 1 kept off the
+    /// hold (Frame Warp off), 2 built after the world shows, 3 the switch on but Frame Warp on at
+    /// the hold; `pack_u32x2(build ms, ms from the hold to the build's start)`, `(made 0/1, started
+    /// by: 0 the world shows, 1 the warp turned on)`.
+    WarpPassesLate = 769, "warp_passes_late", ["build_ms_hold_ms", "made_by", "", ""];
+    /// Speed plan pieces-host sc-streaming-06 (`CMAC_AMD_PIECES_MAKE_UNLOCKED`): one large geometry
+    /// buffer made. `aux` 1 made outside the lock, 2 made ahead on the worker, 3 the spare
+    /// installed, 4 made under the lock (switch off, W0 counters), 5 made outside the lock and let
+    /// go; `pack_u32x2(creation µs, MiB)`, `(spare ready 0/1, large buffers)`, `(free units / 256, 0)`.
+    PiecesMake = 770, "pieces_make", ["us_mib", "spare_large", "free_units", ""];
+    /// Speed plan pieces-host sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, W0 counters), at most once a
+    /// second: `aux` bit 0 the switch on, bit 1 counted; `pack_u32x2` of (STATE waits, µs), (of them
+    /// by the address lookups, µs), (read-lock waits, µs), (write-lock waits, longest wait µs). When
+    /// the mirror goes on: p0-p2 0, p3 the live pieces mirrored.
+    PiecesLock = 771, "pieces_lock", ["state_waits_us", "lookup_waits_us", "read_waits_us", "write_waits_longest"];
+    /// Speed plan shader-replace sc-gpu-06 (`CMAC_AMD_RT_REPLACE_ONLY`), once at the switch read:
+    /// `aux` programs taken; the first three taken (hash, 0 for none); `pack_u32x2(taken, refused)`.
+    RtReplaceOnly = 772, "rt_replace_only", ["first", "second", "third", "taken_refused"];
+    /// Speed plan shader-replace sc-gpu-06: a taken program's replacement first handed out (once a
+    /// program). `aux` 1; the hash; taken so far.
+    RtReplaceTaken = 773, "rt_replace_taken", ["program", "taken", "", ""];
+    /// Speed plan shader-replace sc-gpu-21 (once, when the replacement folder is read with the switch
+    /// set): `aux` the outcome code; the program's hash; taken (0/1); its wide heap's build taken
+    /// too (0/1); `pack_u32x2` of the two waterfall counts.
+    AmdHeapMerge6d7f = 774, "amd_heap_merge_6d7f", ["program", "taken", "wide", "waterfalls"];
+    /// Speed plan shader-replace sc-everything-16: the RGP marks' switch found on (once). `aux` the
+    /// plan's bits; driver markers, card timer, title PIX forwarding, W0 counters (each 0/1).
+    RgpMarks = 775, "rgp_marks", ["markers", "card_timer", "pix_forward", "w0"];
+    /// Speed plan shader-replace sc-everything-16 (W0 counters): the marks' counts. `aux` frames
+    /// (capped); `pack_u32x2(seen, not forwarded)`, sent to a host list, of those as ANSI, untimed
+    /// "ours:" marks.
+    RgpMarkCounts = 776, "rgp_mark_counts", ["seen_unforwarded", "to_host_list", "ansi", "untimed_ours"];
+    /// Speed plan shader-replace p09-g1-a (once, when the replacement folder is read with the switch
+    /// set): `aux` the outcome code; the program's hash; taken (0/1); its wide heap's build taken too
+    /// (0/1); `pack_u32x2(groups, threads)`.
+    AmdRaybinScan = 777, "amd_raybin_scan", ["program", "taken", "wide", "groups_threads"];
+    /// Speed plan twin-frame p09-s6 step 1 (W0 counters), one a report window: `aux` 0;
+    /// `pack_u16x4(textures counted, the cap, big ones counted, slots kept for them)`, textures turned
+    /// away, of them big, the window's frames.
+    TwinReadersCap = 785, "amd.w0.twin_readers_cap", ["counts", "turned_away", "big_turned_away", "frames"];
+    /// Speed plan twin-frame sc-gpu-03, once a run: `aux` 0; 1 if the title named an exposure
+    /// texture, 1 if it has a host copy (what FSR is handed), 1 if auto exposure is on for the
+    /// context, the runtime (0 FSR, 1 DittoSR).
+    FsrExposure = 786, "amd.fsr_exposure", ["named", "host_copy", "auto_exposure", "runtime"];
+    /// Speed plan twin-frame sc-gpu-15 (W0 counters), one a report window with build calls: `aux` the
+    /// slots skipped (0: no skip is built); kind (1) slots, kind (2) slots, (calls whose every slot is
+    /// kind (1)) << 32 | calls with slots, the window's frames.
+    RtDeadPost = 787, "amd.rt_dead_post", ["kind1_slots", "kind2_slots", "calls", "frames"];
+    /// Speed plan twin-frame p02-a2 (W0 counters + `CMAC_CARD_TIMES`), one a program with card time in
+    /// a window: `aux` the table row (bits 0-7) | the form differs (1 << 8) | a pixel program (1 <<
+    /// 9); the hash; (card ns a frame) << 32 | instructions; `pack_u16x4(VGPR, wave << 8 | waves a
+    /// SIMD, scratch bytes, waits)`; `pack_u16x4(vmcnt, lgkmcnt, waits in loops, vmcnt in loops)`.
+    RgaTable = 788, "amd.w0.rga_table", ["program", "card_ns_instructions", "regs", "waits"];
+    /// Speed plan twin-frame p09-a0 (W0 counters), one a clear row a window: `aux` the row | a depth
+    /// clear (1 << 8) | rectangles (1 << 9) | stencil cleared (1 << 10); `pack_u16x4(clears, view
+    /// format, texture format, made << 8 | match)`; the value (colour r, g bits; depth: depth bits,
+    /// stencil); colour b, a bits; `pack_u16x4(width, height, 0, frames)`.
+    ClearCensus = 789, "amd.w0.clear_census", ["counts", "value_rg", "value_ba", "size_frames"];
+    /// Speed plan twin-frame p09-a0 (W0 counters), one a made row a window: `aux` the row | depth (1
+    /// << 8); `pack_u16x4(textures, host format, typeless, made)`; textures made castable, formats
+    /// they were made castable to; textures given a clear value, of 1920x1080 or more; frames.
+    TargetMade = 790, "amd.w0.target_made", ["counts", "castable_formats", "clear_value_big", "frames"];
+    /// Speed plan twin-frame p09-a0 (W0 counters), one a grid row a window: `aux` the row | covers the
+    /// top level (1 << 8) | no destination known (1 << 9); the program; `pack_u16x4(texels x, y, z,
+    /// dispatches)`; `pack_u16x4(destination width, height, format, levels)`; frames.
+    DepthCopyCover = 791, "amd.w0.depth_copy_cover", ["program", "texels_dispatches", "destination", "frames"];
+    /// Speed plan twin-frame p09-a0 (W0 counters), one a window with any: `aux` 0; title clears,
+    /// copies, resolves and barriers that said their phase first; the window's frames.
+    PhaseWords = 792, "amd.w0.phase_words", ["phase_first", "", "", "frames"];
+    /// Speed plan barrier-tally sc-barriers-15 (W0 counters): the window's widened barriers ×10,
+    /// `pack_u32x2` of (any-access twin, buffer), (FULL, terminal), (depth-common, depth_written
+    /// pairs); the window's frames. `aux` 0.
+    BarriersWidened = 793, "barriers_widened", ["twin_buffer_x10", "full_terminal_x10", "depth_x10", "frames"];
+    /// Speed plan barrier-tally p10-s3 (W0 counters): the window's calls ×10, `pack_u32x2` of (title,
+    /// copy waits), (card-copy waits, buffer barriers), (calls sampled, the sampling step); frames.
+    BarrierClass = 794, "barrier_class", ["title_copy_x10", "card_copy_buffer_x10", "sampled_every", "frames"];
+    /// Speed plan barrier-tally sc-gpu-18: twin globals still given COMMON access ×10 (low 32) |
+    /// narrowed ×10 (high 32); the window's frames. `aux` 0.
+    TwinGlobalNarrow = 795, "twin_global_narrow", ["common_narrowed_x10", "frames", "", ""];
+    /// Speed plan barrier-tally sc-barriers-10: `pack_u32x2(threads with a shard, of them pooled)`,
+    /// `(draws ×10, dispatches ×10)`, barrier tally adds ×10, the window's frames. `aux` 0.
+    CounterShards = 796, "counter_shards", ["threads_pooled", "draws_dispatches_x10", "tally_adds_x10", "frames"];
+    /// Speed plan barrier-tally sc-gpu-20: `pack_u32x2(transitions put through a batch ×10, calls made
+    /// for them ×10)`, batches with a transition ×10, the window's frames. `aux` 0.
+    TwinBarrierBatch = 797, "twin_barrier_batch", ["transitions_calls_x10", "batches_x10", "frames", ""];
+    /// Speed plan barrier-tally sc-gpu-08 step 1: `pack_u32x2(kept ×10, still widened ×10)`, of the
+    /// widened `(texture with a twin, layer-read or castable)` ×10, `(widened by the call,
+    /// host_access rewrites)` ×10, the window's frames. `aux` 0.
+    TerminalKeep = 798, "terminal_keep", ["kept_widened_x10", "twin_layer_x10", "by_call_rewrites_x10", "frames"];
+    /// Speed plan submission p11-s3 counter (W0 counters), each carriers window: `aux` frames; p0
+    /// folded | first << 16 | kind << 32 | max_segments << 48; p1 max_words | run_words << 16 | share
+    /// << 32 | several << 48; p2 whole | refused << 16 | binding limit << 32 (0 none, 1 MAX_SEGMENTS,
+    /// 2 MAX_WORDS, 3 RUN_WORDS, 4 threads' share), counts ×10 in 16 bits; p3 the limits.
+    CarrierLimit = 801, "amd.carrier_limit", ["folded_first_kind_max", "words_share", "whole_refused_limit", "limits"];
+    /// Speed plan submission sc-barriers-13 counter, each window: `aux` frames; p0 signals | waited
+    /// << 16 | long << 32 | lost << 48 (×10); p1 mean | most sent->ended µs << 32; p2 graphics wait µs
+    /// a frame | most << 32; p3 KB a frame heap | objects << 16 | taken << 32 | pieces << 48.
+    CopySignal = 802, "amd.copy_signal", ["signals_x10", "sent_ended_us", "graphics_wait_us", "kb"];
+    /// Speed plan submission sc-barriers-13: the window's longest copy signal. `aux` frames; heap |
+    /// objects KB << 32, taken | pieces KB << 32, sent->ended | graphics wait µs << 32 (0xFFFFFFFF
+    /// none waited), the copy fence value.
+    CopySignalLongest = 803, "amd.copy_signal_longest", ["heap_objects_kb", "taken_pieces_kb", "sent_wait_us", "fence"];
+    /// Speed plan submission sc-barriers-13: a copy signal of 20 ms or more, at once; words as
+    /// [`EventKind::CopySignalLongest`]; `aux` 0.
+    CopySignalLong = 804, "amd.copy_signal_long", ["heap_objects_kb", "taken_pieces_kb", "sent_wait_us", "fence"];
+    /// Speed plan submission p11-s1 (W0 counters), the graphics host queue's window, ×10 in 16 bits:
+    /// p0 title submissions | J strict | J loose | host fence signals; p1 boundaries back to back |
+    /// across met waits | across unread signals | across address-taken signals; p2 across read
+    /// signals | unmet waits | forwarded markers | presents; p3 parts cut at memory waits | early
+    /// groups | groups at value writes | dropped (raw). `aux` frames.
+    SubmitSplits = 805, "amd.w0.submit_splits", ["submissions", "boundaries", "across", "parts"];
+    /// Speed plan submission p11-s1: as [`EventKind::SubmitSplits`], the compute host queue's.
+    SubmitSplitsCompute = 806, "amd.w0.submit_splits_compute", ["submissions", "boundaries", "across", "parts"];
+    /// Speed plan submission p11-s1: the fence-reader audit's window. p0 title signals ×10 | read by a
+    /// queue wait | by SetEventOnCompletion | by GetCompletedValue; p1 maybe read from memory | unread
+    /// | readers before their signal (×10) | dropped (raw); p2 fences seen | with address taken << 32.
+    FenceReaders = 807, "amd.w0.fence_readers", ["signals_x10", "maybe_unread_x10", "fences", ""];
+    /// Speed plan submission p07-s1 (W0 counters), a window: `aux` the phase (65-77), 256 the other
+    /// phases, 257 all; p0 stretches | lost | unmeasured ×10 | kind << 48; p1 MS primitives | MS
+    /// invocations << 32; p2 C invocations | C primitives << 32; p3 PS invocations | rendered of
+    /// exported in tenths of a percent << 32 (a frame).
+    PipeStats = 808, "amd.w0.pipe_stats", ["stretches_x10", "mesh", "clip", "pixels_rendered"];
+    /// Speed plan draw-indirect p08-s2 (W0 counters), one a part a window: `aux` the part (bits 0-2:
+    /// 0 graphics roots, 1 compute roots, 2 targets, 3 pipelines, 4 records) | frames << 3; the
+    /// part's four words ×10 a frame (the GPU crate's `amd_speed::draw_indirect::events`).
+    PerDraw = 809, "amd.w0.per_draw", ["first", "second", "third", "fourth"];
+    /// Speed plan draw-indirect p12-s1, once: the more area phases given a line, as bits (bit n:
+    /// phase n). `aux` 0.
+    AreaPhases = 810, "amd.w0.area_phases", ["phases", "", "", ""];
+    /// Speed plan draw-indirect p12-s1, one a checked gather a window: `aux` its place | frames << 3;
+    /// dispatches, groups, dispatches with no group (each ×10), the most groups in x one asked.
+    GatherGroups = 811, "amd.w0.gather_groups", ["dispatches_x10", "groups_x10", "no_group_x10", "most_x"];
+    /// Speed plan draw-indirect p12-g2, one a bucket a window: `aux` the bucket (phase 1, phase 11,
+    /// other) | frames << 3; dispatches checked, with no group, records run, records with no group
+    /// (each ×10).
+    EmptyIndirect = 812, "amd.w0.empty_indirect", ["checked_x10", "no_group_x10", "records_x10", "records_no_group_x10"];
+    /// Speed plan draw-indirect sc-everything-08: `aux` part (bits 0-2: window, fence) | filter on
+    /// (bit 3) | frames << 4. Window: picks, fast misses, slow misses, hits (×10); fence: rows, bits
+    /// set, the filter's bits, 0.
+    TunePick = 813, "amd.tune_pick", ["first", "second", "third", "fourth"];
+    /// Speed plan draw-indirect p16-s1 (`CMAC_AMD_CLAMP_EARLY`), once a run: `aux` the outcome (0
+    /// made here, 1 found made, 2 in play, 3 failed, 4 spawn failed); µs the worker waited, made 0/1.
+    ClampEarly = 814, "amd.clamp_early", ["waited_us", "made", "", ""];
+    /// Speed plan draw-indirect p08-s4 (`CMAC_AMD_SKIP_SAME_TARGETS`), once a window: `aux` frames;
+    /// sets ×10, left out ×10, sets since the start, left out since the start.
+    SameTargets = 815, "amd.same_targets", ["sets_x10", "left_out_x10", "sets", "left_out"];
+    /// Speed plan draw-indirect p02-s1 (`CMAC_AMD_INDIRECT_SIBLINGS`): `aux` part (bits 0-1: 0
+    /// window, 1 census) | frames << 2. Window: taken, refused, refused by cause (`pack_u16x4`: not
+    /// made, root, user data, writes buffers), seen with the switch off; census: program, direct
+    /// dispatches that bound it, indirect dispatches seen, indirect dispatches that bound it.
+    IndirectSibling = 816, "amd.indirect_sibling", ["first", "second", "third", "fourth"];
+    /// Speed plan mips p17-a1 (W0 counters), once a minute: the kept mip textures dropped since the
+    /// start, by cause: the ceiling, the budget, by age, all three. `aux` 0.
+    KeptDrops = 817, "amd.w0.kept_drops", ["ceiling", "budget", "age", "all"];
+    /// Speed plan mips p17-a1: their bytes, by cause as [`EventKind::KeptDrops`].
+    KeptDropBytes = 818, "amd.w0.kept_drop_bytes", ["ceiling", "budget", "age", "all"];
+    /// Speed plan mips p17-a1: textures dropped for the ceiling then asked for again, their bytes,
+    /// repeat reads, `pack_u32x2(names remembered as dropped, as held before)`. `aux` the times a
+    /// record was emptied at its bound.
+    KeptAskedAgain = 819, "amd.w0.kept_asked_again", ["asked_again", "bytes", "repeat_reads", "remembered"];
+    /// Speed plan mips p15-a1 (W0 counters): one long mip handles' list. The QPC count at its send,
+    /// `pack_u32x2(engine frame, submission)`, `pack_u32x2(ops, CPU µs)`, bytes. `aux` ops left out.
+    MipsListLong = 820, "amd.w0.mips_list_long", ["qpc", "frame_submission", "ops_us", "bytes"];
+    /// Speed plan mips p15-a1: the minute's lists, `pack_u32x2(ops, most in a list)`, bytes,
+    /// `pack_u32x2(CPU µs, most in a list)`. `aux` the long lists.
+    MipsLists = 821, "amd.w0.mips_lists", ["lists", "ops_most", "bytes", "us_most"];
+    /// Speed plan mips p15-a1: the minute's ops by kind: upload copies, card-detiled pieces,
+    /// kept-level copies, `Shows`. `aux` ops left out.
+    MipsListKinds = 822, "amd.w0.mips_list_kinds", ["uploads", "card_pieces", "kept_copies", "shows"];
+    /// Speed plan mips p15-a1: the minute's pieces detiled by the CPU by reason, `pack_u32x2` two by
+    /// two (kept check, CPU image; title reads, shape; out of the read, GPU detile off; format, no
+    /// pass). `aux` declined.
+    CpuDetileWhy = 823, "amd.w0.cpu_detile_why", ["kept_cpu_image", "reads_shape", "out_gpu_off", "format_no_pass"];
+    /// Speed plan mips p15-a1: the minute's CPU-detiled bytes, CPU detile µs, pieces prepared for the
+    /// card, their bytes. `aux` 0.
+    CpuDetile = 824, "amd.w0.cpu_detile", ["bytes", "us", "card_pieces", "card_bytes"];
+    /// Speed plan memory-shadow sc-memory-12 (`CMAC_AMD_LAZY_MERGE_SCRATCH` + W0): calls, allocated,
+    /// frames. `aux` frames.
+    LazyMergeScratch = 825, "amd.lazy_merge_scratch", ["calls", "allocated", "frames", ""];
+    /// Speed plan memory-shadow sc-memory-08: host copies made, format queries saved, size queries
+    /// saved, frames. `aux` frames.
+    HostCopyQueries = 826, "amd.host_copy_queries", ["copies", "format_saved", "size_saved", "frames"];
+    /// Speed plan memory-shadow sc-memory-02: the texture_at cache's hits, misses, epoch bumps,
+    /// placed again. `aux` frames.
+    TextureAtCache = 827, "amd.texture_at_cache", ["hits", "misses", "epoch_bumps", "placed_again"];
+    /// Speed plan memory-shadow sc-memory-01: extents reused, bounds rebuilds, sweep rebuild µs, remap
+    /// scan µs. `aux` frames.
+    PlacedExtent = 828, "amd.placed_extent", ["reused", "rebuilds", "sweep_us", "remap_us"];
+    /// Speed plan memory-shadow sc-memory-11: landings, whole-landing hashes, re-reads skipped, the
+    /// largest object landed (bytes). `aux` frames.
+    ReadbackHash = 829, "amd.readback_hash", ["landings", "whole_hashes", "rereads_skipped", "largest"];
+    /// Speed plan memory-shadow sc-memory-07 (W0): the unchanged probe's misses, miss bytes,
+    /// early-stopped, probe µs. `aux` frames.
+    ProbeEarlyStop = 830, "amd.probe_early_stop", ["misses", "miss_bytes", "early_stopped", "probe_us"];
+    /// Speed plan memory-shadow sc-memory-06: asks, skipped walks, average ranges a walk had (×100),
+    /// average ranges at a `writing` call (×100). `aux` frames.
+    PendingCover = 831, "amd.pending_cover", ["asks", "skipped", "avg_pending_x100", "avg_writing_x100"];
+    /// Speed plan memory-shadow sc-streaming-20 (W0): ranges told, of them batched, lock round trips
+    /// saved, entries and views looked at. `aux` frames.
+    TellBatch = 832, "amd.tell_batch", ["told", "batched", "round_trips_saved", "looked"];
+    /// Speed plan texture-upload sc-barriers-01 (W0), one a report window: `aux` frames (`AUX_SWITCH`
+    /// when bus-bound, over 15 GB/s); bytes a frame | from VRAM << 32; video | unmap bytes << 32;
+    /// made | lock bytes << 32; row µs a frame | MB/s << 32.
+    ObjectBytes = 833, "texture_upload.object_bytes", ["bytes_vram", "video_unmap", "made_lock", "row_us_mbs"];
+    /// Speed plan texture-upload sc-streaming-08 step 1 (W0), one a 5 s line: `aux` frames
+    /// (`AUX_SWITCH` when a wait was over 2 ms); waits | over 2 ms << 32; total µs; longest µs; gave up.
+    HeapPassSettle = 834, "stall.heap_pass_settle", ["waits_long", "total_us", "longest_us", "gave_up"];
+    /// Speed plan texture-upload sc-diagnostics-03 (`CMAC_AMD_TEX_OVERLAP_OFF`, W0), one a window:
+    /// `aux` frames (`AUX_SWITCH` with the switch); events | skipped << 32; hold µs; longest hold µs.
+    TexOverlapOff = 835, "amd.tex_overlap_off", ["events_skipped", "hold_us", "longest_us", ""];
+    /// Speed plan texture-upload sc-everything-09 (W0), one a window: `aux` frames (`AUX_SWITCH` with
+    /// the switch); made | from heap << 32; driver queries | mismatches << 32; cross-checked.
+    AllocSize = 836, "amd.alloc_size", ["made_heap", "queries_mismatches", "checked", ""];
+    /// Speed plan texture-upload sc-streaming-28 (W0), one a window: `aux` frames (`AUX_SWITCH` with
+    /// the switch); calls | failed << 32; casts saved; total µs; longest µs.
+    Residency = 837, "amd.residency", ["calls_failed", "casts_saved", "total_us", "longest_us"];
+    /// Speed plan texture-upload sc-memory-05 (`CMAC_AMD_TAKER_SLOTS`), one a stall or hitch report:
+    /// `aux` `AUX_SWITCH` | slots scanned; guards' | journal's thread << 32; their stamps' ms; bit 0
+    /// guards' same as TAKER, bit 1 journal's, bit 2 TAKER kept; ties (guards' | journal's << 32).
+    TakerSlots = 838, "amd.taker_slots", ["threads", "stamps", "same", "ties"];
+    /// Speed plan texture-upload sc-streaming-18 (`CMAC_AMD_BUFAHEAD_CARRY`), with each minute line,
+    /// since the start: `aux` `AUX_SWITCH` | views carried now; carried | let through << 32; made |
+    /// stale << 32; lock waits | not carried at the most << 32; lock wait µs.
+    BufaheadCarry = 839, "amd.bufahead", ["carried_let_through", "made_stale", "waits_most", "wait_us"];
+    /// Speed plan texture-upload, three kinds in `aux` bits 12-13 (all with `AUX_SWITCH` for the
+    /// switch): 1 sc-streaming-19 `amd.mesh_sites` (| queued at most; programs, background | inline
+    /// << 32, parse ns, longest parse ns); 2 sc-new-02 `amd.send_bar` (| snapshot bit | frames;
+    /// bytes sent up, ranges | copies << 32, snapshot bytes, pool MB | spare MB << 32); 3 sc-gpu-05
+    /// `amd.texev_rebar` (| arenas-card bit | frames; copy | bracket µs << 32, back µs | split << 32,
+    /// arenas in card memory | fallen back << 32, the gate 0 no / 1 yes / 2 not split).
+    MeshSites = 840, "amd.mesh_sites", ["first", "second", "third", "fourth"];
+    /// Speed plan descriptors sc-diagnostics-04 (`CMAC_AMD_FILL_SAMPLE_OFF`), at the first list and at
+    /// powers of two: frame-heap fills not counted, lists that held them (totals). `aux` 0.
+    FillSampleOff = 841, "amd.fill_sample_off", ["fills", "lists", "", ""];
+    /// Speed plan descriptors sc-streaming-21: one heap's sparse pass over released targets: slots
+    /// asked under their lock, skipped by their bit, µs, made null. `aux` 0.
+    ReleasedSweep = 842, "amd.released_sweep", ["locked", "skipped", "us", "nulled"];
+    /// Speed plan descriptors sc-barriers-11: one timed give-back of freed view slots. `aux` 1 with
+    /// `CMAC_AMD_SLOT_BATCH` on, 0 the timer alone; slots given back, locked looks skipped, ns,
+    /// give-backs so far.
+    SlotBatch = 843, "amd.slot_batch", ["frees", "skipped", "ns", "batches"];
+    /// Speed plan descriptors sc-streaming-12, at most once a second: view refreshes, µs waited for
+    /// the journal's write lock, µs of guarding outside it, pages guarded. `aux` 0.
+    WatchView = 844, "amd.watch_view", ["refreshes", "wait_us", "guard_us", "pages"];
+    /// Speed plan descriptors sc-streaming-10, at most once a second: commits | already committed <<
+    /// 32, commit µs | decommit µs << 32, decommits, warm bytes. `aux` 0.
+    WcHeap = 845, "amd.wc_heap", ["commits_committed", "commit_decommit_us", "decommits", "warm_bytes"];
+    /// Speed plan descriptors sc-memory-10, at most once a second: `aux` 1 with
+    /// `CMAC_AMD_SETTER_STRIPES` on, 0 counters alone; material sets, contended lock takes, binds
+    /// that waited for their setter, flips.
+    SetterStripes = 846, "amd.setter_stripes", ["sets", "contended", "binds_waited", "flips"];
+    /// Speed plan descriptors sc-streaming-09, at most once a second: `aux` 1 with
+    /// `CMAC_AMD_VIEWS_LOCKFREE` on, 0 the metric alone; takes | contended << 32, wait p99 | p99.9 ns
+    /// << 32, wait µs in all, longest `forget` hold ns.
+    ViewsLock = 847, "amd.views_lock", ["takes_contended", "p99_p999_ns", "wait_us", "forget_hold_ns"];
+    /// Speed plan descriptors sc-streaming-09 (switch on only), the same second: reads answered by
+    /// the copy, of them no view, reads sent to the lock, entries copied. `aux` 0.
+    ViewsLockfree = 848, "amd.views_lockfree", ["copy_reads", "no_view", "to_lock", "copied"];
+    /// Speed plan submission p07-s1, once a run at the first heap: OPTIONS9 read |
+    /// MeshShaderPipelineStatsSupported << 8 | kind << 16; slots a list. `aux` 0.
+    PipeStatsCaps = 851, "amd.w0.pipe_stats_caps", ["caps", "slots", "", ""];
+    /// Speed plan submission p14-a1 (W0), a window: `aux` frames; p0 copy lists timed | unmeasured |
+    /// lost | started 1 ms late (×10, 16 bits); p1 mean | most sent->started µs << 32; p2 mean | most
+    /// started->ended µs << 32; p3 started->ended | sent->started µs a frame << 32. Once with `aux` 0:
+    /// the caps (p0 OPTIONS3 read | supported << 8 | state << 16, p1 the copy queue's clock Hz).
+    CopyTimes = 852, "amd.w0.copy_times", ["lists_x10", "sent_started_us", "started_ended_us", "a_frame_us"];
+    /// Speed plan submission p14-a1, a window: p0 title ECL calls | handed to submit-ahead | host ECL
+    /// calls on all threads << 32 (×10); p1 title ECL µs a frame | longest << 32; p2 translation wait
+    /// | host ECL µs on the title's thread << 32; p3 the rest | host ECL µs on all threads << 32.
+    EclSplit = 853, "amd.w0.ecl_split", ["calls_x10", "title_us", "wait_host_us", "rest_all_us"];
+    /// Speed plan submission p14-a1, a window: p0 null-event fence waits | events asked for an
+    /// unreached value | Sleep(0) | Sleep(1+) (×10); p1 null-event | event ask->value µs << 32; p2
+    /// Sleep(0) | Sleep(1+) µs << 32; p3 pacer holds | dry holds (×10) | held µs | dry held µs (16 each).
+    TitleWaits = 854, "amd.w0.title_waits", ["waits_x10", "fence_event_us", "sleep_us", "pacer"];
+    /// Speed plan submission p11-s3 (`CMAC_AMD_CARRIER_LIMITS`), once a run: max_words, max_segments,
+    /// run_words in use; raised mask (bit 0 MAX_WORDS, 1 MAX_SEGMENTS, 2 RUN_WORDS) | stock max_words
+    /// << 8. `aux` 0.
+    CarrierLimits = 855, "amd.carrier_limits", ["max_words", "max_segments", "run_words", "raised"];
+    /// Speed plan submission sc-barriers-06 (`CMAC_AMD_THIN_REUSE`, W0), a window: `aux` frames;
+    /// chunks whose pins were appended ×10, inline barrier packets ×10, pin regrows ×10, 1 switch on.
+    ThinReuse = 856, "amd.thin_reuse", ["chunks_x10", "inline_packets_x10", "pin_regrows_x10", "switch"];
+    /// Speed plan submission p11-s4 (`CMAC_AMD_FOLD_BARRIER_LISTS`), a window: `aux` frames; recordings
+    /// folded ×10, title lists with barriers alone still sent ×10, sync lists folded ×10, TINY_WORDS.
+    BarrierListFolded = 857, "amd.barrier_list_folded", ["folded_x10", "barrier_only_x10", "sync_folded_x10", "tiny_words"];
+    /// Speed plan submission sc-barriers-04 (`CMAC_AMD_UPLOAD_MARK_SCOPED`, W0), a window: `aux`
+    /// frames; p0 waits placed | reached | scoped-skipped | for an older mark (×10, 16 bits); p1 marks
+    /// sent | buffers tracked << 16 (×10); p2 most marks outstanding; p3 1 switch on.
+    UploadMark = 858, "amd.upload_mark", ["waits_x10", "marks_buffers_x10", "most_outstanding", "switch"];
+    /// Speed plan twin-frame p09-s3 (`CMAC_AMD_CLEAR_HINT`), one a 5 s window: `aux` 0;
+    /// `pack_u16x4(targets set, replaced, typed depth formats, refused)`; (clears of hinted targets,
+    /// of them matching), (fast clears, keys learned), (keys mixed, frames), each `pack_u32x2`.
+    ClearHint = 923, "amd.clear_hint", ["targets", "clears_matching", "fast_keys", "mixed_frames"];
+    /// Speed plan twin-frame p04-a1, one a 5 s window with anything held: `aux` 0; `pack_u32x2` of
+    /// (windows skipped, copies in held), (copied late at a use, at a title barrier), (at the close,
+    /// at a copy out of another range), (dropped at a reset, frames).
+    TwinInSkipped = 924, "amd.twin_in_skipped", ["windows_held", "late_use_barrier", "close_copy_out", "reset_frames"];
+    /// Speed plan twin-frame p09-a4(ii), one a 5 s window with a dispatch armed: `aux` 0; (copies in
+    /// left out, dispatches armed), (the dispatch also read the texture, its bind failed), (grid
+    /// short, not one level, slice and sample) as `pack_u32x2`; `pack_u16x4(a stencil plane, a part
+    /// held, 0, frames)`.
+    ShadowTwinInSkipped = 925, "amd.shadow_twin_in_skipped", ["left_armed", "read_bind_failed", "short_level_slice", "stencil_part_frames"];
+    /// Speed plan registry sc-diagnostics-08 (`CMAC_AMD_BB_EXIT_SLOTS`): the stop's slot flush. `aux`
+    /// 1 the coalescer was never made (flush skipped), 0 made (flushed as before); bytes not made.
+    RegistryExitSlots = 970, "bb.exit_slots", ["bytes_not_made", "", "", ""];
+    /// Speed plan registry sc-everything-04 (`CMAC_AMD_JOB_WATCH_MS` set): `aux` 1 the asked watch is
+    /// used, 0 not; the watch used (ms), asked (0 unreadable), the job sleep's own, 1 on an AMD card.
+    RegistryJobWatch = 971, "amd.job_watch", ["ms_used", "ms_asked", "stock_ms", "amd"];
+    /// Speed plan registry sc-everything-12 (`CMAC_AMD_PEEK_DIRECT`, W0), every 1800 updates: `aux`
+    /// 1 the switch on; direct loads, `ReadProcessMemory` calls, updates, fixed globals loaded
+    /// directly (0-4).
+    RegistryPeekDirect = 972, "amd.peek_direct", ["direct", "syscalls", "updates", "globals"];
+    /// Speed plan registry sc-barriers-05 (`CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS`): `aux` 0 set but not
+    /// used, 1 used, 2 a minute of the split with the mask; the mask; waits skipped by it; µs waited;
+    /// out-of-order sets (aux 0/1: 1 on an AMD card).
+    RegistryBlockOrderMask = 973, "amd.block_order_mask", ["mask", "skipped", "us_waited", "out_of_order"];
+    /// Speed plan registry sc-diagnostics-05 + sc-streaming-26 (W0, `CMAC_AMD_BB_ONLINE_SLOW`), once
+    /// a minute: `aux` 1 spaced to 5 s, 0 every tick; passes timed, mean µs, max µs, ticks left for
+    /// the next spaced pass.
+    RegistryOnlineTick = 974, "bb.online_tick", ["passes", "mean_us", "max_us", "left"];
+    /// Speed plan registry sc-everything-14 (`CMAC_AMD_CORE_METER`), once a second: `aux` bit 0 the
+    /// detector fired (P over 90 % while E under 40 %), bits 1-14 frames; `pack_u32x2(P, E busy per
+    /// mille)`, the process's cycles a frame, `pack_u32x2(recording, render)` and `(jobs, other)`
+    /// kilocycles a frame.
+    RegistryCoreMeter = 976, "amd.core_meter", ["busy_pe", "cycles", "rec_render_kc", "jobs_other_kc"];
+    /// Speed plan registry sc-everything-14: the meter started. `aux` 1 two core classes; P logical
+    /// processors, E logical processors, logical read (group 0), the P mask.
+    RegistryCoreMeterStart = 977, "amd.core_meter_start", ["p_count", "e_count", "logical", "p_mask"];
+    /// Speed plan registry sc-everything-14: the detector's minute (first fire, then once a minute
+    /// while it fires). `aux` 1; seconds fired in the window, seconds in the window, fired in the
+    /// run, measured in the run.
+    RegistryCoreMeterVerdict = 978, "amd.core_meter_verdict", ["fired_window", "window", "fired_run", "run"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -4993,8 +5488,8 @@ mod tests {
     }
 
     /// The AMD speed plan's lane ranges (registry step 0, 2026-12-26): free when reserved (no
-    /// named kind, no other lane's range, no detector id), apart from each other, and the
-    /// lane `lane_of` says.
+    /// other lane's range, no detector id; a named kind only once its lane used the code, named
+    /// at the hook pass), apart from each other, and the lane `lane_of` says.
     #[test]
     fn speed_plan_ranges_are_free_and_apart() {
         use reserved_events::{SPEED_PLAN, lane_of, speed_plan_lane};
@@ -5017,7 +5512,10 @@ mod tests {
             for code in range.clone() {
                 codes += 1;
                 assert!(seen.insert(code), "{code} in two speed plan ranges");
-                assert!(EventKind::from_code(code).is_none(), "{code} is already a named kind");
+                if let Some(k) = EventKind::from_code(code) {
+                    assert!(k.help().starts_with(" Speed plan "), "{code} ({k:?}) is not a speed plan kind");
+                    assert!(!k.fields()[0].is_empty(), "{k:?} names its first word");
+                }
                 assert!(!others.iter().any(|r| r.contains(&code)), "{code} in another lane's range");
                 assert_ne!(code, reserved_events::TUNING_SWITCH_ARM);
                 assert!(
@@ -5032,6 +5530,31 @@ mod tests {
         assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8);
         assert_eq!(speed_plan_lane(975), None);
         assert_eq!(speed_plan_lane(729), None);
+    }
+
+    /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
+    /// range, names its first word, and every code a lane records has a name (127: the lanes'
+    /// 120 and the 7 spares given to mips and pieces-host).
+    #[test]
+    fn speed_plan_kinds_are_named_in_their_ranges() {
+        use reserved_events::speed_plan_lane;
+        let named: Vec<EventKind> =
+            EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
+        assert_eq!(named.len(), 127);
+        for k in &named {
+            let code = *k as u16;
+            assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
+            assert!(!k.fields()[0].is_empty(), "{k:?}");
+        }
+        for code in [714, 715, 716, 717, 718, 719, 737] {
+            assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
+            assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
+        }
+        for code in [738, 739, 758, 759, 933, 939] {
+            assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
+        }
+        assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));
+        assert_eq!(EventKind::RegistryOnlineTick.name(), "bb.online_tick");
     }
 
     /// The learning plan's registry (2026-12-23, plan §7): its 25 kinds sit in its ranges, its
