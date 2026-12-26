@@ -582,6 +582,7 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
     use windows::core::Interface;
     let resource = texture.texture.as_raw();
     let (common, write) = (LAYOUT_COMMON, LAYOUT_DEPTH_STENCIL_WRITE);
+    crate::amd_speed::barrier_tally::depth_written_pair();
     [
         Texture {
             sync: [SYNC_ALL, SYNC_DEPTH_STENCIL],
@@ -1006,6 +1007,11 @@ pub(crate) struct Read {
     /// Texture entries given COPY on the host on a side ([`copy_widened`]), and of them those
     /// whose sync named graphics stages alone (`tally`, lane idle-barriers, 2026-12-23).
     copy_widened: [u32; 2],
+    /// sc-barriers-15 (AMD speed plan, `crate::amd_speed::barrier_tally`): whether this call is
+    /// counted (`CMAC_AMD_W0_COUNTERS` on an AMD card), and the places in `kept` of the globals
+    /// taken from texture entries with a twin (kept only while counted).
+    count: bool,
+    twin_globals: Vec<usize>,
     // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: the entries given zeros (CMAC_DISCARD_ZEROS)
     // (2026-12-12, round 8).
     /// The places in `textures` of the entries whose texture is
@@ -1047,6 +1053,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.pool_taken.clear();
     read.refused = 0;
     read.copy_widened = [0; 2];
+    read.count = crate::amd_speed::barrier_tally::on();
+    read.twin_globals.clear();
     read.zeroed.clear();
     read.copied.clear();
     #[cfg(feature = "diagnostics")]
@@ -1057,6 +1065,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     if groups.is_null() || count > MOST_GROUPS {
         #[cfg(feature = "diagnostics")]
         stats::add(stats::UNKNOWN_GROUPS, 1);
+        crate::amd_speed::barrier_tally::full(read.count);
         read.keep(FULL);
     } else {
         // SAFETY: the title passes `count` groups.
@@ -1073,6 +1082,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
             if group.records.is_null() || group.count == 0 || group.count > MOST_RECORDS {
                 #[cfg(feature = "diagnostics")]
                 stats::add(stats::UNKNOWN_GROUPS, 1);
+                crate::amd_speed::barrier_tally::full(read.count);
                 read.keep(FULL);
                 continue;
             }
@@ -1119,6 +1129,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
                 _ => {
                     #[cfg(feature = "diagnostics")]
                     stats::add(stats::UNKNOWN_GROUPS, 1);
+                    crate::amd_speed::barrier_tally::full(read.count);
                     read.keep(FULL);
                 }
             }
@@ -1167,12 +1178,17 @@ impl Read {
     /// keep their syncs, which order, and name any access before and
     /// after.
     fn host_access(&mut self) {
-        for g in &mut self.kept {
+        // (sc-barriers-15: of the rewritten globals, those taken from texture entries with a twin,
+        // counted only.)
+        let mut twin = 0u32;
+        for (i, g) in self.kept.iter_mut().enumerate() {
             if !g.global_takes() {
                 g.access = [ACCESS_COMMON, ACCESS_COMMON];
                 self.any_access += 1;
+                twin += u32::from(self.count && self.twin_globals.contains(&i));
             }
         }
+        crate::amd_speed::barrier_tally::any_access(self.count, u64::from(twin), u64::from(self.any_access - twin));
         #[cfg(feature = "diagnostics")]
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
     }
@@ -1238,6 +1254,13 @@ impl Read {
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (sc-barriers-15, AMD speed plan, counted only: a terminal entry `after_side` widened, a
+        // depth entry `side` took to the common layout.)
+        crate::amd_speed::barrier_tally::texture_entry(
+            self.count,
+            terminal && after.0 != LAYOUT_UNDEFINED,
+            depth_unordered && r.layout.contains(&LAYOUT_UNORDERED_ACCESS),
+        );
         // (Lane idle-barriers: what the COPY bit added, counted in every build.)
         let widened = [(r.sync[0], before.2), (r.sync[1], after.2)].map(|(title, host)| copy_widened(title, host));
         if let Some(graphics) = widened.iter().flatten().copied().reduce(|a, b| a && b) {
@@ -1256,7 +1279,11 @@ impl Read {
         if let Some(twin) = twin {
             // The twin has its own transitions around the generated copy. A
             // global barrier cannot express a depth-to-colour layout change.
+            let at_global = self.kept.len();
             self.take(Global { sync: r.sync, access: r.access });
+            if self.count && self.kept.len() > at_global {
+                self.twin_globals.push(at_global);
+            }
             let [from, to] = r.layout;
             // A depth plane twin made at its first view (`crate::resource::Twin::plane_or_make`):
             // made here if a view of the plane is registered, whatever list makes its slot,
@@ -1389,6 +1416,7 @@ impl Read {
         if !g.known() {
             #[cfg(feature = "diagnostics")]
             stats::add(stats::UNKNOWN_VALUES, 1);
+            crate::amd_speed::barrier_tally::full(self.count);
             self.keep(FULL);
         } else if g.sync[0] == SYNC_NONE {
             self.dropped[0] += 1;
@@ -3998,6 +4026,41 @@ mod tests {
         assert_eq!(kept[0].access, [uav, uav | srv]);
         assert_eq!(kept[1].access, [uav, uav]);
         assert_eq!(kept[2], FULL);
+    }
+
+    /// sc-barriers-15: counting (the AMD speed plan's W0 counters) changes no global barrier, and
+    /// off an AMD card a call is not counted at all, so its globals are the ones of before.
+    #[test]
+    fn barrier_tally_counting_leaves_the_globals_as_they_were() {
+        let globals = [
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_ALL], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON] },
+            Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] },
+            Global { sync: [SYNC_ALL, SYNC_ALL], access: [u32::MAX, ACCESS_COMMON] },
+        ];
+        let run = |count: bool, twin: bool| {
+            let mut r = Read { count, ..Default::default() };
+            for g in globals {
+                let at = r.kept.len();
+                r.take(g);
+                if twin && r.count && r.kept.len() > at {
+                    r.twin_globals.push(at);
+                }
+            }
+            r.host_access();
+            (r.kept, r.any_access)
+        };
+        let plain = run(false, false);
+        assert_eq!(plain.1, 1);
+        assert_eq!(plain.0[2], FULL);
+        assert_eq!(run(true, true), plain);
+        assert_eq!(run(true, false), plain);
+        crate::amd_speed::test_card(false, || {
+            assert!(!crate::amd_speed::barrier_tally::on());
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.count);
+            assert_eq!(r.kept, vec![FULL]);
+        });
     }
 
     #[test]

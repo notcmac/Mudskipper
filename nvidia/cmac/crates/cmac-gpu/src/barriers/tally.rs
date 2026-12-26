@@ -445,6 +445,8 @@ pub(crate) fn line(frames: f64) {
     }
     let window = Window::of(counts, frames);
     tracing::info!("{}", window.line());
+    // (sc-barriers-15, the AMD speed plan's W0 counters: nothing unless they are on.)
+    crate::amd_speed::barrier_tally::window(frames);
     // (Lane idle2-rtbar: counted on AMD cards; on another the marks are not kept.)
     if super::held::track() {
         tracing::info!("{}", window.rt_line());
