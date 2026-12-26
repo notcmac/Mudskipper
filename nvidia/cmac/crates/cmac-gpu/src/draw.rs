@@ -9286,6 +9286,15 @@ impl State {
                         self.list_entry(list, title(k), host, heap_key, staged_here, record_at, entry_kind(e), reads.has(k), kept)?
                     }
                 };
+                if crate::cardzones::times() && !reads.has(k) {
+                    let n = match entry.own {
+                        Own::Place if entry_kind(e) == ResourceType::Cbv => N::UnreadConstants,
+                        Own::Place => N::UnreadBytes,
+                        Own::None => N::UnreadViews,
+                        _ => N::UnreadOther,
+                    };
+                    tablefill::add(n, 1);
+                }
                 changed |= entry.word != built.words[k as usize];
                 built.words[k as usize] = entry.word;
                 built.at[k as usize] = i as u16 + 1;

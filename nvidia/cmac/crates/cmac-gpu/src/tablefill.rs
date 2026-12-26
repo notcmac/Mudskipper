@@ -465,9 +465,15 @@ pub(crate) enum N {
     Dropped,
     /// Fills whose layout has +10 or +12 set.
     OddLayouts,
+    /// 2026-12-26. Entries a build resolved that the building stage does not read through the
+    /// table: bytes named by their place, constants, staged views, the rest.
+    UnreadBytes,
+    UnreadConstants,
+    UnreadViews,
+    UnreadOther,
 }
 
-const COUNTS: usize = N::OddLayouts as usize + 1;
+const COUNTS: usize = N::UnreadOther as usize + 1;
 
 static TOTAL: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -554,7 +560,8 @@ fn text(v: &[f64; COUNTS]) -> String {
          chunk; {:.1} draws or dispatches dropped for a table nothing described; {:.1} fills whose layout has +10 or +12 \
          set; {:.0} transient lists built from the list of the fill before at their root slot, {:.0} entries carried \
          from it, {:.0} of those lists in its place (no word changed); root arguments at a bind, sent and not sent as \
-         the host list had them: tables {:.0} and {:.0}, views {:.0} and {:.0}, blocks of constants {:.0} and {:.0}{}",
+         the host list had them: tables {:.0} and {:.0}, views {:.0} and {:.0}, blocks of constants {:.0} and {:.0}; built entries the building stage does not read \
+         through the table: {:.0} named by their bytes' place, {:.0} constants, {:.0} staged views, {:.0} others{}",
         at(N::Fills),
         at(N::BuiltTransient),
         at(N::BuiltPersistent),
@@ -581,6 +588,10 @@ fn text(v: &[f64; COUNTS]) -> String {
         at(N::RootViewsSame),
         at(N::RootConstants),
         at(N::RootConstantsSame),
+        at(N::UnreadBytes),
+        at(N::UnreadConstants),
+        at(N::UnreadViews),
+        at(N::UnreadOther),
         carry_check_text(v),
     )
 }
