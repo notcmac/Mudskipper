@@ -138,9 +138,6 @@ pub fn is_bound_site(name: &str, at: usize, dword: u32) -> bool {
 /// The hook in `lower.rs` (`Lower::ds`, a `ds_read*` dword's load `x` in `block`, the `dword`-th
 /// of `inst`'s result): `x` read through the first lane where [`takes`] and [`is_bound_site`]
 /// say so, else `x` itself (and nothing is made).
-// (Called only by the lower.rs hook, `research/speed-plan/exec/hooks/translator-tune.md`; the
-// registry's hook pass removes this allow with it.)
-#[allow(dead_code)]
 pub(in crate::emit) fn bound(s: &mut Shader, block: usize, inst: &Inst, dword: u32, x: V) -> V {
     if !is_bound_site(inst.name(), inst.machine.offset, dword) {
         return x;
@@ -390,7 +387,6 @@ mod tests {
     /// Needs the registry's `lower.rs` hook (`research/speed-plan/exec/hooks/translator-tune.md`,
     /// p02-g2); until it is in, the lowering never calls [`bound`].
     #[test]
-    #[ignore = "needs the lower.rs hook of hooks/translator-tune.md (p02-g2); the registry's hook pass un-ignores it"]
     fn the_off_path_lowers_byte_for_byte_as_before() {
         let stock = super::super::test_host(false, || test_asked(false, || bound_load(BOUND_PROGRAM, BOUND_AT)));
         assert_eq!(stock.1, 0);

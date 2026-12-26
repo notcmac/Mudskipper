@@ -309,6 +309,9 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         include_str!("emit/amd_speed/mod.rs"),
         include_str!("emit/amd_speed/translator_pipeline.rs"),
         include_str!("emit/amd_speed/translator_tune.rs"),
+        include_str!("emit/amd_speed/tt_wave_count.rs"),
+        include_str!("emit/amd_speed/tt_half_fma.rs"),
+        include_str!("emit/amd_speed/tt_half_fma_lower.rs"),
     ]
 }
 // cmac-key:new-work-end

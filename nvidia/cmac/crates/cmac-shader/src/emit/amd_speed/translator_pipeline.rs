@@ -265,9 +265,7 @@ pub const MEMO_SWITCH: &str = "CMAC_AMD_RULES_MEMO";
 /// One container's decoded program on this thread: the container by its bytes' address and
 /// length (an immutable borrow alive for the whole scope, so the same address and length are
 /// the same bytes), the program `translated_program` picks, and how often it was served.
-// (Read by `decoded` alone, whose caller is the registry's hook in `emit::translated_program`:
-// `research/speed-plan/exec/hooks/translator-pipeline.md`; unread until it is applied.)
-#[allow(dead_code)]
+// (Read by `decoded` alone, whose caller is the hook in `emit::translated_program`.)
 struct Decoded {
     at: usize,
     len: usize,
@@ -325,7 +323,6 @@ pub fn with_decoded<R>(
 
 /// `translated_program`'s answer for the container whose bytes are `raw`, if this thread's
 /// [`with_decoded`] scope holds it (counted); `None` otherwise (off: always).
-#[allow(dead_code)]
 pub(in crate::emit) fn decoded(raw: &[u8]) -> Option<crate::native::NativeProgram> {
     DECODED.with(|d| {
         let mut d = d.borrow_mut();
@@ -446,11 +443,14 @@ mod memo_tests {
         assert_eq!(format!("{:?}", on.1), format!("{:?}", off.1), "the same translation");
     }
 
-    /// The hook in `emit/mod.rs` (applied by the registry) lies in an added region: no key reads it.
+    /// The hook in `emit/mod.rs` lies in a sibling + `new-work-begin keys` region: no key reads it,
+    /// whatever is switched on (the stock code drops sibling lines before any later switch is read;
+    /// the sibling and new-work digests leave out `keys` regions).
     #[test]
     fn no_key_reads_the_memo_hook() {
         let code = crate::baseline_code_of(include_str!("../mod.rs"));
         assert!(!code.contains("translator_pipeline::decoded"));
+        assert!(!crate::stock_of(include_str!("../mod.rs")).contains("translator_pipeline::decoded"));
     }
 }
 

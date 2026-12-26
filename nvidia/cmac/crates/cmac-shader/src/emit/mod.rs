@@ -1585,6 +1585,15 @@ fn the_quad_mask_stage_reads_its_mask_at_a_row_with_the_hosts_zero_only_where_as
 /// The program of `c` that [`translate`] translates: its vertex, pixel, compute or mesh
 /// program.
 fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin keys
+    // CMAC_AMD_RULES_MEMO (speed plan sc-gpu-24): the program cmac-gpu's translation_of decoded once for these bytes.
+    // (In no key on any card or switch: the decode is a pure function of the bytes.)
+    if let Some(p) = amd_speed::translator_pipeline::decoded(c.raw) {
+        return Ok(p);
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let dxil = c
         .part(FourCC::DXIL)
         .ok_or(ShaderError::Malformed("no DXIL part"))?;

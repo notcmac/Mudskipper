@@ -41,6 +41,14 @@ mod rr_raw;
 #[path = "lower/local_wave_body.rs"]
 mod local_wave_body;
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+/// 2026-12-26 (the AMD speed plan's p05-a5, `CMAC_AMD_HALF_ALU_FMA`): native half fma in 59b1,
+/// a child module likewise (`emit/amd_speed/tt_half_fma.rs`).
+#[path = "amd_speed/tt_half_fma_lower.rs"]
+mod tt_half_fma_lower;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 // cmac-key:added-begin
 /// 2026-12-17. Table constant views bound as root constant buffer views
 /// (`CMAC_PROMOTE_BINDINGS`, off unless set; from vodka 0.7.2), a child module likewise.
@@ -7634,6 +7642,12 @@ impl<'a> Lower<'a> {
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: the lowering's native fma sites, told)
+        super::amd_speed::translator_tune::half_fma::lowered(super::by_hash::current_hash());
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         Ok(Lowered {
             #[cfg(all(test, windows))]
             blocks_and_phis,
@@ -12229,6 +12243,13 @@ impl<'a> Lower<'a> {
                 for k in 0..w {
                     let p = dword(self, off + 4 * k);
                     let x = self.s.m.load(self.cur, p);
+                    // cmac-key:sibling-begin
+                    // cmac-key:new-work-begin keys
+                    // (2026-12-26, the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`: 39f0's
+                    // loop bound read through the first lane on an AMD host, `x` as it was elsewhere.)
+                    let x = super::amd_speed::translator_tune::bound(&mut self.s, self.cur, inst, u32::from(n), x);
+                    // cmac-key:new-work-end
+                    // cmac-key:sibling-end
                     self.write(inst, Reg::V(reg + n), x, guard);
                     n += 1;
                 }
@@ -17477,6 +17498,14 @@ impl<'a> Lower<'a> {
             };
             return float_result(self, r);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: 59b1's fma / fmac as one native half fma)
+        if let Some(done) = self.tt_half_fma(inst, name, guard) {
+            return done;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if float3.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
             let acc = if matches!(name, "v_fmac_f16" | "v_mac_f16") {
@@ -17793,6 +17822,14 @@ impl<'a> Lower<'a> {
             };
             self.write(inst, Reg::V(reg), r, guard);
             return Ok(());
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: 59b1's packed fma as native half fmas)
+        if let Some(done) = self.tt_half_fma_packed(inst, op, guard) {
+            return done;
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end

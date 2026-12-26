@@ -169,9 +169,6 @@ thread_local! {
 /// A site of `program` of kind `kind`, kept for `kept` or taken (`None`), counted in this
 /// thread's lowering; whether it is taken. (A lowering of another program left over from a
 /// failed one starts again.)
-// (Called only through the registry's lower.rs hooks, hooks/translator-tune.md p05-a5; the hook
-// pass removes this allow, and the two below, with them.)
-#[allow(dead_code)]
 pub(crate) fn count(program: u64, kind: usize, kept: Option<usize>) -> bool {
     let mut sites = match CURRENT.take() {
         Some((p, s)) if p == program => s,
@@ -185,7 +182,6 @@ pub(crate) fn count(program: u64, kind: usize, kept: Option<usize>) -> bool {
 /// The lowering of `program` on this thread is done (the hook beside the native half form's
 /// survey in `lower.rs`): its sites, if any were counted, are surveyed and told. Nothing for a
 /// program this does not take.
-#[allow(dead_code)]
 pub(crate) fn lowered(program: u64) {
     let Some((p, sites)) = CURRENT.take() else { return };
     if p != program {
@@ -198,7 +194,6 @@ pub(crate) fn lowered(program: u64) {
 
 /// `a * b + c` of three native halves, one `dx.op.tertiary.f16` (FMad): one `v_fma_f16` on the
 /// card, rounded once.
-#[allow(dead_code)]
 pub(crate) fn fma(s: &mut Shader, block: usize, a: V, b: V, c: V) -> V {
     let half = s.m.half();
     s.op(block, "tertiary.f16", Attr::ReadNone, half, 46, &[a, b, c])
@@ -615,7 +610,6 @@ mod tests {
     /// Needs the registry's `lower.rs` hooks (`research/speed-plan/exec/hooks/translator-tune.md`,
     /// p05-a5); until they are in, nothing calls the lowering.
     #[test]
-    #[ignore = "needs the lower.rs hooks of hooks/translator-tune.md (p05-a5); the registry's hook pass un-ignores it"]
     fn the_off_path_lowers_byte_for_byte_as_before() {
         fn host<R>(amd: bool, f: impl FnOnce() -> R) -> R {
             super::super::super::test_host(amd, f)
