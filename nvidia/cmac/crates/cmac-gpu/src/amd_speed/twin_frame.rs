@@ -285,6 +285,8 @@ pub(crate) fn rt_post_frame() {
     twin_skip::frame();
     // (p09-a4(ii)'s window counts its frames with `CMAC_AMD_SHADOW_TWIN_SKIP` on.)
     shadow_skip::frame();
+    // (p04-s3's window counts its frames with `CMAC_AMD_TWIN_OUT_SKIP` alone; slots of freed textures go.)
+    out_skip::frame();
     RT_FRAMES.add(1);
 }
 
@@ -299,6 +301,8 @@ pub(crate) fn rt_post_window() {
     twin_skip::window();
     // (p09-a4(ii): the shadow twin_in skip's own 5 s window, with `CMAC_AMD_SHADOW_TWIN_SKIP` on.)
     shadow_skip::window();
+    // (p04-s3: the twin copy out skip's own 5 s window, with `CMAC_AMD_TWIN_OUT_SKIP` alone.)
+    out_skip::window();
     if !super::w0::on() {
         return;
     }
@@ -353,6 +357,10 @@ pub(crate) mod twin_skip;
 // p09-a4(ii): the copy into a shadow depth twin left out where the depth copy program overwrites
 // the whole twin, `CMAC_AMD_SHADOW_TWIN_SKIP` (on top of p04-a1), `shadow_skip`.
 pub(crate) mod shadow_skip;
+
+// p04-s3: the copy out of a one-plane depth twin left out where nothing reads the depth texture,
+// `CMAC_AMD_TWIN_OUT_SKIP` (the plan row's TWIN_REDIRECT, corrected), `out_skip`.
+pub(crate) mod out_skip;
 
 // p09-a0: the twin readers named, the layer's own readers among them.
 //

@@ -611,6 +611,38 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
     ]
 }
 
+/// p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD only): the barriers that take the whole of a depth
+/// texture from host side `before` (layout, access, sync: where the title's barriers left it) to
+/// the common layout for a copy into it and back, around a copy out of its twin recorded late
+/// (`crate::host::HostList::twin_out_late`). As [`depth_written`], with a copy in place of the
+/// pass; a side that waits for nothing (sync NONE) waits for all here.
+pub(crate) fn depth_copy_pair(texture: &crate::resource::HostTexture, before: (u32, u32, u32)) -> [Texture; 2] {
+    use windows::core::Interface;
+    copy_pair_of(texture.texture.as_raw(), before)
+}
+
+fn copy_pair_of(resource: *mut core::ffi::c_void, (layout, access, sync): (u32, u32, u32)) -> [Texture; 2] {
+    let sync = if sync == SYNC_NONE { SYNC_ALL } else { sync };
+    [
+        Texture {
+            sync: [sync, SYNC_COPY],
+            access: [access, ACCESS_COPY_DEST],
+            layout: [layout, LAYOUT_COMMON],
+            resource,
+            sub: WHOLE,
+            flags: 0,
+        },
+        Texture {
+            sync: [SYNC_COPY, sync],
+            access: [ACCESS_COPY_DEST, access],
+            layout: [LAYOUT_COMMON, layout],
+            resource,
+            sub: WHOLE,
+            flags: 0,
+        },
+    ]
+}
+
 /// A global barrier: sync before and after, access before and after
 /// (`D3D12_GLOBAL_BARRIER`'s layout).
 #[repr(C)]
@@ -1009,6 +1041,11 @@ pub(crate) struct Read {
     /// (`crate::twinfast`).
     twin_layouts: Vec<usize>,
     pool_taken: Vec<usize>,
+    /// p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): while a slot is active
+    /// (`crate::amd_speed::twin_frame::out_skip::live`), the entries of textures with a twin:
+    /// their place in `textures` and their title layouts ([`Read::out_skip_entries`]). Empty
+    /// otherwise.
+    out_skip: Vec<(usize, [u32; 2])>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -1069,6 +1106,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.twins.clear();
     read.twin_layouts.clear();
     read.pool_taken.clear();
+    read.out_skip.clear();
     read.refused = 0;
     read.copy_widened = [0; 2];
     read.count = crate::amd_speed::barrier_tally::on();
@@ -1325,6 +1363,11 @@ impl Read {
         let again = self.copies.last().is_some_and(|last| std::sync::Arc::ptr_eq(last, &copy));
         let at = self.copies.len() - usize::from(again);
         if let Some(twin) = twin {
+            // (p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): kept for `out_skip_entries` while a slot is
+            // active; one load with none.)
+            if crate::amd_speed::twin_frame::out_skip::live() {
+                self.out_skip.push((self.textures.len(), r.layout));
+            }
             // The twin has its own transitions around the generated copy. A
             // global barrier cannot express a depth-to-colour layout change.
             let at_global = self.kept.len();
@@ -1436,6 +1479,21 @@ impl Read {
         if let Some((at, texture, written, terminal)) = held {
             state(at, &texture, written, terminal);
         }
+    }
+
+    /// p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): each kept entry ([`Read::out_skip`]) told to its
+    /// depth texture's slot, with its host sides (`crate::amd_speed::twin_frame::out_skip::entry`):
+    /// the copies out owed, to record now, ahead of the call's copies out and barriers.
+    pub(crate) fn out_skip_entries(&mut self, list: &HostList) -> Vec<crate::amd_speed::twin_frame::out_skip::Late> {
+        let at = list as *const HostList as usize;
+        let mut late = Vec::new();
+        for (i, layout) in self.out_skip.drain(..) {
+            let t = &self.textures[i];
+            let copy = &self.copies[self.says[i].0];
+            let (before, after) = ((t.layout[0], t.access[0], t.sync[0]), (t.layout[1], t.access[1], t.sync[1]));
+            late.extend(crate::amd_speed::twin_frame::out_skip::entry(at, copy, layout, before, after, t.sub == WHOLE));
+        }
+        late
     }
 
     /// In a host list that holds another title recording before this one (2026-12-22): an
@@ -2310,6 +2368,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.state_layouts(layout_join(), |at, texture, written, terminal| {
             list.stated(&read.copies[at], texture, written, terminal);
         });
+        // (Speed plan p04-s3, CMAC_AMD_TWIN_OUT_SKIP on AMD: a slot's depth texture told what the
+        // call's entries do to it, ahead of the copies out; a copy out owed recorded ahead of the
+        // call's barriers. Nothing is kept while no slot is active.)
+        if !read.out_skip.is_empty() {
+            for late in read.out_skip_entries(list) {
+                list.twin_out_late(late);
+            }
+        }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
         }
@@ -4767,5 +4833,25 @@ mod tests {
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, true), Some(RtvKind::Texture2DArray));
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE3D, true), Some(RtvKind::Texture3D));
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_BUFFER, false), None);
+    }
+
+    /// p04-s3: the pair around a late copy out goes from where the title left the depth texture
+    /// to the copy's side and back, the whole texture, as `depth_written`'s pair does for the pass.
+    #[test]
+    fn a_late_copy_out_takes_the_depth_texture_to_the_copy_and_back() {
+        let resource = std::ptr::dangling_mut::<u8>().cast();
+        let before = (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING);
+        let [to, back] = copy_pair_of(resource, before);
+        assert_eq!((to.layout, to.access, to.sync), ([LAYOUT_SHADER_RESOURCE, LAYOUT_COMMON], [ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST], [SYNC_ALL_SHADING, SYNC_COPY]));
+        for t in [to, back] {
+            assert_eq!((t.sub, t.flags, t.resource()), (WHOLE, 0, resource));
+        }
+        // The way back is the way there, reversed.
+        let rev = |a: [u32; 2]| [a[1], a[0]];
+        assert_eq!((back.layout, back.access, back.sync), (rev(to.layout), rev(to.access), rev(to.sync)));
+        // A side that waits for nothing waits for all.
+        let [to, back] = copy_pair_of(resource, (LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE));
+        assert_eq!((to.sync, back.sync), ([SYNC_ALL, SYNC_COPY], [SYNC_COPY, SYNC_ALL]));
+        assert_eq!((to.access[0], back.access[1]), (ACCESS_NO_ACCESS, ACCESS_NO_ACCESS));
     }
 }

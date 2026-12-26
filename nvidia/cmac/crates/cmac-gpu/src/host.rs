@@ -17955,6 +17955,9 @@ impl HostList {
         for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
             self.twin_in_late(due);
         }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a slot whose last entry the list holds is no longer
+        // raced; off, one load.
+        crate::amd_speed::twin_frame::out_skip::at_close(self as *const Self as usize);
         crate::query::close(self);
         self.card_budget_out();
         // The fills held for the close (`crate::fillclose`), on the thread
@@ -17979,6 +17982,9 @@ impl HostList {
         for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
             self.twin_in_late(due);
         }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a slot whose last entry the list holds is no longer
+        // raced; off, one load.
+        crate::amd_speed::twin_frame::out_skip::at_close(self as *const Self as usize);
         crate::cardzones::close(self);
         // (The self-tuning duel's and listing's pairs into their read-back; one load with none.)
         crate::cardzones::duel::close(self);
@@ -18237,6 +18243,12 @@ impl HostList {
         // into the depth texture's twin recorded ahead of the use; off, nothing held.
         for due in crate::amd_speed::twin_frame::twin_skip::at_use_as(self as *const Self as usize, copy.texture.as_raw() as usize, wanted) {
             self.twin_in_late(due);
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a use of a depth texture whose copy out was left out
+        // gets the copy first (and the slot trips) unless it is unordered access inside a window; off,
+        // one load.
+        if let Some(late) = crate::amd_speed::twin_frame::out_skip::at_use(self as *const Self as usize, copy, wanted) {
+            self.twin_out_late(late);
         }
         copy.note_drawn();
         // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
@@ -18672,6 +18684,11 @@ impl HostList {
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): the twin of a depth texture owed its bytes holds what
+        // the copy in would give it: left out, ahead of p04-a1 (which then holds nothing); off, false.
+        if crate::amd_speed::twin_frame::out_skip::at_in(self as *const Self as usize, depth, twin, sub) {
+            return;
+        }
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): the copy in held until a use; off, false.
         if crate::amd_speed::twin_frame::twin_skip::defer(self as *const Self as usize, depth, twin, sub) {
             return;
@@ -18688,6 +18705,19 @@ impl HostList {
             #[cfg(feature = "diagnostics")]
             crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
         }
+    }
+
+    /// p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`): a copy out left out, recorded now, ahead of a reader
+    /// (`crate::amd_speed::twin_frame::out_skip`): the depth texture taken from the layout it is in
+    /// (`late.before`) to the copy's and back around today's copy out.
+    pub(crate) fn twin_out_late(&self, late: crate::amd_speed::twin_frame::out_skip::Late) {
+        let [to, back] = crate::barriers::depth_copy_pair(&late.depth, late.before);
+        crate::barriers::record_textures(&self.list, &[to]);
+        if self.twin_copy(&late.depth, &late.twin, crate::barriers::WHOLE, false, false) {
+            #[cfg(feature = "diagnostics")]
+            crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
+        }
+        crate::barriers::record_textures(&self.list, &[back]);
     }
 
     /// Ahead of a barrier of the title's that takes the subresources `sub`
@@ -18710,9 +18740,22 @@ impl HostList {
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a window with no use of the depth texture leaves the
         // pair out; else a held copy in is recorded first. Off: nothing held, `(false, None)`.
         match crate::amd_speed::twin_frame::twin_skip::at_out(self as *const Self as usize, twin, sub) {
-            (true, _) => return,
+            (true, _) => {
+                // (p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): its slot sees this copy out handled; off,
+                // one load.)
+                if let Some(late) = crate::amd_speed::twin_frame::out_skip::out_elsewhere(self as *const Self as usize, depth) {
+                    self.twin_out_late(late);
+                }
+                return;
+            }
             (false, Some(due)) => self.twin_in_late(due),
             (false, None) => {}
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): an armed one-plane twin's copy out left out where
+        // nothing reads the depth texture (a reader gets it late, `twin_out_late`); off, false at its
+        // first loads.
+        if crate::amd_speed::twin_frame::out_skip::at_out(self as *const Self as usize, depth, twin, sub) {
+            return;
         }
         const UNORDERED_ACCESS: u32 = 0x8;
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
