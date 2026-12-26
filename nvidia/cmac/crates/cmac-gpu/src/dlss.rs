@@ -343,19 +343,28 @@ fn taken() -> u64 {
 /// what the title was answered with, its request for the frame reset is
 /// raised, here and on this thread so that the frame's end finds it at its
 /// first test (module comment), and at every frame until the reset has
-/// taken it.
+/// taken it. Not before the world is up ([`asks_for_reset`]).
 pub fn render_frame_begins() {
     if crate::rrraw::armed() {
         crate::rrraw::guides::surfaces::render_frame_begins();
     }
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && (RAW_GIVE_BACK.load(Relaxed) || taken != NOT_TAKEN && taken != asked_for()) {
+    let changed = RAW_GIVE_BACK.load(Relaxed) || taken != NOT_TAKEN && taken != asked_for();
+    if request != 0 && asks_for_reset(changed, crate::pipeline::before_world) {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
         unsafe { (request as *mut u8).write_volatile(1) };
     }
+}
+
+/// Whether a `changed` choice asks the title for its frame reset now: once its render phases are
+/// built. A reset while it still loads crashes it, on an object of theirs that is not there yet (Ray
+/// Reconstruction turned off 180 frames into a start, three times out of three; 2026-12-26). The
+/// change is kept: every later frame asks again.
+fn asks_for_reset(changed: bool, before_world: impl FnOnce() -> bool) -> bool {
+    changed && !before_world()
 }
 
 /// The upscaler that answers as the title was last told, or as asked
@@ -3612,6 +3621,13 @@ mod raw_tests {
 #[cfg(test)]
 mod tests {
     use super::{GRID, History, MAX_TILES, lit_scale, parse_negate_jitter, parse_preset, scaled_size};
+
+    #[test]
+    fn a_reset_is_not_asked_for_while_the_title_loads() {
+        assert!(super::asks_for_reset(true, || false), "in the world");
+        assert!(!super::asks_for_reset(true, || true), "kept until the world is up");
+        assert!(!super::asks_for_reset(false, || panic!("nothing changed: not even looked at")));
+    }
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
