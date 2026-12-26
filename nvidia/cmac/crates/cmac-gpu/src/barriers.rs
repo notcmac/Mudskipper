@@ -249,6 +249,12 @@ impl Texture {
     }
 }
 
+/// For tests: a texture barrier on no live texture.
+#[cfg(test)]
+pub(crate) fn test_texture(sync: [u32; 2], access: [u32; 2], layout: [u32; 2], sub: [u32; 6]) -> Texture {
+    Texture { sync, access, layout, resource: std::ptr::dangling_mut::<u8>().cast(), sub, flags: 0 }
+}
+
 /// Every subresource of a texture, as a barrier's range.
 pub(crate) const WHOLE: [u32; 6] = [ALL_SUBRESOURCES, 0, 0, 0, 0, 0];
 
@@ -1018,6 +1024,12 @@ pub(crate) struct Read {
     /// `twin_globals` that [`Read::host_access`] would give any access are narrowed to the twin's
     /// own accesses instead (`crate::amd_speed::barrier_tally::twin_narrow`).
     narrow: bool,
+    /// sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP` (AMD only, off by default): whether the switch is
+    /// on for this call, and the terminal entries that may keep the title's after side (places in
+    /// `textures`, the after access `side` gave), given it back in [`title_groups`]
+    /// (`crate::amd_speed::barrier_tally::terminal_keep`).
+    keep_terminal: bool,
+    terminal_keeps: Vec<(usize, u32)>,
     // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: the entries given zeros (CMAC_DISCARD_ZEROS)
     // (2026-12-12, round 8).
     /// The places in `textures` of the entries whose texture is
@@ -1061,6 +1073,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.copy_widened = [0; 2];
     read.count = crate::amd_speed::barrier_tally::on();
     read.narrow = crate::amd_speed::barrier_tally::twin_narrow::on();
+    read.keep_terminal = crate::amd_speed::barrier_tally::terminal_keep::on();
+    read.terminal_keeps.clear();
     read.twin_globals.clear();
     read.zeroed.clear();
     read.copied.clear();
@@ -1211,6 +1225,7 @@ impl Read {
         }
         crate::amd_speed::barrier_tally::twin_narrow::note(self.narrow, twin_common, narrowed);
         crate::amd_speed::barrier_tally::any_access(self.count, u64::from(twin), u64::from(self.any_access - twin));
+        crate::amd_speed::barrier_tally::terminal_keep::rewrites(self.keep_terminal, self.any_access);
         #[cfg(feature = "diagnostics")]
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
     }
@@ -1283,6 +1298,16 @@ impl Read {
             terminal && after.0 != LAYOUT_UNDEFINED,
             depth_unordered && r.layout.contains(&LAYOUT_UNORDERED_ACCESS),
         );
+        // (sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`, AMD only: a terminal entry of a texture with
+        // no twin that the layer does not copy may keep the title's after side; given it back in
+        // `title_groups` where the call allows.)
+        if self.keep_terminal && terminal && after.0 != LAYOUT_UNDEFINED {
+            use crate::amd_speed::barrier_tally::terminal_keep;
+            if terminal_keep::entry(twin.is_some(), &copy) == terminal_keep::Entry::Keep {
+                let title = side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+                self.terminal_keeps.push((self.textures.len(), title.1));
+            }
+        }
         // (Lane idle-barriers: what the COPY bit added, counted in every build.)
         let widened = [(r.sync[0], before.2), (r.sync[1], after.2)].map(|(title, host)| copy_widened(title, host));
         if let Some(graphics) = widened.iter().flatten().copied().reduce(|a, b| a && b) {
@@ -2310,6 +2335,19 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: zeros for pooled textures the title
             // discards for its shaders to read or write (`CMAC_DISCARD_ZEROS`, 2026-12-12, round 8).
             if read.zeroed.is_empty() && read.copied.is_empty() {
+                // (sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`, AMD only: the kept terminal entries,
+                // where the call copies no twin and is recorded at once; ahead of the range join.)
+                if read.keep_terminal {
+                    use crate::amd_speed::barrier_tally::terminal_keep;
+                    let held_back = hold == held::Hold::Yes && read.twins.is_empty() && held::deep();
+                    let call = terminal_keep::call_for(
+                        !read.twins.is_empty(),
+                        !held_back,
+                        crate::cutdiag::on(),
+                        terminal_keep::HOOKS_APPLIED,
+                    );
+                    terminal_keep::apply(list.id(), &mut read.textures, &read.terminal_keeps, call);
+                }
                 // 2026-12-15: keep index-sensitive clear, copy and twin paths intact.
                 if read.textures.len() > 1 && read.twins.is_empty() && crate::rev5::ranges() {
                     let before = read.textures.len();
@@ -2325,6 +2363,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                     barrier_class::after(list, sampled);
                 }
             } else {
+                crate::amd_speed::barrier_tally::terminal_keep::not_recorded_at_once(read.keep_terminal, read.terminal_keeps.len());
                 zero_textures(list, read);
             }
             #[cfg(feature = "diagnostics")]
@@ -2339,6 +2378,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.twins.clear();
         read.twin_layouts.clear();
         read.pool_taken.clear();
+        read.terminal_keeps.clear();
         read.orders_indirect
     })
 }
@@ -4062,6 +4102,42 @@ mod tests {
         assert_eq!(kept[0].access, [uav, uav | srv]);
         assert_eq!(kept[1].access, [uav, uav]);
         assert_eq!(kept[2], FULL);
+    }
+
+    /// sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`: off an AMD card (and unset) a call keeps no
+    /// terminal entry, so its after side is `after_side`'s widened one, as before; the scope-cut
+    /// bit is the title's either way; and the kept side is exactly the title's (`side`'s).
+    #[test]
+    fn terminal_keep_off_amd_leaves_the_widened_after_side() {
+        use crate::amd_speed::barrier_tally::terminal_keep;
+        crate::amd_speed::test_card(false, || {
+            assert!(!terminal_keep::on());
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.keep_terminal);
+            assert!(r.terminal_keeps.is_empty());
+        });
+        // A terminal entry (SyncAfter NONE, NO_ACCESS, a defined layout): widened today, and the
+        // scope-cut bit is set whatever becomes of the side.
+        let (widened, terminal) = after_side(LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE, false);
+        assert!(terminal);
+        assert_eq!(widened, (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL));
+        let title = side(LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE, false);
+        assert_eq!(title, (LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE));
+        // A call that may not keep: the barrier is the widened one, bit for bit.
+        let entry = test_texture([SYNC_ALL, widened.2], [ACCESS_COMMON, widened.1], [LAYOUT_GENERIC_READ, widened.0], WHOLE);
+        let mut textures = [entry];
+        let call = terminal_keep::call_for(false, true, false, false);
+        assert_eq!(terminal_keep::apply(u64::MAX - 11, &mut textures, &[(0, title.1)], call), 0);
+        assert_eq!((textures[0].sync, textures[0].access, textures[0].layout), (entry.sync, entry.access, entry.layout));
+        assert!(!terminal_keep::holds_kept(u64::MAX - 11));
+        // A call that may: the after side is the title's own, nothing else moves.
+        let call = terminal_keep::call_for(false, true, false, true);
+        assert_eq!(terminal_keep::apply(u64::MAX - 12, &mut textures, &[(0, title.1)], call), 1);
+        assert_eq!(textures[0].sync, [SYNC_ALL, SYNC_NONE]);
+        assert_eq!(textures[0].access, [ACCESS_COMMON, ACCESS_NO_ACCESS]);
+        assert_eq!(textures[0].layout, entry.layout);
+        assert!(terminal_keep::holds_kept(u64::MAX - 12));
     }
 
     /// sc-barriers-15: counting (the AMD speed plan's W0 counters) changes no global barrier, and

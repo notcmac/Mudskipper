@@ -32,9 +32,14 @@
 //! sc-gpu-20 ([`twin_batch`], `CMAC_AMD_TWIN_BARRIER_BATCH`): adjacent legacy transitions of a
 //! twin's copies and plane pass in one `ResourceBarrier` call; the black box's
 //! `twin_barrier_batch` (797).
+//!
+//! sc-gpu-08 step 1 ([`terminal_keep`], `CMAC_AMD_TERMINAL_KEEP`): a terminal texture entry keeps
+//! the title's own after side (SyncAfter NONE) where nothing of the layer's touches the texture
+//! after it in the list; the black box's `terminal_keep` (798).
 
 pub mod class;
 pub mod shards;
+pub mod terminal_keep;
 pub mod twin_batch;
 pub mod twin_narrow;
 
@@ -155,6 +160,7 @@ pub(crate) fn window(frames: u64) {
     twin_narrow::window(frames);
     shards::window(frames);
     twin_batch::window(frames);
+    terminal_keep::window(frames);
     if !on() {
         return;
     }
