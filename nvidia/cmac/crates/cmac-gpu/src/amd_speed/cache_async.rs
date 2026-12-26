@@ -34,6 +34,9 @@
 //!   prefetching walk turned on (`CMAC_AMD_VIEW_GUARD_PREFETCH`, words 0), 2 = a window's counts
 //!   with the prefetching walk; words: lists walked, entries walked, µs of the find walks, entries
 //!   left out (unheld). Windows of 5 s, under `CMAC_AMD_W0_COUNTERS`. See [`ViewGuard`].
+//!   sc-barriers-23 rides the same switch and event (no code of its own): with it on, the
+//!   graphics queue's enqueue (`heap_events.rs`, `enqueue_pages`) reuses one freed-page list per
+//!   thread instead of a new one per enqueue; aux 1 is recorded the first time either runs.
 
 use std::time::{Duration, Instant};
 
@@ -425,7 +428,9 @@ pub fn view_guard_prefetch() -> bool {
     let on = GUARD_PREFETCH.on();
     if on && !TOLD.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
         super::event(VIEW_GUARD_CODE, 1, [0; 4]);
-        tracing::info!("view finish guard: the find walk prefetches the next entries' lines ({VIEW_GUARD_PREFETCH})");
+        tracing::info!(
+            "view finish guard: the find walk prefetches the next entries' lines, the enqueue reuses its freed list ({VIEW_GUARD_PREFETCH})"
+        );
     }
     on
 }

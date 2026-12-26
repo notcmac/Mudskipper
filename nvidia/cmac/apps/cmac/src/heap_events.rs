@@ -610,7 +610,8 @@ fn retire_page(
 /// As [`walk_freed`].
 unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) {
     let tp = &t.transient;
-    let mut freed = Vec::new();
+    let mut freed = Freed::new(cache_async::view_guard_prefetch());
+    let freed = &mut freed.list;
     let skip = skip_retired();
     // SAFETY: by the contract.
     unsafe {
@@ -628,6 +629,44 @@ unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) 
     }
     if let Some(left) = held.left && let Some(pool) = MARKS.pool(t, image) {
         pool.retire_kept(left, skip, heapfeed::written);
+    }
+}
+
+thread_local! {
+    /// sc-barriers-23: the freed pages' list of [`enqueue_pages`], kept on each enqueuing thread
+    /// for the next enqueue, only with `CMAC_AMD_VIEW_GUARD_PREFETCH` on an AMD card (it rides
+    /// sc-memory-09's switch and its event, `amd.view_guard` aux 1).
+    static FREED: Cell<Vec<usize>> = const { Cell::new(Vec::new()) };
+}
+
+/// The most pages a kept freed list holds room for; a larger one is let go.
+const FREED_KEEP: usize = 4096;
+
+/// The list of one enqueue's freed pages. Off (the default, and on every
+/// other card): a new list, as before, which allocates only when a page is
+/// freed. On: the thread's kept list, empty, given back at the end. A
+/// nested enqueue on the same thread takes an empty list of its own.
+struct Freed {
+    list: Vec<usize>,
+    reuse: bool,
+}
+
+impl Freed {
+    fn new(reuse: bool) -> Self {
+        Freed { list: if reuse { FREED.take() } else { Vec::new() }, reuse }
+    }
+}
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        if !self.reuse {
+            return;
+        }
+        let mut list = std::mem::take(&mut self.list);
+        list.clear();
+        if list.capacity() <= FREED_KEEP {
+            FREED.set(list);
+        }
     }
 }
 
@@ -1923,10 +1962,61 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_RANGES, Event, PageMark, Pool, push_card_range, release_bytes, retire_page, skip_retired_asked,
-        walk_stopped,
+        CARD_RANGES, Event, FREED, FREED_KEEP, Freed, PageMark, Pool, push_card_range, release_bytes, retire_page,
+        skip_retired_asked, walk_stopped,
     };
     use std::sync::atomic::Ordering;
+
+    /// sc-barriers-23 off (the default, and every card but AMD's): each
+    /// enqueue gets a new list and the thread keeps nothing, as before.
+    #[test]
+    fn freed_list_off_is_new_each_time() {
+        FREED.set(Vec::new());
+        {
+            let mut freed = Freed::new(false);
+            assert_eq!(freed.list.capacity(), 0);
+            freed.list.extend([1, 2, 3]);
+        }
+        assert_eq!(FREED.take().capacity(), 0, "off: nothing kept on the thread");
+        let freed = Freed::new(false);
+        assert!(freed.list.is_empty());
+        assert_eq!(freed.list.capacity(), 0);
+    }
+
+    /// The switch the list rides is off on every card but AMD's.
+    #[test]
+    fn freed_list_switch_is_off_on_other_cards() {
+        assert!(!cmac_gpu::amd_speed::on_for(true, false));
+        assert!(!cmac_gpu::amd_speed::on_for(false, true));
+    }
+
+    /// On: the list comes back empty with its room, a nested enqueue gets
+    /// its own, and an outsized one is let go.
+    #[test]
+    fn freed_list_on_is_reused_empty() {
+        FREED.set(Vec::new());
+        {
+            let mut freed = Freed::new(true);
+            freed.list.extend(0..10);
+        }
+        {
+            let mut outer = Freed::new(true);
+            assert!(outer.list.is_empty());
+            assert!(outer.list.capacity() >= 10);
+            let at = outer.list.as_ptr();
+            {
+                let inner = Freed::new(true);
+                assert_eq!(inner.list.capacity(), 0, "nested: a list of its own");
+            }
+            outer.list.push(7);
+            assert_eq!(outer.list.as_ptr(), at, "no new allocation");
+        }
+        {
+            let mut freed = Freed::new(true);
+            freed.list.extend(0..=FREED_KEEP);
+        }
+        assert!(FREED.take().capacity() <= FREED_KEEP);
+    }
 
     fn check_retired_page(value: Option<&str>, previous: usize, expected: usize) {
         let (memory, page) = (0x1000, 0x400);
