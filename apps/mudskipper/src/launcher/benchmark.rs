@@ -574,7 +574,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
         let went = match plan.how {
             How::Here => here(window, choices, plan, &dir, &mut entry, &say),
-            How::Track(at) => tool::fly(&choices, at, plan, &dir, &mut entry, &say),
+            How::Track(at) => tool::fly(window, &choices, at, plan, &dir, &mut entry, &say),
         };
         if let Err(e) = &went {
             entry.status = Status::Failed;

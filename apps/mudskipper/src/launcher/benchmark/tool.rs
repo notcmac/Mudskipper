@@ -209,7 +209,7 @@ impl Drop for Taken {
 
 /// Flies the track `at` with the choices `c`: the warm-up, then the runs,
 /// each a start of the game by the tool. The figures go to `entry`.
-pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
+pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
     let package = place().context("the scene tool is not installed")?;
     let name = TRACKS[at.min(TRACKS.len() - 1)];
     let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
@@ -220,6 +220,15 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
     let home = super::super::home()?;
     let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
     let game = PathBuf::from(&c.exe);
+    // sc-barriers-19 (the AMD speed plan): on an AMD card with CMAC_AMD_BENCH_DRAIN typed, Play's
+    // passes first, so that no flight ends with blobs still queued; nothing otherwise.
+    let vendor = super::super::pc::pc().card.as_ref().map(|(vendor, ..)| *vendor);
+    if let Some(drained) = cmac::bench_drain::before_flights(&engine, c, &game, &home, dir, window as HWND, vendor) {
+        drained?;
+        if stopping() {
+            return Ok(());
+        }
+    }
     let play = cmac::play_command(&engine, c, &game, &home)?;
     let own = home.join("cmac");
     // The run's own copy of the engine's settings: the player's are only read.
@@ -252,6 +261,11 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
             tool.env_remove(name);
         }
         tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
+        // sc-streaming-25 (the AMD speed plan): the previous flight's report (the tool ended its
+        // game, so it wrote none) written now, not 60 s into this one; AMD and asked only.
+        if let Some(done) = cmac::bb_report::before_start(&c.extra, vendor) {
+            tool.env(cmac::bb_report::DONE, done.mark());
+        }
         tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
         // (A folder with no settings in it is refused by the tool.)
         if own_settings.is_some() {

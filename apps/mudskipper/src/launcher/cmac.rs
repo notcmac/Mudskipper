@@ -51,6 +51,11 @@ pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, 
 // (Cache packs, 2026-12-22: Settings > Advanced.)
 pub(super) mod cachepack;
 
+// (The AMD speed plan's sc-barriers-19: Play's passes before the Benchmark flights, AMD only.)
+pub(super) mod bench_drain;
+// (The AMD speed plan's sc-streaming-25: the previous run's report written before the start.)
+pub(super) mod bb_report;
+
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
 /// agility.rs`), and its replacement shaders' folder.
@@ -2552,6 +2557,13 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         detail: mudskipper_core::i18n::text("launcher.pop.status.starting_detail").to_owned(),
     }));
     let mut cmd = command(cmac, c, game, &own, &env);
+    // sc-streaming-25 (the AMD speed plan): on an AMD card with CMAC_AMD_BB_REPORT_AT_START typed,
+    // the previous run's missing report written now, and the game told so; nothing otherwise.
+    let vendor = crate::launcher::pc::pc().card.as_ref().map(|(vendor, ..)| *vendor);
+    if let Some(done) = bb_report::before_start(&c.extra, vendor) {
+        writeln!(out, "black box      {}", done.line())?;
+        cmd.env(bb_report::DONE, done.mark());
+    }
     // 2026-12-17. Resolve the menu beside this launcher, outside the engine cache.
     // (2026-12-18: or the kit this launcher carries, `launcher::start`.)
     if let Some(dir) = crate::mods::vise_dir() {

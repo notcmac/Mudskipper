@@ -34,6 +34,9 @@ use super::xgameruntime::{
 use super::{storage, xuser};
 use crate::runtime;
 
+/// sc-barriers-18: saves written off the title's call (AMD, `CMAC_AMD_SAVE_ASYNC`; off by default).
+mod save_async;
+
 pub const PROVIDER: Guid = Guid::new(
     0x704c_3f58,
     0xe629,
@@ -78,6 +81,8 @@ const READABLE: usize = 100;
 static SAVES: Mutex<()> = Mutex::new(());
 
 fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
+    // sc-barriers-18: after the saves the title queued before (none with the switch off).
+    save_async::wait_idle();
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -107,7 +112,9 @@ fn drains() -> bool {
 /// writes each one inside the title's call, so there is one lock to wait for
 /// and no queue to empty.
 pub(super) fn drain(last: bool) {
-    if drains() && !drained(&SAVES, END_GRACE, last) {
+    // sc-barriers-18: the queued saves first, within the same grace (all of it with none queued,
+    // as always with the switch off).
+    if drains() && !save_async::idle_within(END_GRACE).is_some_and(|left| drained(&SAVES, left, last)) {
         tracing::warn!("game save: one was still being written {} s after the title was to end; it is cut off, the one before it stays", END_GRACE.as_secs());
     }
 }
@@ -641,6 +648,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -1459,7 +1467,50 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    // sc-barriers-18: on an AMD card with CMAC_AMD_SAVE_ASYNC, written on the save worker.
+    if let Some(update) = get(update).filter(|_| save_async::on()) {
+        return submit_queued(update, block);
+    }
+    if save_async::timed_in_call() {
+        return submit_timed(update, block);
+    }
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+}
+
+/// sc-barriers-18, on: a copy of `update` is queued on the save worker, in the order of the
+/// calls; the call stays pending until it is written and completes with the write's HRESULT.
+fn submit_queued(update: &Update, block: *mut AsyncBlock) -> HRESULT {
+    let start = std::time::Instant::now();
+    let Some(done) = save_async::queue(update.clone(), save_async::thread_id()) else {
+        // No worker: written in the call, as with the switch off.
+        return xasync::finished(block, (&raw const SUBMIT).cast(), update.submit());
+    };
+    let waits = done.clone();
+    let hr = xasync::pending_with(block, (&raw const SUBMIT).cast(), move || {
+        let hr = waits.wait();
+        if hr < 0 { Err(hr) } else { Ok(Vec::new()) }
+    });
+    done.caller_done(start.elapsed());
+    hr
+}
+
+/// Today's save in the call, timed for the black box (W0 counters on an AMD card).
+fn submit_timed(update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    let start = std::time::Instant::now();
+    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+    let took = start.elapsed();
+    let thread = save_async::thread_id();
+    cmac_gpu::amd_speed::cache_async::note_game_save(&cmac_gpu::amd_speed::cache_async::GameSave {
+        asynchronous: false,
+        failed: hr < 0,
+        caller: took,
+        write: took,
+        bytes: get(update).map_or(0, save_async::bytes),
+        caller_thread: thread,
+        writer_thread: thread,
+        ahead: 0,
+    });
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {

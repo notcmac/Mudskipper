@@ -550,6 +550,19 @@ fn write_records<'a>(
 }
 
 fn append_shaders(path: &Path, whole: u64, shaders: &[Arc<Shader>]) -> io::Result<u64> {
+    // AMD speed plan sc-barriers-16 (`CMAC_AMD_SAVE_UNLOCKED`, AMD only, off by default).
+    if crate::amd_speed::cache_async::save_unlocked() {
+        return append_shaders_unlocked(path, whole, shaders);
+    }
+    let timed = crate::amd_speed::cache_async::locked_timer();
+    let end = append_shaders_locked(path, whole, shaders);
+    if let Ok(end) = &end {
+        crate::amd_speed::cache_async::note_locked(timed, shaders.len(), end - whole);
+    }
+    end
+}
+
+fn append_shaders_locked(path: &Path, whole: u64, shaders: &[Arc<Shader>]) -> io::Result<u64> {
     let guards: Vec<_> = shaders.iter().map(|s| s.container_guard()).collect();
     let mut fallbacks: Vec<Option<Vec<u8>>> = Vec::with_capacity(guards.len());
     for (s, g) in shaders.iter().zip(&guards) {
@@ -571,6 +584,46 @@ fn append_shaders(path: &Path, whole: u64, shaders: &[Arc<Shader>]) -> io::Resul
             .zip(&fallbacks)
             .map(|(g, fb)| g.as_deref().unwrap_or_else(|| fb.as_deref().expect("fallback checked"))),
     )
+}
+
+/// Each shader's container bytes, owned: its lock is held only for the copy (the store's bytes
+/// when it holds none, read with no lock held). How long the locks were held in all.
+fn owned_containers(shaders: &[Arc<Shader>]) -> io::Result<(Vec<Vec<u8>>, std::time::Duration)> {
+    let mut held = std::time::Duration::ZERO;
+    let mut bodies = Vec::with_capacity(shaders.len());
+    for s in shaders {
+        let since = std::time::Instant::now();
+        let kept = s.container_guard().clone();
+        held += since.elapsed();
+        let bytes = match kept {
+            Some(bytes) => bytes,
+            None => load_shader_bytes(&s.hash).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("missing shader bytes for {}", s.hash))
+            })?,
+        };
+        bodies.push(bytes);
+    }
+    Ok((bodies, held))
+}
+
+/// sc-barriers-16 (AMD, `CMAC_AMD_SAVE_UNLOCKED`): [`append_shaders_locked`]'s bytes, written with
+/// no container lock held over the write and `sync_data`, so a pipeline worker reading one of
+/// these shaders does not wait on the disk. Safe: `mark_persisted` (which may release a
+/// container) runs only after this returns Ok. The same steps as [`append`], with the sync timed.
+fn append_shaders_unlocked(path: &Path, whole: u64, shaders: &[Arc<Shader>]) -> io::Result<u64> {
+    let (bodies, held) = owned_containers(shaders)?;
+    let mut out = buffered_writer(open_at(path, whole)?);
+    let end = write_records(&mut out, whole, SHADERS_TAG, bodies.iter().map(Vec::as_slice)).and_then(|end| {
+        out.flush()?;
+        Ok(end)
+    });
+    let (file, _) = out.into_parts();
+    let end = end?;
+    let since = std::time::Instant::now();
+    file.sync_data()?;
+    let sync = since.elapsed();
+    crate::amd_speed::cache_async::note_unlocked(shaders.len(), held, sync, end - whole);
+    Ok(end)
 }
 
 #[cfg(test)]
@@ -1568,6 +1621,10 @@ mod registration_tests;
 #[cfg(test)]
 #[path = "created/retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "created/save_unlocked_tests.rs"]
+mod save_unlocked_tests;
 
 #[cfg(test)]
 mod tests {
