@@ -22,6 +22,12 @@
 //!   p = [commits | allocations already committed << 32 (`pack_u32x2`), commit µs | decommit µs
 //!   << 32, decommits, warm bytes]. Recorded once a second at most while the title allocates
 //!   from or frees to the heap; logged at powers of two of those seconds.
+//! - 846 `amd.setter_stripes` (sc-memory-10, [`setters`]): one second of the app's material
+//!   setter registry. aux = 1 with `CMAC_AMD_SETTER_STRIPES` on, 0 for the counters alone (W0);
+//!   p = [material sets, contended registry lock takes, binds that waited for their material's
+//!   setter, flips]. Recorded once a second at most while flips come; logged at powers of two.
+
+pub mod setters;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
