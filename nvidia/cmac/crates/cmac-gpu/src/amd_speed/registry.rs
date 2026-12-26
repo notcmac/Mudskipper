@@ -29,6 +29,12 @@
 //!   minute the log says "online detectors: ticks N, mean X ms, max Y ms" and event 974 records
 //!   it. Step 2: [`ONLINE_SLOW`] runs the pass once in 5 s instead (same 30 s window, so the same
 //!   verdicts, up to 5 s later). Unset, or on another card, the pass is today's and untimed.
+//! - sc-everything-14 (2026-12-26): [`core_meter`]. With `CMAC_AMD_CORE_METER` on an AMD card, a
+//!   thread of its own logs once a second how busy the P and E cores were and the title threads'
+//!   cycles a frame by role (events 976-978). Off: nothing is copied or started.
+
+/// sc-everything-14: the core meter (`CMAC_AMD_CORE_METER`).
+pub mod core_meter;
 
 /// sc-diagnostics-08's switch: the black box's exit flush leaves an unused slot coalescer unmade.
 pub const EXIT_SLOTS: &str = "CMAC_AMD_BB_EXIT_SLOTS";
