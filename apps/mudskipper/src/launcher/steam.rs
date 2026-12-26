@@ -629,8 +629,7 @@ fn logins(text: &str) -> Vec<Login> {
     // Each user: an id, then a group of names and values.
     while let (Some(Token::Text(id)), Some(Token::Open)) = (tokens.next(), tokens.next()) {
         let mut login = Login { account: 0, name: String::new(), most_recent: false, at: 0 };
-        loop {
-            let Some(Token::Text(name)) = tokens.next() else { break };
+        while let Some(Token::Text(name)) = tokens.next() {
             match tokens.next() {
                 Some(Token::Text(value)) => match name.to_ascii_lowercase().as_str() {
                     "personaname" => login.name = value.chars().filter(|c| !c.is_control()).collect(),
@@ -906,7 +905,7 @@ mod tests {
 
         // What this launcher writes: one entry, read back field by field.
         let ours = entry_bytes(3, 0xFB33_5207, HERE, HERE_DIR);
-        let data = list_of(&[ours.clone()]);
+        let data = list_of(std::slice::from_ref(&ours));
         let list = parse(&data).unwrap();
         assert_eq!(list.entries, [Entry { key: 3, at: 11..11 + ours.len(), appid: Some(0xFB33_5207), name: Some(b"Mudskipper".to_vec()), exe: Some(format!("\"{HERE}\"").into_bytes()) }]);
         let has = |field: &[u8]| ours.windows(field.len()).any(|w| w == field);

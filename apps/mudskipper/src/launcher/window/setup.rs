@@ -685,7 +685,7 @@ fn speak(window: HWND, tag: &str) {
     let c = chosen(window);
     with(|s| s.status = i18n::text(if c.exe.is_empty() { "launcher.status.choose" } else { "launcher.status.ready" }).to_owned());
     for id in EDITS {
-        let hint = wide(&edit_hint(id));
+        let hint = wide(edit_hint(id));
         // SAFETY: a control of our window, a text that outlives the call.
         unsafe { SendMessageW(GetDlgItem(window, id), EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM) };
     }
