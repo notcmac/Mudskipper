@@ -502,7 +502,8 @@ pub(crate) fn close(list: &crate::host::HostList) {
 /// resolved stretch goes to its phase's sums; the slots are free. Nothing on a list never touched.
 pub(crate) fn reset(list: &crate::host::HostList) {
     let s = &list.queries().stats;
-    if !s.touched.swap(false, Relaxed) {
+    // (A load first: off, and on a list never touched, the reset writes no atomic.)
+    if !s.touched() || !s.touched.swap(false, Relaxed) {
         return;
     }
     s.open.store(NONE, Relaxed);
