@@ -1918,6 +1918,11 @@ impl HostPipeline {
                 }
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
+            // Speed plan p07-s3 (`CMAC_AMD_W0_COUNTERS`, AMD only): the mesh cull proof's census.
+            if crate::amd_speed::w0::on() {
+                let program = bound.first().map_or("", |s| s.shader.hash.as_str());
+                crate::amd_speed::translator_pipeline::mesh_cull_census(&g.rasterizer, dxil(1), program);
+            }
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: false,

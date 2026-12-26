@@ -1169,12 +1169,21 @@ fn translation_of(
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
     crate::lmb081::say();
+    // Speed plan sc-gpu-24 (`CMAC_AMD_RULES_MEMO`, an AMD card, off by default): this decode is
+    // timed and served to the translator's own decodes of these bytes (the cache key's rules
+    // digest, a fresh translation); the same program, so the same key and translation. Off: as it was.
+    let memo = crate::amd_speed::translator_pipeline::rules_memo_on();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
-        Some(part) => cmac_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+        Some(part) => crate::amd_speed::translator_pipeline::native_programs(part.data, memo).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    Ok(native_half(host_shader(container)?, programs))
+    let host = if memo {
+        crate::amd_speed::translator_pipeline::rules_memo(c.raw, &programs, || host_shader(container))
+    } else {
+        host_shader(container)
+    };
+    Ok(native_half(host?, programs))
 }
 
 /// 2026-12-25 (the cut plan's X12 T6). The VGPRs the console code of `container`'s mesh (else first)
