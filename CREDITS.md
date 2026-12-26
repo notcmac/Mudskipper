@@ -489,3 +489,5 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 - Darner as above (`153c8863`), `crates/darner-gpu/src/rt.rs`: geometry that two ray tracing structures of one call share is unpacked once. In `cmac-gpu/src/rt.rs` (`reuse`).
 - Darner as above (`299129fc`, `8a09eb4d`), `crates/darner-gpu/src/indirect.rs` and `draw.rs`: which programs of the reflections can ask for more groups than one dispatch may have, and the picture sizes at which they cannot. In `cmac-gpu/src/indirect/sized.rs` (`CMAC_SPLIT_REFLECTIONS`).
 - Darner as above (`5353ce58`), `crates/darner-gpu/src/mips.rs` and `shadow.rs`: cards of 6 and 8 GB keep fewer unused texture levels and fewer buffer copies. In `cmac-gpu/src/mips.rs` (`kept_limit`) and `shadow.rs` (`small_card_most`).
+- [VCRR](https://github.com/sh4rron/vcrr) by sh4rron: the idea of few choices filled in from the card, with a star at what suits it, on the Settings page (2026-12-25). No code was taken.
+- PengVIn: the idea of saying beside each setting what it costs, and plain preset names, on the Settings page (2026-12-25). No code was taken.
