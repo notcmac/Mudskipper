@@ -306,7 +306,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
 /// second form are extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 11] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 12] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -319,6 +319,8 @@ const RUNTIME_ONLY_BEER_RR: [&str; 11] = [
     "CMAC_RR_RAW_GLASS_ALBEDO",
     // (Ours, 2026-12-26: how Beer RR's own pass weighs a strong pure colour. No program of the title's.)
     "CMAC_RR_RAW_COLOUR",
+    // (Ours, 2026-12-26: how far a lone bright ray on water is held down, in Beer RR's own pass.)
+    "CMAC_RR_RAW_WATER_HOLD",
 ];
 /// Nor do these, the round-6 upstream sync's two switches (ours, 2026-12-11): how the layer copies title
 /// memory it reads in place (`CMAC_SAFECOPY_SMALL`, beside LarpCity #4774, 8c61cff6) and whether the title's
