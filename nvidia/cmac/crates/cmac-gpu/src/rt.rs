@@ -4103,18 +4103,29 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     // At the destination, in its block, when it fits the range the title gave it; a bottom
     // level that does not, in a range of a slab (2026-12-11, vodka 79a6612, #158).
     let Some(placement) = placed(dest, size, source_top, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+        // (sc-gpu-15: a reader's clone refused a place, counted; never set off.)
+        if read_skipped {
+            crate::amd_speed::twin_frame::post_skip::reader_refused();
+        }
         return;
     };
     let (resource, gpu, span, lease) = match placement {
         Placement::Block(block, span) => (block, dest, span, None),
         Placement::Slab => {
             let Some(lease) = Lease::take(size, compact.is_some()).map(Arc::new) else {
+                if read_skipped {
+                    crate::amd_speed::twin_frame::post_skip::reader_refused();
+                }
                 map().as_mut().and_then(|m| gone(m, dest));
                 return;
             };
             (lease.resource.clone(), lease.gpu, None, Some(lease))
         }
     };
+    // (sc-gpu-15: a compaction copy whose source took a skipped update between the sizing above
+    // and the record, so the recheck below drops it: a reader of the skipped slot, counted after
+    // the closure, outside the map's lock. Never set off: no source is `post_skipped` off.)
+    let mut raced_skip = false;
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -4156,6 +4167,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             || compact.unwrap_or(from.size) != size
             || (compact.is_some() && (!from.compactable || from.compacted_size() != compact))
         {
+            raced_skip = compact.is_some() && from.post_skipped;
             gone(m, dest);
             return;
         }
@@ -4268,6 +4280,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             });
         }
     });
+    if raced_skip {
+        crate::amd_speed::twin_frame::post_skip::reader_raced();
+    }
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
     }
@@ -5409,8 +5424,12 @@ fn record_jobs(
                     s.lease.clone(),
                     s.build_flags,
                     s.geom_sig,
+                    // (sc-gpu-15: of a compaction, read with the skip on alone; off false, unread.)
+                    skip && s.of_compaction,
                 )
             });
+            // (sc-gpu-15, the skip on alone: the structure's `of_compaction` as read here.)
+            let mapped_of_compaction = mapped.as_ref().is_some_and(|s| s.8);
             let mut flags = job.flags;
             let geom_sig = geom_signature(job.top, job.count, &job.geometries);
             let update = flags & 0x20 != 0;
@@ -5462,14 +5481,16 @@ fn record_jobs(
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
                 },
             };
-            // sc-gpu-15 (the skip on alone): whether its slot is dead, from the map as read now
-            // (checked again under the lock below); and the post-build buffer made at the first
-            // job that still takes a slot, before the lock, at the size made eagerly off. Off:
-            // `dead` false, the buffer made above.
+            // sc-gpu-15 (the skip on alone): whether its slot is dead, from the map as read above
+            // (`mapped`; checked again under the lock below); and the post-build buffer made at
+            // the first job that still takes a slot, before the lock, at the size made eagerly
+            // off. Only with `CMAC_BLAS_SLAB` on: a reader's clone is at the uncompacted size,
+            // which may not fit the title's range, and only the slab takes it then ([`placed`]).
+            // Off: `dead` false, the buffer made above.
             let post_asked = !job.posts.is_empty();
             let dead = skip
-                && post_skip::dead(true, updating, compactable, job.top, rehydrate, post_asked, true)
-                && map_read().as_ref().and_then(|m| m.get(&job.dest)).is_some_and(|s| s.of_compaction);
+                && blas_slab()
+                && post_skip::dead(true, updating, compactable, job.top, rehydrate, post_asked, mapped_of_compaction);
             if !post_tried && post_skip::takes_slot(compactable, dead) {
                 post_tried = true;
                 post = (post_qwords > 0).then(|| post_build(post_qwords)).flatten();
@@ -5700,7 +5721,9 @@ fn record_jobs(
         }
     }
     if skip {
-        post_skip::call(post_skipped_slots, post.is_none());
+        // (Left with no buffer: every slot dead, so none was tried; a failed `post_build`,
+        // C_NO_MEMORY, is not one.)
+        post_skip::call(post_skipped_slots, !post_tried);
     }
     if w0 {
         crate::amd_speed::twin_frame::rt_post_call(post_slots);

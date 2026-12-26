@@ -20,15 +20,22 @@
 //! no `updated` slot, is put with `compactable` false (so a later COMPACT copy is a clone at its
 //! size, today's C_COMPACT_UNFLAGGED path, the same contents) and with `post_skipped` set. The
 //! call's post-build buffer is made at its first job that still takes a slot; a call whose every
-//! slot is dead makes none, and takes today's no-post barrier path. Top levels keep their slots (a
-//! top level whose clone does not fit is refused, where a bottom level's goes to a slab): they are
-//! counted ([`Tally::top_kept`]), so a later round can widen the scope.
+//! slot is dead makes none, and takes today's no-post barrier path (it still cannot join:
+//! `rt::join::why_not` refuses any call with an ALLOW_COMPACTION job, `RtWhy::Post`). Top levels
+//! keep their slots (a top level whose clone does not fit is refused, where a bottom level's goes
+//! to a slab): they are counted ([`Tally::top_kept`]), so a later round can widen the scope. A
+//! slot is dead only while `CMAC_BLAS_SLAB` is on (the default): a reader's clone is at the
+//! uncompacted size and may need the slab.
 //!
 //! Fallbacks, counted: a COMPACT copy of a structure whose slot was skipped ([`reader`]): the copy
 //! is a clone, and the skip is off for the rest of the run (latched, warned once, the event at
-//! once). A job seen dead before the map's write lock whose structure, under the lock, is no
-//! longer of a compaction (a recheck miss, [`Tally::miss`]): it still gets no slot and is put
-//! with `compactable` false and `post_skipped` set, so any reader of it is the one above.
+//! once). Such a clone refused a place (`placed` or the slab's lease, under memory pressure) is
+//! dropped where the compaction would have fit: counted apart ([`reader_refused`]). A COMPACT copy
+//! sized before a skipped update of its source and recorded after it is dropped by `copied`'s
+//! recheck: a reader too, counted apart ([`reader_raced`]) and latched. A job seen dead before
+//! the map's write lock whose structure, under the lock, is no longer of a compaction (a recheck
+//! miss, [`Tally::miss`]): it still gets no slot and is put with `compactable` false and
+//! `post_skipped` set, so any reader of it is the one above.
 //!
 //! Counted ([`window`]): the line `RT dead post slots skipped ...` (tag RTSKIP) and the black
 //! box's [`EVENT`] every 5 s window with a call counted or a fallback. Off (unset, or any other
@@ -45,9 +52,10 @@ pub(crate) const SWITCH: &str = "CMAC_AMD_RT_SKIP_DEAD_POST";
 static SKIP: super::super::Switch = super::super::Switch::new(SWITCH);
 
 /// The black box's `amd.rt_post_skip` (929, the lane's overflow), one a 5 s window with a call
-/// counted or a fallback, and once at the latch: `aux` 1 once latched off, else 0; words: the slots
-/// skipped; pack32(calls with a skip, of them calls left with no post-build buffer);
-/// pack16(readers, recheck misses, top-level kind (1) slots kept, 0); the window's frames.
+/// counted or a fallback, and once at the latch: `aux` bit 0 1 once latched off, bits 1-15 the
+/// raced readers ([`reader_raced`], capped); words: the slots skipped; pack32(calls with a skip,
+/// of them calls left with no post-build buffer); pack16(readers, recheck misses, top-level kind
+/// (1) slots kept, readers' clones refused a place); the window's frames.
 pub(crate) const EVENT: u16 = 929;
 
 /// The skip's latch: set at the first [`reader`], for the rest of the run.
@@ -133,6 +141,10 @@ static TOP_KEPT: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static NO_POST: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Readers' clones refused a place ([`reader_refused`]).
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Readers raced by a skipped update and dropped ([`reader_raced`]).
+static RACED: AtomicU64 = AtomicU64::new(0);
 /// The skipped slots for the RTPOST line (counted while `CMAC_AMD_W0_COUNTERS` is on alone).
 static W0_SKIPPED: super::super::w0::Counter = super::super::w0::Counter::new();
 
@@ -191,11 +203,33 @@ pub(crate) fn reader() {
             top_kept: TOP_KEPT.load(Relaxed),
             readers: 1,
             misses: MISSES.load(Relaxed),
+            refused: REFUSED.load(Relaxed),
+            raced: RACED.load(Relaxed),
             frames: FRAMES.load(Relaxed),
             latched: true,
         };
-        super::super::event(EVENT, 1, words(&c));
+        super::super::event(EVENT, aux(&c), words(&c));
     }
+}
+
+/// `crate::rt::copied`: a reader's clone (after [`reader`]) refused a place, by `placed` (the
+/// title's range, `CMAC_BLAS_SLAB=0` read late, or a span) or by the slab's lease (memory): the
+/// structure is dropped where the compaction would have fit. Counted for the window.
+pub(crate) fn reader_refused() {
+    REFUSED.fetch_add(1, Relaxed);
+}
+
+/// `crate::rt::copied`, after its record and outside the map's lock: a COMPACT copy sized while
+/// its source was compactable, whose source then took a skipped update, so the recheck dropped
+/// the copy. Counted apart, and a [`reader`] (latched off for the run).
+pub(crate) fn reader_raced() {
+    RACED.fetch_add(1, Relaxed);
+    reader();
+}
+
+/// The event's `aux`: bit 0 latched, bits 1-15 the raced readers (capped).
+pub(crate) fn aux(c: &Counts) -> u16 {
+    u16::from(c.latched) | (c.raced.min(0x7FFF) as u16) << 1
 }
 
 /// A title present (through `rt_post_frame`): counted while the switch is on (latched or not).
@@ -214,6 +248,10 @@ pub(crate) struct Counts {
     pub top_kept: u64,
     pub readers: u64,
     pub misses: u64,
+    /// Readers' clones refused a place.
+    pub refused: u64,
+    /// Readers raced by a skipped update (also in `readers`).
+    pub raced: u64,
     pub frames: u64,
     pub latched: bool,
 }
@@ -224,14 +262,17 @@ pub(crate) fn line(c: &Counts) -> String {
     format!(
         "RT dead post slots skipped (sc-gpu-15, CMAC_AMD_RT_SKIP_DEAD_POST): skipped {} slots in {} calls ({} left with \
          no post-build buffer), top-level kind (1) kept {}; fallbacks: readers {} (a compaction copy of a skipped \
-         structure: off for the run), recheck misses {}; over {} frames, a frame: skipped {:.2}, calls with no buffer \
-         {:.2}; the skip {}",
+         structure: off for the run), recheck misses {}, readers raced by a skipped update {} (dropped, of the \
+         readers), readers' clones refused a place {} (dropped); over {} frames, a frame: skipped {:.2}, calls with \
+         no buffer {:.2}; the skip {}",
         c.skipped,
         c.calls,
         c.no_post,
         c.top_kept,
         c.readers,
         c.misses,
+        c.raced,
+        c.refused,
         c.frames,
         c.skipped as f64 / f,
         c.no_post as f64 / f,
@@ -242,7 +283,7 @@ pub(crate) fn line(c: &Counts) -> String {
 /// The event's words.
 pub(crate) fn words(c: &Counts) -> [u64; 4] {
     use crate::cutdiag::{pack16, pack32};
-    [c.skipped, pack32(c.calls, c.no_post), pack16([c.readers, c.misses, c.top_kept, 0]), c.frames]
+    [c.skipped, pack32(c.calls, c.no_post), pack16([c.readers, c.misses, c.top_kept, c.refused]), c.frames]
 }
 
 /// Every second (through `rt_post_window`): every 5 s with a call counted or a fallback, the line
@@ -267,15 +308,17 @@ pub(crate) fn window() {
         top_kept: TOP_KEPT.swap(0, Relaxed),
         readers: LATCH.take_readers(),
         misses: MISSES.swap(0, Relaxed),
+        refused: REFUSED.swap(0, Relaxed),
+        raced: RACED.swap(0, Relaxed),
         frames: FRAMES.swap(0, Relaxed),
         latched: LATCH.latched(),
     };
-    if c.skipped == 0 && c.calls == 0 && c.top_kept == 0 && c.readers == 0 && c.misses == 0 {
+    if c.skipped == 0 && c.calls == 0 && c.top_kept == 0 && c.readers == 0 && c.misses == 0 && c.refused == 0 {
         return;
     }
     crate::overlay::record::logged("RTSKIP", line(&c));
     if mudskipper_blackbox::running() {
-        super::super::event(EVENT, u16::from(c.latched), words(&c));
+        super::super::event(EVENT, aux(&c), words(&c));
     }
 }
 
@@ -353,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_line_and_words_say_the_counts() {
-        let c = Counts { skipped: 6750, calls: 700, no_post: 650, top_kept: 3, readers: 0, misses: 0, frames: 300, latched: false };
+        let c = Counts { skipped: 6750, calls: 700, no_post: 650, top_kept: 3, readers: 0, misses: 0, refused: 0, raced: 0, frames: 300, latched: false };
         let l = line(&c);
         assert!(
             l.starts_with(
@@ -362,11 +405,20 @@ mod tests {
             ),
             "{l}"
         );
+        assert!(l.contains("recheck misses 0, readers raced by a skipped update 0 (dropped, of the readers), readers' clones refused a place 0 (dropped); over 300 frames"), "{l}");
         assert!(l.contains("over 300 frames, a frame: skipped 22.50, calls with no buffer 2.17; the skip on"), "{l}");
         let w = words(&c);
         assert_eq!(w, [6750, crate::cutdiag::pack32(700, 650), crate::cutdiag::pack16([0, 0, 3, 0]), 300]);
+        assert_eq!(aux(&c), 0);
         let latched = Counts { readers: 1, latched: true, ..c };
         assert!(line(&latched).ends_with("the skip latched off for the run"));
+        assert_eq!(aux(&latched), 1);
+        // A raced reader and a refused clone: aux bits 1-15 and the last u16 of the third word.
+        let fell = Counts { readers: 2, raced: 1, refused: 3, latched: true, ..c };
+        assert_eq!(aux(&fell), 1 | 1 << 1);
+        assert_eq!(words(&fell)[2], crate::cutdiag::pack16([2, 0, 3, 3]));
+        assert!(line(&fell).contains("readers raced by a skipped update 1 (dropped, of the readers), readers' clones refused a place 3"));
+        assert_eq!(aux(&Counts { raced: 1 << 20, latched: false, ..c }), 0x7FFF << 1, "capped");
         assert!(super::super::super::plan_code(EVENT));
     }
 }
