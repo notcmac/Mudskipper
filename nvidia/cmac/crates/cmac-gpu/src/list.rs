@@ -1607,6 +1607,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
         if !host.is_empty() {
+            // (Speed plan p04-a1, CMAC_AMD_TWIN_IN_SKIP on AMD: the list's held copies into depth
+            // twins recorded ahead of this call's own UAV and aliasing barriers.)
+            for due in crate::amd_speed::twin_frame::twin_skip::at_barrier(list as *const crate::host::HostList as usize) {
+                list.twin_in_late(due);
+            }
             // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next; only where
             // something is recorded, as `holder` counts the list as worked.)
             if crate::barriers::held::track() {
@@ -2459,6 +2464,13 @@ extern "system" fn clear_rtv(
     #[cfg(feature = "diagnostics")]
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
+    // (Speed plan p09-a0 / p09-s3, CMAC_AMD_W0_COUNTERS or CMAC_AMD_CLEAR_HINT on AMD: the clear census.)
+    crate::amd_speed::twin_frame::census::clear_colour(
+        texture,
+        record.desc().map_or(0, |v| v.Format.0 as u32),
+        color,
+        rects.is_some(),
+    );
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -2514,6 +2526,15 @@ extern "system" fn clear_dsv(
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    // (Speed plan p09-a0 / p09-s3, CMAC_AMD_W0_COUNTERS or CMAC_AMD_CLEAR_HINT on AMD: the clear census.)
+    crate::amd_speed::twin_frame::census::clear_depth(
+        texture,
+        record.depth_desc().map_or(0, |v| v.Format.0 as u32),
+        flags,
+        depth,
+        stencil,
+        rects.is_some(),
+    );
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -3430,6 +3451,8 @@ fn apply_pix_marker(this: This, marker: crate::pix::DecodedMarker) {
 
 fn apply_pix_marker_if(this: This, marker: crate::pix::DecodedMarker, forward: bool) {
     crate::pix::log_marker("list", &marker);
+    // (Speed plan sc-everything-16, CMAC_AMD_W0_COUNTERS on AMD: the title's PIX markers counted.)
+    crate::amd_speed::shader_replace::rgp_marks::title_seen(forward);
     if !forward || this.is_null() {
         return;
     }

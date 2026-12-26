@@ -2766,6 +2766,12 @@ macro_rules! plain {
         /// Their names, by number (the thin hitch measurement's lines, 2026-12-18).
         const PLAIN_NAMES: &[&str] = &[$(stringify!($op)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
+            // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the title's copies and resolves say their phase first.)
+            if matches!(Plain::$op, Plain::COPY_BUFFER | Plain::COPY_RESOURCE | Plain::COPY_RESOURCE_X | Plain::RESOLVE)
+                && crate::amd_speed::twin_frame::census::phase_all()
+            {
+                in_phase(this);
+            }
             let f = front(this);
             $(Word::retain($a, f);)*
             f.put(Plain::$op as u64, &[$(Word::word($a)),*]);
@@ -2962,6 +2968,10 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
 }
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if !barriers.is_null() {
         let f = front(this);
         // SAFETY: the title passes `count` barriers.
@@ -3004,6 +3014,10 @@ const MOST_RECORDS: u32 = 1024;
 /// unknown, too many): null groups, which `crate::barriers` takes as a full
 /// barrier.
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     let carried = !groups.is_null() && count > 0 && count <= MOST_GROUPS && {
         // SAFETY: the title passes `count` groups.
         let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
@@ -3235,6 +3249,10 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
     );
 }
 extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], count: u32, rects: *const Rect) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if handle == 0 || color.is_null() {
         return;
     }
@@ -3255,6 +3273,10 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if handle == 0 {
         return;
     }
@@ -3275,6 +3297,10 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if dst.is_null() || src.is_null() {
         return;
     }

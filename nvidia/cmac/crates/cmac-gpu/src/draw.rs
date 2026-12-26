@@ -3346,7 +3346,7 @@ static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    crate::amd_speed::barrier_tally::shards::read(&DRAWN, crate::amd_speed::barrier_tally::shards::DRAWN)
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -3940,7 +3940,7 @@ fn dropped(pipeline: usize) {
 static DISPATCHED: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    crate::amd_speed::barrier_tally::shards::read(&DISPATCHED, crate::amd_speed::barrier_tally::shards::DISPATCHED)
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -6240,6 +6240,8 @@ impl State {
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
+        // (p07-s1 counter: a stretch of another render phase begins here; AMD with `CMAC_AMD_W0_COUNTERS` only.)
+        crate::amd_speed::submission::pipe_stats::bind(list);
         // (`CMAC_RT_STATE_LOG`, a measurement: the program behind the textures just noted.)
         if crate::rtstate::on() {
             crate::rtstate::bound(|| crate::cardzones::pipeline(p));
@@ -7623,10 +7625,24 @@ impl State {
         // 2026-12-22, `CMAC_DEEP_BARRIERS`: the title's barriers held back are recorded for a dispatch,
         // and what they give the graphics shaders waits for the first command after it.
         let dispatching = list.list.dispatching();
+        // (Speed plan p09-a4(ii), CMAC_AMD_SHADOW_TWIN_SKIP on AMD: the depth copy's held twin copy in left out.)
+        let shadow = crate::amd_speed::twin_frame::shadow_skip::arm(
+            list as *const HostList as usize,
+            hooks.stages.first().map(|s| s.shader.hash.as_str()),
+            p.stages.first().map(|s| s.shader.hash.as_str()),
+            p.stages.first().and_then(|s| s.translated().threads),
+            raw.is_none() && picked.check.is_none(),
+            stream::depth_read_sticky(),
+            if threads { groups_of(hooks, [x, y, z]) } else { [x, y, z] },
+        );
         // (`CMAC_THIN_HITCH_MS`, a measurement, for diagnosis: the parts of a slow dispatch, 2026-12-18.)
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
         let bound = self.bind(list, p, true);
         drop(timed);
+        // (Speed plan p09-a4(ii): settled after the bind; a failed bind records the held copies as before.)
+        for due in crate::amd_speed::twin_frame::shadow_skip::bound(shadow, bound) {
+            list.twin_in_late(due);
+        }
         if !bound {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -7637,6 +7653,13 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: does ec982aaa's grid cover its destination.)
+        if let Some(stage) = hooks.stages.first()
+            && crate::amd_speed::twin_frame::census::depth_copy(&stage.shader.hash)
+        {
+            let (_, dest) = self.bake_parts(stage.translated(), [x, y, z]);
+            crate::amd_speed::twin_frame::census::depth_copy_dispatched(dest, [x, y, z], stage.translated().threads);
+        }
         // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-K3: a watched program's inputs.)
         if crate::cutdiag::on()
             && let Some(program) = hooks.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok())
@@ -7751,7 +7774,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        crate::amd_speed::barrier_tally::shards::dispatched(&DISPATCHED);
     }
 
     /// The host `Dispatch` of `x` × `y` × `z` groups of bound pipeline `p`: in parts where its program takes the number
@@ -8647,7 +8670,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            crate::amd_speed::barrier_tally::shards::drawn(&DRAWN);
             true
         } else {
             false
@@ -10476,7 +10499,7 @@ impl State {
             if crate::rrraw::armed() && vertices == 3 && instances == 1 {
                 self.raw_trace_drawn(list);
             }
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            crate::amd_speed::barrier_tally::shards::drawn(&DRAWN);
         }
         self.queried(list, ran);
         if !ran {
@@ -10804,7 +10827,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            crate::amd_speed::barrier_tally::shards::drawn(&DRAWN);
         }
         self.queried(list, ran);
         if !ran {
@@ -11272,9 +11295,9 @@ impl State {
             }
         }
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            crate::amd_speed::barrier_tally::shards::dispatched(&DISPATCHED);
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            crate::amd_speed::barrier_tally::shards::drawn(&DRAWN);
         }
         Prepare::Ready
     }

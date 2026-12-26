@@ -2859,6 +2859,16 @@ fn host_texture(
         }
         value
     });
+    // (Speed plan p09-s3 + p09-a2 part 1, CMAC_AMD_CLEAR_HINT on AMD: a target's learned clear value, a depth one's typed format. Off: as given.)
+    let clear_value = crate::amd_speed::twin_frame::clear_hint::at_creation(
+        clear_value,
+        d.format,
+        d.flags,
+        d.width,
+        d.height,
+        d.depth_or_array_size,
+        d.sample_count,
+    );
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
@@ -2884,9 +2894,21 @@ fn host_texture(
     let Some(title) = title else {
         let _zone = cmac_tracy::zone!("host texture: placed in a heap");
         let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-        let texture = crate::texheap::texture(host, (&raw const d).cast(), state)?;
+        // (Speed plan p09-s3 hook B: the clear value too; `None` unless CMAC_AMD_CLEAR_HINT set one, as before.)
+        let texture = crate::texheap::texture(host, (&raw const d).cast(), state, clear_value.as_ref())?;
         name(&texture, false);
         crate::host::note_texture(what, &texture);
+        // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the target census.)
+        crate::amd_speed::twin_frame::census::made(
+            windows::core::Interface::as_raw(&texture) as usize,
+            d.format,
+            d.flags,
+            d.width,
+            d.height,
+            clear_value.as_ref(),
+            crate::amd_speed::twin_frame::census::Made::TitlePlaced,
+            0,
+        );
         return Some((texture, Box::default(), false, None));
     };
     let device = host.device10()?;
@@ -3060,6 +3082,17 @@ fn host_texture(
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
+            // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the target census.)
+            crate::amd_speed::twin_frame::census::made(
+                windows::core::Interface::as_raw(&t) as usize,
+                d.format,
+                d.flags,
+                d.width,
+                d.height,
+                clear_value.as_ref(),
+                crate::amd_speed::twin_frame::census::Made::of(pooled.get(), committed),
+                casts.len(),
+            );
             Some((t, casts.into_boxed_slice(), committed, sized))
         }
         made => {

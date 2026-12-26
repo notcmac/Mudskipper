@@ -2322,6 +2322,11 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                 list.twin_aliased(Some(member));
             }
         }
+        // (Speed plan p04-a1, CMAC_AMD_TWIN_IN_SKIP on AMD: behind the copies out, the list's held
+        // copies into depth twins recorded ahead of this call's barriers.)
+        for due in crate::amd_speed::twin_frame::twin_skip::at_barrier(list as *const HostList as usize) {
+            list.twin_in_late(due);
+        }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next call.)
             if held::track() {

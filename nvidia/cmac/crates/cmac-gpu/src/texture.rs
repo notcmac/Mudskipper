@@ -447,6 +447,9 @@ fn alias_copy(
         return true;
     }
     crate::list::uses(list, placed, COPY_DEST);
+    // (Speed plan sc-gpu-08 step 1, CMAC_AMD_TERMINAL_KEEP on AMD: an alias view's copy source
+    // keeps its terminal entries widened. Off: one load.)
+    crate::amd_speed::barrier_tally::terminal_keep::layer_reads(from);
     if crate::rtstate::on() {
         use windows::core::Interface;
         crate::rtstate::layer_use(from.as_raw() as usize, COPY_SOURCE);
