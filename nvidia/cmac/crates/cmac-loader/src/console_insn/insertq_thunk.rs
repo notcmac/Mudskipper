@@ -146,6 +146,56 @@ fn layout(dst: usize, src: usize, len: u8, index: u8) -> Option<Layout> {
     })
 }
 
+/// The slot of the thunk for `extrq xmm<dst>, len, index` (the AMD speed
+/// plan's sc-streaming-23, `CMAC_AMD_EXTRQ_THUNK`): called in place of it, it
+/// leaves `dst` as [`super::extrq`] and the emulator do (the field moved down
+/// to bit 0, a field past bit 63 giving the bits up to 63, the high quadword
+/// zeroed) and every other register and the flags as they were. A leaf with
+/// no stack of its own: `psrlq index; psllq 64 - len; psrlq 64 - len; movq`.
+/// None for a register past xmm15.
+fn extrq_layout(dst: usize, len: u8, index: u8) -> Option<Layout> {
+    if dst > 15 {
+        return None;
+    }
+    let keep = match len & 63 {
+        0 => 0u8,
+        n => 64 - n,
+    };
+    let d = dst as u8;
+    let rex = if d >= 8 { Some(0x41u8) } else { None };
+    let mut code = Vec::with_capacity(SLOT);
+    // `66 [REX.B] 0F 73 /op ib`: a quadword shift of xmm<dst> by an immediate.
+    let shift = |code: &mut Vec<u8>, op: u8, by: u8| {
+        code.push(0x66);
+        code.extend(rex);
+        code.extend_from_slice(&[0x0F, 0x73, 0xC0 | op << 3 | (d & 7), by]);
+    };
+    shift(&mut code, 2, index & 63);
+    shift(&mut code, 6, keep);
+    shift(&mut code, 2, keep);
+    // movq xmm<dst>, xmm<dst>: `F3 [REX.RB] 0F 7E /r`.
+    code.push(0xF3);
+    if d >= 8 {
+        code.push(0x45);
+    }
+    code.extend_from_slice(&[0x0F, 0x7E, 0xC0 | (d & 7) << 3 | (d & 7)]);
+    let ret = code.len();
+    code.push(0xC3);
+    code.resize(code.len().next_multiple_of(4), 0xCC);
+    // UNWIND_INFO, version 1, no prolog and no codes: the return address is
+    // at the stack pointer all through; both functions share it.
+    let unwind = code.len();
+    code.extend_from_slice(&[0x01, 0, 0, 0]);
+    let functions = code.len();
+    (functions + 2 * 12 <= SLOT).then_some(Layout {
+        bytes: code,
+        ret,
+        unwind,
+        unwind_ret: unwind,
+        functions,
+    })
+}
+
 /// The bytes a site of `n` bytes becomes: `call rel32` to the thunk, then a
 /// NOP over the rest, where the thunk returns.
 fn site_bytes(rel: i32, n: usize) -> Option<[u8; 8]> {
@@ -170,11 +220,11 @@ fn span(at: u64, n: usize) -> Option<(u64, usize)> {
 }
 
 #[cfg(windows)]
-pub(super) use host::{configure, patch, resumes};
+pub(super) use host::{configure, extrq_sites, patch, patch_extrq, resumes};
 
 #[cfg(windows)]
 mod host {
-    use super::{Layout, SITES, SLOT, SWITCH, layout, site_bytes, span};
+    use super::{Layout, SITES, SLOT, SWITCH, extrq_layout, layout, site_bytes, span};
     use std::sync::atomic::{
         AtomicBool, AtomicU64,
         Ordering::{Acquire, Relaxed, Release},
@@ -350,6 +400,7 @@ mod host {
     /// after they changed runs the call by resuming there.
     pub(in super::super) fn resumes(at: u64) -> bool {
         ON.load(Relaxed) && tried_in(&TRIED, at) == Some(true)
+            || super::super::speed::extrq_thunk() && tried_in(&EXTRQ_TRIED, at) == Some(true)
     }
 
     /// Replaces the `insertq xmm<dst>, xmm<src>, len, index` at `at`, ending
@@ -395,6 +446,60 @@ mod host {
         super::super::REPLACING.store(false, Release);
     }
 
+    /// The immediate `extrq` sites tried (the AMD speed plan's
+    /// sc-streaming-23): kept apart from `insertq`'s [`TRIED`], so that
+    /// they never take its slots. Empty unless `CMAC_AMD_EXTRQ_THUNK` asked.
+    static EXTRQ_TRIED: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+    /// Immediate `extrq` sites made calls, and left to emulation.
+    static EXTRQ_PATCHED: AtomicU64 = AtomicU64::new(0);
+    static EXTRQ_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+    /// (patched, refused) immediate `extrq` sites.
+    pub(in super::super) fn extrq_sites() -> (u64, u64) {
+        (EXTRQ_PATCHED.load(Relaxed), EXTRQ_REFUSED.load(Relaxed))
+    }
+
+    /// As [`patch`], for `extrq xmm<dst>, len, index` ([`extrq_layout`]);
+    /// the caller asks only when the speed plan's thunk is on. Its thunks
+    /// share `insertq`'s pages ([`POOL`], under `REPLACING`).
+    ///
+    /// # Safety
+    /// As [`patch`].
+    pub(in super::super) unsafe fn patch_extrq(at: u64, next: u64, dst: usize, len: u8, index: u8) {
+        if tried_in(&EXTRQ_TRIED, at).is_some() || !has_free_slot_in(&EXTRQ_TRIED) {
+            return;
+        }
+        if super::super::REPLACING.swap(true, Acquire) {
+            return;
+        }
+        if tried_in(&EXTRQ_TRIED, at).is_none() && has_free_slot_in(&EXTRQ_TRIED) {
+            let state = State {
+                pool: &POOL,
+                tried: &EXTRQ_TRIED,
+            };
+            let slot = || extrq_layout(dst, len, index).ok_or("a register past xmm15");
+            // SAFETY: forwarded from the caller; this thread holds `REPLACING`.
+            match unsafe { replace_slot(&state, at, next, slot) } {
+                Ok(()) => {
+                    EXTRQ_PATCHED.fetch_add(1, Relaxed);
+                    tracing::debug!(
+                        at = format_args!("{at:#x}"),
+                        "console instruction: extrq calls a native thunk"
+                    );
+                }
+                Err(why) => {
+                    EXTRQ_REFUSED.fetch_add(1, Relaxed);
+                    remember_in(&EXTRQ_TRIED, at, false);
+                    tracing::debug!(
+                        at = format_args!("{at:#x}"),
+                        "console instruction: extrq left to emulation: {why}"
+                    );
+                }
+            }
+        }
+        super::super::REPLACING.store(false, Release);
+    }
+
     /// [`patch`]'s work against explicit pool/table state, `REPLACING` held.
     pub(super) unsafe fn replace_with(
         state: &State<'_>,
@@ -404,6 +509,22 @@ mod host {
         src: usize,
         len: u8,
         index: u8,
+    ) -> Result<(), &'static str> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            replace_slot(state, at, next, || {
+                layout(dst, src, len, index).ok_or("a field past bit 63")
+            })
+        }
+    }
+
+    /// [`replace_with`]'s work for any thunk, `slot` its layout (asked for
+    /// only once the site's bytes may be replaced).
+    pub(super) unsafe fn replace_slot(
+        state: &State<'_>,
+        at: u64,
+        next: u64,
+        slot: impl FnOnce() -> Result<Layout, &'static str>,
     ) -> Result<(), &'static str> {
         let n = next.wrapping_sub(at) as usize;
         if !matches!(n, 6 | 7) {
@@ -416,7 +537,7 @@ mod host {
         if !in_image_code(at) {
             return Err("not code of a mapped image");
         }
-        let slot = layout(dst, src, len, index).ok_or("a field past bit 63")?;
+        let slot = slot()?;
         if !has_free_slot_in(state.tried) {
             return Err("no slot left to remember it");
         }
@@ -517,7 +638,7 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::{EPILOG, PROLOG, SLOT, layout, site_bytes, span};
+    use super::{EPILOG, PROLOG, SLOT, extrq_layout, layout, site_bytes, span};
 
     #[test]
     fn a_site_becomes_a_call_and_a_nop_of_its_length() {
@@ -678,6 +799,119 @@ mod tests {
         }
         // SAFETY: frees the test page.
         unsafe { VirtualFree(page as _, 0, MEM_RELEASE) };
+    }
+
+    /// sc-streaming-23's `extrq` thunk: a leaf (no prolog, one unwind info
+    /// with no codes for both functions), its bytes as encoded by hand.
+    #[test]
+    fn the_extrq_thunk_is_a_leaf_of_three_shifts_and_a_movq() {
+        let slot = extrq_layout(1, 8, 0x18).expect("a thunk");
+        assert_eq!(
+            slot.bytes[..slot.ret + 1],
+            [
+                0x66, 0x0F, 0x73, 0xD1, 0x18, // psrlq xmm1, 24
+                0x66, 0x0F, 0x73, 0xF1, 0x38, // psllq xmm1, 56
+                0x66, 0x0F, 0x73, 0xD1, 0x38, // psrlq xmm1, 56
+                0xF3, 0x0F, 0x7E, 0xC9, // movq xmm1, xmm1
+                0xC3,
+            ]
+        );
+        let high = extrq_layout(9, 0, 0).expect("a thunk");
+        assert_eq!(high.bytes[..5], [0x66, 0x41, 0x0F, 0x73, 0xD1]);
+        assert_eq!(high.bytes[high.ret - 5..high.ret], [0xF3, 0x45, 0x0F, 0x7E, 0xC9]);
+        for slot in [slot, high] {
+            assert_eq!(slot.unwind, slot.unwind_ret);
+            assert_eq!(slot.bytes[slot.unwind..slot.unwind + 4], [0x01, 0, 0, 0]);
+            assert_eq!((slot.unwind % 4, slot.functions % 4), (0, 0));
+            assert!(slot.functions + 24 <= SLOT);
+        }
+        assert!(extrq_layout(16, 8, 0).is_none());
+    }
+
+    /// Runs each `extrq` thunk natively against the emulator's `extrq`
+    /// (bit-exact, fields past bit 63 too), xmm0..xmm15: every other XMM
+    /// register, the flags and the stack pointer unchanged.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn extrq_thunks_do_what_the_emulator_does_and_keep_everything_else() {
+        use std::arch::x86_64::__m128i;
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        let fields = [
+            (8u8, 0u8),
+            (0x18, 0),
+            (0x10, 0x10),
+            (0x10, 0x30),
+            (8, 0x18),
+            (0, 0),
+            (0, 5),
+            (1, 63),
+            (63, 1),
+            (16, 56),
+            (0xC8, 0x48),
+        ];
+        let v0 = 0xFEDC_BA98_7654_3210u64;
+        // SAFETY: one RWX test page.
+        let page = unsafe {
+            VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
+        } as *mut u8;
+        assert!(!page.is_null());
+        // SAFETY: both are 16 bytes of plain data.
+        let m = |v: [u64; 2]| -> __m128i { unsafe { std::mem::transmute(v) } };
+        // SAFETY: as above.
+        let back = |v: __m128i| -> [u64; 2] { unsafe { std::mem::transmute(v) } };
+        for &(len, index) in &fields {
+            for dst in 0..16usize {
+                let slot = extrq_layout(dst, len, index).expect("a thunk");
+                // SAFETY: the slot fits the page.
+                unsafe { std::ptr::copy_nonoverlapping(slot.bytes.as_ptr(), page, slot.bytes.len()) };
+                let mut regs = [[0u64; 2]; 16];
+                for (r, v) in regs.iter_mut().enumerate() {
+                    *v = [0x0101_0101_0101_0101 * (r as u64 + 1), !(r as u64)];
+                }
+                regs[dst] = [v0, 0x5555];
+                let want = super::super::extrq(v0, len, index);
+                let mut x = regs.map(m);
+                let (flags_in, flags_out, rsp_in, rsp_out): (u64, u64, u64, u64);
+                // SAFETY: the thunk is a leaf that returns.
+                unsafe {
+                    std::arch::asm!(
+                        "stc",
+                        "pushfq", "pop {fi}",
+                        "mov {ri}, rsp",
+                        "call {thunk}",
+                        "mov {ro}, rsp",
+                        "pushfq", "pop {fo}",
+                        thunk = in(reg) page,
+                        fi = out(reg) flags_in, fo = out(reg) flags_out,
+                        ri = out(reg) rsp_in, ro = out(reg) rsp_out,
+                        inout("xmm0") x[0], inout("xmm1") x[1], inout("xmm2") x[2], inout("xmm3") x[3],
+                        inout("xmm4") x[4], inout("xmm5") x[5], inout("xmm6") x[6], inout("xmm7") x[7],
+                        inout("xmm8") x[8], inout("xmm9") x[9], inout("xmm10") x[10], inout("xmm11") x[11],
+                        inout("xmm12") x[12], inout("xmm13") x[13], inout("xmm14") x[14], inout("xmm15") x[15],
+                    );
+                }
+                for (r, v) in x.into_iter().map(back).enumerate() {
+                    let expected = if r == dst { [want, 0] } else { regs[r] };
+                    assert_eq!(v, expected, "xmm{r} after extrq xmm{dst}, {len}, {index}");
+                }
+                assert_eq!(flags_out, flags_in, "flags");
+                assert_eq!(rsp_out, rsp_in, "stack pointer");
+            }
+        }
+        // SAFETY: frees the test page.
+        unsafe { VirtualFree(page as _, 0, MEM_RELEASE) };
+    }
+
+    /// Unasked (the default): an `extrq` site is never tried, and no site is
+    /// resumed as an `extrq`'s.
+    #[cfg(windows)]
+    #[test]
+    fn unasked_no_extrq_site_is_tried() {
+        assert!(!super::super::speed::extrq_thunk());
+        assert_eq!(super::host::extrq_sites(), (0, 0));
+        assert!(!super::host::resumes(0x1_4000_1000));
     }
 
     #[cfg(windows)]

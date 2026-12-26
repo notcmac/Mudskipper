@@ -88,6 +88,7 @@ pub use crash::{
 pub use scrub::folders as crash_report_folders;
 pub use after::{AfterStats, after_stats, call_after, freeze_sites};
 pub use console_insn::exchange_code;
+pub use console_insn::{ConsoleTrapStats, console_trap_stats, set_console_speed};
 pub use frame_batch_take::enable_frame_batch_take;
 pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, near_data, patch, replace};
 pub use parachute_guard::enable_parachute_guard;

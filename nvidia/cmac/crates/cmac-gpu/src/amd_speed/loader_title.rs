@@ -42,6 +42,21 @@
 //! `AUX_SWITCH` when the worker's plan was taken), 755 `tls_phases` (p0 copy and checks µs, p1
 //! thunks and baseline µs, p2 take and commit µs, each two u32 low then high; p3 the worker's
 //! µs). Meta `amd.tls_plan`.
+//!
+//! sc-streaming-23 (`CMAC_AMD_EXTRQ_THUNK`, AMD cards only, off by default): on a host without
+//! SSE4a the loader's console-instruction traps lump `extrq` and the register `insertq` into
+//! "other" with `rdpru`, `rdpid` and `clwb`. With `CMAC_AMD_W0_COUNTERS` they are counted apart;
+//! with the switch the immediate `extrq` becomes a call to a native thunk where it first faults,
+//! as the immediate `insertq` already does (bit-exact with the emulator's `extrq`). The app asks
+//! [`console_plan`], calls `cmac_loader::set_console_speed` and hands
+//! `cmac_loader::console_trap_stats` to [`console_ready`]; each `CMAC_CARD_TIMES` window logs the
+//! run's totals so far (the last is the run end's).
+//!
+//! Black box: 756 `console_plan` (p0 the mode: bit 0 counted, bit 1 extrq thunk; aux
+//! `AUX_SWITCH` with the thunk), 757 `console_traps` (the window's own: p0 extrq imm and reg,
+//! p1 insertq reg and imm, each two u32 low then high; p2 the rest of "other"; p3 the run's
+//! extrq sites made calls and refused, low then high; aux the frames, capped). Meta
+//! `amd.console_insn`.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -216,6 +231,92 @@ fn instance_rows(frames: f64) {
     );
 }
 
+/// sc-streaming-23's switch: the immediate `extrq` made a call to native code where it first
+/// faults (a host without SSE4a), as `insertq` already is.
+pub const EXTRQ_THUNK: &str = "CMAC_AMD_EXTRQ_THUNK";
+/// The console traps' mode, at the hook.
+pub const EV_CONSOLE_PLAN: u16 = 756;
+/// A window's console traps, split.
+pub const EV_CONSOLE_TRAPS: u16 = 757;
+
+/// `cmac_loader::console_trap_stats` as plain words, the run's totals: extrq (immediate), extrq
+/// (register), insertq (immediate), insertq (register), the rest of "other", extrq sites made
+/// calls, extrq sites refused.
+pub type ConsoleCounts = [u64; 7];
+
+/// The loader's counts, handed over at the hook.
+static CONSOLE_STATS: OnceLock<fn() -> ConsoleCounts> = OnceLock::new();
+/// The totals at the last window, to give each window its own.
+static CONSOLE_LAST: std::sync::Mutex<ConsoleCounts> = std::sync::Mutex::new([0; 7]);
+
+/// (count, thunk) for `cmac_loader::set_console_speed`: `CMAC_AMD_W0_COUNTERS` and
+/// `CMAC_AMD_EXTRQ_THUNK`, each only on an AMD card. (false, false), the old way, unless set.
+pub fn console_plan() -> (bool, bool) {
+    let asked = super::switch(EXTRQ_THUNK);
+    let count = super::w0::on();
+    if !asked && !count {
+        return (false, false);
+    }
+    console_plan_for(asked, count, super::amd())
+}
+
+/// [`console_plan`], pure: (count, thunk). Both false off an AMD card.
+pub const fn console_plan_for(asked: bool, count: bool, amd: bool) -> (bool, bool) {
+    (count && amd, super::on_for(asked, amd))
+}
+
+/// The log line the plan row names: the run's totals (the last window's line is the run end's).
+fn console_line(c: &ConsoleCounts) -> String {
+    let [extrq_imm, extrq_reg, insertq_imm, insertq_reg, other, thunks, refused] = *c;
+    format!(
+        "console traps: extrq {}, insertq-reg {insertq_reg}, other {other} \
+         (extrq imm {extrq_imm}, reg {extrq_reg}; insertq-imm {insertq_imm}; \
+         extrq thunks {thunks}, refused {refused})",
+        extrq_imm + extrq_reg
+    )
+}
+
+/// The app's hook, after `cmac_loader::set_console_speed(plan.0, plan.1)` and only when
+/// [`console_plan`] asked for something: says so in the log and the black box and keeps `stats`.
+pub fn console_ready(plan: (bool, bool), stats: fn() -> ConsoleCounts) {
+    if plan == (false, false) {
+        return;
+    }
+    let _ = CONSOLE_STATS.set(stats);
+    let mode = u64::from(plan.0) | u64::from(plan.1) << 1;
+    tracing::info!(
+        counted = plan.0,
+        extrq_thunk = plan.1,
+        "console traps: extrq and insertq counted apart, extrq made a call where it faults as asked"
+    );
+    bb::set_meta("amd.console_insn", &format!("mode {mode}"));
+    let aux = if plan.1 { bb::AUX_SWITCH } else { 0 };
+    super::event(EV_CONSOLE_PLAN, aux, [mode, 0, 0, 0]);
+}
+
+/// The window's console traps (asked for at the hook): logged, kept as meta (the run's totals)
+/// and recorded (the window's own).
+fn console_rows(frames: f64) {
+    let Some(stats) = CONSOLE_STATS.get() else { return };
+    let now = stats();
+    let was = {
+        let mut last = CONSOLE_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *last, now)
+    };
+    let d: Vec<u64> = now.iter().zip(was).map(|(n, w)| n.saturating_sub(w)).collect();
+    let line = console_line(&now);
+    tracing::info!("{line}");
+    bb::set_meta("amd.console_insn", &line);
+    let pack = bb::payload::pack_u32x2;
+    let frames_word = if frames > 0.0 { frames as u64 } else { 0 };
+    let aux = frames_word.min(u64::from(bb::AUX_FRAMES)) as u16;
+    super::event(
+        EV_CONSOLE_TRAPS,
+        aux,
+        [pack(d[0], d[1]), pack(d[3], d[2]), d[4], pack(now[5], now[6])],
+    );
+}
+
 /// What `cmac_loader::after_stats` returns, as plain words: sites, frozen, calls, lock waits,
 /// frozen reads.
 pub type AfterCounts = [u64; 5];
@@ -280,6 +381,7 @@ pub fn after_frozen(plan: (bool, bool), frozen: usize, stats: fn(bool) -> AfterC
 /// recorded here, then counted again from 0.
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     instance_rows(frames);
+    console_rows(frames);
     let Some(stats) = STATS.get() else { return };
     if !super::w0::on() {
         return;
@@ -398,6 +500,32 @@ mod tests {
     }
 
     #[test]
+    fn console_traps_unasked_or_off_amd_ask_the_loader_for_nothing() {
+        assert_eq!(console_plan_for(false, false, true), (false, false));
+        assert_eq!(console_plan_for(true, true, false), (false, false), "never on another card");
+        assert_eq!(console_plan_for(false, true, true), (true, false), "the counters only");
+        assert_eq!(console_plan_for(true, false, true), (false, true), "the thunk only");
+        // Unset in the test process: the old way on any card.
+        crate::amd_speed::test_card(false, || assert_eq!(console_plan(), (false, false)));
+        crate::amd_speed::test_card(true, || assert_eq!(console_plan(), (false, false)));
+        fn never() -> ConsoleCounts {
+            panic!("the loader's counts are not read unasked")
+        }
+        console_ready((false, false), never);
+        assert!(CONSOLE_STATS.get().is_none());
+        console_rows(60.0);
+    }
+
+    #[test]
+    fn the_console_line_says_what_the_plan_row_names() {
+        assert_eq!(
+            console_line(&[1200, 30, 5, 400, 77, 3, 1]),
+            "console traps: extrq 1230, insertq-reg 400, other 77 \
+             (extrq imm 1200, reg 30; insertq-imm 5; extrq thunks 3, refused 1)"
+        );
+    }
+
+    #[test]
     fn codes_are_the_lanes() {
         for code in [
             EV_AFTER_FROZEN,
@@ -406,6 +534,8 @@ mod tests {
             EV_INSTANCE_APPENDS,
             EV_TLS_PLAN,
             EV_TLS_PHASES,
+            EV_CONSOLE_PLAN,
+            EV_CONSOLE_TRAPS,
         ] {
             assert!((750..=757).contains(&code));
             assert!(crate::amd_speed::plan_code(code));
