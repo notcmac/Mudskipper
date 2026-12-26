@@ -686,7 +686,12 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource, u64), tag: u32) -> bool {
     let Some(bytes) = validate_layout((2, 12, 1), src_offset, None) else { return false };
-    let (Some(c), Some(budget)) = (clamp(), list.budget()) else { return false };
+    // p12-s1 (`CMAC_AMD_W0_COUNTERS` on an AMD card): a named gather's check also counts its
+    // groups, through a check pipeline of its own ([`tagged_check`]). Off: `None`, the stock
+    // pipeline and the stock constants.
+    let slot = crate::amd_speed::draw_indirect::check_slot(tag).filter(|_| tagged_check().is_some());
+    let c = if slot.is_some() { tagged_check() } else { clamp() };
+    let (Some(c), Some(budget)) = (c, list.budget()) else { return false };
     // SAFETY: a live D3D12 buffer resource.
     let base = unsafe { src.GetGPUVirtualAddress() };
     let (src_gpu, args_offset) = match src_offset.checked_add(bytes).filter(|&end| end <= u64::from(u32::MAX)) {
@@ -697,7 +702,7 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
         return false;
     }
     list.note_op(|| "check (ours, the group counts of a record executed as made by its count's bound)".to_owned());
-    let constants = [2u32, 12, 1, args_offset, CHECK, tag];
+    let constants = [2u32, 12, 1, args_offset, crate::amd_speed::draw_indirect::check_how(CHECK, slot), tag];
     // SAFETY: an open list; our root signature and pipeline; the record's
     // buffer and the list's budget words, live. Nothing is written but the
     // budget's words 7 and 8, by atomics.
@@ -714,6 +719,23 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
         l.Dispatch(1, 1, 1);
     }
     true
+}
+
+/// Diagnostics, p12-s1: the check pipeline that also counts a named gather's groups
+/// (`crate::amd_speed::draw_indirect::check_source`), made at its first use; `None` if it
+/// cannot be made (the stock check runs then, and nothing is counted).
+#[cfg(feature = "diagnostics")]
+fn tagged_check() -> Option<&'static Clamp> {
+    static TAGGED: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    TAGGED
+        .get_or_init(|| {
+            let source = crate::amd_speed::draw_indirect::check_source(SOURCE)?;
+            let device = &host()?.device;
+            make_from(device, &source)
+                .inspect_err(|e| tracing::warn!(error = %e, "w0 gather groups (p12-s1): no counting check pipeline"))
+                .ok()
+        })
+        .as_ref()
 }
 
 /// Diagnostics, from the budget words of a list's last run (word 7: exempt
@@ -888,6 +910,43 @@ mod clamp_shader_tests {
         let blob = code.expect("compiled DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    /// p12-s1: the check pipeline's source compiles, and is the stock source with the counting
+    /// added in the check alone (the stock clamp keeps [`SOURCE`]).
+    #[test]
+    fn the_gathers_counting_check_compiles() {
+        let source = crate::amd_speed::draw_indirect::check_source(SOURCE).expect("the anchor stands once in the stock source");
+        assert!(source.len() > SOURCE.len());
+        let at = SOURCE.find("InterlockedMax(budget[8], given.x, was);\n").unwrap() + 41;
+        assert_eq!(&source[..at], &SOURCE[..at], "the same up to the check's last line");
+        assert!(source.ends_with(&SOURCE[at..]), "and the same after the counting");
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: the source and the entry/target literals live for the call.
+        let res = unsafe {
+            D3DCompile(
+                source.as_ptr().cast(),
+                source.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        let said = errors.map(|e| {
+            // SAFETY: the blob's own bytes.
+            String::from_utf8_lossy(unsafe {
+                std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize())
+            })
+            .into_owned()
+        });
+        assert!(res.is_ok(), "the counting check did not compile: {res:?} {said:?}");
     }
 
     #[test]

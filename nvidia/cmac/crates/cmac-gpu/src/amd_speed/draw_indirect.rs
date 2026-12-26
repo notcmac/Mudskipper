@@ -43,6 +43,12 @@ use cmac_shader::emit::UserData;
 
 use super::w0::Counter;
 
+// p12-s1: more area phases and the water gathers' group counts (its own doc).
+pub mod gathers;
+pub use gathers::{
+    budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
+};
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p08-s2's are
 /// counts, not card times).
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}

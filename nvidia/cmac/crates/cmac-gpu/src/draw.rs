@@ -11327,6 +11327,9 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
+    // p12-s1: the water gathers' groups, as their checks read them (nothing unless
+    // `CMAC_AMD_W0_COUNTERS` on an AMD card).
+    crate::amd_speed::draw_indirect::gather_report(frames);
 }
 
 /// Where a compute pipeline's program takes the number of its first thread
