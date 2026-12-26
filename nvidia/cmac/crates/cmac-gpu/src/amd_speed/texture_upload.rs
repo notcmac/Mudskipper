@@ -20,6 +20,15 @@
 //!   AMD card; off nothing is noted, timed, logged or recorded, and the close waits as before.
 //!   Measurement only; step 2 (`CMAC_AMD_HEAP_PASS_EARLY`, the pass at the first list open) is
 //!   round 2 and gated by this line.
+//! - sc-diagnostics-03 (2026-12-26): `crate::texevents` `placed` walks the registry for the other
+//!   entries a placed view's range meets (`Registry::meeting` and a collect) under the registry's
+//!   lock, for every view the title places; only the diagnostics build reads that list (its
+//!   `OVERLAPS` count and the followed overlaps), a release build drops it. With
+//!   `CMAC_AMD_TEX_OVERLAP_OFF` on an AMD card a release build skips the walk ([`overlap_list`]);
+//!   the diagnostics build always keeps it. Nothing the card is given changes either way. With the
+//!   counters on, the line "texture overlap list: skipped N events (release) ..." and black-box
+//!   event [`EV_TEX_OVERLAP`] (`amd.tex_overlap_off`) with the `CMAC_CARD_TIMES` report: the
+//!   events, those skipped, and how long `placed` held the registry for them ([`overlap_hold`]).
 
 use super::w0::Counter;
 
@@ -170,6 +179,7 @@ pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     crate::overlay::record::logged("OBJUP", w.line(frames));
     let (aux, p) = object_event_words(&w, frames);
     super::event(EV_OBJECT_BYTES, aux, p);
+    overlap_line(frames);
 }
 
 /// The [`OBJECT_ROW`] row's ms a frame among the report's rows (graphics queue), else 0.
@@ -301,9 +311,150 @@ pub fn heap_pass_settle_line(frames: f64) {
     super::event(EV_HEAP_PASS_SETTLE, aux, p);
 }
 
+// ---- sc-diagnostics-03: the overlap list only the diagnostics build reads ----
+
+/// The switch: a release build's `placed` skips the overlap list (AMD cards only, off by default).
+pub static TEX_OVERLAP_OFF: super::Switch = super::Switch::new("CMAC_AMD_TEX_OVERLAP_OFF");
+
+/// Black-box code `amd.tex_overlap_off`: one per report window, while counting (see
+/// [`overlap_event_words`]).
+pub const EV_TEX_OVERLAP: u16 = 835;
+
+static OVERLAP_EVENTS: Counter = Counter::new();
+static OVERLAP_SKIPPED: Counter = Counter::new();
+static OVERLAP_HOLD_US: Counter = Counter::new();
+/// The longest single hold since the last line (µs); written only while counting.
+static OVERLAP_HOLD_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether `placed` makes the overlap list: always in a diagnostics build (which reads it), else
+/// unless [`TEX_OVERLAP_OFF`] is on. Off (and on every other card) the list is made as before.
+#[inline]
+pub fn overlap_list() -> bool {
+    overlap_list_for(cfg!(feature = "diagnostics"), TEX_OVERLAP_OFF.on())
+}
+
+/// Pure: the list is made in a diagnostics build or when the switch is off.
+pub const fn overlap_list_for(diagnostics: bool, off: bool) -> bool {
+    diagnostics || !off
+}
+
+/// Before `placed`'s first hold of the registry: the clock, only while counting.
+#[inline]
+pub fn overlap_hold_begin() -> Option<std::time::Instant> {
+    super::w0::on().then(std::time::Instant::now)
+}
+
+/// After that hold: counts the event, whether its list was skipped, and the hold's time. Nothing
+/// unless [`overlap_hold_begin`] read the clock (the counters on).
+#[inline]
+pub fn overlap_hold(began: Option<std::time::Instant>, made_list: bool) {
+    let Some(at) = began else { return };
+    overlap_count(at.elapsed().as_micros() as u64, made_list);
+}
+
+fn overlap_count(us: u64, made_list: bool) {
+    // (Only after a clock read, which happens only while counting.)
+    OVERLAP_EVENTS.add_if(true, 1);
+    OVERLAP_SKIPPED.add_if(!made_list, 1);
+    OVERLAP_HOLD_US.add_if(true, us);
+    OVERLAP_HOLD_MOST.fetch_max(us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// One report window's placed views.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlapWindow {
+    pub events: u64,
+    /// Events whose overlap list was skipped.
+    pub skipped: u64,
+    pub hold_us: u64,
+    pub longest_us: u64,
+    /// Whether the switch is on in this run.
+    pub off: bool,
+}
+
+impl OverlapWindow {
+    /// The plan row's log line ("texture overlap list: skipped N events (release)").
+    pub fn line(&self, frames: f64) -> String {
+        let frames = frames.max(1.0);
+        format!(
+            "texture overlap list: skipped {} events (release) of {} placed views (sc-diagnostics-03, \
+             CMAC_AMD_TEX_OVERLAP_OFF {}; over {frames:.0} frames: {:.2} views a frame, the registry held for \
+             them {:.4} ms a frame in all, longest hold {:.3} ms)",
+            self.skipped,
+            self.events,
+            if self.off { "on" } else { "off" },
+            self.events as f64 / frames,
+            self.hold_us as f64 / 1e3 / frames,
+            self.longest_us as f64 / 1e3,
+        )
+    }
+}
+
+/// [`EV_TEX_OVERLAP`]'s words: aux = frames (`AUX_FRAMES`, `AUX_SWITCH` when the switch is on);
+/// p0 = events | skipped << 32; p1 = hold µs in all; p2 = longest hold µs; p3 = 0.
+pub fn overlap_event_words(w: &OverlapWindow, frames: f64) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let aux = (frames.max(0.0).round().min(f64::from(mudskipper_blackbox::AUX_FRAMES)) as u16)
+        | if w.off { mudskipper_blackbox::AUX_SWITCH } else { 0 };
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    (aux, [pack_u32x2(c(w.events), c(w.skipped)), w.hold_us, w.longest_us, 0])
+}
+
+fn overlap_take() -> OverlapWindow {
+    OverlapWindow {
+        events: OVERLAP_EVENTS.take(),
+        skipped: OVERLAP_SKIPPED.take(),
+        hold_us: OVERLAP_HOLD_US.take(),
+        longest_us: OVERLAP_HOLD_MOST.swap(0, std::sync::atomic::Ordering::Relaxed),
+        off: TEX_OVERLAP_OFF.on(),
+    }
+}
+
+/// The report's overlap line and event ([`card_rows`], which checked the counters).
+fn overlap_line(frames: f64) {
+    let w = overlap_take();
+    crate::overlay::record::logged("TEXOVERLAP", w.line(frames));
+    let (aux, p) = overlap_event_words(&w, frames);
+    super::event(EV_TEX_OVERLAP, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-diagnostics-03 off (another card, or the switch not set): the list is made as before in
+    /// every build, no clock is read and nothing is counted, logged or recorded.
+    #[test]
+    fn overlap_off_path_makes_the_list_and_counts_nothing() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_TEX_OVERLAP_OFF and CMAC_AMD_W0_COUNTERS are not set in tests.)
+                assert!(!TEX_OVERLAP_OFF.on());
+                assert!(overlap_list());
+                let began = overlap_hold_begin();
+                assert!(began.is_none());
+                overlap_hold(began, false);
+                assert_eq!(OVERLAP_EVENTS.get() + OVERLAP_SKIPPED.get() + OVERLAP_HOLD_US.get(), 0);
+            });
+        }
+        // Set on another card the switch stays off; on an AMD card only a release build skips.
+        assert!(overlap_list_for(false, super::super::on_for(true, false)));
+        assert!(!overlap_list_for(false, super::super::on_for(true, true)));
+        assert!(overlap_list_for(true, true));
+        assert!(overlap_list_for(true, false));
+    }
+
+    #[test]
+    fn overlap_window_line_and_words() {
+        let w = OverlapWindow { events: 600, skipped: 600, hold_us: 1_200, longest_us: 40, off: true };
+        assert!(w.line(300.0).starts_with("texture overlap list: skipped 600 events (release) of 600"));
+        let (aux, p) = overlap_event_words(&w, 300.0);
+        assert_eq!(aux, 300 | mudskipper_blackbox::AUX_SWITCH);
+        assert_eq!(p, [mudskipper_blackbox::payload::pack_u32x2(600, 600), 1_200, 40, 0]);
+        let kept = OverlapWindow { off: false, skipped: 0, ..w };
+        assert!(kept.line(1.0).contains("CMAC_AMD_TEX_OVERLAP_OFF off"));
+        assert_eq!(overlap_event_words(&kept, 2.0).0, 2);
+    }
 
     /// sc-streaming-08 off (another card, or the counters not asked for): no note, no clock, no
     /// count, no line or event; the close's wait is the old one.

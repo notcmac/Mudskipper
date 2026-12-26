@@ -2418,6 +2418,10 @@ pub(crate) fn placed(view: &View) {
         told(address);
         return;
     };
+    // (The AMD speed plan's sc-diagnostics-03: only the diagnostics build reads the overlap list;
+    // with CMAC_AMD_TEX_OVERLAP_OFF on an AMD card a release build skips it. Off: as before.)
+    let overlap_list = crate::amd_speed::texture_upload::overlap_list();
+    let hold = crate::amd_speed::texture_upload::overlap_hold_begin();
     let (kind, refill, others) = with_registry(|r| {
         let found = match r.entries.get(&address) {
             Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),
@@ -2426,17 +2430,21 @@ pub(crate) fn placed(view: &View) {
             None => (NEW, None),
         };
         // Other entries this event's range meets, with their events.
-        let others: Vec<(u64, u64)> = r
-            .meeting(address, address + shape.len.max(1))
-            .into_iter()
-            .filter(|&a| a != address)
-            .filter_map(|a| r.entries.get(&a).map(|e| (a, e.serial)))
-            .collect();
+        let others: Vec<(u64, u64)> = if overlap_list {
+            r.meeting(address, address + shape.len.max(1))
+                .into_iter()
+                .filter(|&a| a != address)
+                .filter_map(|a| r.entries.get(&a).map(|e| (a, e.serial)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !others.is_empty() {
             add(OVERLAPS, 1);
         }
         (found.0, found.1, others)
     });
+    crate::amd_speed::texture_upload::overlap_hold(hold, overlap_list);
     add(EVENTS + kind, 1);
     let refilled = refill.is_some();
     let hosted = match refill {
