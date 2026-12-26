@@ -21884,6 +21884,7 @@ impl Meter {
             interval = now - before;
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             crate::pipeline::frame_presented(now - before);
+            crate::turns::presented(now - before);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "cmac_gpu::frame", token = crate::frame::current(), "present: counted");

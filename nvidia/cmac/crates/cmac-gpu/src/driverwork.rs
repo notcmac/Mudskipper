@@ -29,7 +29,10 @@ use windows::core::Interface;
 pub(crate) fn before_the_world() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        apply_background_mode();
+        // (2026-12-26: work that goes on can be kept beside the title's cores.)
+        if !apply_background_mode() {
+            crate::aside::start();
+        }
         rtss_hint();
     });
 }
@@ -49,27 +52,28 @@ fn parse_bg_mode(value: &str) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
 }
 
 /// The optional setting of the driver's background work, only once the title's
-/// pipeline jobs are done.
-fn apply_background_mode() {
+/// pipeline jobs are done. Whether that work was turned off by it.
+fn apply_background_mode() -> bool {
     let value = std::env::var("CMAC_D3D12_BG_MODE").unwrap_or_default();
     let Some(mode) = parse_bg_mode(&value) else {
         tracing::info!("driver background work: left to the driver (CMAC_D3D12_BG_MODE not set)");
-        return;
+        return false;
     };
-    let Some(host) = crate::host::host_if_initialized() else { return };
+    let Some(host) = crate::host::host_if_initialized() else { return false };
     let result = host.device.cast::<ID3D12Device6>().and_then(|device| {
         // SAFETY: a live device; no completion event and no output pointer.
         unsafe { device.SetBackgroundProcessingMode(mode, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, None, None) }
     });
     match result {
         Ok(()) => tracing::info!(mode = %value, "driver background work: set (CMAC_D3D12_BG_MODE)"),
-        Err(error) => tracing::warn!(
+        Err(ref error) => tracing::warn!(
             mode = %value,
             hresult = ?error.code(),
             %error,
             "driver background work: not changed (CMAC_D3D12_BG_MODE); no-work and no-profiling need Windows' Developer Mode"
         ),
     }
+    result.is_ok() && mode == D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK
 }
 
 /// Whether the RTSS line is said: the switch, the overlay in this process, and

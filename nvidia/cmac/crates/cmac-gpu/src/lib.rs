@@ -171,6 +171,11 @@ mod draw;
 /// The driver's background work and the line about RTSS, once before the world
 /// (`CMAC_D3D12_BG_MODE`, `CMAC_RTSS_HINT`; from vodka v0.9.0, ported 2026-12-22).
 mod driverwork;
+/// Windows' background compiler threads kept beside the title's cores, if asked for (`CMAC_DRIVER_THREADS_ASIDE`; 2026-12-26).
+mod aside;
+// Two ways of one thing compared within one run (`CMAC_TURNS`; 2026-12-26).
+mod turns;
+pub use turns::options_lent_by;
 mod perf_flags;
 /// The layer's sends ahead of a graphics submission in its own call (`CMAC_FOLD_SENDS`;
 /// from wizardslop ca05808, ported 2026-12-10).
@@ -340,7 +345,8 @@ pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_siz
 // For `cmac-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
 pub use thread_hooks::{
-    background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_topology,
+    background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_mask,
+    set_frame_topology,
 };
 pub use hostmem::title_wc_heap;
 

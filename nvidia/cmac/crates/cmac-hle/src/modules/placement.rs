@@ -430,6 +430,8 @@ fn parse_mode(value: Option<&std::ffi::OsStr>) -> Mode {
 /// c057e8c, 2026-12-11). Called once, before any title code runs.
 pub fn start() {
     let plan = plan();
+    // 2026-12-26: Windows' background compiler threads go beside these (`cmac_gpu`'s `aside`).
+    cmac_gpu::set_frame_mask(plan.title.unwrap_or(0));
     // 2026-12-19: the frame threads' processors and physical cores, for the
     // pools sized by them (`cmac_gpu::set_frame_topology`; vodka 0.7.7's
     // `set_frame_threads` and `set_stream_topology`, GPL-3.0-or-later).

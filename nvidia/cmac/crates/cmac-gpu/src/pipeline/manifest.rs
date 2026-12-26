@@ -603,8 +603,15 @@ const RUNTIME_ONLY_INPUT090: [&str; 5] = [
 /// first runtime-only too), whether Streamline is started with frame generation off (`crate::streamline`,
 /// in vodka's list), how many manifests are kept beside this one ([`kept`]) and the clean-up of old files on
 /// request (`crate::cache_gc`). None reaches a pipeline's description. Kept apart so the lists above merge.
-const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 6] = [
+/// (Ours, 2026-12-26: which cores the driver's background threads run on, `crate::aside`, and which of the
+/// title's two programs for the sun's shadows runs, `super::full_sun`: both are made whatever it says; and what
+/// takes turns within a run, `crate::turns`.)
+const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 10] = [
+    "CMAC_TURNS",
+    "CMAC_TURNS_BLOCK",
+    "CMAC_FULL_SUN_SHADOWS",
     "CMAC_D3D12_BG_MODE",
+    "CMAC_DRIVER_THREADS_ASIDE",
     "CMAC_RTSS_HINT",
     "CMAC_SL_PRELOAD",
     "CMAC_KEEP_MANIFESTS",
@@ -2467,6 +2474,10 @@ mod tests {
             ("CMAC_TITLE_WATCHDOG", "table-probe"),
             ("CMAC_CRASH_DETAIL", "0"),
             ("CMAC_D3D12_BG_MODE", "no-work"),
+            ("CMAC_DRIVER_THREADS_ASIDE", "0"),
+            ("CMAC_FULL_SUN_SHADOWS", "0"),
+            ("CMAC_TURNS", "nothing"),
+            ("CMAC_TURNS_BLOCK", "300"),
             ("CMAC_DISABLE_ECOQOS", "0"),
             ("CMAC_FRAME_BATCH_POOL", "8"),
             ("CMAC_PARACHUTE_GUARD", "1"),
