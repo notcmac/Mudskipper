@@ -4014,8 +4014,12 @@ pub(crate) fn placed_memory_remapped(at: usize, len: usize) {
     let search_start = at.saturating_sub(PLACED_MAX_BYTES.load(Acquire));
     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // 2026-12-15: the mapped extent is independent of resident mip count.
-    let reuse = crate::rev5::streaming();
+    // (sc-memory-01, 2026-12-26: also with `CMAC_AMD_PLACED_EXTENT` on AMD.)
+    let reuse = crate::amd_speed::memory_shadow::placed_extent_reuse(crate::rev5::streaming());
+    let clock = crate::amd_speed::memory_shadow::placed_extent_clock();
+    let mut seen = 0u64;
     for (&(addr, desc), &record) in map.range((search_start, [0; 14])..(end, [0; 14])) {
+        seen += 1;
         let size = record.extent(&desc, reuse);
         if addr < end && addr.saturating_add(size) > at {
             resource(record.ptr as This)
@@ -4024,6 +4028,7 @@ pub(crate) fn placed_memory_remapped(at: usize, len: usize) {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    crate::amd_speed::memory_shadow::placed_remap_done(clock, if reuse { seen } else { 0 });
 }
 
 fn reap_retired_placed(finished: u64, now_ms: u64) {
@@ -4145,12 +4150,16 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
                 let mut max_b = 0u64;
                 // 2026-12-15: retain exact interval bounds after every
                 // removal, including when the largest entry was evicted.
-                let reuse = crate::rev5::streaming();
+                // (sc-memory-01, 2026-12-26: also with `CMAC_AMD_PLACED_EXTENT` on AMD.)
+                let reuse = crate::amd_speed::memory_shadow::placed_extent_reuse(crate::rev5::streaming());
+                let clock = crate::amd_speed::memory_shadow::placed_extent_clock();
                 for (&(a, d), &record) in map.iter() {
                     let b = record.extent(&d, reuse);
                     max_b = max_b.max(b);
                     max_e = max_e.max(a.saturating_add(b));
                 }
+                let reused = if reuse { map.len() as u64 } else { 0 };
+                crate::amd_speed::memory_shadow::placed_rebuild_done(clock, reused);
                 PLACED_MIN_ADDR.store(min_a, Ordering::Release);
                 PLACED_MAX_END.store(max_e, Ordering::Release);
                 PLACED_MAX_BYTES.store(max_b, Ordering::Release);
@@ -5388,6 +5397,31 @@ mod texture_at_cache_tests {
         assert!(large.bytes > small.bytes);
         assert_eq!(large.extent(&words, true), large.extent(&words, false));
         assert_eq!(PlacedRecord::new(1, &[0; 14]).bytes, 1);
+    }
+
+    /// sc-memory-01: `CMAC_AMD_PLACED_EXTENT` takes the kept bytes; they are the rebuilt ones
+    /// for every size, mip count, slice count and format tried, so the bounds and the remap
+    /// marks are the same either way. Off (any card), the old choice is kept.
+    #[test]
+    fn placed_extent_reuse_is_the_rebuilt_extent() {
+        for (width, height) in [(1u32, 1u32), (64, 64), (100, 37), (2048, 1024), (4096, 4096)] {
+            for (mips, slices) in [(1u32, 1u32), (4, 1), (12, 1), (1, 6), (8, 3)] {
+                for format in [28u32, 71, 77, 87, 98] {
+                    let mut words = [0u32; 14];
+                    words[0] = 3;
+                    words[4] = width;
+                    words[6] = height;
+                    words[7] = slices | (mips << 16);
+                    words[8] = format;
+                    words[9] = 1;
+                    let record = PlacedRecord::new(1, &words);
+                    assert_eq!(record.extent(&words, true), record.extent(&words, false), "{words:?}");
+                }
+            }
+        }
+        crate::amd_speed::test_card(false, || {
+            assert!(!crate::amd_speed::memory_shadow::placed_extent_reuse(false));
+        });
     }
 
     #[test]

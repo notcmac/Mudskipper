@@ -4,7 +4,8 @@
 //! [`super::w0::on`].
 //!
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
-//! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02).
+//! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02), 828 `amd.placed_extent`
+//! (sc-memory-01).
 
 use super::w0::Counter;
 
@@ -210,12 +211,85 @@ fn note_texture_at_cache(frames: f64) {
     super::event(CODE_TEXTURE_AT_CACHE, aux, [hits, misses, bumps, again]);
 }
 
+/// sc-memory-01 (2026-12-26): a placed texture's extent, in `crate::resource`'s remap scan
+/// (`placed_memory_remapped`) and in the sweep's bounds rebuild after an eviction, is the byte
+/// count its table record kept when it was made (`PlacedRecord::bytes`), not rebuilt from its
+/// description's layout each time. Both are `placed_bytes(desc)` of the same immutable key, a
+/// pure function of it, so the values are the same. Off (and on every other card), the
+/// `CMAC_REV5=streaming` choice decides alone, as before.
+pub static PLACED_EXTENT: super::Switch = super::Switch::new("CMAC_AMD_PLACED_EXTENT");
+
+/// Black-box code of the placed-extent line: words extents reused, bounds rebuilds, sweep
+/// rebuild us, remap scan us; aux the frames.
+pub const CODE_PLACED_EXTENT: u16 = 828;
+
+/// Extents taken from the records with [`PLACED_EXTENT`] on (W0 counters).
+static EXTENTS_REUSED: Counter = Counter::new();
+/// Bounds rebuilds after an eviction, and the microseconds they and the remap scans took.
+static BOUNDS_REBUILDS: Counter = Counter::new();
+static SWEEP_US: Counter = Counter::new();
+static REMAP_US: Counter = Counter::new();
+
+/// Whether a placed-extent pass reuses the records' bytes: `rev5` (the `CMAC_REV5=streaming`
+/// trial, as before) or [`PLACED_EXTENT`].
+pub(crate) fn placed_extent_reuse(rev5: bool) -> bool {
+    reuse_for(rev5, PLACED_EXTENT.on())
+}
+
+fn reuse_for(rev5: bool, on: bool) -> bool {
+    rev5 || on
+}
+
+/// A clock for one placed-extent pass, started only while [`PLACED_EXTENT`] and the W0 counters
+/// are on (else no clock is read).
+pub(crate) fn placed_extent_clock() -> Option<std::time::Instant> {
+    (PLACED_EXTENT.on() && super::w0::on()).then(std::time::Instant::now)
+}
+
+/// The end of a remap scan that took `reused` extents from the records.
+pub(crate) fn placed_remap_done(clock: Option<std::time::Instant>, reused: u64) {
+    if let Some(at) = clock {
+        EXTENTS_REUSED.add(reused);
+        REMAP_US.add(at.elapsed().as_micros() as u64);
+    }
+}
+
+/// The end of a sweep's bounds rebuild that took `reused` extents from the records.
+pub(crate) fn placed_rebuild_done(clock: Option<std::time::Instant>, reused: u64) {
+    if let Some(at) = clock {
+        EXTENTS_REUSED.add(reused);
+        BOUNDS_REBUILDS.add(1);
+        SWEEP_US.add(at.elapsed().as_micros() as u64);
+    }
+}
+
+/// The placed-extent line ("placed extent: reused R, rebuilt-bounds skipped 0 (rebuilt B), sweep
+/// us U, remap us M") and its black-box event, while [`PLACED_EXTENT`] and the W0 counters are on;
+/// nothing otherwise. "Skipped" stays 0: the plan's optional step (keep stale bounds after an
+/// eviction) is not built, as a stale, larger `PLACED_MAX_BYTES` would widen every later remap
+/// scan under the table lock, and the exact rebuild with reused bytes is one pass of loads.
+fn note_placed_extent(frames: f64) {
+    if !(PLACED_EXTENT.on() && super::w0::on()) {
+        return;
+    }
+    let (reused, rebuilds) = (EXTENTS_REUSED.take(), BOUNDS_REBUILDS.take());
+    let (sweep_us, remap_us) = (SWEEP_US.take(), REMAP_US.take());
+    let frames_n = frames.max(0.0) as u64;
+    tracing::info!(
+        target: "amd.placed_extent",
+        "placed extent: reused {reused}, rebuilt-bounds skipped 0 (rebuilt {rebuilds}), sweep us {sweep_us}, remap us {remap_us} ({frames_n} frames)"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_PLACED_EXTENT, aux, [reused, rebuilds, sweep_us, remap_us]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_merge_scratch(frames);
     note_host_copy_queries(frames);
     note_texture_at_cache(frames);
+    note_placed_extent(frames);
 }
 
 #[cfg(test)]
@@ -341,5 +415,28 @@ mod tests {
         test_card(true, || assert!(!TEXTURE_AT_CACHE.on()));
         test_card(false, || note_texture_at_cache(60.0));
         assert_eq!(AT_AGAIN_SEEN.load(std::sync::atomic::Ordering::Relaxed), 0, "off: nothing read");
+    }
+
+    #[test]
+    fn placed_extent_off_keeps_the_rev5_choice() {
+        use super::super::test_card;
+        assert!(!reuse_for(false, false), "off, no trial: rebuilt, as before");
+        assert!(reuse_for(true, false), "the CMAC_REV5 trial still reuses, as before");
+        assert!(reuse_for(false, true));
+        // Unset in tests: off on any card; no clock, nothing counted, no line.
+        for amd in [false, true] {
+            test_card(amd, || {
+                assert!(!PLACED_EXTENT.on());
+                assert!(!placed_extent_reuse(false));
+                assert!(placed_extent_reuse(true));
+                assert!(placed_extent_clock().is_none());
+                placed_remap_done(None, 5);
+                placed_rebuild_done(None, 5);
+                note_placed_extent(60.0);
+            });
+        }
+        assert_eq!(EXTENTS_REUSED.get(), 0);
+        assert_eq!(BOUNDS_REBUILDS.get(), 0);
+        assert_eq!(SWEEP_US.get() + REMAP_US.get(), 0);
     }
 }
