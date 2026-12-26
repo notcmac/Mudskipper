@@ -11,11 +11,14 @@
 //!   (`CMAC_AMD_CARD_CLOCK_OFF`, code 767).
 //! - [`tiles_first`]: sc-cpu-01, the map-only tile sends first in a folded graphics submission's
 //!   preparing (`CMAC_AMD_TILES_FIRST`, code 768).
+//! - [`warp_passes_late`]: sc-diagnostics-07, the native camera-warp passes made after the world
+//!   shows, off the title's hold, with Frame Warp off (`CMAC_AMD_WARP_PASSES_LATE`, code 769).
 
 pub mod card_clock_off;
 pub mod sweep_split;
 pub mod tiles_first;
 pub mod value_watch;
+pub mod warp_passes_late;
 pub mod whole_first_fit;
 
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
