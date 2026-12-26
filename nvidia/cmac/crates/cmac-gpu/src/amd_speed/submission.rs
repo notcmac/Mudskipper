@@ -3,5 +3,8 @@
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.
 
+/// p11-s3 counter: which carrier limit stopped each fold (black-box 801, `amd.carrier_limit`).
+pub mod carrier_limit;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}

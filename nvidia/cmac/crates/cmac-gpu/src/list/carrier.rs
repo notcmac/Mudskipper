@@ -53,6 +53,7 @@
 use std::sync::Weak;
 
 use super::*;
+use crate::amd_speed::submission::carrier_limit::{self as limit_stop, Stop as LimitStop, Stops as LimitStops};
 
 pub(super) fn on() -> bool {
     crate::host::carrying::on()
@@ -365,9 +366,11 @@ impl Recording {
             || carry.planned.load(Acquire)
             || carry.solo.load(Relaxed)
             || self.abandoned.load(Relaxed)
-            || limits().max_segments < 2
-            || carry.handed_words.load(Relaxed) >= limits().max_words
         {
+            Close::Whole
+        } else if limits().max_segments < 2 || carry.handed_words.load(Relaxed) >= limits().max_words {
+            // p11-s3 counter: no list left open for the next submission, at a limit (AMD only).
+            limit_stop::closed_whole_at_limit();
             Close::Whole
         } else {
             Close::Tail
@@ -562,12 +565,15 @@ struct Run {
 
 /// Places the free recordings of a submission. Each is in one run, the runs and
 /// the slots of each in the submission's order, and a run's slots have only empty
-/// ones between them. `parts`: the threads that may each take a run.
-fn plan(slots: &[Slot], limits: &Limits, parts: u64) -> Vec<Run> {
+/// ones between them. `parts`: the threads that may each take a run. `stops`: where
+/// to say why each free one went or did not go behind another (the p11-s3 counter,
+/// `CMAC_AMD_W0_COUNTERS` on AMD only; none: nothing is looked at for it).
+fn plan(slots: &[Slot], limits: &Limits, parts: u64, mut stops: Option<&mut LimitStops>) -> Vec<Run> {
     let free: u64 = slots.iter().map(|s| if let Slot::Free { words, .. } = s { *words } else { 0 }).sum();
     // The words one thread translates into a list before the next recording begins
     // another, for another thread.
-    let target = (free / parts.max(1)).max(limits.run_words).min(limits.max_words);
+    let share = free / parts.max(1);
+    let target = share.max(limits.run_words).min(limits.max_words);
     let mut runs: Vec<Run> = Vec::new();
     // The run being filled: its kind, the words it translates, and the words and
     // recordings of its host list.
@@ -591,11 +597,38 @@ fn plan(slots: &[Slot], limits: &Limits, parts: u64) -> Vec<Run> {
                     *list_words += words;
                     *list_segments += 1;
                     runs.last_mut().expect("an open run").slots.push(i);
+                    if let Some(stops) = stops.as_deref_mut() {
+                        stops.note(LimitStop::Folded);
+                    }
                     continue;
                 }
                 let onto = tail.filter(|&(_, tail_kind, tail_words)| {
                     tail_kind == kind && tail_words + words <= limits.max_words && limits.max_segments > 1
                 });
+                if let Some(stops) = stops.as_deref_mut() {
+                    stops.note(match (&open, tail) {
+                        (Some((run_kind, run_words, list_words, list_segments)), _) => limit_stop::why_not_run(
+                            *run_kind == kind,
+                            *run_words,
+                            *list_words,
+                            *list_segments,
+                            words,
+                            target,
+                            limits.max_words,
+                            limits.max_segments,
+                            limits.run_words,
+                            share,
+                        ),
+                        (None, Some((_, tail_kind, tail_words))) => limit_stop::why_not_tail(
+                            tail_kind == kind,
+                            tail_words,
+                            words,
+                            limits.max_words,
+                            limits.max_segments,
+                        ),
+                        (None, None) => LimitStop::First,
+                    });
+                }
                 let (list_words, list_segments) = onto.map_or((words, 1), |(_, _, tail_words)| (tail_words + words, 2));
                 open = Some((kind, words, list_words, list_segments));
                 runs.push(Run { onto: onto.map(|(slot, ..)| slot), slots: vec![i] });
@@ -870,7 +903,8 @@ pub(super) fn place(slots: &[Option<Arc<Recording>>]) -> Placed {
     }
     let _turn = turn();
     let mut limits = *limits();
-    if let Some(why) = refused_now() {
+    let refused = refused_now();
+    if let Some(why) = refused {
         // A list for each recording: what was held is queued by itself, and a list
         // left open is closed.
         limits.max_segments = 1;
@@ -881,13 +915,20 @@ pub(super) fn place(slots: &[Option<Arc<Recording>>]) -> Placed {
     }
     // (This thread too.)
     let parts = send::LIVE_WORKERS.load(Acquire) as u64 + 1;
-    let (placed, firsts) = place_in(slots, PLACERS.fetch_add(1, Relaxed), &limits, parts, &READY, tail_open, claim_tail);
+    // p11-s3 counter (AMD only, `CMAC_AMD_W0_COUNTERS`): none off, and the placing is as before.
+    let mut stops = LimitStops::if_on(refused.is_some());
+    let (placed, firsts) =
+        place_in(slots, PLACERS.fetch_add(1, Relaxed), &limits, parts, &READY, tail_open, claim_tail, stops.as_mut());
+    if let Some(stops) = stops {
+        stops.commit(limits.max_words, limits.max_segments, limits.run_words);
+    }
     enqueue(firsts);
     placed
 }
 
 /// [`place`], without the queueing: what it made of the slots, and the recordings
-/// to queue, each with those chained behind it.
+/// to queue, each with those chained behind it. `stops`: [`plan`]'s.
+#[allow(clippy::too_many_arguments)]
 fn place_in(
     slots: &[Option<Arc<Recording>>],
     placer: u64,
@@ -896,6 +937,7 @@ fn place_in(
     queue: &Mutex<early::Ready>,
     tail_open: impl Fn(This) -> bool,
     claim_tail: impl Fn(This) -> bool,
+    stops: Option<&mut LimitStops>,
 ) -> (Placed, Vec<Arc<Recording>>) {
     let key = |rec: &Arc<Recording>| Arc::as_ptr(rec) as usize;
     let mut placed = Placed { on: true, placer, follows: vec![false; slots.len()], ..Placed::default() };
@@ -975,7 +1017,7 @@ fn place_in(
     }
     let mut firsts = Vec::new();
     let mut followed = crate::host::FastSet::<usize>::default();
-    for run in plan(&kinds, limits, parts) {
+    for run in plan(&kinds, limits, parts, stops) {
         let recs: Vec<&Arc<Recording>> = run.slots.iter().filter_map(|&i| slots[i].as_ref()).collect();
         let Some(&last) = recs.last() else { continue };
         // The open list before the run, if it is still to be had.
@@ -1053,7 +1095,7 @@ mod tests {
     fn runs_are_parted_by_what_stands_alone_and_by_the_kind() {
         let slots = [free(10), free(10), Slot::Alone, free(10), Slot::Empty, free(10), Slot::Free { words: 10, kind: 2 }];
         assert_eq!(
-            plan(&slots, &Limits::DEFAULT, 1),
+            plan(&slots, &Limits::DEFAULT, 1, None),
             [run(None, &[0, 1]), run(None, &[3, 5]), run(None, &[6])]
         );
     }
@@ -1061,20 +1103,53 @@ mod tests {
     #[test]
     fn a_run_goes_on_in_the_open_list_just_before_it() {
         let tail = |kind| Slot::Tail { words: 100, kind };
-        assert_eq!(plan(&[tail(0), free(10), free(10)], &Limits::DEFAULT, 1), [run(Some(0), &[1, 2])]);
-        assert_eq!(plan(&[tail(2), free(10)], &Limits::DEFAULT, 1), [run(None, &[1])]);
-        assert_eq!(plan(&[tail(0), Slot::Alone, free(10)], &Limits::DEFAULT, 1), [run(None, &[2])]);
+        assert_eq!(plan(&[tail(0), free(10), free(10)], &Limits::DEFAULT, 1, None), [run(Some(0), &[1, 2])]);
+        assert_eq!(plan(&[tail(2), free(10)], &Limits::DEFAULT, 1, None), [run(None, &[1])]);
+        assert_eq!(plan(&[tail(0), Slot::Alone, free(10)], &Limits::DEFAULT, 1, None), [run(None, &[2])]);
         let one_each = Limits { max_segments: 1, ..Limits::DEFAULT };
-        assert_eq!(plan(&[tail(0), free(10), free(10)], &one_each, 1), [run(None, &[1]), run(None, &[2])]);
+        assert_eq!(plan(&[tail(0), free(10), free(10)], &one_each, 1, None), [run(None, &[1]), run(None, &[2])]);
     }
 
     #[test]
     fn a_list_takes_no_more_than_its_limits() {
         let limits = Limits { max_words: 1000, max_segments: 3, run_words: 1000, ..Limits::DEFAULT };
-        let runs = plan(&[free(10); 7], &limits, 1);
+        let runs = plan(&[free(10); 7], &limits, 1, None);
         assert_eq!(runs.iter().map(|r| r.slots.len()).collect::<Vec<_>>(), [3, 3, 1]);
-        let runs = plan(&[free(600), free(600), free(300)], &limits, 1);
+        let runs = plan(&[free(600), free(600), free(300)], &limits, 1, None);
         assert_eq!(runs, [run(None, &[0]), run(None, &[1, 2])]);
+    }
+
+    /// p11-s3 counter: what the placing says of each free recording, and that saying it
+    /// changes no run (off, as on NVIDIA, no stops are passed at all).
+    #[test]
+    fn the_stops_say_which_limit_parted_each_and_change_no_run() {
+        let limits = Limits { max_words: 1000, max_segments: 3, run_words: 1000, ..Limits::DEFAULT };
+        let tail = |words, kind| Slot::Tail { words, kind };
+        let cases: [&[Slot]; 4] = [
+            &[free(10); 7],
+            &[free(600), free(600), free(300)],
+            &[tail(900, 0), free(200), Slot::Alone, free(10), Slot::Free { words: 10, kind: 2 }],
+            &[tail(100, 0), free(10), free(10), Slot::Empty, free(10)],
+        ];
+        let mut all = Vec::new();
+        for slots in cases {
+            let mut stops = LimitStops::default();
+            assert_eq!(plan(slots, &limits, 1, Some(&mut stops)), plan(slots, &limits, 1, None));
+            all.push(stops);
+        }
+        let got = |s: &LimitStops| {
+            [LimitStop::Folded, LimitStop::First, LimitStop::Kind, LimitStop::MaxSegments, LimitStop::MaxWords]
+                .map(|w| s.get(w))
+        };
+        // Seven of 10: 3 a list (MAX_SEGMENTS) parts the 4th and the 7th.
+        assert_eq!(got(&all[0]), [4, 1, 0, 2, 0]);
+        // 600 + 600 passes the target and MAX_WORDS 1000 together; 600 + 300 fits.
+        assert_eq!(got(&all[1]), [1, 1, 0, 0, 0]);
+        assert_eq!(all[1].get(LimitStop::Several), 1);
+        // 900 left open + 200 > 1000 (MAX_WORDS); after the alone one, a first; then another kind.
+        assert_eq!(got(&all[2]), [0, 1, 1, 0, 1]);
+        // Onto the open list, then one more (3 a list with the tail's).
+        assert_eq!(got(&all[3]), [2, 0, 0, 1, 0]);
     }
 
     #[test]
@@ -1109,7 +1184,7 @@ mod tests {
         recs[2].carry.alone();
         let slots: Vec<_> = recs.iter().cloned().map(Some).collect();
         let queue = Mutex::new(early::Ready::new());
-        let (mut placed, firsts) = place_in(&slots, 7, &Limits::DEFAULT, 1, &queue, |_| false, |_| false);
+        let (mut placed, firsts) = place_in(&slots, 7, &Limits::DEFAULT, 1, &queue, |_| false, |_| false, None);
         let at = |rec: &Arc<Recording>| recs.iter().position(|r| Arc::ptr_eq(r, rec)).unwrap();
         assert_eq!(firsts.iter().map(at).collect::<Vec<_>>(), [0, 3, 2]);
         assert_eq!(placed.follows, [false, true, false, false, true]);
@@ -1120,7 +1195,7 @@ mod tests {
         assert!(!recs[0].group_done());
 
         let again = [Some(recs[1].clone())];
-        let (second, firsts) = place_in(&again, 8, &Limits::DEFAULT, 1, &queue, |_| false, |_| false);
+        let (second, firsts) = place_in(&again, 8, &Limits::DEFAULT, 1, &queue, |_| false, |_| false, None);
         assert!(firsts.is_empty() && second.waiting());
         assert_eq!(second.waits, [(0, 7)]);
         recs[1].done.store(true, Release);
