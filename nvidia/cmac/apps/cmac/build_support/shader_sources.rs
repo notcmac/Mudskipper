@@ -97,6 +97,23 @@ pub(crate) const AMD_LDS_TRIM: [(&str, &str, u32, u32, u32); 5] = [
     ("dbdbf36298727135.compute", "_77", 640, 32, 512),
 ];
 
+/// The folder (under `target/shader-replace`) of the AMD register-lean builds
+/// (2026-12-25, the cut plan's X8 / P11-K10, [`LEAN_DEFINE`]): read only on an
+/// AMD card, for the programs `CMAC_AMD_LEAN_REPLACE` names, in place of the
+/// program's own build (`cmac-gpu` `shader_replace`). Every other output stays
+/// byte for byte what it was.
+pub(crate) const AMD_LEAN_DIR: &str = "amd-lean";
+
+/// The define of the register-lean builds ([`AMD_LEAN_DIR`]).
+pub(crate) const LEAN_DEFINE: &str = "CMAC_AMD_LEAN";
+
+/// The replacements built into [`AMD_LEAN_DIR`]. Each has the same operations in
+/// the same order as its own build, only the loop that walks the local lights
+/// runs over the wave's lights (the console's walk), so the light's record sits
+/// in scalar registers: 6f225b641c5b0708 210 -> 192 VGPRs, 3 -> 4 waves a SIMD
+/// (RGA gfx1100). Its own build has no other form (no wide heap, `-Od`, atlas).
+pub(crate) const AMD_LEAN: [&str; 1] = ["6f225b641c5b0708.compute"];
+
 /// `text` with every [`NOINLINE`] left out (a comment in its place, so the
 /// lines stay where they were), and how many there were. Ported from
 /// Mudskipper's AMD engine (`crates/mudskipper-gpu/build.rs`, `inlined`),

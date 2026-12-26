@@ -292,6 +292,8 @@ pub mod queue_handoffs;
 pub mod rt_build_queue;
 // Cut plan X6 (2026-12-25): promoted constant views by program on AMD, and their reads past a view (event 981).
 pub mod amd_promote_cbvs;
+// Cut plan X8 / P11-K10 (2026-12-25): the register-lean AMD replacement builds taken by hash (event 984).
+pub mod amd_lean_replace;
 
 use history::{History, Second};
 
@@ -849,6 +851,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 979, name: "rt_build_queue", run: rt_build_queue::rt_build_queue },
     // Cut plan X6 (2026-12-25): the programs whose constant views were promoted, and binds past a view (event 981).
     Detector { id: 981, name: "amd_promote_cbvs", run: amd_promote_cbvs::amd_promote_cbvs },
+    // Cut plan X8 / P11-K10 (2026-12-25): the register-lean AMD builds taken, and those named but not taken (event 984).
+    Detector { id: 984, name: "amd_lean_replace", run: amd_lean_replace::amd_lean_replace },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

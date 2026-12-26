@@ -761,6 +761,15 @@ pub(crate) fn identity() -> [u8; 32] {
     if amd_lds_trim() {
         hash.update(b"amd-lds-trim-v1");
     }
+    // (2026-12-25, the cut plan's X8 / P11-K10: and the register-lean AMD builds the run takes, by
+    // hash, only when `CMAC_AMD_LEAN_REPLACE` names one on an AMD card: off, the identity is the one
+    // it was, on every card.)
+    if !amd_lean().is_empty() {
+        hash.update(b"amd-lean-v1");
+        for h in amd_lean() {
+            hash.update(h.as_bytes());
+        }
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -860,6 +869,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
     // 2026-12-23. The LDS-trimmed shadow traces, likewise only where they are read.
     .chain([AMD_LDS_DIR, AMD_LDS_WIDE_DIR].into_iter().filter(|_| amd_lds_trim()))
+    // 2026-12-25. The register-lean AMD builds, likewise only where they are read.
+    .chain([AMD_LEAN_DIR, AMD_LEAN_WIDE_DIR].into_iter().filter(|_| !amd_lean().is_empty()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -1399,6 +1410,246 @@ fn amd_lds_trimmed_builds_load_beside_the_packed_ones() {
             assert!(lds_trim_matches(&base, &t), "{h}");
             assert_ne!(t.bytes, base.bytes, "{h}");
         }
+    }
+}
+
+/// 2026-12-25 (the cut plan's X8 / P11-K10). The folder of the register-lean AMD builds
+/// (`apps/cmac/build.rs`, `CMAC_AMD_LEAN`), and its wide heap's. A lean build has the same
+/// operations in the same order as the program's own build: in 6f225b641c5b0708
+/// (CS_TransmissionVolumetrics_Tiled_LocalLights, `water_transmission.hlsli`) the walk of the
+/// cluster's lights runs over the bits of the OR over the wave of the lanes' words, as the
+/// console's code does (0x304c-0x309c), and a lane runs `light_one` for the bits of its own word,
+/// lowest first: per lane the same lights in the same order, and `light_one` passes nothing between
+/// lanes and takes no derivative. Only the light's number is the wave's, so its record is read by
+/// scalar loads: RGA gfx1100 210 -> 192 VGPRs (216 -> 192 allocated), 3 -> 4 waves a SIMD, vector
+/// buffer loads 77 -> 21. The DXIL of the two builds has the same float operations and DXIL
+/// operations, in the same order, with the same flags, but one wave OR (`dx.op.waveActiveBit`).
+const AMD_LEAN_DIR: &str = "amd-lean";
+const AMD_LEAN_WIDE_DIR: &str = "amd-lean/heap-2097152";
+
+/// The programs with a register-lean build in [`AMD_LEAN_DIR`] (lowercase hashes).
+const AMD_LEAN: [&str; 1] = ["6f225b641c5b0708"];
+
+/// What `CMAC_AMD_LEAN_REPLACE` asks for: the programs whose register-lean build is to be taken
+/// (lowercase, sorted, each once), or why none is. Unset, `0`, `off` or `none`: none (the default
+/// on every card). `all` (or `1`, `on`): every one of [`AMD_LEAN`]. Else 16-hex-digit program
+/// hashes apart by commas; a short hash or any other word turns it off (`Err`). A hash without a
+/// lean build is kept here and said in the log at the folder's reading.
+fn amd_lean_asked(value: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(value) = value.map(|v| v.trim().trim_matches('"').trim()) else {
+        return Ok(Vec::new());
+    };
+    if value.is_empty() || off_value(value) {
+        return Ok(Vec::new());
+    }
+    if ["all", "1", "on"].iter().any(|w| value.eq_ignore_ascii_case(w)) {
+        return Ok(AMD_LEAN.iter().map(|h| (*h).to_owned()).collect());
+    }
+    let mut out = Vec::new();
+    for word in value.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        if word.len() != 16 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("`{word}` is not a program hash of 16 hex digits"));
+        }
+        out.push(word.to_ascii_lowercase());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// [`amd_lean`] with the card and the switch's value given; the value is read only on an AMD card.
+fn amd_lean_for(amd: bool, value: impl FnOnce() -> Option<String>) -> Result<Vec<String>, String> {
+    if !amd { Ok(Vec::new()) } else { amd_lean_asked(value().as_deref()) }
+}
+
+static LEAN: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The programs whose register-lean build is taken in this run: on an AMD card those
+/// `CMAC_AMD_LEAN_REPLACE` names; none on any other card, where the switch is not read, and none by
+/// default (off unless named). Read once, said once in the log.
+fn amd_lean() -> &'static [String] {
+    LEAN.get_or_init(|| {
+        let amd = crate::hwinfo::amd_card();
+        match amd_lean_for(amd, || std::env::var("CMAC_AMD_LEAN_REPLACE").ok()) {
+            Ok(list) => {
+                if amd {
+                    tracing::info!(
+                        programs = ?list,
+                        "shader replacements: CMAC_AMD_LEAN_REPLACE (register-lean AMD builds, amd-lean): {}",
+                        if list.is_empty() { "off" } else { "on for the programs named" }
+                    );
+                }
+                list
+            }
+            Err(why) => {
+                tracing::warn!("shader replacements: CMAC_AMD_LEAN_REPLACE refused, off: {why}");
+                mudskipper_blackbox::set_meta("shader.amd_lean", &format!("off (refused: {why})"));
+                Vec::new()
+            }
+        }
+    })
+}
+
+/// Why a program `CMAC_AMD_LEAN_REPLACE` names takes its lean build or not: event 984's `taken`
+/// field (`mudskipper_blackbox` `AmdLeanReplace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeanWhy {
+    /// The lean build runs in place of the program's own.
+    Taken,
+    /// The program has no lean build ([`AMD_LEAN`]).
+    NotLean,
+    /// The folder has no replacement of the program.
+    NoReplacement,
+    /// `amd-lean/` has no usable build of it (missing, refused, or for want of the wide heap's).
+    NoBuild,
+    /// The lean build binds otherwise, or differs in 16-bit types, from the program's own.
+    Bindings,
+}
+
+impl LeanWhy {
+    fn code(self) -> u64 {
+        match self {
+            LeanWhy::Taken => 1,
+            LeanWhy::NotLean => 2,
+            LeanWhy::NoReplacement => 3,
+            LeanWhy::NoBuild => 4,
+            LeanWhy::Bindings => 5,
+        }
+    }
+}
+
+/// Whether `lean` may stand for `own`: the same bindings and 16-bit types, both validated.
+fn lean_matches(own: &File, lean: &File) -> bool {
+    !own.digest_set && !lean.digest_set && lean.bindings == own.bindings && lean.native_16bit == own.native_16bit
+}
+
+/// On an AMD card, for each program [`amd_lean`] names: its build in [`AMD_LEAN_DIR`] (and, where
+/// its own has a wide heap's, one in [`AMD_LEAN_WIDE_DIR`]) with the same bindings takes the place
+/// of its own build. The own build's other forms (`-Od`, atlas, tile list, counters, GI, promoted)
+/// are from the source without the define and are dropped (6f225b641c5b0708 has none). Said per
+/// program in the log, as event 984 `amd_lean_replace` and as the black box's meta
+/// `shader.amd_lean` (2026-12-25).
+fn take_amd_lean(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let asked = amd_lean();
+    if asked.is_empty() {
+        return;
+    }
+    let mut taken = Vec::new();
+    for hash in asked {
+        let why = 'why: {
+            if !AMD_LEAN.contains(&hash.as_str()) {
+                break 'why LeanWhy::NotLean;
+            }
+            let Some(file) = files.get_mut(&(hash.clone(), "compute")) else {
+                break 'why LeanWhy::NoReplacement;
+            };
+            let Some(fname) = file.path.file_name().map(ToOwned::to_owned) else {
+                break 'why LeanWhy::NoBuild;
+            };
+            let Some(mut lean) = load_variant(&dir.join(AMD_LEAN_DIR).join(&fname), file, "AMD register-lean", refused)
+            else {
+                break 'why LeanWhy::NoBuild;
+            };
+            if !lean_matches(file, &lean) {
+                break 'why LeanWhy::Bindings;
+            }
+            if let Some(wide) = file.wide.as_deref() {
+                let Some(lean_wide) =
+                    load_variant(&dir.join(AMD_LEAN_WIDE_DIR).join(&fname), wide, "AMD register-lean wide", refused)
+                else {
+                    break 'why LeanWhy::NoBuild;
+                };
+                if !lean_matches(wide, &lean_wide) {
+                    break 'why LeanWhy::Bindings;
+                }
+                lean.wide = Some(Box::new(lean_wide));
+            }
+            *file = lean;
+            LeanWhy::Taken
+        };
+        let bytes = files.get(&(hash.clone(), "compute")).map_or(0, |f| f.bytes.len() as u64);
+        if why == LeanWhy::Taken {
+            tracing::info!(
+                program = %hash,
+                bytes,
+                "shader replacements: the register-lean AMD build (amd-lean, the same operations in the same order) runs \
+                 in place of the program's own (CMAC_AMD_LEAN_REPLACE)"
+            );
+            taken.push(hash.clone());
+        } else {
+            tracing::warn!(
+                program = %hash,
+                ?why,
+                "shader replacements: CMAC_AMD_LEAN_REPLACE names the program but its register-lean build is not taken; \
+                 its own build runs"
+            );
+        }
+        if mudskipper_blackbox::running() {
+            let program = u64::from_str_radix(hash, 16).unwrap_or(0);
+            mudskipper_blackbox::event_with(
+                mudskipper_blackbox::EventKind::AmdLeanReplace,
+                0,
+                mudskipper_blackbox::intern(hash),
+                [program, why.code(), bytes, asked.len() as u64],
+            );
+        }
+    }
+    mudskipper_blackbox::set_meta(
+        "shader.amd_lean",
+        &format!("used={} of {} ({})", taken.len(), asked.len(), taken.join(",")),
+    );
+}
+
+// 2026-12-25. The register-lean builds: off by default and off any card but AMD (where the switch
+// is not read), so every NVIDIA run's identity and folder identity are what they were; by hash.
+#[cfg(test)]
+#[test]
+fn amd_lean_is_off_by_default_amd_only_and_by_hash() {
+    assert_eq!(amd_lean_for(false, || panic!("not read off AMD")), Ok(Vec::new()));
+    assert_eq!(amd_lean_for(true, || None), Ok(Vec::new()));
+    for off in ["0", "off", "none", " OFF ", ""] {
+        assert_eq!(amd_lean_asked(Some(off)), Ok(Vec::new()), "{off:?}");
+    }
+    for all in ["all", "1", "on", "ALL"] {
+        assert_eq!(amd_lean_asked(Some(all)), Ok(vec!["6f225b641c5b0708".to_owned()]), "{all:?}");
+    }
+    assert_eq!(
+        amd_lean_asked(Some("6F225B641C5B0708, 6f225b641c5b0708,0123456789abcdef")),
+        Ok(vec!["0123456789abcdef".to_owned(), "6f225b641c5b0708".to_owned()])
+    );
+    assert!(amd_lean_asked(Some("6f225b64")).is_err());
+    assert!(amd_lean_asked(Some("yes")).is_err());
+    let codes: Vec<u64> =
+        [LeanWhy::Taken, LeanWhy::NotLean, LeanWhy::NoReplacement, LeanWhy::NoBuild, LeanWhy::Bindings]
+            .map(LeanWhy::code)
+            .into();
+    assert_eq!(codes, [1, 2, 3, 4, 5]);
+    // Each lean program's source builds its lean form behind the define, the default build without it.
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let text = std::fs::read_to_string(sources.join("water_transmission.hlsli")).unwrap();
+    assert_eq!(text.matches("#ifdef CMAC_AMD_LEAN").count(), 1);
+    for h in AMD_LEAN {
+        let own = std::fs::read_to_string(sources.join(format!("{h}.compute.hlsl"))).unwrap();
+        assert!(own.contains("#include \"water_transmission.hlsli\""), "{h}");
+    }
+}
+
+// 2026-12-25. The build's lean build loads beside the program's own: the same bindings, other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_lean_build_loads_beside_the_own_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for h in AMD_LEAN {
+        let name = format!("{h}.compute.dxil");
+        let (_, own) = load(&root.join(&name)).unwrap();
+        let mut refused = 0;
+        let lean = load_variant(&root.join(AMD_LEAN_DIR).join(&name), &own, "AMD register-lean", &mut refused)
+            .expect("lean build");
+        assert_eq!(refused, 0);
+        assert!(lean_matches(&own, &lean), "{h}");
+        assert_ne!(lean.bytes, own.bytes, "{h}");
+        assert!(own.wide.is_none() && !root.join(AMD_LEAN_WIDE_DIR).join(&name).exists(), "{h}");
     }
 }
 
@@ -1992,6 +2243,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_inlined(dir, &mut files, &mut refused);
     // 2026-12-23. On an AMD card, the local shadow traces' LDS-trimmed builds ([`AMD_LDS_DIR`]).
     take_amd_lds_trim(dir, &mut files, &mut refused);
+    // 2026-12-25. On an AMD card, the register-lean builds `CMAC_AMD_LEAN_REPLACE` names ([`AMD_LEAN_DIR`]).
+    take_amd_lean(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

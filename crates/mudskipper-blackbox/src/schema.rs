@@ -4717,6 +4717,13 @@ event_kinds! {
     /// selects made phis at their joins (low 32); the instructions moved into the regions. The
     /// note says it in words.
     GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
+    /// Cut plan X8 / P11-K10 (the CMAC engine's `shader_replace::take_amd_lean`, 2026-12-25; AMD
+    /// cards with `CMAC_AMD_LEAN_REPLACE`), once per program the switch names as the replacement
+    /// folder is read: the program's hash; `taken` 1 its register-lean build (`amd-lean/`, the same
+    /// operations in the same order) runs in place of its own, else why not (2 no lean build of
+    /// it, 3 no replacement of it in the folder, 4 no usable lean build, 5 other bindings); the
+    /// bytes of the build that runs; the programs the switch names. `text` the hash.
+    AmdLeanReplace = 984, "amd_lean_replace", ["program", "taken", "bytes", "named"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
