@@ -449,6 +449,8 @@ fn shown_key(key: &str) -> bool {
     }
     !rows::HIDDEN.contains(&key)
         && !(AMD_ONLY.contains(&key) && !cmac_gpu::hwinfo::amd_card())
+        // (No choice of FSR 4 on an AMD card not made for it, 2026-12-26.)
+        && !(key == "+fsr_version" && cmac_gpu::hwinfo::amd_card_before_fsr4())
         && !(NVIDIA_ONLY.contains(&key) && !cmac_gpu::card_is_nvidia())
 }
 
