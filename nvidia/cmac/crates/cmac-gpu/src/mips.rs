@@ -2261,7 +2261,10 @@ impl Store {
         // Not less frame generation's burst room: charged here too it drains textures that can be used
         // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
         let target = if follow { f.base_target() } else { f.target() };
-        self.limit = kept_limit(target, kept_cap(), ceiling_asked());
+        self.limit = kept_limit_near(
+            kept_limit(target, kept_cap(), ceiling_asked()),
+            f.used > crate::pager::hold::line(f.budget),
+        );
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
@@ -2358,6 +2361,33 @@ fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
             t => (t / 24).clamp(128 << 20, 512 << 20),
         })
     })
+}
+
+/// The most kept while the card is about to go over its budget.
+const KEPT_NEAR: u64 = 128 << 20;
+
+/// [`kept_limit`] with the card about to go over what Windows allows it (`near`, `crate::pager::hold::line`):
+/// from there on the title's own pool gives way, and levels nobody shows go before levels it shows. Not all
+/// of them: with the store drained an 8 GB card had three times the hitches ([`credits_holes`]). 2026-12-26.
+fn kept_limit_near(limit: Option<u64>, near: bool) -> Option<u64> {
+    if near { Some(limit.map_or(KEPT_NEAR, |l| l.min(KEPT_NEAR))) } else { limit }
+}
+
+#[cfg(test)]
+mod kept_near_tests {
+    use super::{KEPT_NEAR, kept_limit, kept_limit_near};
+
+    #[test]
+    fn levels_nobody_shows_go_before_the_pool_does() {
+        let own = kept_limit(10_700 << 20, None, true);
+        assert_eq!(own, Some((10_700 << 20) / 24));
+        assert_eq!(kept_limit_near(own, false), own);
+        assert_eq!(kept_limit_near(own, true), Some(KEPT_NEAR));
+        // A lower limit stays, and a store with none gets one only there.
+        assert_eq!(kept_limit_near(Some(64 << 20), true), Some(64 << 20));
+        assert_eq!(kept_limit_near(None, false), None);
+        assert_eq!(kept_limit_near(None, true), Some(KEPT_NEAR));
+    }
 }
 
 /// `CMAC_MIPS_PRECREATE` (on unless `0`, `off`, `false` or `no`): the host texture of a mip handle or a
