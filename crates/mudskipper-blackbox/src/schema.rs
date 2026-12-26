@@ -4761,6 +4761,13 @@ event_kinds! {
     /// in the same list and phase had the same programs (`merged`), those taken (`taken`), the
     /// report's frames, and 0. The lines by program keep every row.
     CardTimesByName = 996, "card_times_by_name", ["merged", "taken", "frames", "zero"];
+    /// Cut plan X8 / P11-K10 (the CMAC engine's `shader_replace::take_amd_lean`, 2026-12-25; AMD
+    /// cards with `CMAC_AMD_LEAN_REPLACE`), once per program the switch names as the replacement
+    /// folder is read: the program's hash; `taken` 1 its register-lean build (`amd-lean/`, the same
+    /// operations in the same order) runs in place of its own, else why not (2 no lean build of
+    /// it, 3 no replacement of it in the folder, 4 no usable lean build, 5 other bindings); the
+    /// bytes of the build that runs; the programs the switch names. `text` the hash.
+    AmdLeanReplace = 984, "amd_lean_replace", ["program", "taken", "bytes", "named"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

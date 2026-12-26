@@ -2517,11 +2517,26 @@ void run_copy(bool inc, uint lx, uint ly)
                 int n = min(int(s74), 32 - lo5);
                 uint mask = n != 32 ? (((1u << (uint(n) & 31u)) - 1u) << (uint(lo5) & 31u)) : 0xffffffffu;   // 0x30c0-0x30cc
                 uint bits = mask & my;
+#ifdef CMAC_AMD_LEAN
+                // The AMD lean build (`amd-lean/`): the console's own walk. The bits of the OR over the wave
+                // of the lanes' words (0x304c-0x309c), lowest first; a lane takes those in its own word. Each
+                // lane still runs light_one for its own bits, lowest first: the same lights in the same order,
+                // the same operations on the same values (light_one passes nothing between lanes and takes
+                // no derivative). Only the light's number is the wave's, so its record is read by scalar
+                // loads and held in scalar registers.
+                uint wbits = WaveActiveBitOr(bits);
+                while (wbits != 0u) {                             // the bits, 0x30f0-0x497c
+                    uint b = firstbitlow(wbits);
+                    if ((bits & (1u << b)) != 0u) light_one(b + s79);
+                    wbits ^= 1u << b;
+                }
+#else
                 while (bits != 0u) {                              // the bits, 0x30f0-0x497c
                     uint b = firstbitlow(bits);
                     light_one(b + s79);
                     bits ^= 1u << b;
                 }
+#endif
                 if (w == maxw) break;                             // 0x4980
                 w++;
             }

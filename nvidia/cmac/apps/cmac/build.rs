@@ -710,6 +710,7 @@ fn replacements() {
         let shadow_trial = atlas.is_some() && uses_layout && source.contains("#include \"trace_shadow_rays.hlsli\"");
         let shadow_dir = out.join("rev9-shadows");
         let lds_trim = shader_sources::AMD_LDS_TRIM.iter().any(|(n, ..)| *n == name);
+        let lean = shader_sources::AMD_LEAN.contains(&name);
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
@@ -740,6 +741,14 @@ fn replacements() {
         }))
         .chain((lds_trim && uses_layout).then(|| {
             (out.join(shader_sources::AMD_LDS_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LDS_TRIM_DEFINE))
+        }))
+        // 2026-12-25 (the cut plan's X8 / P11-K10). The register-lean AMD builds into `amd-lean/`:
+        // only an AMD card whose `CMAC_AMD_LEAN_REPLACE` names the program reads them.
+        .chain(lean.then(|| {
+            (out.join(shader_sources::AMD_LEAN_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::LEAN_DEFINE))
+        }))
+        .chain((lean && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_LEAN_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LEAN_DEFINE))
         }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
