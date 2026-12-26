@@ -369,7 +369,7 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
         }
         Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => {}
         // (Kept in the choices, `catalog::set`; buttons, `profiles::act`. 2026-12-23.)
-        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset => {}
+        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset | Mine::Engine => {}
     }
     Ok(())
 }

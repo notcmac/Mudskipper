@@ -48,6 +48,9 @@ mod drivertidy;
 mod preparation;
 pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
 
+/// CMAC Windows (Native), the second engine (2026-12-26).
+pub(super) mod native;
+
 // (Cache packs, 2026-12-22: Settings > Advanced.)
 pub(super) mod cachepack;
 
@@ -2430,8 +2433,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 }
 
 /// Plays the game with cmac for the choices `c`, its output in `log_path`;
-/// cmac's exit code.
-pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+/// cmac's exit code. `instead`: why the other engine, which was chosen, does
+/// not play (2026-12-26, [`native`]).
+pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND, instead: Option<&str>) -> Result<u32> {
     if !preparation::wait_for_ready(c) {
         return Ok(super::CANCELLED_CODE);
     }
@@ -2451,6 +2455,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // `super::console::follow`). The file itself is as before.
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
+    if let Some(why) = instead {
+        writeln!(out, "engine         {} was chosen and could not start, so CMAC plays: {why}", native::NAME)?;
+    }
     if c.maker == Maker::NvidiaRtx {
         writeln!(out, "engine         CMAC (NVIDIA RTX card: DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {

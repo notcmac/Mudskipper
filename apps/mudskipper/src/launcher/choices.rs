@@ -407,6 +407,9 @@ pub(super) struct Choices {
     pub prepare_mode: u8,
     /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
     pub lazy_pipelines: bool,
+    /// The engine that plays: CMAC, or CMAC Windows (Native) (2026-12-26, `cmac::native`), which
+    /// only an RTX card is offered.
+    pub native_engine: bool,
     /// The launcher's opening tune every time it opens, the fish's glow
     /// following it (2026-12-12, the user: (words left out)
     ///; `super::music::theme`). Off since
@@ -890,6 +893,7 @@ impl Default for Choices {
             // 2026-12-17. Existing profiles keep full preparation and eager replay.
             prepare_mode: 0,
             lazy_pipelines: false,
+            native_engine: false,
             theme_tune: false,
             opening_film: true,
             // The saves choice, off (2026-12-12).
@@ -1175,6 +1179,8 @@ impl Choices {
             _ => 0,
         };
         c.lazy_pipelines = on("lazy_pipelines", false);
+        // The engine that plays (2026-12-26).
+        c.native_engine = own.get("engine").is_some_and(|v| v == "cmac-windows");
         // The opening tune (2026-12-12).
         c.theme_tune = on("tune_every_time", c.theme_tune);
         // The opening film (2026-12-26).
@@ -1320,6 +1326,8 @@ impl Choices {
             // 2026-12-17. These are launcher choices, separate from in-game settings.
             ("prepare_mode", match self.prepare_mode { 1 => "balanced", 2 => "fast", _ => "full" }),
             ("lazy_pipelines", bit(self.lazy_pipelines)),
+            // The engine that plays (2026-12-26).
+            ("engine", if self.native_engine { "cmac-windows" } else { "cmac" }),
             // The opening tune (2026-12-12).
             ("tune_every_time", bit(self.theme_tune)),
             // The opening film (2026-12-26).
@@ -2112,6 +2120,7 @@ mod tests {
             // 2026-12-17. Check nondefault preparation and Play decisions together.
             prepare_mode: 1,
             lazy_pipelines: true,
+            native_engine: true,
             // The opening tune at every opening, kept (2026-12-26).
             theme_tune: true,
             opening_film: false,

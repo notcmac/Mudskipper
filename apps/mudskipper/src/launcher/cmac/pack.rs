@@ -28,6 +28,26 @@ static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bi
 /// AMD's FidelityFX files, in the same format (`build.rs`'s `fsr_pack`,
 /// 2026-12-08; they were four `include_bytes!` in `launcher.rs`).
 static FSR_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fsr-pack.bin"));
+/// CMAC Windows' files (`build.rs`'s `native_pack`, 2026-12-26), in the same format: its starter, the engine, Direct3D's runtime and the list of
+/// pipelines. Not one of [`PACKS`]: it is there or not by itself, and CMAC plays without it.
+static NATIVE_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native-pack.bin"));
+
+/// Whether this program carries the second engine's files, without unpacking them.
+pub(in crate::launcher) fn carries_native() -> bool {
+    holds_files(NATIVE_PACK)
+}
+
+/// The name of this launcher's second engine: another one for other files.
+pub(in crate::launcher) fn native_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    name_of(NATIVE_PACK, &NAME)
+}
+
+/// The folder of the second engine's files unpacked from this program into `home\cmac-windows-engine`; `None` where it was built without them.
+pub(in crate::launcher) fn native_unpacked(home: &Path) -> Result<Option<PathBuf>> {
+    unpack(NATIVE_PACK, native_name(), &home.join("cmac-windows-engine"))
+}
+
 /// The packs by the name `mudskipper.exe packs` gives them, with the folder
 /// under `%LOCALAPPDATA%\mudskipper` each is unpacked into.
 const PACKS: [(&str, &[u8], &str); 3] = [
@@ -118,7 +138,7 @@ pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] 
 /// 2026-12-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::launcher) struct Listed {
-    /// `cmac`, `dlss`, `fsr` or `vise`.
+    /// `cmac`, `dlss`, `fsr`, `native` or `vise`.
     pub(in crate::launcher) name: &'static str,
     pub(in crate::launcher) files: usize,
     /// Its files' bytes together.
@@ -131,7 +151,7 @@ pub(in crate::launcher) struct Listed {
 /// unpacked in memory, so a few seconds); names only, never what a file holds.
 pub(in crate::launcher) fn listing() -> Result<Vec<Listed>> {
     // VISE's kit last (2026-12-23): not one of `PACKS`, but a release needs it.
-    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
+    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("native", NATIVE_PACK), ("vise", VISE_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
 }
 
 fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
@@ -143,7 +163,7 @@ fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
 /// The names of the packs this program carries files in, without unpacking
 /// any (the launcher's first log line, 2026-12-14).
 pub(in crate::launcher) fn inside() -> Vec<&'static str> {
-    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).collect()
+    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_native().then_some("native")).chain(carries_vise().then_some("vise")).collect()
 }
 
 /// Ready Check (2026-12-18, the launcher revamp): the pack `name` (`cmac`,
@@ -660,13 +680,13 @@ mod tests {
         assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
     }
 
-    /// `mudskipper.exe packs` lists the four packs in their order, by name;
+    /// `mudskipper.exe packs` lists the five packs in their order, by name;
     /// AMD's FidelityFX files are always among them (2026-12-14).
     #[test]
     fn every_pack_is_listed_by_name() {
         let listed = listing().unwrap();
         let names: Vec<&str> = listed.iter().map(|l| l.name).collect();
-        assert_eq!(names, ["cmac", "dlss", "fsr", "vise"]);
+        assert_eq!(names, ["cmac", "dlss", "fsr", "native", "vise"]);
         let fsr = &listed[2];
         assert_eq!(fsr.files, 4);
         assert!(fsr.bytes > fsr.packed, "compressed");

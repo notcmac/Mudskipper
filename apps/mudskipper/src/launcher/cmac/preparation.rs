@@ -40,7 +40,9 @@ pub(in crate::launcher) fn preparing_early() -> bool {
 }
 
 fn enabled(c: &Choices) -> bool {
-    super::prepares_offline(c.maker)
+    // (Not CMAC's shaders where the other engine is to play, 2026-12-26.)
+    !super::native::chosen(c)
+        && super::prepares_offline(c.maker)
         && !c
             .settings(false)
             .get("MUD_CMAC_PRELOAD")

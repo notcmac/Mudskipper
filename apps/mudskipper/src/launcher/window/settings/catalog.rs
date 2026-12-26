@@ -109,10 +109,11 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
             _ => (0, "look.section.output"),
         },
         Group::Game => match e.id {
-            Id::Ini("first_person" | "fov_first_on_foot" | "fov_first_vehicle") => (1, "look.section.camera"),
-            Id::Key("CMAC_WEATHER_FIX" | "CMAC_VARIED_WEATHER") | Id::Ini("rain_fix") => (2, "look.section.weather"),
-            Id::Start("achievement_popup" | "achievement_sound" | "achievement_notes") => (3, "launcher.nav.achievements"),
-            _ => (0, "launcher.ready.game"),
+            Id::Mine(Mine::Engine) => (0, "launcher.engine.label"),
+            Id::Ini("first_person" | "fov_first_on_foot" | "fov_first_vehicle") => (2, "look.section.camera"),
+            Id::Key("CMAC_WEATHER_FIX" | "CMAC_VARIED_WEATHER") | Id::Ini("rain_fix") => (3, "look.section.weather"),
+            Id::Start("achievement_popup" | "achievement_sound" | "achievement_notes") => (4, "launcher.nav.achievements"),
+            _ => (1, "launcher.ready.game"),
         },
         Group::Controller => match e.id {
             Id::Key("CMAC_DS_TRIGGER_STRENGTH" | "CMAC_DS_TRIGGER_PULL" | "CMAC_DS_TRIGGER_RUMBLE" | "CMAC_DS_HAPTICS") | Id::Start("ds_ps5_feel" | "ds_rumble_hum" | "ds_bt_haptics") => {
@@ -301,6 +302,8 @@ pub(in super::super) enum Mine {
     LibraryReset,
     /// The tuner's saved choices deleted (a button).
     TuneReset,
+    /// The engine that plays (2026-12-26, `cmac::native`): CMAC, or CMAC Windows (Native).
+    Engine,
 }
 
 /// The library's sizes (GB); "" is the engine's own (2026-12-23, the learning plan's A5 and Q6).
@@ -742,6 +745,10 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         );
     }
     // Game.
+    // The engine that plays, first (2026-12-26): where there is a choice.
+    if cmac && launcher::cmac::native::offered(c) {
+        add(Group::Game, &[Id::Mine(Mine::Engine)]);
+    }
     if cmac {
         add(
             Group::Game,
@@ -900,6 +907,7 @@ pub(in super::super) fn label(id: Id) -> &'static str {
         Id::Mine(Mine::LibrarySize) => t("launcher.library.size.label"),
         Id::Mine(Mine::LibraryReset) => t("launcher.library.reset.label"),
         Id::Mine(Mine::TuneReset) => t("launcher.tune.reset.label"),
+        Id::Mine(Mine::Engine) => t("launcher.engine.label"),
     }
 }
 
@@ -930,6 +938,7 @@ pub(in super::super) fn help(id: Id) -> &'static str {
         Id::Mine(Mine::LibrarySize) => t("launcher.library.size.help"),
         Id::Mine(Mine::LibraryReset) => t("launcher.library.reset.help"),
         Id::Mine(Mine::TuneReset) => t("launcher.tune.reset.help"),
+        Id::Mine(Mine::Engine) => t("launcher.engine.help"),
     }
 }
 
@@ -955,7 +964,7 @@ pub(in super::super) fn mine_on(m: Mine) -> usize {
         Mine::Colour => usize::from(super::super::skin::own().is_some()),
         Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => 0,
         // (Kept in the choices: [`options`].)
-        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset => 0,
+        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset | Mine::Engine => 0,
     }
 }
 
@@ -1042,6 +1051,8 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
             usize::from(c.prepare_mode.min(2)),
         ),
         Id::Mine(Mine::Lazy) => (off_on(), usize::from(c.lazy_pipelines)),
+        // (Names, the same in every language.)
+        Id::Mine(Mine::Engine) => (vec!["CMAC".to_owned(), launcher::cmac::native::NAME.to_owned()], usize::from(c.native_engine)),
         Id::Mine(Mine::BeerRr) => (off_on(), usize::from(more_better::beer_on(c))),
         Id::Mine(Mine::Skin) => (super::super::skin::ALL.iter().map(|s| t(s.name).to_owned()).collect(), super::super::skin::current()),
         Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => (Vec::new(), 0),
@@ -1187,6 +1198,7 @@ fn set_listed(id: Id, n: usize, c: &mut Choices) {
         }
         Id::Mine(Mine::Mode) => c.prepare_mode = n.min(2) as u8,
         Id::Mine(Mine::Lazy) => c.lazy_pipelines = n == 1,
+        Id::Mine(Mine::Engine) => c.native_engine = n == 1,
         Id::Mine(Mine::BeerRr) => more_better::beer(c, n == 1),
         Id::Mine(Mine::Adaptive) => c.extra = test_build::set_adaptive(&c.extra, Some(c.maker), n == 1),
         // (A pick of an older launcher's size, shown last, keeps it.)
@@ -1429,6 +1441,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => "Pauses while frame generation is on.".to_owned(),
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
+        Id::Mine(Mine::Engine) => t(if at == 1 { "launcher.engine.native_why" } else { "launcher.engine.cmac_why" }).to_owned(),
         // The learning rows (2026-12-23, the learning plan's A5): what the engine said last.
         id if LEARNING_ROWS.contains(&id) || matches!(id, Id::Mine(Mine::Adaptive | Mine::TuneNow)) => return learning_why(id, c, at),
         _ => return None,
@@ -2307,6 +2320,28 @@ mod tests {
             assert!(!label(adaptive).is_empty() && !help(adaptive).is_empty() && why(adaptive, &c).is_some());
         }
         assert_eq!(Group::ALL[0], Group::Adaptive);
+    }
+
+    /// The engine that plays (2026-12-26): first on the game's tab, on an RTX card alone, CMAC
+    /// until the other one is chosen.
+    #[test]
+    fn the_engine_is_chosen_on_rtx_cards_and_is_cmac_until_then() {
+        let engine = Id::Mine(Mine::Engine);
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            let game: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Game).map(|e| e.id).collect();
+            assert_eq!(game.first() == Some(&engine), maker == Maker::NvidiaRtx, "{maker:?}");
+            assert_eq!(game.contains(&engine), maker == Maker::NvidiaRtx, "{maker:?}");
+        }
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert_eq!(options(engine, &c), (vec!["CMAC".to_owned(), "CMAC Windows (Native)".to_owned()], 0));
+        assert!(has_value(engine) && !label(engine).is_empty() && !help(engine).is_empty());
+        let before = why(engine, &c);
+        set(engine, 1, &mut c);
+        assert!(c.native_engine && why(engine, &c) != before);
+        assert_eq!((options(engine, &c).1, default_of(engine, &defaults(&c))), (1, 0));
+        super::super::reset(&mut c, Some(Group::Game)).unwrap();
+        assert!(!c.native_engine, "Reset brings CMAC back");
     }
 
     /// The learning rows (2026-12-23): in Advanced under the card's heading, once each, in

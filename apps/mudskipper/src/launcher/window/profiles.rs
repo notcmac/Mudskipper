@@ -1208,6 +1208,15 @@ pub(super) fn renew(window: HWND) {
     act(window, Action::Use(if take { index } else { CUSTOM }));
 }
 
+/// Each preset's name in files, and `c` with it put in.
+pub(in crate::launcher) fn presets_of(c: &Choices) -> impl Iterator<Item = (&'static str, Choices)> {
+    IDS.iter().enumerate().map(|(index, name)| {
+        let mut with = c.clone();
+        preset(&mut with, index);
+        (*name, with)
+    })
+}
+
 /// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
 /// since or not (it is still its console), else empty.
 pub(super) fn preset_for_start(c: &Choices) -> &'static str {
