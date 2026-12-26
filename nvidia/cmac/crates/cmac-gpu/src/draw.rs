@@ -10301,6 +10301,10 @@ impl State {
     /// the host pipeline's depth, stencil and blend state and the targets
     /// it drew into (diagnostics).
     pub(crate) fn queried(&self, list: &HostList, ran: bool) {
+        // (Cut plan X13, `CMAC_AMD_QUERY_REPORT` alone: the title draws by phase.)
+        if crate::queryreport::on() {
+            crate::queryreport::draw(list.queries().open());
+        }
         if !list.queries().open() {
             return;
         }

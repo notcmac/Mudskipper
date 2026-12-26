@@ -188,6 +188,9 @@ pub mod cardzones;
 mod rtstate;
 // The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
 mod cutdiag;
+// Cut plan X13 (2026-12-25): `CMAC_AMD_QUERY_REPORT` (counts) and `CMAC_AMD_QUERY_IDLE_KEEP` (an exact
+// cut of the occlusion queries' host segments), AMD cards.
+mod queryreport;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;

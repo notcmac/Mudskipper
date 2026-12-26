@@ -22238,6 +22238,7 @@ impl Meter {
         crate::tune::siblings::frame(interval);
         crate::rtstate::frame();
         crate::cutdiag::frame();
+        crate::queryreport::frame();
         crate::twinfast::frame();
         crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
@@ -22599,6 +22600,7 @@ impl Meter {
             crate::cardzones::report();
             crate::rtstate::report();
             crate::cutdiag::report();
+            crate::queryreport::report();
             crate::twinfast::report();
             crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
