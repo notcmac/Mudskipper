@@ -98,6 +98,9 @@ pub(super) fn made(thread: *mut c_void, routine: Option<usize>) {
     if let Some(routine) = routine {
         cmac_gpu::amd_speed::registry::core_meter::thread_made(thread, meter_role(routine));
     }
+    // sc-everything-06: the title's sleeps by the sleeping thread's role (`CMAC_AMD_HIRES_SLEEP`
+    // or the role tag, AMD cards only, off by default: two switch checks and nothing else).
+    cmac_gpu::amd_speed::registry::title_sleep::thread_made(thread, routine.map(meter_role));
     let mut starts = STARTS.lock().unwrap_or_else(|e| e.into_inner());
     match routine {
         Some(routine) => {

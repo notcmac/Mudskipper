@@ -32,9 +32,16 @@
 //! - sc-everything-14 (2026-12-26): [`core_meter`]. With `CMAC_AMD_CORE_METER` on an AMD card, a
 //!   thread of its own logs once a second how busy the P and E cores were and the title threads'
 //!   cycles a frame by role (events 976-978). Off: nothing is copied or started.
+//! - sc-everything-06 (2026-12-26): [`title_sleep`]. With `CMAC_CARD_TIMES` and
+//!   `CMAC_AMD_W0_COUNTERS` on an AMD card the title's `Sleep` calls are counted by site and thread
+//!   role (`amd.title_sleep_role`, event 712, a spare); `CMAC_AMD_HIRES_SLEEP` serves the frame
+//!   path's `Sleep(1..=100)` on a high-resolution timer (`amd.hires_sleep`, event 713, a spare).
 
 /// sc-everything-14: the core meter (`CMAC_AMD_CORE_METER`).
 pub mod core_meter;
+
+/// sc-everything-06: the title's sleeps by thread role, and `CMAC_AMD_HIRES_SLEEP`.
+pub mod title_sleep;
 
 /// sc-diagnostics-08's switch: the black box's exit flush leaves an unused slot coalescer unmade.
 pub const EXIT_SLOTS: &str = "CMAC_AMD_BB_EXIT_SLOTS";
