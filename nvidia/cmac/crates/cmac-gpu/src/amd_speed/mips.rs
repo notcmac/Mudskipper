@@ -41,6 +41,11 @@ pub mod dpi;
 pub(crate) mod detile_group;
 // p09-a1 (= p15-a2): a byte and piece budget for each mip handles' list (its own module comment).
 pub(crate) mod budget;
+// sc-streaming-07: the filled-levels watch with fewer memory looks (its own module comment).
+// (`crate::texevents`'s three calls wait on the registry's hook pass: until then only the tests
+// call it.)
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod filled;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
 pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
@@ -229,6 +234,8 @@ fn minute_if(on: bool, line: &mut String) {
     sends::minute(line);
     // sc-everything-10's fields, after p15-a1's.
     ramp::minute(line);
+    // sc-streaming-07's fields, after sc-everything-10's.
+    filled::minute(line);
 }
 
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
