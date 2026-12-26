@@ -919,6 +919,9 @@ struct List {
     /// while its settings are changed, until another is picked (2026-12-21).
     base: Option<String>,
     undo: Option<Undo>,
+    /// The preset in use, where it was picked before its own settings changed ([`PRESETS_OF`]):
+    /// asked about once ([`renew`]).
+    renew: Option<usize>,
 }
 
 /// The presets' names in files ([`BASE_FILE`]).
@@ -929,6 +932,12 @@ const IDS: [&str; CUSTOM] = ["potato", "low", "medium", "high", "ultra"];
 const OLD_IDS: [&str; 5] = ["cmac", "max_fps", "performance", "balanced", "quality"];
 /// Which profile is in use, in the launcher's folder.
 const BASE_FILE: &str = "profile-in-use.txt";
+/// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
+/// a preset kept there without it was picked in an earlier launcher.
+const PRESETS_OF: &str = "2026-12-26";
+/// The presets whose settings changed that day: Balanced, Quality and Best picture. (A file from
+/// before holds the settings themselves, so nothing changes by itself.)
+const RENEWED: [usize; 3] = [MEDIUM, HIGH, ULTRA];
 
 /// The name kept for the profile `index`: a preset's, Custom's or a saved
 /// profile's file.
@@ -947,12 +956,20 @@ fn at_key(l: &List, key: &str) -> Option<usize> {
 
 /// The profile kept as `key` by this launcher or an earlier one: an earlier
 /// one's preset is Custom now ([`OLD_IDS`]).
-fn base_of(l: &List, key: &str) -> Option<String> {
-    let key = key.trim();
+fn base_of(l: &List, kept: &str) -> Option<String> {
+    let key = kept.lines().next().unwrap_or_default().trim();
     if OLD_IDS.contains(&key) {
         return key_at(l, CUSTOM);
     }
     at_key(l, key).is_some().then(|| key.to_owned())
+}
+
+/// The preset kept by an earlier launcher whose own settings have changed since ([`PRESETS_OF`]).
+fn picked_before(kept: &str) -> Option<usize> {
+    let mut lines = kept.lines().map(str::trim);
+    let key = lines.next()?;
+    let index = RENEWED.into_iter().find(|&n| IDS[n] == key)?;
+    (lines.next() != Some(PRESETS_OF)).then_some(index)
 }
 
 /// The profile `index` put into `c`. Custom changes nothing: it starts from the
@@ -982,7 +999,7 @@ fn is_exactly(l: &List, c: &Choices, index: usize) -> bool {
 /// Keeps which profile is in use, for the next start too.
 fn keep_base(root: &Path, base: Option<&str>) {
     let _ = match base {
-        Some(base) => fs::write(root.join(BASE_FILE), base),
+        Some(base) => fs::write(root.join(BASE_FILE), format!("{base}\n{PRESETS_OF}\n")),
         None => fs::remove_file(root.join(BASE_FILE)),
     };
 }
@@ -1062,6 +1079,7 @@ pub(super) fn refresh() {
     let base = fs::read_to_string(h.join(BASE_FILE)).ok();
     LIST.with_borrow_mut(|l| {
         l.saved = saved;
+        l.renew = base.as_deref().and_then(picked_before);
         l.base = base.and_then(|b| base_of(l, &b));
     });
 }
@@ -1144,6 +1162,26 @@ pub(super) fn put_back(c: &mut Choices) {
         let index = selected(l, c);
         put(l, c, index);
     });
+}
+
+/// A preset picked before its own settings changed (2026-12-26): asked once, as the launcher
+/// opens, whether to take its new ones. A file keeps the settings, not the preset, so without
+/// this a player would go on with the old ones and never know, or lose frames with no word if
+/// they were changed for them. Kept, they are the player's own: Custom. Not while something else
+/// is asked, set up or running; the next [`REFRESH`] asks then.
+pub(super) fn renew(window: HWND) {
+    let Some(index) = LIST.with_borrow(|l| l.renew) else { return };
+    let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) || OPENING.load(Ordering::Relaxed) != OPEN_IN;
+    if busy || ask::modal() || setup::open() {
+        return;
+    }
+    let c = chosen(window);
+    let name = LIST.with_borrow_mut(|l| {
+        l.renew = None;
+        (!is_exactly(l, &c, index)).then(|| title(l, index))
+    });
+    let take = name.is_none_or(|name| ask::yes(window, renew_box(index, &name)));
+    act(window, Action::Use(if take { index } else { CUSTOM }));
 }
 
 /// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
@@ -1603,6 +1641,17 @@ pub(super) fn replace_box(name: &str) -> ask::Popup {
     ask::Popup::danger(tf("launcher.pop.replace.title", &[&name]))
         .text(t("launcher.pop.replace.text"))
         .yes_danger(tf("launcher.pop.replace.go", &[&name]))
+        .cancel(t("launcher.pop.replace.back"))
+}
+
+/// The preset `index`, called `name`, has new settings ([`renew`]). Enter and the controller
+/// start on Keep my settings.
+pub(super) fn renew_box(index: usize, name: &str) -> ask::Popup {
+    let text = if index == MEDIUM { "launcher.pop.renew.faster" } else { "launcher.pop.renew.finer" };
+    ask::Popup::question(tf("launcher.pop.renew.title", &[&name]))
+        .text(t(text))
+        .note(tf("launcher.pop.renew.note", &[&name]))
+        .yes(t("launcher.pop.renew.go"))
         .cancel(t("launcher.pop.replace.back"))
 }
 
@@ -2272,6 +2321,34 @@ mod tests {
         list.base = base_of(&list, "balanced");
         let c = Choices::default();
         assert_eq!(in_use(&list, &c), (CUSTOM, false));
+    }
+
+    /// Balanced, Quality or Best picture picked before their settings changed (2026-12-26) is
+    /// asked about once; one picked since, another preset, Custom and a saved profile never.
+    #[test]
+    fn a_preset_picked_before_it_changed_is_asked_about_once() {
+        for n in 0..CUSTOM {
+            let asked = [MEDIUM, HIGH, ULTRA].contains(&n).then_some(n);
+            for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
+                assert_eq!(picked_before(&kept), asked, "{kept:?}");
+            }
+        }
+        for kept in ["", "custom", "saved:medium.mudprofile", "nothing"] {
+            assert_eq!(picked_before(kept), None, "{kept:?}");
+        }
+        // What is written since: the same one in use, and not asked about again.
+        let root = std::env::temp_dir().join(format!("mudskipper-renew-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut list = List::default();
+        list.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: Picture::capture(&Choices::default()) });
+        for key in IDS.into_iter().chain(["custom", "saved:a.mudprofile"]) {
+            keep_base(&root, Some(key));
+            let kept = fs::read_to_string(root.join(BASE_FILE)).unwrap();
+            assert_eq!((base_of(&list, &kept).as_deref(), picked_before(&kept)), (Some(key), None));
+        }
+        keep_base(&root, None);
+        assert!(!root.join(BASE_FILE).exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Delete removes a saved profile's own file, and nothing that is not

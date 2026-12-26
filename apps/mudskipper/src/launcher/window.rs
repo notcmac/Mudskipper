@@ -745,6 +745,8 @@ fn open_step(window: HWND) {
                     tables.restart(open_key(), 0.0, now);
                 }
                 again(window);
+                // (What waits for the opening to be over: [`profiles::renew`].)
+                PostMessageW(window, REFRESH, 0, 0);
             }
         }
     }
@@ -763,8 +765,12 @@ fn film_over(window: HWND, seen: bool) {
         return;
     }
     OPENING.store(OPEN_IN, Ordering::Relaxed);
-    // SAFETY: our window's own timer.
-    unsafe { KillTimer(window, OPEN_TICK) };
+    // SAFETY: our window's own timer, and a wakeup for what waits for the
+    // opening to be over ([`profiles::renew`]).
+    unsafe {
+        KillTimer(window, OPEN_TICK);
+        PostMessageW(window, REFRESH, 0, 0);
+    }
     frame_border(window);
     again(window);
 }
@@ -4473,6 +4479,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // (The earlier versions the player asked for, 2026-12-22.)
             earlier_listed(window);
             again(window);
+            // (A preset whose own settings changed, 2026-12-26: asked once.)
+            profiles::renew(window);
             0
         }
         // (Not closed while the executables are being renamed, 2026-12-10.)
