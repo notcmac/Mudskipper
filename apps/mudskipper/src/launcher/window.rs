@@ -1200,7 +1200,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
         What::FsrVersion => {
             let (mut names, at) = match c.maker {
-                Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                Maker::Amd if c.fsr4_offered() => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                // (A card not made for FSR 4: FSR 3.1 by itself, 2026-12-26.)
+                Maker::Amd => fixed(&["FSR 3.1"], 0),
                 Maker::NvidiaRtx => {
                     let ready = crate::launcher::pc::dlss::folder()
                         .is_some_and(|d| crate::launcher::pc::dlss::missing(&d).is_empty());
@@ -1290,11 +1292,11 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
         What::FsrVersion => {
             // XeSS is the one after the maker's ([`xess_sr_offered`]).
-            let makers = if c.maker == Maker::Other { 1 } else { 2 };
+            let makers = if c.maker == Maker::Other || c.maker == Maker::Amd && !c.fsr4_offered() { 1 } else { 2 };
             c.xess_sr = xess_sr_offered(c) && at >= makers;
             if !c.xess_sr {
                 match c.maker {
-                    Maker::Amd => c.fsr4 = at == 0,
+                    Maker::Amd => c.fsr4 = at == 0 && c.fsr4_offered(),
                     Maker::NvidiaRtx => c.dlss = at == 0,
                     Maker::Other => {}
                 }
@@ -1680,7 +1682,7 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // What upscales with the profile in one ("DLSS Balanced", "FSR 4
     // Balanced"), teal where it is the card's own (DLSS, FSR 4 on AMD).
     let name = shown(PROFILES[c.fsr.min(PROFILES.len() - 1)].1);
-    let fsr4 = c.maker == Maker::Amd && c.fsr4;
+    let fsr4 = c.uses_fsr4();
     let upscaler = if !fsr_on {
         t("launcher.value.game_own").to_owned()
     } else if c.uses_dlss() {
@@ -5997,7 +5999,7 @@ mod tests {
                         kit::scroll_to(settings::ROWS, 0);
                     }
                 }
-                // The Quick setup: every preset, and what matters most.
+                // The Quick setup: every preset, and nothing else to set (2026-12-26).
                 for panel in [false, true] {
                     settings::look_as("", false, None);
                     let name = format!("{prefix}-settings-start-{n}{}", if panel { "-narrow" } else { "" });
@@ -6010,8 +6012,8 @@ mod tests {
                     kit::scroll_to(settings::ROWS, 100_000);
                     picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                     controls_lie_clear(&tables, &name);
-                    for there in [What::Fsr, What::FramegenLevel, What::RayTracing] {
-                        assert!(row_of(&tables, there), "{name}: {there:?}");
+                    for gone in [What::Output, What::Fsr, What::FramegenLevel, What::RayTracing] {
+                        assert!(!row_of(&tables, gone), "{name}: {gone:?}");
                     }
                     kit::scroll_to(settings::ROWS, 0);
                 }

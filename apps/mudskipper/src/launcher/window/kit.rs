@@ -202,8 +202,6 @@ pub(super) enum Icon {
     Picture,
     Gauge,
     Person,
-    /// A star that is given: the value recommended for this PC.
-    Starred,
 }
 
 impl Icon {
@@ -262,7 +260,6 @@ impl Icon {
             Icon::Picture => "\u{e8b9}",
             Icon::Gauge => "\u{ec4a}",
             Icon::Person => "\u{e77b}",
-            Icon::Starred => "\u{e735}",
             Icon::Stopwatch => "\u{e916}",
         }
     }

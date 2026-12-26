@@ -949,7 +949,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // driver have it, else it says so and the runtime's newest runs). Upscaling
     // by FSR only: XeSS takes no version.
     if amd && upscales && !by_xess {
-        set("CMAC_FSR_VERSION", if c.fsr4 { "4" } else { "3.1" }.to_owned(), "the FSR version chosen for the AMD card");
+        // (On a card not made for FSR 4 it is 3.1 whatever was chosen, 2026-12-26.)
+        set("CMAC_FSR_VERSION", if c.uses_fsr4() { "4" } else { "3.1" }.to_owned(), "the FSR version chosen for the AMD card");
     }
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "CMAC_UPSCALER_SCALE", "the upscaler profile chosen");
@@ -5347,6 +5348,15 @@ mod tests {
             assert!(!env.contains_key("CMAC_D3D12_DRED"), "crash recording is off for players (2026-12-23)");
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
         }
+        // A card not made for FSR 4 (2026-12-26): 3.1, whatever was chosen.
+        for (card, version) in [("AMD Radeon RX 7900 XTX", "3.1"), ("AMD Radeon RX 9070 XT", "4")] {
+            crate::launcher::choices::CARD_NAME.set(card.to_owned());
+            let mut c = Choices { maker: Maker::Amd, fsr: 2, fsr4: true, xess_sr: false, ..Choices::default() };
+            c.extra.clear();
+            let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            assert_eq!(env.get("CMAC_FSR_VERSION").map(String::as_str), Some(version), "{card}");
+        }
+        crate::launcher::choices::CARD_NAME.set(String::new());
         // Not upscaling: no FSR version.
         let mut c = Choices { maker: Maker::Amd, fsr: 0, ..Choices::default() };
         c.extra.clear();

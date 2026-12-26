@@ -96,15 +96,9 @@ pub(super) const CHOICES: [&str; 6] = [
     "launcher.preset.ultra",
     "menu.choice.custom",
 ];
-/// What each preset's picture is, and the cards it is for, in a few words: on
-/// its card ([`cards`]).
-const ABOUT: [(&str, &str); CUSTOM] = [
-    ("launcher.preset.potato.about", "launcher.preset.potato.for"),
-    ("launcher.preset.low.about", "launcher.preset.low.for"),
-    ("launcher.preset.medium.about", "launcher.preset.medium.for"),
-    ("launcher.preset.high.about", "launcher.preset.high.for"),
-    ("launcher.preset.ultra.about", "launcher.preset.ultra.for"),
-];
+/// The cards each preset is for, in a few words: on its card ([`cards`]).
+const ABOUT: [&str; CUSTOM] =
+    ["launcher.preset.potato.for", "launcher.preset.low.for", "launcher.preset.medium.for", "launcher.preset.high.for", "launcher.preset.ultra.for"];
 /// How fast each preset is and how good its picture, of five, on its card: a
 /// rough order to choose by, no measurement.
 const METERS: [(u8, u8); CUSTOM] = [(5, 1), (4, 2), (3, 3), (2, 4), (1, 5)];
@@ -467,7 +461,7 @@ fn console_base(c: &mut Choices) {
     let rtx = c.maker == Maker::NvidiaRtx;
     c.series_s = false;
     c.fsr = QUALITY;
-    c.fsr4 = c.maker == Maker::Amd;
+    c.fsr4 = c.fsr4_offered();
     c.dlss = rtx;
     c.xess_sr = false;
     c.sharpen = 0;
@@ -675,7 +669,7 @@ impl Picture {
                 c.series_s as _,
                 c.fsr,
                 // (Each as this card has it, or a profile would never match itself.)
-                (c.fsr4 && c.maker == Maker::Amd) as _,
+                c.uses_fsr4() as _,
                 (c.dlss && c.maker == Maker::NvidiaRtx) as _,
                 c.framegen as _,
                 c.framegen_times as _,
@@ -726,7 +720,7 @@ impl Picture {
         }
         c.series_s = series != 0;
         c.fsr = if fsr < profiles_for(c) { fsr } else { 1 };
-        c.fsr4 = fsr4 != 0 && c.maker == Maker::Amd;
+        c.fsr4 = fsr4 != 0 && c.fsr4_offered();
         c.dlss = dlss != 0 && c.maker == Maker::NvidiaRtx;
         c.framegen = fg != 0;
         c.framegen_times = times as u8;
@@ -1272,29 +1266,6 @@ pub(super) fn own(action: Action) -> Own {
     Own::Hub(hub::Action::Profile(action))
 }
 
-/// The preset this PC's card is best played with (`recommend::profile_for`), where the card is
-/// known: its card says so.
-fn advised() -> Option<usize> {
-    #[cfg(test)]
-    let id = Some("medium");
-    #[cfg(not(test))]
-    let id = crate::launcher::pc::pc().card.as_ref().filter(|(_, _, bytes)| *bytes > 0).map(|(_, name, bytes)| {
-        let screen_h = super::super::choices::screen().map(|(_, h, _)| h);
-        super::super::recommend::profile_for(super::super::recommend::card(name, *bytes), screen_h)
-    });
-    id.and_then(|id| IDS.iter().position(|&n| n == id))
-}
-
-/// The settings the preset for this PC's card makes of `c`, where the card is known: what the
-/// Quick setup marks as recommended.
-pub(super) fn advised_choices(c: &Choices) -> Option<Choices> {
-    advised().map(|n| {
-        let mut p = c.clone();
-        preset(&mut p, n);
-        p
-    })
-}
-
 /// How many of five, in small bars beside `label`, over the width `w`.
 fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
     // (Shorter bars on a narrow card: the word goes first.)
@@ -1307,14 +1278,11 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
     }
 }
 
-/// The room over the cards for the word on the one for this PC's card.
-const TAG_OVER: i32 = 10;
-
 /// The presets, a card each (2026-12-25, the owner: (words left out)
 ///, then "make it cleaner, easier to
 /// read"; plain names as in vodka and PengVIn): the name, how fast and how good it is in small
-/// bars, and the cards it is for. The one for this PC's card says so over its edge; the one in
-/// use is lit, with its settings changed since or not. Returns their height.
+/// bars, and the cards it is for. The one in use is lit, with its settings changed since or not.
+/// (None is marked as the recommended one: 2026-12-26, the owner.) Returns their height.
 pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
     const BETWEEN: i32 = 10;
     const IN: i32 = 14;
@@ -1322,14 +1290,11 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
     let card_w = (w - (count - 1) * BETWEEN) / count;
     let text_w = card_w - 2 * IN;
     let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
-    let best = advised();
-    let word = t("launcher.lowend.tag");
     // (Every card as high as the one with the most lines.)
-    let for_h = ABOUT.iter().map(|(_, who)| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
-    let y = y + TAG_OVER;
+    let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
     let h = 14 + 22 + 10 + 16 + 4 + 16 + 10 + for_h + 12;
-    if !ui.visible(y - TAG_OVER, h + TAG_OVER) {
-        return h + TAG_OVER;
+    if !ui.visible(y, h) {
+        return h;
     }
     for n in 0..CUSTOM {
         let at = [x + n as i32 * (card_w + BETWEEN), y, card_w, h];
@@ -1352,22 +1317,17 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
         let (fast, good) = METERS[n];
         meter(ui, [tx, y + 46, text_w], "FPS", fast, kit::TEAL);
         meter(ui, [tx, y + 66, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
-        ui.c.text(t(ABOUT[n].1), [tx, y + 92, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
-        if best == Some(n) {
-            let tag_w = ui.tag_w(word);
-            let place = [at[0] + (card_w - tag_w) / 2, y - TAG_OVER];
-            ui.c.round_argb([place[0], place[1], tag_w, kit::TAG_H], kit::TAG_H / 2, with_alpha(kit::NIGHT, 1.0));
-            ui.tag(place[0], place[1], word, Tone::Good);
-        }
+        ui.c.text(t(ABOUT[n]), [tx, y + 92, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
     }
-    h + TAG_OVER
+    h
 }
 
 /// The height of [`tools`]' row.
 pub(super) const TOOLS_H: i32 = 34;
 
-/// Under the presets (2026-12-21, slimmer since 2026-12-25): what is in use in one line, amber
-/// once it is changed, and beside it only what can be done now: a changed preset put back as it
+/// Under the presets (2026-12-21, slimmer since 2026-12-25): what is in use in one line where no
+/// card says it (one's own settings, a saved profile) and, amber, once it is changed (nothing for
+/// a preset as it is: 2026-12-26, the owner); beside it only what can be done now: a changed preset put back as it
 /// is, the changes kept as a profile (a saved one's in itself, else in a new one), and Undo while
 /// a preset can be taken back. The saved profiles have a page of their own ([`page`]).
 pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) {
@@ -1402,7 +1362,7 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
     } else if index == CUSTOM {
         t("launcher.profile.custom").to_owned()
     } else if index < CUSTOM {
-        format!("{name}: {}", t(ABOUT[index].0))
+        return;
     } else {
         tf("launcher.profile.in_use", &[&name])
     };
