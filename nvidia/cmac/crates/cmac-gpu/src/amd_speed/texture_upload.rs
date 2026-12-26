@@ -11,6 +11,15 @@
 //!   on every other card) nothing is counted, logged or recorded, and no command changes. The
 //!   change the count gates (the copies reading card memory) is sc-gpu-05's, one change for both
 //!   items: [`object_from_vram`] and [`object_fallback`] are its counts, 0 until it is built.
+//! - sc-streaming-08 step 1 (2026-12-26): how long host lists' closes wait for the frame's pass over
+//!   the view heap (`crate::draw` `settle_before_close`'s slow branch, [`heap_pass_settle`]): each
+//!   such wait is noted in the stall watcher's slot as `Doing::HeapPassSettle` (so a thin hitch or
+//!   stall report names it) and timed here. Every 5 s with the host's other lines
+//!   ([`heap_pass_settle_line`]): "heap pass settle: waits N, >2 ms M, longest X ms" and black-box
+//!   event [`EV_HEAP_PASS_SETTLE`] (`stall.heap_pass_settle`). Only with `CMAC_AMD_W0_COUNTERS` on an
+//!   AMD card; off nothing is noted, timed, logged or recorded, and the close waits as before.
+//!   Measurement only; step 2 (`CMAC_AMD_HEAP_PASS_EARLY`, the pass at the first list open) is
+//!   round 2 and gated by this line.
 
 use super::w0::Counter;
 
@@ -168,9 +177,162 @@ fn object_row_ms(rows: &[super::CardRow]) -> f64 {
     rows.iter().find(|(_, _, _, name)| name == OBJECT_ROW).map_or(0.0, |r| r.0)
 }
 
+// ---- sc-streaming-08 step 1: a list's close behind the heap pass ----
+
+/// Black-box code `stall.heap_pass_settle`: one per 5 s line, while counting (see
+/// [`settle_event_words`]).
+pub const EV_HEAP_PASS_SETTLE: u16 = 834;
+
+/// A close's wait counted as long from this (PLAN.md row sc-streaming-08: "waits over 2 ms").
+pub const SETTLE_LONG_US: u64 = 2_000;
+
+static SETTLE_WAITS: Counter = Counter::new();
+static SETTLE_LONG: Counter = Counter::new();
+static SETTLE_US: Counter = Counter::new();
+static SETTLE_GAVE_UP: Counter = Counter::new();
+/// The longest single wait since the last line (µs); written only while counting.
+static SETTLE_LONGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A close's wait for the heap pass, noted and timed until dropped ([`heap_pass_settle`]).
+pub struct SettleWait {
+    _noted: crate::stall::Noted,
+    at: std::time::Instant,
+}
+
+impl Drop for SettleWait {
+    fn drop(&mut self) {
+        settle_done(self.at.elapsed().as_micros() as u64);
+    }
+}
+
+/// Before a close waits for pass `owed` (the slow branch of `settle_before_close`): with the
+/// counters on, notes `Doing::HeapPassSettle` in this thread's stall slot and times the wait until
+/// the value is dropped. `None` (nothing noted, no clock read) unless [`super::w0::on`].
+#[inline]
+pub fn heap_pass_settle(owed: u64) -> Option<SettleWait> {
+    settle_begin(super::w0::on(), owed)
+}
+
+#[inline]
+fn settle_begin(on: bool, owed: u64) -> Option<SettleWait> {
+    on.then(|| SettleWait {
+        _noted: crate::stall::doing(crate::stall::Doing::HeapPassSettle, owed),
+        at: std::time::Instant::now(),
+    })
+}
+
+/// A close that gave up on a pass nobody finished (its wait returned false). Nothing unless
+/// [`super::w0::on`].
+pub fn heap_pass_settle_gave_up() {
+    SETTLE_GAVE_UP.add(1);
+}
+
+fn settle_done(us: u64) {
+    // (Only a [`SettleWait`] calls this, and one is made only while counting.)
+    SETTLE_WAITS.add_if(true, 1);
+    SETTLE_US.add_if(true, us);
+    SETTLE_LONG.add_if(us > SETTLE_LONG_US, 1);
+    SETTLE_LONGEST.fetch_max(us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// One 5 s line's settle waits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettleWindow {
+    pub waits: u64,
+    /// Waits over [`SETTLE_LONG_US`].
+    pub long: u64,
+    pub total_us: u64,
+    pub longest_us: u64,
+    pub gave_up: u64,
+}
+
+impl SettleWindow {
+    /// The detector: a wait over [`SETTLE_LONG_US`] in the window (the gate for step 2, together
+    /// with whether those windows hold the 0.1% frames).
+    pub fn long_seen(&self) -> bool {
+        self.long > 0
+    }
+
+    /// The plan row's log line ("heap pass settle: waits N, >2 ms M, longest X ms").
+    pub fn line(&self, frames: f64) -> String {
+        let frames = frames.max(1.0);
+        format!(
+            "heap pass settle: waits {}, >2 ms {}, longest {:.2} ms (sc-streaming-08 step 1, CMAC_AMD_W0_COUNTERS; over \
+             {frames:.0} frames: {:.3} ms a frame in all, {:.2} waits a frame, gave up on a pass nobody finished {})",
+            self.waits,
+            self.long,
+            self.longest_us as f64 / 1e3,
+            self.total_us as f64 / 1e3 / frames,
+            self.waits as f64 / frames,
+            self.gave_up,
+        )
+    }
+}
+
+/// [`EV_HEAP_PASS_SETTLE`]'s words: aux = frames (`AUX_FRAMES`, `AUX_SWITCH` when a wait was over
+/// 2 ms); p0 = waits | over 2 ms << 32; p1 = total µs; p2 = longest µs; p3 = gave up.
+pub fn settle_event_words(w: &SettleWindow, frames: f64) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let aux = (frames.max(0.0).round().min(f64::from(mudskipper_blackbox::AUX_FRAMES)) as u16)
+        | if w.long_seen() { mudskipper_blackbox::AUX_SWITCH } else { 0 };
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    (aux, [pack_u32x2(c(w.waits), c(w.long)), w.total_us, w.longest_us, w.gave_up])
+}
+
+fn settle_take() -> SettleWindow {
+    SettleWindow {
+        waits: SETTLE_WAITS.take(),
+        long: SETTLE_LONG.take(),
+        total_us: SETTLE_US.take(),
+        longest_us: SETTLE_LONGEST.swap(0, std::sync::atomic::Ordering::Relaxed),
+        gave_up: SETTLE_GAVE_UP.take(),
+    }
+}
+
+/// The host's 5 s line (`Host`'s logged block, next to the heap pass's debug lines): the settle
+/// waits over `frames` as an info line and a black-box event. Nothing unless [`super::w0::on`].
+pub fn heap_pass_settle_line(frames: f64) {
+    if !super::w0::on() {
+        return;
+    }
+    let w = settle_take();
+    crate::overlay::record::logged("HPSETTLE", w.line(frames));
+    let (aux, p) = settle_event_words(&w, frames);
+    super::event(EV_HEAP_PASS_SETTLE, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-streaming-08 off (another card, or the counters not asked for): no note, no clock, no
+    /// count, no line or event; the close's wait is the old one.
+    #[test]
+    fn settle_off_path_notes_and_counts_nothing() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                assert!(!super::super::w0::on());
+                assert!(heap_pass_settle(7).is_none());
+                assert!(settle_begin(false, 7).is_none());
+                heap_pass_settle_gave_up();
+                heap_pass_settle_line(300.0);
+                assert_eq!(SETTLE_GAVE_UP.get() + SETTLE_WAITS.get() + SETTLE_US.get(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn settle_window_line_and_words() {
+        let w = SettleWindow { waits: 12, long: 2, total_us: 9_000, longest_us: 4_250, gave_up: 0 };
+        assert!(w.long_seen());
+        assert!(w.line(300.0).starts_with("heap pass settle: waits 12, >2 ms 2, longest 4.25 ms"));
+        let (aux, p) = settle_event_words(&w, 300.0);
+        assert_eq!(aux, 300 | mudskipper_blackbox::AUX_SWITCH);
+        assert_eq!(p, [mudskipper_blackbox::payload::pack_u32x2(12, 2), 9_000, 4_250, 0]);
+        let quiet = SettleWindow { waits: 3, long: 0, total_us: 300, longest_us: 150, gave_up: 1 };
+        assert!(!quiet.long_seen());
+        assert_eq!(settle_event_words(&quiet, 0.0).0, 0);
+    }
 
     fn counted() -> u64 {
         OBJECT_BYTES.iter().map(Counter::get).sum::<u64>() + OBJECT_UPLOADS.get()

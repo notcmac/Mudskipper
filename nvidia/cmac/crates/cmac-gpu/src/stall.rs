@@ -53,11 +53,16 @@ pub(crate) enum Doing {
     /// event (`crate::fence`; argument: the value; 2026-12-22, the black
     /// box's named waits).
     TitleFenceWait,
+    /// A host list's close waiting for the frame's pass over the view heap
+    /// (`crate::draw` `settle_before_close`; argument: the pass owed). Noted
+    /// only with the AMD speed plan's counters on (sc-streaming-08 step 1,
+    /// `crate::amd_speed::texture_upload::heap_pass_settle`, 2026-12-26).
+    HeapPassSettle,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 13] = [
+        const ALL: [Doing; 14] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -71,6 +76,7 @@ impl Doing {
             Doing::PipelineWait,
             Doing::PipelineMake,
             Doing::TitleFenceWait,
+            Doing::HeapPassSettle,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -183,6 +189,10 @@ fn zone(what: Doing) -> cmac_tracy::Zone {
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
         Doing::TitleFenceWait => at!("wait: the title's thread for a fence"),
+        // (The close's own zone, "list: close behind the heap pass", stays
+        // around it in `settle_before_close`: none of its own, so the profile
+        // reads the same with the counters on.)
+        Doing::HeapPassSettle => return cmac_tracy::Zone::off(),
     })
 }
 
@@ -234,6 +244,10 @@ pub(crate) fn named_group(what: Doing) -> Option<usize> {
         Doing::TitleFenceWait => Some(1),
         Doing::LineWait | Doing::WideWait => Some(2),
         Doing::PipelineWait | Doing::PipelineMake => Some(3),
+        // Timed by its own lane (`crate::amd_speed::texture_upload`), not here:
+        // a fifth group would change the `stall_waits` event's words on every
+        // card (sc-streaming-08 step 1, 2026-12-26).
+        Doing::HeapPassSettle => None,
         _ => None,
     }
 }
@@ -583,7 +597,19 @@ fn report(why: &str) -> (String, Vec<String>) {
 // The tests last in the file (clippy's own fix, the same behaviour; 2026-12-08).
 #[cfg(test)]
 mod tests {
-    use super::{parse_stall_s, stack_reason_at, stacks_report};
+    use super::{Doing, named_group, parse_stall_s, stack_reason_at, stacks_report};
+
+    /// The heap pass settle's note reads back as itself in a report, and is in
+    /// no named group, so the `stall_waits` event keeps its words (2026-12-26).
+    #[test]
+    fn the_heap_pass_settle_is_read_back_and_in_no_named_group() {
+        assert_eq!(Doing::from(Doing::HeapPassSettle as u32), Doing::HeapPassSettle);
+        assert_eq!(Doing::from(Doing::TitleFenceWait as u32), Doing::TitleFenceWait);
+        assert_eq!(Doing::from(99), Doing::Nothing);
+        assert_eq!(named_group(Doing::HeapPassSettle), None);
+        assert_eq!(named_group(Doing::CardWait), Some(0));
+        assert_eq!(named_group(Doing::PipelineMake), Some(3));
+    }
 
     #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
