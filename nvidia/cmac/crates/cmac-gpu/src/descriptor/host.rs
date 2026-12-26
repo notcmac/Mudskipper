@@ -2107,7 +2107,7 @@ impl HostHeap {
         let sparse = crate::rev5::sweep() || ours;
         let started = ours.then(std::time::Instant::now);
         let end = (self.count as usize).min(self.kept.len());
-        let asked = sweep_released(&self.kept, end, sparse, &shows, |index| {
+        let asked = sweep_released(&self.kept, end, sparse, shows, |index| {
             let _stripe =
                 self.made_locks[self.stripes.at(index as u32)].0.lock().unwrap_or_else(|e| e.into_inner());
             if !shows(index) {
