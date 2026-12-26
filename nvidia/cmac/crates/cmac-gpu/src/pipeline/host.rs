@@ -208,6 +208,32 @@ impl GraphicsState {
         self.rasterizer.DepthBias = if self.d16 && d16_bias_on() { d16_bias(self.title_bias) } else { self.title_bias };
     }
 
+    /// Says once for each kind of depth bias the title's pipelines carry: the depth format it is
+    /// counted in here, whether the title's is the 16-bit one hosted in 24 bits, and its numbers.
+    /// Lamps' shadow maps with too small a bias shade their own surfaces in ripples (2026-12-26:
+    /// still seen before cars' headlights at night).
+    pub(crate) fn note_bias(&self) {
+        static SEEN: std::sync::Mutex<Vec<(i32, bool, i32, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+        let r = &self.rasterizer;
+        if self.title_bias == 0 && r.SlopeScaledDepthBias == 0.0 {
+            return;
+        }
+        let kind = (self.depth_format.0, self.d16, self.title_bias, r.SlopeScaledDepthBias.to_bits(), r.DepthBiasClamp.to_bits());
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() < 64 && !seen.contains(&kind) {
+            seen.push(kind);
+            tracing::info!(
+                format = self.depth_format.0,
+                hosted_16_bit = self.d16,
+                title = self.title_bias,
+                host = r.DepthBias,
+                slope = r.SlopeScaledDepthBias,
+                clamp = r.DepthBiasClamp,
+                "depth bias of the title's pipelines, one line a kind"
+            );
+        }
+    }
+
     /// Whether a draw can set the quad sample mask with this pipeline (the
     /// title's dithered fade-in, `super::quad_pipeline`): depth-tested,
     /// depth format 20, triangles, one sample. Every quad mask variant seen

@@ -1966,6 +1966,7 @@ pub(crate) extern "system" fn create_stream(
         }
         at = end;
     }
+    graphics.note_bias();
     // 2026-12-15. Defer allocation until the live state lookup misses.
     hand_out(shaders, Some(graphics), record, iid, out)
 }
