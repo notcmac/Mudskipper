@@ -901,7 +901,7 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 7808,
         fnv: 0xe36f_ad00_adf6_e332,
         from: 0x10e0,
-        to: 0x112c,
+        to: 0x114c,
         every_host: true,
         words: &[
             0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
@@ -922,6 +922,15 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x4A36_30C7, // v_add_nc_u32 v27, -7, v24
             0x3436_3683, // v_lshlrev_b32 v27, 3, v27
             0x2430_311B, // v_max_i32 v24, v27, v24
+            0x0232_4F29, // v_cndmask_b32 v25, v41, v39, vcc_lo
+            0x7C02_56F2, // v_cmp_lt_f32 vcc_lo, 1.0, v43
+            0x7E36_672A, // v_sqrt_f32 v27, v42
+            0x7E30_0B18, // v_cvt_f32_i32 v24, v24
+            0x0234_352B, // v_cndmask_b32 v26, v43, v26, vcc_lo
+            0x7C02_54F2, // v_cmp_lt_f32 vcc_lo, 1.0, v42
+            0x7E38_6716, // v_sqrt_f32 v28, v22
+            0x7E30_5718, // v_rcp_iflag_f32 v24, v24
+            0x2030_3164, // v_max_f32 v24, v100, v24
         ],
     },
     // CS_ScreenProbes_TemporalResolve_a911b49c (2fc5d11ece80c884): as the first.
@@ -929,13 +938,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 7424,
         fnv: 0xbe04_c28d_41a2_53f7,
         from: 0x10d0,
-        to: 0x1120,
+        to: 0x1140,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0x0E3C_2E01, 0x0E28_28FF, 0x4180_0000, 0x0E28_2F14, 0x0E28_2801,
             0x2028_28F2, 0x7E28_1114, 0x2240_3F14, 0x7E28_0229, 0x7E3E_6725, 0x0838_3880,
             0x022E_2828, 0x7C02_4AF2, 0x7E2C_6727, 0x2228_4117, 0x4A2E_28C7, 0x342E_2E83,
-            0x2428_2917,
+            0x2428_2917, 0x022A_3F25, 0x7C02_4EF2, 0x7E2E_6726, 0x7E28_0B14, 0x022C_2D27,
+            0x7C02_4CF2, 0x7E32_6712, 0x7E28_5714, 0x2028_2964,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_757be8ff (5053352ac4370ca1): as the first.
@@ -943,13 +953,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 10624,
         fnv: 0xa2cc_d477_f5b6_b3e5,
         from: 0x198c,
-        to: 0x19dc,
+        to: 0x19fc,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0x0E52_4802, 0x0E4E_28FF, 0x4180_0000, 0x0E28_4927, 0x0E28_2802,
             0x2028_28F2, 0x7E28_1114, 0x2256_5514, 0x7E28_0229, 0x7E2A_6730, 0x0850_5080,
             0x0228_2828, 0x7C02_60F2, 0x7E30_6732, 0x2228_5714, 0x4A54_28C7, 0x3454_5483,
-            0x2428_292A,
+            0x2428_292A, 0x022A_2B30, 0x7C02_64F2, 0x7E48_6731, 0x7E28_0B14, 0x0230_3132,
+            0x7C02_62F2, 0x7E4A_671E, 0x7E28_5714, 0x2028_2964,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_757be8ff (2bed88a03a2f5558): as the first.
@@ -957,13 +968,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 11072,
         fnv: 0xc542_ef8b_020c_5b35,
         from: 0x1998,
-        to: 0x19ec,
+        to: 0x1a0c,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0x0E5C_5202, 0x0E34_34FF, 0x4180_0000, 0x4A36_6081, 0x0E34_531A,
             0x0E34_3402, 0x2034_34F2, 0x7E34_111A, 0x225E_371A, 0x7E34_0229, 0x7E36_6734,
             0x085A_5A80, 0x0234_3428, 0x7C02_68F2, 0x7E58_6736, 0x2234_5F1A, 0x4A60_34C7,
-            0x3460_6083, 0x2434_3530,
+            0x3460_6083, 0x2434_3530, 0x0236_3734, 0x7C02_6CF2, 0x7E50_6735, 0x7E34_0B1A,
+            0x023C_5936, 0x7C02_6AF2, 0x7E52_6724, 0x7E34_571A, 0x2034_3564,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), first blend: as the first.
@@ -971,13 +983,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 21696,
         fnv: 0x289a_67b0_863d_ef9f,
         from: 0x2cc0,
-        to: 0x2d14,
+        to: 0x2d28,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E78_7800, 0x0E82_7A00,
             0x0E7A_78FF, 0x4180_0000, 0x4A7C_8481, 0x207A_7AF4, 0x7E7A_113D, 0x2286_7D3D,
             0xF408_0022, 0xFA00_03A0, 0x7E7A_0219, 0x027A_7A18, 0x227A_873D, 0x4A84_7AC7,
-            0x3484_8483, 0x247A_7B42,
+            0x3484_8483, 0x247A_7B42, 0x7E7A_0B3D, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190,
+            0x7E7A_573D, 0x207A_7B78,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), second blend: as the first.
@@ -985,13 +998,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 21696,
         fnv: 0x289a_67b0_863d_ef9f,
         from: 0x4760,
-        to: 0x47b0,
+        to: 0x47c4,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E02_0200, 0x0E60_4800,
             0x0E46_02FF, 0x4180_0000, 0x2046_46F4, 0x7E46_1123, 0x2264_6323, 0xF408_0022,
             0xFA00_03A0, 0x7E46_0219, 0x0246_4618, 0x2246_6523, 0x4A62_46C7, 0x3462_6283,
-            0x2446_4731,
+            0x2446_4731, 0x7E46_0B23, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190, 0x7E46_5723,
+            0x2046_4778,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), first blend: as the first.
@@ -999,13 +1013,14 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 22144,
         fnv: 0xfbbd_54a6_8789_bfa1,
         from: 0x2cb4,
-        to: 0x2d08,
+        to: 0x2d1c,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E80_8000, 0x0E8C_8200,
             0x0E82_80FF, 0x4180_0000, 0x4A84_9081, 0x2082_82F4, 0x7E82_1141, 0x228E_8541,
             0xF408_0022, 0xFA00_03A0, 0x7E82_0219, 0x0282_8218, 0x2282_8F41, 0x4A84_82C7,
-            0x3484_8483, 0x2482_8342,
+            0x3484_8483, 0x2482_8342, 0x7E82_0B41, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190,
+            0x7E82_5741, 0x2082_8378,
         ],
     },
     // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), second blend: as the first.
@@ -1013,13 +1028,118 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 22144,
         fnv: 0xfbbd_54a6_8789_bfa1,
         from: 0x4918,
-        to: 0x4968,
+        to: 0x497c,
         every_host: true,
         words: &[
             0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E02_0200, 0x0E60_4A00,
             0x0E48_02FF, 0x4180_0000, 0x2048_48F4, 0x7E48_1124, 0x2264_6324, 0xF408_0022,
             0xFA00_03A0, 0x7E48_0219, 0x0248_4818, 0x2248_6524, 0x4A62_48C7, 0x3462_6283,
-            0x2448_4931,
+            0x2448_4931, 0x7E48_0B24, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190, 0x7E48_5724,
+            0x2048_4978,
+        ],
+    },
+    // (2026-12-26, from Yotikz v4.4, 1f1711e2: these eight, and the last words of the eight above.)
+    // MOVING surfaces of the same six builds. The past follows a surface wherever it goes, and
+    // is dropped where the light changes in the world, not where a surface leaves a light: a
+    // person who walked out from under a street lamp kept its colour, and a shadow, for seconds.
+    // The program measures how far the surface moved by itself on the screen (the motion vector
+    // less the camera's own share) to be more lenient on depth; that length, one at a thousandth
+    // of the screen a frame and more, times 1 / (2 pi) (the inline constant) is kept in a
+    // register the program does not use, and the blends above take it as the least weight of the
+    // new light: a past of 6 frames at most on what moves a pixel or more a frame, of 12 at half
+    // that, and as long as before on what stands still.
+    //
+    // The word taken is a wait for a load, which has no meaning on the host.
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_a911b49c (34fb51b8a0312e82).
+    Code {
+        len: 7808,
+        fnv: 0xe36f_ad00_adf6_e332,
+        from: 0x614,
+        to: 0x648,
+        every_host: true,
+        words: &[
+            0x362E_46FF, 0x7FFF_FFFF, 0x3674_44FF, 0x7FFF_FFFF, 0x366E_40FF, 0x7FFF_FFFF,
+            0x7E44_4104, 0x3664_42FF, 0x7FFF_FFFF, 0xD507_8023, 0x0002_16FF, 0x4479_FFFF,
+            0x0EC8_46F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_a911b49c (2fc5d11ece80c884).
+    Code {
+        len: 7424,
+        fnv: 0xbe04_c28d_41a2_53f7,
+        from: 0x604,
+        to: 0x638,
+        every_host: true,
+        words: &[
+            0x3626_3EFF, 0x7FFF_FFFF, 0x366C_3CFF, 0x7FFF_FFFF, 0x3666_38FF, 0x7FFF_FFFF,
+            0x7E3C_4130, 0x365C_3AFF, 0x7FFF_FFFF, 0xD507_801F, 0x0002_0AFF, 0x4479_FFFF,
+            0x0EC8_3EF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_757be8ff (5053352ac4370ca1).
+    Code {
+        len: 10624,
+        fnv: 0xa2cc_d477_f5b6_b3e5,
+        from: 0xed8,
+        to: 0xedc,
+        every_host: true,
+        words: &[
+            0x0EC8_54F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_757be8ff (2bed88a03a2f5558).
+    Code {
+        len: 11072,
+        fnv: 0xc542_ef8b_020c_5b35,
+        from: 0xee8,
+        to: 0xeec,
+        every_host: true,
+        words: &[
+            0x0EC8_5CF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), first blend.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x2154,
+        to: 0x2158,
+        every_host: true,
+        words: &[
+            0x0EF0_84F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), second blend.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x3bf0,
+        to: 0x3bf4,
+        every_host: true,
+        words: &[
+            0x0EF0_62F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), first blend.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x214c,
+        to: 0x2150,
+        every_host: true,
+        words: &[
+            0x0EF0_8CF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), second blend.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x3dac,
+        to: 0x3db0,
+        every_host: true,
+        words: &[
+            0x0EF0_62F8,
         ],
     },
     // The tiles of burning things and of decals (CS_EntityFireClassify, CS_ProjDecalClassify;
