@@ -63,6 +63,16 @@
 //!   yes/no)" and records black-box event [`EV_TAKER_SLOTS`] (`amd.taker_slots`). Off (and on every
 //!   other card) `TAKER` is stamped as before and nothing is logged or recorded. Bookkeeping only:
 //!   nothing the card is given changes.
+//! - sc-streaming-18 (2026-12-26): `crate::bufahead`'s worker drops a written buffer view that a
+//!   frame's caps (`CMAC_BUFFER_AHEAD_FRAME_MB` 32 / `_FRAME_N` 32) refuse, so its draw makes the
+//!   copy itself. With `CMAC_AMD_BUFAHEAD_CARRY` on an AMD card the worker carries it ([`Carry`],
+//!   [`CARRY_MOST`] at most) and makes it first in the next frame, in that frame's budget; in a
+//!   frame that lasts long it lets the oldest through every [`LET_THROUGH_MS`] once written that
+//!   long ago. A carried view written again, made, cleared or 2 s old is dropped. The caps and
+//!   their env values are not raised (the row: not 4x; `FRAME_N` 64 is not built). Off (and on
+//!   every other card) a refused view is dropped as before. Same copies, made earlier: nothing the
+//!   card is given changes. The minute line gets "carried N, let through M, lock waits W" and
+//!   black-box event [`EV_BUFAHEAD_CARRY`] (`amd.bufahead`) with the switch on.
 
 use super::w0::Counter;
 
@@ -819,6 +829,234 @@ pub fn taker_report(r: &TakerReport) {
     super::event(EV_TAKER_SLOTS, aux, p);
 }
 
+// ---- sc-streaming-18: buffer copies a frame's caps refused, carried into the next frame ----
+
+/// The switch: `crate::bufahead`'s worker keeps the views a frame's caps refused
+/// (`CMAC_BUFFER_AHEAD_FRAME_MB` / `_FRAME_N`) and makes them first in the next frame, in that
+/// frame's budget; and in a frame that lasts long (loading) it lets the oldest one through every
+/// [`LET_THROUGH_MS`] once its range was written that long ago (AMD cards only, off by default).
+/// Off (and on every other card) a refused view is dropped as before. The caps, and the env values
+/// that set them, are not changed: the same copies are made, earlier.
+pub static BUFAHEAD_CARRY: super::Switch = super::Switch::new("CMAC_AMD_BUFAHEAD_CARRY");
+
+/// Black-box code `amd.bufahead`: one with each session-watch minute line while the switch is on
+/// (see [`carry_event_words`]).
+pub const EV_BUFAHEAD_CARRY: u16 = 839;
+
+/// The most views carried at once; past it a refused view is dropped, as with the switch off.
+pub const CARRY_MOST: usize = 256;
+/// A carried view is let through a full frame's caps once written this long ago, one per this long.
+pub const LET_THROUGH_MS: u64 = 20;
+/// With views carried the worker looks again this often, so a new frame's budget is used.
+pub const CARRY_WAIT_MS: u64 = 4;
+/// A carried view older than this is dropped (as `crate::bufahead` hands a range again after it).
+pub const CARRY_STALE_MS: u64 = 2_000;
+
+/// One view a frame's caps refused: its range and when it was written (its note's `first`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Carried {
+    pub address: u64,
+    pub len: u64,
+    pub first: std::time::Instant,
+}
+
+/// The worker's carried views, oldest first, and when it last let one through the caps.
+#[derive(Debug, Default)]
+pub struct Carry {
+    q: std::collections::VecDeque<Carried>,
+    let_through_at: Option<std::time::Instant>,
+}
+
+impl Carry {
+    pub const fn new() -> Self {
+        Self { q: std::collections::VecDeque::new(), let_through_at: None }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.q.len()
+    }
+
+    /// Carried; false (not carried) at [`CARRY_MOST`].
+    pub fn push(&mut self, c: Carried) -> bool {
+        if self.q.len() >= CARRY_MOST {
+            return false;
+        }
+        self.q.push_back(c);
+        true
+    }
+
+    pub fn front(&self) -> Option<Carried> {
+        self.q.front().copied()
+    }
+
+    pub fn pop(&mut self) -> Option<Carried> {
+        self.q.pop_front()
+    }
+
+    /// With the frame's caps full: whether the oldest carried view goes through now (written
+    /// [`LET_THROUGH_MS`] ago or more, and none let through in the last [`LET_THROUGH_MS`]).
+    /// Marks the time when it does.
+    pub fn may_let_through(&mut self, now: std::time::Instant) -> bool {
+        let gap = std::time::Duration::from_millis(LET_THROUGH_MS);
+        let Some(c) = self.q.front() else { return false };
+        let old = now.saturating_duration_since(c.first) >= gap;
+        let spaced = self.let_through_at.is_none_or(|at| now.saturating_duration_since(at) >= gap);
+        if old && spaced {
+            self.let_through_at = Some(now);
+        }
+        old && spaced
+    }
+}
+
+/// Whether a carried view is still the one its note says (`note`: the note's end, its `first`, and
+/// whether it is still queued): not written again, not dropped, not made, and under
+/// [`CARRY_STALE_MS`] old. Else it is dropped.
+pub fn carried_still_wanted(note: Option<(u64, std::time::Instant, bool)>, c: &Carried, now: std::time::Instant) -> bool {
+    note.is_some_and(|(end, first, queued)| {
+        queued
+            && end == c.address.saturating_add(c.len)
+            && first == c.first
+            && now.saturating_duration_since(first) < std::time::Duration::from_millis(CARRY_STALE_MS)
+    })
+}
+
+use std::sync::atomic::{AtomicU64 as A64, Ordering::Relaxed as R};
+// (Since the start, as the minute line's own counts. Written only with the switch on.)
+static CARRIED: A64 = A64::new(0);
+static LET_THROUGH: A64 = A64::new(0);
+static CARRIED_MADE: A64 = A64::new(0);
+static CARRIED_STALE: A64 = A64::new(0);
+static CARRY_FULL: A64 = A64::new(0);
+static CARRY_LOCK_WAITS: A64 = A64::new(0);
+static CARRY_LOCK_US: A64 = A64::new(0);
+static CARRY_NOW: A64 = A64::new(0);
+
+/// The worker's counts, with the switch on (`crate::bufahead`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarryCount {
+    /// Refused by the frame's caps and carried.
+    Carried,
+    /// Let through a full frame's caps ([`Carry::may_let_through`]).
+    LetThrough,
+    /// Taken from the carry to be made (or found made) in a later frame.
+    Made,
+    /// Dropped: written again, made, cleared or too old ([`carried_still_wanted`]).
+    Stale,
+    /// Not carried: the carry was at [`CARRY_MOST`] (dropped as with the switch off).
+    Full,
+}
+
+pub fn carry_count(c: CarryCount) {
+    let at = match c {
+        CarryCount::Carried => &CARRIED,
+        CarryCount::LetThrough => &LET_THROUGH,
+        CarryCount::Made => &CARRIED_MADE,
+        CarryCount::Stale => &CARRIED_STALE,
+        CarryCount::Full => &CARRY_FULL,
+    };
+    at.fetch_add(1, R);
+}
+
+/// The views carried now, for the minute line.
+pub fn carry_now(n: usize) {
+    CARRY_NOW.store(n as u64, R);
+}
+
+/// A lock the carry takes on the worker (the notes' table, which the title's view writes and the
+/// draws' slow fetches take too): tried first, and when it is held the wait is counted and timed,
+/// so the line shows whether the carry's lookups ever wait on (or hold up) another thread.
+pub fn carry_lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let at = std::time::Instant::now();
+            let g = m.lock().unwrap_or_else(|e| e.into_inner());
+            CARRY_LOCK_WAITS.fetch_add(1, R);
+            CARRY_LOCK_US.fetch_add(at.elapsed().as_micros() as u64, R);
+            g
+        }
+    }
+}
+
+/// The carry's counts since the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarryWindow {
+    pub carried: u64,
+    pub let_through: u64,
+    pub made: u64,
+    pub stale: u64,
+    pub full: u64,
+    pub lock_waits: u64,
+    pub lock_us: u64,
+    pub now: u64,
+}
+
+impl CarryWindow {
+    fn read() -> Self {
+        Self {
+            carried: CARRIED.load(R),
+            let_through: LET_THROUGH.load(R),
+            made: CARRIED_MADE.load(R),
+            stale: CARRIED_STALE.load(R),
+            full: CARRY_FULL.load(R),
+            lock_waits: CARRY_LOCK_WAITS.load(R),
+            lock_us: CARRY_LOCK_US.load(R),
+            now: CARRY_NOW.load(R),
+        }
+    }
+
+    /// The plan row's clause on the minute line ("carried N, let through M, lock waits").
+    pub fn line(&self) -> String {
+        format!(
+            "carried into the next frame (sc-streaming-18, CMAC_AMD_BUFAHEAD_CARRY on): carried {}, let through {}, lock waits {} \
+             ({:.2} ms); of the carried {} made or found, {} stale, {} not carried at the most ({CARRY_MOST}), {} waiting now",
+            self.carried,
+            self.let_through,
+            self.lock_waits,
+            self.lock_us as f64 / 1e3,
+            self.made,
+            self.stale,
+            self.full,
+            self.now,
+        )
+    }
+}
+
+/// [`EV_BUFAHEAD_CARRY`]'s words (all since the start): aux = `AUX_SWITCH` | views carried now
+/// (at most 0x3FFF); p0 = carried | let through << 32; p1 = made | stale << 32; p2 = lock waits |
+/// not carried at the most << 32; p3 = lock wait µs.
+pub fn carry_event_words(w: &CarryWindow) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    let aux = (w.now.min(0x3FFF) as u16) | mudskipper_blackbox::AUX_SWITCH;
+    (
+        aux,
+        [
+            pack_u32x2(c(w.carried), c(w.let_through)),
+            pack_u32x2(c(w.made), c(w.stale)),
+            pack_u32x2(c(w.lock_waits), c(w.full)),
+            w.lock_us,
+        ],
+    )
+}
+
+/// With `crate::bufahead`'s minute line: the carry's clause, and its black-box event. `None` (and
+/// nothing recorded) with the switch off, so the line reads as before.
+pub fn carry_minute() -> Option<String> {
+    if !BUFAHEAD_CARRY.on() {
+        return None;
+    }
+    let w = CarryWindow::read();
+    let (aux, p) = carry_event_words(&w);
+    super::event(EV_BUFAHEAD_CARRY, aux, p);
+    Some(w.line())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,5 +1319,76 @@ mod tests {
             vec![(0.5, 1.0, 0.5, "other".into()), (0.14, 3.0, 0.1, OBJECT_ROW.into()), (0.3, 1.0, 0.3, format!("{OBJECT_ROW} (compute queue)"))];
         assert_eq!(object_row_ms(&rows), 0.14);
         assert_eq!(object_row_ms(&[]), 0.0);
+    }
+
+    /// sc-streaming-18 off (another card, or the switch not set): the switch reads off, so the
+    /// worker drops a refused view as before, and the minute line gets no clause and records nothing.
+    #[test]
+    fn carry_off_path_drops_as_before_and_says_nothing() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_BUFAHEAD_CARRY is not set in tests.)
+                assert!(!BUFAHEAD_CARRY.on());
+                assert_eq!(carry_minute(), None);
+            });
+        }
+        assert!(!super::super::on_for(true, false));
+    }
+
+    /// The carry keeps its oldest first, holds `CARRY_MOST` at most, and lets one through a full
+    /// frame only once it was written `LET_THROUGH_MS` ago, one per `LET_THROUGH_MS`.
+    #[test]
+    fn carry_order_most_and_let_through() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = Carry::new();
+        assert!(!c.may_let_through(ms(100)), "nothing carried");
+        for i in 0..CARRY_MOST as u64 {
+            assert!(c.push(Carried { address: 0x1000 * (i + 1), len: 64, first: ms(i) }));
+        }
+        assert!(!c.push(Carried { address: 1, len: 1, first: t0 }), "past the most");
+        assert_eq!((c.len(), c.front().map(|f| f.address)), (CARRY_MOST, Some(0x1000)));
+        // Written at 0: not yet at 19 ms, through at 20, then not again until 40.
+        assert!(!c.may_let_through(ms(19)));
+        assert!(c.may_let_through(ms(20)));
+        assert_eq!(c.pop().map(|f| f.address), Some(0x1000));
+        assert!(!c.may_let_through(ms(39)));
+        assert!(c.may_let_through(ms(40)));
+        assert_eq!(c.len(), CARRY_MOST - 1);
+    }
+
+    /// A carried view is made only while its note is the same one, still queued, and young.
+    #[test]
+    fn carried_view_is_wanted_only_while_its_note_is_the_same() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let c = Carried { address: 0x1000, len: 0x100, first: t0 };
+        let now = t0 + Duration::from_millis(5);
+        assert!(carried_still_wanted(Some((0x1100, t0, true)), &c, now));
+        assert!(!carried_still_wanted(None, &c, now), "cleared");
+        assert!(!carried_still_wanted(Some((0x1100, t0, false)), &c, now), "made or skipped since");
+        assert!(!carried_still_wanted(Some((0x1080, t0, true)), &c, now), "another range");
+        assert!(!carried_still_wanted(Some((0x1100, now, true)), &c, now), "written again");
+        assert!(!carried_still_wanted(Some((0x1100, t0, true)), &c, t0 + Duration::from_millis(CARRY_STALE_MS)), "too old");
+    }
+
+    #[test]
+    fn carry_line_and_words() {
+        let w = CarryWindow { carried: 7, let_through: 2, made: 6, stale: 1, full: 0, lock_waits: 3, lock_us: 1500, now: 4 };
+        let line = w.line();
+        assert!(line.contains("carried 7, let through 2, lock waits 3 (1.50 ms)"), "{line}");
+        let (aux, p) = carry_event_words(&w);
+        assert_eq!(aux, 4 | mudskipper_blackbox::AUX_SWITCH);
+        assert_eq!(p, [7 | (2 << 32), 6 | (1 << 32), 3, 1500]);
+    }
+
+    /// The carry's lock: an unheld lock is taken without a counted wait.
+    #[test]
+    fn carry_lock_takes_a_free_lock_without_a_wait() {
+        let m = std::sync::Mutex::new(5u32);
+        let before = CARRY_LOCK_WAITS.load(R);
+        assert_eq!(*carry_lock(&m), 5);
+        assert_eq!(CARRY_LOCK_WAITS.load(R), before);
     }
 }
