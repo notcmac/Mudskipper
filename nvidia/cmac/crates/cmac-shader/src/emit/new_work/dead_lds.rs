@@ -100,6 +100,23 @@ pub fn parse(value: Option<&str>) -> Switch {
     if list.is_empty() { Switch::Off } else { Switch::Programs(list) }
 }
 
+/// The AMD default (2026-12-26, the cut plan's batch 2 short-track flights): the 6 programs whose group memory is dead (0.40 -> 0.35 ms a frame summed, on both tracks).
+pub const AMD_DEFAULT: &str = "0873f80dd84a3c5c,3592426e3e9142d8,36f04a4ed0ad1d9b,b58eb3ca6ee46427,f22a76fcb967ee59,f607780aa8e502d0";
+
+/// [`parse`], with the switch unset (`None`) [`AMD_DEFAULT`] in its place: any value set, an off
+/// word too, is [`parse`]'s.
+pub fn parse_with_default(value: Option<&str>) -> Switch {
+    match value {
+        None => parse(Some(AMD_DEFAULT)),
+        Some(_) => parse(value),
+    }
+}
+
+/// Whether this process takes [`AMD_DEFAULT`] (the switch unset; never in tests).
+pub fn from_default() -> bool {
+    !cfg!(test) && std::env::var_os(SWITCH).is_none()
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's switch on its thread (else off: no other test's translation changes).
@@ -124,7 +141,7 @@ pub fn switch() -> Switch {
     #[cfg(not(test))]
     {
         static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref())).clone()
+        READ.get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref())).clone()
     }
 }
 
@@ -437,6 +454,17 @@ thread_local! {
 mod tests {
     use super::super::super::{Attr, Bin, Cast, pred};
     use super::*;
+
+    /// 2026-12-26: unset is the AMD default (the 6 programs); any value set wins.
+    #[test]
+    fn unset_is_the_amd_default_and_a_value_wins() {
+        let Switch::Programs(list) = parse_with_default(None) else { panic!("the default names programs") };
+        assert_eq!(list.len(), 6);
+        assert!(parse_with_default(None).takes(0x3592_426e_3e91_42d8));
+        assert_eq!(parse_with_default(Some("off")), Switch::Off);
+        assert_eq!(parse_with_default(Some("f22a76fcb967ee59")), parse(Some("f22a76fcb967ee59")));
+        assert!(!from_default(), "tests run on with_switch's switch");
+    }
 
     #[test]
     fn the_switch_is_off_unless_it_names_whole_hashes() {

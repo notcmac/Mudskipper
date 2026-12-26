@@ -1043,7 +1043,7 @@ pub(crate) fn dead_lds_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::dead_lds_armed();
-    let what = dead_lds_switch_text(&cmac_shader::emit::dead_lds_switch());
+    let what = by_default(dead_lds_switch_text(&cmac_shader::emit::dead_lds_switch()), cmac_shader::emit::dead_lds_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::DEAD_LDS_SWITCH, "translator: group memory nothing reads, by program: {what}");
     bb::set_meta("shader.dead_lds", &what);
 }
@@ -1132,7 +1132,7 @@ pub(crate) fn one_exit_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::one_exit_armed();
-    let what = one_exit_switch_text(cmac_shader::emit::one_exit_switch());
+    let what = by_default(one_exit_switch_text(cmac_shader::emit::one_exit_switch()), cmac_shader::emit::one_exit_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ONE_EXIT_SWITCH, "translator: one-exit loops by program: {what}");
     bb::set_meta("shader.one_exit", &what);
 }

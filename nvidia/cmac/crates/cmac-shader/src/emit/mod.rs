@@ -261,6 +261,7 @@ pub use one_exit::{
     OneExitCounts, OneExitNote, Outcome as OneExitOutcome, SWITCH as ONE_EXIT_SWITCH, Switch as OneExitSwitch,
     armed as one_exit_armed, counts as one_exit_counts, form_text as one_exit_form_text, parse as parse_one_exit,
     programs as one_exit_programs, set_note as set_one_exit_note, switch as one_exit_switch,
+    from_default as one_exit_from_default, AMD_DEFAULT as ONE_EXIT_AMD_DEFAULT,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -271,7 +272,7 @@ pub use one_exit::{
 pub use bitcode::opt::dead_lds::{
     DeadLdsNote, DeadLdsTotals, Kept as DeadLdsKept, SWITCH as DEAD_LDS_SWITCH, Strip as DeadLdsStrip, Switch as DeadLdsSwitch,
     armed as dead_lds_armed, parse as parse_dead_lds, set_note as set_dead_lds_note, switch as dead_lds_switch,
-    totals as dead_lds_totals,
+    totals as dead_lds_totals, from_default as dead_lds_from_default, AMD_DEFAULT as DEAD_LDS_AMD_DEFAULT,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

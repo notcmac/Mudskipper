@@ -156,6 +156,23 @@ pub fn parse(value: Option<&str>) -> Switch {
     }
 }
 
+/// The AMD default (2026-12-26, the cut plan's batch 2 short-track flights): d997 in the exit form (0.019 -> 0.009 ms a frame on both tracks); 982f is left out, its exit form measured +0.027 ms slower.
+pub const AMD_DEFAULT: &str = "d9978c76c746d809=exit";
+
+/// [`parse`], with the switch unset (`None`) [`AMD_DEFAULT`] in its place: any value set, an off
+/// word too, is [`parse`]'s.
+pub fn parse_with_default(value: Option<&str>) -> Switch {
+    match value {
+        None => parse(Some(AMD_DEFAULT)),
+        Some(_) => parse(value),
+    }
+}
+
+/// Whether this process takes [`AMD_DEFAULT`] (the switch unset; never in tests).
+pub fn from_default() -> bool {
+    !cfg!(test) && std::env::var_os(SWITCH).is_none()
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's switch on its thread (else off: no other test's translation changes).
@@ -182,7 +199,7 @@ pub fn switch() -> &'static Switch {
     #[cfg(not(test))]
     {
         static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref()))
+        READ.get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref()))
     }
 }
 
@@ -422,6 +439,18 @@ pub(in crate::emit) fn survey(program: u64, form: u8, outcome: Outcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-26: unset is the AMD default (d997 in the exit form, 982f not named); any value set wins.
+    #[test]
+    fn unset_is_the_amd_default_and_a_value_wins() {
+        let d = parse_with_default(None);
+        assert_eq!(d, Switch::Programs(vec![(0xd997_8c76_c746_d809, FORM_EXIT)]));
+        assert_eq!(parse_with_default(Some("982f3cccd5c04294")), parse(Some("982f3cccd5c04294")));
+        for off in ["0", "off", ""] {
+            assert_eq!(parse_with_default(Some(off)), Switch::Off, "{off:?}");
+        }
+        assert!(!from_default(), "tests run on with_switch's switch");
+    }
 
     #[test]
     fn the_switch_reads_programs_and_forms_and_nothing_else() {
