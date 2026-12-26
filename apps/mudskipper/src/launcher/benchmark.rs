@@ -103,6 +103,8 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
 /// tool's ([`tool::TRACKS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum How {
+    /// The timed test at the player's place: the page no longer offers it (2026-12-25), its results are still read.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no longer offered on the page"))]
     Here,
     Track(usize),
 }
