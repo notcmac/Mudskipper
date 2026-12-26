@@ -55,8 +55,9 @@
 //! none); with room, nothing here is used.
 //!
 //! Since 2026-12-26 also on an NVIDIA card with a budget under 14 GB (`crate::cardmem::share_apart`), in tiles or not at
-//! all: at 2560x1440 the copies took 2,461 MB with memory of their own each and 691 MB shared, which is what such a card
-//! lacks for its textures. What this layer reads after the title's own last use of it keeps its own there ([`apart`]).
+//! all. Flown at 3840x2160 with raw reflections on, the title's targets and its copies took 3,994 MB of the card for 4,329
+//! (the sum of all members' sizes promises far more, but many of them never get a copy); the frame rate was the same.
+//! What this layer reads after the title's own last use of it keeps memory of its own there ([`apart`]).
 //!
 //! The memory of a texture taken into use holds what the member before it
 //! left: `crate::barriers` gives it zeros where the title's shaders may read

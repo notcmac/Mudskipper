@@ -12,7 +12,11 @@
 //!
 //! The chain names its targets by descriptor slots, when they are bound; the pool is laid out long before. So they are
 //! known here by their shape: single 2D targets of the G-buffer's size that shaders write or that hold depth, and the
-//! tiny ones shaders write (the exposure).
+//! tiny ones shaders write (the exposure). The G-buffer's size is the one most guides have among those a depth target
+//! has too: menus, the finished picture and light maps have RGBA8 targets as well, which nothing here reads late (at
+//! 1488x832 they held back some 300 MB of 750, 2026-12-26).
+
+use std::collections::BTreeMap;
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
@@ -29,8 +33,8 @@ const TINY: u64 = 64 * 64;
 pub(super) struct Apart {
     guides: bool,
     raw: bool,
-    /// The sizes of the G-buffer targets among the members.
-    sizes: Vec<(u64, u32)>,
+    /// The G-buffer's size; without one every target shaped as a guide is kept, and nothing else.
+    size: Option<(u64, u32)>,
 }
 
 impl Apart {
@@ -44,31 +48,35 @@ impl Apart {
     }
 
     fn with<'a>(guides: bool, raw: bool, members: impl Iterator<Item = &'a D3D12_RESOURCE_DESC>) -> Apart {
-        let mut sizes: Vec<(u64, u32)> = Vec::new();
-        if guides {
-            for desc in members.filter(|desc| guide(desc)) {
-                if !sizes.contains(&(desc.Width, desc.Height)) {
-                    sizes.push((desc.Width, desc.Height));
-                }
-            }
+        // By size: how many guides, and whether a depth target has it too.
+        let mut sizes: BTreeMap<(u64, u32), (usize, bool)> = BTreeMap::new();
+        for desc in members.filter(|desc| guides && single(desc)) {
+            let entry = sizes.entry((desc.Width, desc.Height)).or_default();
+            entry.0 += usize::from(guide(desc));
+            entry.1 |= desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
         }
-        Apart { guides, raw, sizes }
+        let size = sizes.iter().filter(|(_, (guides, depth))| *guides > 0 && *depth).max_by_key(|(_, (guides, _))| *guides);
+        Apart { guides, raw, size: size.map(|(size, _)| *size) }
     }
 
     /// Whether the member of host description `desc` keeps memory of its own.
     pub(super) fn keeps(&self, desc: &D3D12_RESOURCE_DESC) -> bool {
-        (self.guides && guide(desc)) || (self.raw && self.raw_target(desc))
+        let sized = self.size == Some((desc.Width, desc.Height));
+        (self.guides && guide(desc) && (sized || self.size.is_none())) || (self.raw && raw_target(desc, sized))
     }
+}
 
-    fn raw_target(&self, desc: &D3D12_RESOURCE_DESC) -> bool {
-        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count > 1 {
-            return false;
-        }
-        let written = desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        let depth = desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
-        (written && desc.Width * u64::from(desc.Height) <= TINY)
-            || ((written || depth) && desc.MipLevels <= 1 && self.sizes.contains(&(desc.Width, desc.Height)))
-    }
+/// Whether the raw reflections may read or write a target of `desc`, which is of the G-buffer's size or not (`sized`).
+fn raw_target(desc: &D3D12_RESOURCE_DESC, sized: bool) -> bool {
+    let written = desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    let depth = desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    single(desc)
+        && ((written && desc.Width * u64::from(desc.Height) <= TINY) || ((written || depth) && desc.MipLevels <= 1 && sized))
+}
+
+/// A 2D texture of one slice and one sample.
+fn single(desc: &D3D12_RESOURCE_DESC) -> bool {
+    desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count <= 1
 }
 
 /// Whether `desc` has the shape of one of the title's opaque G-buffer targets Ray Reconstruction is guided by (diffuse
@@ -137,6 +145,9 @@ mod tests {
         buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
         let others = [
             target((744, 416), DXGI_FORMAT_R16G16_FLOAT, written),
+            // (The finished picture's size and a light map's have a target shaped as a guide too, but fewer or no depth.)
+            target((1024, 1024), DXGI_FORMAT_R8G8B8A8_UNORM, drawn),
+            target((1024, 1024), DXGI_FORMAT_R16G16_FLOAT, written),
             target((1024, 4096), DXGI_FORMAT_D32_FLOAT, depth),
             target(RENDER, DXGI_FORMAT_R16G16_FLOAT, drawn),
             mips,
@@ -151,6 +162,10 @@ mod tests {
         assert!(kept(false, false).iter().all(|kept| !kept));
         assert_eq!(kept(true, false).iter().position(|kept| *kept), Some(0));
         assert_eq!(kept(true, false).iter().filter(|kept| **kept).count(), 1);
-        assert_eq!(kept(true, true), [true, true, true, true, true, false, false, false, false, false, false]);
+        assert_eq!(kept(true, true), [vec![true; 5], vec![false; 8]].concat());
+        // Without a depth target there is no telling the G-buffer's size: every target shaped as a guide is kept.
+        let drawn_only = [guide, target((1024, 1024), DXGI_FORMAT_R8G8B8A8_UNORM, drawn)];
+        let apart = Apart::with(true, true, drawn_only.iter());
+        assert!(drawn_only.iter().all(|desc| apart.keeps(desc)));
     }
 }
