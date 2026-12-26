@@ -28,6 +28,20 @@
 //! headroom in records; aux `AUX_SWITCH` when skipping), 753 `instance_appends` (p0 appends, p1
 //! permits skipped, p2 refused, p3 the window's frames; aux the frames, capped). Meta
 //! `amd.instance_appends`.
+//!
+//! sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`, AMD cards only, off by default): the loader's
+//! direct thread-local reads take ~1.8 s at the start of a run, never split. With
+//! `CMAC_AMD_W0_COUNTERS` (or the switch) each phase of that commit is timed and the committed
+//! code hashed; with the switch the plan is also made on a worker from the image's mapping on,
+//! overlapping the rest of the setup, and taken only if made from the same inputs (same bytes:
+//! the plan hash is the same off and on). The app asks [`tls_plan`] before the image is loaded
+//! and hands it and [`tls_planned`] to `cmac_loader::set_tls_plan`.
+//!
+//! Black box: 754 `tls_plan` (p0 the total µs, p1 the plan's µs, p2 the plan hash, p3 the wait
+//! µs low and the flags high: bit 0 parallel asked, bit 1 its plan taken, bit 2 made; aux
+//! `AUX_SWITCH` when the worker's plan was taken), 755 `tls_phases` (p0 copy and checks µs, p1
+//! thunks and baseline µs, p2 take and commit µs, each two u32 low then high; p3 the worker's
+//! µs). Meta `amd.tls_plan`.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +54,79 @@ pub const AFTER_FROZEN: &str = "CMAC_AMD_AFTER_FROZEN";
 pub const EV_AFTER_FROZEN: u16 = 750;
 /// A window's calls, lock waits and frozen reads.
 pub const EV_AFTER_CALLS: u16 = 751;
+
+/// sc-everything-13's switch.
+pub const TLS_PLAN_PARALLEL: &str = "CMAC_AMD_TLS_PLAN_PARALLEL";
+/// The direct reads' commit: total, plan, hash, wait and flags.
+pub const EV_TLS_PLAN: u16 = 754;
+/// The direct reads' commit, phase by phase.
+pub const EV_TLS_PHASES: u16 = 755;
+
+/// `cmac_loader::TLS_PLAN_WORDS` (the loader's `Report` layout, `tls/direct/speed.rs`): copy,
+/// checks, thunks, baseline, plan, take, commit, wait, worker, total (µs), flags, hash.
+pub const TLS_WORDS: usize = 12;
+/// The loader's flags word: the parallel plan asked, its plan taken, the reads made.
+const TLS_ASKED: u64 = 1;
+const TLS_USED: u64 = 2;
+const TLS_OK: u64 = 4;
+
+/// (phases, parallel) for `cmac_loader::set_tls_plan`: the counters or the switch time the
+/// commit, the switch plans on a worker, each only on an AMD card. (false, false), the old
+/// way, unless set.
+pub fn tls_plan() -> (bool, bool) {
+    let asked = super::switch(TLS_PLAN_PARALLEL);
+    let count = super::w0::on();
+    if !asked && !count {
+        return (false, false);
+    }
+    tls_plan_for(asked, count, super::amd())
+}
+
+/// [`tls_plan`], pure: (phases, parallel). Both false off an AMD card.
+pub const fn tls_plan_for(asked: bool, count: bool, amd: bool) -> (bool, bool) {
+    let parallel = super::on_for(asked, amd);
+    ((count && amd) || parallel, parallel)
+}
+
+/// The log line the plan row names, from the loader's words.
+fn tls_line(w: &[u64; TLS_WORDS]) -> String {
+    let ms = |us: u64| us as f64 / 1000.0;
+    let names = ["copy", "checks", "thunks", "baseline", "plan", "take", "commit", "wait", "worker"];
+    let phases: Vec<String> = names
+        .iter()
+        .zip(w)
+        .map(|(name, &us)| format!("phase {name} ms {:.1}", ms(us)))
+        .collect();
+    let flags = w[10];
+    let parallel = match (flags & TLS_ASKED != 0, flags & TLS_USED != 0) {
+        (_, true) => "yes",
+        (true, false) => "no (asked; planned on the main thread)",
+        (false, false) => "no",
+    };
+    format!(
+        "tls direct: {}, total {:.1} ms, parallel {parallel}, made {}, plan hash {:016x}",
+        phases.join(", "),
+        ms(w[9]),
+        if flags & TLS_OK != 0 { "yes" } else { "no" },
+        w[11]
+    )
+}
+
+/// The loader's report at the commit (only when [`tls_plan`] asked for something): logged,
+/// kept as meta and recorded.
+pub fn tls_planned(w: &[u64; TLS_WORDS]) {
+    let line = tls_line(w);
+    tracing::info!("{line}");
+    bb::set_meta("amd.tls_plan", &line);
+    let pack = bb::payload::pack_u32x2;
+    let aux = if w[10] & TLS_USED != 0 { bb::AUX_SWITCH } else { 0 };
+    super::event(EV_TLS_PLAN, aux, [w[9], w[4], w[11], pack(w[7], w[10])]);
+    super::event(
+        EV_TLS_PHASES,
+        0,
+        [pack(w[0], w[1]), pack(w[2], w[3]), pack(w[5], w[6]), w[8]],
+    );
+}
 
 /// sc-everything-07's switch.
 pub const INSTANCE_PERMIT_SKIP: &str = "CMAC_AMD_INSTANCE_PERMIT_SKIP";
@@ -281,12 +368,44 @@ mod tests {
     }
 
     #[test]
+    fn tls_plan_unasked_or_off_amd_asks_the_loader_for_nothing() {
+        assert_eq!(tls_plan_for(false, false, true), (false, false));
+        assert_eq!(tls_plan_for(true, true, false), (false, false), "never on another card");
+        assert_eq!(tls_plan_for(false, true, true), (true, false), "the counters time it only");
+        assert_eq!(tls_plan_for(true, false, true), (true, true), "the switch times it too");
+        // Unset in the test process: the old way on any card.
+        crate::amd_speed::test_card(false, || assert_eq!(tls_plan(), (false, false)));
+        crate::amd_speed::test_card(true, || assert_eq!(tls_plan(), (false, false)));
+    }
+
+    #[test]
+    fn the_tls_line_says_what_the_plan_row_names() {
+        let mut w = [0u64; TLS_WORDS];
+        w[..9].copy_from_slice(&[40_000, 2_000, 150_000, 90_000, 1_400_000, 120_000, 8_000, 0, 0]);
+        w[9] = 1_785_000;
+        w[10] = TLS_OK;
+        w[11] = 0x0123_4567_89ab_cdef;
+        assert_eq!(
+            tls_line(&w),
+            "tls direct: phase copy ms 40.0, phase checks ms 2.0, phase thunks ms 150.0, phase baseline ms 90.0, \
+             phase plan ms 1400.0, phase take ms 120.0, phase commit ms 8.0, phase wait ms 0.0, phase worker ms 0.0, \
+             total 1785.0 ms, parallel no, made yes, plan hash 0123456789abcdef"
+        );
+        w[10] = TLS_ASKED | TLS_USED | TLS_OK;
+        assert!(tls_line(&w).contains("parallel yes, made yes"));
+        w[10] = TLS_ASKED;
+        assert!(tls_line(&w).contains("parallel no (asked; planned on the main thread), made no"));
+    }
+
+    #[test]
     fn codes_are_the_lanes() {
         for code in [
             EV_AFTER_FROZEN,
             EV_AFTER_CALLS,
             EV_INSTANCE_PLAN,
             EV_INSTANCE_APPENDS,
+            EV_TLS_PLAN,
+            EV_TLS_PHASES,
         ] {
             assert!((750..=757).contains(&code));
             assert!(crate::amd_speed::plan_code(code));
