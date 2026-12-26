@@ -151,6 +151,9 @@ struct Depth {
     format: u32,
     /// A stencil twin (copied through a buffer).
     stencil: bool,
+    /// Not a depth texture: a big 10-bit colour target watched for its readers (p09-a0 for p04-a6,
+    /// [`watch`], `CMAC_AMD_W0_COUNTERS` alone). Its "after an out" is after its last write.
+    watched: bool,
     outs: u64,
     out_phases: [u64; 4],
     /// Since the last out, no write use.
@@ -257,6 +260,39 @@ pub(crate) fn out(depth: &crate::resource::HostTexture, twin: &crate::resource::
     d.after_out = true;
 }
 
+/// p09-a0 (`crate::amd_speed::twin_frame::census::made`, `CMAC_AMD_W0_COUNTERS` and the switch on):
+/// a big 10-bit colour target was made (`texture` its host texture's pointer): counted beside the
+/// depth textures, in the big slots of the raised cap, for who reads it after its last write (the
+/// layer's own copies named, `crate::amd_speed::twin_frame::LayerReader`). A pointer counted before
+/// (the texture before it released) starts again as this one.
+pub(crate) fn watch(texture: usize, width: u64, height: u32, format: u32) {
+    use crate::amd_speed::twin_frame as cap;
+    if !on() || !cap::raised() {
+        return;
+    }
+    let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
+    let depths = guard.get_or_insert_with(HashMap::new);
+    let n = depths.len();
+    let fresh = |number| Depth { number, width, height, format, watched: true, ..Depth::default() };
+    match depths.entry(texture) {
+        std::collections::hash_map::Entry::Occupied(mut o) => {
+            let number = o.get().number;
+            o.insert(fresh(number));
+        }
+        std::collections::hash_map::Entry::Vacant(v) => {
+            let big = cap::big(width, height);
+            if !cap::admit(n, true, big) {
+                cap::turned_away(big);
+                return;
+            }
+            cap::filter_add(texture);
+            KEYS[n].store(texture, Relaxed);
+            KNOWN.store(n + 1, Relaxed);
+            v.insert(fresh(n as u32));
+        }
+    }
+}
+
 /// `crate::host::HostList::uses` (the switch on): host texture `texture` (its pointer) is used on a
 /// list as `wanted` asks.
 #[inline]
@@ -278,6 +314,9 @@ fn noted(texture: usize, wanted: u32) {
     let (pipeline, t, compute) = STAGE.get();
     let phase = crate::cutdiag::phase();
     let reader = (kind == Kind::Read && pipeline != 0).then(|| (program(pipeline, t), phase.unwrap_or(255), compute));
+    // (p09-a0, `CMAC_AMD_W0_COUNTERS`: a copy of the layer's own named as its reader; 0 while off.)
+    let layer = crate::amd_speed::twin_frame::layer_now();
+    let reader = reader.or_else(|| (layer != 0 && kind == Kind::CopySource).then(|| (layer, phase.unwrap_or(255), false)));
     let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(d) = guard.as_mut().and_then(|m| m.get_mut(&texture)) else { return };
     count(d, kind, reader);
@@ -287,13 +326,15 @@ fn count(d: &mut Depth, kind: Kind, reader: Option<Reader>) {
     let after = d.after_out && !kind.writes();
     d.uses[kind as usize] += 1;
     d.after[kind as usize] += u64::from(after);
-    if kind == Kind::Read {
+    // (A copy source is a reader only when named: a layer copy's, p09-a0; never while it is off.)
+    if kind == Kind::Read || (kind == Kind::CopySource && reader.is_some()) {
         let r = d.readers.entry(reader.unwrap_or((0, 255, false))).or_default();
         r[0] += 1;
         r[1] += u64::from(after);
     }
     if kind.writes() {
-        d.after_out = false;
+        // (A watched 10-bit target: what is read after its last write is what that write made.)
+        d.after_out = d.watched;
     }
 }
 
@@ -320,7 +361,13 @@ fn readers_text(r: &[(Reader, [u64; 2])], frames: u64) -> String {
         let _ = write!(
             s,
             " {} phase {} {} {:.2} ({:.2} after an out);",
-            if *program == 0 { "(no stage)".to_owned() } else { format!("{program:016x}") },
+            if *program == 0 {
+                "(no stage)".to_owned()
+            } else if let Some(name) = crate::amd_speed::twin_frame::layer_name(*program) {
+                name.to_owned()
+            } else {
+                format!("{program:016x}")
+            },
             if *phase == 255 { "none".to_owned() } else { phase.to_string() },
             if *compute { "compute" } else { "graphics" },
             *all as f64 / f,
@@ -331,6 +378,9 @@ fn readers_text(r: &[(Reader, [u64; 2])], frames: u64) -> String {
 }
 
 fn line(d: &Depth, frames: u64) -> String {
+    if d.watched {
+        return watched_line(d, frames);
+    }
     let f = frames.max(1) as f64;
     let k = |i: Kind| (d.uses[i as usize] as f64 / f, d.after[i as usize] as f64 / f);
     let (read, read_after) = k(Kind::Read);
@@ -356,6 +406,29 @@ fn line(d: &Depth, frames: u64) -> String {
     )
 }
 
+/// A watched 10-bit target's line (p09-a0, for p04-a6): its uses and its readers, named the layer's
+/// copies among them, "after" being after its last write.
+fn watched_line(d: &Depth, frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    let k = |i: Kind| (d.uses[i as usize] as f64 / f, d.after[i as usize] as f64 / f);
+    let (read, read_after) = k(Kind::Read);
+    let (copy, copy_after) = k(Kind::CopySource);
+    let (other, other_after) = k(Kind::Other);
+    format!(
+        "twin readers (p09-a0, CMAC_AMD_W0_COUNTERS) 10-bit target #{} {}x{} format {} over {frames} frames, a frame: \
+         writes {:.2} (render target, copy or resolve destination), unordered access {:.2}; uses noted (after its last \
+         write): shader reads {read:.2} ({read_after:.2}), copy sources {copy:.2} ({copy_after:.2}), other {other:.2} \
+         ({other_after:.2}); readers by program (the layer's copies named), phase, queue, a frame:{}",
+        d.number,
+        d.width,
+        d.height,
+        d.format,
+        d.uses[Kind::Write as usize] as f64 / f,
+        d.uses[Kind::Unordered as usize] as f64 / f,
+        readers_text(&listed(d), frames),
+    )
+}
+
 /// The black box's `twin_readers` (998) for one texture: copies out, shader reads, of them after an
 /// out ×10 a frame, the frames; copy sources, of them after an out, read-only depth binds, other
 /// uses ×10 a frame; unordered access, other writes ×10 a frame, the readers seen, bit 0 a stencil
@@ -366,7 +439,7 @@ fn event(d: &Depth, frames: u64) -> [u64; 4] {
     [
         pack16([x10(d.outs, frames), u(Kind::Read), x10(d.after[Kind::Read as usize], frames), frames]),
         pack16([u(Kind::CopySource), x10(d.after[Kind::CopySource as usize], frames), u(Kind::DepthRead), u(Kind::Other)]),
-        pack16([u(Kind::Unordered), u(Kind::Write), d.readers.len() as u64, u64::from(d.stencil)]),
+        pack16([u(Kind::Unordered), u(Kind::Write), d.readers.len() as u64, u64::from(d.stencil) | u64::from(d.watched) << 1]),
         pack16([d.width, u64::from(d.height), u64::from(d.format), u64::from(d.number)]),
     ]
 }
@@ -420,6 +493,7 @@ pub(crate) fn report() {
                 height: d.height,
                 format: d.format,
                 stencil: d.stencil,
+                watched: d.watched,
                 after_out: d.after_out,
                 ..Depth::default()
             };
@@ -520,6 +594,41 @@ mod tests {
         assert_eq!(l.len(), MOST_READERS);
         assert_eq!(l[0].0.0, MOST_READERS as u64 + 4);
         assert_eq!(readers_text(&[], 1), " none");
+    }
+
+    #[test]
+    fn a_watched_target_counts_its_reads_after_its_last_write_and_names_layer_copies() {
+        let fg = crate::amd_speed::twin_frame::LayerReader::PresentCopy.program();
+        let mut d = Depth { watched: true, width: 3840, height: 2160, format: 24, ..Depth::default() };
+        count(&mut d, Kind::Read, Some((0xaa, 70, false)));
+        count(&mut d, Kind::Write, None);
+        count(&mut d, Kind::Read, Some((0xbb, 70, false)));
+        count(&mut d, Kind::CopySource, Some((fg, 255, false)));
+        // (An unnamed copy source is no reader, as before.)
+        count(&mut d, Kind::CopySource, None);
+        assert!(d.after_out);
+        assert_eq!(d.after[Kind::Read as usize], 1);
+        assert_eq!(d.after[Kind::CopySource as usize], 2);
+        assert_eq!(d.readers[&(0xaa, 70, false)], [1, 0]);
+        assert_eq!(d.readers[&(fg, 255, false)], [1, 1]);
+        assert_eq!(d.readers.len(), 3);
+        let l = line(&d, 1);
+        assert!(l.starts_with("twin readers (p09-a0, CMAC_AMD_W0_COUNTERS) 10-bit target #0 3840x2160 format 24"), "{l}");
+        assert!(l.contains("(layer: the present's copy) phase none graphics 1.00 (1.00 after an out);"), "{l}");
+        assert_eq!(event(&d, 1)[2] & 0xFFFF, 2);
+    }
+
+    #[test]
+    fn off_a_copy_source_is_no_reader_and_a_depth_write_ends_after_out() {
+        let mut d = Depth { after_out: true, ..Depth::default() };
+        count(&mut d, Kind::CopySource, None);
+        assert!(d.readers.is_empty());
+        count(&mut d, Kind::Write, None);
+        assert!(!d.after_out);
+        // (Not watched while off: nothing is added.)
+        watch(0xF00D_0000, 3840, 2160, 24);
+        let guard = DEPTHS.lock().unwrap();
+        assert!(guard.as_ref().is_none_or(|m| !m.contains_key(&0xF00D_0000)));
     }
 
     #[test]

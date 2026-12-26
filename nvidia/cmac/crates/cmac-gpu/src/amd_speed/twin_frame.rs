@@ -302,6 +302,8 @@ pub(crate) fn rt_post_window() {
     if frames == 0 {
         return;
     }
+    // (p09-a0's census tables share the window and its frames.)
+    census::window(frames);
     // (No build call with a slot in the window: no ray tracing then, and no line.)
     if RT_CALLS.get() == 0 {
         return;
@@ -324,6 +326,93 @@ pub(crate) fn rt_post_report(frames: f64) {
 
 // p02-a2 (+ p03-a1's wait columns): the static RGA table next to the card times, `rga`.
 pub(crate) mod rga;
+
+// p09-a0: the W0 census (clears, targets made, the depth copy's grid, phase words), `census`.
+pub(crate) mod census;
+
+// p09-a0: the twin readers named, the layer's own readers among them.
+//
+// `crate::twinreaders` names a shader read by its program; the layer's own copies of a counted
+// texture (the frame generation inputs' copy that GDFG and DLSS FG read, the HUD-less copy, the
+// present's copy) were copy sources with no name. With `CMAC_AMD_W0_COUNTERS` on as well, they are
+// named readers ([`LayerReader`]), and a big 10-bit colour target (p04-a6's dithered target) is
+// counted beside the depth textures ([`ten_bit`], `crate::twinreaders::watch`), its reads after its
+// last write being the readers of its bytes. Counters only: nothing the card draws changes.
+
+/// A reader of the layer's own (its "program" in `crate::twinreaders`: [`LAYER_PROGRAM`] | the
+/// reader).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LayerReader {
+    /// The frame's depth and motion vectors copied for frame generation (`crate::dlssfg`'s
+    /// `dispatched`; GDFG and DLSS FG read the copies, as Streamline's and XeSS's do).
+    FrameGenInputs = 1,
+    /// The colour without the interface copied for frame generation (`crate::hudless`).
+    Hudless = 2,
+    /// The present's copy of the title's picture into the back buffer (`crate::host`), which frame
+    /// generation then reads.
+    PresentCopy = 3,
+}
+
+/// The "program" of a layer reader in `crate::twinreaders`' readers (no translation hash has it).
+pub(crate) const LAYER_PROGRAM: u64 = 0xFFFF_FFFF_FFFF_FF00;
+
+impl LayerReader {
+    pub(crate) const fn program(self) -> u64 {
+        LAYER_PROGRAM | self as u64
+    }
+}
+
+/// A reader's name, for a layer reader's "program" alone.
+pub(crate) const fn layer_name(program: u64) -> Option<&'static str> {
+    const FG: u64 = LayerReader::FrameGenInputs.program();
+    const HUDLESS: u64 = LayerReader::Hudless.program();
+    const PRESENT: u64 = LayerReader::PresentCopy.program();
+    match program {
+        FG => Some("(layer: frame generation inputs, GDFG / DLSS FG)"),
+        HUDLESS => Some("(layer: frame generation HUD-less copy)"),
+        PRESENT => Some("(layer: the present's copy)"),
+        _ => None,
+    }
+}
+
+thread_local! {
+    static LAYER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// While it lives, copy sources noted on this thread are the layer reader's.
+pub(crate) struct LayerReading(u64);
+
+impl Drop for LayerReading {
+    fn drop(&mut self) {
+        LAYER.set(self.0);
+    }
+}
+
+/// The layer reader's guard around its `crate::list::uses` (`crate::dlssfg`): none while off.
+pub(crate) fn layer_reading(r: LayerReader) -> Option<LayerReading> {
+    (super::w0::on() && crate::twinreaders::on()).then(|| LayerReading(LAYER.replace(r.program())))
+}
+
+/// The layer reader on this thread (0 none). Off it is always 0.
+#[inline]
+pub(crate) fn layer_now() -> u64 {
+    LAYER.get()
+}
+
+/// A layer copy out of host texture `texture` (its pointer) that passes no `crate::list::uses`
+/// (`crate::hudless`, the present's copy): noted as the reader's copy source. Off: one load.
+#[allow(dead_code)] // (called once the registry applies the hudless.rs and host.rs hooks)
+pub(crate) fn layer_read(texture: usize, r: LayerReader) {
+    if let Some(_named) = layer_reading(r) {
+        const COPY_SOURCE: u32 = 0x800;
+        crate::twinreaders::used(texture, COPY_SOURCE);
+    }
+}
+
+/// Whether a format is one of the 10-bit colour formats (R10G10B10A2 typeless, unorm, uint).
+pub(crate) const fn ten_bit(format: u32) -> bool {
+    matches!(format, 23..=25)
+}
 
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
 /// `CMAC_AMD_W0_COUNTERS` on an AMD card, p02-a2's RGA line next to the window's rows (only read).
@@ -460,6 +549,22 @@ mod tests {
         assert!(l.contains("over 3 frames, a frame: on compaction results 10.00, empty-posts 20.00, slots 30.00"), "{l}");
         assert_eq!(rt_post_words(30, 60, 20, 5, 3.0), [30, 60, 5 << 32 | 20, 3]);
         assert!(crate::amd_speed::plan_code(RT_POST_EVENT));
+    }
+
+    #[test]
+    fn off_the_layer_readers_are_not_named() {
+        // (CMAC_AMD_W0_COUNTERS and CMAC_TWIN_READERS are never set in the tests.)
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                assert!(layer_reading(LayerReader::FrameGenInputs).is_none());
+                layer_read(0xBEEF_0000, LayerReader::PresentCopy);
+                assert_eq!(layer_now(), 0);
+            });
+        }
+        assert_eq!(layer_name(LayerReader::Hudless.program()), Some("(layer: frame generation HUD-less copy)"));
+        assert_eq!(layer_name(0xec98_2aaa_dc62_3a49), None);
+        assert_eq!(layer_name(0), None);
+        assert!(ten_bit(24) && ten_bit(23) && !ten_bit(26) && !ten_bit(10));
     }
 
     #[test]
