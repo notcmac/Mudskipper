@@ -18,6 +18,10 @@
 //!   write-watch journal unlocked. aux = 0; p = [view refreshes, microseconds waited for the
 //!   journal's write lock, microseconds of guarding no longer under it, pages guarded]. Recorded
 //!   once a second at most while refreshes come; logged at powers of two of those seconds.
+//! - 845 `amd.wc_heap` (sc-streaming-10): one second of the warm write-combined heap. aux = 0;
+//!   p = [commits | allocations already committed << 32 (`pack_u32x2`), commit µs | decommit µs
+//!   << 32, decommits, warm bytes]. Recorded once a second at most while the title allocates
+//!   from or frees to the heap; logged at powers of two of those seconds.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -316,6 +320,86 @@ pub(crate) fn view_refresh(wait: std::time::Duration, guarding: std::time::Durat
             seconds,
             "write-watch journal lock wait {wait_ms:.3} ms, view refreshes {refreshes} (guarding {guard_ms:.3} ms \
              outside the lock, pages {pages}; over {:.1} s; CMAC_AMD_WATCH_VIEW_UNLOCKED, said at powers of two)",
+            (now - since) as f64 / 1000.0
+        );
+    }
+}
+
+/// sc-streaming-10's black-box code: `amd.wc_heap`.
+pub const WC_HEAP_CODE: u16 = 845;
+
+/// sc-streaming-10 (2026-12-26): `CMAC_AMD_WC_WARM` on an AMD card keeps the title's
+/// write-combined heap warm (`crate::wcdemand`): a bitmap of the pages it committed lets an
+/// allocation whose pages are all committed skip `VirtualAlloc`, and the pages a free gives back
+/// stay committed in a queue of at most [`crate::wcdemand::WARM_BUDGET`] bytes (256 MiB), the
+/// oldest decommitted first and only where no live allocation reaches. Only commits and
+/// decommits move: no allocation's address, size or bytes the title writes change, the title
+/// relies on no allocation being cleared (the module's own reading), and a freed range staying
+/// readable is what the console does, so the picture does not change. Off by default and on
+/// every other card: each allocation commits and each free decommits, as before.
+pub static WC_WARM: super::Switch = super::Switch::new("CMAC_AMD_WC_WARM");
+
+/// What one second of the warm heap did (`crate::wcdemand`, with [`WC_WARM`] on).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WcSecond {
+    /// `VirtualAlloc` calls made, and allocations whose pages were all committed (none made).
+    pub commits: u64,
+    pub skipped: u64,
+    /// `VirtualFree` calls made by the warm queue, and the nanoseconds in each kind.
+    pub decommits: u64,
+    pub commit_ns: u64,
+    pub decommit_ns: u64,
+    /// Bytes in the warm queue now (an upper bound: a range reused since is still counted).
+    pub warm: u64,
+}
+
+/// The current second of the warm heap, and the seconds reported.
+static WC_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+static WC_SECONDS: AtomicU64 = AtomicU64::new(0);
+
+/// With [`WC_WARM`] on, from the heap's commit or free (under its live allocations' lock), with
+/// `take` the counts of the second so far (it is called, and the counts reset, only when the
+/// second is over). Once a second at most, a black-box event (code 845 `amd.wc_heap`, aux 0,
+/// p = [commits | skipped << 32, commit µs | decommit µs << 32, decommits, warm bytes]) and, at
+/// the first second and each power of two of them, the log line "wc heap: commits N (ms),
+/// decommits M (ms), warm MB".
+pub(crate) fn wc_heap_second(take: impl FnOnce() -> WcSecond) {
+    let now = view_clock();
+    let since = WC_SINCE_MS.load(Relaxed);
+    if since == 0 {
+        let _ = WC_SINCE_MS.compare_exchange(0, now, Relaxed, Relaxed);
+        return;
+    }
+    if !second_over(since, now) || WC_SINCE_MS.compare_exchange(since, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let s = take();
+    let seconds = WC_SECONDS.fetch_add(1, Relaxed) + 1;
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    super::event(
+        WC_HEAP_CODE,
+        0,
+        [
+            pack(s.commits, s.skipped),
+            pack(s.commit_ns / 1000, s.decommit_ns / 1000),
+            s.decommits,
+            s.warm,
+        ],
+    );
+    if seconds.is_power_of_two() {
+        let (commit_ms, decommit_ms) = (s.commit_ns as f64 / 1e6, s.decommit_ns as f64 / 1e6);
+        tracing::info!(
+            commits = s.commits,
+            skipped = s.skipped,
+            decommits = s.decommits,
+            warm = s.warm,
+            seconds,
+            "wc heap: commits {} ({commit_ms:.3} ms), decommits {} ({decommit_ms:.3} ms), warm {} MB \
+             (allocations already committed {}; over {:.1} s; CMAC_AMD_WC_WARM, said at powers of two)",
+            s.commits,
+            s.decommits,
+            s.warm >> 20,
+            s.skipped,
             (now - since) as f64 / 1000.0
         );
     }
