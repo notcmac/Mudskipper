@@ -1490,7 +1490,7 @@ impl Read {
     pub(crate) fn out_skip_entries(&mut self, list: &HostList) -> Vec<crate::amd_speed::twin_frame::out_skip::Late> {
         let at = list as *const HostList as usize;
         let mut late = Vec::new();
-        let kept: Vec<(usize, [u32; 2])> = self.out_skip.drain(..).collect();
+        let kept: Vec<(usize, [u32; 2])> = std::mem::take(&mut self.out_skip);
         for (i, layout) in kept {
             let t = &self.textures[i];
             let copy = &self.copies[self.says[i].0];
