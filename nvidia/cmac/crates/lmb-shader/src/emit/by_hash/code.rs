@@ -2256,5 +2256,44 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x7E1A_671D, // v_sqrt_f32 v13, v29
         ],
     },
+    // (2026-12-26, from Yotikz `2759c07`, with its comment.)
+    // The first pass over the opaque surfaces' reflections (CS_SpatialFilter): small bright and
+    // dark squares on rough ground, in places.
+    //
+    // The rays are cast for one drawn pixel in four, and this pass gives each cell of 2 x 2
+    // drawn pixels one value, the mean of the rays of 2 to s0 cells around it, more of them the
+    // rougher the surface (v_fma v, s0 - 2, roughness, 2.0). Cells that show another surface, and
+    // rays that say little of this one, weigh nothing. Where that leaves one ray, and it met
+    // something bright, the whole cell shows it: a square of 2 x 2 drawn pixels, which the
+    // upscaler makes 4 or 5 of the screen's wide (seen in play at 1120x624 to 2560x1440).
+    //
+    // Twice the rays here: the same product and sum with the result doubled (the instruction's
+    // own output modifier). The places the loop looks at follow from the count (a Hammersley
+    // sequence over it), so all of them stay spread over the same disc. The two programs took
+    // 0.029 and 0.011 ms a frame in town (an RTX 4060, 2026-12-24).
+    // CS_SpatialFilter_Std_be0b86ce (63381c3250b287fa):
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x6e8,
+        to: 0x6f0,
+        every_host: true,
+        words: &[
+            0xD54B_0029, // v_fma_f32 v41, v41, v31, 2.0 mul:2
+            0x0BD2_3F29,
+        ],
+    },
+    // CS_SpatialFilter_be0b86ce (ff6fdf23ce0b9048):
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x264c,
+        to: 0x2654,
+        every_host: true,
+        words: &[
+            0xD54B_0012, // v_fma_f32 v18, v23, v18, 2.0 mul:2
+            0x0BD2_2517,
+        ],
+    },
 ]
 }

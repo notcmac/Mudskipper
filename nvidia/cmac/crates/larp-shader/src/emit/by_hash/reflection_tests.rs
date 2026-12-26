@@ -49,7 +49,7 @@ fn reflection_rules_match_only_the_stored_code_and_key_their_lds() {
         let mut occupied = vec![false; len];
         let mut expected = Feed(blake3::Hasher::new());
         // cmac-key:sibling-begin
-        let count = count + usize::from(fnv == ALPHA); // (`GLASS_SPREAD`)
+        let count = count + usize::from(matches!(fnv, ALPHA | STD | FULL)); // (`GLASS_SPREAD`, `TWICE_THE_RAYS`)
         // cmac-key:sibling-end
         assert_eq!(code_rules_for(len, fnv).count(), count);
         // The head and the loop have unused words padded with s_nop. Every
@@ -205,6 +205,22 @@ fn the_glass_keeps_a_floor_under_its_spread() {
     );
 }
 
+/// The count of neighbours the first pass over the opaque reflections averages, as (program, place).
+const TWICE_THE_RAYS: [(u64, usize); 2] = [(STD, 0x6e8), (FULL, 0x264c)];
+
+/// Only the count changes, to twice itself: the output modifier (bits 27 and 28 of the second word)
+/// is all that sets the instruction apart from the title's `s0 - 2, roughness, 2.0`.
+#[test]
+fn the_first_pass_over_the_reflections_averages_twice_the_rays() {
+    for (fnv, at) in TWICE_THE_RAYS {
+        let rule = code_rules_for(length(fnv), fnv).find(|r| r.from == at).unwrap();
+        assert_eq!((rule.to - rule.from, rule.words.len()), (8, 2));
+        assert_eq!(rule.words[0] >> 16, 0xD54B, "v_fma_f32, no clamp");
+        assert_eq!(rule.words[1] >> 27 & 3, 1, "times two");
+        assert_eq!(rule.words[1] >> 18 & 0x1ff, 0xf4, "plus 2.0");
+    }
+}
+
 // cmac-key:sibling-end
 /// The positions start behind the colours of entries 0..255 (three dwords each from
 /// byte 260, which the rules leave where they are) and end inside the program's LDS.
@@ -255,6 +271,9 @@ fn rule_words(fnv: u64) -> Vec<u32> {
 fn tile_rules(fnv: u64) -> Vec<(usize, Vec<String>)> {
     code_rules_for(length(fnv), fnv)
         .filter(|r| !of_the_stores(r.words))
+        // cmac-key:sibling-begin
+        .filter(|r| !TWICE_THE_RAYS.contains(&(fnv, r.from)))
+        // cmac-key:sibling-end
         .map(|r| (r.from, text_at(r.from, r.words)))
         .collect()
 }
