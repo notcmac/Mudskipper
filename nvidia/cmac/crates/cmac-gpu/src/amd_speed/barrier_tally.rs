@@ -25,8 +25,12 @@
 //!
 //! sc-gpu-18 ([`twin_narrow`], `CMAC_AMD_TWIN_GLOBAL_NARROW`): the twin global narrowed from any
 //! access to the twin's own accesses; the black box's `twin_global_narrow` (795).
+//!
+//! sc-barriers-10 ([`shards`], `CMAC_AMD_COUNTER_SHARDS`): the tally's counters and the draw and
+//! dispatch counts kept per thread, summed at each read; the black box's `counter_shards` (796).
 
 pub mod class;
+pub mod shards;
 pub mod twin_narrow;
 
 use super::w0::{self, Counter};
@@ -144,6 +148,7 @@ impl Counts {
 /// the event. Nothing while the counters are off.
 pub(crate) fn window(frames: u64) {
     twin_narrow::window(frames);
+    shards::window(frames);
     if !on() {
         return;
     }
