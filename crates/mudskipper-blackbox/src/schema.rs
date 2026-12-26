@@ -4710,6 +4710,14 @@ event_kinds! {
     /// loops (each once), `moves` their moves (one a loop of a nest), the knob word. Every read is
     /// kept, once, before its loop.
     TuneViewReads = 988, "tune_view_reads", ["program", "reads", "moves", "knobs"];
+    /// Cut plan PO-K8 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD cards with
+    /// a `CMAC_TUNE_FORCE` entry of the place knob's atomic merge, knob word bit 2 with place's
+    /// bits): once a forced program's sibling runs, what its translation did to its splat's
+    /// no-return atomics (`cmac_shader::emit::tune_atomic_merge_note`): `pairs` pairs of sites (a
+    /// texel's and its right-hand neighbour's) merged across neighbouring lanes where their
+    /// addresses meet, `reads` the cross-lane reads made for them, the knob word (each pair covers
+    /// two sites). Every site is kept; the memory written is the same.
+    TuneAtomicMerge = 995, "tune_atomic_merge", ["program", "pairs", "reads", "knobs"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1

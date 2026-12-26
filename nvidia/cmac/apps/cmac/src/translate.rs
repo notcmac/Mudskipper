@@ -665,6 +665,10 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
                 if let Some(n) = emit::tune_view_read_note(f.program) {
                     println!("view reads   {hash}: {} shader-resource texel reads moved out of loops ({} moves)", n.reads, n.moves);
                 }
+                // (2026-12-25, the cut plan's PO-K8: place's atomic merge, the splat atomics it pairs.)
+                if let Some(n) = emit::tune_atomic_merge_note(f.program) {
+                    println!("atomic merge {hash}: {} pairs of atomic sites merge across lanes ({} sites, {} cross-lane reads)", n.pairs, n.sites, n.reads);
+                }
             }
             Ok(_) => t.fail("--save: a tuned sibling not written".into(), example),
             Err(why) => t.fail(format!("forced tuned sibling not made: {why}"), example),
