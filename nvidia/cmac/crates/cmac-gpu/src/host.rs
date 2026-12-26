@@ -2062,9 +2062,14 @@ fn should_sweep_before_submit(behind: bool, now: u64, last_swept: u64) -> bool {
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 fn sweep() {
+    // sc-barriers-08: the sweep's sub-steps timed (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+    use crate::amd_speed::pieces_host::sweep_split::{Split, Step};
+    let mut split = Split::start();
     tick();
+    split.mark(Step::Tick);
     // Staged views, every few frames (`crate::descriptor::stage`).
     crate::descriptor::stage::sweep();
+    split.mark(Step::StageSweep);
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
@@ -2075,30 +2080,46 @@ fn sweep() {
     {
         return;
     }
+    split.body();
     crate::pipeline::save_lists_soon();
+    split.mark(Step::SaveLists);
     crate::commit::sample();
+    split.mark(Step::CommitSample);
     crate::shadow::let_go_idle();
+    split.mark(Step::ShadowLetGo);
     // Idle copy slabs (`crate::ownedslab`; vodka 0.8.1 f6426ea).
     crate::ownedslab::sweep();
+    split.mark(Step::OwnedSlab);
     // What is made ahead of need (`crate::madeahead`; LARP More Better v0.8.1, GPL-3.0-or-later,
     // 82a3657: its `copyslab::warm()` here; 2026-12-22).
     crate::madeahead::second();
+    split.mark(Step::MadeAhead);
     // The ray tracing builds' spare temporaries, let go of under pressure (vodka 0.8.1,
     // skuza-oss/vodka, GPL-3.0-or-later, 82200c5; `CMAC_RT_TRANSIENT_POOL`, 2026-12-20).
     crate::rt::trim_transients();
+    split.mark(Step::RtTrim);
     // The card's idle spare heap of buffers, on a card under 10 GiB at the
     // target (`CMAC_SPARE_TRIM`; from vodka (skuza-oss/vodka,
     // GPL-3.0-or-later) 4880fc4, 2026-12-10).
     crate::heaps::trim_idle_card_spare();
+    split.mark(Step::SpareTrim);
     crate::commit::valve();
+    split.mark(Step::CommitValve);
     crate::resource::sweep_placed();
+    split.mark(Step::SweepPlaced);
     crate::texevents::prune_stale(crate::frame::current());
+    split.mark(Step::TexPrune);
     crate::watch::prune_journal();
+    split.mark(Step::WatchPrune);
     let finished = finished();
     crate::mips::readpool::trim_idle();
+    split.mark(Step::ReadPool);
     crate::shadow::trim_uploads(finished, now);
+    split.mark(Step::ShadowTrim);
     crate::heapfeed::trim_uploads(finished, now);
+    split.mark(Step::HeapfeedTrim);
     crate::releases::report(now);
+    split.mark(Step::ReleasesReport);
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -3725,6 +3746,7 @@ fn card_clock_line(frames: f64, ms: f64, draws: f64) -> Option<f64> {
     let ready = CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed));
     crate::rev4::second(frames, ms, draws, ready.then_some(figures));
     if !ready {
+        crate::amd_speed::pieces_host::card_clock_off::second(frames);
         return None;
     }
     let busy = if ms > 0.0 { (100.0 * (1.0 - figures[0] / ms)).clamp(0.0, 100.0) } else { 0.0 };
@@ -3767,7 +3789,7 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
 fn busy_text(busy: Option<f64>) -> String {
     match busy {
         Some(busy) => format!("the card about {busy:.0}% busy"),
-        None => "the card's busy share unknown (no card clock)".to_owned(),
+        None => crate::amd_speed::pieces_host::card_clock_off::busy_unknown().to_owned(),
     }
 }
 
@@ -5590,6 +5612,8 @@ fn create() -> windows::core::Result<Host> {
         // before the passes are first read: logged here, with a warning where they were not.
         let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // sc-barriers-20: nothing unless AMD and CMAC_AMD_CACHE_NOSYNC (cache_async::on_host).
+        crate::amd_speed::cache_async::on_host(is_amd);
         // 2026-12-23. The learning parts (`crate::new_work`): resolved with the vendor, before any
         // translation is keyed. On another card than AMD's with nothing given, all off as before.
         crate::new_work::resolve_at_host(is_amd);
@@ -5629,6 +5653,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
         // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
         crate::blackbox::scalar_reads_start(is_amd);
+        // 2026-12-26 (the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`): 39f0's loop bound
+        // read through the first lane, logged and put in the black box (event 721).
+        crate::amd_speed::translator_tune::start(is_amd);
         // 2026-12-25 (the cut plan's X15). An AMD card: group memory nothing reads dropped by
         // program (`CMAC_AMD_DEAD_LDS`, off unless the switch names programs), logged per program.
         crate::blackbox::dead_lds_start(is_amd);
@@ -7249,7 +7276,7 @@ fn record_twin_copy(
     // SAFETY: an open list and live resources; the buffer was made as big
     // as these footprints, and rests in the common state between copies.
     unsafe {
-        list.ResourceBarrier(&[transition(through, common, dest)]);
+        crate::amd_speed::barrier_tally::twin_batch::put_now(list, transition(through, common, dest));
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
             list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None);
@@ -7259,7 +7286,7 @@ fn record_twin_copy(
             let index = first_to + i as u32;
             list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
         }
-        list.ResourceBarrier(&[transition(through, source, common)]);
+        crate::amd_speed::barrier_tally::twin_batch::put(list, transition(through, source, common));
     }
 }
 
@@ -12531,6 +12558,10 @@ impl Host {
     fn card_clock(&self) -> Option<&'static CardClock> {
         static CLOCK: OnceLock<CardClock> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
+        // sc-barriers-21: the clock left out (`CMAC_AMD_CARD_CLOCK_OFF` on AMD only): no threads, no marks.
+        if crate::amd_speed::pieces_host::card_clock_off::off() {
+            return None;
+        }
         let clock = CLOCK.get_or_init(|| CardClock {
             host: self.fences.clone(),
             state: Mutex::new(ClockState::new()),
@@ -12945,7 +12976,11 @@ impl Host {
             None => self.closed_list(crate::allocators::COPY)?,
         };
         match crate::submitzones::host(|| crate::allocators::open(crate::allocators::COPY, &list)) {
-            Ok(lease) => Some((lease, list)),
+            Ok(lease) => {
+                // (p14-a1 counter: the copy list's start timestamp; AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+                crate::amd_speed::submission::syncs::copy_begin(&self.device, &self.copy_queue, &list);
+                Some((lease, list))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "copy queue: no list");
                 None
@@ -13054,6 +13089,7 @@ impl Host {
                             }
                             emit_run(&list, r_idx, &mut local);
                         }
+                        crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                         list.Close()?;
                         crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                         self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -13087,6 +13123,7 @@ impl Host {
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     emit_run(&list, r_idx, &mut local);
+                    crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                     list.Close()?;
                     crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                     self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -13152,6 +13189,7 @@ impl Host {
         // SAFETY: an open copy list on its own lease, kept below.
         let sent = unsafe {
             crate::submitzones::host(|| -> windows::core::Result<()> {
+                crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                 list.Close()?;
                 crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                 self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -13477,6 +13515,8 @@ impl Host {
             return;
         }
         let _zone = cmac_tracy::zone!("mips: the handles' copies");
+        // The speed plan's list counters (p15-a1): a clock only with CMAC_AMD_W0_COUNTERS on an AMD card.
+        let w0_list = crate::amd_speed::mips::list_began();
         struct Seen {
             hosted: std::sync::Arc<Hosted>,
             texture: ID3D12Resource,
@@ -13592,7 +13632,8 @@ impl Host {
         let waves = mips_waves();
         // 2026-12-15: no grouping without the per-span retirement policy.
         // One operation per wave remains a strict opt-out.
-        let grouped = waves && crate::rev7::stream() && crate::rev5::stream();
+        // p15-a3: CMAC_AMD_DETILE_GROUP groups the card's pieces without the trial bundles.
+        let grouped = waves && ((crate::rev7::stream() && crate::rev5::stream()) || crate::detile_gpu::grouping_alone());
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
         // subresources inside them.
@@ -13808,6 +13849,7 @@ impl Host {
             crate::foldsends::mips_sent(*handle);
         }
         keep_small(number, (lease, list), Vec::new());
+        crate::amd_speed::mips::list_sent(number, w0_list, &ops, resolved.len());
         // Until this submission has finished (it is counted started).
         retire_unique_upload_buffers(buffers);
         // The GPU detiles' scratch outputs, each arena once: the hold beside
@@ -13816,7 +13858,8 @@ impl Host {
         // GPL-3.0-or-later; 2026-12-11).
         // 2026-12-15: each streaming range has its own owner. Even if two
         // ranges share a resource, neither may be recycled before this fence.
-        if crate::rev5::stream() {
+        // p15-a3: each piece's range retired with this submission whenever the ranges order is on.
+        if crate::rev5::stream() || crate::detile_gpu::grouping_alone() {
             if !gpu_holds.is_empty() {
                 retire(gpu_holds);
             }
@@ -13879,6 +13922,9 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 crate::barriers::record_textures(&list, &to_copy);
+                if crate::amd_speed::texture_upload::split_on() {
+                    crate::cardzones::layer_mark(&list, crate::amd_speed::texture_upload::OBJECT_COPY_ROW);
+                }
                 for u in &uploads {
                     for &(subresource, footprint) in &u.copies {
                         let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -13893,6 +13939,9 @@ impl Host {
                         };
                         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                     }
+                }
+                if crate::amd_speed::texture_upload::split_on() {
+                    crate::cardzones::layer_mark(&list, crate::amd_speed::texture_upload::OBJECT_BACK_ROW);
                 }
                 crate::barriers::record_textures(&list, &back);
                 // 2026-12-22, from vodka v0.9.0 (`Host::object_send`, 74d9a04). A
@@ -15541,6 +15590,8 @@ impl Host {
         // SAFETY: our queue and its fence.
         self.with_queue(queue, |q| unsafe { q.Signal(&self.fences[queue], value) })?;
         self.signalled[queue].store(value, Ordering::Release);
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::host_signal(queue);
         crate::blackbox::shape::signalled(queue, value);
         Ok(value)
     }
@@ -15554,6 +15605,7 @@ impl Host {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
             crate::cardzones::calling(lists);
+            let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
             return;
         }
@@ -15562,6 +15614,7 @@ impl Host {
             crate::blackbox::shape::called(queue);
             // (With `CMAC_CARD_TIMES`, the list that begins a call; lane idle2-copy, 2026-12-23.)
             crate::cardzones::calling(call);
+            let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
         });
     }
@@ -16432,8 +16485,12 @@ impl Host {
     /// immediately when no flights are in the air, or after [`SWEEP_SETTLE_MS`]
     /// while flights stay in the air.
     fn sweep(&self, late: bool) {
+        // sc-barriers-08: the sweep's sub-steps timed (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+        let mut split = crate::amd_speed::pieces_host::sweep_split::Split::start();
         release_early(self);
+        split.mark(crate::amd_speed::pieces_host::sweep_split::Step::ReleaseEarly);
         tick();
+        split.mark(crate::amd_speed::pieces_host::sweep_split::Step::Tick);
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the
@@ -16639,6 +16696,11 @@ impl Host {
                 }
             }
         }
+        // sc-cpu-01 (`CMAC_AMD_TILES_FIRST`, AMD only): the new tile mappings go now, before any
+        // list is held, so their send splits nothing off (`foldsends::n::FLUSH_TILES`); unmaps stay.
+        if crate::amd_speed::pieces_host::tiles_first::send_first(self, folding) {
+            self.copies_behind_tiles();
+        }
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
@@ -16832,13 +16894,18 @@ impl Host {
                 firsts.push(first);
             }
             let repeat = list.repeat();
-            if repeat.again
-                && repeat.syncs
+            let syncs = repeat.again && repeat.syncs;
+            // (p11-s4 / F0149, CMAC_AMD_FOLD_BARRIER_LISTS on AMD only: the wait goes at the start of the prelude.)
+            let fold_sync = crate::amd_speed::submission::fold_lists::sync_on_prelude(syncs);
+            let folded = if fold_sync { list.prelude(&mut noted, true) } else { None };
+            if syncs
+                && folded.is_none()
                 && let Some(sync) = self.sync_list(this_submission)
             {
                 lists.push(Some(sync));
             }
-            if let Some(prelude) = list.prelude(&mut noted) {
+            let prelude = if fold_sync { folded } else { list.prelude(&mut noted, false) };
+            if let Some(prelude) = prelude {
                 lists.push(Some(prelude));
             }
             crate::cardzones::layers_before(i, queue);
@@ -17884,6 +17951,10 @@ impl HostList {
     /// What the close of a title recording records, whether or not another one
     /// goes on in the list ([`carrying`]).
     fn prepare_close(&self) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): what is still held is recorded at the close.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
+            self.twin_in_late(due);
+        }
         crate::query::close(self);
         self.card_budget_out();
         // The fills held for the close (`crate::fillclose`), on the thread
@@ -17904,6 +17975,10 @@ impl HostList {
 
     /// The native close, behind [`HostList::prepare_close`].
     fn close_native(&self) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a carried list closed by `close_left_open` too.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
+            self.twin_in_late(due);
+        }
         crate::cardzones::close(self);
         // (The self-tuning duel's and listing's pairs into their read-back; one load with none.)
         crate::cardzones::duel::close(self);
@@ -17956,6 +18031,8 @@ impl HostList {
         self.deferred().budget_unordered = false;
         // (L-K6 (a): a new recording has no copy out of a twin yet.)
         self.twin_marks.clear();
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
+        crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18156,6 +18233,11 @@ impl HostList {
     /// first ([`Named::last`]).
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn uses(&self, resource: crate::object::This, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> bool {
+        // p04-a1 + p09-a4(ii) (`CMAC_AMD_TWIN_IN_SKIP`, `CMAC_AMD_SHADOW_TWIN_SKIP`, AMD): a held copy
+        // into the depth texture's twin recorded ahead of the use; off, nothing held.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_use_as(self as *const Self as usize, copy.texture.as_raw() as usize, wanted) {
+            self.twin_in_late(due);
+        }
         copy.note_drawn();
         // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
         // twin was copied out into it. One byte load with the switch off.)
@@ -18430,8 +18512,7 @@ impl HostList {
             from
         };
         let barrier = transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32));
-        // SAFETY: an open list and a live texture.
-        unsafe { self.list.ResourceBarrier(&[barrier]) };
+        crate::amd_speed::barrier_tally::twin_batch::put(&self.list, barrier);
     }
 
     /// Before the close: every texture of the layer's own the list has out
@@ -18547,6 +18628,12 @@ impl HostList {
                 return true;
             }
         }
+        // sc-gpu-20, `CMAC_AMD_TWIN_BARRIER_BATCH` (AMD): a stencil twin's adjacent transitions in one call each
+        // side of the copies; not with `CMAC_CUT_DIAG`, whose read-back copies the through buffer in between.
+        let _batch = crate::amd_speed::barrier_tally::twin_batch::open(
+            &self.list,
+            twin.through.is_some() && !drawn && !crate::cutdiag::on(),
+        );
         if !drawn {
             self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
             record_twin_copy(&self.list, depth, twin, sub, colour);
@@ -18585,7 +18672,19 @@ impl HostList {
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): the copy in held until a use; off, false.
+        if crate::amd_speed::twin_frame::twin_skip::defer(self as *const Self as usize, depth, twin, sub) {
+            return;
+        }
         if self.twin_copy(depth, twin, sub, true, false) {
+            #[cfg(feature = "diagnostics")]
+            crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
+        }
+    }
+
+    /// p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`): a held copy in, recorded now (`crate::amd_speed::twin_frame::twin_skip`).
+    pub(crate) fn twin_in_late(&self, due: crate::amd_speed::twin_frame::twin_skip::Due) {
+        if self.twin_copy(&due.depth, &due.twin, due.sub, true, false) {
             #[cfg(feature = "diagnostics")]
             crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
         }
@@ -18608,6 +18707,13 @@ impl HostList {
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a window with no use of the depth texture leaves the
+        // pair out; else a held copy in is recorded first. Off: nothing held, `(false, None)`.
+        match crate::amd_speed::twin_frame::twin_skip::at_out(self as *const Self as usize, twin, sub) {
+            (true, _) => return,
+            (false, Some(due)) => self.twin_in_late(due),
+            (false, None) => {}
+        }
         const UNORDERED_ACCESS: u32 = 0x8;
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
         let drawn = twin.through.is_some()
@@ -18628,18 +18734,28 @@ impl HostList {
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);
-            self.own_use(plane, PIXEL_SHADER_RESOURCE);
-            if drawn {
-                self.own_use(&twin.colour, PIXEL_SHADER_RESOURCE);
+            // (sc-gpu-20, `CMAC_AMD_TWIN_BARRIER_BATCH` (AMD): each pair of own_use transitions in
+            // one call; the enhanced depth barriers stay apart.)
+            {
+                let _batch = crate::amd_speed::barrier_tally::twin_batch::open(&self.list, drawn);
+                self.own_use(plane, PIXEL_SHADER_RESOURCE);
+                if drawn {
+                    self.own_use(&twin.colour, PIXEL_SHADER_RESOURCE);
+                }
             }
             record_plane_pass(&self.list, &depth.texture, &plane.texture, drawn.then_some(&twin.colour.texture));
-            self.own_use(plane, UNORDERED_ACCESS);
-            if drawn {
-                self.own_use(&twin.colour, UNORDERED_ACCESS);
+            {
+                let _batch = crate::amd_speed::barrier_tally::twin_batch::open(&self.list, drawn);
+                self.own_use(plane, UNORDERED_ACCESS);
+                if drawn {
+                    self.own_use(&twin.colour, UNORDERED_ACCESS);
+                }
             }
             crate::barriers::record_textures(&self.list, &[back]);
         });
         self.pass_state.store(true, Ordering::Relaxed);
+        // (p08-s2's count: the pass set targets of ours on the title's list; nothing while CMAC_AMD_W0_COUNTERS is off.)
+        crate::amd_speed::draw_indirect::own_targets_set();
     }
 
     /// Before a draw or dispatch sets anything on the list: whether the
@@ -18653,7 +18769,7 @@ impl HostList {
     /// At submission: the list that runs just before this one with the
     /// fills done on the card ([`fill_late`]), if it has any. What it
     /// reads goes into `noted`.
-    fn prelude(&self, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
+    fn prelude(&self, noted: &mut PreludeNotes, sync_first: bool) -> Option<ID3D12CommandList> {
         let _zone = cmac_tracy::zone!("list prelude");
         let fills = std::mem::take(&mut *self.card_fills.lock().unwrap_or_else(|e| e.into_inner()));
         noted.read.extend(fills.iter().map(|(_, _, shadow, _, _)| std::sync::Arc::as_ptr(shadow) as usize));
@@ -18669,6 +18785,10 @@ impl HostList {
         let recorded = unsafe {
             self.open_side(LEASE_PRELUDE, list).and_then(|()| {
                 crate::cardzones::layer(list, false, "layer: preludes");
+                // (p11-s4 / F0149: the title's wait for earlier work, ahead of the prelude's own barriers.)
+                if sync_first {
+                    crate::amd_speed::submission::fold_lists::record_sync(list);
+                }
                 // Behind what the flights' shaders wrote to the copies,
                 // into the scratch (a GPU upload heap's buffer, in the
                 // common state, taken to the copy state by the copy),
@@ -18786,16 +18906,19 @@ impl HostList {
         } else {
             std::borrow::Cow::Borrowed(name)
         };
-        crate::pix::with_utf16_nul(&text, |wide| {
-            // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
-            unsafe {
-                self.list.SetMarker(
-                    crate::pix::METADATA_UNICODE,
-                    Some(wide.as_ptr().cast()),
-                    (wide.len() * 2) as u32,
-                );
-            }
-        });
+        // (sc-everything-16, `CMAC_AMD_RGP_MARKS` (AMD): the marker as ANSI for RGP; off, as before.)
+        if !crate::amd_speed::shader_replace::rgp_marks::title_to_host(&self.list, false, &text) {
+            crate::pix::with_utf16_nul(&text, |wide| {
+                // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
+                unsafe {
+                    self.list.SetMarker(
+                        crate::pix::METADATA_UNICODE,
+                        Some(wide.as_ptr().cast()),
+                        (wide.len() * 2) as u32,
+                    );
+                }
+            });
+        }
         if let Some(mut notes) = notes {
             notes.push((text.into_owned(), None));
         }
@@ -18803,16 +18926,19 @@ impl HostList {
 
     /// Records a title PIX `BeginEvent` with UTF-16LE NUL-terminated `name`.
     pub(crate) fn pix_begin_event(&self, name: &str) {
-        crate::pix::with_utf16_nul(name, |wide| {
-            // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
-            unsafe {
-                self.list.BeginEvent(
-                    crate::pix::METADATA_UNICODE,
-                    Some(wide.as_ptr().cast()),
-                    (wide.len() * 2) as u32,
-                );
-            }
-        });
+        // (sc-everything-16, `CMAC_AMD_RGP_MARKS` (AMD): the event as ANSI for RGP; off, as before.)
+        if !crate::amd_speed::shader_replace::rgp_marks::title_to_host(&self.list, true, name) {
+            crate::pix::with_utf16_nul(name, |wide| {
+                // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
+                unsafe {
+                    self.list.BeginEvent(
+                        crate::pix::METADATA_UNICODE,
+                        Some(wide.as_ptr().cast()),
+                        (wide.len() * 2) as u32,
+                    );
+                }
+            });
+        }
         self.pix_depth.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -19455,6 +19581,9 @@ impl HostList {
                     asked[1].fetch_max(u64::from(words.add(8).read_volatile()), Ordering::Relaxed);
                     asked[2].fetch_max(u64::from(words.add(9).read_volatile()), Ordering::Relaxed);
                 }
+                // p12-s1 / p12-g2: the gathers' and empty dispatches' counts (words 10-25), taken and
+                // zeroed; nothing unless CMAC_AMD_W0_COUNTERS on an AMD card.
+                crate::amd_speed::draw_indirect::take_tag_words(words);
                 for k in 0..10 {
                     words.add(k).write_volatile(0);
                 }
@@ -19509,6 +19638,10 @@ impl HostList {
         unsafe {
             self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             self.list.list7().WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
+            // p12-s1 / p12-g2: the counts' words too; `None` off, so no command.
+            if let Some(more) = crate::amd_speed::draw_indirect::tag_zeros(at) {
+                self.list.list7().WriteBufferImmediate(more.len() as u32, more.as_ptr(), None);
+            }
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -19536,7 +19669,8 @@ impl HostList {
         // recording's zeroing takes it; a recording that goes on in the same native list
         // (`CMAC_CARRIERS`) takes it from unordered access (`Deferred::budget_unordered`; the
         // first recording of a carried list cannot know at its close that one will follow).
-        if copylane::budget_quiet() {
+        // (p12-g2: with CMAC_AMD_W0_COUNTERS on an AMD card the copy back carries the counts, so it stays.)
+        if copylane::budget_quiet() && !crate::amd_speed::w0::on() {
             self.deferred().budget_unordered = true;
             return;
         }
@@ -19549,7 +19683,8 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
             // The budget spent too, for the frame line (`BUDGET_SPENT`).
-            self.list.CopyBufferRegion(mapped, 0, card, 0, 40);
+            // (p12-s1 / p12-g2: the counts' words too with them on; 40 bytes off, as before.)
+            self.list.CopyBufferRegion(mapped, 0, card, 0, crate::amd_speed::draw_indirect::budget_copy_bytes(40));
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -22263,6 +22398,8 @@ impl Meter {
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinreaders::frame();
+        // (sc-gpu-15 and the twin-frame lane's windows: nothing unless an AMD speed switch is on.)
+        crate::amd_speed::twin_frame::rt_post_frame();
         crate::bakeprobe::frame();
         crate::queryreport::frame();
         crate::twinfast::frame();
@@ -22349,6 +22486,8 @@ impl Meter {
             );
         }
         late_line(frames);
+        // sc-barriers-12: the value watcher's met wakes (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+        crate::amd_speed::pieces_host::value_watch::second(frames);
         #[cfg(feature = "diagnostics")]
         crate::queues::line(frames);
         #[cfg(feature = "diagnostics")]
@@ -22531,6 +22670,8 @@ impl Meter {
             crate::made::log(line_frames);
             crate::allocators::log(line_frames);
             carrying::line(line_frames);
+            // sc-streaming-08 step 1: "heap pass settle: waits N, >2 ms M, longest X ms" (AMD counters only).
+            crate::amd_speed::texture_upload::heap_pass_settle_line(line_frames);
             {
                 let why = [0, 1, 2, 3, 4].map(|i| {
                     crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / line_frames
@@ -22630,10 +22771,12 @@ impl Meter {
             crate::queryreport::report();
             crate::twinfast::report();
             crate::twinreaders::report();
+            crate::amd_speed::twin_frame::rt_post_window();
             crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();
+            crate::amd_speed::pieces_host::tiles_first::say();
             // (`CMAC_ASYNC_COMPUTE=report`'s counts, `crate::computecheck`;
             // 2026-12-10.)
             crate::computecheck::report();
@@ -26056,6 +26199,11 @@ impl Host {
             let cut_apart = apart.is_some();
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                // (p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the present's copy named as the source's reader.)
+                crate::amd_speed::twin_frame::layer_read(
+                    windows::core::Interface::as_raw(warped.as_ref().unwrap_or(texture)) as usize,
+                    crate::amd_speed::twin_frame::LayerReader::PresentCopy,
+                );
                 list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
                 if let Some(apart) = &apart {
                     let (from, rests) = match &apart_from {
