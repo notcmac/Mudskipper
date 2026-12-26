@@ -3842,7 +3842,9 @@ impl Shadow {
             return true;
         }
         let base = start / PAGE;
-        let mut title = vec![0u8; PAGE];
+        // sc-memory-12 (`CMAC_AMD_LAZY_MERGE_SCRATCH`, AMD only): taken at the first stale
+        // page; off, zeroed here as before.
+        let mut title = crate::amd_speed::memory_shadow::MergeScratch::new(PAGE);
         for (a, e) in busy {
             // As the refresh itself asks (`update_free`): the journal if
             // the submission's asking covered the range, else the kernel,
@@ -3870,7 +3872,7 @@ impl Shadow {
                     continue;
                 }
                 let n = hi - lo;
-                let title = &mut title[..n];
+                let title = title.page(n);
                 // The lock of the copy's reference (the snapshot, or the
                 // CPU's side of a copy in the card's memory), from before
                 // title memory is read until the title's bytes are in: with
