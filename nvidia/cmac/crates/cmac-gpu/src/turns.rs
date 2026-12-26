@@ -42,14 +42,17 @@ pub(crate) enum Way {
     QuietTracker = 3,
     /// Binds as with `CMAC_LEAN_BINDS=0` (`crate::lean`).
     HeavyBinds = 4,
+    /// Tables as with `CMAC_TABLES_AT_FILL=0` (`crate::tabletold`).
+    TablesAtBind = 5,
 }
 
-const WAYS: [(&str, Way); 5] = [
+const WAYS: [(&str, Way); 6] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
     ("quiettracker", Way::QuietTracker),
     ("heavybinds", Way::HeavyBinds),
+    ("tablesatbind", Way::TablesAtBind),
 ];
 
 /// Fewer draws a frame than this, and a block tells nothing.

@@ -105,6 +105,22 @@ pub(crate) fn reads(list: &ListNames, address: u64, len: u64, picked: bool) {
     direct::reads(list, (at as usize, at.saturating_add(len) as usize), picked);
 }
 
+/// [`reads`] of several ranges (address, bytes) of one table, none of them picked from the view
+/// heap, under one hold of the list's notes.
+pub(crate) fn reads_all(list: &ListNames, ranges: impl Iterator<Item = (u64, u64)>) {
+    if !direct::in_use() {
+        return;
+    }
+    let start = RANGE[0].load(Ordering::Acquire);
+    direct::reads_all(
+        list,
+        ranges.filter_map(|(address, len)| {
+            let at = address.checked_sub(start)?;
+            Some((at as usize, at.saturating_add(len) as usize))
+        }),
+    );
+}
+
 /// A shader or a copy on the card is given `len` bytes at title address
 /// `address` of the fed heap to write (`by`: where in the layer): what the title
 /// announces there goes over from now on whether it changed or not
@@ -2839,6 +2855,13 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
 /// [`RANGE`] (set once in [`fill`] before [`RANGE`] is published).
 pub(crate) fn holding(start: u64, len: u64) -> Option<Arc<Shadow>> {
     holds(start, len).then(|| FED.get().cloned()).flatten()
+}
+
+/// The fed heap's title range (start, end), once its card buffer is made.
+#[inline]
+pub(crate) fn fed_range() -> Option<(u64, u64)> {
+    let end = RANGE[1].load(Ordering::Acquire);
+    (end != 0).then(|| (RANGE[0].load(Ordering::Acquire), end))
 }
 
 /// Whether title memory `[at, at + len)` lies in the fed heap (two loads).

@@ -324,6 +324,8 @@ pub mod planes;
 mod stall;
 pub mod streamed;
 pub mod tablefill;
+/// What a table holds, told by the thread that fills it (`CMAC_TABLES_AT_FILL`; 2026-12-26).
+mod tabletold;
 mod vmcalls;
 mod watch;
 pub mod wcheap;

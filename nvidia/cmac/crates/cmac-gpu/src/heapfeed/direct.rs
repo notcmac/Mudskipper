@@ -840,6 +840,12 @@ pub(super) fn reads(list: &ListNames, range: (usize, usize), whole: bool) {
     list.note(marks.stripes.len(), range, whole);
 }
 
+/// [`reads`] of several ranges, none of them picked from the view heap.
+pub(super) fn reads_all(list: &ListNames, ranges: impl Iterator<Item = (usize, usize)>) {
+    let Some(marks) = MARKS.get().filter(|marks| marks.named.is_some()) else { return };
+    list.note_all(marks.stripes.len(), ranges);
+}
+
 /// A list whose shaders pick buffers from the view heap, for which the frame's
 /// pass over it is made already: it reads what that pass found.
 pub(super) fn picked(list: &ListNames) {

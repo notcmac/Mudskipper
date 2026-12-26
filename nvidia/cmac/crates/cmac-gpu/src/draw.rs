@@ -1886,6 +1886,14 @@ struct Built {
     prior: bool,
     layout: u64,
     records: Vec<Option<[u64; 4]>>,
+    /// 2026-12-26 (`crate::tabletold`). What the thread that filled the table now bound here told of
+    /// it: a line an entry in the layout's order (none: not told, the records are read), the count its
+    /// slots stand under (`stage::moved`) and the table's size.
+    told: Vec<crate::tabletold::Line>,
+    told_under: (u64, u32),
+    /// The list was made from those lines ([`State::stand_told`]): no record was read, and its
+    /// entries are in the lines' order.
+    from_told: bool,
     /// 2026-12-22, vodka 8b30b14's `revision` (skuza-oss/vodka,
     /// GPL-3.0-or-later): the count of changes of host copies
     /// (`crate::descriptor::stage::seq`) read before the list's words were
@@ -2525,6 +2533,8 @@ impl Built {
         reuse_built_vec(&mut self.words);
         reuse_built_vec(&mut self.bytes);
         reuse_built_vec(&mut self.records);
+        reuse_built_vec(&mut self.told);
+        self.from_told = false;
         reuse_built_vec(&mut self.before);
         reuse_built_vec(&mut self.before_bytes);
         reuse_built_vec(&mut self.found);
@@ -5170,6 +5180,19 @@ impl State {
     /// larpcity/larp #3863 (Jonas G. Morsch), as in vodka a6ec222
     /// (2026-12-10).
     pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
+        self.set_table_told(compute, slot, handle, noted, None);
+    }
+
+    /// [`Self::set_table_noted`] with what the thread that filled the table told of it
+    /// (`crate::tabletold`): the count its slots stand under, the table's size, a line an entry.
+    pub(crate) fn set_table_told(
+        &mut self,
+        compute: bool,
+        slot: u32,
+        handle: u64,
+        noted: Option<u64>,
+        told: Option<(u64, u32, &[crate::tabletold::Line])>,
+    ) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
@@ -5180,6 +5203,11 @@ impl State {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
+            at.built.told.clear();
+            if let Some((moved, count, lines)) = told {
+                at.built.told.extend_from_slice(lines);
+                at.built.told_under = (moved, count);
+            }
         } else if at.table != handle || at.described == Described::None {
             (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
         }
@@ -9094,6 +9122,10 @@ impl State {
             && built.writes == writes;
         // The entries with a record: those in the heap ([`entries_in`]).
         let in_heap = entries_in(heap, table);
+        // 2026-12-26. A fill whose thread told what it holds: nothing of the table is read.
+        if !stands && staged_here && !built.told.is_empty() && matches!(described, Described::Transient(_)) {
+            return self.stand_told(list, host, heap_key, (table, first, in_heap), now, reads, built);
+        }
         let title = |k: u32| (k < in_heap).then_some(first + k);
         let handle = |k: u32| table + u64::from(k) * 32;
         // `CMAC_STAND_SNAPSHOT`: the records of the layout's entries (`all`), or of those the
@@ -9165,6 +9197,7 @@ impl State {
                 && built.heap == heap_key
                 && built.counts.moved == now.moved;
             built.made = false;
+            built.from_told = false;
             std::mem::swap(&mut built.entries, &mut built.before);
             std::mem::swap(&mut built.bytes, &mut built.before_bytes);
             built.entries.clear();
@@ -9454,6 +9487,146 @@ impl State {
             tablefill::add(N::Worked, 1);
             tablefill::add(N::WorkedEntries, worked);
         }
+        Some(())
+    }
+
+    /// 2026-12-26. [`State::stand`] of a transient table whose list does not stand and whose
+    /// entries the thread that filled it told (`crate::tabletold`): the list a build makes, with
+    /// no record read. Each word is the one [`bytes_word`] or [`State::list_entry`] gives for
+    /// the entry's record:
+    ///
+    /// - bytes of the fed heap: their place in the heap view; the list's reads of them are
+    ///   noted together;
+    /// - a staged view the list named already: its slot, by the same two questions
+    ///   [`State::list_entry`] asks ([`Seen`]: named, ready). The slot was looked up at the fill,
+    ///   and is what a look gives now while `stage::moved` is what it was then;
+    /// - every other entry goes through [`State::list_entry`], with the record made again
+    ///   from the line's two words where they say it whole, else read where it lies.
+    ///
+    /// Nothing is carried from the list of the fill before: a line costs less than the
+    /// comparison did. (So the list keeps no records, and `prior` and `layout` say that no
+    /// later build may start from it.)
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn stand_told(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        (table, first, in_heap): (u64, u32, u32),
+        now: Counts,
+        reads: Reads<'_>,
+        built: &mut Built,
+    ) -> Option<()> {
+        use crate::descriptor::{self, stage};
+        use crate::tablefill::{self, N};
+        use crate::tabletold::Line;
+        let (moved, count) = built.told_under;
+        // (The slots told are what a look gives now.)
+        let same = moved == now.moved;
+        let null = host.title_null();
+        let size = count.max(1) as usize;
+        (built.made, built.prior, built.layout, built.from_told) = (false, false, 0, true);
+        built.entries.clear();
+        built.bytes.clear();
+        built.records.clear();
+        built.found.clear();
+        built.words.clear();
+        built.words.resize(size, null);
+        built.at.clear();
+        built.at.resize(size, 0);
+        built.reset_owing();
+        // (Taken out while it is read: a list that could not be made is told no more, and its
+        // next bind reads the records.)
+        let told = std::mem::take(&mut built.told);
+        let heap = crate::heapfeed::fed_range();
+        // (By the lines' kind.)
+        let mut asked = [0u64; 4];
+        if crate::tabletold::checks() {
+            tablefill::add(N::ToldOther, crate::tabletold::other(&told, table, in_heap, same));
+        }
+        for (i, &line) in told.iter().enumerate() {
+            let e = line.entry();
+            let k = e & tablefill::INDEX;
+            let title = (k < in_heap).then_some(first + k);
+            let read = reads.has(k);
+            let quick = match line.kind() {
+                Line::BYTES if title.is_some() => heap.and_then(|(start, _)| {
+                    let (at, len) = line.bytes(start);
+                    let word = cmac_shader::emit::BYTES_IN_HEAP | host.heap_view(at, len)?;
+                    built.bytes.push(k as TableSlot);
+                    Some(Entry { word, owed: false, lasts: Lasts::List, own: Own::Place })
+                }),
+                Line::STAGED if same && title.is_some() => {
+                    let (index, shift, texture) = line.slot();
+                    stage::numbered(index).filter(|&n| self.seen.named.test(n)).and_then(|n| {
+                        let ready = self.seen.ready(list, n, entry_kind(e), texture);
+                        (ready.is_some() || !read).then(|| Entry {
+                            word: pack_staged_word(index, Some(shift), host),
+                            owed: ready.is_none(),
+                            lasts: ready.unwrap_or(Lasts::Counts),
+                            own: Own::None,
+                        })
+                    })
+                }
+                _ => None,
+            };
+            let entry = match quick {
+                Some(entry) => entry,
+                None => {
+                    asked[line.kind() as usize] += 1;
+                    let at = table + u64::from(k) * 32;
+                    let again;
+                    let alone = line.kind() != Line::RECORD && descriptor::words_alone(line.generation);
+                    let handle = if alone {
+                        again = descriptor::record_of(line.i, line.generation);
+                        snapped(&again)
+                    } else {
+                        at
+                    };
+                    match title.filter(|_| !alone).and_then(|_| bytes_word(list, host, at)) {
+                        Some(word) => {
+                            built.bytes.push(k as TableSlot);
+                            Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
+                        }
+                        None => self.list_entry(list, title, host, heap_key, true, handle, entry_kind(e), read, None)?,
+                    }
+                }
+            };
+            built.words[k as usize] = entry.word;
+            built.at[k as usize] = i as u16 + 1;
+            let e = walked(e, &entry);
+            built.entries.push(e);
+            built.note_owed(e);
+        }
+        // The list's reads of the fed heap: the copy held once, its ranges noted together.
+        if let Some((start, _)) = heap
+            && let mut lines = told.iter().filter(|l| l.kind() == Line::BYTES && l.entry() & tablefill::INDEX < in_heap)
+            && let Some(line) = lines.next()
+        {
+            let (at, len) = line.bytes(start);
+            if let Some(copy) = crate::heapfeed::copy_holding(at, u64::from(len)) {
+                copy.refresh(list, at, u64::from(len), Ask::sized(Who::TableSrv, u64::from(len)));
+                crate::heapfeed::reads_all(
+                    list.fed_names(),
+                    lines.map(|l| {
+                        let (at, len) = l.bytes(start);
+                        (at, u64::from(len))
+                    }),
+                );
+            }
+        }
+        built.told = told;
+        (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
+        (built.part, built.list, built.live, built.heap, built.writes) = (self.part, list.id(), self.live.serial(), heap_key, 0);
+        (built.counts, built.count, built.made) = (now, count, true);
+        tablefill::add(N::BuiltTransient, 1);
+        tablefill::add(N::Entries, built.entries.len() as u64);
+        tablefill::add(N::Bytes, built.bytes.len() as u64);
+        tablefill::add(N::Told, 1);
+        tablefill::add(N::ToldRecord, asked[Line::RECORD as usize] + asked[Line::BYTES as usize]);
+        tablefill::add(N::ToldFirst, asked[Line::STAGED as usize]);
+        tablefill::add(N::ToldNamed, asked[Line::NAMED as usize]);
         Some(())
     }
 

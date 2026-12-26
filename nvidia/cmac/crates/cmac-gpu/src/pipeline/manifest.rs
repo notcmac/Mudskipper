@@ -686,9 +686,11 @@ const RUNTIME_ONLY_PANELS: [&str; 2] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER"]
 /// (`crate::draw` `settle`), where a submission's signals stand (`crate::host` `preludesplit`), which textures' second copies are followed (`crate::twingate`) and
 /// which memory a texture is read into (`crate::mips` `readpool`); how a view's shape is hashed
 /// (`crate::lmbsmall`). The same views of the same bytes; no shader's code and no pipeline's description.
-const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 20] = [
+const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 22] = [
     // (Ours, 2026-12-26: which memory the recording threads share, `crate::lean`.)
     "CMAC_LEAN_BINDS",
+    "CMAC_TABLES_AT_FILL",
+    "CMAC_TABLES_AT_FILL_CHECK",
     "CMAC_HELD_LATELY_64",
     "CMAC_DRAW_BORROW_FED",
     "CMAC_CONSTANTS_ONCE",

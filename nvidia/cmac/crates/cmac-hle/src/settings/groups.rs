@@ -200,6 +200,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_CARRIERS", "0"),
     // Ours: binds that write no memory the other recording threads write.
     (Newest, "CMAC_LEAN_BINDS", "0"),
+    (Newest, "CMAC_TABLES_AT_FILL", "0"),
     // LARP More Better v0.8.1's small savings in a draw.
     (Newest, "CMAC_HELD_LATELY_64", "0"),
     (Newest, "CMAC_DRAW_BORROW_FED", "0"),
