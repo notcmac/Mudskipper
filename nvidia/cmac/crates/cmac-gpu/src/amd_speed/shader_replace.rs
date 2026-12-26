@@ -13,6 +13,10 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
 /// and the title's PIX markers as ANSI, for AMD's GPU profiler (profiling only, off by default).
 pub mod rgp_marks;
 
+/// p05-s3 (2026-12-26): `CMAC_AMD_P05S3_TWIN`, the bit-for-bit twin of 39f0's hand build against
+/// its translation on live inputs (B3's shadow check reused; diagnostic only, off by default).
+pub mod p05s3_twin;
+
 /// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
 /// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
 #[cfg(test)]

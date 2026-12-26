@@ -87,6 +87,14 @@ fn is_replacement(variant: u64) -> bool {
     crate::tune::VariantId::unpack(variant).replacement != 0
 }
 
+/// Whether a check of packed variant `variant` is refused as a replacement's (v1 refuses every
+/// one): not when `admitted` says it is the p05-s3 twin's hand build of 39f0, made beside the
+/// plain translation with a subset of its views (`crate::amd_speed::shader_replace::p05s3_twin::admitted`).
+/// `admitted` is asked only for a replacement.
+fn replacement_refused(variant: u64, admitted: impl FnOnce() -> bool) -> bool {
+    is_replacement(variant) && !admitted()
+}
+
 /// The table entries a stage names, of any kind (`TablePlan::named`): [`State::check_outputs`]
 /// looks at the view bound at each.
 fn named_entries(named: &[Option<ResourceType>]) -> impl Iterator<Item = u32> + '_ {
@@ -273,8 +281,10 @@ impl State {
             return refuse(Unchecked::Root);
         }
         // (v1: a variant that is a replacement folder writes the replacement's code, not the
-        // console code the outputs are listed from: refused, as a replaced original is.)
-        if is_replacement(ask.variant) {
+        // console code the outputs are listed from: refused, as a replaced original is. p05-s3,
+        // 2026-12-26: but the twin's admitted hand build, whose views are a subset of the plain
+        // translation's, so every place it can write is in the original's list.)
+        if replacement_refused(ask.variant, || crate::amd_speed::shader_replace::p05s3_twin::admitted(ask.program, ask.variant)) {
             return refuse(Unchecked::Other);
         }
         let outs = match self.check_outputs(list, p) {
@@ -584,6 +594,23 @@ mod tests {
         assert!(is_replacement(VariantId { replacement: 1, ..VariantId::ORIGINAL }.pack()));
         assert!(!is_replacement(VariantId { knobs: 0xffff_ffff, constants: 7, ..VariantId::ORIGINAL }.pack()));
         assert!(!is_replacement(VariantId::ORIGINAL.pack()));
+    }
+
+    /// p05-s3 (u-twin §2 fix 3): a replacement variant is refused unless the twin admitted it;
+    /// a variant that is no replacement never asks.
+    #[test]
+    fn only_the_twins_admitted_replacement_is_let_through() {
+        use crate::tune::VariantId;
+        let replacement = VariantId { replacement: 1, ..VariantId::ORIGINAL }.pack();
+        assert!(replacement_refused(replacement, || false));
+        assert!(!replacement_refused(replacement, || true));
+        assert!(!replacement_refused(VariantId::ORIGINAL.pack(), || panic!("asked for no replacement")));
+        assert!(!replacement_refused(VariantId { knobs: 3, ..VariantId::ORIGINAL }.pack(), || panic!("asked")));
+        // Off (the default, every card that is not AMD's) nothing is admitted.
+        if !crate::amd_speed::shader_replace::p05s3_twin::on() {
+            let program = crate::amd_speed::shader_replace::p05s3_twin::PROGRAM;
+            assert!(replacement_refused(replacement, || crate::amd_speed::shader_replace::p05s3_twin::admitted(program, replacement)));
+        }
     }
 
     #[test]

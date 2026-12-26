@@ -768,7 +768,8 @@ pub mod learning {
     /// 867 `tuning_check` (B3), every 10 s for the program under test and at each verdict.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct TuningCheck {
-        /// [`CHECK_VERDICTS`] (bits 0-1); B3's not-checkable code (bits 2-5); NVIDIA (bit 6).
+        /// [`CHECK_VERDICTS`] (bits 0-1); B3's not-checkable code (bits 2-5); NVIDIA (bit 6);
+        /// a replacement variant (bit 7, [`Self::replacement`]).
         pub verdict: u8,
         pub unchecked: u8,
         pub nvidia: bool,
@@ -776,6 +777,9 @@ pub mod learning {
         /// compares then count draws.
         pub draw: bool,
         pub indirect: bool,
+        /// A replacement variant's checks (bit 7; 2026-12-26, the AMD speed plan's p05-s3 twin:
+        /// a hand build against the program's translation). False for every tuning variant.
+        pub replacement: bool,
         pub program: u64,
         /// Compares that matched, that differed.
         pub matched: u64,
@@ -796,6 +800,7 @@ pub mod learning {
             let aux = put(self.verdict as u64, 0, 2)
                 | put(self.unchecked as u64, 2, 4)
                 | flag(self.nvidia, 6)
+                | flag(self.replacement, 7)
                 | flag(self.indirect, 13)
                 | flag(self.draw, DRAW_BIT);
             (
@@ -818,6 +823,7 @@ pub mod learning {
                 nvidia: has(e.aux, 6),
                 draw: has(e.aux, DRAW_BIT),
                 indirect: has(e.aux, 13),
+                replacement: has(e.aux, 7),
                 program: e.p[0],
                 matched,
                 differed,
@@ -1895,7 +1901,7 @@ pub mod learning {
                     top_before: 7, top_after: 12, second_before: 8, second_after: 10, top: u64::MAX }
                 TuningSession { kind: 3, end: true, ended_why: 5, mode: 3, nvidia: true, hot: 24, chosen: 9, rejected: 6, waiting: 9,
                     now: 11, checks: 4000, check_ms: 900, frames: 54_000 }
-                TuningCheck { verdict: 3, unchecked: 15, nvidia: true, draw: true, indirect: true, program: 2, matched: 200,
+                TuningCheck { verdict: 3, unchecked: 15, nvidia: true, draw: true, indirect: true, replacement: true, program: 2, matched: 200,
                     differed: 1, check_us: 450, restore_us: 80, scenes: 3, runs: 2, covered: 5, seen: 6 }
                 ConstGuard { setting_changed: true, nvidia: true, checks: 1 << 40, misses: 3, misses_unexplained: 1, doubles: 70_000,
                     doubles_most: 30, frames: 3600, guard_us: 120_000 }

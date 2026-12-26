@@ -2504,6 +2504,156 @@ fn no_graphics_replacement_of_the_source_folder_but_the_kept_one_runs_on_an_nvid
     assert_eq!(list.matches('"').count(), 2 * KEPT_ON_NVIDIA.len(), "a build for one that is not kept");
 }
 
+// ---------------------------------------------------------------------------------------------
+// 2026-12-26 (the AMD speed plan's p05-s3 twin, `crate::amd_speed::shader_replace::p05s3_twin`,
+// `CMAC_AMD_P05S3_TWIN`, AMD only, off by default). The hand build of 39f0 for the twin check
+// alone: read from the folder's p05-s3 own-source folders (the same two the play switch
+// `CMAC_AMD_39F0_HAND` reads), never put in the replacements' set, so nothing here changes which
+// code any program runs, the folder's identity or a warm manifest. Off it is never called.
+// ---------------------------------------------------------------------------------------------
+
+/// The hand build's folders, under the replacements' folder: the 1,000,000-slot heap's and the
+/// 2,097,152-slot heap's (both or neither, as every own-source AMD build).
+const P05S3_TWIN_DIR: &str = "amd-39f0";
+const P05S3_TWIN_WIDE_DIR: &str = "amd-39f0/heap-2097152";
+
+/// The hand build the twin runs, for the heap in use.
+pub(crate) struct TwinForm {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) path: PathBuf,
+    /// The 2,097,152-slot heap's build.
+    pub(crate) wide: bool,
+    /// Its unordered views were held against the translation's own `PSV0` (else against the host
+    /// interface alone, which the translation's views make: [`declared`]).
+    pub(crate) psv_checked: bool,
+}
+
+/// Why the twin has no hand build to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TwinRefusal {
+    /// Not both heaps' files.
+    NoBuild,
+    /// A file that does not load, or binds what the translation does not (the reason).
+    Refused(String),
+}
+
+/// The p05-s3 twin's hand build of program `hash` (a compute program), checked against the plain
+/// translation's host interface `host` and its code `translation`: both heaps' files present and
+/// loading ([`load`]: a container, no root signature of its own), the one of the heap in use, runnable
+/// on the device (native 16-bit), every binding declared by `host` (the twin cannot change the root
+/// signature: no `SLOT_SHIFTS` is added as [`apply`] would), and its unordered views a subset of the
+/// translation's (u-twin §2 fix 3 (b)).
+pub(crate) fn p05s3_twin_form(hash: &str, host: &HostShader, translation: &[u8]) -> Result<TwinForm, TwinRefusal> {
+    let dir = folder().map_err(TwinRefusal::Refused)?;
+    let wide_heap = cmac_shader::emit::view_heap_limit() == (1 << 21) - 1;
+    twin_form_in(&dir, hash, host, translation, wide_heap, crate::host::native_16bit_ops())
+}
+
+/// [`p05s3_twin_form`] in folder `dir`, the heap (`wide_heap`) and the device's native 16-bit
+/// answer (`device_16bit`) given.
+fn twin_form_in(
+    dir: &Path,
+    hash: &str,
+    host: &HostShader,
+    translation: &[u8],
+    wide_heap: bool,
+    device_16bit: Option<bool>,
+) -> Result<TwinForm, TwinRefusal> {
+    let refuse = |why: String| Err(TwinRefusal::Refused(why));
+    let name = format!("{hash}.compute.dxil");
+    let (narrow, wide) = (dir.join(P05S3_TWIN_DIR).join(&name), dir.join(P05S3_TWIN_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return Err(TwinRefusal::NoBuild);
+    }
+    let file = match load(&narrow) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", narrow.display())),
+        Err(why) => return refuse(format!("{}: {why}", narrow.display())),
+    };
+    let wide_file = match load(&wide) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", wide.display())),
+        Err(why) => return refuse(format!("{}: {why}", wide.display())),
+    };
+    let file = if wide_heap { wide_file } else { file };
+    if let Some(why) = device_refusal(file.native_16bit, device_16bit) {
+        return refuse(why.to_owned());
+    }
+    let undeclared = file.bindings.iter().find(|&b| {
+        let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
+        unbounded || (b.lower..=b.upper).any(|r| !declared(host, b, r))
+    });
+    if let Some(b) = undeclared {
+        return refuse(format!("it binds {b}, which the translation does not declare (it declares: {})", interface(host)));
+    }
+    // (A translation's container with no readable `PSV0` leaves the host interface's check alone.)
+    let translated = Container::parse(translation).ok().and_then(|c| bindings(&c).ok());
+    if let Some(t) = &translated
+        && !uav_subset(&file.bindings, t)
+    {
+        return refuse("its unordered views are not a subset of the translation's (PSV0)".to_owned());
+    }
+    Ok(TwinForm { bytes: file.bytes, path: file.path, wide: wide_heap, psv_checked: translated.is_some() })
+}
+
+/// Whether every unordered-access register `hand` binds (PSV0 kinds 6-9) is one `translation`
+/// binds as unordered access too, in the same space.
+fn uav_subset(hand: &[Binding], translation: &[Binding]) -> bool {
+    let uav = |b: &Binding| (6..=9).contains(&b.kind);
+    hand.iter().filter(|b| uav(b)).all(|b| {
+        b.upper >= b.lower
+            && b.upper - b.lower < 256
+            && (b.lower..=b.upper).all(|r| translation.iter().any(|t| uav(t) && t.space == b.space && (t.lower..=t.upper).contains(&r)))
+    })
+}
+
+// p05-s3: the twin's hand build takes both heaps' files or none, refuses what does not load, and
+// holds its unordered views to the translation's.
+#[cfg(test)]
+#[test]
+fn p05s3_twin_takes_both_heaps_or_nothing_and_only_the_translation_s_views() {
+    let host = HostShader {
+        stage: HwStage::Cs,
+        dxil: Vec::new(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_indexed_views: Vec::new(),
+        half_views: Vec::new(),
+        half_accesses: 0,
+        lds_meetings: [0; 2],
+        constant_reads: Vec::new(),
+        slot_views: Vec::new(),
+        promoted: Default::default(),
+    };
+    let hash = "39f0e9aeb156a61c";
+    let root = std::env::temp_dir().join(format!("cmac-p05s3-twin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(P05S3_TWIN_WIDE_DIR)).unwrap();
+    let form = |wide| twin_form_in(&root, hash, &host, &[], wide, None).map(|f| f.wide);
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // One heap's build alone: none.
+    let name = format!("{hash}.compute.dxil");
+    std::fs::write(root.join(P05S3_TWIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // Both, not containers: refused, with the file named.
+    std::fs::write(root.join(P05S3_TWIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert!(matches!(form(true), Err(TwinRefusal::Refused(why)) if why.contains(&name)));
+    let _ = std::fs::remove_dir_all(&root);
+    // The views: a subset of the translation's unordered views in the same space, or refused.
+    let b = |kind, space, lower, upper| Binding { kind, space, lower, upper, structure: false };
+    let translation = [b(7, 1, 3, 3), b(7, 1, 10, 12), b(4, 1, 252, 252)];
+    assert!(uav_subset(&[], &translation));
+    assert!(uav_subset(&[b(7, 1, 3, 3), b(6, 1, 11, 12), b(4, 1, 252, 252), b(2, 0, 0, 0)], &translation));
+    assert!(!uav_subset(&[b(7, 1, 4, 4)], &translation), "a view the translation has not");
+    assert!(!uav_subset(&[b(7, 0, 3, 3)], &translation), "another space");
+    assert!(!uav_subset(&[b(7, 1, 252, 252)], &translation), "an SRV's register");
+    assert!(!uav_subset(&[b(7, 1, 0, u32::MAX)], &translation), "unbounded");
+}
+
 fn pick_heap_variant(file: &File) -> Option<&File> {
     if cmac_shader::emit::view_heap_limit() == (1 << 21) - 1 {
         return file.wide.as_deref();
