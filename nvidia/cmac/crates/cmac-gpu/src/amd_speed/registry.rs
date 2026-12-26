@@ -16,6 +16,12 @@
 //!   `title_cheats::peek`) went through `ReadProcessMemory` into a new `Vec` each, a few a frame
 //!   on the update thread. On an AMD card the fixed image globals are loaded directly and the rest
 //!   read into the stack; [`peek_frame`] logs the counts (`CMAC_AMD_W0_COUNTERS`, event 972).
+//! - sc-barriers-05 (2026-12-26): [`block_order_mask`]. The light split's block order (the `cmac`
+//!   app's `subrender::schedule`, `CMAC_LIGHT_BLOCK_ORDER`) lets Part B and Part C wait up to 2 ms
+//!   for an earlier part to set any shared block it bound in the frame before. With
+//!   [`BLOCK_ORDER_BLOCKS`] on an AMD card only the listed blocks wait (default 0x01, 0x2b, 0x2f);
+//!   a wait for any other block returns at once and is counted as skipped. Out-of-order sets are
+//!   still counted for every block. Unset, or on another card, every block waits as today.
 
 /// sc-diagnostics-08's switch: the black box's exit flush leaves an unused slot coalescer unmade.
 pub const EXIT_SLOTS: &str = "CMAC_AMD_BB_EXIT_SLOTS";
@@ -158,6 +164,117 @@ pub fn peek_frame(on: bool, proven: u64) {
     super::event(EV_PEEK_DIRECT, u16::from(on), [direct, syscalls, frames, proven]);
 }
 
+/// sc-barriers-05's switch: the light split's blocks that Part B and Part C still wait for, AMD
+/// cards only. An on word (`1`, `on`, `true`, `yes`) takes [`BLOCK_ORDER_DEFAULT_MASK`]; else a
+/// list of block numbers in hex (`01,2b,2f`, `0x34 04`; a lone block is written with two digits
+/// or `0x`, as `01`, since `1` is the on word). An off word, a list with a bad item or an empty
+/// list: every block waits (today's).
+pub const BLOCK_ORDER_BLOCKS: &str = "CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS";
+
+/// Every block waits: the mask while [`BLOCK_ORDER_BLOCKS`] is unset, off or not on an AMD card.
+pub const BLOCK_ORDER_ALL: u64 = u64::MAX;
+
+/// The AMD default list for an on word: blocks 0x01, 0x2b and 0x2f wait, the rest do not.
+pub const BLOCK_ORDER_DEFAULT_MASK: u64 = (1 << 0x01) | (1 << 0x2b) | (1 << 0x2f);
+
+/// Black-box code 973 `RegistryBlockOrderMask` (`amd.block_order_mask`). aux 0:
+/// [`BLOCK_ORDER_BLOCKS`] was set but is not used (another card, an off word or an unreadable
+/// list), p0 the asked mask (0 when unreadable or off), p3 1 on an AMD card. aux 1: the mask is
+/// used, p0 the mask, p3 1. aux 2: a minute of the split with the mask used, p0 the mask, p1 waits
+/// skipped by the mask, p2 the microseconds waited, p3 out-of-order sets (all blocks).
+pub const EV_BLOCK_ORDER_MASK: u16 = 973;
+
+/// The mask a list of hex block numbers asks for (pure): `None` for an empty list, an item that is
+/// not hex or a block past 0x3f.
+pub fn parse_block_list(raw: &str) -> Option<u64> {
+    let mut mask = 0u64;
+    for item in raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|i| !i.is_empty()) {
+        let digits = item.strip_prefix("0x").or_else(|| item.strip_prefix("0X")).unwrap_or(item);
+        let block = u8::from_str_radix(digits, 16).ok().filter(|b| *b < 64)?;
+        mask |= 1u64 << block;
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// What [`block_order_mask`] does (pure): `None` when [`BLOCK_ORDER_BLOCKS`] is unset (every block
+/// waits, nothing said), else the mask used, the event's aux (1 used, 0 not) and the mask asked (0
+/// when unreadable or an off word).
+pub fn block_order_mask_plan(raw: Option<&str>, amd: bool) -> Option<(u64, u16, u64)> {
+    let raw = raw?.trim().to_ascii_lowercase();
+    let asked = match raw.as_str() {
+        "1" | "on" | "true" | "yes" => Some(BLOCK_ORDER_DEFAULT_MASK),
+        "0" | "off" | "false" | "no" => None,
+        list => parse_block_list(list),
+    };
+    Some(match asked {
+        Some(mask) if amd => (mask, 1, mask),
+        _ => (BLOCK_ORDER_ALL, 0, asked.unwrap_or(0)),
+    })
+}
+
+/// The blocks of a mask, as the log writes them: `0x01, 0x2b, 0x2f`, or `all`.
+pub fn block_mask_text(mask: u64) -> String {
+    if mask == BLOCK_ORDER_ALL {
+        return "all".to_owned();
+    }
+    (0..64u32)
+        .filter(|b| mask & (1u64 << b) != 0)
+        .map(|b| format!("{b:#04x}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The light split's block-order mask, read once by the caller where the split's block order is
+/// armed (`subrender::schedule`, only when its parts wait): [`BLOCK_ORDER_BLOCKS`]'s blocks on an
+/// AMD card, else [`BLOCK_ORDER_ALL`]. When the switch is set it logs `amd.block_order_mask`, sets
+/// the black-box meta `speed.CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS` and records event 973. Unset:
+/// returns [`BLOCK_ORDER_ALL`] and does nothing else.
+pub fn block_order_mask() -> u64 {
+    let Some(raw) = std::env::var_os(BLOCK_ORDER_BLOCKS) else {
+        return BLOCK_ORDER_ALL;
+    };
+    let raw = raw.to_string_lossy();
+    let amd = super::amd();
+    let Some((mask, aux, asked)) = block_order_mask_plan(Some(&raw), amd) else {
+        return BLOCK_ORDER_ALL;
+    };
+    tracing::info!(
+        raw = %raw,
+        amd,
+        used = aux == 1,
+        "amd.block_order_mask: {BLOCK_ORDER_BLOCKS} (AMD cards only): Part B and Part C wait for the earlier parts \
+         to set blocks {}; a wait for any other block is skipped and counted",
+        block_mask_text(mask)
+    );
+    mudskipper_blackbox::set_meta(
+        &format!("speed.{BLOCK_ORDER_BLOCKS}"),
+        &if aux == 1 { block_mask_text(mask) } else { "off".to_owned() },
+    );
+    super::event(EV_BLOCK_ORDER_MASK, aux, [asked, 0, 0, amd.into()]);
+    mask
+}
+
+/// A minute of the light split with the mask used (`subrender::schedule` calls it only then):
+/// records event 973 (aux 2) and returns the minute line's tail
+/// ([`block_order_minute_text`]). `late` the minute line's per-block out-of-order text.
+pub fn block_order_minute(mask: u64, waited_us: u64, skipped: u64, skipped_text: &str, late_sets: u64, late: &str) -> String {
+    super::event(EV_BLOCK_ORDER_MASK, 2, [mask, skipped, waited_us, late_sets]);
+    block_order_minute_text(mask, waited_us, skipped, skipped_text, late)
+}
+
+/// The text of [`block_order_minute`] (pure): "amd.block_order_mask (blocks): block order: waited
+/// W ms, skipped by mask S (per block), out-of-order sets per block: ...".
+pub fn block_order_minute_text(mask: u64, waited_us: u64, skipped: u64, skipped_text: &str, late: &str) -> String {
+    format!(
+        "amd.block_order_mask ({}): block order: waited {:.1} ms, skipped by mask {skipped}{}, out-of-order sets per \
+         block: {}",
+        block_mask_text(mask),
+        waited_us as f64 / 1000.0,
+        if skipped_text.is_empty() { String::new() } else { format!(" ({skipped_text})") },
+        if late.is_empty() { "none" } else { late },
+    )
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -212,6 +329,41 @@ mod tests {
         assert_eq!(super::super::test_card(true, || job_watch_ms(1)), 1);
         assert!(super::super::plan_code(EV_JOB_WATCH));
         assert_ne!(EV_JOB_WATCH, EV_EXIT_SLOTS);
+    }
+
+    #[test]
+    fn block_order_mask_waits_for_every_block_unless_asked_on_an_amd_card() {
+        // Unset, on any card: nothing, every block waits.
+        assert_eq!(block_order_mask_plan(None, true), None);
+        assert_eq!(block_order_mask_plan(None, false), None);
+        // Another card, whatever is asked: every block, aux 0.
+        assert_eq!(block_order_mask_plan(Some("1"), false), Some((BLOCK_ORDER_ALL, 0, BLOCK_ORDER_DEFAULT_MASK)));
+        let m = (1u64 << 0x34) | (1 << 0x04);
+        assert_eq!(block_order_mask_plan(Some("34,04"), false), Some((BLOCK_ORDER_ALL, 0, m)));
+        // AMD: an on word takes the default list, a hex list its blocks.
+        for on in ["1", "on", "TRUE", " yes "] {
+            assert_eq!(block_order_mask_plan(Some(on), true), Some((BLOCK_ORDER_DEFAULT_MASK, 1, BLOCK_ORDER_DEFAULT_MASK)));
+        }
+        assert_eq!(block_order_mask_plan(Some("0x34 04"), true), Some((m, 1, m)));
+        assert_eq!(block_order_mask_plan(Some("01,2b,2f"), true), Some((BLOCK_ORDER_DEFAULT_MASK, 1, BLOCK_ORDER_DEFAULT_MASK)));
+        // AMD, an off word or unreadable: every block, aux 0.
+        for raw in ["0", "off", "no", "", "40", "zz", "01,x"] {
+            assert_eq!(block_order_mask_plan(Some(raw), true), Some((BLOCK_ORDER_ALL, 0, 0)), "{raw:?}");
+        }
+        // The switch is unset in the tests: every block on both cards.
+        assert!(std::env::var_os(BLOCK_ORDER_BLOCKS).is_none());
+        assert_eq!(super::super::test_card(false, block_order_mask), BLOCK_ORDER_ALL);
+        assert_eq!(super::super::test_card(true, block_order_mask), BLOCK_ORDER_ALL);
+        assert_eq!(block_mask_text(BLOCK_ORDER_DEFAULT_MASK), "0x01, 0x2b, 0x2f");
+        assert_eq!(block_mask_text(BLOCK_ORDER_ALL), "all");
+        assert_eq!(
+            block_order_minute_text(BLOCK_ORDER_DEFAULT_MASK, 1500, 3, "0x34 3", ""),
+            "amd.block_order_mask (0x01, 0x2b, 0x2f): block order: waited 1.5 ms, skipped by mask 3 (0x34 3), \
+             out-of-order sets per block: none"
+        );
+        assert!(super::super::plan_code(EV_BLOCK_ORDER_MASK));
+        assert!(![EV_EXIT_SLOTS, EV_JOB_WATCH, EV_PEEK_DIRECT].contains(&EV_BLOCK_ORDER_MASK));
+        assert!(BLOCK_ORDER_BLOCKS.starts_with(super::super::PREFIX));
     }
 
     #[test]
