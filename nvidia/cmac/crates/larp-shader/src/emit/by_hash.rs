@@ -1055,6 +1055,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // (nothing outside `super::translate_rr_raw` and `super::rules_for_rr_raw`)
     any |= raw_sites::feed_rr_raw(h, &mut f);
     any |= local_body::feed(h, &mut f);
+    // (2026-12-26, `CMAC_MESH_LANES`: how many lanes a listed mesh program's threads take and the
+    // rewrite's code, in its own digest alone.)
+    any |= super::bitcode::mesh_lanes::feed(h, &mut f);
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }

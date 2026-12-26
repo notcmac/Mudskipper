@@ -9,6 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod loops;
+// cmac-key:sibling-begin
+// (2026-12-26, `CMAC_MESH_LANES`: several lanes in one thread of a listed mesh program.)
+pub(crate) mod mesh_lanes;
+// cmac-key:sibling-end
 pub mod opt;
 mod pairs;
 
@@ -357,6 +361,11 @@ pub(crate) struct Module {
     /// ([`Self::note_class_input`]): a check on the bits is integer code, which
     /// [`Self::strict_fp_insts`] does not see.
     class_inputs: Vec<V>,
+    // cmac-key:sibling-begin
+    /// 2026-12-26. Whether `mesh_lanes` rewrote this module: `opt` then drops a select's
+    /// undefined side (`Module::known_side`); false in every other module.
+    pub(crate) woven: bool,
+    // cmac-key:sibling-end
 }
 
 impl Module {
