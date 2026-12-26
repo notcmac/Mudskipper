@@ -307,7 +307,14 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
         tracing::warn!(switch = super::forced::SWITCH, "self-tuning siblings: a forced entry refused: {r}");
     }
     let taken = super::forced::for_vendor(vendor, all);
-    let names: Vec<String> = taken.iter().map(|f| format!("{:016x}={:#010x}", f.program, f.knobs)).collect();
+    // (2026-12-26: an entry's rewrite chain too, `+r<chain>`: the AMD default's e622 has one)
+    let names: Vec<String> = taken
+        .iter()
+        .map(|f| {
+            let chain = if f.chain != 0 { format!("+r{:x}", f.chain) } else { String::new() };
+            format!("{:016x}={:#010x}{chain}", f.program, f.knobs)
+        })
+        .collect();
     let line = if taken.is_empty() && !all.is_empty() {
         format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
     } else {
