@@ -22,8 +22,8 @@
 //! order (`r9`: rule 9 `lds-index-split` alone; `r905`: rule 5 `add-chain`, then rule 9, e622's pair). The
 //! sibling is then `translate_amd_searched`'s: the chain applied to the finished module of the
 //! knobs' translation, refused (the stock program runs) where no rule found a site. A chain with
-//! an unknown rule, a gap, or more than 8 rules is refused. No entry of [`AMD_DEFAULT`] has a
-//! chain, and no card but AMD's takes an entry, so nothing changes unless a chain is named.
+//! an unknown rule, a gap, or more than 8 rules is refused. No card but AMD's takes an entry.
+//! Since 2026-12-26 one entry of [`AMD_DEFAULT`] has a chain: e622's `r905`, the stock knobs.
 //!
 //! What it does not change: the stock translation of every program (a sibling is a translation of
 //! its own, never cached, so no program's shader cache key moves, the forced one's included);
@@ -44,6 +44,17 @@
 //! (`0`, `off`, `no` or a blank value: nothing forced); a card that is not AMD's takes nothing
 //! and says nothing of the default. Its siblings' notes say "the AMD default"
 //! ([`DEFAULT_NOTE`]), and the black box's no-proof verdict counts them on one line of their own.
+//!
+//! **2026-12-26 (the cut plan's knob-word sweep, then its flight).** RGA (gfx1100) chose an exact
+//! word for 23 programs; two short-track flights against the defaults kept the 18 entries that no
+//! track made slower by more than 0.002 ms and at least one made faster by more ([`AMD_DEFAULT`]'s
+//! doc). Kept with new words: 7bde and a9a0 add the guard-side pass set to the first-lane form;
+//! fd46 and the pixel program 59b1 take that set with place one dword; 8cb2 and 5cf00 add
+//! wave-uniform reads too; 34fb split joins per lane with place and wave-uniform reads; 15c3 the
+//! first-lane form; 8bbc place and wave-uniform reads; e622 the rewrite chain `r905` (PO-K7) on
+//! the stock knobs. Back to their earlier words: 60aa, 1cd9, 48e7 (first lane) and 11bb (place one
+//! dword; PO-K8's atomic merge was slower on both tracks). Out: a53a, 71883e, 982f and a3d1 (no
+//! change on either track) and 915e (wave-uniform reads slower on both).
 
 use super::VariantId;
 
@@ -51,9 +62,43 @@ use super::VariantId;
 pub const SWITCH: &str = "CMAC_TUNE_FORCE";
 
 /// 2026-12-25 (the cut plan's chains 8 and 9). The entries an AMD card takes with the switch unset.
-pub const AMD_DEFAULT: &str = "60aa3af524b8e3d4=0xc00000,a9a0b814cd938ec0=0xc00000,1cd9bc634417a981=0xc00000,\
-48e74d16cbfa45e3=0xc00000,7bdefdfde461f6e3=0xc00000,47ec43235084505f=0xc00000,64ea0f3428db6a24=0xc00000,\
-6539386abadf88c7=0xc00000,fd46520032208bed=0x400000,488b12f581b37bfc=0x400000,11bbed94ee7a3243=0x400000";
+///
+/// 2026-12-26 (the cut plan's knob-word sweep, RGA gfx1100 on top of the other AMD defaults, then two
+/// short-track flights, which kept 18 of its 23 entries; the module doc names them): the
+/// programs, each with the word that cut the most VALU + SALU + wait instructions with no wave
+/// step lost and no spill, among the exact knobs only: place (`0x400000` one dword, `0xc00000`
+/// first lane), wave-uniform reads (`0x8000000`), dominating loads (`0x1000000`), split joins per
+/// lane (`0x8`, the console's own per-lane handle), the guard-side pass set (`0x60000000`) and
+/// PO-K7's forced rewrite chain (`r905`: rule 5
+/// `add-chain`, then rule 9 `lds-index-split`; e622 alone, with the stock knobs). No hoist word
+/// (HOIST changed the picture as a global word, 2026-12-23), no wide or ALU-side pass set
+/// (`0x500E08FF` changed what the game reads back), no raw width, no declared wave. For the X7
+/// programs the forced word adds to the X7 word (`tune::base_passes` reads it), so the guard
+/// selects stay.
+///
+/// One entry a line ([`parse`] splits on white space), so dropping one is a one-line delete; at
+/// most [`MOST`] (24). The tests count the list itself; an entry with a chain is also named in
+/// the tests' `DEFAULT_CHAINS` (drop it there too).
+pub const AMD_DEFAULT: &str = "
+60aa3af524b8e3d4=0xc00000
+a9a0b814cd938ec0=0x60c00000
+1cd9bc634417a981=0xc00000
+48e74d16cbfa45e3=0xc00000
+7bdefdfde461f6e3=0x60c00000
+47ec43235084505f=0xc00000
+64ea0f3428db6a24=0xc00000
+6539386abadf88c7=0xc00000
+fd46520032208bed=0x60400000
+488b12f581b37bfc=0x400000
+11bbed94ee7a3243=0x400000
+34fb51b8a0312e82=0x8400008
+8cb27ccf2d50c606=0x68400000
+5cf00dc39042edaf=0x68400000
+59b1ba494f18c894=0x60400000
+15c34c906ac8b908=0xc00000
+8bbcbda6008eaa37=0x8400000
+e622b718b6d9b057=r905
+";
 
 /// The words a forced sibling's note carries when it is the AMD default's (the black box's
 /// `tuning_exact` reads them).
@@ -226,6 +271,16 @@ mod tests {
 
     const P: u64 = 0x39f0_e9ae_b156_a61c;
 
+    /// 2026-12-26. The [`AMD_DEFAULT`] programs whose entry carries a rewrite chain (PO-K7): e622
+    /// (`r905`) only. Drop an entry here when it leaves the default.
+    const DEFAULT_CHAINS: &[u64] = &[0xe622_b718_b6d9_b057];
+
+    /// The default's entries as written (one a line, blank lines aside): the count the tests hold
+    /// it to, so dropping a line needs no test change.
+    fn default_lines() -> usize {
+        AMD_DEFAULT.lines().filter(|l| !l.trim().is_empty()).count()
+    }
+
     #[test]
     fn entries_are_read_by_program_and_word() {
         let wide = AmdKnobs { opt_set: Some(TuneOptSet::Wide), ..AmdKnobs::default() }.word();
@@ -286,18 +341,35 @@ mod tests {
         assert!(for_vendor(0, &f).is_empty());
     }
 
-    /// 2026-12-25 (the cut plan's chains 8 and 9): unset is the AMD default's 11 entries, all
+    /// 2026-12-25 (the cut plan's chains 8 and 9): unset is the AMD default's entries, all
     /// taken, with the place knob's first-lane form for the pixel programs and one dword for the
-    /// compute ones; any value set wins, an off word forcing nothing.
+    /// compute ones; any value set wins, an off word forcing nothing. 2026-12-26 (the knob-word
+    /// sweep): every line of the list taken (the count is the list's own, so dropping a line
+    /// needs no change here), within [`MOST`], every word of exact knobs only (no hoist, wide or
+    /// ALU-side set, raw width, declared wave, group-memory floor, interval scan or widened joins).
     #[test]
     fn unset_is_the_amd_default_and_a_value_wins() {
-        use cmac_shader::emit::TunePlace;
+        use cmac_shader::emit::{SplitJoins, TunePlace};
         let (f, refused) = of_value_with_default(None);
         assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(f.len(), 11);
-        let place = |p: u64| of(p, &f).map(|e| AmdKnobs::from_word(e.knobs).unwrap().passes.place);
-        assert_eq!(place(0xa9a0_b814_cd93_8ec0), Some(Some(TunePlace::FirstLane)));
-        assert_eq!(place(0xfd46_5200_3220_8bed), Some(Some(TunePlace::OneDword)));
+        assert_eq!(f.len(), default_lines(), "one entry a line, each taken");
+        assert!(f.len() <= MOST);
+        let knobs = |p: u64| of(p, &f).map(|e| AmdKnobs::from_word(e.knobs).unwrap());
+        let place = |p: u64| knobs(p).map(|k| k.passes.place);
+        if of(0xa9a0_b814_cd93_8ec0, &f).is_some() {
+            assert_eq!(place(0xa9a0_b814_cd93_8ec0), Some(Some(TunePlace::FirstLane)));
+        }
+        if let Some(k) = knobs(0x11bb_ed94_ee7a_3243) {
+            assert!(k.passes.place.is_some(), "11bb keeps its X5b place word");
+        }
+        for e in &f {
+            let k = AmdKnobs::from_word(e.knobs).unwrap();
+            assert!(matches!(k.opt_set, None | Some(TuneOptSet::GuardSide)), "{:016x}", e.program);
+            let p = k.passes;
+            assert!(p.hoist.is_none() && p.raw_width.is_none() && !p.interval_scan, "{:016x}", e.program);
+            assert!(k.declared_wave.is_none() && k.lds_floor_dwords.is_none(), "{:016x}", e.program);
+            assert_ne!(k.split_joins, Some(SplitJoins::Widened), "{:016x}", e.program);
+        }
         assert!(!AMD_DEFAULT.contains("d3bf"), "d3bf lost a wave in RGA");
         for off in ["0", "off", "NO", " false ", ""] {
             assert_eq!(of_value_with_default(Some(off)), (Vec::new(), Vec::new()), "{off:?}");
@@ -307,7 +379,8 @@ mod tests {
     }
 
     /// 2026-12-25 (the cut plan's PO-K7): a forced rewrite chain, alone or with a knob word; a
-    /// chain the translator does not take is refused, and no default entry has one.
+    /// chain the translator does not take is refused. 2026-12-26: only the default's entries named
+    /// in `DEFAULT_CHAINS` have one (e622's `r905`: rule 5, then rule 9, on the stock knobs).
     #[test]
     fn a_forced_entry_takes_a_rewrite_chain() {
         use cmac_shader::emit::{RewriteChain, RewriteRule};
@@ -328,7 +401,20 @@ mod tests {
         assert!(none.is_empty(), "{none:?}");
         assert_eq!(refused.len(), 6, "{refused:?}");
         assert!(parse("e622b718b6d9b057=r010101010101010101").0.is_empty(), "past 8 rules (a word past 64 bits)");
-        assert!(of_value_with_default(None).0.iter().all(|f| f.chain == 0 && f.rewrite_chain().is_none()));
+        let default = of_value_with_default(None).0;
+        for f in &default {
+            assert_eq!(f.chain != 0, DEFAULT_CHAINS.contains(&f.program), "{:016x}: a chain only where named", f.program);
+            assert_eq!(f.chain != 0, f.rewrite_chain().is_some(), "{:016x}", f.program);
+        }
+        assert!(DEFAULT_CHAINS.iter().all(|p| of(*p, &default).is_some()), "every named chain entry is in the default");
+        if let Some(d) = of(e, &default) {
+            assert_eq!(
+                d.rewrite_chain().map(|c| c.rules().collect::<Vec<_>>()),
+                Some(vec![RewriteRule::AddChain, RewriteRule::LdsIndexSplit]),
+                "r905: rule 5, then rule 9"
+            );
+            assert_eq!(d.variant(), VariantId::ORIGINAL, "e622: the stock knobs and the chain");
+        }
     }
 
     #[test]
