@@ -536,7 +536,25 @@ static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
 static DRAINED: Condvar = Condvar::new();
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    // sc-barriers-17: a wait for the lock timed with `CMAC_AMD_W0_COUNTERS` on AMD (off: one atomic
+    // load, then the plain lock).
+    crate::amd_speed::pieces_host::pieces_lock::lock(&STATE, false)
+}
+
+/// [`state`] for an address lookup: its waits counted apart (sc-barriers-17).
+fn state_for_lookup() -> std::sync::MutexGuard<'static, Option<State>> {
+    crate::amd_speed::pieces_host::pieces_lock::lock(&STATE, true)
+}
+
+/// sc-barriers-17: what the read lock's mirror holds of a piece.
+fn view_of(p: &Piece) -> crate::amd_speed::pieces_host::pieces_lock::View {
+    crate::amd_speed::pieces_host::pieces_lock::View {
+        id: p.id,
+        len: p.len,
+        system: p.system,
+        used: p.used,
+        written: p.written,
+    }
 }
 
 /// The host copy object of each slot (an own buffer's in each of its
@@ -790,6 +808,8 @@ impl State {
     /// (`crate::descriptor::stage::left`).
     fn release(&mut self, address: u64) {
         let Some(p) = self.pieces.remove(&address) else { return };
+        // sc-barriers-17: out of the read lock's mirror too (its write lock waits for a copy reading it).
+        crate::amd_speed::pieces_host::pieces_lock::removed(address);
         crate::descriptor::stage::left(address, address + p.len.max(1));
         for part in p.system / REACH..=(p.system + p.used.max(1) - 1) / REACH {
             if let Some(there) = self.by_system.get_mut(&part) {
@@ -1216,6 +1236,13 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 bound: false,
             },
         );
+        // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): decided once with the host made (the
+        // mirror filled from the table then, this piece included). Off: two atomic loads.
+        if crate::amd_speed::pieces_host::pieces_lock::decide_with(|map| {
+            map.extend(s.pieces.iter().map(|(a, p)| (*a, view_of(p))));
+        }) {
+            crate::amd_speed::pieces_host::pieces_lock::inserted(address, || view_of(&s.pieces[&address]));
+        }
         for part in system / REACH..=(system + len.max(1) - 1) / REACH {
             s.by_system.entry(part).or_default().push(address);
         }
@@ -1235,6 +1262,8 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     }
     // sc-diagnostics-06's line, at most once a second (off: two atomic loads).
     crate::amd_speed::pieces_host::whole_first_fit::say();
+    // sc-barriers-17's line, at most once a second (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::say();
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
@@ -1534,6 +1563,8 @@ fn reserve<'a>(
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
+    // sc-barriers-17's line, at most once a second (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::say();
     if !HAS_COPIES.load(Ordering::Acquire)
         && NEXT_REST.load(Ordering::Acquire) > crate::host::submissions().1
     {
@@ -1645,7 +1676,12 @@ pub fn system(address: u64) -> Option<u64> {
     if !holds(address, 1) {
         return None;
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX
+            .with_at(address, |v| v.map(|(a, v)| v.system as u64 + (address - a)));
+    }
+    let g = state_for_lookup();
     let (a, p) = g.as_ref()?.at(address)?;
     Some(p.system as u64 + (address - a))
 }
@@ -1678,7 +1714,21 @@ pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
     if !holds(at, len) {
         return at;
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+            let Some((a, p)) = v else {
+                add(READ_NO_PIECE, 1);
+                return at;
+            };
+            add(READS + reader as usize, 1);
+            if p.written {
+                add(READS_WRITTEN + reader as usize, 1);
+            }
+            p.system as u64 + (at - a)
+        });
+    }
+    let g = state_for_lookup();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
         return at;
@@ -1697,7 +1747,21 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
     if !holds(at, len) {
         return Some(at);
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+            let Some((a, p)) = v else {
+                add(READ_NO_PIECE, 1);
+                return Some(at);
+            };
+            if p.written {
+                return None;
+            }
+            add(READS + reader as usize, 1);
+            Some(p.system as u64 + (at - a))
+        });
+    }
+    let g = state_for_lookup();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
         return Some(at);
@@ -1725,13 +1789,22 @@ impl ConstantRead {
     /// Only actual source bytes are readable, never 256-byte alignment
     /// padding. Check pointer arithmetic before asking for a mapping.
     fn identify(base: u64, p: &Piece, at: u64, len: usize) -> Option<Self> {
+        Self::identify_parts(base, p.id, p.written, p.system, p.used, at, len)
+    }
+
+    /// [`Self::identify`] for the read lock's mirror's view of a piece (sc-barriers-17).
+    fn identify_view(base: u64, v: &crate::amd_speed::pieces_host::pieces_lock::View, at: u64, len: usize) -> Option<Self> {
+        Self::identify_parts(base, v.id, v.written, v.system, v.used, at, len)
+    }
+
+    fn identify_parts(base: u64, id: u64, written: bool, system: usize, used: usize, at: u64, len: usize) -> Option<Self> {
         let offset = usize::try_from(at.checked_sub(base)?).ok()?;
-        if p.written || len == 0 || offset.checked_add(len)? > p.used {
+        if written || len == 0 || offset.checked_add(len)? > used {
             return None;
         }
-        let from = p.system.checked_add(offset)?;
+        let from = system.checked_add(offset)?;
         from.checked_add(len)?;
-        Some(Self { base, id: p.id, at, from, len })
+        Some(Self { base, id, at, from, len })
     }
 
     /// No state or mapping lock survives this lookup. Allocating destination
@@ -1740,7 +1813,23 @@ impl ConstantRead {
         if !holds(at, len as u64) {
             return None;
         }
-        let g = state();
+        // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+        if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+            return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+                let Some((base, p)) = v else {
+                    add(READ_NO_PIECE, 1);
+                    return None;
+                };
+                if p.written {
+                    crate::host::CARD_CONSTANTS[10].fetch_add(1, Relaxed);
+                    return None;
+                }
+                let read = Self::identify_view(base, p, at, len)?;
+                add(READS + Reader::Constants as usize, 1);
+                Some(read)
+            });
+        }
+        let g = state_for_lookup();
         let Some((&base, p)) = g.as_ref().and_then(|s| s.at(at)) else {
             add(READ_NO_PIECE, 1);
             return None;
@@ -1767,13 +1856,27 @@ impl ConstantRead {
         crate::safecopy::copy_known(self.from as *const u8, dest.as_mut_ptr(), self.len).then_some(())
     }
 
+    /// [`Self::copy_locked`] under the read lock's mirror (sc-barriers-17): the same owner and
+    /// writable recheck, the same copy.
+    fn copy_viewed(self, v: Option<&crate::amd_speed::pieces_host::pieces_lock::View>, into: &mut [u8]) -> Option<()> {
+        if Self::identify_view(self.base, v?, self.at, self.len)? != self {
+            return None;
+        }
+        let dest = into.get_mut(..self.len)?;
+        crate::safecopy::copy_known(self.from as *const u8, dest.as_mut_ptr(), self.len).then_some(())
+    }
+
     /// 2026-12-15: take the non-waiting mapping lease before STATE.
     /// Do not query the pager, allocate, wait for a remap or call a driver
     /// while holding STATE. A failed check leaves the copy to the card.
     pub(crate) fn copy(self, into: &mut [u8]) -> Option<()> {
         let mapped = crate::watch::title_memory_reading_now(self.from, self.len)?;
-        {
-            let g = state();
+        if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+            // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): held through the copy, so a
+            // release's removal (the mirror's write lock) waits for it as it waited for STATE.
+            crate::amd_speed::pieces_host::pieces_lock::INDEX.with_get(self.base, |v| self.copy_viewed(v, into))?;
+        } else {
+            let g = state_for_lookup();
             self.copy_locked(g.as_ref()?, into)?;
         }
         drop(mapped);
@@ -1796,6 +1899,8 @@ pub(crate) fn gpu_written(address: u64, len: u64) {
     };
     let Some(p) = s.pieces.get_mut(&a) else { return };
     p.written = true;
+    // sc-barriers-17: the mirror's flag too (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::written(a);
     #[cfg(feature = "diagnostics")]
     {
         WRITERS.note(std::panic::Location::caller(), 1);
@@ -2372,6 +2477,37 @@ mod constant_read_tests {
         s.pieces.get_mut(&BASE).unwrap().written = true;
         assert!(read.copy_locked(&s, &mut dest).is_none());
         assert_eq!(dest, [0xaa; 16]);
+    }
+
+    /// sc-barriers-17: the read lock's mirror rechecks and copies exactly as `STATE`'s table does,
+    /// and with the switch off (here: never decided) the table's changes leave the mirror alone.
+    #[test]
+    fn the_mirror_reads_as_the_table_and_off_it_is_left_alone() {
+        use crate::amd_speed::pieces_host::pieces_lock as pl;
+        let mut src = [0x33u8; 32];
+        let p = piece(&src);
+        let v = view_of(&p);
+        for (at, len) in [(BASE, 32), (BASE + 16, 16), (BASE + 17, 16), (BASE + 16, usize::MAX), (BASE, 0)] {
+            assert!(ConstantRead::identify(BASE, &p, at, len) == ConstantRead::identify_view(BASE, &v, at, len));
+        }
+        let read = ConstantRead::identify(BASE, &p, BASE + 16, 16).unwrap();
+        let mut s = State::default();
+        s.pieces.insert(BASE, p);
+        let (mut a, mut b) = ([0xaau8; 16], [0xaau8; 16]);
+        assert_eq!(read.copy_locked(&s, &mut a), read.copy_viewed(Some(&v), &mut b));
+        assert_eq!(a, b);
+        // The next owner, a written piece, no piece: refused both ways.
+        src.fill(0x55);
+        let next = Piece { id: 2, ..piece(&src) };
+        assert!(read.copy_viewed(Some(&view_of(&next)), &mut b).is_none());
+        assert!(read.copy_viewed(Some(&pl::View { written: true, ..v }), &mut b).is_none());
+        assert!(read.copy_viewed(None, &mut b).is_none());
+        // Off: a release and a write in the table do not touch the mirror.
+        assert!(!pl::enabled());
+        s.pieces.get_mut(&BASE).unwrap().written = true;
+        pl::written(BASE);
+        s.release(BASE);
+        assert!(pl::INDEX.with_get(BASE, |v| v.is_none()));
     }
 }
 

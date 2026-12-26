@@ -15,9 +15,12 @@
 //!   shows, off the title's hold, with Frame Warp off (`CMAC_AMD_WARP_PASSES_LATE`, code 769).
 //! - [`make_unlocked`]: sc-streaming-06, a new large geometry buffer made with the pieces' lock let
 //!   go, and one spare made ahead on a worker (`CMAC_AMD_PIECES_MAKE_UNLOCKED`, code 770).
+//! - [`pieces_lock`]: sc-barriers-17, the pieces' lock's waits measured, and the address lookups on
+//!   a read lock (`CMAC_AMD_PIECES_RWLOCK`, code 771).
 
 pub mod card_clock_off;
 pub mod make_unlocked;
+pub mod pieces_lock;
 pub mod sweep_split;
 pub mod tiles_first;
 pub mod value_watch;
