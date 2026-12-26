@@ -179,6 +179,7 @@ pub use tune::{
     TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
     FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
     HOIST_VIEWS_BIT as TUNE_HOIST_VIEWS_BIT, ViewReadNote as TuneViewReadNote, view_read_note as tune_view_read_note,
+    AtomicMergeNote as TuneAtomicMergeNote, MERGE_ATOMICS_BIT as TUNE_MERGE_ATOMICS_BIT, atomic_merge_note as tune_atomic_merge_note,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)

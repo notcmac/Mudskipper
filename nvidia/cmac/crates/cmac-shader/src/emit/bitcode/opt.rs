@@ -980,6 +980,15 @@ impl Module {
         if passes & PLACE != 0 {
             changed |= self.place_descriptors(passes & FOUR_LANE != 0);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's PO-K8: the place knob's atomic merge, after PLACE has made
+        // the splat's table reads one.)
+        if crate::emit::tune::merge_atomics() {
+            changed |= self.merge_neighbour_atomics();
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if passes & (DIAMONDS | DEAD) == (DIAMONDS | DEAD) {
             changed |= self.fold_simple_diamonds();
         }
@@ -1288,6 +1297,457 @@ impl Module {
                 _ => true,
             })
         })
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K8, the place knob's atomic merge `emit::tune::merge_atomics`).
+    /// A splat's no-return atomics, merged across neighbouring lanes.
+    ///
+    /// The shape (CS_ReconstructSurfaces 11bbed94ee7a3243, a bilinear scatter): a chain of
+    /// diamonds after one block `D`, each `from: br c, A, J` (or through an empty block to `J`),
+    /// `A` the only write of its block an `atomicBinOp.i32` whose result nobody reads (umax, umin,
+    /// imax, imin, or, and), `J` the next diamond's `from`. Every lane that runs `D` runs every
+    /// `from`, and nothing enters the chain but through `D`. A pair is two such sites of one
+    /// operation and one value on one view: `T` at `(x, y, z)` and `S` at `(x + 1, y, z)` (with the
+    /// same clamp of the column, if any): the texel to the right of `T`'s, which in a smooth splat
+    /// is the left-hand neighbour lane's `T` texel.
+    ///
+    /// In `D` each lane reads from the lane before it (`l`, lane index - 1 modulo 64) the address,
+    /// guard and value of its `S`, and the lane before's place in `D` from a ballot: `M`, "`l` is
+    /// in `D`, my `T` runs, `l`'s `S` runs, and their addresses are the same". With `M` the `T`
+    /// atomic takes `op(v_T, v_S of l)`; each lane reads `M` back from the lane after it (`r`, whose
+    /// `l` it is: the pairing is the same from both sides) and with it skips its own `S` block.
+    ///
+    /// Exact: the memory after the dispatch is a function of the multiset of (address, value)
+    /// atomics alone, since the operations are commutative and associative and nobody reads their
+    /// result; merging `(a, v1)` and `(a, v2)` into `(a, op(v1, v2))` keeps it (`op(op(m, v1), v2) =
+    /// op(m, op(v1, v2))`; an address out of the view drops both or neither). Every lane decides
+    /// with values that lane `l` and lane `r` made in `D`, where both run, and a lane not in `D`
+    /// (or past a 32-lane wave's end) is never paired: its ballot bit is 0, and the reads of it are
+    /// chosen by a select only where it is. The skipped `S` block holds no other write and no wave
+    /// operation, and its join no phi. The view must be one: the two sites' handles are the same
+    /// value or made alike of the same index. A second run finds no pair (`T`'s value is no longer
+    /// `S`'s).
+    fn merge_neighbour_atomics(&mut self) -> bool {
+        #[derive(Clone, Copy)]
+        struct Site {
+            inst: u32,
+            from: usize,
+            join: usize,
+            on_true: bool,
+            cond: V,
+            code: i64,
+            handle: V,
+            at: [V; 3],
+            value: V,
+        }
+        let n = self.blocks.len();
+        let effects = self.effects();
+        let mut def_block = vec![usize::MAX; self.insts.len()];
+        let mut uses = vec![0u32; self.insts.len()];
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for b in 0..n {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                def_block[i as usize] = b;
+            }
+        }
+        for b in 0..n {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                for_each_operand(&self.insts[i as usize].op, |v| {
+                    if let V::Inst(d) = v {
+                        uses[d as usize] += 1;
+                    }
+                });
+            }
+            match self.blocks[b].term {
+                Some(Term::Br(t)) => preds[t].push(b),
+                Some(Term::CondBr(c, t, f)) => {
+                    if let V::Inst(d) = c {
+                        uses[d as usize] += 1;
+                    }
+                    preds[t].push(b);
+                    if f != t {
+                        preds[f].push(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut sites: Vec<Site> = Vec::new();
+        for b in 0..n {
+            // (a chain's last site may end the program: its block returns, and the other way is
+            // empty blocks to a return; `join` is then none, `usize::MAX`)
+            let join = match self.blocks[b].term {
+                Some(Term::Br(join)) => join,
+                Some(Term::Ret) => usize::MAX,
+                _ => continue,
+            };
+            let &[from] = preds[b].as_slice() else { continue };
+            if !self.blocks[b].phis.is_empty() || join == b || (join != usize::MAX && !self.blocks[join].phis.is_empty()) {
+                continue;
+            }
+            // the one write, and nothing that looks at other lanes
+            let mut write = None;
+            let mut plain = true;
+            for &i in &self.blocks[b].body {
+                match self.class(&effects, i) {
+                    Effect::Writes if write.is_none() => write = Some(i),
+                    Effect::Pure | Effect::Reads => {}
+                    _ => plain = false,
+                }
+            }
+            let (true, Some(inst)) = (plain, write) else { continue };
+            let Op::Call(f, args) = &self.insts[inst as usize].op else { continue };
+            if self.funcs[*f as usize].name != "dx.op.atomicBinOp.i32" || args.len() != 7 || uses[inst as usize] != 0 {
+                continue;
+            }
+            let Some(code) = self.int_value(args[2]) else { continue };
+            if !matches!(code, 1 | 2 | 4..=7) {
+                continue;
+            }
+            let Some(Term::CondBr(cond, t, e)) = self.blocks[from].term else { continue };
+            if t == e || (t != b && e != b) {
+                continue;
+            }
+            let on_true = t == b;
+            let other = if on_true { e } else { t };
+            if join == usize::MAX {
+                // (the other way: empty blocks without phis to a return, so skipping the block skips
+                // only its atomic)
+                let mut at = other;
+                let mut ends = false;
+                for _ in 0..8 {
+                    let blk = &self.blocks[at];
+                    if !blk.phis.is_empty() || !blk.body.is_empty() {
+                        break;
+                    }
+                    match blk.term {
+                        Some(Term::Ret) => {
+                            ends = true;
+                            break;
+                        }
+                        Some(Term::Br(next)) if next != at => at = next,
+                        _ => break,
+                    }
+                }
+                if !ends {
+                    continue;
+                }
+                let at = [args[3], args[4], args[5]];
+                sites.push(Site { inst, from, join, on_true, cond, code, handle: args[1], at, value: args[6] });
+                continue;
+            }
+            let trampoline = other != join;
+            if trampoline
+                && !(preds[other] == [from]
+                    && self.blocks[other].phis.is_empty()
+                    && self.blocks[other].body.is_empty()
+                    && matches!(self.blocks[other].term, Some(Term::Br(j)) if j == join))
+            {
+                continue;
+            }
+            let into_join = if trampoline { other } else { from };
+            let mut want = [b, into_join];
+            want.sort_unstable();
+            let mut have = preds[join].clone();
+            have.sort_unstable();
+            if have != want {
+                continue;
+            }
+            let at = [args[3], args[4], args[5]];
+            sites.push(Site { inst, from, join, on_true, cond, code, handle: args[1], at, value: args[6] });
+        }
+        // the chains: a site's next is the site whose `from` is its join
+        let mut chains: Vec<Vec<usize>> = Vec::new();
+        for (k, s) in sites.iter().enumerate() {
+            if sites.iter().any(|o| o.join == s.from) {
+                continue;
+            }
+            let mut chain = vec![k];
+            let mut at = *s;
+            while let Some(next) = sites.iter().position(|o| o.from == at.join) {
+                if chain.contains(&next) || chain.len() > 64 {
+                    break;
+                }
+                chain.push(next);
+                at = sites[next];
+            }
+            if chain.len() >= 2 {
+                chains.push(chain);
+            }
+        }
+        let mut note = crate::emit::tune::AtomicMergeNote::default();
+        for chain in chains {
+            // pairs (S, T): S at T's address one column on
+            let mut taken = vec![false; chain.len()];
+            let mut pairs: Vec<(Site, Site)> = Vec::new();
+            for ti in 0..chain.len() {
+                if taken[ti] {
+                    continue;
+                }
+                let t = sites[chain[ti]];
+                let found = (0..chain.len()).find(|&si| {
+                    let s = sites[chain[si]];
+                    si != ti
+                        && !taken[si]
+                        && s.code == t.code
+                        && s.value == t.value
+                        && self.same_value(s.handle, t.handle, 6)
+                        && self.same_value(s.at[1], t.at[1], 4)
+                        && self.same_value(s.at[2], t.at[2], 4)
+                        && self.one_column_on(s.at[0], t.at[0])
+                });
+                if let Some(si) = found {
+                    taken[ti] = true;
+                    taken[si] = true;
+                    pairs.push((sites[chain[si]], t));
+                }
+            }
+            if pairs.is_empty() || pairs.len() > 16 {
+                continue;
+            }
+            let d = sites[chain[0]].from;
+            let mut region = vec![false; n];
+            for &k in &chain {
+                let s = sites[k];
+                if s.join != usize::MAX {
+                    region[s.join] = true;
+                }
+                region[def_block[s.inst as usize]] = true;
+                if let Some(Term::CondBr(_, t, e)) = self.blocks[s.from].term {
+                    region[t] = true;
+                    region[e] = true;
+                }
+            }
+            region[d] = false;
+            // what each pair needs in `D`, made there of what `D` has
+            let mut memo = FxHashMap::default();
+            let mut made: Vec<[V; 9]> = Vec::new();
+            let mut ok = true;
+            for &(s, t) in &pairs {
+                let mut row = [V::Const(0); 9];
+                let wanted = [s.at[0], s.at[1], s.at[2], s.cond, s.value, t.at[0], t.at[1], t.at[2], t.cond];
+                for (slot, v) in row.iter_mut().zip(wanted) {
+                    match self.clone_into(v, d, &region, &def_block, &effects, &mut memo) {
+                        Some(c) => *slot = c,
+                        None => ok = false,
+                    }
+                }
+                made.push(row);
+            }
+            if !ok {
+                // (what was made is unread: the clean-up drops it)
+                continue;
+            }
+            let i32t = self.int(32);
+            let yes = self.bool(true);
+            let no = self.bool(false);
+            let (k0, k1, k31, k32, k63) = (self.i32(0), self.i32(1), self.i32(31), self.i32(32), self.i32(63));
+            let lane = self.emit_dx_op(d, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let up = self.bin(d, Bin::Add, lane, k63);
+            let left = self.bin(d, Bin::And, up, k63);
+            let on = self.bin(d, Bin::Add, lane, k1);
+            let right = self.bin(d, Bin::And, on, k63);
+            let four = self.named_struct("dx.types.fouri32", vec![i32t; 4]);
+            let ballot = self.emit_dx_op(d, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
+            let low = self.extract(d, ballot, 0);
+            let high = self.extract(d, ballot, 1);
+            let active = |m: &mut Module, j: V| {
+                let in_low = m.cmp(d, pred::IULT, j, k32);
+                let word = m.select(d, in_low, low, high);
+                let shift = m.bin(d, Bin::And, j, k31);
+                let moved = m.bin(d, Bin::LShr, word, shift);
+                let bit = m.bin(d, Bin::And, moved, k1);
+                m.cmp(d, pred::NE, bit, k0)
+            };
+            let left_in = active(self, left);
+            let right_in = active(self, right);
+            let mut reads: FxHashMap<(V, V), V> = FxHashMap::default();
+            let mut read = |m: &mut Module, x: V, from: V| {
+                *reads
+                    .entry((x, from))
+                    .or_insert_with(|| m.emit_dx_op(d, "waveReadLaneAt.i32", Attr::NoUnwind, i32t, 117, &[x, from]))
+            };
+            let guard = |m: &mut Module, c: V, on_true: bool| if on_true { c } else { m.bin(d, Bin::Xor, c, yes) };
+            // the guards of every `S`, a bit each, in one word
+            let mut s_guards = k0;
+            for (p, (&(s, _), row)) in pairs.iter().zip(&made).enumerate() {
+                let g = guard(self, row[3], s.on_true);
+                let bit = self.cast(d, Cast::ZExt, g, i32t);
+                let kp = self.i32(p as u32);
+                let at = self.bin(d, Bin::Shl, bit, kp);
+                s_guards = self.bin(d, Bin::Or, s_guards, at);
+            }
+            let theirs = read(self, s_guards, left);
+            let mut merged = k0;
+            let mut values = Vec::new();
+            for (p, (&(_, t), row)) in pairs.iter().zip(&made).enumerate() {
+                let mut same = guard(self, row[8], t.on_true);
+                for c in 0..3 {
+                    let (sv, tv) = (row[c], row[5 + c]);
+                    if self.undef_value(sv) && self.undef_value(tv) {
+                        continue;
+                    }
+                    let l = read(self, sv, left);
+                    let eq = self.cmp(d, pred::EQ, l, tv);
+                    same = self.bin(d, Bin::And, same, eq);
+                }
+                let kbit = self.i32(1 << p);
+                let g = self.bin(d, Bin::And, theirs, kbit);
+                let runs = self.cmp(d, pred::NE, g, k0);
+                same = self.bin(d, Bin::And, same, runs);
+                // (only where lane `l` is in `D`: what was read of it means nothing elsewhere)
+                let m = self.select(d, left_in, same, no);
+                let lv = read(self, row[4], left);
+                let both = self.combine_atomic(d, t.code, row[4], lv);
+                values.push(self.select(d, m, both, row[4]));
+                let bit = self.cast(d, Cast::ZExt, m, i32t);
+                let kp = self.i32(p as u32);
+                let at = self.bin(d, Bin::Shl, bit, kp);
+                merged = self.bin(d, Bin::Or, merged, at);
+            }
+            let back = read(self, merged, right);
+            let made_reads = reads.len() as u32;
+            for (p, (&(s, t), value)) in pairs.iter().zip(values).enumerate() {
+                let kbit = self.i32(1 << p);
+                let g = self.bin(d, Bin::And, back, kbit);
+                let set = self.cmp(d, pred::NE, g, k0);
+                let given = self.select(d, right_in, set, no);
+                // `S` runs as before, unless lane `r` took it
+                let Some(Term::CondBr(c, a, e)) = self.blocks[s.from].term else { unreachable!("matched above") };
+                let c2 = if s.on_true {
+                    let keep = self.bin(s.from, Bin::Xor, given, yes);
+                    self.bin(s.from, Bin::And, c, keep)
+                } else {
+                    self.bin(s.from, Bin::Or, c, given)
+                };
+                self.blocks[s.from].term = Some(Term::CondBr(c2, a, e));
+                if let Op::Call(_, args) = &mut self.insts[t.inst as usize].op {
+                    args[6] = value;
+                }
+                note.pairs += 1;
+                note.sites += 2;
+            }
+            note.reads += made_reads;
+        }
+        if note.pairs == 0 {
+            return false;
+        }
+        crate::emit::tune::note_atomic_merge(note);
+        true
+    }
+
+    /// 2026-12-25 (PO-K8). Whether `a` and `b` are the same value: the same, or made alike (one
+    /// operation, the same operands to `depth`) by pure operations, the host's table reads, or
+    /// the handle calls (a handle made of the same index and properties names the same view).
+    fn same_value(&self, a: V, b: V, depth: u32) -> bool {
+        if a == b {
+            return true;
+        }
+        let (V::Inst(x), V::Inst(y)) = (a, b) else { return false };
+        if depth == 0 || self.insts[x as usize].ty != self.insts[y as usize].ty {
+            return false;
+        }
+        let (ox, oy) = (&self.insts[x as usize].op, &self.insts[y as usize].op);
+        let alike = match (ox, oy) {
+            (Op::Bin(p, ..), Op::Bin(q, ..)) => p == q,
+            (Op::Cast(p, _), Op::Cast(q, _)) => p == q,
+            (Op::Cmp(p, ..), Op::Cmp(q, ..)) => p == q,
+            (Op::Select(..), Op::Select(..)) => true,
+            (Op::Extract(_, i), Op::Extract(_, j)) => i == j,
+            (Op::Call(f, _), Op::Call(g, _)) if f == g => {
+                let name = self.funcs[*f as usize].name.as_str();
+                self.funcs[*f as usize].attr == Some(Attr::ReadNone)
+                    || matches!(name, "dx.op.createHandleFromHeap" | "dx.op.annotateHandle" | "dx.op.createHandleFromBinding")
+                    || (self.is_host_table_read(x) && self.is_host_table_read(y))
+            }
+            _ => false,
+        };
+        if !alike {
+            return false;
+        }
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for_each_operand(ox, |v| xs.push(v));
+        for_each_operand(oy, |v| ys.push(v));
+        xs.len() == ys.len() && xs.iter().zip(&ys).all(|(&p, &q)| self.same_value(p, q, depth - 1))
+    }
+
+    /// 2026-12-25 (PO-K8). Whether the column `s` is `t + 1`: `add(t, 1)` (either order), each
+    /// inside the same `umin` clamps (up to four, as the test shader's two) or none.
+    fn one_column_on(&self, s: V, t: V) -> bool {
+        let clamp = |v: V| self.op_of(v).and_then(|op| self.umin_limit(op));
+        // (the same clamps on both, outermost first, as many as there are: up to four)
+        let (mut s, mut t) = (s, t);
+        for _ in 0..4 {
+            match (clamp(s), clamp(t)) {
+                (Some((s2, a)), Some((t2, b))) if a == b => (s, t) = (s2, t2),
+                (None, None) => break,
+                _ => return false,
+            }
+        }
+        let Some(&Op::Bin(Bin::Add, a, b)) = self.op_of(s) else { return false };
+        [(a, b), (b, a)].into_iter().any(|(one, base)| self.int_k(one) == Some((32, 1)) && self.same_value(base, t, 4))
+    }
+
+    /// 2026-12-25 (PO-K8). `v` as made in `d`: itself where it is made outside `region` (the
+    /// chain's blocks after `D`, which only `D` enters, so whatever the chain uses from outside
+    /// it is there in `D`), else a copy of its pure making, made at the end of `d` (`None` where
+    /// that would read memory, divide, or look at other lanes).
+    fn clone_into(
+        &mut self,
+        v: V,
+        d: usize,
+        region: &[bool],
+        def_block: &[usize],
+        effects: &[Effect],
+        memo: &mut FxHashMap<u32, V>,
+    ) -> Option<V> {
+        let V::Inst(i) = v else { return Some(v) };
+        let db = *def_block.get(i as usize)?;
+        if db == usize::MAX {
+            return None;
+        }
+        if !region[db] {
+            return Some(v);
+        }
+        if let Some(&c) = memo.get(&i) {
+            return Some(c);
+        }
+        if self.class(effects, i) != Effect::Pure {
+            return None;
+        }
+        let mut op = self.insts[i as usize].op.clone();
+        match &op {
+            Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, ..) | Op::Gep(..) | Op::Phi(_) | Op::Load(_) => return None,
+            Op::Call(f, _) if !self.funcs[*f as usize].name.starts_with("dx.op.") => return None,
+            _ => {}
+        }
+        let mut operands = Vec::new();
+        for_each_operand(&op, |x| operands.push(x));
+        let mut mapped = Vec::with_capacity(operands.len());
+        for x in operands {
+            mapped.push(self.clone_into(x, d, region, def_block, effects, memo)?);
+        }
+        let mut it = mapped.into_iter();
+        map_operands(&mut op, |_| it.next().expect("one value per operand"));
+        let ty = self.insts[i as usize].ty;
+        let c = self.push(d, ty, op);
+        memo.insert(i, c);
+        Some(c)
+    }
+
+    /// 2026-12-25 (PO-K8). `op(a, b)` of an `atomicBinOp` code (1 and, 2 or, 4 imin, 5 imax,
+    /// 6 umin, 7 umax), made in `d`.
+    fn combine_atomic(&mut self, d: usize, code: i64, a: V, b: V) -> V {
+        let i32t = self.int(32);
+        match code {
+            1 => self.bin(d, Bin::And, a, b),
+            2 => self.bin(d, Bin::Or, a, b),
+            // DXIL's binary IMax 37, IMin 38, UMax 39, UMin 40
+            4 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 38, &[a, b]),
+            5 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 37, &[a, b]),
+            6 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 40, &[a, b]),
+            _ => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 39, &[a, b]),
+        }
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end
@@ -16897,6 +17357,153 @@ mod set1_tests {
         assert_eq!(view_read_loop(TuneHoist::AllViews, (2 | 0x1000, 0), 0), [0, 1, 0, 1], "an unordered-access view");
         assert_eq!(view_read_loop(TuneHoist::AllViews, (11, 0), 0), [0, 1, 0, 1], "a raw buffer is not a texture");
         assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 2), [0, 1, 0, 1], "a coordinate made in the loop");
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K8): CS_ReconstructSurfaces' splat in small. Two umax sites of
+    /// one value, each behind its own branch: `T` at `(umin(x, C), y)` in the first diamond, `S` at
+    /// `(umin(x + 1, C), y)` in the second, `x + 1` and `S`'s guard made in the first join.
+    /// `form`: 0 as such, 1 `S` on another view, 2 `S` two columns on, 3 `S` of another value, 4
+    /// `S`'s block returns (the other way empty blocks to a return).
+    /// Run in a tuned scope of `knobs` on a host of `amd`; what the module then holds: the
+    /// entry's cross-lane reads, whether `T`'s value is a select, whether `S`'s branch changed.
+    fn splat(knobs: crate::emit::AmdKnobs, amd: bool, form: u8) -> (usize, bool, bool) {
+        let mut s = Shader::new(false);
+        let entry = s.entry;
+        let (a1, skip1, j1, a2, skip2, j2) =
+            (s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block());
+        let (zero, one, two, seven) = (s.m.i32(0), s.m.i32(1), s.m.i32(2), s.m.i32(7));
+        let clamp = s.m.i32(2_147_483_584);
+        let undef = s.m.undef(s.t.i32);
+        let x = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[zero]);
+        let y = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[one]);
+        let v = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[two]);
+        let w = s.m.bin(entry, Bin::Xor, v, seven);
+        let index = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[zero]);
+        let other = s.m.bin(entry, Bin::Add, index, one);
+        let c1 = s.m.cmp(entry, pred::SLT, x, y);
+        s.m.terminate(entry, Term::CondBr(c1, skip1, a1));
+        let uav = (4098, 261);
+        let h1 = s.heap_handle(a1, index, false, false, uav);
+        let col = s.op(a1, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[x, clamp]);
+        s.op(a1, "atomicBinOp.i32", Attr::NoUnwind, s.t.i32, 78, &[h1, seven, col, y, undef, v]);
+        s.m.terminate(a1, Term::Br(j1));
+        s.m.terminate(skip1, Term::Br(j1));
+        let x1 = s.m.bin(j1, Bin::Add, one, x);
+        let c2 = s.m.cmp(j1, pred::SLT, x1, v);
+        s.m.terminate(j1, Term::CondBr(c2, skip2, a2));
+        let h2 = s.heap_handle(a2, if form == 1 { other } else { index }, false, false, uav);
+        let at = if form == 2 { s.m.bin(a2, Bin::Add, x1, one) } else { x1 };
+        let col2 = s.op(a2, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[at, clamp]);
+        let value = if form == 3 { w } else { v };
+        s.op(a2, "atomicBinOp.i32", Attr::NoUnwind, s.t.i32, 78, &[h2, seven, col2, y, undef, value]);
+        // (form 4: the last site ends the program, as 11bb's does)
+        s.m.terminate(a2, if form == 4 { Term::Ret } else { Term::Br(j2) });
+        s.m.terminate(skip2, Term::Br(j2));
+        s.m.terminate(j2, Term::Ret);
+        crate::emit::tune::test_host(amd, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(DEAD)));
+        let m = &s.m;
+        let reads = calls(m, entry, "dx.op.waveReadLaneAt.i32").len();
+        let atomic = calls(m, a1, "dx.op.atomicBinOp.i32");
+        let selected = match atomic.as_slice() {
+            [V::Inst(i)] => match &m.insts[*i as usize].op {
+                Op::Call(_, args) => matches!(m.op_of(args[6]), Some(Op::Select(..))),
+                _ => false,
+            },
+            _ => false,
+        };
+        let changed = !matches!(m.blocks[j1].term, Some(Term::CondBr(c, ..)) if c == c2);
+        (reads, selected, changed)
+    }
+
+    /// PO-K8: with the place knob's atomic merge the splat's two sites pair (the right-hand one's
+    /// column, row, guard, value, and the merge bits back: five reads); not without the merge, not
+    /// on an NVIDIA host, nor where the sites are on two views, two columns apart or of two values.
+    #[test]
+    fn the_atomic_merge_pairs_a_splat_s_neighbouring_sites() {
+        use crate::emit::{AmdKnobs, PassKnobs, TunePlace};
+        let merge = AmdKnobs {
+            passes: PassKnobs { place: Some(TunePlace::OneDword), merge_atomics: true, ..PassKnobs::NONE },
+            ..AmdKnobs::default()
+        };
+        let place = AmdKnobs { passes: PassKnobs { place: Some(TunePlace::OneDword), ..PassKnobs::NONE }, ..AmdKnobs::default() };
+        assert_eq!(splat(merge, true, 0), (5, true, true), "merged");
+        let note = crate::emit::tune_atomic_merge_note(0).unwrap();
+        assert_eq!((note.pairs, note.sites, note.reads), (1, 2, 5));
+        assert_eq!(splat(merge, true, 4), (5, true, true), "the last site returns");
+        assert_eq!(splat(place, true, 0), (0, false, false), "the place knob alone");
+        assert_eq!(splat(merge, false, 0), (0, false, false), "an NVIDIA host");
+        assert_eq!(splat(merge, true, 1), (0, false, false), "two views");
+        assert_eq!(splat(merge, true, 2), (0, false, false), "two columns on");
+        assert_eq!(splat(merge, true, 3), (0, false, false), "two values");
+    }
+
+    /// PO-K8: the merge's protocol, lane by lane, as `merge_neighbour_atomics` emits it, against
+    /// the stock atomics, over random splats of 64-lane and 32-lane waves with lanes out of `D`:
+    /// the same umax at every address. (Each lane reads lane `(i + 63) & 63` and `(i + 1) & 63`,
+    /// and a lane past the wave or out of `D` has a 0 ballot bit.)
+    #[test]
+    fn the_atomic_merge_writes_what_the_stock_atomics_write() {
+        use std::collections::BTreeMap;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..4000 {
+            let width = if round % 3 == 0 { 32 } else { 64 };
+            // per lane: in D, (x, y), value, guards of T (x, y) and S (x + 1, y)
+            let lanes: Vec<(bool, i32, i32, u32, bool, bool)> = (0..width)
+                .map(|i| {
+                    let r = next();
+                    let smooth = r & 3 != 0;
+                    let x = if smooth { i as i32 % 8 + (r >> 8 & 1) as i32 } else { (r >> 8 & 7) as i32 };
+                    let y = if smooth { i as i32 / 8 } else { (r >> 12 & 7) as i32 };
+                    (r >> 16 & 7 != 0, x, y, (r >> 20 & 0xff) as u32, r >> 30 & 3 != 0, r >> 33 & 3 != 0)
+                })
+                .collect();
+            let lane = |j: usize| (j < width).then(|| lanes[j]);
+            let ballot = |j: usize| lane(j).is_some_and(|l| l.0);
+            let mut stock: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+            let mut merged: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+            let put = |m: &mut BTreeMap<(i32, i32), u32>, at: (i32, i32), v: u32| {
+                let e = m.entry(at).or_insert(0);
+                *e = (*e).max(v);
+            };
+            for (i, &(inside, x, y, v, gt, gs)) in lanes.iter().enumerate() {
+                if !inside {
+                    continue;
+                }
+                if gt {
+                    put(&mut stock, (x, y), v);
+                }
+                if gs {
+                    put(&mut stock, (x + 1, y), v);
+                }
+                // T: from the lane before
+                let l = (i + 63) & 63;
+                let m = ballot(l) && {
+                    let (_, lx, ly, _, _, lgs) = lane(l).expect("in the ballot");
+                    gt && lgs && lx + 1 == x && ly == y
+                };
+                if gt {
+                    let lv = lane(l).map_or(0, |o| o.3);
+                    put(&mut merged, (x, y), if m { v.max(lv) } else { v });
+                }
+                // S: unless the lane after took it
+                let r = (i + 1) & 63;
+                let given = ballot(r) && {
+                    let (_, rx, ry, _, rgt, _) = lane(r).expect("in the ballot");
+                    // (lane r's own M, made of what it read of this lane)
+                    rgt && gs && x + 1 == rx && y == ry
+                };
+                if gs && !given {
+                    put(&mut merged, (x + 1, y), v);
+                }
+            }
+            assert_eq!(stock, merged, "round {round}");
+        }
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end

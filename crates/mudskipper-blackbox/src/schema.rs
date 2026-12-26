@@ -4723,6 +4723,14 @@ event_kinds! {
     /// rules rewrote, and the module's cost before (high 32) and after (low 32, saturating). The log
     /// line names the sites by rule. Every value of the program is kept.
     TuneForcedChain = 993, "tune_forced_chain", ["program", "chain", "sites", "cost_before_after"];
+    /// Cut plan PO-K8 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD cards with
+    /// a `CMAC_TUNE_FORCE` entry of the place knob's atomic merge, knob word bit 2 with place's
+    /// bits): once a forced program's sibling runs, what its translation did to its splat's
+    /// no-return atomics (`cmac_shader::emit::tune_atomic_merge_note`): `pairs` pairs of sites (a
+    /// texel's and its right-hand neighbour's) merged across neighbouring lanes where their
+    /// addresses meet, `reads` the cross-lane reads made for them, the knob word (each pair covers
+    /// two sites). Every site is kept; the memory written is the same.
+    TuneAtomicMerge = 995, "tune_atomic_merge", ["program", "pairs", "reads", "knobs"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1

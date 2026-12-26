@@ -173,6 +173,9 @@ fn run_as(run: &str) {
             raw_width: Some(emit::TuneRawWidth::JoinNarrow),
             sampler_waterfall_drop: true,
             interval_scan: true,
+            // (2026-12-25, PO-K8: the place knob's atomic merge; off here, as this vector's
+            // translations were pinned before it)
+            merge_atomics: false,
         },
         ..emit::AmdKnobs::default()
     };

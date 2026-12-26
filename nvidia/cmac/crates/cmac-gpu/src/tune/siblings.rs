@@ -732,6 +732,22 @@ fn forced_chosen(program: u64, v: VariantId) {
             bb::event_with(bb::EventKind::TuneViewReads, 0, bb::intern(&format!("{program:016x}")), p);
         }
     }
+    // 2026-12-25 (the cut plan's PO-K8): with the place knob's atomic merge, the splat's atomic
+    // sites its translation merged across neighbouring lanes: a line and event 995 `tune_atomic_merge`.
+    if let Some(n) = cmac_shader::emit::tune_atomic_merge_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            pairs = n.pairs,
+            sites = n.sites,
+            reads = n.reads,
+            knobs = %format!("{:#010x}", v.knobs),
+            "self-tuning siblings: the forced atomic merge merges the program's splat atomics across neighbouring lanes where their addresses meet (every site kept, the same memory written)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.pairs), u64::from(n.reads), u64::from(v.knobs)];
+            bb::event_with(bb::EventKind::TuneAtomicMerge, 0, bb::intern(&format!("{program:016x}")), p);
+        }
+    }
 }
 
 /// The fence before the world (`pipeline/make.rs`, after inline_v2's): nothing is made from

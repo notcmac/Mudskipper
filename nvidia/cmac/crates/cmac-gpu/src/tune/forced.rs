@@ -247,6 +247,11 @@ mod tests {
         assert!(refused.is_empty(), "{refused:?}");
         let places: Vec<_> = f.iter().map(|e| AmdKnobs::from_word(e.knobs).unwrap().passes.place).collect();
         assert_eq!(places, [Some(TunePlace::FirstLane), Some(TunePlace::OneDword), Some(TunePlace::FourLane)]);
+        // (PO-K8, 2026-12-25: 11bb's X5b word with the atomic merge, bit 2)
+        let (f, refused) = parse("11bbed94ee7a3243=0x400004");
+        assert!(refused.is_empty(), "{refused:?}");
+        let p = AmdKnobs::from_word(f[0].knobs).unwrap().passes;
+        assert_eq!((p.place, p.merge_atomics), (Some(TunePlace::OneDword), true));
     }
 
     #[test]
@@ -267,7 +272,7 @@ mod tests {
     fn bad_entries_are_refused_and_the_rest_kept() {
         let (f, refused) = parse("39f0e9aeb156a61c=1;39f0e9aeb156a61c=2 39f0=1 0000000000000000=1 8bbcbda6008eaa37=0 8bbcbda6008eaa37=0x4 8bbcbda6008eaa37=x 915ed81ea580a276");
         assert_eq!(f, vec![Forced { program: P, knobs: 1, chain: 0 }]);
-        // A second entry, short and zero hashes, no knob, a reserved bit (2), no number, no word.
+        // A second entry, short and zero hashes, no knob, bit 2 without the place knob, no number, no word.
         assert_eq!(refused.len(), 7, "{refused:?}");
     }
 
