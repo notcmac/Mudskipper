@@ -5320,6 +5320,13 @@ event_kinds! {
     /// (late copies at a use, at a title barrier), (discards, inexact); `pack_u16x4(learning << 8 |
     /// armed, tripped << 8 | rejected, raced, frames)`.
     TwinOutSkipped = 927, "amd.twin_out_skipped", ["skipped_ins", "late_use_barrier", "discards_inexact", "slots_raced_frames"];
+    /// Speed plan twin-frame sc-gpu-15 (`CMAC_AMD_RT_SKIP_DEAD_POST`), one a 5 s window with a call
+    /// counted or a fallback, and once at the latch: `aux` bit 0 1 once latched off by a reader,
+    /// bits 1-15 the readers raced by a skipped update (dropped); the kind (1) post-build slots left
+    /// out; `pack_u32x2(calls with a skip, of them left with no post-build buffer)`;
+    /// `pack_u16x4(readers, recheck misses, top-level kind (1) slots kept, readers' clones refused
+    /// a place)`; frames.
+    RtPostSkip = 929, "amd.rt_post_skip", ["skipped_slots", "calls_skip_nopost", "readers_misses", "frames"];
     /// Speed plan registry sc-diagnostics-08 (`CMAC_AMD_BB_EXIT_SLOTS`): the stop's slot flush. `aux`
     /// 1 the coalescer was never made (flush skipped), 0 made (flushed as before); bytes not made.
     RegistryExitSlots = 970, "bb.exit_slots", ["bytes_not_made", "", "", ""];
@@ -5539,8 +5546,8 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (127: the lanes'
-    /// 120 and the 7 spares given to mips and pieces-host).
+    /// range, names its first word, and every code a lane records has a name (128: the lanes'
+    /// 120, the 7 spares given to mips and pieces-host, + sc-gpu-15's 929).
     #[test]
     fn speed_plan_kinds_are_named_in_their_ranges() {
         use reserved_events::speed_plan_lane;

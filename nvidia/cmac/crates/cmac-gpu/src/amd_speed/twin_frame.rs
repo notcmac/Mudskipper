@@ -192,13 +192,16 @@ pub(crate) fn fsr_exposure(named: bool, host: bool, auto_exposure: bool, ditto: 
 //   clone or an update of one, `Structure::of_compaction`). Only these are dead posts. A slot on
 //   such an update that the title asks a size of answers that ask, so it is not counted.
 // Also counted: the calls with slots, and of them the calls whose every slot is kind (1), the only
-// case where a skip would also drop the post buffer's transitions and give_sizes' barrier. No
-// skip is built (the plan's CMAC_AMD_RT_SKIP_DEAD_POST waits on kind (1) >= 10 a frame), so
-// "skipped" is always 0. Counters and a log line only: nothing recorded changes.
+// case where a skip also drops the post buffer's transitions and give_sizes' barrier. The skip
+// (round 2, `CMAC_AMD_RT_SKIP_DEAD_POST`, [`post_skip`]; the C1 gate, kind (1) >= 10 a frame,
+// passed on s2 and F) leaves out a bottom level's kind (1) slot; such a slot is still counted here
+// as kind (1), and "skipped" says how many were left out (0 with the skip off: the text as
+// before). Counters and a log line only: nothing recorded changes.
 
 /// The black box's `amd.rt_dead_post` (787), one a report window with the counters on: `aux` the
-/// slots skipped (0: no skip is built); words: kind (1) slots, kind (2) slots, (the calls whose
-/// every slot is kind (1)) << 32 | the calls with slots, the window's frames (whole).
+/// slots skipped (0 with `CMAC_AMD_RT_SKIP_DEAD_POST` off); words: kind (1) slots, kind (2)
+/// slots, (the calls whose every slot is kind (1)) << 32 | the calls with slots, the window's
+/// frames (whole).
 pub(crate) const RT_POST_EVENT: u16 = 787;
 
 /// One build call's slots (`crate::rt::record_jobs`, kept only while [`super::w0::on`]).
@@ -249,13 +252,13 @@ pub(crate) fn rt_post_call(s: PostSlots) {
     RT_CALLS_DEAD.add_if(on, u64::from(s.all_dead()));
 }
 
-/// The window's line.
-pub(crate) fn rt_post_line(dead: u64, empty: u64, slots: u64, calls: u64, calls_dead: u64, frames: f64) -> String {
+/// The window's line (`skipped`: the kind (1) slots left out, 0 with the skip off).
+pub(crate) fn rt_post_line(dead: u64, empty: u64, skipped: u64, slots: u64, calls: u64, calls_dead: u64, frames: f64) -> String {
     let f = frames.max(1.0);
     let per = |n: u64| n as f64 / f;
     format!(
         "RT post slots (sc-gpu-15, CMAC_AMD_W0_COUNTERS): on compaction results {dead}, empty-posts {empty}, \
-         skipped 0; of {slots} slots in {calls} build calls, calls with every slot on a compaction result \
+         skipped {skipped}; of {slots} slots in {calls} build calls, calls with every slot on a compaction result \
          {calls_dead}; over {frames:.0} frames, a frame: on compaction results {:.2}, empty-posts {:.2}, slots {:.2}, \
          calls all on compaction results {:.2} (the skip's gate: on compaction results >= 10 a frame)",
         per(dead),
@@ -287,6 +290,8 @@ pub(crate) fn rt_post_frame() {
     shadow_skip::frame();
     // (p04-s3's window counts its frames with `CMAC_AMD_TWIN_OUT_SKIP` alone; slots of freed textures go.)
     out_skip::frame();
+    // (sc-gpu-15's skip counts its frames with `CMAC_AMD_RT_SKIP_DEAD_POST` alone.)
+    post_skip::frame();
     RT_FRAMES.add(1);
 }
 
@@ -303,6 +308,8 @@ pub(crate) fn rt_post_window() {
     shadow_skip::window();
     // (p04-s3: the twin copy out skip's own 5 s window, with `CMAC_AMD_TWIN_OUT_SKIP` alone.)
     out_skip::window();
+    // (sc-gpu-15: the dead post slots' skip's own 5 s window, with `CMAC_AMD_RT_SKIP_DEAD_POST` on.)
+    post_skip::window();
     if !super::w0::on() {
         return;
     }
@@ -335,11 +342,17 @@ pub(crate) fn rt_post_report(frames: f64) {
     }
     let (dead, empty, slots) = (RT_DEAD.take(), RT_EMPTY.take(), RT_SLOTS.take());
     let (calls, calls_dead) = (RT_CALLS.take(), RT_CALLS_DEAD.take());
-    crate::overlay::record::logged("RTPOST", rt_post_line(dead, empty, slots, calls, calls_dead, frames));
+    // (0 with `CMAC_AMD_RT_SKIP_DEAD_POST` off: the line and `aux` as before.)
+    let skipped = post_skip::take_skipped_for_w0();
+    crate::overlay::record::logged("RTPOST", rt_post_line(dead, empty, skipped, slots, calls, calls_dead, frames));
     if mudskipper_blackbox::running() {
-        super::event(RT_POST_EVENT, 0, rt_post_words(dead, empty, calls, calls_dead, frames));
+        super::event(RT_POST_EVENT, skipped.min(0x7FFF) as u16, rt_post_words(dead, empty, calls, calls_dead, frames));
     }
 }
+
+// sc-gpu-15 (round 2): a bottom level's dead post-build slot left out,
+// `CMAC_AMD_RT_SKIP_DEAD_POST`, `post_skip`.
+pub(crate) mod post_skip;
 
 // p02-a2 (+ p03-a1's wait columns): the static RGA table next to the card times, `rga`.
 pub(crate) mod rga;
@@ -575,8 +588,18 @@ mod tests {
 
     #[test]
     fn the_rt_post_line_and_event() {
-        let l = rt_post_line(30, 60, 90, 20, 5, 3.0);
-        assert!(l.starts_with("RT post slots (sc-gpu-15, CMAC_AMD_W0_COUNTERS): on compaction results 30, empty-posts 60, skipped 0;"), "{l}");
+        let l = rt_post_line(30, 60, 0, 90, 20, 5, 3.0);
+        // With the skip off (`skipped` 0) the line is the one before the skip, byte for byte.
+        assert_eq!(
+            l,
+            "RT post slots (sc-gpu-15, CMAC_AMD_W0_COUNTERS): on compaction results 30, empty-posts 60, skipped 0; of 90 \
+             slots in 20 build calls, calls with every slot on a compaction result 5; over 3 frames, a frame: on \
+             compaction results 10.00, empty-posts 20.00, slots 30.00, calls all on compaction results 1.67 (the skip's \
+             gate: on compaction results >= 10 a frame)"
+        );
+        assert!(rt_post_line(30, 60, 12, 90, 20, 5, 3.0).contains("empty-posts 60, skipped 12; of 90 slots"), "{l}");
+        // Off (the tests never set the switch) nothing is skipped for the line.
+        assert_eq!(post_skip::take_skipped_for_w0(), 0);
         assert!(l.contains("of 90 slots in 20 build calls, calls with every slot on a compaction result 5;"), "{l}");
         assert!(l.contains("over 3 frames, a frame: on compaction results 10.00, empty-posts 20.00, slots 30.00"), "{l}");
         assert_eq!(rt_post_words(30, 60, 20, 5, 3.0), [30, 60, 5 << 32 | 20, 3]);
