@@ -82,6 +82,13 @@ pub(crate) fn on() -> bool {
     SKIP.on() && super::twin_skip::on()
 }
 
+/// Whether the switch alone is on (asked and an AMD card): the draw path's cheap test before it
+/// works out [`arm`]'s arguments (audit P3), so `arm` can still warn when p04-a1 is missing.
+#[inline]
+pub(crate) fn asked_on() -> bool {
+    SKIP.on()
+}
+
 /// Whether a dispatch is armed: the program that runs today and the one bound are the depth copy
 /// (`today`, `bound`), with the proof's group size (`threads`), the console dispatch counted in
 /// groups or threads alike (`plain`: no raw or checked sibling), and depth reads not held over the

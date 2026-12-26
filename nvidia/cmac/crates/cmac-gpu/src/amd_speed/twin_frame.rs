@@ -163,12 +163,13 @@ pub(crate) const fn fsr_exposure_words(named: bool, host: bool, auto_exposure: b
 }
 
 /// `crate::fsr::dispatch`, each dispatch with a host list: says [`fsr_exposure_line`] and records
-/// [`FSR_EXPOSURE_EVENT`] the first time, on an AMD card alone. True when it said them. On another
-/// card it does nothing (and costs one atomic load and the card check).
+/// [`FSR_EXPOSURE_EVENT`] the first time, on an AMD card with `CMAC_AMD_W0_COUNTERS` alone (audit P1:
+/// an all-off run says nothing). True when it said them. Otherwise it does nothing (one atomic load
+/// and the W0 check).
 pub(crate) fn fsr_exposure(named: bool, host: bool, auto_exposure: bool, ditto: bool) -> bool {
     use std::sync::atomic::Ordering::Relaxed as R;
     let said = FSR_EXPOSURE_SAID.load(R);
-    if !fsr_exposure_says(!said && super::amd(), said) || FSR_EXPOSURE_SAID.swap(true, R) {
+    if !fsr_exposure_says(!said && super::w0::on(), said) || FSR_EXPOSURE_SAID.swap(true, R) {
         return false;
     }
     let runtime = if ditto { "DittoSR" } else { "FSR" };

@@ -7626,7 +7626,8 @@ impl State {
         // and what they give the graphics shaders waits for the first command after it.
         let dispatching = list.list.dispatching();
         // (Speed plan p09-a4(ii), CMAC_AMD_SHADOW_TWIN_SKIP on AMD: the depth copy's held twin copy in left out.)
-        let shadow = crate::amd_speed::twin_frame::shadow_skip::arm(
+        // (audit P3: its arguments are worked out only when the switch is on.)
+        let shadow = crate::amd_speed::twin_frame::shadow_skip::asked_on() && crate::amd_speed::twin_frame::shadow_skip::arm(
             list as *const HostList as usize,
             hooks.stages.first().map(|s| s.shader.hash.as_str()),
             p.stages.first().map(|s| s.shader.hash.as_str()),

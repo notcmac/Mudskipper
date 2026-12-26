@@ -5543,7 +5543,7 @@ fn record_jobs(
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
             // (sc-gpu-15: an update of a compaction's result stays one; a full build is not one.)
-            let of_compaction = updating && m.get(&job.dest).is_some_and(|s| s.of_compaction);
+            let of_compaction = w0 && updating && m.get(&job.dest).is_some_and(|s| s.of_compaction);
             if w0 && at.is_some() {
                 post_slots.slot(updating, of_compaction, !job.posts.is_empty());
             }
