@@ -204,6 +204,193 @@ pub(in crate::emit) fn told(program: impl FnOnce() -> u64) {
     }
 }
 
+// ## sc-gpu-24: the decoded program, once per container (`CMAC_AMD_RULES_MEMO`, 2026-12-26)
+//
+// A program found in the shader cache at a warm start is still decoded twice [read in code]:
+// once by `cmac-gpu`'s `pipeline::translation_of` (for what the console programs say beside the
+// translation) and once more by the rules digest of its cache key (`by_hash::rules_for` ->
+// `emit::translated_program`); a program translated afresh a third time (`translate`), and a
+// fourth with the wave32 second try. Each decode inflates the console blob (`native::unpack`).
+// The decode is a pure function of the container's bytes (`native.rs` reads no thread-local,
+// static or environment [read in code]), so with the memo on, `translation_of` keeps its one
+// decode for this thread while the translator runs ([`with_decoded`]), and
+// `translated_program` takes it from there ([`decoded`]) for the same bytes alone: same
+// program, same key bytes, same translation. Off (no scope), [`decoded`] says `None` and every
+// decode is made as before.
+
+/// The memo's switch (read by `cmac-gpu` on an AMD card; off by default).
+pub const MEMO_SWITCH: &str = "CMAC_AMD_RULES_MEMO";
+
+/// One container's decoded program on this thread: the container by its bytes' address and
+/// length (an immutable borrow alive for the whole scope, so the same address and length are
+/// the same bytes), the program `translated_program` picks, and how often it was served.
+// (Read by `decoded` alone, whose caller is the registry's hook in `emit::translated_program`:
+// `research/speed-plan/exec/hooks/translator-pipeline.md`; unread until it is applied.)
+#[allow(dead_code)]
+struct Decoded {
+    at: usize,
+    len: usize,
+    program: crate::native::NativeProgram,
+    hits: u64,
+}
+
+thread_local! {
+    static DECODED: std::cell::RefCell<Option<Decoded>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The program `emit::translated_program` takes of a container's decoded programs: the first
+/// vertex, pixel, compute or mesh one. Pure.
+pub fn pick(programs: &[crate::native::NativeProgram]) -> Option<&crate::native::NativeProgram> {
+    use crate::native::HwStage;
+    programs
+        .iter()
+        .find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms))
+}
+
+/// Restores the scope that held before [`with_decoded`], also when the closure unwinds.
+struct Restore(Option<Decoded>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        let _ = DECODED.try_with(|d| *d.borrow_mut() = previous);
+    }
+}
+
+/// Runs `f` with `programs` (the decode of the container whose bytes are `raw`, `Container::raw`)
+/// served to this thread's `translated_program` of the same bytes. Returns what `f` gave and
+/// how many decodes were served. Without a program to pick, nothing is kept (a decode there
+/// fails as before).
+pub fn with_decoded<R>(
+    raw: &[u8],
+    programs: &[crate::native::NativeProgram],
+    f: impl FnOnce() -> R,
+) -> (R, u64) {
+    let Some(program) = pick(programs) else {
+        return (f(), 0);
+    };
+    let mine = Decoded {
+        at: raw.as_ptr() as usize,
+        len: raw.len(),
+        program: program.clone(),
+        hits: 0,
+    };
+    let restore = Restore(DECODED.with(|d| d.borrow_mut().replace(mine)));
+    let out = f();
+    let hits = DECODED.with(|d| d.borrow().as_ref().map_or(0, |d| d.hits));
+    drop(restore);
+    (out, hits)
+}
+
+/// `translated_program`'s answer for the container whose bytes are `raw`, if this thread's
+/// [`with_decoded`] scope holds it (counted); `None` otherwise (off: always).
+#[allow(dead_code)]
+pub(in crate::emit) fn decoded(raw: &[u8]) -> Option<crate::native::NativeProgram> {
+    DECODED.with(|d| {
+        let mut d = d.borrow_mut();
+        let d = d.as_mut()?;
+        if d.at != raw.as_ptr() as usize || d.len != raw.len() {
+            return None;
+        }
+        d.hits += 1;
+        Some(d.program.clone())
+    })
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+    use crate::{Container, FourCC};
+
+    #[path = "../../../../../tests/page_boundaries/page_boundary_input.rs"]
+    mod page_boundary_input;
+
+    /// A compute program that stores v2 at the address in v[0:1] (`scalar_scc.rs`'s form).
+    fn container() -> Vec<u8> {
+        const NULL: u32 = 125;
+        let v_mov = |dst: u32, src: u32| 0x7E00_0200 | dst << 17 | src;
+        let mut code = vec![v_mov(0, 2), v_mov(1, 3), v_mov(2, 4)];
+        code.extend([0xDC00_8000 | 0x1C << 18, NULL << 16 | 2 << 8]);
+        code.push(0xBF81_0000); // s_endpgm
+        page_boundary_input::boundary_container(&code, 3, 4 << 1, [1, 1, 1])
+    }
+
+    fn programs(c: &Container) -> Vec<crate::native::NativeProgram> {
+        crate::native_programs(c.part(FourCC::DXIL).unwrap().data).unwrap()
+    }
+
+    #[test]
+    fn the_memo_serves_what_translated_program_decodes() {
+        let bytes = container();
+        let c = Container::parse(&bytes).unwrap();
+        let ps = programs(&c);
+        let made = super::super::super::translated_program(&c).unwrap();
+        assert_eq!(pick(&ps), Some(&made), "the same pick");
+        let ((), hits) = with_decoded(c.raw, &ps, || {
+            assert_eq!(decoded(c.raw).as_ref(), Some(&made));
+            assert_eq!(decoded(c.raw).as_ref(), Some(&made));
+            // Other bytes (a copy) are not served, even equal ones.
+            let copy = c.raw.to_vec();
+            assert_eq!(decoded(&copy), None);
+            assert_eq!(decoded(&c.raw[..c.raw.len() - 4]), None);
+        });
+        assert_eq!(hits, 2);
+        assert_eq!(decoded(c.raw), None, "nothing after the scope");
+    }
+
+    /// Off (no scope): nothing is served, so every decode is made as before.
+    #[test]
+    fn off_nothing_is_served() {
+        let bytes = container();
+        let c = Container::parse(&bytes).unwrap();
+        assert_eq!(decoded(c.raw), None);
+        let ((), hits) = with_decoded(c.raw, &[], || assert_eq!(decoded(c.raw), None));
+        assert_eq!(hits, 0, "no program to pick: nothing kept");
+    }
+
+    #[test]
+    fn scopes_nest_and_unwind() {
+        let a = container();
+        let b = container();
+        let (ca, cb) = (Container::parse(&a).unwrap(), Container::parse(&b).unwrap());
+        let (pa, pb) = (programs(&ca), programs(&cb));
+        let ((), outer) = with_decoded(ca.raw, &pa, || {
+            let ((), inner) = with_decoded(cb.raw, &pb, || {
+                assert!(decoded(cb.raw).is_some());
+                assert!(decoded(ca.raw).is_none(), "the inner scope holds b alone");
+            });
+            assert_eq!(inner, 1);
+            assert!(decoded(ca.raw).is_some(), "a again after the inner scope");
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_decoded(cb.raw, &pb, || panic!("test unwind"))
+            }));
+            assert!(unwound.is_err());
+            assert!(decoded(ca.raw).is_some(), "a again after an unwind");
+        });
+        assert_eq!(outer, 2);
+    }
+
+    /// The digest the shader cache keys on and the translation are byte-equal with and without
+    /// the memo (with the `translated_program` hook in, the scope serves its decode).
+    #[test]
+    fn the_key_and_the_translation_are_equal_with_and_without() {
+        let bytes = container();
+        let c = Container::parse(&bytes).unwrap();
+        let ps = programs(&c);
+        let off = (crate::emit::rules_for(&bytes), crate::emit::translate(&bytes));
+        let (on, _) = with_decoded(c.raw, &ps, || (crate::emit::rules_for(&bytes), crate::emit::translate(&bytes)));
+        assert_eq!(on.0, off.0, "the same key bytes");
+        assert_eq!(format!("{:?}", on.1), format!("{:?}", off.1), "the same translation");
+    }
+
+    /// The hook in `emit/mod.rs` (applied by the registry) lies in an added region: no key reads it.
+    #[test]
+    fn no_key_reads_the_memo_hook() {
+        let code = crate::baseline_code_of(include_str!("../mod.rs"));
+        assert!(!code.contains("translator_pipeline::decoded"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
