@@ -17,6 +17,12 @@
 //!   pass's end, 3 = the diagnostics report; words: entries queued, written, left, most at once.
 //!   Its runner half (`CMAC_AMD_BENCH_DRAIN`, Play's passes before the Benchmark flights) is the
 //!   launcher's (`apps/mudskipper/src/launcher/cmac/bench_drain.rs`).
+//! - 745 `bb.report_missing` (sc-streaming-25): the previous run's report, written by the
+//!   launcher before the start (`CMAC_AMD_BB_REPORT_AT_START`), recorded once at the black box's
+//!   start. aux 0 = the launcher's word read and the game's own write skipped, 1 = no usable word
+//!   (the game writes it a minute in as today); words: ms the launcher took, outcome (0 none
+//!   missing, 1 written, 2 failed, 3 no word), 0, 0. The launcher's half is
+//!   `apps/mudskipper/src/launcher/cmac/bb_report.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -214,6 +220,89 @@ pub(crate) fn blob_line(at: BlobAt, q: BlobQueue) -> String {
     format!("blob writer: queued {}, written {}, {when} {} (most at once {})", q.queued, q.written, q.left, q.peak)
 }
 
+/// sc-streaming-25: the previous run's missing black-box report is written by the launcher just
+/// before it starts the game (`apps/mudskipper/src/launcher/cmac/bb_report.rs`), and the game
+/// skips its own (`blackbox::report_missing_later`, a minute in). The plan's proposed name.
+pub const REPORT_AT_START: &str = "CMAC_AMD_BB_REPORT_AT_START";
+
+/// The launcher's word: `<none|written|failed>,<ms>` (the launcher's `bb_report::DONE`).
+pub const REPORT_DONE: &str = "CMAC_AMD_BB_REPORT_DONE";
+
+/// `bb.report_missing` (sc-streaming-25).
+pub const REPORT_MISSING_CODE: u16 = 745;
+
+/// sc-streaming-25, at the black box's start (`blackbox::start`, in place of the bare
+/// `report_missing_later()`): whether the launcher wrote the previous run's report, so that
+/// the game does not. True only on an AMD card with `CMAC_AMD_BB_REPORT_AT_START` set and the
+/// launcher's word [`REPORT_DONE`] saying `written` or `none`; then it records event 745 and
+/// its line. Off (unset, or any other card): false at once, nothing recorded or logged, and the
+/// game writes the report a minute in as today.
+pub fn launcher_wrote_report() -> bool {
+    if !super::switch(REPORT_AT_START) {
+        return false;
+    }
+    let said = std::env::var(REPORT_DONE).ok();
+    let plan = report_plan(said.as_deref());
+    super::event(REPORT_MISSING_CODE, plan.aux, plan.words);
+    tracing::info!("{}", plan.line);
+    plan.skip
+}
+
+/// What the game does with the launcher's word (switch on, AMD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReportPlan {
+    /// The game skips its own write a minute in.
+    pub skip: bool,
+    /// 0: the launcher's word read (it wrote, or none was missing), 1: no word or a word
+    /// that it failed (the game keeps its own later write).
+    pub aux: u16,
+    /// ms the launcher took, outcome (0 none missing, 1 written, 2 failed, 3 no word), 0, 0.
+    pub words: [u64; 4],
+    /// The log line the plan row names.
+    pub line: String,
+}
+
+/// The launcher's word read. Pure.
+pub(crate) fn report_plan(said: Option<&str>) -> ReportPlan {
+    let parsed = said.and_then(|s| {
+        let (what, ms) = s.trim().split_once(',')?;
+        let ms: u64 = ms.trim().parse().ok()?;
+        let outcome = match what.trim() {
+            "none" => 0,
+            "written" => 1,
+            "failed" => 2,
+            _ => return None,
+        };
+        Some((outcome, ms))
+    });
+    match parsed {
+        Some((outcome @ (0 | 1), ms)) => ReportPlan {
+            skip: true,
+            aux: 0,
+            words: [ms, outcome, 0, 0],
+            line: if outcome == 1 {
+                format!("black box: previous run's report written by the launcher, {ms} ms ({REPORT_AT_START})")
+            } else {
+                format!("black box: previous run's report: none missing (the launcher looked, {ms} ms; {REPORT_AT_START})")
+            },
+        },
+        Some((_, ms)) => ReportPlan {
+            skip: false,
+            aux: 1,
+            words: [ms, 2, 0, 0],
+            line: format!("black box: previous run's report not written by the launcher ({ms} ms); the game writes it a minute in"),
+        },
+        None => ReportPlan {
+            skip: false,
+            aux: 1,
+            words: [0, 3, 0, 0],
+            line: format!(
+                "black box: {REPORT_AT_START} set but no word from the launcher ({REPORT_DONE}); the game writes the previous run's report a minute in"
+            ),
+        },
+    }
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -291,6 +380,36 @@ mod tests {
         assert_eq!(blob_line(BlobAt::End, q), "blob writer: queued 900, written 850, left at end 50 (most at once 400)");
         assert!(blob_line(BlobAt::Save, q).contains("left now 50"));
         assert!(super::super::plan_code(BLOB_QUEUE_CODE));
+    }
+
+    #[test]
+    fn report_at_start_is_off_on_other_cards_and_unset() {
+        // Another card: never skipped, whatever is asked or said; nothing recorded.
+        assert!(!super::super::test_card(false, launcher_wrote_report));
+        // Unset (the tests do not set it): today's write a minute in, on AMD too.
+        if std::env::var_os(REPORT_AT_START).is_none() {
+            assert!(!super::super::test_card(true, launcher_wrote_report));
+        }
+    }
+
+    #[test]
+    fn report_plan_reads_the_launchers_word() {
+        let w = report_plan(Some("written,37"));
+        assert!(w.skip);
+        assert_eq!((w.aux, w.words), (0, [37, 1, 0, 0]));
+        assert_eq!(w.line, "black box: previous run's report written by the launcher, 37 ms (CMAC_AMD_BB_REPORT_AT_START)");
+        let n = report_plan(Some("none,2"));
+        assert!(n.skip);
+        assert_eq!(n.words, [2, 0, 0, 0]);
+        // Failed, absent or garbled: the game keeps its own write.
+        for said in [Some("failed,12"), None, Some(""), Some("written"), Some("maybe,3"), Some("written,x")] {
+            let p = report_plan(said);
+            assert!(!p.skip, "{said:?}");
+            assert_eq!(p.aux, 1, "{said:?}");
+        }
+        assert_eq!(report_plan(Some("failed,12")).words, [12, 2, 0, 0]);
+        assert_eq!(report_plan(None).words, [0, 3, 0, 0]);
+        assert!(super::super::plan_code(REPORT_MISSING_CODE));
     }
 
     #[test]

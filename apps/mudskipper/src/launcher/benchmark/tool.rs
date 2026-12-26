@@ -261,6 +261,11 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
             tool.env_remove(name);
         }
         tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
+        // sc-streaming-25 (the AMD speed plan): the previous flight's report (the tool ended its
+        // game, so it wrote none) written now, not 60 s into this one; AMD and asked only.
+        if let Some(done) = cmac::bb_report::before_start(&c.extra, vendor) {
+            tool.env(cmac::bb_report::DONE, done.mark());
+        }
         tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
         // (A folder with no settings in it is refused by the tool.)
         if own_settings.is_some() {

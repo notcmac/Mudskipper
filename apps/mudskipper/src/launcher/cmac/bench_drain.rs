@@ -45,7 +45,7 @@ pub(in crate::launcher) fn on(extra: &str, vendor: Option<u32>) -> bool {
 }
 
 /// The on words (the engine's `cmac_core::switch` reads the same as on).
-fn word_on(value: &str) -> bool {
+pub(super) fn word_on(value: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
