@@ -5314,6 +5314,12 @@ event_kinds! {
     /// short, not one level, slice and sample) as `pack_u32x2`; `pack_u16x4(a stencil plane, a part
     /// held, 0, frames)`.
     ShadowTwinInSkipped = 925, "amd.shadow_twin_in_skipped", ["left_armed", "read_bind_failed", "short_level_slice", "stencil_part_frames"];
+    /// Speed plan twin-frame sc-gpu-15 (`CMAC_AMD_RT_SKIP_DEAD_POST`), one a 5 s window with a call
+    /// counted or a fallback, and once at the latch: `aux` 1 once latched off by a reader, else 0;
+    /// the kind (1) post-build slots left out; `pack_u32x2(calls with a skip, of them left with no
+    /// post-build buffer)`; `pack_u16x4(readers, recheck misses, top-level kind (1) slots kept, 0)`;
+    /// frames.
+    RtPostSkip = 929, "amd.rt_post_skip", ["skipped_slots", "calls_skip_nopost", "readers_misses", "frames"];
     /// Speed plan registry sc-diagnostics-08 (`CMAC_AMD_BB_EXIT_SLOTS`): the stop's slot flush. `aux`
     /// 1 the coalescer was never made (flush skipped), 0 made (flushed as before); bytes not made.
     RegistryExitSlots = 970, "bb.exit_slots", ["bytes_not_made", "", "", ""];
@@ -5540,7 +5546,7 @@ mod tests {
         use reserved_events::speed_plan_lane;
         let named: Vec<EventKind> =
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
-        assert_eq!(named.len(), 127);
+        assert_eq!(named.len(), 128);
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
