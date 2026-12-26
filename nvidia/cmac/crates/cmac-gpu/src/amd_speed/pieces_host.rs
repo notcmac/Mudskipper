@@ -17,10 +17,14 @@
 //!   go, and one spare made ahead on a worker (`CMAC_AMD_PIECES_MAKE_UNLOCKED`, code 770).
 //! - [`pieces_lock`]: sc-barriers-17, the pieces' lock's waits measured, and the address lookups on
 //!   a read lock (`CMAC_AMD_PIECES_RWLOCK`, code 771).
+//! - [`remap_wait`]: sc-streaming-11, title memory's mapping changes' wait for reads in place
+//!   measured, and waited for with the mapping table let go (`CMAC_AMD_REMAP_WAIT_UNLOCKED`; no
+//!   code left: the meta `amd.remap_wait`, a spare code asked for).
 
 pub mod card_clock_off;
 pub mod make_unlocked;
 pub mod pieces_lock;
+pub mod remap_wait;
 pub mod sweep_split;
 pub mod tiles_first;
 pub mod value_watch;
