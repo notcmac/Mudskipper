@@ -4744,6 +4744,17 @@ event_kinds! {
     /// 6 nothing stored); the dwords it declared before (high 32) and the stores dropped (low 32);
     /// the programs dropped so far (high 32) and taken so far (low 32). The note says it in words.
     DeadLds = 989, "dead_lds", ["program", "kept", "dwords_stores", "stripped_taken"];
+    /// PO-M1 of the cut plan (the CMAC engine's `twinreaders`, 2026-12-25; AMD cards with
+    /// `CMAC_TWIN_READERS`), each window (about 5 s), the uses of a depth texture whose colour twin
+    /// was copied out into it, as the layer notes them on a list (a lower bound of the draws).
+    /// `aux` the texture's number: copies out, shader reads, of them after an out (no write
+    /// between), all ×10 a frame, the frames; copy sources, of them after an out, read-only depth
+    /// binds, other uses ×10 a frame; unordered access, other writes ×10 a frame, the readers seen,
+    /// bit 0 a stencil twin; width, height, host format, the number (16 bits each, highest first).
+    /// `aux` 0x100 | the number, one per shader reader listed: the program; its phase (255 none
+    /// named), 1 for compute, its reads and of them after an out ×10 a frame (16 bits each); the
+    /// frames; 0.
+    TwinReaders = 998, "twin_readers", ["outs_reads_after_frames", "copies_depth_other", "unordered_writes_readers", "size_format_number"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

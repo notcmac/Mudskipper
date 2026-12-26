@@ -323,6 +323,12 @@ pub(crate) fn note_twin_cut(p: [u64; 4]) {
     bb::event_with(bb::EventKind::TwinCut, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::twinreaders`'s window, one per depth texture and per reader listed (PO-M1,
+/// `CMAC_TWIN_READERS`; `twin_readers`, 998).
+pub(crate) fn note_twin_readers(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::TwinReaders, aux, bb::StrId::NONE, p);
+}
+
 /// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
 /// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
 pub(crate) fn note_barrier_cut(p: [u64; 4]) {

@@ -1019,9 +1019,9 @@ const RUNTIME_ONLY_IDLE2_RTBAR: [&str; 3] = ["CMAC_AMD_RT_JOIN_CALLS", "CMAC_AMD
 /// Extra box's `1` keep the warm manifest). Their off/on pairs keep the warm manifest.
 const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
     ["CMAC_PREP_PLACES", "CMAC_DEBUG_EXTRA_LISTS", "CMAC_DEBUG_EXTRA_LISTS_COPY", "CMAC_D3D12_DRED"];
-/// Nor does the cut plan's measurement switch (2026-12-25; `crate::cutdiag`): counters and logs, never a
+/// Nor do the cut plan's measurement switches (2026-12-25; `crate::cutdiag`, `crate::twinreaders`): counters and logs, never a
 /// pipeline's description. Its diagnostics flight keeps the warm manifest.
-const RUNTIME_ONLY_CUT_DIAG: [&str; 1] = ["CMAC_CUT_DIAG"];
+const RUNTIME_ONLY_CUT_DIAG: [&str; 2] = ["CMAC_CUT_DIAG", "CMAC_TWIN_READERS"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
