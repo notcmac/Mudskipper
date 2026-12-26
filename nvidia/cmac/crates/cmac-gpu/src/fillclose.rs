@@ -73,6 +73,9 @@ pub(crate) struct AtClose {
     /// The fills to sample at the close, and what the close took of them ([`SAMPLED`]).
     sample: Vec<(usize, usize)>,
     samples: Vec<(usize, Vec<u8>)>,
+    /// With `CMAC_AMD_FILL_SAMPLE_OFF` (AMD cards only): the frame-heap fills held and not
+    /// counted on `FRAME_FILLS`, told to `crate::amd_speed::descriptors` once at the run.
+    uncounted: u64,
     #[cfg(feature = "diagnostics")]
     kept: Vec<u8>,
     /// (source, bytes, offset in `kept`).
@@ -153,8 +156,13 @@ impl AtClose {
             return false;
         }
         self.fills.push((dst, src, len));
-        if frame && FRAME_FILLS.fetch_add(1, Relaxed).is_multiple_of(SAMPLED) {
-            self.sample.push((src, len));
+        if frame {
+            // sc-diagnostics-04: off by default and on every other card, so as before.
+            let off = crate::amd_speed::descriptors::FILL_SAMPLE_OFF.on();
+            if crate::amd_speed::descriptors::sample_this(off, &FRAME_FILLS, SAMPLED) {
+                self.sample.push((src, len));
+            }
+            self.uncounted += u64::from(off);
         }
         true
     }
@@ -170,6 +178,9 @@ impl AtClose {
     /// (`closed` false) by the submission for a list that came to it
     /// without one.
     pub(crate) fn run(&mut self, closed: bool) {
+        if self.uncounted != 0 {
+            crate::amd_speed::descriptors::fills_not_counted(std::mem::take(&mut self.uncounted));
+        }
         if self.fills.is_empty() {
             return;
         }
@@ -307,6 +318,7 @@ impl AtClose {
         self.written.clear();
         self.sample.clear();
         self.samples.clear();
+        self.uncounted = 0;
         #[cfg(feature = "diagnostics")]
         {
             self.kept.reuse();

@@ -27,10 +27,17 @@
 //! ours of a buffer just released) faults here; the handler commits the
 //! page and has the instruction run again, and the count is in the memory
 //! line ([`figures`]).
+//!
+//! With `CMAC_AMD_WC_WARM` on an AMD card (sc-streaming-10,
+//! `crate::amd_speed::descriptors::WC_WARM`, off by default) the heap is
+//! kept warm ([`Warm`]): a bitmap of the pages committed here lets an
+//! allocation whose pages are all committed skip the commit, and the pages
+//! a free gives back stay committed in a queue of at most [`WARM_BUDGET`]
+//! bytes, the oldest decommitted first where no live allocation reaches.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_DECOMMIT, VirtualAlloc, VirtualFree};
 
@@ -176,6 +183,30 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
         return;
     }
     let mut live = live();
+    if warm_on() {
+        let mut warm = warm();
+        if warm.ensure() {
+            let ok = commit_and_track(&mut live, &COUNTS[0], &COUNTS[1], at, len, |from, bytes| {
+                warm.commit(from, from + bytes, |from, bytes| {
+                    // SAFETY: as below.
+                    !unsafe {
+                        VirtualAlloc(
+                            from as *const _,
+                            bytes,
+                            MEM_COMMIT,
+                            PROTECT.load(Relaxed) as u32,
+                        )
+                    }
+                    .is_null()
+                })
+            });
+            if !ok {
+                refused(at, len);
+            }
+            crate::amd_speed::descriptors::wc_heap_second(|| warm.take_second());
+            return;
+        }
+    }
     let ok = commit_and_track(&mut live, &COUNTS[0], &COUNTS[1], at, len, |from, bytes| {
         let started = std::time::Instant::now();
         // SAFETY: pages of the heap's reservation; committing a committed page
@@ -193,10 +224,15 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
         !done.is_null()
     });
     if !ok {
-        let error = std::io::Error::last_os_error();
-        COUNTS[3].fetch_add(1, Relaxed);
-        tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
+        refused(at, len);
     }
+}
+
+/// An allocation's commit the host refused: counted and said.
+fn refused(at: usize, len: usize) {
+    let error = std::io::Error::last_os_error();
+    COUNTS[3].fetch_add(1, Relaxed);
+    tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
 }
 
 /// The allocator object `allocator` is about to free the allocation at
@@ -206,6 +242,27 @@ pub fn freeing(allocator: usize, at: usize) {
         return;
     }
     let mut live = live();
+    if warm_on() {
+        let mut warm = warm();
+        if warm.ensure() {
+            let Some((from, to)) = untrack_and_decommit_range(&mut live, &COUNTS[0], at) else {
+                return;
+            };
+            warm.keep(from, to);
+            let (n, ns) = warm.evict(&live, WARM_BUDGET, |from, bytes| {
+                // SAFETY: whole pages of the heap's reservation that no live
+                // allocation reaches (`free_gaps`). A range the allocator hands
+                // out meanwhile is committed again by `allocated` before its
+                // caller has the address: its pages' bits are cleared first,
+                // under the same lock.
+                unsafe { VirtualFree(from as *mut _, bytes, MEM_DECOMMIT) };
+            });
+            COUNTS[DECOMMITS].fetch_add(n, Relaxed);
+            COUNTS[DECOMMIT_NS].fetch_add(ns, Relaxed);
+            crate::amd_speed::descriptors::wc_heap_second(|| warm.take_second());
+            return;
+        }
+    }
     let Some((from, to)) = untrack_and_decommit_range(&mut live, &COUNTS[0], at) else {
         return;
     };
@@ -218,6 +275,207 @@ pub fn freeing(allocator: usize, at: usize) {
         COUNTS[DECOMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
         COUNTS[DECOMMITS].fetch_add(1, Relaxed);
     }
+}
+
+/// sc-streaming-10: the bytes of freed pages [`Warm`] keeps committed, at most.
+pub const WARM_BUDGET: u64 = 256 << 20;
+
+/// Whether the heap is kept warm (`CMAC_AMD_WC_WARM` on an AMD card), fixed at
+/// the first allocation or free so the bitmap never meets the other path.
+fn warm_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::amd_speed::descriptors::WC_WARM.on())
+}
+
+/// The warm heap's books, taken only under the live allocations' lock.
+static WARM: Mutex<Warm> = Mutex::new(Warm::new());
+
+fn warm() -> std::sync::MutexGuard<'static, Warm> {
+    WARM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// sc-streaming-10's warm heap: which pages of the reservation were
+/// committed here (a set bit is a committed page; a clear one may be either,
+/// as the handler commits without the lock), and the freed ranges kept
+/// committed, oldest first, with their bytes (an upper bound: a range an
+/// allocation reuses stays counted until it leaves the queue).
+pub(crate) struct Warm {
+    base: usize,
+    bits: Vec<u64>,
+    queue: VecDeque<(usize, usize)>,
+    bytes: u64,
+    second: crate::amd_speed::descriptors::WcSecond,
+}
+
+impl Warm {
+    const fn new() -> Self {
+        Self {
+            base: 0,
+            bits: Vec::new(),
+            queue: VecDeque::new(),
+            bytes: 0,
+            second: crate::amd_speed::descriptors::WcSecond {
+                commits: 0,
+                skipped: 0,
+                decommits: 0,
+                commit_ns: 0,
+                decommit_ns: 0,
+                warm: 0,
+            },
+        }
+    }
+
+    /// Books for the reservation `[base, base + len)`, every page clear.
+    fn reset(&mut self, base: usize, len: usize) {
+        self.base = base;
+        self.bits = vec![0; (len / PAGE).div_ceil(64)];
+        self.queue.clear();
+        self.bytes = 0;
+    }
+
+    /// Books for the heap's reservation; false while there is none.
+    fn ensure(&mut self) -> bool {
+        let (base, end) = (RANGE[0].load(Relaxed), RANGE[1].load(Relaxed));
+        if base == 0 || end <= base {
+            return false;
+        }
+        if self.base != base {
+            self.reset(base, end - base);
+        }
+        true
+    }
+
+    fn index(&self, page: usize) -> Option<usize> {
+        let i = page.checked_sub(self.base)? / PAGE;
+        (i < self.bits.len() * 64).then_some(i)
+    }
+
+    fn committed(&self, page: usize) -> bool {
+        self.index(page)
+            .is_some_and(|i| self.bits[i / 64] >> (i % 64) & 1 == 1)
+    }
+
+    fn mark(&mut self, from: usize, to: usize, committed: bool) {
+        for page in (from..to).step_by(PAGE) {
+            if let Some(i) = self.index(page) {
+                if committed {
+                    self.bits[i / 64] |= 1 << (i % 64);
+                } else {
+                    self.bits[i / 64] &= !(1 << (i % 64));
+                }
+            }
+        }
+    }
+
+    /// The smallest page range holding every page of `[from, to)` not marked
+    /// committed; `None` when all are.
+    fn uncommitted(&self, from: usize, to: usize) -> Option<(usize, usize)> {
+        let first = (from..to).step_by(PAGE).find(|&p| !self.committed(p))?;
+        let last = (first..to)
+            .step_by(PAGE)
+            .rev()
+            .find(|&p| !self.committed(p))?;
+        Some((first, last + PAGE))
+    }
+
+    /// An allocation's pages `[from, to)`: committed through `commit(at,
+    /// bytes)` only where not all are marked, then marked. Whether they are.
+    fn commit(
+        &mut self,
+        from: usize,
+        to: usize,
+        commit: impl FnOnce(usize, usize) -> bool,
+    ) -> bool {
+        let Some((first, end)) = self.uncommitted(from, to) else {
+            self.second.skipped += 1;
+            return true;
+        };
+        let started = std::time::Instant::now();
+        let ok = commit(first, end - first);
+        let ns = started.elapsed().as_nanos() as u64;
+        self.second.commits += 1;
+        self.second.commit_ns += ns;
+        COUNTS[COMMIT_NS].fetch_add(ns, Relaxed);
+        COUNTS[COMMITS].fetch_add(1, Relaxed);
+        if ok {
+            self.mark(from, to, true);
+        }
+        ok
+    }
+
+    /// A free's pages `[from, to)` that no live neighbour shares: kept committed.
+    fn keep(&mut self, from: usize, to: usize) {
+        if from < to {
+            self.queue.push_back((from, to));
+            self.bytes += (to - from) as u64;
+        }
+    }
+
+    /// While the kept bytes are over `budget`: the oldest kept range's pages
+    /// no live allocation reaches are unmarked, then decommitted through
+    /// `decommit(at, bytes)`. The decommits made and their nanoseconds.
+    fn evict(
+        &mut self,
+        live: &BTreeMap<usize, LiveRange>,
+        budget: u64,
+        mut decommit: impl FnMut(usize, usize),
+    ) -> (u64, u64) {
+        let (mut n, mut ns) = (0, 0);
+        while self.bytes > budget {
+            let Some((from, to)) = self.queue.pop_front() else {
+                self.bytes = 0;
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub((to - from) as u64);
+            for (gap_from, gap_to) in free_gaps(live, from, to) {
+                self.mark(gap_from, gap_to, false);
+                let started = std::time::Instant::now();
+                decommit(gap_from, gap_to - gap_from);
+                ns += started.elapsed().as_nanos() as u64;
+                n += 1;
+            }
+        }
+        self.second.decommits += n;
+        self.second.decommit_ns += ns;
+        (n, ns)
+    }
+
+    /// The second's counts so far, with the kept bytes now; then reset.
+    fn take_second(&mut self) -> crate::amd_speed::descriptors::WcSecond {
+        let mut s = std::mem::take(&mut self.second);
+        s.warm = self.bytes;
+        s
+    }
+}
+
+/// The whole-page ranges of `[from, to)` that no live allocation reaches (a
+/// page shared with one is in none).
+fn free_gaps(live: &BTreeMap<usize, LiveRange>, from: usize, to: usize) -> Vec<(usize, usize)> {
+    let mut gaps = Vec::new();
+    let mut at = from;
+    let start = live.range(..from).next_back().map_or(from, |(&a, _)| a);
+    for (&a, range) in live.range(start..) {
+        let Some((live_from, live_to)) = page_span(a, range.len) else {
+            continue;
+        };
+        if live_from >= to {
+            break;
+        }
+        if live_to <= at {
+            continue;
+        }
+        if live_from > at {
+            gaps.push((at, live_from));
+        }
+        at = live_to;
+        if at >= to {
+            break;
+        }
+    }
+    if at < to {
+        gaps.push((at, to));
+    }
+    gaps
 }
 
 /// Per-range eager-commit credits for live allocations now and at most (a
@@ -440,6 +698,123 @@ mod tests {
             assert_eq!(last_span, (0x10000, 0x11000));
             assert_eq!(committed.load(Relaxed), 0);
         }
+    }
+
+    fn live_at(ranges: &[(usize, usize)]) -> BTreeMap<usize, LiveRange> {
+        ranges
+            .iter()
+            .map(|&(at, len)| {
+                (
+                    at,
+                    LiveRange {
+                        len,
+                        eager_commit_credit: 0,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_warm_switch_is_off_unset_and_on_another_card() {
+        use crate::amd_speed::descriptors::{WC_HEAP_CODE, WC_WARM};
+        for amd in [false, true] {
+            // Never set in the tests: every allocation commits and every free
+            // decommits, as before.
+            crate::amd_speed::test_card(amd, || assert!(!WC_WARM.on()));
+        }
+        assert!(
+            !crate::amd_speed::on_for(true, false),
+            "set, on another card: off"
+        );
+        assert_eq!(WC_WARM.name(), "CMAC_AMD_WC_WARM");
+        assert!(crate::amd_speed::plan_code(WC_HEAP_CODE));
+        assert_eq!(
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(WC_HEAP_CODE),
+            mudskipper_blackbox::schema::reserved_events::speed_plan_lane(841),
+            "the lane's own range"
+        );
+        // The books start empty and are made only on the warm path.
+        let w = Warm::new();
+        assert!(w.bits.is_empty() && w.queue.is_empty() && w.bytes == 0);
+    }
+
+    #[test]
+    fn a_committed_range_is_not_committed_again_and_a_partial_one_only_where_it_is_not() {
+        let base = 0x10_0000;
+        let mut w = Warm::new();
+        w.reset(base, 64 * PAGE);
+        let mut calls = Vec::new();
+        assert!(w.commit(base, base + 3 * PAGE, |at, bytes| {
+            calls.push((at, bytes));
+            true
+        }));
+        assert!(w.commit(base + PAGE, base + 2 * PAGE, |_, _| panic!("all committed")));
+        assert!(w.commit(base + 2 * PAGE, base + 5 * PAGE, |at, bytes| {
+            calls.push((at, bytes));
+            true
+        }));
+        assert_eq!(calls, [(base, 3 * PAGE), (base + 3 * PAGE, 2 * PAGE)]);
+        let s = w.take_second();
+        assert_eq!((s.commits, s.skipped), (2, 1));
+        assert_eq!(w.take_second().commits, 0, "taken and reset");
+
+        // A refused commit marks nothing, so the next asks again.
+        assert!(!w.commit(base + 10 * PAGE, base + 11 * PAGE, |_, _| false));
+        assert!(!w.committed(base + 10 * PAGE));
+    }
+
+    #[test]
+    fn freed_pages_stay_committed_until_the_budget_and_then_only_unreached_ones_go() {
+        let base = 0x10_0000;
+        let mut w = Warm::new();
+        w.reset(base, 64 * PAGE);
+        w.commit(base, base + 8 * PAGE, |_, _| true);
+        let budget = (4 * PAGE) as u64;
+
+        // The first free stays committed: under the budget, nothing decommitted.
+        w.keep(base, base + 4 * PAGE);
+        let none = live_at(&[]);
+        assert_eq!(
+            w.evict(&none, budget, |_, _| panic!("under the budget")).0,
+            0
+        );
+        assert!(w.committed(base));
+
+        // The second passes it: the oldest range goes, except a page a live
+        // allocation reaches meanwhile (one handed part of it again).
+        w.keep(base + 4 * PAGE, base + 8 * PAGE);
+        let live = live_at(&[(base + PAGE + 16, 64)]);
+        let mut gone = Vec::new();
+        let (n, _) = w.evict(&live, budget, |at, bytes| gone.push((at, bytes)));
+        assert_eq!(n, 2);
+        assert_eq!(gone, [(base, PAGE), (base + 2 * PAGE, 2 * PAGE)]);
+        assert!(!w.committed(base) && w.committed(base + PAGE) && !w.committed(base + 3 * PAGE));
+        assert!(w.committed(base + 4 * PAGE), "the newer range stays warm");
+        assert_eq!(w.bytes, (4 * PAGE) as u64);
+
+        // An allocation in a decommitted page commits it again.
+        let mut asked = None;
+        assert!(w.commit(base, base + PAGE, |at, bytes| {
+            asked = Some((at, bytes));
+            true
+        }));
+        assert_eq!(asked, Some((base, PAGE)));
+    }
+
+    #[test]
+    fn free_gaps_leave_every_page_a_live_allocation_reaches() {
+        let p = PAGE;
+        let none = live_at(&[]);
+        assert_eq!(free_gaps(&none, 0, 4 * p), [(0, 4 * p)]);
+        // One below reaching into the range, one inside, one above it.
+        let live = live_at(&[(0, p + 1), (2 * p + 8, 8), (5 * p, p)]);
+        assert_eq!(free_gaps(&live, p, 5 * p), [(3 * p, 5 * p)]);
+        assert_eq!(free_gaps(&live, 0, 2 * p), Vec::<(usize, usize)>::new());
+        assert_eq!(
+            free_gaps(&live, 3 * p, 8 * p),
+            [(3 * p, 5 * p), (6 * p, 8 * p)]
+        );
     }
 
     #[test]
