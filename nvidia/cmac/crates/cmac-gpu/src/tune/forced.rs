@@ -45,15 +45,16 @@
 //! and says nothing of the default. Its siblings' notes say "the AMD default"
 //! ([`DEFAULT_NOTE`]), and the black box's no-proof verdict counts them on one line of their own.
 //!
-//! **2026-12-26 (the cut plan's knob-word sweep).** The default grew to 23 programs, each with the
-//! exact word RGA (gfx1100) showed cutting the most instructions with no wave step lost and no
-//! spill ([`AMD_DEFAULT`]'s doc): four TL pixel programs and 7bde add the guard-side pass set to
-//! the first-lane form; fd46, 982f and the pixel program 59b1 take that set with place one dword,
-//! 8cb2 and 5cf00 with place and wave-uniform reads too; a53a and 71883e take split joins per lane
-//! with place, wave-uniform reads and dominating loads (a53a 2 -> 4 waves, 71883e 10 -> 12), 34fb
-//! split joins with place and wave-uniform reads; 11bb place one dword with the atomic merge
-//! (PO-K8); 15c3 the first-lane form; 8bbc place and wave-uniform reads; 915e and a3d1
-//! wave-uniform reads; e622 the rewrite chain `r905` (PO-K7) on the stock knobs.
+//! **2026-12-26 (the cut plan's knob-word sweep, then its flight).** RGA (gfx1100) chose an exact
+//! word for 23 programs; two short-track flights against the defaults kept the 18 entries that no
+//! track made slower by more than 0.002 ms and at least one made faster by more ([`AMD_DEFAULT`]'s
+//! doc). Kept with new words: 7bde and a9a0 add the guard-side pass set to the first-lane form;
+//! fd46 and the pixel program 59b1 take that set with place one dword; 8cb2 and 5cf00 add
+//! wave-uniform reads too; 34fb split joins per lane with place and wave-uniform reads; 15c3 the
+//! first-lane form; 8bbc place and wave-uniform reads; e622 the rewrite chain `r905` (PO-K7) on
+//! the stock knobs. Back to their earlier words: 60aa, 1cd9, 48e7 (first lane) and 11bb (place one
+//! dword; PO-K8's atomic merge was slower on both tracks). Out: a53a, 71883e, 982f and a3d1 (no
+//! change on either track) and 915e (wave-uniform reads slower on both).
 
 use super::VariantId;
 
@@ -62,12 +63,13 @@ pub const SWITCH: &str = "CMAC_TUNE_FORCE";
 
 /// 2026-12-25 (the cut plan's chains 8 and 9). The entries an AMD card takes with the switch unset.
 ///
-/// 2026-12-26 (the cut plan's knob-word sweep, RGA gfx1100 on top of the other AMD defaults): 23
+/// 2026-12-26 (the cut plan's knob-word sweep, RGA gfx1100 on top of the other AMD defaults, then two
+/// short-track flights, which kept 18 of its 23 entries; the module doc names them): the
 /// programs, each with the word that cut the most VALU + SALU + wait instructions with no wave
 /// step lost and no spill, among the exact knobs only: place (`0x400000` one dword, `0xc00000`
 /// first lane), wave-uniform reads (`0x8000000`), dominating loads (`0x1000000`), split joins per
-/// lane (`0x8`, the console's own per-lane handle), the guard-side pass set (`0x60000000`), PO-K8's
-/// atomic merge (`0x4`, with place: 11bb) and PO-K7's forced rewrite chain (`r905`: rule 5
+/// lane (`0x8`, the console's own per-lane handle), the guard-side pass set (`0x60000000`) and
+/// PO-K7's forced rewrite chain (`r905`: rule 5
 /// `add-chain`, then rule 9 `lds-index-split`; e622 alone, with the stock knobs). No hoist word
 /// (HOIST changed the picture as a global word, 2026-12-23), no wide or ALU-side pass set
 /// (`0x500E08FF` changed what the game reads back), no raw width, no declared wave. For the X7
@@ -78,28 +80,23 @@ pub const SWITCH: &str = "CMAC_TUNE_FORCE";
 /// most [`MOST`] (24). The tests count the list itself; an entry with a chain is also named in
 /// the tests' `DEFAULT_CHAINS` (drop it there too).
 pub const AMD_DEFAULT: &str = "
-60aa3af524b8e3d4=0x60c00000
+60aa3af524b8e3d4=0xc00000
 a9a0b814cd938ec0=0x60c00000
-1cd9bc634417a981=0x60c00000
-48e74d16cbfa45e3=0x60c00000
+1cd9bc634417a981=0xc00000
+48e74d16cbfa45e3=0xc00000
 7bdefdfde461f6e3=0x60c00000
 47ec43235084505f=0xc00000
 64ea0f3428db6a24=0xc00000
 6539386abadf88c7=0xc00000
 fd46520032208bed=0x60400000
 488b12f581b37bfc=0x400000
-11bbed94ee7a3243=0x400004
-a53a7977fe762268=0x9400008
-71883e40620a567a=0x9400008
+11bbed94ee7a3243=0x400000
 34fb51b8a0312e82=0x8400008
 8cb27ccf2d50c606=0x68400000
 5cf00dc39042edaf=0x68400000
-982f3cccd5c04294=0x60400000
 59b1ba494f18c894=0x60400000
 15c34c906ac8b908=0xc00000
 8bbcbda6008eaa37=0x8400000
-915ed81ea580a276=0x8000000
-a3d1a26ad0c8c2cd=0x8000000
 e622b718b6d9b057=r905
 ";
 
@@ -363,7 +360,7 @@ mod tests {
             assert_eq!(place(0xa9a0_b814_cd93_8ec0), Some(Some(TunePlace::FirstLane)));
         }
         if let Some(k) = knobs(0x11bb_ed94_ee7a_3243) {
-            assert!(k.passes.place.is_some(), "the atomic merge is a form of place");
+            assert!(k.passes.place.is_some(), "11bb keeps its X5b place word");
         }
         for e in &f {
             let k = AmdKnobs::from_word(e.knobs).unwrap();
