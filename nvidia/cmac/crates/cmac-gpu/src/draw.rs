@@ -6174,6 +6174,10 @@ impl State {
         // family in one phase takes one mark, `crate::cardzones::dispatches_by_family`.)
         if compute && crate::cardzones::dispatches_by_family() {
             crate::cardzones::own(list, crate::cardzones::family_mark(p));
+        } else if (compute || crate::cardzones::draws_by_pipeline()) && crate::cardzones::marks_by_name() {
+            // (2026-12-25, the same for the sums, `CMAC_CARD_TIMES_BY_NAME` on an AMD card: pipelines
+            // of the same programs one after another take one mark.)
+            crate::cardzones::mark_by_name(list, selected.as_raw() as u64, p);
         } else if compute || crate::cardzones::draws_by_pipeline() {
             crate::cardzones::mark(list, selected.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {

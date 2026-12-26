@@ -373,6 +373,157 @@ pub(crate) fn family_mark(p: &crate::pipeline::host::HostPipeline) -> &'static s
     })
 }
 
+/// 2026-12-25, cut plan T2 for the sums (`CMAC_CARD_TIMES_BY_NAME`, an AMD card, with
+/// `CMAC_CARD_TIMES`): whether a draw's or dispatch's mark is keyed by its pipeline's name (its
+/// programs, [`pipeline`]) and not by the pipeline object, so that pipelines of the same programs
+/// (another blend, depth or raster state, another root signature) one after another take one
+/// timestamp, not one each.
+///
+/// Why it is exact for the lines by program: the sums are by the mark's name ([`sum`],
+/// [`accumulate_phase_programs`]), so two stretches one after the other under the same name in
+/// the same phase add to the same row whether a timestamp stands between them or not, and their
+/// calls merge as [`Calls::merge`] would merge them. What the row's figures then say: its ms a
+/// frame are the same work less what the left-out timestamps cost the card; its stretches a frame
+/// are fewer and its longest stretch may be longer (two stretches are one). Every name, every row
+/// and its format stay. Not with the profiler (its zones are by targets anyway), and only on an
+/// AMD card: another card maker's marks are as they were.
+#[inline]
+pub(crate) fn marks_by_name() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        0 => {
+            let asked = cmac_core::switch::on("CMAC_CARD_TIMES_BY_NAME");
+            let on = by_name(times(), asked, crate::hwinfo::amd_card(), cmac_tracy::ON);
+            if asked || on {
+                tracing::info!(
+                    "card times by name (CMAC_CARD_TIMES_BY_NAME): {}",
+                    if on {
+                        "on: a draw's or dispatch's mark is keyed by its programs, not its pipeline; pipelines of the \
+                         same programs one after another take one timestamp (the lines by program keep every row)"
+                    } else {
+                        "asked, off: only with CMAC_CARD_TIMES on an AMD card, not in a profiler's build"
+                    }
+                );
+            }
+            STATE.store(1 + u8::from(on), Ordering::Relaxed);
+            on
+        }
+        state => state == 2,
+    }
+}
+
+/// [`marks_by_name`] from what it is made of: the sums by what ran on, the switch asked for, an
+/// AMD card, no profiler's build.
+fn by_name(times: bool, asked: bool, amd: bool, profiler: bool) -> bool {
+    times && asked && amd && !profiler
+}
+
+#[test]
+fn marks_go_by_name_only_with_the_sums_and_the_switch_on_an_amd_card() {
+    assert!(by_name(true, true, true, false));
+    // Another card maker's marks are as they were; so are those of a run without the switch,
+    // without the sums (by pass, T2's families are its own), and of the profiler's build.
+    for (times, asked, amd, profiler) in [
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, true, true, false),
+        (true, true, true, true),
+    ] {
+        assert!(!by_name(times, asked, amd, profiler), "{times} {asked} {amd} {profiler}");
+    }
+}
+
+/// Draws and dispatches marked by name whose pipeline was another than the last one's under the
+/// same name and phase: the timestamps [`marks_by_name`] left out since the last report.
+static BY_NAME_MERGED: AtomicU64 = AtomicU64::new(0);
+/// The marks taken by name since the last report.
+static BY_NAME_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// [`mark`] of a draw or dispatch of pipeline `p` (the object `pipe`) with [`marks_by_name`]:
+/// keyed by its name, whose text is one for all pipelines of the same programs ([`interned`]).
+pub(crate) fn mark_by_name(list: &HostList, pipe: u64, p: &crate::pipeline::host::HostPipeline) {
+    if !on() {
+        return;
+    }
+    let Cow::Borrowed(name) = pipeline(p) else {
+        // (`pipeline` always lends its kept text.)
+        return mark(list, pipe, || pipeline(p));
+    };
+    let scope = SCOPE.get();
+    let (by_name, by_pipe) = (mark_key(name.as_ptr() as u64, scope), mark_key(pipe, scope));
+    let last_pipe = list.zones.pipe.swap(by_pipe, Ordering::Relaxed);
+    match merged(list.zones.key.load(Ordering::Relaxed), by_name, last_pipe, by_pipe) {
+        Some(true) => {
+            BY_NAME_MERGED.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(false) => {
+            BY_NAME_TAKEN.fetch_add(1, Ordering::Relaxed);
+        }
+        None => {}
+    }
+    mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
+}
+
+/// What a draw or dispatch marked by name does to the count: a mark taken (`Some(false)`: the
+/// last mark is of another name or phase, where a mark by pipeline is taken too), a mark left out
+/// (`Some(true)`: the same name and phase, another pipeline, where one by pipeline would have been
+/// taken), or neither (the same pipeline: no mark either way). `last`: the list's last mark's key;
+/// `last_pipe`: the pipeline key at the list's last draw or dispatch marked by name.
+fn merged(last: u64, by_name: u64, last_pipe: u64, by_pipe: u64) -> Option<bool> {
+    if last != by_name {
+        Some(false)
+    } else if last_pipe != by_pipe {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn a_mark_by_name_is_left_out_only_for_another_pipeline_of_the_same_programs() {
+    let (a, b) = (mark_key(0x1000, None), mark_key(0x2000, None));
+    let (p, q) = (mark_key(0x10, None), mark_key(0x20, None));
+    // Another name (or the list's first): a mark, as by pipeline.
+    assert_eq!(merged(0, a, 0, p), Some(false));
+    assert_eq!(merged(b, a, q, p), Some(false));
+    // The same name, the same pipeline: no mark either way.
+    assert_eq!(merged(a, a, p, p), None);
+    // The same name, another pipeline: the one left out.
+    assert_eq!(merged(a, a, q, p), Some(true));
+    // Another phase is another key, so the same name there takes a mark.
+    let phase: &'static str = "phase 11";
+    assert_ne!(mark_key(0x1000, Some(phase)), a);
+}
+
+#[test]
+fn the_same_text_is_kept_once() {
+    let a = interned(String::from("draws: pixel 0123456789abcdef + vertex fedcba9876543210"));
+    let b = interned(String::from("draws: pixel 0123456789abcdef + vertex fedcba9876543210"));
+    let c = interned(String::from("draws: pixel 0123456789abcdef + vertex 0000000000000000"));
+    assert_eq!(a.as_ptr(), b.as_ptr());
+    assert_ne!(a.as_ptr(), c.as_ptr());
+    assert_eq!(a, "draws: pixel 0123456789abcdef + vertex fedcba9876543210");
+}
+
+/// The line and the black box's window of [`marks_by_name`] at a report of the sums over
+/// `frames` frames.
+fn by_name_report(frames: f64) {
+    if !marks_by_name() {
+        return;
+    }
+    let (merged, taken) = (BY_NAME_MERGED.swap(0, Ordering::Relaxed), BY_NAME_TAKEN.swap(0, Ordering::Relaxed));
+    tracing::info!(
+        "card times by name (CMAC_CARD_TIMES_BY_NAME), per frame over {frames:.0} frames: {:.1} draw and dispatch \
+         marks taken, {:.1} left out (another pipeline of the same programs right behind)",
+        taken as f64 / frames,
+        merged as f64 / frames
+    );
+    if mudskipper_blackbox::running() {
+        mudskipper_blackbox::set_meta("card_times.by_name", "on");
+        crate::blackbox::note_card_times_by_name([merged, taken, frames as u64, 0]);
+    }
+}
+
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
@@ -595,6 +746,9 @@ unsafe impl Send for Marks {}
 pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
+    /// With [`marks_by_name`]: the key a mark by pipeline would have had at the last draw or
+    /// dispatch marked by name (0: none since the reset), to count the marks that saved.
+    pipe: AtomicU64,
     marks: Mutex<Marks>,
     /// The timing duel's and the listing's pairs (`duel`, 2026-12-23).
     pub(crate) duel: duel::OnList,
@@ -614,6 +768,7 @@ impl OnList {
             return;
         }
         self.key.store(0, Ordering::Relaxed);
+        self.pipe.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
         (m.on, m.closed, m.probed, m.resolved, m.native) = (false, 0, false, false, 0);
@@ -686,13 +841,20 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
         }
     }
     let scope = SCOPE.get();
-    let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
+    let key = mark_key(what, scope);
     if list.zones.key.load(Ordering::Relaxed) != key {
         // (With the sums, the timestamp is no work of the list's: [`unseen`]. By pass since
         // 2026-12-22, `CMAC_CARD_TIMES` since 2026-12-23.)
         let to = if unseen() { list.list.quiet() } else { list.list.stamps() };
         marked(to, &list.zones, key, scope, name());
     }
+}
+
+/// The key of a mark for work of kind `what` under the title's phase `scope`: a mark is taken
+/// where the key changes.
+#[inline(always)]
+fn mark_key(what: u64, scope: Option<&'static str>) -> u64 {
+    (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1
 }
 
 /// Whether a title list's timestamps are kept from counting as work of the
@@ -1981,6 +2143,8 @@ pub(crate) fn report() {
          (kinds, stretches a frame, microseconds a stretch): {}",
         classes_said(&classes)
     );
+    // (2026-12-25, cut plan T2 for the sums: the marks `CMAC_CARD_TIMES_BY_NAME` left out.)
+    by_name_report(frames);
     // 2026-12-11 (round 3 upstream sync): upstream #3000 (Juliano Laranjeira,
     // f7a5e70d) adds the render-phase line after the costs; this tree sends the
     // costs line through logged (F2 recordings), the phase line is upstream's.
@@ -2416,8 +2580,26 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
             }
             append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
         }
+        // (2026-12-25, cut plan T2 for the sums: one text for every pipeline of the same
+        // programs, so that its address can be the mark's key, [`mark_by_name`].)
+        if marks_by_name() {
+            return interned(text);
+        }
         Box::leak(text.into_boxed_str())
     }))
+}
+
+/// The one kept copy of `text`: the same address for the same text (2026-12-25,
+/// [`marks_by_name`]).
+fn interned(text: String) -> &'static str {
+    static TEXTS: OnceLock<Mutex<std::collections::HashSet<&'static str>>> = OnceLock::new();
+    let mut texts = TEXTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&kept) = texts.get(text.as_str()) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(text.into_boxed_str());
+    texts.insert(kept);
+    kept
 }
 
 /// A program's name in a mark: the name the names file gives its hash

@@ -4755,6 +4755,12 @@ event_kinds! {
     /// named), 1 for compute, its reads and of them after an out ×10 a frame (16 bits each); the
     /// frames; 0.
     TwinReaders = 998, "twin_readers", ["outs_reads_after_frames", "copies_depth_other", "unordered_writes_readers", "size_format_number"];
+    /// Cut plan T2 for the sums (the CMAC engine's `cardzones::marks_by_name`, 2026-12-25; AMD
+    /// cards with `CMAC_CARD_TIMES` and `CMAC_CARD_TIMES_BY_NAME`), each report of the sums
+    /// (about 5 s): the draw and dispatch timestamps left out because the pipeline right before
+    /// in the same list and phase had the same programs (`merged`), those taken (`taken`), the
+    /// report's frames, and 0. The lines by program keep every row.
+    CardTimesByName = 996, "card_times_by_name", ["merged", "taken", "frames", "zero"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
