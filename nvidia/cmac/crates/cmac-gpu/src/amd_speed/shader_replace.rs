@@ -5,3 +5,8 @@
 
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
+
+/// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
+/// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
+#[cfg(test)]
+mod ei_micro;
