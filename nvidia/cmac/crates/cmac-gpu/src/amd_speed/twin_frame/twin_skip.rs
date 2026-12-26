@@ -213,17 +213,31 @@ pub(crate) fn defer(list: usize, depth: &std::sync::Arc<HostTexture>, twin: &std
     true
 }
 
-/// `crate::host`'s `HostList::uses` (hook request), first thing: the held copies in of the depth
-/// texture `depth` (its host texture's raw pointer) on `list`, to record now. One load with none held.
+/// The held copies in of the depth texture `depth` (its host texture's raw pointer) on `list`, to
+/// record now, for a use of no known state ([`at_use_as`] with none). One load with none held.
 #[inline]
 pub(crate) fn at_use(list: usize, depth: usize) -> Vec<Due> {
+    at_use_as(list, depth, 0)
+}
+
+/// `crate::host`'s `HostList::uses` (hook request), first thing: the held copies in of the depth
+/// texture `depth` (its host texture's raw pointer) on `list`, for a use asking legacy state
+/// `wanted`, to record now. With p09-a4(ii) on (`super::shadow_skip`), an armed depth copy
+/// dispatch's unordered access keeps aside the copy it overwrites, and a read of the texture gives
+/// it back. One load with none held and none armed.
+#[inline]
+pub(crate) fn at_use_as(list: usize, depth: usize, wanted: u32) -> Vec<Due> {
+    let mut due = super::shadow_skip::read(list, depth, wanted);
     if COUNT.load(Relaxed) == 0 || !DEPTHS.iter().any(|d| d.load(Relaxed) == depth) {
-        return Vec::new();
+        return due;
     }
     let mut book = book();
-    let due = book.used(list, depth);
+    let held = book.used(list, depth);
     mirror(&book);
-    AT_USE.fetch_add(due.len() as u64, Relaxed);
+    drop(book);
+    let now = super::shadow_skip::sort(list, depth, wanted, held);
+    AT_USE.fetch_add(now.len() as u64, Relaxed);
+    due.extend(now);
     due
 }
 

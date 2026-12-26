@@ -14,10 +14,11 @@
 //!   (the driver's fast-clear hint). Rows by all of those ([`CLEAR_EVENT`], line `clear census`).
 //! - **The depth copy program's grid** ([`depth_copy_dispatched`], from `crate::draw`'s dispatch):
 //!   for program ec982aaadc623a49, which writes the shadow depth maps through unordered access right
-//!   after their twins are copied in, whether its grid (groups x numthreads) reaches every texel of
-//!   its destination's top level. The grid alone: a whole grid is needed for the twin copy to be
-//!   left out (p09-a4(ii)), not enough (the program's own early outs need the static proof, p04-a3)
-//!   ([`COVER_EVENT`], line `depth copy grid`).
+//!   after their twins are copied in, whether its grid (groups x numthreads x the 2x2 texels a
+//!   thread writes, [`footprint`]) reaches every texel of its destination's top level. The program
+//!   was read for p09-a4(ii) (`super::shadow_skip`): one block, no early out, four stores a thread,
+//!   so a whole grid writes the whole level of the slice it names (p04-a3 still needs its own
+//!   proof for the depth export) ([`COVER_EVENT`], line `depth copy grid`).
 //! - **Phase words** ([`phase_all`], from `crate::list::thin`): the title's clears, copies, resolves
 //!   and barriers say the title's render phase first while lists take timestamps, as draws and
 //!   dispatches do, so they are charged to their phase and not to "outside" (p09-s1). Counted
@@ -44,7 +45,7 @@ pub(crate) const CLEAR_EVENT: u16 = 789;
 pub(crate) const MADE_EVENT: u16 = 790;
 
 /// The black box's `amd.w0.depth_copy_cover` (791), one a grid row a window: `aux` the row | covers
-/// the top level (1<<8) | no destination known (1<<9); words: the program; pack16(threads x, y, z,
+/// the top level (1<<8) | no destination known (1<<9); words: the program; pack16(texels x, y, z,
 /// dispatches); pack16(destination width, height, format, levels); the window's frames.
 pub(crate) const COVER_EVENT: u16 = 791;
 
@@ -356,6 +357,12 @@ pub(crate) fn grid(groups: [u32; 3], threads: Option<[u32; 3]>) -> [u64; 3] {
     std::array::from_fn(|d| u64::from(groups[d]) * u64::from(t[d].max(1)))
 }
 
+/// The depth copy's grid in threads (`grid`) as texels: x and y times the 2x2 a thread writes
+/// (`super::shadow_skip::FOOTPRINT`). Pure.
+pub(crate) fn footprint(threads: [u64; 3]) -> [u64; 3] {
+    std::array::from_fn(|d| threads[d] * u64::from(super::shadow_skip::FOOTPRINT[d]))
+}
+
 /// Whether a grid reaches every texel of a top level of `width` x `height` (one slice). Pure.
 pub(crate) const fn covers(grid: [u64; 3], width: u64, height: u32) -> bool {
     grid[0] >= width && grid[1] >= height as u64 && grid[2] >= 1
@@ -388,7 +395,9 @@ pub(crate) fn depth_copy_dispatched(dest: usize, groups: [u32; 3], threads: Opti
             Some((d.Width, d.Height, d.Format.0 as u32, d.MipLevels))
         })
         .flatten();
-    let key = CoverKey { threads: grid(groups, threads), dest };
+    // (p09-a4(ii)'s proof [read in code]: each thread writes 2x2 texels, so the grid in texels is the
+    // threads times `shadow_skip::FOOTPRINT`; counted in threads alone it was called short by half.)
+    let key = CoverKey { threads: footprint(grid(groups, threads)), dest };
     with(|c| note_cover(c, key));
 }
 
@@ -525,17 +534,17 @@ fn cover_line(rows: &[(CoverKey, u64)], left: u64, frames: u64) -> String {
     let f = frames.max(1) as f64;
     let mut s = format!(
         "depth copy grid (p09-a0, CMAC_AMD_W0_COUNTERS) program {DEPTH_COPY} over {frames} frames, a frame (the grid \
-         alone; whether it writes every thread needs the program read):"
+         in texels, 2x2 a thread; the program has no early out):"
     );
     for (k, n) in rows {
         let [x, y, z] = k.threads;
         match k.dest {
             Some((w, h, fmt, mips)) => s.push_str(&format!(
-                " {x}x{y}x{z} threads to {w}x{h} f{fmt} ({mips} levels): {}, {:.2};",
+                " {x}x{y}x{z} texels to {w}x{h} f{fmt} ({mips} levels): {}, {:.2};",
                 if covers(k.threads, w, h) { "covers the top level" } else { "does not cover the top level" },
                 *n as f64 / f
             )),
-            None => s.push_str(&format!(" {x}x{y}x{z} threads, no destination known: {:.2};", *n as f64 / f)),
+            None => s.push_str(&format!(" {x}x{y}x{z} texels, no destination known: {:.2};", *n as f64 / f)),
         }
     }
     if left > 0 {
@@ -701,13 +710,17 @@ mod tests {
     fn the_depth_copy_grid() {
         assert_eq!(grid([256, 256, 1], Some([8, 8, 1])), [2048, 2048, 1]);
         assert_eq!(grid([4, 4, 1], None), [4, 4, 1]);
+        // (16x16 threads a group, 2x2 texels a thread: 64 groups reach 2048.)
+        assert_eq!(footprint(grid([64, 64, 1], Some([16, 16, 1]))), [2048, 2048, 1]);
+        assert!(covers(footprint(grid([64, 64, 1], Some([16, 16, 1]))), 2048, 2048));
+        assert!(!covers(grid([64, 64, 1], Some([16, 16, 1])), 2048, 2048), "in threads alone it looked short");
         assert!(covers([2048, 2048, 1], 2048, 2048));
         assert!(covers([2056, 2048, 1], 2050, 2048));
         assert!(!covers([2048, 2040, 1], 2048, 2048));
         assert!(!covers([2048, 2048, 0], 2048, 2048));
         let k = CoverKey { threads: [2048, 2048, 1], dest: Some((2048, 2048, 39, 1)) };
         let l = cover_line(&[(k, 6)], 0, 2);
-        assert!(l.contains("2048x2048x1 threads to 2048x2048 f39 (1 levels): covers the top level, 3.00;"), "{l}");
+        assert!(l.contains("2048x2048x1 texels to 2048x2048 f39 (1 levels): covers the top level, 3.00;"), "{l}");
         assert_eq!(cover_aux(1, &k), 1 | 1 << 8);
         let none = CoverKey { threads: [8, 8, 1], dest: None };
         assert_eq!(cover_aux(0, &none), 1 << 9);
