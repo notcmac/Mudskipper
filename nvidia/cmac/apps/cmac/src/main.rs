@@ -516,6 +516,11 @@ fn main() -> Result<()> {
             // The log's first lines: which cmac this is and what it runs on
             // (cmac's run header, merged 2026-12-09).
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
+            // The AMD speed plan's sc-gpu-01 (2026-12-26): per-monitor DPI awareness, before any
+            // window is made; only with CMAC_AMD_DPI_AWARE on an AMD card, else nothing is called.
+            if execute {
+                cmac_gpu::amd_speed::mips::dpi::apply();
+            }
             // The real executable path, for the NVIDIA heap query below (cmac
             // queries the profile by path since #4313, merged 2026-12-09).
             #[cfg(windows)]

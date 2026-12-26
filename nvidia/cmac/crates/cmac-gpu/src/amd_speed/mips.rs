@@ -35,6 +35,8 @@ mod sends;
 pub(crate) mod kept_default;
 // sc-everything-10: the colour ramp's CPU samples and its cache (its own module comment).
 pub mod ramp;
+// sc-gpu-01: per-monitor DPI awareness for the process, AMD only (its own module comment).
+pub mod dpi;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
 pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
@@ -199,6 +201,8 @@ pub(crate) fn missed(name: Name) {
 /// `crate::flickerwatch::minute`: with the counters on, adds this lane's fields to the flicker
 /// `line` and records the three events; off, `line` is left as it is and nothing is recorded.
 pub(crate) fn minute(line: &mut String) {
+    // sc-gpu-01's meta, once the black box runs (not a field of the line; off: one atomic load).
+    dpi::note();
     minute_if(w0::on(), line);
 }
 
