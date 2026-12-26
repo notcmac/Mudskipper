@@ -4473,19 +4473,45 @@ pub(crate) fn object_made(resource: crate::object::This, host: &Arc<crate::resou
 /// views show, the title's own object).
 /// `host_wrote`: whether a texture the host wrote is uploaded too (a
 /// lock's write, [`lock_written`]) rather than left to the host.
+/// `speed`: the class in the AMD speed plan's bytes counter
+/// (`crate::amd_speed::texture_upload`, sc-barriers-01; counts only with
+/// `CMAC_AMD_W0_COUNTERS` on an AMD card).
 struct Counts {
     textures: usize,
     bytes: usize,
     left: usize,
     host_wrote: bool,
+    speed: usize,
 }
 
-const VIDEO_COUNTS: Counts =
-    Counts { textures: VIDEO_TEXTURES, bytes: VIDEO_BYTES, left: VIDEO_LEFT, host_wrote: false };
-const UNMAP_COUNTS: Counts =
-    Counts { textures: UNMAP_TEXTURES, bytes: UNMAP_BYTES, left: UNMAP_LEFT, host_wrote: false };
-const MADE_COUNTS: Counts = Counts { textures: MADE_TEXTURES, bytes: MADE_BYTES, left: MADE_LEFT, host_wrote: false };
-const LOCK_COUNTS: Counts = Counts { textures: LOCK_TEXTURES, bytes: LOCK_BYTES, left: LOCK_LEFT, host_wrote: true };
+const VIDEO_COUNTS: Counts = Counts {
+    textures: VIDEO_TEXTURES,
+    bytes: VIDEO_BYTES,
+    left: VIDEO_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_VIDEO,
+};
+const UNMAP_COUNTS: Counts = Counts {
+    textures: UNMAP_TEXTURES,
+    bytes: UNMAP_BYTES,
+    left: UNMAP_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_UNMAP,
+};
+const MADE_COUNTS: Counts = Counts {
+    textures: MADE_TEXTURES,
+    bytes: MADE_BYTES,
+    left: MADE_LEFT,
+    host_wrote: false,
+    speed: crate::amd_speed::texture_upload::OBJECT_MADE,
+};
+const LOCK_COUNTS: Counts = Counts {
+    textures: LOCK_TEXTURES,
+    bytes: LOCK_BYTES,
+    left: LOCK_LEFT,
+    host_wrote: true,
+    speed: crate::amd_speed::texture_upload::OBJECT_LOCK,
+};
 
 /// The texture memory at `address` (window B) goes up whole, read once,
 /// into the host copy of every texture of `found` (textures the title fills
@@ -4655,6 +4681,8 @@ fn feed_made(
                 .collect();
             add(counts.textures + kind, 1);
             add(counts.bytes + kind, f.total);
+            // (The AMD speed plan's sc-barriers-01 step 0: nothing unless CMAC_AMD_W0_COUNTERS on an AMD card.)
+            crate::amd_speed::texture_upload::object_bytes(counts.speed, f.total);
             // Queued before the host copy is said fed: a list that finds it
             // fed is submitted after this upload's drain.
             with_queue(|q| q.objects.push(ObjectUpload { host: host.clone(), buffer, copies }));
