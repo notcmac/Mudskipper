@@ -601,20 +601,32 @@ pub(crate) fn land(backs: Vec<Back>) {
             once!("a readback object's read-back buffer could not be mapped: not written");
             continue;
         }
+        // A landing over the whole object (`CMAC_AMD_READBACK_HASH`, AMD only;
+        // sc-memory-11) hashes the mapped bytes below instead of re-reading title memory.
+        let whole = crate::amd_speed::memory_shadow::readback_whole(&c.ranges, rb.len);
+        let mut wrote = true;
         rb.begin_land();
         for &(from, to) in &c.ranges {
             let at = rb.start + from;
             let len = to - from;
-            crate::watch::our_write(at, len, || {
+            wrote &= crate::watch::our_write(at, len, || {
                 // SAFETY: this interval lies in the mapped range and was copied by the GPU.
-                crate::host::write_mapped(at as *mut u8, unsafe { data.cast::<u8>().add(from) }, len);
+                crate::host::write_mapped(at as *mut u8, unsafe { data.cast::<u8>().add(from) }, len)
             });
         }
+        let from_mapped = (whole && wrote).then(|| {
+            // SAFETY: with `whole`, the mapped range is `[0, len)` of our read-back buffer of
+            // `len` bytes, still mapped here.
+            crate::amd_speed::memory_shadow::mapped_hash(unsafe {
+                std::slice::from_raw_parts(data.cast::<u8>().cast_const(), rb.len)
+            })
+        });
+        crate::amd_speed::memory_shadow::readback_landed(rb.len, whole, from_mapped.is_some());
         // SAFETY: mapped above; nothing written.
         unsafe { c.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         // The whole object as the layer leaves it: what a lock's close and
         // the check compare title memory with.
-        rb.finish_land(title_hash(rb));
+        rb.finish_land(from_mapped.or_else(|| title_hash(rb)));
         rb.landed_sent.store(back.frame + 1, Relaxed);
         #[cfg(feature = "diagnostics")]
         rb.landings.fetch_add(1, Relaxed);

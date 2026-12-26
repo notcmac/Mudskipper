@@ -5,7 +5,7 @@
 //!
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
 //! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02), 828 `amd.placed_extent`
-//! (sc-memory-01).
+//! (sc-memory-01), 829 `amd.readback_hash` (sc-memory-11).
 
 use super::w0::Counter;
 
@@ -283,6 +283,88 @@ fn note_placed_extent(frames: f64) {
     super::event(CODE_PLACED_EXTENT, aux, [reused, rebuilds, sweep_us, remap_us]);
 }
 
+/// sc-memory-11 (2026-12-26): a readback object's landing (`crate::copyback::readbacks::land`)
+/// whose joined ranges cover the whole object, `[0, len)`, and whose write into title memory went
+/// through whole, takes the hash the layer leaves there from the mapped read-back bytes it just
+/// wrote, before the unmap. Title memory then holds exactly those bytes, so the hash is the same,
+/// and the re-read of title memory into a scratch (`title_hash`: a `read_title` copy of `len`
+/// bytes, then the hash) is skipped. A partial landing, a failed write, or the switch off (and
+/// every other card) re-reads title memory, as before. The other half of the plan row (an
+/// in-place `title_hash` at a lock's close) is not built: it would have to keep `crate::safecopy`'s
+/// readable-page guard, which the scratch copy is.
+pub static READBACK_HASH: super::Switch = super::Switch::new("CMAC_AMD_READBACK_HASH");
+
+/// Black-box code of the readback-hash line: words landings, whole-landing hashes, re-reads
+/// skipped, the largest object landed (bytes); aux the frames.
+pub const CODE_READBACK_HASH: u16 = 829;
+
+/// Landings seen with [`READBACK_HASH`] on (W0 counters), and their objects' bytes.
+static RB_LANDINGS: Counter = Counter::new();
+static RB_LANDING_BYTES: Counter = Counter::new();
+/// Of them, the landings covering the whole object, and those whose re-read was skipped (the
+/// whole write went through) with the bytes not re-read.
+static RB_WHOLE: Counter = Counter::new();
+static RB_SKIPPED: Counter = Counter::new();
+static RB_SKIPPED_BYTES: Counter = Counter::new();
+/// The largest object landed since the last line (bytes; only written while counting).
+static RB_LARGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a landing of `ranges` (sorted and joined, `crate::shadow::joined`, as offsets in the
+/// object) takes its hash from the mapped bytes: [`READBACK_HASH`] on and the ranges `[0, len)`.
+pub(crate) fn readback_whole(ranges: &[(usize, usize)], len: usize) -> bool {
+    whole_for(READBACK_HASH.on(), ranges, len)
+}
+
+/// Joined ranges touch into one, so a whole landing is the one range `(0, len)`.
+fn whole_for(on: bool, ranges: &[(usize, usize)], len: usize) -> bool {
+    on && len > 0 && ranges == [(0, len)]
+}
+
+/// The hash a whole landing leaves, of the object's mapped bytes as just written: the same hash
+/// `title_hash` takes of title memory holding them (`blake3` of the object's `len` bytes).
+pub(crate) fn mapped_hash(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// A landing of an object of `len` bytes: `whole` from [`readback_whole`], `skipped` when its
+/// re-read was skipped. Counts only with [`READBACK_HASH`] and the W0 counters on.
+pub(crate) fn readback_landed(len: usize, whole: bool, skipped: bool) {
+    if !(READBACK_HASH.on() && super::w0::on()) {
+        return;
+    }
+    let len = len as u64;
+    RB_LANDINGS.add(1);
+    RB_LANDING_BYTES.add(len);
+    RB_LARGEST.fetch_max(len, std::sync::atomic::Ordering::Relaxed);
+    if whole {
+        RB_WHOLE.add(1);
+    }
+    if skipped {
+        RB_SKIPPED.add(1);
+        RB_SKIPPED_BYTES.add(len);
+    }
+}
+
+/// The readback-hash line ("readback objects: sizes ..., whole-landing hashes H, re-reads skipped
+/// S") and its black-box event, while [`READBACK_HASH`] and the W0 counters are on; nothing
+/// otherwise.
+fn note_readback_hash(frames: f64) {
+    if !(READBACK_HASH.on() && super::w0::on()) {
+        return;
+    }
+    let (landings, bytes) = (RB_LANDINGS.take(), RB_LANDING_BYTES.take());
+    let (whole, skipped, skipped_bytes) = (RB_WHOLE.take(), RB_SKIPPED.take(), RB_SKIPPED_BYTES.take());
+    let largest = RB_LARGEST.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let mean = bytes.checked_div(landings).unwrap_or(0);
+    let frames_n = frames.max(0.0) as u64;
+    tracing::info!(
+        target: "amd.readback_hash",
+        "readback objects: sizes mean {mean} B, largest {largest} B ({landings} landings, {bytes} B), whole-landing hashes {whole}, re-reads skipped {skipped} ({skipped_bytes} B) ({frames_n} frames)"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_READBACK_HASH, aux, [landings, whole, skipped, largest]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
@@ -290,6 +372,7 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_host_copy_queries(frames);
     note_texture_at_cache(frames);
     note_placed_extent(frames);
+    note_readback_hash(frames);
 }
 
 #[cfg(test)]
@@ -438,5 +521,31 @@ mod tests {
         assert_eq!(EXTENTS_REUSED.get(), 0);
         assert_eq!(BOUNDS_REBUILDS.get(), 0);
         assert_eq!(SWEEP_US.get() + REMAP_US.get(), 0);
+    }
+
+    #[test]
+    fn readback_hash_whole_only_when_on_and_covering() {
+        assert!(whole_for(true, &[(0, 64)], 64));
+        assert!(!whole_for(false, &[(0, 64)], 64), "off: never whole, the title re-read stays");
+        assert!(!whole_for(true, &[(0, 32)], 64), "a part: re-read");
+        assert!(!whole_for(true, &[(0, 32), (40, 64)], 64), "a gap: re-read");
+        assert!(!whole_for(true, &[(8, 64)], 64));
+        assert!(!whole_for(true, &[], 0));
+    }
+
+    #[test]
+    fn readback_hash_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card; never whole, nothing counted, no line.
+        for amd in [false, true] {
+            test_card(amd, || {
+                assert!(!READBACK_HASH.on());
+                assert!(!readback_whole(&[(0, 64)], 64));
+                readback_landed(64, true, true);
+                note_readback_hash(60.0);
+            });
+        }
+        assert_eq!(RB_LANDINGS.get() + RB_WHOLE.get() + RB_SKIPPED.get(), 0);
+        assert_eq!(RB_LARGEST.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }
