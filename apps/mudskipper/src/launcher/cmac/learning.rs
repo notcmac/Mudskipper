@@ -214,6 +214,39 @@ pub(crate) fn reset_tuning(cache: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The tuner's note that a run is under way (the engine's `tune/live.rs`): its name, its first
+/// bytes, and where after them the state is one byte. 1 is "at work", 3 "ended by the scene tool".
+const RUN_NOTE: &str = "live.bin";
+const RUN_NOTE_MAGIC: &[u8; 8] = b"CMACLIV1";
+const AT_WORK: u8 = 1;
+const ENDED_BY_TOOL: u8 = 3;
+
+/// A flight was flown to its end and the scene tool ended the game itself. The tuner's note still
+/// says "at work", which its next start takes for a crash, and two in a row turn the tuner off
+/// (2026-12-26: so it was off from the third flight of "Tune my PC" on). So the note says who ended
+/// it. Any other note stays as it is, a damaged one too. Whether it was changed.
+pub(crate) fn ended_by_tool(cache: &Path) -> Result<bool> {
+    let file = cache.join(RUN_NOTE);
+    let mut note = match std::fs::read(&file) {
+        Ok(note) => note,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    let Some(end) = note.len().checked_sub(4).filter(|&end| end > RUN_NOTE_MAGIC.len()) else { return Ok(false) };
+    let sum = |note: &[u8]| crate::ziplogs::crc32(&note[..end]).to_le_bytes();
+    if !note.starts_with(RUN_NOTE_MAGIC) || note[end..] != sum(&note) || note[RUN_NOTE_MAGIC.len()] != AT_WORK {
+        return Ok(false);
+    }
+    note[RUN_NOTE_MAGIC.len()] = ENDED_BY_TOOL;
+    let sum = sum(&note);
+    note[end..].copy_from_slice(&sum);
+    // (Whole or not at all, as the engine writes it.)
+    let new = cache.join("live.bin.new");
+    std::fs::write(&new, &note).with_context(|| format!("writing {}", new.display()))?;
+    std::fs::rename(&new, &file).with_context(|| format!("writing {}", file.display()))?;
+    Ok(true)
+}
+
 /// `18.4 GB`.
 pub(crate) fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / f64::from(1u32 << 30))
@@ -369,6 +402,42 @@ mod tests {
         reset_tuning(&cache).expect("a missing file is no error");
         let marks = std::fs::read_to_string(cache.join(RESET_MARK)).expect("mark");
         assert_eq!(marks.lines().filter(|l| l.starts_with("tuning ")).count(), 2);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A note as the engine writes it (`tune/live.rs`, `encode`): only one that says "at work" is
+    /// changed, in its state and its checksum alone.
+    #[test]
+    fn a_flight_the_tool_ended_is_no_crash() {
+        let cache = temp("note");
+        assert!(!ended_by_tool(&cache).expect("no note is no error"));
+        let note = |state: u8| {
+            let mut n = RUN_NOTE_MAGIC.to_vec();
+            n.push(state);
+            n.extend_from_slice(&7u32.to_le_bytes());
+            n.extend_from_slice(&4242u32.to_le_bytes());
+            n.extend_from_slice(&1_798_000_000u64.to_le_bytes());
+            n.push(1);
+            n.push(2);
+            n.extend_from_slice(&0x0123_4567_89ab_cdefu64.to_le_bytes());
+            n.extend_from_slice(&9u64.to_le_bytes());
+            let sum = crate::ziplogs::crc32(&n);
+            n.extend_from_slice(&sum.to_le_bytes());
+            n
+        };
+        let file = cache.join(RUN_NOTE);
+        std::fs::write(&file, note(AT_WORK)).expect("write");
+        assert!(ended_by_tool(&cache).expect("changed"));
+        assert_eq!(std::fs::read(&file).expect("read"), note(ENDED_BY_TOOL));
+        // Clean, the card lost, said already, damaged, cut short: left alone.
+        let mut damaged = note(AT_WORK);
+        damaged[12] ^= 1;
+        for other in [note(0), note(2), note(ENDED_BY_TOOL), damaged, note(AT_WORK)[..9].to_vec(), Vec::new()] {
+            std::fs::write(&file, &other).expect("write");
+            assert!(!ended_by_tool(&cache).expect("left alone"));
+            assert_eq!(std::fs::read(&file).expect("read"), other);
+        }
+        assert_eq!(std::fs::read_dir(&cache).expect("folder").count(), 1, "nothing is left beside it");
         let _ = std::fs::remove_dir_all(&cache);
     }
 

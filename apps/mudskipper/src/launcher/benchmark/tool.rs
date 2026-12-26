@@ -276,6 +276,9 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
             // to be so with the program's name (the warm-up's tells nothing).
             Some(f) if disturbed || (report.status == Status::Complete && code == 0) => {
                 entry.runs.push(Figures { run, ..f });
+                if let Err(e) = cmac::learning::ended_by_tool(&own.join("cache")) {
+                    tracing::warn!("the tuner's note of the flight was not changed: {e:#}");
+                }
                 if disturbed && run > 0 {
                     entry.status = Status::Disturbed;
                     entry.note = tf("launcher.bench.disturbed_by", &[&busy_programs(&runs)]);
