@@ -28,6 +28,12 @@
 //!   [`GameSave::words`]. The worker is `cmac-hle` `modules/xgamesave/save_async.rs`.
 //! - 747 `game.save_wait` (sc-barriers-18): the title waited for queued saves (aux 0 another save
 //!   operation, 1 the ending; words µs waited, saves queued, 0, 0). Recorded by `save_async.rs`.
+//! - 748 `amd.view_guard` (sc-memory-09): the view-finish guard's find walk (`cmac`
+//!   `heap_events.rs`, `without_unheld`), the probe of every listed object in the frame's instance
+//!   map before the title's finish job. aux 0 = a window's counts with today's walk, 1 = the
+//!   prefetching walk turned on (`CMAC_AMD_VIEW_GUARD_PREFETCH`, words 0), 2 = a window's counts
+//!   with the prefetching walk; words: lists walked, entries walked, µs of the find walks, entries
+//!   left out (unheld). Windows of 5 s, under `CMAC_AMD_W0_COUNTERS`. See [`ViewGuard`].
 
 use std::time::{Duration, Instant};
 
@@ -396,6 +402,124 @@ pub fn note_game_save(save: &GameSave) {
     tracing::info!("{}", save.line());
 }
 
+/// sc-memory-09 step 2: the view-finish guard's find walk prefetches the lines the next entries'
+/// probes will read (their entity's skip byte and object, the object's generation, the map's first
+/// group). A hint only: the same entries are found and left out, the full guard stays. The plan's
+/// proposed switch, with the plan's prefix.
+pub const VIEW_GUARD_PREFETCH: &str = "CMAC_AMD_VIEW_GUARD_PREFETCH";
+
+/// `amd.view_guard` (sc-memory-09).
+pub const VIEW_GUARD_CODE: u16 = 748;
+
+/// How long a window of the guard's counts is before it is recorded.
+const VIEW_GUARD_WINDOW: Duration = Duration::from_secs(5);
+
+static GUARD_PREFETCH: Switch = Switch::new(VIEW_GUARD_PREFETCH);
+
+/// Whether the view-finish guard's find walk prefetches (sc-memory-09 step 2): an AMD card and
+/// `CMAC_AMD_VIEW_GUARD_PREFETCH` set. Off by default and on every other card. Records event 748
+/// aux 1 and its line once, the first time it is on.
+pub fn view_guard_prefetch() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let on = GUARD_PREFETCH.on();
+    if on && !TOLD.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
+        super::event(VIEW_GUARD_CODE, 1, [0; 4]);
+        tracing::info!("view finish guard: the find walk prefetches the next entries' lines ({VIEW_GUARD_PREFETCH})");
+    }
+    on
+}
+
+/// sc-memory-09 step 1: a start time for the guard's find walk, only with the W0 counters on
+/// (AMD), else nothing (nothing timed, counted or recorded).
+#[inline]
+pub fn view_guard_timer() -> Option<Instant> {
+    w0::on().then(Instant::now)
+}
+
+/// The guard's counts of one window (sc-memory-09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewGuard {
+    /// Views whose list was walked.
+    pub lists: u64,
+    /// Entries the find walks probed (each list's count).
+    pub entries: u64,
+    /// µs of the find walks.
+    pub us: u64,
+    /// Entries left out (the map does not hold their object).
+    pub unheld: u64,
+    /// The walk prefetched.
+    pub prefetch: bool,
+}
+
+impl ViewGuard {
+    /// The black-box event's aux and words (aux 0 today's walk, 2 the prefetching walk).
+    pub fn words(&self) -> (u16, [u64; 4]) {
+        (if self.prefetch { 2 } else { 0 }, [self.lists, self.entries, self.us, self.unheld])
+    }
+
+    /// The log line the plan row names: "view finish guard: lists L, entries E, us U, unheld
+    /// found X".
+    pub fn line(&self, over: Duration) -> String {
+        format!(
+            "view finish guard: lists {}, entries {}, us {}, unheld found {} (over {:.1} s, prefetch {})",
+            self.lists,
+            self.entries,
+            self.us,
+            self.unheld,
+            over.as_secs_f64(),
+            if self.prefetch { "on" } else { "off" }
+        )
+    }
+}
+
+/// The window being counted: lists, entries, ns, unheld.
+static GUARD_COUNTS: [w0::Counter; 4] = [const { w0::Counter::new() }; 4];
+/// The window's start: ms since [`guard_epoch`] plus one; 0 not started.
+static GUARD_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn guard_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// One list's walk ended: with [`view_guard_timer`]'s start (taken before the find walk) and the
+/// find walk's end `found`, counts the list, its `entries`, the walk's time and the `unheld`
+/// entries left out; every 5 s records the window (event 748 and its line). Nothing without a
+/// start.
+pub fn note_view_guard(since: Option<Instant>, found: Instant, entries: usize, unheld: usize, prefetch: bool) {
+    let Some(since) = since else {
+        return;
+    };
+    let ns = u64::try_from(found.saturating_duration_since(since).as_nanos()).unwrap_or(u64::MAX);
+    if let Some((window, over)) = count_view_guard(found, [1, entries as u64, ns, unheld as u64], prefetch) {
+        let (aux, p) = window.words();
+        super::event(VIEW_GUARD_CODE, aux, p);
+        tracing::info!("{}", window.line(over));
+    }
+}
+
+/// Adds one list's counts to the window; the window and its length when it is 5 s old (taken,
+/// a new one begun).
+fn count_view_guard(at: Instant, counts: [u64; 4], prefetch: bool) -> Option<(ViewGuard, Duration)> {
+    use std::sync::atomic::Ordering;
+    for (c, n) in GUARD_COUNTS.iter().zip(counts) {
+        c.add_if(true, n);
+    }
+    let now = u64::try_from(at.saturating_duration_since(guard_epoch()).as_millis()).unwrap_or(u64::MAX - 1) + 1;
+    let start = GUARD_START.load(Ordering::Relaxed);
+    if start == 0 {
+        let _ = GUARD_START.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        return None;
+    }
+    let over = Duration::from_millis(now.saturating_sub(start));
+    if over < VIEW_GUARD_WINDOW || GUARD_START.compare_exchange(start, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return None;
+    }
+    let [lists, entries, ns, unheld] = GUARD_COUNTS.each_ref().map(w0::Counter::take);
+    Some((ViewGuard { lists, entries, us: ns / 1000, unheld, prefetch }, over))
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -559,5 +683,41 @@ mod tests {
         let l = Save { unlocked: false, sync: Duration::ZERO, ..s };
         assert_eq!(l.words().0, 0);
         assert!(l.line().starts_with("catalog save (locked): shaders 4, locks held 12 µs"));
+    }
+
+    #[test]
+    fn view_guard_is_off_on_other_cards_and_unset() {
+        // Another card: no prefetch and no timer, whatever is asked.
+        assert!(!super::super::test_card(false, view_guard_prefetch));
+        assert!(!super::super::on_for(true, false));
+        if std::env::var_os(VIEW_GUARD_PREFETCH).is_none() {
+            assert!(!super::super::test_card(true, view_guard_prefetch), "unset: today's walk on AMD too");
+        }
+        if std::env::var_os(w0::SWITCH).is_none() {
+            assert!(super::super::test_card(true, view_guard_timer).is_none());
+            assert!(super::super::test_card(false, view_guard_timer).is_none());
+            // No start: nothing counted, recorded or logged.
+            note_view_guard(None, Instant::now(), 900, 1, false);
+        }
+        assert!(super::super::plan_code(VIEW_GUARD_CODE));
+    }
+
+    #[test]
+    fn view_guard_window_words_and_line() {
+        let t0 = Instant::now();
+        // The first list starts the window; one 2 s in adds to it; one 6 s in ends it.
+        assert_eq!(count_view_guard(t0, [1, 100, 4_000, 0], false), None);
+        assert_eq!(count_view_guard(t0 + Duration::from_secs(2), [1, 50, 2_500, 1], false), None);
+        let (w, over) = count_view_guard(t0 + Duration::from_secs(6), [1, 10, 500, 0], false).expect("5 s: the window");
+        assert_eq!(w, ViewGuard { lists: 3, entries: 160, us: 7, unheld: 1, prefetch: false });
+        assert!(over >= Duration::from_secs(5));
+        // The next window begins empty.
+        assert_eq!(count_view_guard(t0 + Duration::from_secs(7), [1, 1, 1, 0], true), None);
+        assert_eq!(w.words(), (0, [3, 160, 7, 1]));
+        assert_eq!(ViewGuard { prefetch: true, ..w }.words().0, 2);
+        assert_eq!(
+            w.line(Duration::from_millis(5_000)),
+            "view finish guard: lists 3, entries 160, us 7, unheld found 1 (over 5.0 s, prefetch off)"
+        );
     }
 }
