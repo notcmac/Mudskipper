@@ -914,6 +914,25 @@ fn replacements() {
             jobs.push((path.clone(), to, profile, None, "-O3", None));
         }
     }
+    // 2026-12-26 (speed plan p09-g1-a). The AMD-only replacement of a program that has none in
+    // `shaders/replace` (`shaders/amd-raybin`, 2809's parallel ray-bin scan): compiled for both heaps
+    // into `amd-raybin/` and its `heap-2097152/`, never into the folder itself, which only an AMD
+    // card with `CMAC_AMD_RAYBIN_SCAN` reads (`cmac-gpu` `shader_replace`). Every other output and the
+    // folder's own set stay what they were.
+    let raybin_out = out.join(shader_sources::AMD_RAYBIN_DIR);
+    let raybin_src = shaders.join(shader_sources::AMD_RAYBIN_DIR).join(format!("{}.hlsl", shader_sources::AMD_RAYBIN));
+    if !raybin_src.is_file() {
+        failed.push(format!("{}: missing (the AMD ray-bin replacement's source)", raybin_src.display()));
+    } else {
+        let from = modified(&raybin_src);
+        for (dir, size) in [(raybin_out.clone(), 1_000_000), (raybin_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_RAYBIN));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((raybin_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
+        }
+    }
     // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
     // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
     // more from its source with the driver's answer in place of our copy (`build_support/

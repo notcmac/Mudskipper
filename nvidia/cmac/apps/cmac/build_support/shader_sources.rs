@@ -159,3 +159,14 @@ pub(crate) fn inlined(text: &str) -> (String, usize) {
         n,
     )
 }
+
+/// The folder of the AMD-only ray-bin replacement (2026-12-26, speed plan p09-g1-a:
+/// `CMAC_AMD_RAYBIN_SCAN`): its source in `shaders/amd-raybin/` (not `shaders/replace/`, so the
+/// folder's own set never has it), built for both heaps into `target/shader-replace/amd-raybin/`
+/// and its `heap-2097152/`, read only on an AMD card with the switch on (`cmac-gpu`
+/// `shader_replace`). 2809db6c31de483d (CS_GenerateRayBinOffsets) with its 8 types' counts loaded
+/// at once, one atomic and the list stores over 256 threads: the same values at the same indices.
+pub(crate) const AMD_RAYBIN_DIR: &str = "amd-raybin";
+
+/// The program built into [`AMD_RAYBIN_DIR`].
+pub(crate) const AMD_RAYBIN: &str = "2809db6c31de483d.compute";

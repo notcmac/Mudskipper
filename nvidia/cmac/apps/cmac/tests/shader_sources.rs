@@ -522,3 +522,24 @@ fn the_build_writes_6d7f_s_heap_merge_builds_beside_its_own() {
         assert_ne!(merged, regs, "{heap}");
     }
 }
+
+// 2026-12-26 (speed plan p09-g1-a). The build wrote 2809's AMD ray-bin builds
+// (`shader_sources::AMD_RAYBIN_DIR`) for both heaps, and the folder's own set has no 2809 at all:
+// its source is not in `shaders/replace`, so every card without `CMAC_AMD_RAYBIN_SCAN` runs the
+// translation as before.
+#[test]
+fn the_build_writes_2809_s_ray_bin_builds_outside_the_own_set() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = shader_sources::AMD_RAYBIN;
+    assert!(!root.join("shaders/replace").join(format!("{name}.hlsl")).exists());
+    assert!(root.join("shaders").join(shader_sources::AMD_RAYBIN_DIR).join(format!("{name}.hlsl")).is_file());
+    let out = root.join("target/shader-replace");
+    let mut builds = Vec::new();
+    for heap in ["", "heap-2097152"] {
+        assert!(!out.join(heap).join(format!("{name}.dxil")).exists(), "{heap}");
+        let build = std::fs::read(out.join(shader_sources::AMD_RAYBIN_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(build.starts_with(b"DXBC"), "{heap}");
+        builds.push(build);
+    }
+    assert_ne!(builds[0], builds[1]);
+}

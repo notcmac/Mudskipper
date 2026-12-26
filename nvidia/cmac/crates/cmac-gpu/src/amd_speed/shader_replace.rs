@@ -414,3 +414,390 @@ mod heap_merge_tests {
         assert_eq!(outside, 0);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// p09-g1-a (gate-a3-a3-2809): `CMAC_AMD_RAYBIN_SCAN`, a replacement of 2809db6c31de483d
+// (CS_GenerateRayBinOffsets), which has none in `shaders/replace`. Its source
+// (`shaders/amd-raybin/2809db6c31de483d.compute.hlsl`) is built only into
+// `target/shader-replace/amd-raybin/` and its `heap-2097152/` (`apps/cmac/build.rs`), which
+// `crate::shader_replace::take_amd_raybin` reads only on an AMD card with the switch on. The same
+// values at the same indices: the 8 counts loaded at once, one atomic of the 8 types' sum in place of
+// 8 in type order (one wave, alone in its barrier group), the bases from prefix sums, and the list
+// stores flattened over 256 threads; the translation's guard of 4,096 store passes kept. Off by
+// default; never read on another card, so an NVIDIA run's files and identity are as before.
+// ---------------------------------------------------------------------------------------------
+
+/// The switch (an on word: `1`, `on`, `true`, `yes`).
+pub const RAYBIN_SCAN: &str = "CMAC_AMD_RAYBIN_SCAN";
+
+/// The program it replaces (lower-case hash, as the replacements' folder names it).
+pub const RAYBIN_PROGRAM: &str = "2809db6c31de483d";
+
+/// The replacement's group: one group a console group, 256 threads (4 waves of 64).
+pub const RAYBIN_THREADS: u32 = 256;
+
+/// Black-box code: the switch read on an AMD card with it set (once, when the replacement folder
+/// is read). aux = [`RayBin::code`]; p0 = the program's hash; p1 = taken (0/1); p2 = its wide
+/// heap's build taken too (0/1); p3 = `pack_u32x2(groups, threads)` (1, [`RAYBIN_THREADS`]).
+pub const EV_RAYBIN_SCAN: u16 = 777;
+
+/// What became of the build (event 777's aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RayBin {
+    /// The build (both heaps) is the program's replacement now.
+    Taken,
+    /// No build in `amd-raybin/`, or none in its `heap-2097152/` (one without its wide build would
+    /// hold the whole run to the 1,000,000-slot heap, so it is not taken).
+    NoBuild,
+    /// The build does not load (named or made wrong; the log says why).
+    Refused,
+    /// The folder already has a replacement for the program: it stays.
+    HasReplacement,
+}
+
+impl RayBin {
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Taken => 1,
+            Self::NoBuild => 2,
+            Self::Refused => 3,
+            Self::HasReplacement => 4,
+        }
+    }
+}
+
+/// Whether the parallel ray-bin scan is wanted, the card and the switch given; the switch is read
+/// only on an AMD card (pure, for the tests).
+pub fn raybin_scan_for(amd: bool, asked: impl FnOnce() -> bool) -> bool {
+    amd && asked()
+}
+
+/// Whether this run takes 2809's parallel scan: `CMAC_AMD_RAYBIN_SCAN` on an AMD card. Off by
+/// default; on any other card the variable is not read. Read once, so the folder's identity and
+/// the files agree.
+pub fn raybin_scan() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| raybin_scan_for(super::amd(), || super::switch(RAYBIN_SCAN)))
+}
+
+/// The log line the plan row names (`amd.replacement` + "ray-bin offsets: parallel scan on, groups G").
+pub fn raybin_line(why: RayBin, wide: bool) -> String {
+    match why {
+        RayBin::Taken => format!(
+            "ray-bin offsets: parallel scan on, groups 1 of {RAYBIN_THREADS} threads (2809; amd-raybin{})",
+            if wide { ", both heaps" } else { "" }
+        ),
+        why => format!("ray-bin offsets: parallel scan asked, not used ({why:?}); the translation runs"),
+    }
+}
+
+/// Says what became of the build: once in the log, as the black box's meta
+/// `amd.replacement.2809` (its own key, so the other items' lines stay) and as event 777. Called by
+/// `crate::shader_replace` only when [`raybin_scan`] is on.
+pub fn note_raybin(why: RayBin, wide: bool) {
+    let line = raybin_line(why, wide);
+    if why == RayBin::Taken {
+        tracing::info!(program = RAYBIN_PROGRAM, wide, "{line} ({RAYBIN_SCAN}, AMD only; the same values at the same indices)");
+    } else {
+        tracing::warn!(program = RAYBIN_PROGRAM, ?why, "{line} ({RAYBIN_SCAN}, AMD only)");
+    }
+    mudskipper_blackbox::set_meta("amd.replacement.2809", &line);
+    super::event(
+        EV_RAYBIN_SCAN,
+        why.code(),
+        [
+            hash_word(RAYBIN_PROGRAM),
+            u64::from(why == RayBin::Taken),
+            u64::from(wide),
+            mudskipper_blackbox::payload::pack_u32x2(1, u64::from(RAYBIN_THREADS)),
+        ],
+    );
+}
+
+/// A model of the program on the host, for the tests: the translation's walk (one lane at a time
+/// per type, in wave order) and the replacement's (`shaders/amd-raybin/...`), written from the two
+/// listings. Each returns the written list and offsets slots and the counter's end value.
+#[cfg(test)]
+mod raybin_model {
+    pub const MAX_ELEMENT: u32 = 134_217_727;
+    pub const PASS_CAP: u32 = 4096;
+
+    /// One dispatch's inputs: 64 lanes' 8 counts, the active lane count (x * y), the stride, the
+    /// counter before it, the group.
+    pub struct Input {
+        pub counts: Vec<u32>,
+        pub active: u32,
+        pub stride: u32,
+        pub counter: u32,
+        pub group: u32,
+    }
+
+    pub type Writes = std::collections::BTreeMap<u32, u32>;
+
+    fn value(k: u32, run: u32, high: u32, n: u32, chunks: u32) -> u32 {
+        (((k << 5).wrapping_add(run).wrapping_add(high)) & 0x07FF_FFFF) | if k == chunks.wrapping_sub(1) { n << 27 } else { 0 }
+    }
+
+    fn count(input: &Input, lane: u32, t: u32) -> u32 {
+        input.counts[(lane * 8 + t) as usize]
+    }
+
+    /// The translation: per type, the alive lanes store their offset; those with n != 0 add their
+    /// chunks through one atomic of the wave's sum (first return + exclusive prefix); then each runs
+    /// its store loop and ends after the 4,096th pass.
+    pub fn serial(input: &Input) -> (Writes, Writes, u32) {
+        let (mut list, mut offsets, mut counter) = (Writes::new(), Writes::new(), input.counter);
+        let lane_i = |lane: u32| (input.group << 6).wrapping_add(lane);
+        let mut alive: Vec<bool> = (0..64).map(|l| input.active > lane_i(l)).collect();
+        let mut run = [0u32; 64];
+        for t in 0..8 {
+            for lane in 0..64 {
+                if alive[lane as usize] {
+                    offsets.insert(lane_i(lane).wrapping_shl(3).wrapping_add(t).min(MAX_ELEMENT), run[lane as usize]);
+                }
+            }
+            let part: Vec<u32> = (0..64).filter(|&l| alive[l as usize] && count(input, l, t) != 0).collect();
+            if part.is_empty() {
+                continue;
+            }
+            let chunks = |l: u32| count(input, l, t).wrapping_add(31) >> 5;
+            let sum = part.iter().fold(0u32, |a, &l| a.wrapping_add(chunks(l)));
+            let first = counter;
+            counter = counter.wrapping_add(sum);
+            let mut prefix = 0u32;
+            for &l in &part {
+                let (n, c, i) = (count(input, l, t), chunks(l), lane_i(l));
+                let base = first.wrapping_add(prefix);
+                prefix = prefix.wrapping_add(c);
+                let high = i.wrapping_mul(input.stride) << 15;
+                let mut ended = false;
+                let mut k = 0u32;
+                let mut passes = 0u32;
+                while c != 0 {
+                    list.insert(base.wrapping_add(k).min(MAX_ELEMENT), value(k, run[l as usize], high, n, c));
+                    k += 1;
+                    if k == c {
+                        break;
+                    }
+                    passes += 1;
+                    if passes >= PASS_CAP {
+                        ended = true;
+                        break;
+                    }
+                }
+                if ended {
+                    alive[l as usize] = false;
+                } else {
+                    run[l as usize] = run[l as usize].wrapping_add(n);
+                }
+            }
+            // Lanes with n == 0 add it (0) to their run, as the translation's join does.
+        }
+        (list, offsets, counter)
+    }
+
+    /// The replacement: the first wave's lanes, then one atomic, then the flat store pass over
+    /// 256 threads with the segment search.
+    pub fn parallel(input: &Input) -> (Writes, Writes, u32) {
+        let (mut list, mut offsets, mut counter) = (Writes::new(), Writes::new(), input.counter);
+        let mut chunks = [[0u32; 64]; 8];
+        let mut stores = [[0u32; 64]; 8];
+        let mut run_at = [[0u32; 64]; 8];
+        let mut high = [0u32; 64];
+        let mut any = false;
+        for lane in 0..64u32 {
+            let i = (input.group << 6).wrapping_add(lane);
+            let active = input.active > i;
+            if active {
+                high[lane as usize] = i.wrapping_mul(input.stride) << 15;
+            }
+            let (mut alive, mut run) = (active, 0u32);
+            for t in 0..8u32 {
+                let n = if active { count(input, lane, t) } else { 0 };
+                run_at[t as usize][lane as usize] = run;
+                if alive {
+                    offsets.insert(i.wrapping_shl(3).wrapping_add(t).min(MAX_ELEMENT), run);
+                }
+                let part = alive && n != 0;
+                any |= part;
+                let c = n.wrapping_add(31) >> 5;
+                chunks[t as usize][lane as usize] = if part { c } else { 0 };
+                stores[t as usize][lane as usize] = if part { c.min(PASS_CAP) } else { 0 };
+                if part && c > PASS_CAP {
+                    alive = false;
+                } else if alive {
+                    run = run.wrapping_add(n);
+                }
+            }
+        }
+        let sums: Vec<u32> = chunks.iter().map(|t| t.iter().fold(0u32, |a, &c| a.wrapping_add(c))).collect();
+        let grand = sums.iter().fold(0u32, |a, &s| a.wrapping_add(s));
+        let first = counter;
+        if any {
+            counter = counter.wrapping_add(grand);
+        }
+        let mut seg_start = vec![0u32; 512];
+        let mut seg_base = vec![0u32; 512];
+        let (mut type_base, mut start) = (first, 0u32);
+        for t in 0..8 {
+            let (mut p, mut q) = (0u32, 0u32);
+            for lane in 0..64 {
+                let seg = t * 64 + lane;
+                seg_start[seg] = start + q;
+                seg_base[seg] = type_base.wrapping_add(p);
+                p = p.wrapping_add(chunks[t][lane]);
+                q += stores[t][lane];
+            }
+            type_base = type_base.wrapping_add(sums[t]);
+            start += q;
+        }
+        let total = start;
+        for thread in 0..256u32 {
+            let mut s = thread;
+            while s < total {
+                let mut at = 0usize;
+                let mut step = 256usize;
+                while step != 0 {
+                    if seg_start[at + step] <= s {
+                        at += step;
+                    }
+                    step >>= 1;
+                }
+                let (t, lane) = (at / 64, at % 64);
+                let k = s - seg_start[at];
+                let n = if (input.group << 6).wrapping_add(lane as u32) < input.active { count(input, lane as u32, t as u32) } else { 0 };
+                let c = n.wrapping_add(31) >> 5;
+                let at_index = seg_base[at].wrapping_add(k).min(MAX_ELEMENT);
+                assert!(list.insert(at_index, value(k, run_at[t][lane], high[lane], n, c)).is_none(), "slot {at_index} twice");
+                s += 256;
+            }
+        }
+        (list, offsets, counter)
+    }
+}
+
+#[cfg(test)]
+mod raybin_tests {
+    use super::raybin_model::{Input, parallel, serial};
+    use super::*;
+
+    fn source() -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/amd-raybin/2809db6c31de483d.compute.hlsl"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn raybin_scan_is_amd_only_and_off_by_default() {
+        // Another card: never on, and the variable is not even read.
+        assert!(!raybin_scan_for(false, || panic!("not read off AMD")));
+        assert!(!raybin_scan_for(true, || false));
+        assert!(raybin_scan_for(true, || true));
+        super::super::test_card(false, || assert!(!super::super::switch(RAYBIN_SCAN)));
+        if std::env::var_os(RAYBIN_SCAN).is_none() {
+            assert!(!raybin_scan());
+        }
+        assert!(super::super::plan_code(EV_RAYBIN_SCAN) && (772..=779).contains(&EV_RAYBIN_SCAN));
+        let codes = [RayBin::Taken, RayBin::NoBuild, RayBin::Refused, RayBin::HasReplacement].map(RayBin::code);
+        assert_eq!(codes, [1, 2, 3, 4]);
+        // Its own code, not one of the lane's earlier items'.
+        assert!(![EV_RT_REPLACE_ONLY, EV_RT_REPLACE_TAKEN, EV_HEAP_MERGE_6D7F, 775, 776].contains(&EV_RAYBIN_SCAN));
+    }
+
+    #[test]
+    fn raybin_line_is_the_plan_s() {
+        assert_eq!(
+            raybin_line(RayBin::Taken, true),
+            "ray-bin offsets: parallel scan on, groups 1 of 256 threads (2809; amd-raybin, both heaps)"
+        );
+        assert!(raybin_line(RayBin::NoBuild, false).starts_with("ray-bin offsets: parallel scan asked, not used (NoBuild)"));
+    }
+
+    // The source keeps the translation's bounds and guard and its group size is the model's.
+    #[test]
+    fn raybin_source_keeps_the_translation_s_bounds_and_guard() {
+        let text = source();
+        for needle in [
+            "static const uint PASS_CAP = 4096u;",
+            "static const uint MAX_ELEMENT = 134217727u;",
+            "[WaveSize(64)]",
+            "[numthreads(256, 1, 1)]",
+            "e & 0xCFFFFFFFu",
+            "(ae >> 26u) & 12u",
+            "constants.Load4(cb + 144u)",
+            "constants.Load4(cb + 496u).y",
+            "& 0x07FFFFFFu",
+            "#include \"../replace/view_heap_layout.hlsli\"",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        assert_eq!(text.matches("InterlockedAdd(").count(), 1);
+        assert_eq!(RAYBIN_THREADS, 256);
+        assert!(!text.contains("[RootSignature"));
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 16) as u32
+        }
+    }
+
+    fn check(input: &Input) {
+        let (l1, o1, c1) = serial(input);
+        let (l2, o2, c2) = parallel(input);
+        assert_eq!(c1, c2, "counter");
+        assert_eq!(o1, o2, "offsets");
+        assert_eq!(l1, l2, "list");
+    }
+
+    // The replacement's walk writes what the translation's does, slot for slot, and leaves the
+    // same counter: random counts, sparse and dense, inactive lanes, lanes past the guard.
+    #[test]
+    fn raybin_parallel_scan_matches_the_translation() {
+        let mut rng = Rng(0x2809_db6c_31de_483d);
+        for case in 0..400 {
+            let mut counts = vec![0u32; 512];
+            for c in counts.iter_mut() {
+                *c = match rng.next() % 8 {
+                    0..=3 => 0,
+                    4 | 5 => rng.next() % 64,
+                    6 => rng.next() % 4000,
+                    _ => rng.next() % 40_000,
+                };
+            }
+            // Some lanes past the guard (more than 4,096 chunks in one type), and an n near 2^32.
+            if case % 5 == 0 {
+                counts[(rng.next() % 512) as usize] = 4097 * 32 + rng.next() % 100_000;
+            }
+            if case % 37 == 0 {
+                counts[(rng.next() % 512) as usize] = u32::MAX - rng.next() % 31;
+            }
+            let input = Input {
+                counts,
+                active: if case % 3 == 0 { rng.next() % 70 } else { 64 },
+                stride: rng.next() % 1000,
+                counter: rng.next() % 1_000_000,
+                group: 0,
+            };
+            check(&input);
+        }
+        // Nothing to write: no atomic, no list store, the counter as it was.
+        let zero = Input { counts: vec![0; 512], active: 64, stride: 7, counter: 99, group: 0 };
+        let (list, offsets, counter) = parallel(&zero);
+        assert!(list.is_empty());
+        assert_eq!(offsets.len(), 512);
+        assert_eq!(counter, 99);
+        check(&zero);
+        // A later group: its lanes are 64 g + lane.
+        let mut counts = vec![0u32; 512];
+        for (j, c) in counts.iter_mut().enumerate() {
+            *c = (j as u32 * 37) % 300;
+        }
+        check(&Input { counts, active: 100, stride: 3, counter: 5, group: 1 });
+    }
+}
