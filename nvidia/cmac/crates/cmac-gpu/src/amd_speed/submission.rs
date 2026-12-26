@@ -14,6 +14,10 @@ pub mod carrier_raise;
 /// queue's wait (black-box 802-804, `amd.copy_signal*`).
 pub mod copy_signal;
 
+/// p11-s4 (= p09-a3 = p13-a5 fold): fewer barrier-only host lists by `CMAC_AMD_FOLD_BARRIER_LISTS`
+/// on AMD (black-box 857, `amd.barrier_list_folded`).
+pub mod fold_lists;
+
 /// p07-s1 counter: the card's pipeline statistics per render phase and per list stretch, with the
 /// `OPTIONS9` mesh-statistics check (black-box 808 and 851, `amd.w0.pipe_stats*`).
 pub mod pipe_stats;

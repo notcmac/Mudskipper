@@ -362,6 +362,9 @@ pub(super) fn line(frames: f64) {
     // sc-barriers-06 counter: the title thread's pins scratch and stack barrier packets (event
     // 856 and its line; AMD with CMAC_AMD_W0_COUNTERS only, else nothing).
     crate::amd_speed::submission::thin_reuse::window(frames);
+    // p11-s4: barrier-only lists folded and still sent (event 857 and its line; AMD with
+    // CMAC_AMD_FOLD_BARRIER_LISTS only, else nothing).
+    crate::amd_speed::submission::fold_lists::window(frames);
     if lists == 0 || !on() {
         return;
     }

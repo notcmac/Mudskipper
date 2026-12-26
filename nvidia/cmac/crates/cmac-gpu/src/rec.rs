@@ -485,6 +485,8 @@ pub(crate) fn goes(rec: &Rec, thin: &mut Thin, at: usize) -> bool {
     let barriers_only = rec.barriers_only();
     if barriers_only {
         COUNTS[BARRIERS_ONLY].fetch_add(1, Relaxed);
+        // (p11-s4's window, `CMAC_AMD_FOLD_BARRIER_LISTS` on AMD only: else one load.)
+        crate::amd_speed::submission::fold_lists::barrier_only_sent();
     }
     if rec.draw.load(Relaxed) {
         COUNTS[DRAWN].fetch_add(1, Relaxed);

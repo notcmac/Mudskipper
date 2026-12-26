@@ -55,6 +55,7 @@ use std::sync::Weak;
 use super::*;
 use crate::amd_speed::submission::carrier_limit::{self as limit_stop, Stop as LimitStop, Stops as LimitStops};
 use crate::amd_speed::submission::carrier_raise as limit_raise;
+use crate::amd_speed::submission::fold_lists;
 
 pub(super) fn on() -> bool {
     crate::host::carrying::on()
@@ -589,7 +590,17 @@ struct Run {
 /// ones between them. `parts`: the threads that may each take a run. `stops`: where
 /// to say why each free one went or did not go behind another (the p11-s3 counter,
 /// `CMAC_AMD_W0_COUNTERS` on AMD only; none: nothing is looked at for it).
-fn plan(slots: &[Slot], limits: &Limits, parts: u64, mut stops: Option<&mut LimitStops>) -> Vec<Run> {
+fn plan(slots: &[Slot], limits: &Limits, parts: u64, stops: Option<&mut LimitStops>) -> Vec<Run> {
+    // p11-s4 (`CMAC_AMD_FOLD_BARRIER_LISTS`, AMD 0x1002 only): off, as on every other card, the
+    // placing is as before.
+    plan_with(slots, limits, parts, stops, fold_lists::on())
+}
+
+/// [`plan`], with p11-s4's fold (`fold`): a free recording of at most
+/// [`fold_lists::TINY_WORDS`] that only the threads' share would part from the run before it goes
+/// behind that run instead. The kind, `max_words` and `max_segments` still bind, and the order of
+/// the recordings is the submission's either way.
+fn plan_with(slots: &[Slot], limits: &Limits, parts: u64, mut stops: Option<&mut LimitStops>, fold: bool) -> Vec<Run> {
     let free: u64 = slots.iter().map(|s| if let Slot::Free { words, .. } = s { *words } else { 0 }).sum();
     // The words one thread translates into a list before the next recording begins
     // another, for another thread.
@@ -610,10 +621,14 @@ fn plan(slots: &[Slot], limits: &Limits, parts: u64, mut stops: Option<&mut Limi
                 let tail = tail.take();
                 if let Some((run_kind, run_words, list_words, list_segments)) = &mut open
                     && *run_kind == kind
-                    && *run_words + words <= target
+                    && (*run_words + words <= target || fold_lists::joins(fold, words))
                     && *list_words + words <= limits.max_words
                     && *list_segments < limits.max_segments
                 {
+                    if *run_words + words > target {
+                        // (p11-s4: only the fold took it.)
+                        fold_lists::folded();
+                    }
                     *run_words += words;
                     *list_words += words;
                     *list_segments += 1;
@@ -1129,6 +1144,37 @@ mod tests {
         assert_eq!(plan(&[tail(0), Slot::Alone, free(10)], &Limits::DEFAULT, 1, None), [run(None, &[2])]);
         let one_each = Limits { max_segments: 1, ..Limits::DEFAULT };
         assert_eq!(plan(&[tail(0), free(10), free(10)], &one_each, 1, None), [run(None, &[1]), run(None, &[2])]);
+    }
+
+    /// p11-s4 (`CMAC_AMD_FOLD_BARRIER_LISTS`): off (as on NVIDIA, where the switch is never on)
+    /// the placing is exactly as before; on, a tiny recording that only the threads' share would
+    /// part goes behind the run before it, and nothing else moves.
+    #[test]
+    fn the_fold_off_places_as_before_and_on_takes_only_tiny_ones_over_the_share() {
+        let limits = Limits { run_words: 1000, ..Limits::DEFAULT };
+        // A run near its share, then a barrier-sized recording, then one that stands alone: off,
+        // the tiny one is a host list of its own.
+        let slots = [free(990), free(20), Slot::Alone, free(10)];
+        let before = [run(None, &[0]), run(None, &[1]), run(None, &[3])];
+        assert_eq!(plan_with(&slots, &limits, 2, None, false), before);
+        crate::amd_speed::test_card(false, || {
+            assert!(!fold_lists::on());
+            assert_eq!(plan(&slots, &limits, 2, None), before);
+        });
+        assert_eq!(plan_with(&slots, &limits, 2, None, true), [run(None, &[0, 1]), run(None, &[3])]);
+        // Larger than tiny: parted as before.
+        let big = [free(990), free(fold_lists::TINY_WORDS + 1), Slot::Alone];
+        assert_eq!(plan_with(&big, &limits, 2, None, true), [run(None, &[0]), run(None, &[1])]);
+        // The kind, max_words and max_segments still bind.
+        let kinds = [free(990), Slot::Free { words: 20, kind: 2 }];
+        assert_eq!(plan_with(&kinds, &limits, 2, None, true), [run(None, &[0]), run(None, &[1])]);
+        let tight = Limits { run_words: 1000, max_words: 1000, ..Limits::DEFAULT };
+        assert_eq!(plan_with(&slots, &tight, 2, None, true), before);
+        let one = Limits { run_words: 1000, max_segments: 1, ..Limits::DEFAULT };
+        assert_eq!(plan_with(&slots, &one, 2, None, true), before);
+        // Under the share nothing changes: the same runs with the fold on or off.
+        let small = [free(10); 7];
+        assert_eq!(plan_with(&small, &Limits::DEFAULT, 1, None, true), plan_with(&small, &Limits::DEFAULT, 1, None, false));
     }
 
     #[test]
