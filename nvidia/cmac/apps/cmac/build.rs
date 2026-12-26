@@ -933,6 +933,26 @@ fn replacements() {
             }
         }
     }
+    // 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c, which has no
+    // replacement in `shaders/replace` (`shaders/amd-39f0`, its `.hlsli` parts beside it, which
+    // `shader_inputs` counts as includes): compiled as 2809's, for both heaps, no define, into
+    // `amd-39f0/` and its `heap-2097152/`, never into the folder itself, which only an AMD card with
+    // `CMAC_AMD_39F0_HAND` reads (`cmac-gpu` `shader_replace`). Every other output and the folder's
+    // own set stay what they were.
+    let hand_39f0_out = out.join(shader_sources::AMD_39F0_DIR);
+    let hand_39f0_src = shaders.join(shader_sources::AMD_39F0_DIR).join(format!("{}.hlsl", shader_sources::AMD_39F0));
+    if !hand_39f0_src.is_file() {
+        failed.push(format!("{}: missing (the AMD 39f0 hand program's source)", hand_39f0_src.display()));
+    } else {
+        let from = modified(&hand_39f0_src);
+        for (dir, size) in [(hand_39f0_out.clone(), 1_000_000), (hand_39f0_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((hand_39f0_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
+        }
+    }
     // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
     // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
     // more from its source with the driver's answer in place of our copy (`build_support/

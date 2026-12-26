@@ -5049,6 +5049,10 @@ event_kinds! {
     /// set): `aux` the outcome code; the program's hash; taken (0/1); its wide heap's build taken too
     /// (0/1); `pack_u32x2(groups, threads)`.
     AmdRaybinScan = 777, "amd_raybin_scan", ["program", "taken", "wide", "groups_threads"];
+    /// Speed plan shader-replace p05-s3 (once, when the replacement folder is read with the switch
+    /// set): `aux` the outcome code (5: it stood aside for a translator route); the program's hash;
+    /// taken (0/1); its wide heap's build taken too (0/1); `pack_u32x2(VGPRs, scratch bytes)` from RGA.
+    AmdHand39f0 = 778, "amd_hand_39f0", ["program", "taken", "wide", "vgpr_scratch"];
     /// Speed plan twin-frame p09-s6 step 1 (W0 counters), one a report window: `aux` 0;
     /// `pack_u16x4(textures counted, the cap, big ones counted, slots kept for them)`, textures turned
     /// away, of them big, the window's frames.
@@ -5533,14 +5537,14 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (127: the lanes'
-    /// 120 and the 7 spares given to mips and pieces-host).
+    /// range, names its first word, and every code a lane records has a name (128: the lanes'
+    /// 120 and the 7 spares given to mips and pieces-host, and shader-replace's 778, p05-s3).
     #[test]
     fn speed_plan_kinds_are_named_in_their_ranges() {
         use reserved_events::speed_plan_lane;
         let named: Vec<EventKind> =
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
-        assert_eq!(named.len(), 127);
+        assert_eq!(named.len(), 128);
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
