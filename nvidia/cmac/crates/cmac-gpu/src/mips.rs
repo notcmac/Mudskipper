@@ -2279,7 +2279,10 @@ impl Store {
         // Not less frame generation's burst room: charged here too it drains textures that can be used
         // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
         let target = if follow { f.base_target() } else { f.target() };
-        self.limit = kept_limit(target, kept_cap(), ceiling_asked());
+        // The speed plan's p17-a4: on an AMD card of 20 GB or more, with CMAC_AMD_KEPT_MIPS_DEFAULT,
+        // a larger ceiling where CMAC_KEPT_MIPS_MB is not set (off: `None`, the ceiling as before).
+        let cap = kept_cap().or_else(|| crate::amd_speed::mips::kept_default::cap(ceiling_asked()));
+        self.limit = kept_limit(target, cap, ceiling_asked());
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);

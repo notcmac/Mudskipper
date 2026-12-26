@@ -31,6 +31,8 @@ use super::w0;
 // counts are called.)
 #[cfg_attr(not(test), allow(dead_code))]
 mod sends;
+// p17-a4: the AMD default for the kept mip textures' ceiling (its own module comment).
+pub(crate) mod kept_default;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
 pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
