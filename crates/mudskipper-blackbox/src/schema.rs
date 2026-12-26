@@ -4716,6 +4716,13 @@ event_kinds! {
     /// same values, 123 -> 113 VGPRs on gfx1100): `taken` 1 or 0, `wide` 1 when the 2M-slot
     /// heap's build came too, `why` 1 taken, 2 no build, 3 bindings differ, 4 no such replacement.
     AmdRegs6d7f = 990, "amd_regs_6d7f", ["program", "taken", "wide", "why"];
+    /// Cut plan PO-K7 (the CMAC engine's `tune::siblings::forced_chain_made`, 2026-12-25; AMD
+    /// cards with a `CMAC_TUNE_FORCE` entry naming a rewrite chain, `<program>=r<chain>`): once a
+    /// forced program's sibling is made with the translator's exact rewrite chain, the program, the
+    /// chain's word (one rule id a byte from the low byte up: 9 `lds-index-split`), the sites the
+    /// rules rewrote, and the module's cost before (high 32) and after (low 32, saturating). The log
+    /// line names the sites by rule. Every value of the program is kept.
+    TuneForcedChain = 993, "tune_forced_chain", ["program", "chain", "sites", "cost_before_after"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1

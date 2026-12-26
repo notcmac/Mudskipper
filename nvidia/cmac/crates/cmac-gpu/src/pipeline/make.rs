@@ -6316,6 +6316,7 @@ const DRAW_MAKER: crate::tune::siblings::DrawMaker = crate::tune::siblings::Draw
 fn tuned_pixel(
     stock: &Arc<Shader>,
     knobs: cmac_shader::emit::AmdKnobs,
+    chain: Option<cmac_shader::emit::RewriteChain>,
 ) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), super::abi::Refused> {
     use super::abi::Refused;
     if stock.stage != "pixel" {
@@ -6332,9 +6333,19 @@ fn tuned_pixel(
         return Err(Refused::NotStock("a sibling"));
     }
     let container = stock.load_container_vec().ok_or(Refused::NotStock("no container"))?;
+    let mut rewrite = None;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
-            cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned())
+            match chain {
+                // (2026-12-25, the cut plan's PO-K7: a forced rewrite chain over the knobs.)
+                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain)
+                    .map(|t| {
+                        rewrite = Some((chain, t.outcome));
+                        t.shader
+                    })
+                    .map_err(|e| e.refusal.words().to_owned()),
+                None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
+            }
         })
     })
     .map_err(Refused::NotTranslated)?;
@@ -6357,6 +6368,9 @@ fn tuned_pixel(
         out
     };
     let (orig, var) = (hash(&stock_code), hash(&variant.host.dxil));
+    if let (Some((chain, outcome)), Ok(program)) = (rewrite, u64::from_str_radix(&stock.hash, 16)) {
+        crate::tune::siblings::forced_chain_made(program, chain, &outcome);
+    }
     Ok((Shader::raw_sibling(stock, variant), orig, var))
 }
 

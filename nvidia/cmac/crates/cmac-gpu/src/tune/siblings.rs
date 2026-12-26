@@ -604,8 +604,9 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
 fn make_forced(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     let v = e.sibs[usize::from(slot) - 1].variant;
     let program = e.program;
+    let chain = forced_chain(program);
     let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
-        Ok(k) if !k.is_empty() => k,
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
         _ => return forced_not_made(program, v, "no knob B1 takes"),
     };
     if MADE.load(Relaxed) >= MOST_PSOS {
@@ -613,9 +614,15 @@ fn make_forced(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) 
         return forced_not_made(program, v, "the siblings' pipelines are all taken");
     }
     let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
-    let label = format!("{slot} {:08x} forced", v.knobs);
-    match cmac_shader::emit::with_new_work(parts, || abi::tuned_sibling(stock, shape, knobs, None, &label)) {
+    let label = match chain {
+        Some(c) => format!("{slot} {:08x} r{:x} forced", v.knobs, c.word()),
+        None => format!("{slot} {:08x} forced", v.knobs),
+    };
+    match cmac_shader::emit::with_new_work(parts, || abi::tuned_sibling(stock, shape, knobs, chain, &label)) {
         Ok(made) => {
+            if let (Some(c), Some(outcome)) = (chain, made.rewrite) {
+                forced_chain_made(program, c, &outcome);
+            }
             let _g = lock(&PUBLISH);
             if CLOSED.load(Acquire) {
                 LATE.fetch_add(1, Relaxed);
@@ -631,6 +638,33 @@ fn make_forced(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) 
             refuse(why.lane());
             forced_not_made(program, v, &format!("{why:?}"));
         }
+    }
+}
+
+/// 2026-12-25 (the cut plan's PO-K7). A forced entry's rewrite chain (`super::forced`), for
+/// `program` (forced on this card: [`forced_at_start`] took the same entries).
+fn forced_chain(program: u64) -> Option<cmac_shader::emit::RewriteChain> {
+    super::forced::of(program, &super::forced::entries().0).and_then(super::forced::Forced::rewrite_chain)
+}
+
+/// 2026-12-25 (the cut plan's PO-K7). A forced sibling made with a rewrite chain: a log line and
+/// event 993 `tune_forced_chain` (the program, the chain's word, the sites, the module's cost
+/// before and after, 32 bits each, saturating).
+pub(crate) fn forced_chain_made(program: u64, chain: cmac_shader::emit::RewriteChain, outcome: &cmac_shader::emit::RewriteOutcome) {
+    tracing::info!(
+        program = %format!("{program:016x}"),
+        chain = %format!("r{:x}", chain.word()),
+        sites = outcome.total(),
+        cost_before = outcome.score_before,
+        cost_after = outcome.score_after,
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced rewrite chain made the program's sibling ({}; every value kept)",
+        super::forced::chain_sites_words(outcome)
+    );
+    if bb::running() {
+        let sat = |x: u64| x.min(u64::from(u32::MAX));
+        let p = [program, chain.word(), u64::from(outcome.total()), sat(outcome.score_before) << 32 | sat(outcome.score_after)];
+        bb::event_with(bb::EventKind::TuneForcedChain, 0, bb::intern(&format!("{program:016x}")), p);
     }
 }
 
@@ -934,7 +968,8 @@ pub(crate) struct DrawMaker {
     pub(crate) draw: PipelineMaker,
 }
 
-pub(crate) type PixelMaker = fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
+pub(crate) type PixelMaker =
+    fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs, Option<cmac_shader::emit::RewriteChain>) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
 pub(crate) type PipelineMaker = fn(&Arc<Shader>, &Arc<Shader>, &GraphicsState, &str) -> Option<HostPipeline>;
 
 /// B2g's identity rows: why a graphics pipeline or a pixel sibling is not tuned (design-px §3).
@@ -1331,8 +1366,10 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
         note("a folder recipe or constants", &|| super::not_made(program, v));
         return;
     }
+    // (2026-12-25, the cut plan's PO-K7: a forced entry's rewrite chain, with or without knobs.)
+    let chain = if e.forced { forced_chain(program) } else { None };
     let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
-        Ok(k) if !k.is_empty() => k,
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
         _ => {
             refuse_draw(DrawRow::Other);
             note("no knob B1 takes", &|| super::not_made(program, v));
@@ -1354,7 +1391,7 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
         if e.forced {
             // (As `make_forced`: the translator's tuning part on for this translation alone.)
             let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
-            return match cmac_shader::emit::with_new_work(parts, || make_pixel(d.pixel, knobs)) {
+            return match cmac_shader::emit::with_new_work(parts, || make_pixel(d.pixel, knobs, chain)) {
                 Ok((shader, ..)) => Some((shader, USE_CHOICE)),
                 Err(why) => {
                     let row = match &why {
@@ -1369,7 +1406,7 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
             };
         }
         super::making(program, v);
-        match make_pixel(d.pixel, knobs) {
+        match make_pixel(d.pixel, knobs, None) {
             Ok((shader, orig, var)) => match super::made(program, v, orig, var) {
                 super::Use::Original => {
                     tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling made and not usable (its verdict)");
@@ -2052,7 +2089,7 @@ mod tests {
     fn a_forced_program_takes_its_place_in_the_plan() {
         use super::super::forced::Forced;
         let tuned = plan_of(&[(3, v(1)), (9, v(1)), (9, v(2))]);
-        let forced = [Forced { program: 9, knobs: 0x2000_0000 }, Forced { program: 5, knobs: 1 }];
+        let forced = [Forced { program: 9, knobs: 0x2000_0000, chain: 0 }, Forced { program: 5, knobs: 1, chain: 0 }];
         let plan = forced_plan(tuned.clone(), &forced);
         assert_eq!(plan, vec![(3, vec![v(1)], false), (5, vec![v(1)], true), (9, vec![v(0x2000_0000)], true)]);
         assert_eq!(forced_plan(tuned.clone(), &[]), tuned.into_iter().map(|(p, vs)| (p, vs, false)).collect::<Vec<_>>());

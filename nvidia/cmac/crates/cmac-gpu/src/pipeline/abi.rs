@@ -206,6 +206,8 @@ pub(crate) struct Made {
     /// The first 16 bytes of the BLAKE3 of the stock and of the sibling's host code (B5's DXIL rule).
     pub(crate) orig: [u8; 16],
     pub(crate) var: [u8; 16],
+    /// 2026-12-25 (the cut plan's PO-K7). With a rewrite chain: what it did (sites by rule, cost).
+    pub(crate) rewrite: Option<cmac_shader::emit::RewriteOutcome>,
 }
 
 fn dxil_hash(bytes: &[u8]) -> [u8; 16] {
@@ -241,10 +243,16 @@ pub(crate) fn tuned_sibling(
         return Err(Refused::NotStock("a sibling"));
     }
     let container = stock.load_container_vec().ok_or(Refused::NotStock("no container"))?;
+    let mut rewrite = None;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
             match chain {
-                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
+                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain)
+                    .map(|t| {
+                        rewrite = Some(t.outcome);
+                        t.shader
+                    })
+                    .map_err(|e| e.refusal.words().to_owned()),
                 None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
             }
         })
@@ -273,7 +281,7 @@ pub(crate) fn tuned_sibling(
     // (Its card time apart from the original's: `crate::cardzones` names a pipeline by this at its first mark.)
     let _ = pipeline.card_name.set(Box::leak(format!("{} ~t{label}", stock.hash).into_boxed_str()));
     super::prebind::ahead(&pipeline);
-    Ok(Made { pipeline, orig, var })
+    Ok(Made { pipeline, orig, var, rewrite })
 }
 
 #[cfg(test)]

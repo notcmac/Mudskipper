@@ -23,7 +23,7 @@
 //! | 6 | `mul-chain` | `(x * a) * b`, `(x << a) * b`, `(x * a) << b` as one product | products wrap alike |
 //! | 7 | `cmp-offset` | `x + a == b` as `x == b - a` (and `!=`, `-`, `^`) | adding a constant is one-to-one |
 //! | 8 | `addr-wrap-as-umin` | `UMin(select(off+s <u s, off, off+s), C)` as `UMin(UMin(off, C) + s, C)` | proven where `max C + max s <= 2^32 - 1` |
-//! | 9 | `lds-index-split` | `(a + c) >> s` as `(a >> s) + (c >> s)` | `c`'s low `s` bits are zero and `a + c` cannot wrap |
+//! | 9 | `lds-index-split` | `(a + c) >> s` as `(a >> s) + (c >> s)` (`x + (c >> s)` for `a = x << s`) | `c`'s low `s` bits are zero and `a + c` cannot wrap (a counted loop's counter bounded too) |
 //! | 10 | `sel-same-cond` | `select(c, select(c, a, b), d)` as `select(c, a, d)` and its mirror | the inner select sees the outer's condition |
 //! | 11 | `sel-trees` | the clean-up's `SELECTS` tree join (`simplify_select_trees`) | that pass's own argument and tests |
 //! | 12 | `flatten-arms` | the clean-up's `DIAMONDS` (`fold_simple_diamonds`) | that pass's own argument; AMD compile risk: guarded compile (B2) |
@@ -68,8 +68,9 @@ pub mod search_cost;
 mod sel;
 
 /// The rule set's version: it goes into every rewritten program's key, and a saved chain of
-/// another version is dropped and searched again (plan §6c, step 7).
-pub const RULESET: u8 = 1;
+/// another version is dropped and searched again (plan §6c, step 7). 2 since 2026-12-25 (the cut
+/// plan's PO-K7): `lds-index-split` bounds a counted loop's counter and takes `x << s` as its base.
+pub const RULESET: u8 = 2;
 
 /// The tag of [`feed`]'s part of a program's rules digest ("REWRIT" 1).
 const REWRITE_TAG: u64 = 0x5245_5752_4954_0001;
