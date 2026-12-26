@@ -430,7 +430,7 @@ mod instance_list {
         // append. (false, false), the old way, unless asked for.
         let plan = cmac_gpu::amd_speed::loader_title::instance_plan();
         if plan != (false, false) {
-            MODE.store(u8::from(plan.0) * MODE_SKIP | u8::from(plan.1) * MODE_COUNT, Ordering::Relaxed);
+            MODE.store((u8::from(plan.0) * MODE_SKIP) | (u8::from(plan.1) * MODE_COUNT), Ordering::Relaxed);
             cmac_gpu::amd_speed::loader_title::instance_ready(plan, PERMITS, SKIP_HEADROOM, counts);
         }
         // SAFETY: before title threads start, with the layout published before
