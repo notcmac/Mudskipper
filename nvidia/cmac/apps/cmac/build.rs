@@ -23,7 +23,9 @@
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads;
 //! `-Qstrip_debug` defensively ensures no debug container section is emitted
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
-//! outputs byte-for-byte identical).
+//! outputs byte-for-byte identical). The AMD 39f0 hand program's outputs then
+//! have dxc's precise mark taken off their FMads, and only theirs
+//! (`build_support/fmad_unmark.rs`).
 //!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
@@ -74,6 +76,9 @@ mod dxc_path;
 // 2026-12-22: the native ray tracing triangles' second form of six replacements.
 #[path = "build_support/native_triangles.rs"]
 mod native_triangles;
+// 2026-12-26 (speed plan p05-s3): the AMD 39f0 hand program's FMads without dxc's precise mark.
+#[path = "build_support/fmad_unmark.rs"]
+mod fmad_unmark;
 use shader_sources::source_files;
 
 fn main() {
@@ -1024,6 +1029,24 @@ fn replacements() {
         let mut compile_failed = compile_failed.into_inner().unwrap();
         compile_failed.sort_by_key(|(index, _)| *index);
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
+    }
+    // 2026-12-26 (speed plan p05-s3). The hand program makes its float locals `precise` so that dxc
+    // adds no fast-math flags, and dxc then marks each FMad that feeds them with `!dx.precise`, which
+    // AMD's compiler lowers as a multiply and an add (two roundings) where the translation's unmarked
+    // FMads become one fused multiply-add (one rounding). So both outputs have that mark taken off
+    // their FMads, and off nothing else, with the container's sizes and hashes written again
+    // (`build_support/fmad_unmark.rs`). Run on every build, not only after a compile, so that an
+    // output compiled before this step is put right too; an output with no marked FMad is not written.
+    println!("cargo:rerun-if-changed=build_support/fmad_unmark.rs");
+    if hand_39f0_src.is_file() {
+        for dir in [hand_39f0_out.clone(), hand_39f0_out.join("heap-2097152")] {
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if to.is_file()
+                && let Err(e) = fmad_unmark::unmark_file(&to)
+            {
+                failed.push(e);
+            }
+        }
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }
