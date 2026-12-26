@@ -648,10 +648,16 @@ impl Hosted {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
-                // SAFETY: plain queries on a live resource and device.
+                // SAFETY: plain queries on a live resource and device. (sc-everything-09: with
+                // CMAC_AMD_ALLOC_SIZE_FROM_HEAP on an AMD card the allocator's size for this texture,
+                // given to `crate::texheap` `texture` just now, and no driver query; off, as before.)
                 let (made, bytes) = unsafe {
                     let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+                    let raw = windows::core::Interface::as_raw(&texture);
+                    let bytes = crate::amd_speed::texture_upload::alloc_size(raw, || {
+                        host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes
+                    });
+                    (made, bytes)
                 };
                 // What the footprints go by ([`footprints`]).
                 let d = &self.desc;

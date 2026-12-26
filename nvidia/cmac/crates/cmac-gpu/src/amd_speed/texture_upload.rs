@@ -29,6 +29,18 @@
 //!   counters on, the line "texture overlap list: skipped N events (release) ..." and black-box
 //!   event [`EV_TEX_OVERLAP`] (`amd.tex_overlap_off`) with the `CMAC_CARD_TIMES` report: the
 //!   events, those skipped, and how long `placed` held the registry for them ([`overlap_hold`]).
+//! - sc-everything-09 (2026-12-26): `crate::texevents` `Hosted::texture` asks the driver for the
+//!   size of every host texture it has made for a placement (`GetResourceAllocationInfo` on the
+//!   made texture's description), though `crate::texheap` `texture` was given that size by the
+//!   allocator a moment before on the same thread (the piece's size: the same query on the same
+//!   description). With `CMAC_AMD_ALLOC_SIZE_FROM_HEAP` on an AMD card the allocator's size is kept
+//!   for that texture ([`placed_bytes`], a thread-local matched by the texture's pointer, so no
+//!   signature in `crate::resource` changes) and the driver is not asked ([`alloc_size`]); the
+//!   `GetDesc` check stays. Off (and on every other card) the driver is asked as before. Only the
+//!   host's byte counts read the value; nothing the card is given changes. With the counters on,
+//!   one in [`ALLOC_CHECK_EVERY`] is still asked and compared, and the `CMAC_CARD_TIMES` report logs
+//!   "host textures: made N, size from heap H, driver queries Q, mismatches X" and black-box event
+//!   [`EV_ALLOC_SIZE`] (`amd.alloc_size`).
 
 use super::w0::Counter;
 
@@ -180,6 +192,7 @@ pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     let (aux, p) = object_event_words(&w, frames);
     super::event(EV_OBJECT_BYTES, aux, p);
     overlap_line(frames);
+    alloc_line(frames);
 }
 
 /// The [`OBJECT_ROW`] row's ms a frame among the report's rows (graphics queue), else 0.
@@ -418,9 +431,213 @@ fn overlap_line(frames: f64) {
     super::event(EV_TEX_OVERLAP, aux, p);
 }
 
+// ---- sc-everything-09: a placed host texture's size from the allocator ----
+
+/// The switch: `Hosted::texture` takes the allocator's size, not the driver's (AMD cards only, off
+/// by default).
+pub static ALLOC_SIZE_FROM_HEAP: super::Switch = super::Switch::new("CMAC_AMD_ALLOC_SIZE_FROM_HEAP");
+
+/// Black-box code `amd.alloc_size`: one per report window, while counting (see
+/// [`alloc_event_words`]).
+pub const EV_ALLOC_SIZE: u16 = 836;
+
+/// With the counters on, one in this many textures sized from the allocator is still asked of the
+/// driver and compared (the first always).
+pub const ALLOC_CHECK_EVERY: u64 = 8;
+
+std::thread_local! {
+    /// The last texture `crate::texheap` `texture` placed on this thread, and the allocator's size
+    /// for it; written only with the switch on.
+    static PLACED: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+static ALLOC_MADE: Counter = Counter::new();
+static ALLOC_FROM_HEAP: Counter = Counter::new();
+static ALLOC_QUERIES: Counter = Counter::new();
+static ALLOC_CHECKED: Counter = Counter::new();
+static ALLOC_MISMATCH: Counter = Counter::new();
+/// Every texture sized from the allocator, for the one-in-[`ALLOC_CHECK_EVERY`] pick (counting only).
+static ALLOC_PICK: Counter = Counter::new();
+
+/// `crate::texheap` `texture` placed `texture` (its raw pointer) in a piece of `bytes`. Kept for
+/// [`alloc_size`] only with [`ALLOC_SIZE_FROM_HEAP`] on; otherwise nothing.
+#[inline]
+pub fn placed_bytes(texture: *mut std::ffi::c_void, bytes: u64) {
+    if ALLOC_SIZE_FROM_HEAP.on() {
+        PLACED.with(|p| p.set((texture as usize, bytes)));
+    }
+}
+
+/// The allocator's size for `texture` if this thread placed it last and the switch is on; taken.
+fn heap_bytes_for(on: bool, texture: *mut std::ffi::c_void) -> Option<u64> {
+    if !on {
+        return None;
+    }
+    let (at, bytes) = PLACED.with(|p| p.replace((0, 0)));
+    (at != 0 && at == texture as usize && bytes != 0).then_some(bytes)
+}
+
+/// What `Hosted::texture` sizes `texture` by: off (and on every other card) `query()` (the driver,
+/// as before); with [`ALLOC_SIZE_FROM_HEAP`] on, the allocator's size from [`placed_bytes`] where it
+/// has one for this texture, else `query()`. With the counters on, a sample is cross-checked.
+#[inline]
+pub fn alloc_size(texture: *mut std::ffi::c_void, query: impl FnOnce() -> u64) -> u64 {
+    alloc_size_if(ALLOC_SIZE_FROM_HEAP.on(), super::w0::on(), texture, query)
+}
+
+fn alloc_size_if(on: bool, counting: bool, texture: *mut std::ffi::c_void, query: impl FnOnce() -> u64) -> u64 {
+    let heap = heap_bytes_for(on, texture);
+    if !counting {
+        return heap.unwrap_or_else(query);
+    }
+    ALLOC_MADE.add_if(true, 1);
+    let Some(heap) = heap else {
+        ALLOC_QUERIES.add_if(true, 1);
+        return query();
+    };
+    ALLOC_FROM_HEAP.add_if(true, 1);
+    let pick = ALLOC_PICK.get();
+    ALLOC_PICK.add_if(true, 1);
+    if pick % ALLOC_CHECK_EVERY == 0 {
+        let driver = query();
+        ALLOC_QUERIES.add_if(true, 1);
+        ALLOC_CHECKED.add_if(true, 1);
+        if driver != heap {
+            if ALLOC_MISMATCH.get() == 0 {
+                tracing::warn!(
+                    heap,
+                    driver,
+                    "host textures: the allocator's size for a placed texture is not the driver's \
+                     (CMAC_AMD_ALLOC_SIZE_FROM_HEAP; said once a window, counted)"
+                );
+            }
+            ALLOC_MISMATCH.add_if(true, 1);
+        }
+    }
+    heap
+}
+
+/// One report window's placed host textures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AllocWindow {
+    pub made: u64,
+    /// Sized from the allocator (no driver query).
+    pub from_heap: u64,
+    /// Driver queries (those not sized from the allocator, and the cross-checks).
+    pub queries: u64,
+    pub checked: u64,
+    pub mismatches: u64,
+    /// Whether the switch is on in this run.
+    pub on: bool,
+}
+
+impl AllocWindow {
+    /// The plan row's log line ("host textures: made N, size from heap H, driver queries Q,
+    /// mismatches X").
+    pub fn line(&self, frames: f64) -> String {
+        format!(
+            "host textures: made {}, size from heap {}, driver queries {}, mismatches {} (sc-everything-09, \
+             CMAC_AMD_ALLOC_SIZE_FROM_HEAP {}; over {:.0} frames; {} of those from the heap cross-checked with the \
+             driver, one in {ALLOC_CHECK_EVERY})",
+            self.made,
+            self.from_heap,
+            self.queries,
+            self.mismatches,
+            if self.on { "on" } else { "off" },
+            frames.max(1.0),
+            self.checked,
+        )
+    }
+}
+
+/// [`EV_ALLOC_SIZE`]'s words: aux = frames (`AUX_FRAMES`, `AUX_SWITCH` when the switch is on);
+/// p0 = made | from heap << 32; p1 = driver queries | mismatches << 32; p2 = cross-checked; p3 = 0.
+pub fn alloc_event_words(w: &AllocWindow, frames: f64) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let aux = (frames.max(0.0).round().min(f64::from(mudskipper_blackbox::AUX_FRAMES)) as u16)
+        | if w.on { mudskipper_blackbox::AUX_SWITCH } else { 0 };
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    (aux, [pack_u32x2(c(w.made), c(w.from_heap)), pack_u32x2(c(w.queries), c(w.mismatches)), w.checked, 0])
+}
+
+fn alloc_take() -> AllocWindow {
+    AllocWindow {
+        made: ALLOC_MADE.take(),
+        from_heap: ALLOC_FROM_HEAP.take(),
+        queries: ALLOC_QUERIES.take(),
+        checked: ALLOC_CHECKED.take(),
+        mismatches: ALLOC_MISMATCH.take(),
+        on: ALLOC_SIZE_FROM_HEAP.on(),
+    }
+}
+
+/// The report's host texture line and event ([`card_rows`], which checked the counters).
+fn alloc_line(frames: f64) {
+    let w = alloc_take();
+    crate::overlay::record::logged("ALLOCSIZE", w.line(frames));
+    let (aux, p) = alloc_event_words(&w, frames);
+    super::event(EV_ALLOC_SIZE, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-everything-09 off (another card, or the switch not set): the driver is asked as before,
+    /// nothing is kept or counted.
+    #[test]
+    fn alloc_off_path_asks_the_driver_and_counts_nothing() {
+        let t = 0x1000usize as *mut std::ffi::c_void;
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_ALLOC_SIZE_FROM_HEAP and CMAC_AMD_W0_COUNTERS are not set in tests.)
+                assert!(!ALLOC_SIZE_FROM_HEAP.on());
+                placed_bytes(t, 4096);
+                assert_eq!(PLACED.with(std::cell::Cell::get), (0, 0));
+                let mut asked = 0;
+                assert_eq!(
+                    alloc_size(t, || {
+                        asked += 1;
+                        65_536
+                    }),
+                    65_536
+                );
+                assert_eq!(asked, 1);
+                assert_eq!(ALLOC_MADE.get() + ALLOC_FROM_HEAP.get() + ALLOC_QUERIES.get() + ALLOC_MISMATCH.get(), 0);
+            });
+        }
+        // Set on another card the switch stays off.
+        assert!(!super::super::on_for(true, false));
+        // Even with a value kept, off asks the driver.
+        PLACED.with(|p| p.set((t as usize, 4096)));
+        assert_eq!(alloc_size_if(false, false, t, || 65_536), 65_536);
+        PLACED.with(|p| p.set((0, 0)));
+    }
+
+    #[test]
+    fn alloc_on_takes_the_heap_size_only_for_that_texture() {
+        let (t, other) = (0x2000usize as *mut std::ffi::c_void, 0x3000usize as *mut std::ffi::c_void);
+        PLACED.with(|p| p.set((t as usize, 8192)));
+        assert_eq!(alloc_size_if(true, false, t, || panic!("no driver query")), 8192);
+        // Taken: a second ask, or another texture, goes to the driver.
+        assert_eq!(alloc_size_if(true, false, t, || 7), 7);
+        PLACED.with(|p| p.set((t as usize, 8192)));
+        assert_eq!(alloc_size_if(true, false, other, || 9), 9);
+        assert_eq!(PLACED.with(std::cell::Cell::get), (0, 0));
+    }
+
+    #[test]
+    fn alloc_window_line_and_words() {
+        let w = AllocWindow { made: 400, from_heap: 398, queries: 52, checked: 50, mismatches: 0, on: true };
+        assert!(w.line(300.0).starts_with("host textures: made 400, size from heap 398, driver queries 52, mismatches 0"));
+        let (aux, p) = alloc_event_words(&w, 300.0);
+        assert_eq!(aux, 300 | mudskipper_blackbox::AUX_SWITCH);
+        use mudskipper_blackbox::payload::pack_u32x2;
+        assert_eq!(p, [pack_u32x2(400, 398), pack_u32x2(52, 0), 50, 0]);
+        let off = AllocWindow { on: false, ..w };
+        assert!(off.line(1.0).contains("CMAC_AMD_ALLOC_SIZE_FROM_HEAP off"));
+        assert_eq!(alloc_event_words(&off, 2.0).0, 2);
+    }
 
     /// sc-diagnostics-03 off (another card, or the switch not set): the list is made as before in
     /// every build, no clock is read and nothing is counted, logged or recorded.
