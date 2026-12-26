@@ -37,6 +37,8 @@ pub(crate) mod kept_default;
 pub mod ramp;
 // sc-gpu-01: per-monitor DPI awareness for the process, AMD only (its own module comment).
 pub mod dpi;
+// p15-a3: card detile pieces grouped without the trial bundle (its own module comment).
+pub(crate) mod detile_group;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
 pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
@@ -204,6 +206,8 @@ pub(crate) fn minute(line: &mut String) {
     // sc-gpu-01's meta, once the black box runs (not a field of the line; off: one atomic load).
     dpi::note();
     minute_if(w0::on(), line);
+    // p15-a3's fields, last, only while CMAC_AMD_DETILE_GROUP is on (off: one cached read).
+    detile_group::minute(line);
 }
 
 fn minute_if(on: bool, line: &mut String) {
