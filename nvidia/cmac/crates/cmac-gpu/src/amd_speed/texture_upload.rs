@@ -83,6 +83,17 @@
 //!   card) `note` parses on the worker as before. Read-only diagnostic: nothing the card is given
 //!   changes. With the switch on, each census logs "mesh sites census: programs N, parse ms total
 //!   X" and records black-box event [`EV_MESH_SITES`] (`amd.mesh_sites`, aux [`AUX_MESH_SITES`]).
+//! - sc-new-02 (2026-12-26): `crate::cardsend` takes each submission's changed bytes of the copies
+//!   in card memory into a snapshot of its own only with `CMAC_SEND_BAR` set (off by default); else
+//!   the graphics queue's copies read the copies' CPU sides (system memory) over the bus. With
+//!   `CMAC_AMD_SEND_BAR` on an AMD card an unset `CMAC_SEND_BAR` reads as `1` ([`SEND_BAR`]): the
+//!   snapshot in card memory the CPU writes, the upload heap where there is none. An explicit
+//!   `CMAC_SEND_BAR` wins; `CMAC_SEND_PAIRS` stays its own switch. The same bytes go up (and no
+//!   later submission's bytes can be read by an earlier one). Off (and on every other card) nothing
+//!   changes. With the switch or `CMAC_AMD_W0_COUNTERS` on (step 1 measures the volume with the
+//!   snapshot off), once a second: "send-up: snapshot on/off, MB per frame X in N ranges, snapshot
+//!   pool MB P" (log tag `SENDUP`) and black-box event [`EV_MESH_SITES`] with aux kind
+//!   [`AUX_SEND_UP`] (`amd.send_bar`).
 
 use super::w0::Counter;
 
@@ -1128,9 +1139,184 @@ pub fn mesh_sites_census(s: &MeshSitesParse) -> String {
     s.line()
 }
 
+// ---- sc-new-02: each submission's send-ups from a snapshot in card memory ----
+
+/// The switch: with `CMAC_SEND_BAR` unset, `crate::cardsend` takes each submission's changed
+/// bytes into a snapshot in card memory the CPU writes (as `CMAC_SEND_BAR=1`), so the graphics
+/// queue's copies read card memory, not the copies' CPU sides over the bus. AMD cards only, off by
+/// default; an explicit `CMAC_SEND_BAR` value wins either way. Off (and on every other card) the
+/// copies read the CPU sides as before.
+pub static SEND_BAR: super::Switch = super::Switch::new("CMAC_AMD_SEND_BAR");
+
+/// [`EV_MESH_SITES`]'s second kind (bits 12-13 of aux): the send-up window (sc-new-02).
+pub const AUX_SEND_UP: u16 = 2 << 12;
+/// In [`AUX_SEND_UP`]'s aux: the snapshot was on in the window (bit 11; frames in bits 0-10).
+pub const AUX_SEND_SNAPSHOT: u16 = 1 << 11;
+
+/// Since the last line: copies, ranges and bytes the submissions sent up (with or without a
+/// snapshot), counted while [`send_counting`].
+static SEND: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// Since the start: snapshot memory made and released, bytes (while [`send_counting`]).
+static SEND_POOL: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether the send-ups are counted: the switch on, or the AMD counters on (step 1, the volume
+/// with the snapshot off). Neither on another card.
+pub fn send_counting() -> bool {
+    SEND_BAR.on() || super::w0::on()
+}
+
+/// `crate::cardsend` `take`: the ranges of each copy a submission sends up.
+pub fn send_up_noted<'a>(copies: impl Iterator<Item = &'a [(usize, usize)]>) {
+    if !send_counting() {
+        return;
+    }
+    let (mut n, mut ranges, mut bytes) = (0u64, 0u64, 0u64);
+    for r in copies {
+        n += 1;
+        ranges += r.len() as u64;
+        bytes += r.iter().map(|&(a, b)| (b - a) as u64).sum::<u64>();
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    SEND[0].fetch_add(n, Relaxed);
+    SEND[1].fetch_add(ranges, Relaxed);
+    SEND[2].fetch_add(bytes, Relaxed);
+}
+
+/// `crate::cardsend`: snapshot memory made (`made`) or released (not), bytes.
+pub fn send_pool(made: bool, bytes: u64) {
+    if bytes > 0 && send_counting() {
+        SEND_POOL[usize::from(!made)].fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// One second's send-ups (the host's once-a-second lines).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SendWindow {
+    pub frames: f64,
+    /// Copies, ranges and bytes sent up.
+    pub copies: u64,
+    pub ranges: u64,
+    pub bytes: u64,
+    /// Whether the snapshot is on (`CMAC_SEND_BAR`, or [`SEND_BAR`]), and the bytes it took
+    /// (each range on 16).
+    pub snapshot: bool,
+    pub snapshot_bytes: u64,
+    /// Snapshot memory alive (made less released) and spare now, bytes.
+    pub pool: u64,
+    pub spare: u64,
+    /// [`SEND_BAR`] on.
+    pub switch: bool,
+}
+
+impl SendWindow {
+    /// "send-up: snapshot on, MB per frame X in N ranges, snapshot pool MB P (...)".
+    pub fn line(&self) -> String {
+        let f = self.frames.max(1.0);
+        format!(
+            "send-up: snapshot {}, MB per frame {:.2} in {:.0} ranges, snapshot pool MB {} (sc-new-02, \
+             CMAC_AMD_SEND_BAR {}: copies a frame {:.1}, snapshot MB a frame {:.2}, spare MB {}, frames {:.0})",
+            if self.snapshot { "on" } else { "off" },
+            self.bytes as f64 / f / 1e6,
+            self.ranges as f64 / f,
+            self.pool >> 20,
+            if self.switch { "on" } else { "off" },
+            self.copies as f64 / f,
+            self.snapshot_bytes as f64 / f / 1e6,
+            self.spare >> 20,
+            self.frames
+        )
+    }
+
+    /// [`EV_MESH_SITES`]'s words for this kind: aux = [`AUX_SEND_UP`] | `AUX_SWITCH` (the switch) |
+    /// [`AUX_SEND_SNAPSHOT`] | frames (max 0x7FF); p0 = bytes sent up; p1 = ranges | copies << 32;
+    /// p2 = snapshot bytes; p3 = pool MB | spare MB << 32.
+    pub fn event_words(&self) -> (u16, [u64; 4]) {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let c = |v: u64| v.min(u64::from(u32::MAX));
+        let mut aux = AUX_SEND_UP | (self.frames.max(0.0) as u64).min(0x7FF) as u16;
+        if self.switch {
+            aux |= mudskipper_blackbox::AUX_SWITCH;
+        }
+        if self.snapshot {
+            aux |= AUX_SEND_SNAPSHOT;
+        }
+        (aux, [self.bytes, pack_u32x2(c(self.ranges), c(self.copies)), self.snapshot_bytes, pack_u32x2(self.pool >> 20, self.spare >> 20)])
+    }
+}
+
+/// `crate::cardsend` `line`, once a second: while [`send_counting`], the window's line and its
+/// black-box event; `snapshot` (asked only then) gives whether the snapshot is on, the bytes it
+/// took since the last line, and the spare memory now. Off nothing is read, logged or recorded.
+pub fn send_up_line(frames: f64, snapshot: impl FnOnce() -> (bool, u64, u64)) {
+    if !send_counting() {
+        return;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    let (on, snapshot_bytes, spare) = snapshot();
+    let [copies, ranges, bytes] = [0, 1, 2].map(|i| SEND[i].swap(0, Relaxed));
+    let pool = SEND_POOL[0].load(Relaxed).saturating_sub(SEND_POOL[1].load(Relaxed));
+    let w = SendWindow { frames, copies, ranges, bytes, snapshot: on, snapshot_bytes, pool, spare, switch: SEND_BAR.on() };
+    let (aux, p) = w.event_words();
+    super::event(EV_MESH_SITES, aux, p);
+    crate::overlay::record::logged("SENDUP", w.line());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-new-02 off (another card, or the switch not set): the switch reads off, so
+    /// `cardsend::wanted` keeps `None` with `CMAC_SEND_BAR` unset (no snapshot, the copies read the
+    /// CPU sides as before), and nothing is counted or logged.
+    #[test]
+    fn send_bar_off_path_keeps_no_snapshot() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_SEND_BAR and CMAC_AMD_W0_COUNTERS are not set in tests.)
+                assert!(!SEND_BAR.on());
+                assert!(!send_counting());
+                assert_eq!(crate::cardsend::mode(None, SEND_BAR.on()), None);
+                let r: &[(usize, usize)] = &[(0, 64)];
+                send_up_noted([r].into_iter());
+                send_pool(true, 1 << 20);
+                let mut asked = false;
+                send_up_line(60.0, || {
+                    asked = true;
+                    (false, 0, 0)
+                });
+                assert!(!asked, "off: the snapshot side is not read");
+            });
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        assert_eq!(SEND.each_ref().map(|a| a.load(Relaxed)), [0, 0, 0]);
+        assert_eq!(SEND_POOL.each_ref().map(|a| a.load(Relaxed)), [0, 0]);
+        assert!(!super::super::on_for(true, false), "another card: never on");
+    }
+
+    #[test]
+    fn send_up_window_line_and_words() {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let w = SendWindow {
+            frames: 60.0,
+            copies: 600,
+            ranges: 12_000,
+            bytes: 180_000_000,
+            snapshot: true,
+            snapshot_bytes: 190_000_000,
+            pool: 48 << 20,
+            spare: 16 << 20,
+            switch: true,
+        };
+        assert!(w.line().starts_with("send-up: snapshot on, MB per frame 3.00 in 200 ranges, snapshot pool MB 48 "));
+        let (aux, p) = w.event_words();
+        assert_eq!(aux, AUX_SEND_UP | mudskipper_blackbox::AUX_SWITCH | AUX_SEND_SNAPSHOT | 60);
+        assert_eq!(aux & (3 << 12), AUX_SEND_UP);
+        assert_ne!(AUX_SEND_UP, AUX_MESH_SITES);
+        assert_eq!(p, [180_000_000, pack_u32x2(12_000, 600), 190_000_000, pack_u32x2(48, 16)]);
+        let off = SendWindow { snapshot: false, switch: false, frames: 5000.0, ..w };
+        assert!(off.line().starts_with("send-up: snapshot off, "));
+        assert_eq!(off.event_words().0, AUX_SEND_UP | 0x7FF);
+    }
 
     /// sc-streaming-19 off (another card, or the switch not set): the switch reads off, so
     /// `meshsites::note` parses on the pipeline worker as before and nothing is recorded.
