@@ -22,6 +22,9 @@
   #define OutDir "."
 #endif
 
+; The version without its "-rc.1": Windows' own version field takes numbers only (2026-12-26).
+#define NumbersOnly Pos("-", AppVersion) > 0 ? Copy(AppVersion, 1, Pos("-", AppVersion) - 1) : AppVersion
+
 #define AppName "Mudskipper"
 #define AppExe "mudskipper.exe"
 ; The launcher's own taskbar identity (apps\mudskipper\src\identity.rs).
@@ -37,7 +40,7 @@ AppPublisherURL=https://github.com/notcmac/Mudskipper
 AppSupportURL=https://discord.gg/UjhwgXUuue
 AppUpdatesURL=https://github.com/notcmac/Mudskipper/releases
 AppCopyright=Mudskipper contributors. GPL-3.0-or-later.
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumbersOnly}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} setup
 DefaultDirName={localappdata}\Programs\Mudskipper

@@ -1702,15 +1702,9 @@ fn version() -> &'static str {
         return concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"), " trial");
     }
     const SHORT: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
-    const FULL: &str = concat!(
-        "v",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        ".",
-        env!("CARGO_PKG_VERSION_MINOR"),
-        ".",
-        env!("CARGO_PKG_VERSION_PATCH")
-    );
-    if env!("CARGO_PKG_VERSION_PATCH") == "0" { SHORT } else { FULL }
+    // (With its `-rc.1`, 2026-12-26: a release candidate is told apart from the release.)
+    const FULL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+    if env!("CARGO_PKG_VERSION_PATCH") == "0" && env!("CARGO_PKG_VERSION_PRE").is_empty() { SHORT } else { FULL }
 }
 
 /// What the next start passes to the engine it plays, in a line (2026-12-07,
