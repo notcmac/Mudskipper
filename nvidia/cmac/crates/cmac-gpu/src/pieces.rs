@@ -114,7 +114,7 @@
 //! title's premises the design rests on.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -237,6 +237,7 @@ pub fn open(base: usize, len: usize) {
     RANGE[0].store(base as u64, Relaxed);
     RANGE[1].store(slots * LARGE, Relaxed);
     *SHADOWS.write().unwrap_or_else(|e| e.into_inner()) = vec![None; slots as usize];
+    LENT.iter().for_each(|at| at.store(std::ptr::null_mut(), Ordering::Release));
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", slots * LARGE),
@@ -549,6 +550,28 @@ pub(crate) fn minute() -> Option<String> {
 /// slots), read at every bind without the state's lock.
 static SHADOWS: RwLock<Vec<Option<Arc<Shadow>>>> = RwLock::new(Vec::new());
 
+/// The slots whose large buffers' copies are lent ([`lent`]): 256 GiB of addresses.
+const LENT_SLOTS: usize = 1024;
+
+/// 2026-12-26. The copy of each slot's large buffer, once made. Such a buffer is never let go
+/// (only an own one is, [`Rest::Own`]), so its copy stands for the run and every thread may
+/// read it here: at every indirect draw each of them took [`SHADOWS`]' lock and the copy's
+/// count, two lines of memory they all wrote.
+static LENT: [AtomicPtr<Arc<Shadow>>; LENT_SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; LENT_SLOTS];
+
+/// The copy [`answer`] gives for `[address, address + len)`, lent: none for a piece with a
+/// buffer of its own, and none with `CMAC_LEAN_BINDS=0` (`crate::lean`).
+#[inline]
+pub(crate) fn lent(address: u64, len: u64) -> Option<&'static Arc<Shadow>> {
+    // (A diagnostics build notes each piece asked for, which only `answer` does.)
+    if cfg!(feature = "diagnostics") || !holds(address, len) || !crate::lean::binds() {
+        return None;
+    }
+    let copy = LENT.get(slot_of(address) as usize)?.load(Ordering::Acquire);
+    // SAFETY: null, or a box `new_buffer` made and nothing frees.
+    unsafe { copy.as_ref() }
+}
+
 fn slot_of(address: u64) -> u32 {
     ((address - RANGE[0].load(Relaxed)) / LARGE) as u32
 }
@@ -679,6 +702,9 @@ impl State {
                 self.taken[s as usize] = true;
                 if let Some(e) = shadows.get_mut(s as usize) {
                     *e = Some(shadow.clone());
+                }
+                if let Some(at) = LENT.get(s as usize).filter(|_| large) {
+                    at.store(Box::into_raw(Box::new(shadow.clone())), Ordering::Release);
                 }
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);

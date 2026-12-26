@@ -40,13 +40,16 @@ pub(crate) enum Way {
     /// Streamline's spinning flip tracker on the last core, idle while no frame is generated
     /// (`crate::aside`).
     QuietTracker = 3,
+    /// Binds as with `CMAC_LEAN_BINDS=0` (`crate::lean`).
+    HeavyBinds = 4,
 }
 
-const WAYS: [(&str, Way); 4] = [
+const WAYS: [(&str, Way); 5] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
     ("quiettracker", Way::QuietTracker),
+    ("heavybinds", Way::HeavyBinds),
 ];
 
 /// Fewer draws a frame than this, and a block tells nothing.

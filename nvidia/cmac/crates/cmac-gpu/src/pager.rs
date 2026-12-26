@@ -1471,7 +1471,7 @@ impl State {
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle_for_take`).
-        let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
+        let done = crate::vmcalls::timed(|| unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) }, |_| crate::vmcalls::Vm::GivenBack) != 0;
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         if !done {
             tracing::error!(

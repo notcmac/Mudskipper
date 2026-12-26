@@ -99,7 +99,7 @@ fn frame_memory(src: usize, len: usize) -> bool {
 /// 2026-12-21. One fill in this many of the frame heaps' is compared with its source at the
 /// submission: how often the bytes there had changed since the close.
 const SAMPLED: u64 = 64;
-static FRAME_FILLS: AtomicU64 = AtomicU64::new(0);
+static FRAME_FILLS: crate::lean::Tally = crate::lean::Tally::new();
 static FRAME_CHANGED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether two ranges, as (start, bytes), share a byte.
@@ -126,7 +126,7 @@ impl AtClose {
                 if n.is_power_of_two() {
                     tracing::info!(
                         sampled_changed = n,
-                        fills = FRAME_FILLS.load(Relaxed),
+                        fills = FRAME_FILLS.sum(),
                         one_in = SAMPLED,
                         "frame constants: the title had changed them between the list's close and its submission \
                          (the close's bytes are used; said at powers of two)"
@@ -153,7 +153,7 @@ impl AtClose {
             return false;
         }
         self.fills.push((dst, src, len));
-        if frame && FRAME_FILLS.fetch_add(1, Relaxed).is_multiple_of(SAMPLED) {
+        if frame && FRAME_FILLS.add(1).is_multiple_of(SAMPLED) {
             self.sample.push((src, len));
         }
         true

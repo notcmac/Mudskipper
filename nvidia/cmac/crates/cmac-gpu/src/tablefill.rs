@@ -471,9 +471,38 @@ pub(crate) enum N {
     UnreadConstants,
     UnreadViews,
     UnreadOther,
+    /// 2026-12-26. Transient tables built whose very records and layout an earlier build of the
+    /// same frame had, and the frame before ([`built_before`]); stages bound, those that are
+    /// the stage bound last, and of them those with every root argument as it was.
+    AgainThisFrame,
+    AgainLastFrame,
+    Stages,
+    StagesAgain,
+    StagesUnchanged,
 }
 
-const COUNTS: usize = N::UnreadOther as usize + 1;
+const COUNTS: usize = N::StagesUnchanged as usize + 1;
+
+/// 2026-12-26, with `CMAC_CARD_TIMES`: whether a transient table of these records (`hash`) was
+/// built in this frame or the one before, by any thread. One place a hash: a table whose place
+/// another took is counted new, so the counts are a little low.
+pub(crate) fn built_before(hash: u64) {
+    if !crate::cardzones::times() {
+        return;
+    }
+    const PLACES: usize = 1 << 17;
+    static LAST: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
+    let frame = crate::frame::current() & 0xFFFF;
+    let hash = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let was = LAST[(hash >> 47) as usize].swap(hash & !0xFFFF | frame, Relaxed);
+    if (was ^ hash) & !0xFFFF == 0 {
+        match frame.wrapping_sub(was & 0xFFFF) & 0xFFFF {
+            0 => add(N::AgainThisFrame, 1),
+            1 => add(N::AgainLastFrame, 1),
+            _ => {}
+        }
+    }
+}
 
 static TOTAL: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -561,7 +590,7 @@ fn text(v: &[f64; COUNTS]) -> String {
          set; {:.0} transient lists built from the list of the fill before at their root slot, {:.0} entries carried \
          from it, {:.0} of those lists in its place (no word changed); root arguments at a bind, sent and not sent as \
          the host list had them: tables {:.0} and {:.0}, views {:.0} and {:.0}, blocks of constants {:.0} and {:.0}; built entries the building stage does not read \
-         through the table: {:.0} named by their bytes' place, {:.0} constants, {:.0} staged views, {:.0} others{}",
+         through the table: {:.0} named by their bytes' place, {:.0} constants, {:.0} staged views, {:.0} others; transient tables built that were built with the same records before: {:.0} in the same frame, {:.0} in the frame before; stages bound {:.0}, the same stage as bound last {:.0}, of them with every root argument as it was {:.0}{}",
         at(N::Fills),
         at(N::BuiltTransient),
         at(N::BuiltPersistent),
@@ -592,6 +621,11 @@ fn text(v: &[f64; COUNTS]) -> String {
         at(N::UnreadConstants),
         at(N::UnreadViews),
         at(N::UnreadOther),
+        at(N::AgainThisFrame),
+        at(N::AgainLastFrame),
+        at(N::Stages),
+        at(N::StagesAgain),
+        at(N::StagesUnchanged),
         carry_check_text(v),
     )
 }

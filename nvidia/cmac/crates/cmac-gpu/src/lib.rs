@@ -176,6 +176,8 @@ mod aside;
 // Two ways of one thing compared within one run (`CMAC_TURNS`; 2026-12-26).
 mod turns;
 pub use turns::options_lent_by;
+/// What the recording threads write to memory of one another at every bind, left out (`CMAC_LEAN_BINDS`; 2026-12-26).
+mod lean;
 mod perf_flags;
 /// The layer's sends ahead of a graphics submission in its own call (`CMAC_FOLD_SENDS`;
 /// from wizardslop ca05808, ported 2026-12-10).
