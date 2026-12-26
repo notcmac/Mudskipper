@@ -5,7 +5,8 @@
 //!
 //! Codes used so far: 825 `amd.lazy_merge_scratch` (sc-memory-12), 826 `amd.host_copy_queries`
 //! (sc-memory-08), 827 `amd.texture_at_cache` (sc-memory-02), 828 `amd.placed_extent`
-//! (sc-memory-01), 829 `amd.readback_hash` (sc-memory-11).
+//! (sc-memory-01), 829 `amd.readback_hash` (sc-memory-11), 830 `amd.probe_early_stop`
+//! (sc-memory-07).
 
 use super::w0::Counter;
 
@@ -365,6 +366,65 @@ fn note_readback_hash(frames: f64) {
     super::event(CODE_READBACK_HASH, aux, [landings, whole, skipped, largest]);
 }
 
+/// sc-memory-07 (2026-12-26): the unchanged-bytes probe of a buffer object's close
+/// (`crate::shadow::unchanged`, `CMAC_UNLOCK_SKIP_UNCHANGED`) stops at the first whole chunk whose
+/// running hash differs from the one the copy's newest upload left there, instead of reading the
+/// whole object before the miss is known (the close then reads it again, into upload memory). The
+/// chunk hashes are kept with the whole hash when an upload hashes its bytes on the way up. A hit
+/// still needs the whole hash to match, as before; a stop is a miss, which the whole hash finds
+/// too (bar a collision, where it would have skipped an upload the bytes needed), so what goes up
+/// is the same. Objects under one chunk (24 KiB) cannot stop early. Off (and on every other
+/// card), no chunk hash is kept or compared.
+pub static PROBE_EARLY_STOP: super::Switch = super::Switch::new("CMAC_AMD_PROBE_EARLY_STOP");
+
+/// Black-box code of the unchanged-probe line: words misses, miss bytes (read by the probe on its
+/// misses), early-stopped, probe us; aux the frames.
+pub const CODE_PROBE_EARLY_STOP: u16 = 830;
+
+/// Probes that missed, the bytes they read, of them those stopped early, and every probe's
+/// microseconds (W0 counters; counted with the switch off too: step 1 of the row).
+static PROBE_MISSES: Counter = Counter::new();
+static PROBE_MISS_BYTES: Counter = Counter::new();
+static PROBE_STOPPED: Counter = Counter::new();
+static PROBE_US: Counter = Counter::new();
+
+/// A clock for one probe, started only while the W0 counters are on (else no clock is read).
+pub(crate) fn probe_clock() -> Option<std::time::Instant> {
+    super::w0::on().then(std::time::Instant::now)
+}
+
+/// The end of a probe started at `clock`: a miss (`hit` false) that read `read` bytes, `stopped`
+/// before the end of the object. Nothing without a clock.
+pub(crate) fn probe_done(clock: Option<std::time::Instant>, hit: bool, read: u64, stopped: bool) {
+    let Some(at) = clock else { return };
+    PROBE_US.add(at.elapsed().as_micros() as u64);
+    if !hit {
+        PROBE_MISSES.add(1);
+        PROBE_MISS_BYTES.add(read);
+    }
+    if stopped {
+        PROBE_STOPPED.add(1);
+    }
+}
+
+/// The unchanged-probe line ("unchanged probe: misses M, miss bytes B, early-stopped E, us U")
+/// and its black-box event, while the W0 counters are on; nothing otherwise.
+fn note_probe_early_stop(frames: f64) {
+    if !super::w0::on() {
+        return;
+    }
+    let (misses, miss_bytes) = (PROBE_MISSES.take(), PROBE_MISS_BYTES.take());
+    let (stopped, us) = (PROBE_STOPPED.take(), PROBE_US.take());
+    let frames_n = frames.max(0.0) as u64;
+    let early = if PROBE_EARLY_STOP.on() { "on" } else { "off" };
+    tracing::info!(
+        target: "amd.probe_early_stop",
+        "unchanged probe: misses {misses}, miss bytes {miss_bytes}, early-stopped {stopped}, us {us} ({frames_n} frames, early stop {early})"
+    );
+    let aux = frames_n.min(u64::from(mudskipper_blackbox::AUX_FRAMES)) as u16;
+    super::event(CODE_PROBE_EARLY_STOP, aux, [misses, miss_bytes, stopped, us]);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet (its
 /// lines are CPU counts, logged here at the same cadence).
 pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
@@ -373,6 +433,7 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     note_texture_at_cache(frames);
     note_placed_extent(frames);
     note_readback_hash(frames);
+    note_probe_early_stop(frames);
 }
 
 #[cfg(test)]
@@ -547,5 +608,20 @@ mod tests {
         }
         assert_eq!(RB_LANDINGS.get() + RB_WHOLE.get() + RB_SKIPPED.get(), 0);
         assert_eq!(RB_LARGEST.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn probe_early_stop_off_on_other_cards() {
+        use super::super::test_card;
+        // Unset in tests: off on any card (no chunk hash kept or compared); no clock, no line.
+        for amd in [false, true] {
+            test_card(amd, || {
+                assert!(!PROBE_EARLY_STOP.on());
+                assert!(probe_clock().is_none());
+                probe_done(None, false, 99, true);
+                note_probe_early_stop(60.0);
+            });
+        }
+        assert_eq!(PROBE_MISSES.get() + PROBE_MISS_BYTES.get() + PROBE_STOPPED.get() + PROBE_US.get(), 0);
     }
 }
