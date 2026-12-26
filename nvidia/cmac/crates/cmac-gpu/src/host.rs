@@ -25729,6 +25729,10 @@ impl Host {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                 }
             }
+            // For the settings menu's own layer below (`crate::slfg::panel`, 2026-12-26): only
+            // where the two pictures are alike but for what is laid over them, so not with a
+            // warped one.
+            let bare = apart.clone().filter(|_| warped.is_none() && apart_from.is_none());
             if apart.is_some() {
                 copy.hold(Box::new((apart, apart_from)));
             }
@@ -25751,14 +25755,30 @@ impl Host {
                 crate::capture::read_back(&self.device, list, &back)
             });
             let overlay_shown = crate::overlay::shown();
-            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
+            // (Before the world a black screen gets a picture of ours, `crate::overlay::loading`,
+            // 2026-12-26. Once the world was seen this is one flag.)
+            let before_world = !crate::overlay::loading::over();
+            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown || before_world);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);
                 list.ResourceBarrier(&[transition(&back, before, after)]);
             }
+            let under =
+                if before_world { crate::overlay::record_loading(self, list, &back, format, width, height) } else { None };
             // The layer's panel over the frame, if one shows.
             let overlay =
                 if overlay_shown { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            // (The back buffer is still a copy's destination where a panel was drawn.)
+            if let Some(bare) = bare.as_ref().filter(|_| overlay.is_some()) {
+                crate::slfg::panel::record(self, list, &back, bare, [width, height], format);
+            }
+            let overlay = match (under, overlay) {
+                (Some(mut under), Some(over)) => {
+                    under.extend(over);
+                    Some(under)
+                }
+                (under, over) => under.or(over),
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // The pop watch (`CMAC_POP_WATCH`, the master plan's S4.1,

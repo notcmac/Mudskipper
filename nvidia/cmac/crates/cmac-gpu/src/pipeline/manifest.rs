@@ -192,12 +192,14 @@ const RUNTIME_ONLY: [&str; 63] = [
 /// placed, not what a pipeline is), the composed borderless window, the streaming workers' priority and the
 /// slab for oversized ray tracing bottom levels. None
 /// reaches a pipeline's description, so setting one for play and not for a preload pass keeps the manifest.
-const RUNTIME_ONLY_VODKA_ROUND3: [&str; 13] = [
+const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
     "CMAC_VSYNC",
     "CMAC_WEATHER_FIX",
     "CMAC_KEPT_MIPS_MB",
     "CMAC_GAME_LANGUAGE",
     "CMAC_HIDE_PIPELINE_BANNER",
+    // (Ours, 2026-12-26: the picture over the black screen before the world.)
+    "CMAC_LOADING_PICTURE",
     "CMAC_MOUSE_RAW_THREAD",
     "CMAC_TURN_LIMIT",
     "CMAC_REFLEX_WITH_XEFG",
@@ -304,7 +306,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
 /// second form are extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 10] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 11] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -315,6 +317,8 @@ const RUNTIME_ONLY_BEER_RR: [&str; 10] = [
     "CMAC_RR_RAW_STOCK_ONLY",
     "CMAC_RR_RAW_FAULT",
     "CMAC_RR_RAW_GLASS_ALBEDO",
+    // (Ours, 2026-12-26: how Beer RR's own pass weighs a strong pure colour. No program of the title's.)
+    "CMAC_RR_RAW_COLOUR",
 ];
 /// Nor do these, the round-6 upstream sync's two switches (ours, 2026-12-11): how the layer copies title
 /// memory it reads in place (`CMAC_SAFECOPY_SMALL`, beside LarpCity #4774, 8c61cff6) and whether the title's
@@ -812,9 +816,10 @@ const RUNTIME_ONLY_RT_NATIVE: [&str; 5] = [
 /// (`CMAC_FG_HUDLESS`, the older switch of `crate::hudless`, added in review the same day: since then it also
 /// decides a copy for Streamline's frame generation, and is the one to set if that copy is at fault. It was in
 /// no list, so setting it changed the identity the prepared pipelines are kept under.)
-const RUNTIME_ONLY_PRESENT22: [&str; 12] = [
+const RUNTIME_ONLY_PRESENT22: [&str; 13] = [
     "CMAC_FG_HUDLESS",
     "CMAC_SL_HUDLESS",
+    "CMAC_SL_PANEL_LAYER",
     "CMAC_SL_REARM",
     "CMAC_REFLEX_SIM_END",
     "CMAC_REFLEX_TIGHT_PRESENT",

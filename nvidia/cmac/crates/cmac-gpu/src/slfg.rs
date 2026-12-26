@@ -45,6 +45,7 @@ mod samples;
 pub(crate) use samples::reflex_latency_reports;
 // 2026-12-22, from vodka v0.9.0: the picture without the interface, and DLSS-G taken up again.
 pub(crate) mod interface;
+pub(crate) mod panel;
 mod rearm;
 
 use std::sync::{Mutex, OnceLock};
@@ -1064,10 +1065,13 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     let previous = state.previous.take();
     // The picture without the interface, where the present's list recorded one.
     let hudless = interface::recorded();
+    // And what the settings menu covers of the finished one, while it shows.
+    let layer = panel::recorded();
     if wanted == 0 {
         // Turned off by the player: the textures go once the card is through
         // with them, as DLSS-G's own do ([`retain_when_off`]; 2026-12-22).
         interface::let_go(false);
+        panel::let_go(false);
         for old in state.kept.drain(..) {
             crate::host::retire(old);
         }
@@ -1086,7 +1090,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let formats = inputs.as_ref().map(|f| interface::formats(format, f.formats[1], f.formats[0]));
+    let formats = inputs.as_ref().map(|f| panel::told(interface::formats(format, f.formats[1], f.formats[0])));
     let made = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]).zip(formats);
     let field_recorded = std::mem::take(&mut warp_field().recorded);
     let mut kept_field: Option<crate::framewarp::field::Field> = None;
@@ -1120,6 +1124,13 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
         if interface::on() {
             let resource = hudless_resource.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
             tags.push(abi::ResourceTag::new(resource, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, picture));
+        }
+        // The settings menu as a layer of its own ([`panel`], 2026-12-26); none for this present
+        // is said too, for the same reason.
+        let mut layer_resource = layer.as_ref().map(|t| abi::Resource::texture(t.as_raw(), interface::REST.0 as u32));
+        if panel::on() {
+            let resource = layer_resource.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+            tags.push(abi::ResourceTag::new(resource, abi::BUFFER_UI_COLOR_AND_ALPHA, abi::VALID_UNTIL_PRESENT, picture));
         }
         // Frame Warp's distortion field, where the host's present list
         // recorded one for this present (vodka 0.8.1 0e53bc9 and its
@@ -1172,10 +1183,17 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER, abi::BUFFER_HUDLESS_COLOR]
+        let kinds = [
+            abi::BUFFER_DEPTH,
+            abi::BUFFER_MOTION_VECTORS,
+            abi::BUFFER_BACKBUFFER,
+            abi::BUFFER_HUDLESS_COLOR,
+            abi::BUFFER_UI_COLOR_AND_ALPHA,
+        ];
+        let tags = kinds
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // (`CMAC_SL_HUDLESS=0`: the three as before.)
-        let count = interface::null_kinds(interface::on()).min(tags.len());
+        let count = interface::null_kinds(interface::on(), panel::on()).min(tags.len());
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count as u32, std::ptr::null_mut()) };
     }
@@ -1183,7 +1201,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     if let Some(f) = inputs {
         // (One entry a present, so that the limit counts presents: the
         // distortion field had one of its own before 2026-12-22.)
-        state.kept.push(Box::new((f.keep, kept_field, hudless)));
+        state.kept.push(Box::new((f.keep, kept_field, hudless, layer)));
         let keep_limit = kept_limit(buffers());
         while state.kept.len() > keep_limit {
             let old = state.kept.remove(0);
@@ -1651,6 +1669,7 @@ pub(crate) fn resizing() {
         slot.refused = false;
     }
     interface::let_go(true);
+    panel::let_go(true);
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = state.as_mut().filter(|s| s.on) {
