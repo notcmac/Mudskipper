@@ -308,7 +308,7 @@ const fn block_compressed(f: i32) -> bool {
 }
 
 /// The bytes of a placed footprint (block-compressed rows are four texel rows).
-fn footprint_bytes(f: &windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> u64 {
+pub(super) fn footprint_bytes(f: &windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> u64 {
     let rows = if block_compressed(f.Footprint.Format.0) {
         f.Footprint.Height.div_ceil(4)
     } else {

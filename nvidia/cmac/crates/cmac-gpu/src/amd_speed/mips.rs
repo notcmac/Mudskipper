@@ -39,6 +39,8 @@ pub mod ramp;
 pub mod dpi;
 // p15-a3: card detile pieces grouped without the trial bundle (its own module comment).
 pub(crate) mod detile_group;
+// p09-a1 (= p15-a2): a byte and piece budget for each mip handles' list (its own module comment).
+pub(crate) mod budget;
 #[allow(unused_imports)]
 pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
 pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
@@ -208,6 +210,8 @@ pub(crate) fn minute(line: &mut String) {
     minute_if(w0::on(), line);
     // p15-a3's fields, last, only while CMAC_AMD_DETILE_GROUP is on (off: one cached read).
     detile_group::minute(line);
+    // p09-a1's fields, after p15-a3's, only while CMAC_AMD_MIP_BUDGET is on (off: one cached read).
+    budget::minute(line);
 }
 
 fn minute_if(on: bool, line: &mut String) {

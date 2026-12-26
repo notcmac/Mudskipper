@@ -560,7 +560,15 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
-    std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    // p09-a1: with CMAC_AMD_MIP_BUDGET on an AMD card, a list over its byte or piece budget is cut
+    // right after a `Shows`, the rest left queued in order (`crate::amd_speed::mips::budget`).
+    // Off: one cached read, the whole queue taken as before.
+    if let Some(at) = crate::amd_speed::mips::budget::cut(&queued) {
+        let rest = queued.split_off(at);
+        return std::mem::replace(&mut *queued, rest);
+    }
+    std::mem::take(&mut *queued)
 }
 
 /// The record of `handle`, or the premise its use breaks: not of a
