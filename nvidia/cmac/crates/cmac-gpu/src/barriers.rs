@@ -94,6 +94,8 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 use crate::host::HostList;
+// p10-s3 (AMD speed plan): the sampled barrier class of the card's times, diagnostics build only.
+use crate::amd_speed::barrier_tally::class as barrier_class;
 
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
@@ -1653,7 +1655,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
+    let sampled = barrier_class::before(list, barrier_class::Kind::Wait);
     record(counted(list), &[wait.global()], &[]);
+    barrier_class::after(list, sampled);
 }
 
 /// [`wait`] for a wait with no other that belongs to it: nothing is held for
@@ -1663,7 +1667,9 @@ pub(crate) fn wait_alone(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
+    let sampled = barrier_class::before(list, barrier_class::Kind::Wait);
     record(counted(list), &[wait.global()], &[]);
+    barrier_class::after(list, sampled);
 }
 
 /// The list is told that `wait` is recorded, and a diagnostics build notes it.
@@ -1868,7 +1874,9 @@ pub(crate) fn card_copy_before(list: &HostList, source: &ID3D12Resource, writers
     if count > 0 {
         counted(list);
     }
+    let sampled = count > 0 && barrier_class::before(list, barrier_class::Kind::CardCopy);
     record_copy_barriers(list.list.list7(), &barriers[..count]);
+    barrier_class::after(list, sampled);
 }
 
 /// After it.
@@ -1878,7 +1886,9 @@ pub(crate) fn card_copy_after(list: &HostList, source: &ID3D12Resource, writers:
     if count > 0 {
         counted(list);
     }
+    let sampled = count > 0 && barrier_class::before(list, barrier_class::Kind::CardCopy);
     record_copy_barriers(list.list.list7(), &barriers[..count]);
+    barrier_class::after(list, sampled);
 }
 
 /// One `Barrier` call of the buffer barriers `buffers`; no call for none.
@@ -2290,7 +2300,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                     let (holder, list7) = list.list.holding();
                     holder.title(list7, read.direct, &read.kept, &mut read.textures);
                 } else {
+                    let sampled = barrier_class::before(list, barrier_class::Kind::Title);
                     record(counted(list), &read.kept, &read.textures);
+                    barrier_class::after(list, sampled);
                 }
             } else {
                 zero_textures(list, read);
@@ -3004,7 +3016,9 @@ pub(crate) fn sync_wait(list: &HostList) {
     list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    let sampled = barrier_class::before(list, barrier_class::Kind::Title);
     record(counted(list), &[FULL], &[]);
+    barrier_class::after(list, sampled);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
 }
@@ -3833,9 +3847,11 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
         NumBarriers: barriers.len() as u32,
         Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
     };
+    let sampled = barrier_class::before(list, barrier_class::Kind::Buffers);
     // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
     // `barriers` outlives the call, and the caller holds the resources.
     unsafe { list.list.list7().Barrier(&[group]) };
+    barrier_class::after(list, sampled);
 }
 
 pub(crate) mod groups;

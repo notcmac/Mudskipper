@@ -19,6 +19,11 @@
 //! Every 5 s with the layer's own `barriers ours over` line (`crate::barriers::tally::line`):
 //! `barriers ours: any_access T/B, full F, terminal X, depth-common D (+ depth_written pairs P)`, a
 //! frame, and the black box's `barriers_widened` (793).
+//!
+//! p10-s3 ([`class`]): a barrier class on the `CMAC_CARD_TIMES` costs line, sampled marks around
+//! the layer's `Barrier` calls; diagnostics build only; the black box's `barrier_class` (794).
+
+pub mod class;
 
 use super::w0::{self, Counter};
 
@@ -144,8 +149,12 @@ pub(crate) fn window(frames: u64) {
     }
 }
 
-/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (counts only).
-pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
+/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none of its own.
+/// p10-s3's barrier class ([`class`]) comes as marks of the card's times under their names; here
+/// its line and event, in a diagnostics build with the W0 counters on an AMD card only.
+pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
+    class::report(frames);
+}
 
 #[cfg(test)]
 mod tests {
