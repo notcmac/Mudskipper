@@ -225,9 +225,23 @@ fn message(words: &str, card: &str) -> String {
     format!("**Bug report** | {} | {card}\n{said}", env!("CARGO_PKG_VERSION")).chars().take(1990).collect()
 }
 
-/// The form with the message and the zip, as Discord's webhooks and our server take it.
-fn form(message: &str, name: &str, zip: &[u8], line: &str) -> Vec<u8> {
-    let json = format!("{{\"content\":{},\"allowed_mentions\":{{\"parse\":[]}},\"flags\":4}}", quoted(message));
+/// What the report's post is called in a forum: the first of the player's words, and the card. (Discord takes 100 signs.)
+fn title(words: &str, card: &str) -> String {
+    let words = clean(words).split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut said: String = words.chars().take(60).collect();
+    if said.len() < words.len() {
+        said.push_str("...");
+    }
+    let said = if said.is_empty() { "Report".to_owned() } else { said };
+    let card: String = card.trim().chars().take(30).collect();
+    if card.is_empty() { said } else { format!("{said} | {card}") }
+}
+
+/// The form with the message and the zip, as Discord's webhooks and our server take it. `title`: of a new post in a forum (2026-12-26, the team's channel
+/// is one, and Discord refuses a message without it there with code 220001; and one with it in any other channel, [`NO_FORUM`]).
+fn form(message: &str, title: Option<&str>, name: &str, zip: &[u8], line: &str) -> Vec<u8> {
+    let title = title.map_or_else(String::new, |t| format!("\"thread_name\":{},", quoted(t)));
+    let json = format!("{{{title}\"content\":{},\"allowed_mentions\":{{\"parse\":[]}},\"flags\":4}}", quoted(message));
     let mut out = format!(
         "--{line}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{json}\r\n--{line}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\nContent-Type: application/zip\r\n\r\n"
     )
@@ -240,28 +254,36 @@ fn form(message: &str, name: &str, zip: &[u8], line: &str) -> Vec<u8> {
 /// Sends the report and keeps that it went. Not on the window's thread. An error never says the address.
 pub(super) fn send(zip: &Path, words: &str, card: &str) -> Result<()> {
     let address = address().context("there is no address to send it to")?;
-    let (host, path) = parts(&address).context("the address to send it to cannot be used")?;
     ensure!(may_send() && !again(words) && !rude(words), "it may not be sent now");
     let bytes = std::fs::read(zip).context("the report's file could not be read")?;
     ensure!(bytes.len() <= MOST, "the report is too large to send ({} MB)", bytes.len() / 1_000_000);
     let name: String = zip.file_name().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
-    let at = now();
-    let line = format!("mudskipper-report-{at:x}-{:x}", std::process::id());
-    let body = form(&message(words, card), &name, &bytes, &line);
-    // (Discord then answers once the message stands in the channel, and not before.)
-    let wait = if !is_discord(host) { "" } else if path.contains('?') { "&wait=true" } else { "?wait=true" };
-    match post(host, &format!("/{path}{wait}"), &line, &body)? {
-        200..=299 => {}
-        429 => bail!("too many reports are coming in just now (HTTP 429)"),
-        status => bail!("{host} did not take it (HTTP {status})"),
-    }
+    hand_over(&address, &message(words, card), &title(words, card), &name, &bytes)?;
     let mut all = sent();
-    all.push((at, mark(&clean(words).to_lowercase())));
+    all.push((now(), mark(&clean(words).to_lowercase())));
     let from = all.len().saturating_sub(20);
     if let Some(home) = home() {
         let _ = std::fs::write(home.join(SENT_FILE), all[from..].iter().map(|(at, w)| format!("{at} {w:016x}\n")).collect::<String>());
     }
     Ok(())
+}
+
+/// Posts it at the address: in a forum under `title`, else as a plain message.
+fn hand_over(address: &str, message: &str, title: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let (host, path) = parts(address).context("the address to send it to cannot be used")?;
+    let line = format!("mudskipper-report-{:x}-{:x}", now(), std::process::id());
+    // (Discord then answers once the message stands in the channel, and not before.)
+    let wait = if !is_discord(host) { "" } else if path.contains('?') { "&wait=true" } else { "?wait=true" };
+    let to = format!("/{path}{wait}");
+    let mut answer = post(host, &to, &line, &form(message, Some(title), name, bytes, &line))?;
+    if answer.0 == 400 && answer.1.contains(NO_FORUM) {
+        answer = post(host, &to, &line, &form(message, None, name, bytes, &line))?;
+    }
+    match answer {
+        (200..=299, _) => Ok(()),
+        (429, _) => bail!("too many reports are coming in just now (HTTP 429)"),
+        (status, said) => bail!("{host} did not take it (HTTP {status}): {said}"),
+    }
 }
 
 struct Handle(*mut std::ffi::c_void);
@@ -275,8 +297,12 @@ impl Drop for Handle {
     }
 }
 
-/// POST of a form over HTTPS: the status that came back. Redirects are not followed: a report goes where it was sent or nowhere.
-fn post(host: &str, path: &str, line: &str, body: &[u8]) -> Result<u32> {
+/// Discord's code for a post with a title in a channel that is no forum.
+const NO_FORUM: &str = "220003";
+
+/// POST of a form over HTTPS: the status that came back, and the beginning of what was said with it. Redirects are not followed: a report goes where it
+/// was sent or nowhere.
+fn post(host: &str, path: &str, line: &str, body: &[u8]) -> Result<(u32, String)> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Networking::WinHttp::*;
@@ -311,7 +337,11 @@ fn post(host: &str, path: &str, line: &str, body: &[u8]) -> Result<u32> {
     let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
     // SAFETY: our request; the value and its size are ours.
     unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut()) };
-    Ok(status)
+    let (mut said, mut read) = ([0u8; 300], 0u32);
+    // SAFETY: our request; a buffer of that length.
+    unsafe { WinHttpReadData(request.0, said.as_mut_ptr().cast(), said.len() as u32, &mut read) };
+    let said = String::from_utf8_lossy(&said[..(read as usize).min(said.len())]).chars().filter(|c| !c.is_control()).collect();
+    Ok((status, said))
 }
 
 #[cfg(test)]
@@ -386,12 +416,28 @@ mod tests {
         assert!(due(&[(t + 500, 1)], t));
     }
 
+    /// Posts a real one, marked TEST, at this PC's address. By hand only: `cargo test -p mudskipper a_real_report -- --ignored`.
+    #[test]
+    #[ignore = "posts into the team's channel"]
+    fn a_real_report_is_taken() {
+        let address = address().expect("report-address.txt names no address");
+        let empty_zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
+        hand_over(&address, &message("TEST of the Send button, nothing to do here", "no card"), "TEST of the Send button", "test.zip", &empty_zip).unwrap();
+    }
+
     #[test]
     fn the_form_calls_nobody_and_is_whole() {
         let said = message("Say \"hi\" @everyone\nsecond line", "GeForce RTX 5070 Ti");
         assert!(said.starts_with("**Bug report** | ") && said.ends_with("> Say \"hi\" @everyone\n> second line"));
-        let body = form(&said, "a.zip", b"PK\x03\x04", "line");
+        let titled = form(&said, Some("Black \"windows\""), "a.zip", b"PK\x03\x04", "line");
+        assert!(String::from_utf8_lossy(&titled).contains("{\"thread_name\":\"Black \\\"windows\\\"\",\"content\":"));
+        assert_eq!(title("", ""), "Report");
+        assert_eq!(title(" black\nwindows ", "GeForce RTX 5070 Ti"), "black windows | GeForce RTX 5070 Ti");
+        let long = title(&"word ".repeat(300), &"card".repeat(40));
+        assert!(long.chars().count() <= 100 && long.contains("... | card"), "{long}");
+        let body = form(&said, None, "a.zip", b"PK\x03\x04", "line");
         let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("thread_name") && text.contains("\r\n\r\n{\"content\":"));
         assert!(text.contains("\"allowed_mentions\":{\"parse\":[]}") && text.contains("Say \\\"hi\\\" @everyone\\n> second"));
         assert!(text.contains("filename=\"a.zip\"") && text.contains("PK\u{3}\u{4}\r\n--line--\r\n") && text.starts_with("--line\r\n"));
         assert!(message("", "").contains("unknown card") && message("", "").contains("(nothing written)"));
