@@ -41,6 +41,9 @@ const LOG: &str = "\
 [15:12:52] last pass: C:\\Users\\Player\\AppData\\Local\\mudskipper\\cmac-engine\\0123456789abcdef\\shaders\\reflection_resolve_quarter.hlsl
 [15:12:52] unhandled exception 0x887A0005";
 
+/// A report's file, as long as its name gets.
+const REPORT: &str = r"C:\Users\Player\OneDrive\Desktop\bug-report-2026-12-26_rtx5070ti-1798264920.zip";
+
 /// Every box, in the display language. (Whoever adds one adds it here.)
 fn boxes() -> Vec<Sample> {
     let c = Choices { output: 3, graphics: 3, ray_tracing: true, extra: "graphics high".into(), ..timed_state(Page::Home).choices };
@@ -81,7 +84,10 @@ fn boxes() -> Vec<Sample> {
         sample("game-gone", Page::Home, game_gone_box(), YES_BACK),
         sample("link", Page::Home, link_box("https://github.com/notcmac/mudskipper/releases/tag/v2.2.0"), CLOSE),
         sample("folder", Page::Settings, folder_box(Path::new(r"C:\Users\Player\AppData\Local\mudskipper\logs")), CLOSE),
-        sample("report", Page::Settings, report_box(r"C:\Users\Player\AppData\Local\mudskipper\reports\mudskipper-report-2026-12-22_15-12-58.zip"), CLOSE),
+        sample("problem", Page::Home, problem_box(), NAME),
+        sample("problem-written", Page::Home, problem_box(), NAME),
+        sample("problem-ready", Page::Home, problem_ready_box(REPORT, true), (&[IDIGNORE, IDCANCEL], IDIGNORE)),
+        sample("problem-made", Page::Home, problem_ready_box(REPORT, false), (&[IDIGNORE, IDCANCEL], IDIGNORE)),
         sample("stop", Page::Home, stop_box(), YES_BACK),
         // (The launcher-side merge's: Stop while the game runs, an earlier
         // version of the launcher, a colour of one's own.)
@@ -124,6 +130,8 @@ fn boxes() -> Vec<Sample> {
             "name-rename" => (s.line, s.fault) = (Some("Balanced"), tf("launcher.profile.name_taken", &[&"Balanced"])),
             "name-copy" => s.line = Some("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"),
             "colour" => s.line = Some("#F97316"),
+            "problem" => s.line = Some(""),
+            "problem-written" => s.line = Some("Driving over the bridge by the docks in the rain, the road and the cars had blurry textures, and a second later the shadows beside the rail jumped. It happens every time I go faster than about 100."),
             "colour-bad" => (s.line, s.fault) = (Some("orange"), t("launcher.colour.bad").to_owned()),
             "crash-likely" | "failed-windows" => s.unfolded = true,
             _ => {}
@@ -218,7 +226,7 @@ fn every_box_is_drawn_whole() {
     let said = [
         (Tone::Busy, t("launcher.update.checking")),
         (Tone::Bad, t("launcher.pop.failed.report")),
-        (Tone::Good, t("launcher.pop.toast.report_ready")),
+        (Tone::Good, t("launcher.pop.toast.shortcut")),
     ];
     ask::toasts_for_test(&said);
     let tables = shot("pop-toasts", &behind(Page::Settings, false));

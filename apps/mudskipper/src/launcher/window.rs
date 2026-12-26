@@ -111,6 +111,9 @@ pub(super) const REFRESH: u32 = WM_APP + 4;
 /// "Copy diagnostics": the report is put together and waits to be put on the
 /// clipboard ([`copy_report`], 2026-12-22).
 const REPORT_READY: u32 = WM_APP + 5;
+/// The file of "Report a problem" is made, for the window's thread
+/// ([`problem_ready`], 2026-12-26).
+const PROBLEM_READY: u32 = WM_APP + 6;
 const MOUSE_LEAVE: u32 = 0x2a3;
 const EXE: i32 = 100;
 const EXTRA: i32 = 101;
@@ -353,7 +356,8 @@ enum Own {
     PlayChoice(u8),
     /// A readiness chip in the bottom bar, by its place ([`shell::readiness`]).
     Chip(u8),
-    /// The left panel's Discord button.
+    /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
+    Problem,
     Discord,
     /// "Change" on the left panel's "Next run" card: opens Settings
     /// (2026-12-11; Home's card's before).
@@ -2813,6 +2817,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             }
         }
         Own::Discord => act(window, What::Discord),
+        Own::Problem => bug_report(window),
         // (2026-12-11: "Next run" is the left panel's.)
         Own::NextRun => open_settings(window, Tab::Start),
         // The left panel slides in or out (2026-12-12).
@@ -3579,45 +3584,67 @@ fn open_logs(window: HWND) {
     }
 }
 
-/// "SEND A BUG REPORT" (the master plan's S3.7, added 2026-12-06): what
-/// `mudskipper doctor` prints, from this program run again without a
-/// window, and the logs, in one zip in the bug reports' form
-/// (`crate::ziplogs::bug_report`), then shown selected in File Explorer.
-/// Off the window's thread: the card's memory counters can take a moment.
-/// Nothing is sent anywhere; the player sends the zip.
-/// When the last bug report was begun, while one is made and for a minute
+/// When the last report was begun, while one is made and for a minute
 /// after (Round 5 R5-1.7, 2026-12-07: the 7 Dec reports came as two to four
 /// identical zips made within a minute, one a click).
 static BUG_REPORT_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// How long after a bug report is begun another click makes no new one.
+/// How long after a report is begun another click makes no new one.
 const BUG_REPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether a click at `now` makes a new bug report, the last begun at `last`.
+/// Whether a click at `now` makes a new report, the last begun at `last`.
 fn bug_report_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     last.is_none_or(|at| now.saturating_duration_since(at) >= BUG_REPORT_AGAIN_AFTER)
 }
 
-/// The bug report made, where File Explorer did not show it: its path.
-fn report_box(path: &str) -> ask::Popup {
-    ask::Popup::info(t("launcher.pop.report.title")).text(t("launcher.pop.report.text")).place(path).ok(t("launcher.pop.close"))
+/// "Report a problem": what the player may say about it, and what goes with
+/// it.
+fn problem_box() -> ask::Popup {
+    ask::Popup::info(t("launcher.problem.title"))
+        .icon(kit::Icon::Chat)
+        .text(t("launcher.problem.text"))
+        .story(t("launcher.problem.hint"))
+        .note(t("launcher.problem.note"))
+        .ok(t("launcher.problem.go"))
+        .cancel(t("launcher.pop.cancel"))
 }
 
+/// The report is made: `path` is the file, `copied` whether it is on the
+/// clipboard.
+fn problem_ready_box(path: &str, copied: bool) -> ask::Popup {
+    let popup = if copied {
+        ask::Popup::info(t("launcher.problem.ready")).icon(kit::Icon::Check).text(t("launcher.problem.paste"))
+    } else {
+        ask::Popup::info(t("launcher.problem.made")).icon(kit::Icon::Check).text(t("launcher.problem.drop"))
+    };
+    popup.place(path).discord().cancel(t("launcher.pop.close"))
+}
+
+/// The report's file that is made, until the window's thread has taken it.
+static PROBLEM: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// "Report a problem" (2026-12-26, the user: (words left out)
+/// 
+///; the "SEND A BUG
+/// REPORT" of 2026-12-06 before): one box to write in, or not; then the logs,
+/// what `mudskipper doctor` prints (from this program run again without a
+/// window), the diagnostics and the player's words in one zip on the Desktop
+/// (`crate::ziplogs::bug_report`), and that file on the clipboard, so that
+/// Ctrl+V in Discord sends it. Off the window's thread: the card's memory
+/// counters can take a moment. The launcher itself sends nothing.
 fn bug_report(window: HWND) {
-    {
-        let mut last = BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner());
-        let now = std::time::Instant::now();
-        if !bug_report_due(*last, now) {
-            // The one made already is the report (R5-1.7, 2026-12-07).
-            ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
-            return;
-        }
-        *last = Some(now);
+    let due = || bug_report_due(*BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now());
+    if !due() {
+        // The one made already is the report (R5-1.7, 2026-12-07).
+        ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
+        return;
     }
+    let Some(story) = ask::ask_text(window, problem_box(), "", &|_| None) else { return };
+    *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // (Toasts since 2026-12-22: the status line had a path of 100 letters in
     // it, cut off, and nothing at all while a job's bar stood there.)
     ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report"));
-    let target = window as usize;
+    let (target, c) = (window as usize, chosen(window));
     std::thread::spawn(move || {
         let window = target as HWND;
         let doctor = std::env::current_exe()
@@ -3630,23 +3657,16 @@ fn bug_report(window: HWND) {
             .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap_or_default();
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
-        match crate::ziplogs::bug_report(&card, &doctor) {
+        let diagnostics = super::diagnostics::report(&c);
+        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &story), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
             Result::Ok(zip) => {
-                let path = zip.to_string_lossy().replace('/', "\\");
-                let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| "C:\\Windows".into());
-                // `/select,"<zip>"` as one argument, quoted as Explorer reads it.
-                let shown = {
-                    use std::os::windows::process::CommandExt;
-                    std::process::Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn().is_ok()
-                };
-                if shown {
-                    ask::toast_about(window, "report", Tone::Good, t("launcher.pop.toast.report_ready"));
-                } else {
-                    ask::toast_gone(window, "report");
-                    ask::tell(window, report_box(&path));
-                }
+                *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(zip);
+                // SAFETY: a message to our window (gone: not delivered).
+                unsafe { PostMessageW(window, PROBLEM_READY, 0, 0) };
             }
             Err(e) => {
+                // (Nothing was made: the next click may try again at once.)
+                *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 ask::toast_gone(window, "report");
                 ask::tell(window, ask::failed(t("launcher.pop.failed.report"), &e));
             }
@@ -3654,6 +3674,20 @@ fn bug_report(window: HWND) {
     });
 }
 
+/// [`PROBLEM_READY`]: the file goes on the clipboard, and a box says what to
+/// do with it.
+fn problem_ready(window: HWND) {
+    let Some(zip) = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    // (A few tries, as [`report_ready`]'s.)
+    let copied = (0..5).any(|n| {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        kit::copy_file(window, &zip)
+    });
+    ask::toast_gone(window, "report");
+    ask::tell(window, problem_ready_box(&zip.to_string_lossy().replace('/', "\\"), copied));
+}
 /// "Copy diagnostics" (2026-12-22, from vodka v0.9.0's; `super::diagnostics`):
 /// one text that says what a helper asks first (the version, the PC, the
 /// choices `c`, the last failure, the console's last lines), with names,
@@ -4425,6 +4459,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // "Copy diagnostics": the report is made (2026-12-22).
         REPORT_READY => {
             report_ready(window);
+            0
+        }
+        PROBLEM_READY => {
+            problem_ready(window);
             0
         }
         // A page's own module has something new to show (2026-12-10, the
@@ -5650,7 +5688,7 @@ mod tests {
                 }
                 // (The GitHub link too since 2026-12-12 late evening, the
                 // repository public: "update launcher so it shows github link too".)
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Problem, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // Nothing clickable lies outside the window.

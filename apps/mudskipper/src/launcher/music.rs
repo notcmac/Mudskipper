@@ -619,10 +619,10 @@ mod tests {
         let peaks = block_peaks(&pcm);
         let loudest = |from: f32, to: f32| peaks[(from * 100.0) as usize..(to * 100.0) as usize].iter().copied().fold(0.0, f32::max);
         assert!(loudest(0.0, 0.5) < 0.2 && loudest(2.5, 6.0) > 0.6 && loudest(8.0, 8.9) < 0.05, "{} {} {}", loudest(0.0, 0.5), loudest(2.5, 6.0), loudest(8.0, 8.9));
-        // Played about 10 dB under: its loudest sample near a third.
+        // Played about 16 dB under (half as loud as before 2026-12-26): its loudest sample near a sixth.
         let wav = wav_of(&pcm, THEME_GAIN);
         let top = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
-        assert!((8_000..12_000).contains(&top), "{top}");
+        assert!((4_000..6_000).contains(&top), "{top}");
     }
 
     #[test]

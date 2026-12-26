@@ -1732,6 +1732,65 @@ impl<'a> Ui<'a> {
 // (For the pages.)
 #[allow(dead_code)]
 pub(super) fn copy_text(window: HWND, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    on_clipboard(window, CF_UNICODETEXT, &text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>())
+}
+
+/// The file `path` on the clipboard, as File Explorer's Copy puts it there:
+/// Ctrl+V in a chat sends the file itself (2026-12-26, for a problem's
+/// report). Whether it is there now.
+pub(super) fn copy_file(window: HWND, path: &std::path::Path) -> bool {
+    const CF_HDROP: u32 = 15;
+    on_clipboard(window, CF_HDROP, &dropped_file(path))
+}
+
+/// Windows' DROPFILES with one file: where the names begin (after these 20
+/// bytes), no point, wide letters; then the name and the list's end.
+fn dropped_file(path: &std::path::Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    let head = [20u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes);
+    head.chain(path.as_os_str().encode_wide().chain([0, 0]).flat_map(u16::to_le_bytes)).collect()
+}
+
+/// The text on the clipboard, or nothing where it has none.
+pub(super) fn pasted_text(window: HWND) -> Option<String> {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(owner: HWND) -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(memory: *mut c_void) -> i32;
+        fn GlobalSize(memory: *mut c_void) -> usize;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: the clipboard is opened for our window and closed again; its
+    // memory is read while it is locked, no further than its size, and stays
+    // the clipboard's.
+    unsafe {
+        if OpenClipboard(window) == 0 {
+            return None;
+        }
+        let memory = GetClipboardData(CF_UNICODETEXT);
+        let from = if memory.is_null() { null_mut() } else { GlobalLock(memory).cast::<u16>() };
+        let text = (!from.is_null()).then(|| {
+            let units = std::slice::from_raw_parts(from, (GlobalSize(memory) / 2).min(1 << 16));
+            let text = String::from_utf16_lossy(units.split(|&u| u == 0).next().unwrap_or_default());
+            GlobalUnlock(memory);
+            text
+        });
+        CloseClipboard();
+        text
+    }
+}
+
+/// `bytes` on the clipboard as `format`. Whether they are there now.
+fn on_clipboard(window: HWND, format: u32, bytes: &[u8]) -> bool {
     use std::ffi::c_void;
     // The clipboard's and the global heap's functions, by hand: the
     // `windows-sys` features that hold them are not turned on for this
@@ -1750,9 +1809,7 @@ pub(super) fn copy_text(window: HWND, text: &str) -> bool {
         fn GlobalUnlock(memory: *mut c_void) -> i32;
         fn GlobalFree(memory: *mut c_void) -> *mut c_void;
     }
-    const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 2;
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: the clipboard is opened for our window and closed again; the
     // memory is ours until the clipboard takes it, and freed where it does not.
     unsafe {
@@ -1760,14 +1817,14 @@ pub(super) fn copy_text(window: HWND, text: &str) -> bool {
             return false;
         }
         EmptyClipboard();
-        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
         let mut put = false;
         if !memory.is_null() {
-            let to = GlobalLock(memory).cast::<u16>();
+            let to = GlobalLock(memory).cast::<u8>();
             if !to.is_null() {
-                std::ptr::copy_nonoverlapping(units.as_ptr(), to, units.len());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
                 GlobalUnlock(memory);
-                put = !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+                put = !SetClipboardData(format, memory).is_null();
             }
             if !put {
                 GlobalFree(memory);

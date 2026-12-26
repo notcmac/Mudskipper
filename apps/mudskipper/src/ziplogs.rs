@@ -381,7 +381,11 @@ pub fn run() -> Result<()> {
 /// Desktop), deflated and kept under [`BUG_REPORT_BUDGET`] (the zip's path
 /// is returned); nothing is sent anywhere. Crash dumps are left out, as by
 /// [`run`].
-pub fn bug_report(card: &str, doctor: &str) -> Result<PathBuf> {
+///
+/// Since 2026-12-26 `said` is what goes in front of the logs, each as (file,
+/// text): the player's own words, the diagnostics, what `mudskipper doctor`
+/// printed. An empty one is left out.
+pub fn bug_report(card: &str, said: &[(&str, &str)]) -> Result<PathBuf> {
     let home = mudskipper_core::config::user_dir().context("no LOCALAPPDATA")?;
     let user = std::env::var("USERNAME").ok();
     let computer = std::env::var("COMPUTERNAME").ok();
@@ -397,9 +401,7 @@ pub fn bug_report(card: &str, doctor: &str) -> Result<PathBuf> {
         if let Some(report) = crate::support::of_last_run(&home.join("logs")) {
             entries.insert(0, ("support.txt".into(), report.into_bytes()));
         }
-        if !doctor.trim().is_empty() {
-            entries.insert(0, ("doctor.txt".into(), sanitize_text(doctor, user, computer).into_bytes()));
-        }
+        entries.splice(0..0, first_files(said, user, computer));
         let entries: Vec<(String, Vec<u8>)> = entries.into_iter().map(|(name, bytes)| (format!("{folder}/{name}"), bytes)).collect();
         packed = pack(entries)?;
         if zip_size(&packed) <= BUG_REPORT_BUDGET || n + 1 == BUG_REPORT_TAILS.len() {
@@ -411,6 +413,11 @@ pub fn bug_report(card: &str, doctor: &str) -> Result<PathBuf> {
     let zip = place.join(format!("bug-report-{folder}-{now}.zip"));
     write_packed(&zip, &packed)?;
     Ok(zip)
+}
+
+/// The files of [`bug_report`]'s `said`, cleaned, in their order.
+fn first_files(said: &[(&str, &str)], user: Option<&str>, computer: Option<&str>) -> Vec<(String, Vec<u8>)> {
+    said.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(name, text)| ((*name).to_owned(), sanitize_text(text, user, computer).into_bytes())).collect()
 }
 
 /// This user's Desktop as Windows names it (the known folder: where
@@ -485,6 +492,15 @@ mod tests {
         assert_eq!(topic("NVIDIA GeForce RTX 5070 Ti"), "rtx5070ti");
         assert_eq!(topic("Intel(R) Arc(TM) A770 Graphics"), "arca770");
         assert_eq!(topic(""), "unknown-card");
+    }
+
+    /// 2026-12-26. The player's own words stand first, their name is taken
+    /// out of them too, and nothing written leaves no empty file.
+    #[test]
+    fn what_the_player_says_goes_first() {
+        let files = first_files(&[("what-happened.txt", "Pat here: black windows"), ("diagnostics.txt", " \n"), ("doctor.txt", "ok")], Some("Pat"), None);
+        assert_eq!(files, vec![("what-happened.txt".to_owned(), b"<user> here: black windows".to_vec()), ("doctor.txt".to_owned(), b"ok".to_vec())]);
+        assert!(first_files(&[("what-happened.txt", "")], None, None).is_empty());
     }
 
     #[test]

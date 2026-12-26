@@ -229,8 +229,8 @@ fn without_maker(name: &str) -> &str {
 
 /// The left panel's foot's height (2026-12-11: Discord, GitHub, then the
 /// small Info button with the version beside it; 170 with a large Info
-/// button on top before).
-const FOOT_H: i32 = 116;
+/// button on top before; "Report a problem" over them since 2026-12-26).
+const FOOT_H: i32 = 158;
 
 /// The heading of one of the left panel's cards (Your PC, Next run): an
 /// icon and the name in the rose, from `top` in the card at `x`, `w` wide.
@@ -279,7 +279,7 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([shift, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
     ui.c.fill_rect_argb([shift + SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
     let (x, w) = (shift + 12, SIDE_W - 24);
-    let foot = bottom - FOOT_H;
+    let foot = bottom - FOOT_H + 42;
 
     // Your PC, in a card: each value under its name, on two lines where it
     // is long. (A little tighter since 2026-12-11, for "Next run" under it.)
@@ -303,8 +303,11 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     // and a quiet "Change" that opens Settings. It ends over the foot,
     // whatever is left out at the end where a language's rows are long.
     let next = top + card_h + 10;
-    next_run(ui, [x, next, w, foot - 12 - next], &super::next_run_rows(&s.choices));
+    next_run(ui, [x, next, w, foot - 42 - 12 - next], &super::next_run_rows(&s.choices));
 
+    // (2026-12-26, the user: a report that is (words left out): one click from
+    // every page.)
+    ui.button([x, foot - 42, w, 36], &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
     // The foot, from the top down: Discord, GitHub, then Info, small as the
     // bottom bar's chips, beside the version (2026-12-11, the user: (words left out)
     //;

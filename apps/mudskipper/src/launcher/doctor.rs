@@ -712,17 +712,18 @@ mod tests {
             let fix = driver_fix(maker);
             let lower = fix.to_ascii_lowercase();
             assert!(!lower.contains("frame generation") && !lower.contains("lower output"), "{maker:?}: {fix}");
-            assert!(fix.contains("Bug report") && fix.contains("launcher-output.txt"), "{maker:?}: {fix}");
+            assert!(fix.contains("Report a problem") && fix.contains("launcher-output.txt"), "{maker:?}: {fix}");
         }
         assert_eq!(explain("Mudskipper: unhandled exception 0xc0000005 at x.dll+0x10", None).unwrap().key, "crash");
         assert!(explain("INFO all well", Some(1)).is_none());
     }
 
     /// 2026-12-22. The fixes send the player to places the launcher has:
-    /// Ready Check, Home, Settings' Reset all and the Console tab's Bug
-    /// report. They named the PC Checks page, Settings > Game & tools and
-    /// Settings > Performance > Restore defaults, none of which is there to
-    /// find, and a page file Windows manages, which Ready Check asks to change.
+    /// Ready Check, Home, Settings' Reset all and Report a problem in the left
+    /// panel (the Console tab's Bug report until 2026-12-26). They named the PC
+    /// Checks page, Settings > Game & tools and Settings > Performance > Restore
+    /// defaults, none of which is there to find, and a page file Windows manages,
+    /// which Ready Check asks to change.
     #[test]
     fn the_fixes_name_places_the_launcher_has() {
         const GB: u64 = 1 << 30;
@@ -741,7 +742,7 @@ mod tests {
         }
         assert!(fixes[0].contains("Ready Check") && fixes[2].contains("Ready Check"));
         assert!(fixes[1].contains("that folder on Home"), "{}", fixes[1]);
-        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Home > Console > Bug report"));
+        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Report a problem, on the left"), "{}", fixes[3]);
     }
 
     #[test]
