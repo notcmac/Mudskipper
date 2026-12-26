@@ -37,6 +37,28 @@ const ALLOWED_NAMES: &[&str] = &[
 // 2026-12-11 until it went with CMAC for AMD the same day.)
 const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/cmac/"];
 
+/// CMAC Windows (Native), the second engine (2026-12-26, the owner's decision): GPL source of its
+/// own workspace, with C libraries (libdeflate, Opus), pictures and shaders beside the Rust. Its
+/// files pass by a list of their own ([`second_engine`]); the forbidden signatures and the look
+/// for data smuggled into text hold there too.
+const SECOND_ENGINE: &str = "engines/cmac-windows/";
+/// What it has beside [`ALLOWED_EXTENSIONS`]: C, makefile lists, tables as text, the notes beside
+/// its replacement shaders, and a script of its icons'.
+const SECOND_ENGINE_EXTENSIONS: &[&str] = &["c", "h", "mk", "tsv", "ini", "py", "views", "tabled", "interface", "rooted"];
+/// Licence texts without an extension.
+const SECOND_ENGINE_NAMES: &[&str] = &["COPYING", "AUTHORS"];
+/// Its largest shaders are up to 3 MiB of text.
+const SECOND_ENGINE_FILE_SIZE: usize = 4 * 1024 * 1024;
+/// Its files that are no text, by folder and extension, and what they are.
+const SECOND_ENGINE_BINARIES: &[(&str, &str, &str)] = &[
+    ("native/truekeys/assets/", "png", "Kenney's input icons (CC0) and the engine's own keycaps"),
+    ("native/truekeys/assets/", "gfx", "the prompts' icon library and a meter, made by the script beside them from those icons"),
+    ("native/truekeys/assets/keycaps/", "bin", "the outlines of the letters on the keycaps (free fonts, its NOTICE)"),
+    ("native/crates/cmacw-pc/shaders/", "dxil", "the engine's own shaders, compiled ahead from the sources in its tree"),
+];
+/// Text with long tables of numbers that everybody has: a checksum's and a range coder's.
+const SECOND_ENGINE_TABLES: &[&str] = &["native/third-party/libdeflate-1.27/lib/crc32_tables.h", "native/third-party/opus-1.5.2/celt/entcode.c"];
+
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
@@ -189,23 +211,32 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let has = |list: &[&str]| ext.as_deref().is_some_and(|e| list.contains(&e));
+    // (The second engine's own list: [`SECOND_ENGINE`].)
+    let second = path.strip_prefix(SECOND_ENGINE);
+    let binary = second.is_some_and(|path| {
+        SECOND_ENGINE_BINARIES.iter().any(|(folder, e, _)| path.starts_with(folder) && ext.as_deref() == Some(*e))
+    });
     let allowed = ALLOWED_NAMES.contains(&name)
-        || ext
-            .as_deref()
-            .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
+        || has(ALLOWED_EXTENSIONS)
+        || binary
+        || second.is_some() && (SECOND_ENGINE_NAMES.contains(&name) || has(SECOND_ENGINE_EXTENSIONS));
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
-        problems.push(format!(
-            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
-            content.len()
-        ));
+    let limit = if second.is_some() { SECOND_ENGINE_FILE_SIZE } else { MAX_FILE_SIZE };
+    if content.len() > limit {
+        problems.push(format!("{} bytes exceeds the {limit}-byte limit", content.len()));
     }
+    // (A compiled shader has the container's signature: there alone, and as what it is.)
+    let shader = binary && ext.as_deref() == Some("dxil");
     for (magic, what) in FORBIDDEN_MAGIC {
-        if content.starts_with(magic) {
+        if content.starts_with(magic) && !(shader && *magic == b"DXBC") {
             problems.push(format!("looks like a {what}"));
         }
+    }
+    if binary || second.is_some_and(|path| SECOND_ENGINE_TABLES.contains(&path)) {
+        return problems;
     }
     if content.contains(&0) {
         problems.push("binary content (NUL bytes)".to_owned());
@@ -301,6 +332,22 @@ mod tests {
             !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
             "too big"
         );
+    }
+
+    /// The second engine's folder has its own list, and nothing else passes by it.
+    #[test]
+    fn the_second_engines_files_pass_by_their_own_list() {
+        let at = |path: &str| format!("engines/cmac-windows/{path}");
+        assert!(check(&at("native/third-party/x/lib/a.c"), b"int a;\n").is_empty());
+        assert!(check(&at("native/truekeys/assets/keycaps/A.png"), b"\x89PNG\0\0").is_empty());
+        assert!(check(&at("native/crates/cmacw-pc/shaders/cas.dxil"), b"DXBC\0\0").is_empty());
+        // The same files anywhere else, and other kinds there, do not.
+        assert!(!check("apps/a.c", b"int a;\n").is_empty());
+        assert!(!check(&at("native/docs/a.png"), b"\x89PNG\0\0").is_empty());
+        assert!(!check(&at("native/crates/cmacw-pc/shaders/cas.dxil"), b"MZ\0\0").is_empty());
+        assert!(!check(&at("shaders/replace/1.dxil"), b"DXBC\0\0").is_empty());
+        assert!(!check(&at("native/truekeys/assets/a.dds"), b"DDS \0").is_empty());
+        assert!(!check(&at("native/src/a.rs"), format!("const A: &str = \"{}\";", "A1".repeat(400)).as_bytes()).is_empty());
     }
 
     #[test]
