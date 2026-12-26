@@ -4800,6 +4800,17 @@ event_kinds! {
     /// shorter than the fixed reads, 16 not a buffer, 32 root view, 64 unreadable, 128 UAV buffer,
     /// 256 buffer stores).
     AmdBakeProbe = 994, "amd_bake_probe", ["program", "bakes_frames", "same_reads", "unprovable_dest_writes"];
+    /// Cut plan X13 (the CMAC engine's `queryreport`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_QUERY_REPORT=1`), every report (about 5 s): the title's occlusion queries on the
+    /// host for one render phase (`aux` the phase, 255 none named): title begins ×10 (high 32) and
+    /// ends ×10 (low 32); host BeginQuery calls (segments) ×10 (high 32) and boundaries with
+    /// nothing recorded in the segment yet ×10 (low 32); segments with 0, 1, 2-4 and 5 or more
+    /// title draws in them ×10 (`pack_u16x4`); title draws inside a query ×10 (high 32) and all
+    /// title draws ×10 (low 32). `aux` 256 is the run's: answers stored 0 ×10 (high 32) and not 0
+    /// ×10 (low 32); host lists closed with query slots ×10 (high 32) and their resolves ×10 (low
+    /// 32); boundaries kept open by `CMAC_AMD_QUERY_IDLE_KEEP` ×10 (high 32) and the most slots a
+    /// list (low 32); the frames (bit 63 the keep switch). Code 1001, of the experiments' range.
+    AmdQueryReport = 1001, "amd_query_report", ["begins_ends_x10", "segments_idle_x10", "by_draws_x10", "inside_draws_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

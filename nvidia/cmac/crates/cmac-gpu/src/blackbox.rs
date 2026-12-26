@@ -307,6 +307,12 @@ pub(crate) fn note_cut_indirect(phase: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutIndirect, phase, bb::StrId::NONE, p);
 }
 
+/// `crate::queryreport`'s window, one phase's occlusion queries on the host, or the run's line
+/// (`aux` 256) (cut plan X13, `CMAC_AMD_QUERY_REPORT`; `amd_query_report`, 1001).
+pub(crate) fn note_amd_query_report(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::AmdQueryReport, phase, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::twins`'s window, one depth texture with a twin (L-K6, PO-M1; `cut_twin`, 963;
 /// `aux` its number).
 pub(crate) fn note_cut_twin(number: u16, p: [u64; 4]) {

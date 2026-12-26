@@ -192,6 +192,9 @@ mod rtstate;
 mod cutdiag;
 // Cut plan PO-K3 (2026-12-25): `CMAC_AMD_BAKE_PROBE`, the bytes the ACES LUT bake reads, counted (AMD cards).
 mod bakeprobe;
+// Cut plan X13 (2026-12-25): `CMAC_AMD_QUERY_REPORT` (counts) and `CMAC_AMD_QUERY_IDLE_KEEP` (an exact
+// cut of the occlusion queries' host segments), AMD cards.
+mod queryreport;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;

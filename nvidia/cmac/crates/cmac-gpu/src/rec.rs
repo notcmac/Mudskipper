@@ -198,7 +198,8 @@ impl Rec {
     /// at a time: a load and a store, no locked add.
     #[inline(always)]
     fn command_counted(&self) {
-        if crate::barriercut::window_on() {
+        // (Also for cut plan X13's query segments, `crate::queryreport`, with its switches on.)
+        if crate::barriercut::window_on() || crate::queryreport::commands_counted() {
             self.commands.store(self.commands.load(Relaxed).wrapping_add(1) % crate::barriercut::NO_MARK, Relaxed);
         }
     }
@@ -216,6 +217,12 @@ impl Rec {
         if crate::barriercut::window_on() {
             self.dispatches.store(self.dispatches.load(Relaxed).wrapping_add(1), Relaxed);
         }
+    }
+
+    /// The commands recorded since the list was made (counted with X9c's switch or cut plan X13's
+    /// on alone, `crate::queryreport`; 0 otherwise).
+    pub(crate) fn commands(&self) -> u64 {
+        self.commands.load(Relaxed)
     }
 
     /// X9c: the dispatches recorded so far, taken at a window draw's wait.

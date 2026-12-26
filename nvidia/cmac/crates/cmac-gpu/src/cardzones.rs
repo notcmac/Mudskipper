@@ -282,7 +282,7 @@ fn on_init(state: &AtomicU8) -> bool {
 /// `CMAC_CUT_DIAG` (`crate::cutdiag`'s counters are by phase; 2026-12-25).
 #[inline(always)]
 pub(crate) fn phased() -> bool {
-    on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on()
+    on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -573,9 +573,10 @@ pub(crate) fn scope() -> Option<&'static str> {
 /// Whether the title's render phases are to be named: the card's times, or
 /// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23). And
 /// `CMAC_CUT_DIAG` (`crate::cutdiag`, by phase number; 2026-12-25). And
-/// `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, which moves phase 78's builds; 2026-12-25).
+/// `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, which moves phase 78's builds; 2026-12-25). And
+/// `CMAC_AMD_QUERY_REPORT` (`crate::queryreport`, by phase number; 2026-12-25).
 pub fn phases_named() -> bool {
-    on() || crate::rtstate::on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on()
+    on() || crate::rtstate::on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
 }
 
 /// The timestamps of a list and where they are read.

@@ -22264,6 +22264,7 @@ impl Meter {
         crate::cutdiag::frame();
         crate::twinreaders::frame();
         crate::bakeprobe::frame();
+        crate::queryreport::frame();
         crate::twinfast::frame();
         crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
@@ -22626,6 +22627,7 @@ impl Meter {
             crate::rtstate::report();
             crate::cutdiag::report();
             crate::bakeprobe::report();
+            crate::queryreport::report();
             crate::twinfast::report();
             crate::twinreaders::report();
             crate::barriercut::report();
