@@ -157,6 +157,13 @@ pub use wave32_retry::{
 };
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// 2026-12-26 (the AMD speed plan's registry step 0): the translator lanes' modules and their
+// `CMAC_AMD_*` switch (an AMD host only); in no key while they change no translation.
+pub mod amd_speed;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin lds-trim
 // 2026-12-23 (the learning plan's C2, `CMAC_LDS_AUTO_TRIM`): the automatic group-memory trim's
 // note and counts, for the host's black box.

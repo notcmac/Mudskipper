@@ -48,6 +48,9 @@ mod submitzones;
 mod submitahead;
 // AMD Anti-Lag 2 (upstream LarpCity's AMD releases, 2026-12-10).
 pub mod antilag;
+// The AMD speed plan's seams and lanes (registry step 0, 2026-12-26): `CMAC_AMD_*` switches, the
+// W0 counters, the lanes' black-box events and card-time rows; all off on any other card.
+pub mod amd_speed;
 // An AMD card's generation by its PCI device id (larp-amd 9e3068f, 2026-12-10).
 mod amdgen;
 pub mod framewaits;

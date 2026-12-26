@@ -300,6 +300,19 @@ pub fn amd_sources() -> &'static [&'static str] {
     &[include_str!("emit/wave32_retry.rs")]
 }
 
+// cmac-key:new-work-begin keys
+/// 2026-12-26 (the AMD speed plan's registry step 0). The translator lanes' files (`emit::amd_speed`):
+/// in no key, as they change no translation yet; a lane whose code does moves its file to the list
+/// that keys it (`amd_sources`, or a later switch's) with that code.
+pub fn amd_speed_sources() -> &'static [&'static str] {
+    &[
+        include_str!("emit/amd_speed/mod.rs"),
+        include_str!("emit/amd_speed/translator_pipeline.rs"),
+        include_str!("emit/amd_speed/translator_tune.rs"),
+    ]
+}
+// cmac-key:new-work-end
+
 // cmac-key:sibling-end
 /// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
 /// later switch as set, and the later sources' code. `None` with all of them off: the keys are

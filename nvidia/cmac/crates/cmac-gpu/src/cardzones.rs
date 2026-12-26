@@ -2103,6 +2103,9 @@ pub(crate) fn report() {
     if bb_window.frames > 0 {
         crate::blackbox::note_card(bb_window);
     }
+    // 2026-12-26 (the AMD speed plan's registry step 0): the lanes' own rows
+    // (`crate::amd_speed::card_rows`); none while their switches are off, so the line is as it was.
+    crate::amd_speed::card_rows(frames, &mut all);
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
     // below says the heaviest forty.

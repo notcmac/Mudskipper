@@ -85,6 +85,9 @@ const SIBLINGS: &[&str] = &[
 // 2026-12-22. The AMD card's second try with 32-lane forms (`cmac_shader::amd_sources`): in a key only
 // while it is armed (`cmac_shader::emit::wave32_retry_key`).
 const AMD: &[&str] = &["emit/wave32_retry.rs"];
+// 2026-12-26. The AMD speed plan's translator lanes (`cmac_shader::amd_speed_sources`): in no key while
+// they change no translation.
+const AMD_SPEED: &[&str] = &["emit/amd_speed/mod.rs", "emit/amd_speed/translator_pipeline.rs", "emit/amd_speed/translator_tune.rs"];
 // 2026-12-23 (plan §2.1). The learning-and-tuning work's own files (`cmac_shader::new_work_sources`): in
 // the parts' digests only (`cmac_shader::new_work_code`). Empty until the parts' lanes add
 // `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
@@ -134,6 +137,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     let siblings = cmac_shader::sibling_sources();
     let amd = cmac_shader::amd_sources();
     let new_work = cmac_shader::new_work_sources();
+    let amd_speed = cmac_shader::amd_speed_sources();
     let mut code = 0;
     let mut missing = Vec::new();
     for path in &files {
@@ -150,13 +154,14 @@ fn sources_holds_every_source_but_the_data_entries_once() {
         let in_siblings = siblings.iter().any(|s| *s == text);
         let in_amd = amd.iter().any(|s| *s == text);
         let in_new_work = new_work.iter().any(|s| *s == text);
+        let in_amd_speed = amd_speed.iter().any(|s| *s == text);
         if text.starts_with(DATA_ENTRIES) {
             assert!(
                 name.starts_with("emit/by_hash/") || name == "emit/sites/table.rs",
                 "{name}: data entries outside `emit/by_hash/` and `emit/sites/table.rs`"
             );
             assert!(
-                !in_core && !in_scoped && !in_aux && !in_later && !in_siblings && !in_amd && !in_new_work,
+                !in_core && !in_scoped && !in_aux && !in_later && !in_siblings && !in_amd && !in_new_work && !in_amd_speed,
                 "{name}: data entries are not the translator's sources"
             );
         } else {
@@ -177,7 +182,8 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 + usize::from(in_later)
                 + usize::from(in_siblings)
                 + usize::from(in_amd)
-                + usize::from(in_new_work);
+                + usize::from(in_new_work)
+                + usize::from(in_amd_speed);
             assert!(
                 count <= 1,
                 "{name}: listed across multiple source buckets ({in_core}/{in_scoped}/{in_aux})"
@@ -189,6 +195,8 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 assert!(in_siblings, "{name}: expected in `sibling_sources`");
             } else if AMD.contains(&name.as_str()) {
                 assert!(in_amd, "{name}: expected in `amd_sources`");
+            } else if AMD_SPEED.contains(&name.as_str()) {
+                assert!(in_amd_speed, "{name}: expected in `amd_speed_sources`");
             } else if NEW_WORK.contains(&name.as_str()) {
                 assert!(in_new_work, "{name}: expected in `new_work_sources`");
             } else if LATER.contains(&name.as_str()) {
@@ -208,7 +216,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     );
     assert_eq!(
         code,
-        core.len() + scoped.len() + aux.len() + later.len() + siblings.len() + amd.len() + new_work.len(),
+        core.len() + scoped.len() + aux.len() + later.len() + siblings.len() + amd.len() + new_work.len() + amd_speed.len(),
         "`cmac_shader` source lists hold an entry twice"
     );
 }

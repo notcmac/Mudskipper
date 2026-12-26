@@ -1,0 +1,89 @@
+//! The seams' off path (registry step 0, 2026-12-26): on another card than AMD's, or with a
+//! switch unset, nothing is on, nothing counts and no row is added.
+
+use super::*;
+
+#[test]
+fn a_switch_is_on_only_asked_and_on_an_amd_card() {
+    assert!(on_for(true, true));
+    assert!(!on_for(true, false), "never on another card than AMD's");
+    assert!(!on_for(false, true), "off by default");
+    assert!(!on_for(false, false));
+}
+
+#[test]
+fn an_unset_switch_is_off_on_any_card() {
+    // No such variable is ever set.
+    const NAME: &str = "CMAC_AMD_REGISTRY_TEST_NEVER_SET";
+    for amd in [false, true] {
+        test_card(amd, || {
+            assert!(!switch(NAME));
+            let s = Switch::new(NAME);
+            assert!(!s.asked());
+            assert!(!s.on());
+        });
+    }
+}
+
+#[test]
+fn a_set_switch_is_off_on_another_card() {
+    const NAME: &str = "CMAC_AMD_REGISTRY_TEST_SET";
+    // SAFETY: this test's own variable, read by nothing else.
+    unsafe { std::env::set_var(NAME, "1") };
+    test_card(false, || {
+        assert!(!switch(NAME), "set, but not an AMD card");
+        let s = Switch::new(NAME);
+        assert!(s.asked());
+        assert!(!s.on());
+    });
+    test_card(true, || {
+        assert!(switch(NAME));
+        assert!(Switch::new(NAME).on());
+    });
+}
+
+#[test]
+fn w0_counters_do_no_work_off() {
+    test_card(false, || {
+        let c = w0::Counter::new();
+        c.add_if(false, 5);
+        assert_eq!(c.get(), 0, "off: the counter does not count");
+        // The switch is unset in tests and the card is not AMD's here: off.
+        assert!(!W0_FOR_TEST.on());
+        c.add_if(W0_FOR_TEST.on(), 3);
+        assert_eq!(c.take(), 0);
+    });
+    let c = w0::Counter::new();
+    c.add_if(true, 2);
+    c.add_if(true, 3);
+    assert_eq!(c.take(), 5);
+    assert_eq!(c.get(), 0);
+}
+
+/// `w0::on` itself, as a local (the module's `static` would keep its first reading).
+static W0_FOR_TEST: Switch = Switch::new(w0::SWITCH);
+
+#[test]
+fn w0_reads_its_switch_on_an_amd_card_only() {
+    assert_eq!(w0::SWITCH, "CMAC_AMD_W0_COUNTERS");
+    assert!(w0::SWITCH.starts_with(PREFIX));
+}
+
+#[test]
+fn no_lane_adds_a_card_row_at_step_0() {
+    let mut rows: Vec<CardRow> = vec![(1.0, 2.0, 3.0, "a kind".to_owned())];
+    let before = rows.clone();
+    card_rows(100.0, &mut rows);
+    assert_eq!(rows, before, "the costs line is as it was");
+}
+
+#[test]
+fn every_lane_code_is_the_plans() {
+    use mudskipper_blackbox::schema::reserved_events::SPEED_PLAN;
+    for (range, _) in SPEED_PLAN {
+        for code in range.clone() {
+            assert!(plan_code(code), "{code}");
+        }
+    }
+    assert!(!plan_code(405), "worst frames is the black box's own");
+}

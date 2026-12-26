@@ -807,10 +807,48 @@ pub mod reserved_events {
     /// texture-ahead step.
     pub const LIBRARY: Range<u16> = 897..910;
 
+    /// The AMD speed plan's coding lanes (registry step 0, 2026-12-26;
+    /// `research/speed-plan/exec/lanes.md` section 3): each records its own
+    /// kinds with codes of its ranges alone (`cmac-gpu`'s `amd_speed::event`),
+    /// and the registry names them in [`super::EventKind`] at the end. The
+    /// registry's spares are given out on request.
+    pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
+        (970..975, "speed plan: registry"),
+        (976..979, "speed plan: registry"),
+        (712..720, "speed plan: registry (spare)"),
+        (737..740, "speed plan: registry (spare)"),
+        (758..760, "speed plan: registry (spare)"),
+        (933..940, "speed plan: registry (spare)"),
+        (785..793, "speed plan: twin-frame"),
+        (923..930, "speed plan: twin-frame"),
+        (793..801, "speed plan: barrier-tally"),
+        (801..809, "speed plan: submission"),
+        (851..859, "speed plan: submission"),
+        (809..817, "speed plan: draw-indirect"),
+        (817..825, "speed plan: mips"),
+        (825..833, "speed plan: memory-shadow"),
+        (833..841, "speed plan: texture-upload"),
+        (841..849, "speed plan: descriptors"),
+        (764..772, "speed plan: pieces-host"),
+        (772..780, "speed plan: shader-replace"),
+        (742..750, "speed plan: cache-async"),
+        (750..758, "speed plan: loader-title"),
+        (721..729, "speed plan: translator-tune"),
+        (704..712, "speed plan: translator-pipeline"),
+    ];
+
+    /// The speed plan's lane a code belongs to, if one of [`SPEED_PLAN`]'s.
+    pub fn speed_plan_lane(code: u16) -> Option<&'static str> {
+        SPEED_PLAN.iter().find(|(r, _)| r.contains(&code)).map(|(_, n)| *n)
+    }
+
     /// The lane a code belongs to, if reserved.
     pub fn lane_of(code: u16) -> Option<&'static str> {
         if code == TUNING_SWITCH_ARM {
             return Some("learning: shaders");
+        }
+        if let Some(lane) = speed_plan_lane(code) {
+            return Some(lane);
         }
         [
             (CARS, "cars / stale data"),
@@ -4952,6 +4990,48 @@ mod tests {
             assert_eq!(EventKind::from_code(*k as u16), Some(*k));
             assert!(!k.help().is_empty());
         }
+    }
+
+    /// The AMD speed plan's lane ranges (registry step 0, 2026-12-26): free when reserved (no
+    /// named kind, no other lane's range, no detector id), apart from each other, and the
+    /// lane `lane_of` says.
+    #[test]
+    fn speed_plan_ranges_are_free_and_apart() {
+        use reserved_events::{SPEED_PLAN, lane_of, speed_plan_lane};
+        let others = [
+            reserved_events::CARS,
+            reserved_events::COMPACTION,
+            reserved_events::MEMORY,
+            reserved_events::RT_ACCURACY,
+            reserved_events::CPU,
+            reserved_events::BLACK_BOX,
+            reserved_events::SPEED,
+            reserved_events::TUNING,
+            reserved_events::TUNING_MORE,
+            reserved_events::LIBRARY,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let mut codes = 0;
+        for (range, lane) in SPEED_PLAN {
+            assert!(lane.starts_with("speed plan: "), "{lane}");
+            for code in range.clone() {
+                codes += 1;
+                assert!(seen.insert(code), "{code} in two speed plan ranges");
+                assert!(EventKind::from_code(code).is_none(), "{code} is already a named kind");
+                assert!(!others.iter().any(|r| r.contains(&code)), "{code} in another lane's range");
+                assert_ne!(code, reserved_events::TUNING_SWITCH_ARM);
+                assert!(
+                    !reserved_detectors::LEARNING.iter().any(|d| d.0 == code),
+                    "{code} is a learning detector's id"
+                );
+                assert_eq!(lane_of(code), Some(*lane));
+                assert_eq!(speed_plan_lane(code), Some(*lane));
+            }
+        }
+        // 15 lanes of 8, the registry's 8, its 20 spares, two overflows of 7 and 8.
+        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8);
+        assert_eq!(speed_plan_lane(975), None);
+        assert_eq!(speed_plan_lane(729), None);
     }
 
     /// The learning plan's registry (2026-12-23, plan §7): its 25 kinds sit in its ranges, its
