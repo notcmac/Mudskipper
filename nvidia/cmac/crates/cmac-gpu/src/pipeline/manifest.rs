@@ -1021,14 +1021,10 @@ const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
     ["CMAC_PREP_PLACES", "CMAC_DEBUG_EXTRA_LISTS", "CMAC_DEBUG_EXTRA_LISTS_COPY", "CMAC_D3D12_DRED"];
 /// Nor do the cut plan's measurement switches (2026-12-25; `crate::cutdiag`, `crate::twinreaders`): counters and logs, never a
 /// pipeline's description. Its diagnostics flight keeps the warm manifest.
-<<<<<<< HEAD
 const RUNTIME_ONLY_CUT_DIAG: [&str; 2] = ["CMAC_CUT_DIAG", "CMAC_TWIN_READERS"];
-=======
-const RUNTIME_ONLY_CUT_DIAG: [&str; 1] = ["CMAC_CUT_DIAG"];
 /// Nor does the sums' marks by name (cut plan T2 for `CMAC_CARD_TIMES`, 2026-12-25;
 /// `crate::cardzones::marks_by_name`): fewer timestamps, never a pipeline's description.
 const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
->>>>>>> perf/cp-t12
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
