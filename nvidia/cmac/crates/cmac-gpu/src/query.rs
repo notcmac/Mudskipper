@@ -203,6 +203,9 @@ pub(crate) struct OnList {
     /// True once any occlusion query segment/open query was recorded on the
     /// list since its last reset (even after `EndQuery` / `close` cleared `open`).
     touched: std::sync::atomic::AtomicBool,
+    /// p07-s1 counter (`CMAC_AMD_W0_COUNTERS`, AMD only): the list's pipeline statistics
+    /// stretches (`crate::amd_speed::submission::pipe_stats`); untouched otherwise.
+    pub(crate) stats: crate::amd_speed::submission::pipe_stats::OnList,
 }
 
 impl OnList {
@@ -639,6 +642,8 @@ fn drain_open<T>(open: &mut Vec<T>, mut finish: impl FnMut(T)) {
 /// old answer, and the counts are resolved into the chunks' buffers.
 pub(crate) fn close(list: &crate::host::HostList) {
     use windows::Win32::Graphics::Direct3D12::D3D12_QUERY_TYPE_OCCLUSION;
+    // (p07-s1 counter: its open stretch ends and is resolved; nothing on a list it never touched.)
+    crate::amd_speed::submission::pipe_stats::close(list);
     let mut q = list.queries().state();
     if q.used == 0 && q.open.is_empty() {
         return;
@@ -673,6 +678,8 @@ pub(crate) fn close(list: &crate::host::HostList) {
 
 /// `list` is reset: its slots are free, the answers it held let go.
 pub(crate) fn reset(list: &crate::host::HostList) {
+    // (p07-s1 counter: the list's stretches land; nothing on a list it never touched.)
+    crate::amd_speed::submission::pipe_stats::reset(list);
     let mut q = list.queries().state();
     q.used = 0;
     q.segment = None;

@@ -10,6 +10,10 @@ pub mod carrier_limit;
 /// queue's wait (black-box 802-804, `amd.copy_signal*`).
 pub mod copy_signal;
 
+/// p07-s1 counter: the card's pipeline statistics per render phase and per list stretch, with the
+/// `OPTIONS9` mesh-statistics check (black-box 808 and 851, `amd.w0.pipe_stats*`).
+pub mod pipe_stats;
+
 /// p11-s1 counter (merged with p11-a1): the title's submission boundaries by cause, the joinable
 /// count J and the fence-reader audit (black-box 805-807, `amd.w0.submit_splits*`,
 /// `amd.w0.fence_readers`).
