@@ -135,12 +135,13 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
     }
 }
 
-/// Custom's own menu (2026-12-24, the owner: "the settings for custom should be normal
+/// The page's main settings (2026-12-24, the owner: "the settings for custom should be normal
 /// settings in games ... ray tracing related setting, frame gen related settings, graphic
 /// related settings, distance related settings, and more settings that are usualy found in a
-/// games settings screen"): the settings a game's own graphics menu has, by section, from the
-/// rows there already are. Advanced shows every setting there is ([`entries`]). Each with its
-/// section's place and name; a row this card has not is left out by [`entries`].
+/// games settings screen"; for every preset since 2026-12-25): the settings a game's own graphics
+/// menu has, by section, from the rows there already are. "Show all" shows every setting there
+/// is ([`entries`]). Each with its section's place and name; a row this card has not is left out
+/// by [`entries`].
 const CUSTOM_MENU: &[(Id, u8, &str)] = &[
     // The screen.
     (Id::Row(What::Output), 0, "look.section.output"),
@@ -210,27 +211,35 @@ pub(in super::super) fn custom_place(id: Id) -> Option<((u8, usize), &'static st
     CUSTOM_MENU.iter().enumerate().find(|(_, (at, ..))| *at == id).map(|(n, &(_, section, name))| ((section, n), name))
 }
 
-/// The settings a preset shows (2026-12-24): those of the screen it is shown on and the frame
-/// cap (the player's, as the in-game menu has it), which every preset leaves as they are; and
-/// the ones the player sets in it ([`PRESET_PLAYS`]). (Its other settings are the console's:
-/// none to change.)
-pub(in super::super) const PRESET_SHOWS: [Id; 7] = [
-    Id::Row(What::Output),
-    Id::Row(What::Borderless),
-    Id::Row(What::Cap),
-    Id::Row(What::Fsr),
-    Id::Row(What::FsrVersion),
-    Id::Row(What::FramegenLevel),
-    Id::Row(What::RayTracing),
-];
+/// The group whose tab holds a section of the main settings: the screen's; the upscaler, frame
+/// generation and latency; the picture's.
+pub(in super::super) fn custom_group(section: u8) -> Group {
+    match section {
+        0 => Group::Display,
+        1..=3 => Group::Upscaling,
+        _ => Group::Quality,
+    }
+}
 
-/// The rows of Custom's own menu a player sets in a preset too (2026-12-24, the owner: "rt and
-/// resolution and upscale option must be avalible for all presets and frame gen"): the
-/// upscaler's mode (the size drawn), the upscaler (DLSS, FSR 4 or 3.1, XeSS), frame generation
-/// (GDFG, DLSS's on an RTX card; never FSR's) and the ray tracing level. Picking a preset sets
-/// them to its console's; changed after, the preset is still the one in use
-/// (`profiles::is_at`), and its Reset puts the preset's back.
-pub(in super::super) const PRESET_PLAYS: [Id; 4] = [Id::Row(What::Fsr), Id::Row(What::FsrVersion), Id::Row(What::FramegenLevel), Id::Row(What::RayTracing)];
+/// What a setting does to the frame rate, roughly, for the main ones (2026-12-25, after
+/// PengVIn's "Performance" beside each setting; a catalog key): how much there is to gain or
+/// lose with it. Rough on purpose: it differs by card and by place.
+pub(in super::super) fn cost(id: Id) -> Option<&'static str> {
+    Some(match id {
+        Id::Row(What::Output | What::Fsr | What::FramegenLevel | What::RayTracing) => "launcher.cost.much",
+        Id::Row(What::Draw | What::Console | What::MediumGraphics)
+        | Id::Key("CMAC_RT_QUALITY" | "CMAC_DRAW_SCALE" | "CMAC_CROWD_DENSITY" | "CMAC_TRAFFIC_DENSITY")
+        | Id::Ini(
+            "ray_reconstruction" | "global_illumination_quality" | "reflection_quality" | "volumetrics_quality" | "directional_shadow_quality" | "local_shadow_quality" | "object_detail_distance",
+        ) => "launcher.cost.some",
+        Id::Key("CMAC_TEXTURE_DETAIL") | Id::Ini("texture_streaming_quality") => "launcher.cost.memory",
+        Id::Row(What::Sharpen | What::PerfOverlay | What::Borderless | What::Reflex | What::AntiLag)
+        | Id::Key("CMAC_MOTION_BLUR" | "CMAC_DEPTH_OF_FIELD" | "CMAC_HEAT_HAZE" | "CMAC_AIM_VIGNETTE")
+        | Id::Ini("gamma" | "vignette")
+        | Id::Start("texture_sharpness" | "aniso16") => "launcher.cost.little",
+        _ => return None,
+    })
+}
 
 /// The groups whose settings are no graphics settings: shown whatever is picked.
 pub(in super::super) const NOT_GRAPHICS: [Group; 3] = [Group::Game, Group::Controller, Group::Launcher];
@@ -373,7 +382,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
-        help: "How sharp textures are. Lower uses less video memory.",
+        help: "launcher.texture_detail.help",
         values: &[("", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
     },
     // (2026-12-19: every step cmac's F1 offers, `cmac-game` `DRAW_SCALE` and
@@ -1514,6 +1523,14 @@ pub(in super::super) fn defaults(c: &Choices) -> Choices {
     static PC: std::sync::OnceLock<Choices> = std::sync::OnceLock::new();
     let base = if cfg!(test) { Choices::default().for_maker(c.maker) } else { PC.get_or_init(Choices::for_this_pc).clone() };
     Choices { exe: c.exe.clone(), maker: c.maker, cpu: c.cpu, fresh_game: c.fresh_game, import_save: c.import_save, import_from: c.import_from.clone(), extra: c.extra.clone(), owned: c.owned, ..base }
+}
+
+/// This PC's defaults with their own Extra settings in place of the ones typed: what a preset is
+/// put over to see what each setting rests at in it (`profiles::rest`).
+pub(in super::super) fn own_defaults(c: &Choices) -> Choices {
+    static PC: std::sync::OnceLock<Choices> = std::sync::OnceLock::new();
+    let extra = if cfg!(test) { Choices::default().for_maker(c.maker).extra } else { PC.get_or_init(Choices::for_this_pc).extra.clone() };
+    Choices { extra, ..defaults(c) }
 }
 
 /// Where an F1 row the launcher has no value for stands: what cmac's settings file

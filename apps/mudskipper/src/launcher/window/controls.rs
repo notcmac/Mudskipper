@@ -16,8 +16,7 @@ thread_local! {
 }
 
 // 2026-12-22. An open list by keyboard (`comfort::List`, after vodka v0.9.0's
-// `launcher/src/dropdown.ts`): in the Play settings menu and in the profile
-// menu, Up and Down move a row and stop at the ends, Home and End go to the
+// `launcher/src/dropdown.ts`): in the Play settings menu, Up and Down move a row and stop at the ends, Home and End go to the
 // first and the last, Enter and the space choose the row that is lit, and a
 // letter goes to the next row that starts with it (more letters typed quickly
 // go on with the word). Esc closes the list as before (`window::procedure`,
@@ -25,21 +24,14 @@ thread_local! {
 // Home, End and letters did nothing, and a letter that is a key of the
 // window's (Q, E, H) did its own work under the open list.
 
-/// The list that is open: which (0 the Play settings menu, 1 the profile
-/// menu) and its rows from the top, each with what a press on it is and its
-/// name. A row that cannot be pressed now is not among them.
+/// The list that is open: which (0 the Play settings menu; 1 was Settings'
+/// profile menu until 2026-12-25) and its rows from the top, each with what a
+/// press on it is and its name. A row that cannot be pressed now is not among them.
 fn open_list() -> Option<(u8, Vec<(Hit, String)>)> {
     if hub::modal() {
         return None;
     }
-    if play_menu::is_open() {
-        return Some((0, play_menu::rows()));
-    }
-    let (settings, c) = with(|s| (s.page == Page::Settings, s.choices.clone()))?;
-    if !settings {
-        return None;
-    }
-    Some((1, settings::menu_rows(&c)?))
+    play_menu::is_open().then(|| (0, play_menu::rows()))
 }
 
 /// What a key did in an open list.

@@ -198,6 +198,12 @@ pub(super) enum Icon {
     Sort,
     /// The Benchmark page (2026-12-22).
     Stopwatch,
+    /// Settings' places (2026-12-25): the picture, the speed, a player.
+    Picture,
+    Gauge,
+    Person,
+    /// A star that is given: the value recommended for this PC.
+    Starred,
 }
 
 impl Icon {
@@ -253,6 +259,10 @@ impl Icon {
             Icon::Star => "\u{e734}",
             Icon::Sort => "\u{e8cb}",
             // ("Stopwatch", in both fonts as well.)
+            Icon::Picture => "\u{e8b9}",
+            Icon::Gauge => "\u{ec4a}",
+            Icon::Person => "\u{e77b}",
+            Icon::Starred => "\u{e735}",
             Icon::Stopwatch => "\u{e916}",
         }
     }
@@ -957,6 +967,18 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// A job's bar, smoothly wherever it can be seen and not in front alone (2026-12-25, the
+    /// owner: "that bar is at 10 FPS when you first open it"): Windows often opens the launcher
+    /// behind what started it, where the slow tick was all the bar had. Beside a game that runs
+    /// it keeps the slow tick: the processor is the game's.
+    fn watched(&mut self) {
+        if !self.t.instant && super::sight() == super::SEEN && !super::PLAYING.load(std::sync::atomic::Ordering::Relaxed) {
+            self.steady();
+        } else {
+            self.ambient();
+        }
+    }
+
     // ---- hit regions --------------------------------------------------
 
     /// Everything registered from now on is cut to `at` (the page's own
@@ -1624,7 +1646,7 @@ impl<'a> Ui<'a> {
             let middle = fill[0] as f32 - band / 2.0 + (fill[2] as f32 + band) * phase;
             self.c.sheen(fill, r, middle, band, 0x50ffffff);
         }
-        self.ambient();
+        self.watched();
     }
 
     /// The width a row's text has in a row `w` wide, its text's height, its

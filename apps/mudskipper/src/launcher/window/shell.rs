@@ -761,12 +761,6 @@ fn playing_button(ui: &mut Ui, at: Rect, shown: super::super::stop::Shown) {
     }
 }
 
-/// Whether PLAY's place starts a benchmark: on that page, with nothing under
-/// way (2026-12-23).
-pub(super) fn measures(s: &State) -> bool {
-    s.page == Page::Benchmark && s.progress.is_none() && !BUSY.load(Ordering::Acquire)
-}
-
 /// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
@@ -818,8 +812,8 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], 13, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
         ui.c.gradient_h_argb(at, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
         ui.c.stroke_round_argb(at, 10, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
-        // (On the Benchmark page it starts the benchmark, and says so.)
-        let label = t(if measures(s) { "launcher.bench.go" } else { "launcher.play.label" });
+        // (PLAY on every page, the Benchmark page's too since 2026-12-25.)
+        let label = t("launcher.play.label");
         let size = [23, 20, 17, 15, 13].into_iter().find(|&size| ui.c.width_in(kit::Face::Heading, label, size, 600) <= at[2] - 56).unwrap_or(12);
         let text_w = ui.c.width_in(kit::Face::Heading, label, size, 600);
         let from = at[0] + (at[2] - text_w - 26) / 2;

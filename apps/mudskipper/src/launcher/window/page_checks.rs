@@ -9,8 +9,9 @@
 //!   checks that want a look first, each with its state, one line and its
 //!   action (with "Needs administrator" and "Restart" where so); the passed
 //!   ones folded under "N checks passed".
-//! - **Recommended settings for lower-end PCs** (`launcher\recommend.rs`):
-//!   vodka's settings for the card's video memory, with Apply.
+//! - **Recommended settings for your card** (`launcher\recommend.rs`):
+//!   vodka's settings for the card's video memory, with Apply. Last and
+//!   folded since 2026-12-25 (the owner: minimised, with the components up).
 //! - **Components** (`launcher\addons.rs`): "Recommended for your GPU" with
 //!   how many are verified and "Install recommended", then "Optional", each
 //!   with its state, which engine loads it, Install, Repair or Remove; the
@@ -44,6 +45,8 @@ const PARTS_FOLDER: u32 = 7;
 /// The separate component manager (`Components.exe`, 2026-12-17) where it
 /// is beside the launcher.
 const PARTS_MANAGER: u32 = 8;
+/// The recommended settings opened or closed.
+const LOW: u32 = 9;
 /// A check's own button, by its fix's place in `Fix::ALL`.
 const FIX: u32 = 100;
 /// A component's Install or Repair, and its Remove, by its place in
@@ -58,6 +61,8 @@ const ACTION_W: i32 = 210;
 
 /// The passed checks unfolded (vodka's `<details>`).
 static PASSED_OPEN: AtomicBool = AtomicBool::new(false);
+/// The recommended settings unfolded (2026-12-25).
+static LOW_OPEN: AtomicBool = AtomicBool::new(false);
 /// "Components" asked for (a bottom chip, the old Components page): the
 /// page scrolls there at its next paint.
 static TO_COMPONENTS: AtomicBool = AtomicBool::new(false);
@@ -147,11 +152,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     if pc {
         at += pc_card(ui, x, at, w - 12, &r) + GAP;
     }
+    let components_at = at - top;
+    at += parts_card(ui, x, at, w - 12, &parts) + GAP;
     if low {
         at += low_card(ui, x, at, w - 12, &advice) + GAP;
     }
-    let components_at = at - top;
-    at += parts_card(ui, x, at, w - 12, &parts) + GAP;
     ui.scroll_end(at - top);
     if TO_COMPONENTS.swap(false, Ordering::Relaxed) {
         kit::scroll_to("checks", components_at);
@@ -342,7 +347,17 @@ fn has_undo() -> bool {
 /// shown, not pushed): lines of 30, no warning colour, and Apply a plain button.
 fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
     const LINE_H: i32 = 30;
+    const FOLDED_H: i32 = 52;
     let n = a.to_apply();
+    let tag = if a.lines.is_empty() || n == 0 { (t("launcher.lowend.tag_ok"), Tone::Good) } else { (t("launcher.lowend.tag"), Tone::Idle) };
+    let open = LOW_OPEN.load(Ordering::Relaxed);
+    let fold = Row::new(t("launcher.recommend.title")).tag(tag.0, tag.1).chevron(open).last();
+    if !open {
+        ui.card([x, y, w, FOLDED_H]);
+        ui.hit([x, y, w, FOLDED_H], LOW);
+        ui.row(x + PAD, y + (FOLDED_H - ui.row_h(w - 2 * PAD, &fold)) / 2, w - 2 * PAD, &fold);
+        return FOLDED_H;
+    }
     let apply = tf("launcher.lowend.apply", &[&n]);
     let buttons: Vec<(&str, Icon, bool, bool, u32)> = if n > 0 { vec![(apply.as_str(), Icon::Check, false, !running(), LOW_APPLY)] } else { Vec::new() };
     let summary = a.summary();
@@ -352,8 +367,10 @@ fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
     let summary_h = ui.c.text_height(&summary, text_w, 12, 400);
     let total = 14 + BUTTON_H + 4 + summary_h + 2 + about_h + 8 + LINE_H * a.lines.len() as i32 + 8;
     ui.card([x, y, w, total]);
-    let tag = if a.lines.is_empty() || n == 0 { (t("launcher.lowend.tag_ok"), Tone::Good) } else { (t("launcher.lowend.tag"), Tone::Idle) };
-    title_row(ui, x, y + 14, w, t("launcher.recommend.title"), Some(tag), &buttons);
+    let left = title_row(ui, x, y + 14, w, "", None, &buttons);
+    let named = [x + PAD, y + 14 + (BUTTON_H - ui.row_h(w - 2 * PAD, &fold)) / 2];
+    ui.hit([x, y, left - x - 8, 14 + BUTTON_H], LOW);
+    ui.row(named[0], named[1], left - x - PAD - 8, &fold);
     let mut at = y + 14 + BUTTON_H + 4;
     ui.c.text(&summary, [x + PAD, at, text_w, summary_h], 12, 400, kit::SUBTEXT, DT_WORDBREAK);
     at += summary_h + 2;
@@ -463,6 +480,7 @@ fn manager_here() -> bool {
 
 pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     match id {
+        LOW => _ = LOW_OPEN.fetch_xor(true, Ordering::Relaxed),
         AGAIN => {
             pcchecks::look(window, c, true);
             addons::look(window, c.maker, true);
@@ -611,6 +629,7 @@ pub(super) fn wheel(by: i32) -> bool {
 #[cfg(test)]
 pub(super) fn sample(n: u32) {
     SAMPLE.store(n, Ordering::Relaxed);
+    LOW_OPEN.store(n == 6, Ordering::Relaxed);
     PASSED_OPEN.store(n == 3, Ordering::Relaxed);
 }
 

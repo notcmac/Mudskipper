@@ -27,18 +27,19 @@ pub(super) enum Action {
     /// are the consoles' own and are never saved over, 2026-12-24.)
     Save,
     Create,
-    Rename,
-    /// A saved profile's file deleted, after a yes (2026-12-20).
-    Delete,
-    /// Copy (2026-12-22): a saved profile's settings in a second file, under
-    /// a name of its own.
-    Duplicate,
+    /// The saved profile at this place of the list, in use or not (since 2026-12-25; the one in
+    /// use alone until then): another name.
+    Rename(usize),
+    /// Its file deleted, after a yes (2026-12-20).
+    Delete(usize),
+    /// Copy (2026-12-22): its settings in a second file, under a name of its own.
+    Duplicate(usize),
     Import,
     Export,
     Rebuild,
     /// 2026-12-18, the Settings page's own (`settings::page_act`): a value
     /// chosen, set back to its default (one, a group's, all), the "changed"
-    /// filter, the profile menu, the desktop shortcut.
+    /// filter, the desktop shortcut.
     Choose(settings::Id, u16),
     Reset(settings::Id),
     ResetGroup(settings::Group),
@@ -46,8 +47,7 @@ pub(super) enum Action {
     Changed,
     /// The output sizes under their setting shown or put away (2026-12-23).
     Sizes,
-    Menu,
-    /// Custom's own menu or every setting there is (2026-12-24).
+    /// The main settings or every setting there is (2026-12-24).
     Advanced,
     Shortcut,
     /// 2026-12-22, Settings > Launcher > Steam library: this launcher added
@@ -82,8 +82,12 @@ pub(super) enum Action {
 /// 2026-12-24 (the owner: "1. potato = everything is off or set to the lowest
 /// option 2. low = xbox series s mode 3. medium = xbox series x mode 4. high =
 /// ps5 pro mode, ultra = ps5 pro (more better), CUSTOM"): each preset is its
-/// console and nothing else ([`preset`]); the settings show only in Custom.
-/// (CMAC, Max FPS, Performance, Balanced and Quality until then.)
+/// console ([`preset`]). Since 2026-12-25 they are named for what a player gets
+/// (Potato, Performance, Balanced, Quality, Best picture; the owner: "I don't
+/// like these potato, low, medium, high, ultra, custom", then "keep potatoe
+/// mode"), and every setting can be changed in each of them: Custom is no choice
+/// beside them any more, only what settings that are no preset's and no saved
+/// profile's are called.
 pub(super) const CHOICES: [&str; 6] = [
     "launcher.preset.potato",
     "launcher.preset.low",
@@ -92,15 +96,18 @@ pub(super) const CHOICES: [&str; 6] = [
     "launcher.preset.ultra",
     "menu.choice.custom",
 ];
-/// What each preset is, in a few words: shown beside its name once it is
-/// picked ([`tools`]) and on the Settings page in place of the settings.
-const ABOUT: [&str; 5] = [
-    "launcher.preset.potato.about",
-    "launcher.preset.low.about",
-    "launcher.preset.medium.about",
-    "launcher.preset.high.about",
-    "launcher.preset.ultra.about",
+/// What each preset's picture is, and the cards it is for, in a few words: on
+/// its card ([`cards`]).
+const ABOUT: [(&str, &str); CUSTOM] = [
+    ("launcher.preset.potato.about", "launcher.preset.potato.for"),
+    ("launcher.preset.low.about", "launcher.preset.low.for"),
+    ("launcher.preset.medium.about", "launcher.preset.medium.for"),
+    ("launcher.preset.high.about", "launcher.preset.high.for"),
+    ("launcher.preset.ultra.about", "launcher.preset.ultra.for"),
 ];
+/// How fast each preset is and how good its picture, of five, on its card: a
+/// rough order to choose by, no measurement.
+const METERS: [(u8, u8); CUSTOM] = [(5, 1), (4, 2), (3, 3), (2, 4), (1, 5)];
 /// The place of Custom in [`CHOICES`]: the presets are before it, the
 /// saved profiles after it.
 pub(super) const CUSTOM: usize = CHOICES.len() - 1;
@@ -934,41 +941,13 @@ fn put(l: &List, c: &mut Choices, index: usize) {
     }
 }
 
-/// Whether `c` is still the profile `index`: to the letter, but in a preset the player's own
-/// rows (`catalog::PRESET_PLAYS`: the upscaler's mode and the upscaler, frame generation, the
-/// ray tracing level) are left out, as the frame cap is (2026-12-24, the owner: "rt and
-/// resolution and upscale option must be avalible for all presets and frame gen"). Picking the
-/// preset still sets them ([`put`]); changed after, it is still the preset, not "(changed)". A
-/// saved profile is compared whole.
-fn is_at(l: &List, c: &Choices, index: usize) -> bool {
-    let mut copy = c.clone();
-    put(l, &mut copy, index);
-    if index < CUSTOM {
-        players_rows(c, &mut copy);
-    }
-    Picture::capture(&copy) == Picture::capture(c)
-}
-
-/// Whether `c` is the profile `index` to the letter, the player's rows of a preset too: which
-/// preset the settings are where none was picked, and whether picking one would change them.
+/// Whether `c` is the profile `index` to the letter. (From 2026-12-24 to 25 a preset's
+/// upscaler, ray tracing and frame generation did not count: they alone could be changed in it.
+/// Now every setting can, and each that was is said to be.)
 fn is_exactly(l: &List, c: &Choices, index: usize) -> bool {
     let mut copy = c.clone();
     put(l, &mut copy, index);
     Picture::capture(&copy) == Picture::capture(c)
-}
-
-/// The values of the rows a player sets in a preset (`catalog::PRESET_PLAYS`) copied from
-/// `from` into `to`: the upscaler's mode, the upscaler (FSR 4, DLSS, XeSS), frame generation
-/// and its frames, and ray tracing with its level.
-fn players_rows(from: &Choices, to: &mut Choices) {
-    to.fsr = from.fsr;
-    to.fsr4 = from.fsr4;
-    to.dlss = from.dlss;
-    to.xess_sr = from.xess_sr;
-    to.framegen = from.framegen;
-    to.framegen_times = from.framegen_times;
-    to.ray_tracing = from.ray_tracing;
-    to.rt_level = from.rt_level;
 }
 
 /// Keeps which profile is in use, for the next start too.
@@ -996,6 +975,12 @@ pub(super) fn use_for_test(index: Option<usize>, saved: Option<(&Choices, &str)>
             l.base = key_at(l, CUSTOM + 1);
         }
     });
+}
+
+/// For the pictures: one more saved profile, not the one in use.
+#[cfg(test)]
+pub(super) fn add_for_test(c: &Choices, name: &str) {
+    LIST.with_borrow_mut(|l| l.saved.push(Named { path: PathBuf::from("test-2.mudprofile"), name: name.to_owned(), picture: Picture::capture(c) }));
 }
 
 /// Nothing to take back (the pictures after Undo's own).
@@ -1055,13 +1040,12 @@ pub(super) fn refresh() {
 /// The profile in use, and whether its settings were changed since it was
 /// picked or saved. One picked stays the one in use while its settings are
 /// changed (2026-12-21, the owner: "make the CMAC template editable"); with
-/// none picked, the one the settings are to the letter, else Custom. (A preset picked keeps
-/// the player's rows as the player set them, [`is_at`].)
+/// none picked, the one the settings are to the letter, else Custom.
 fn in_use(l: &List, c: &Choices) -> (usize, bool) {
     if let Some(index) = l.base.as_deref().and_then(|b| at_key(l, b)) {
-        return (index, index != CUSTOM && !is_at(l, c, index));
+        return (index, index != CUSTOM && !is_exactly(l, c, index));
     }
-    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| is_at(l, c, n));
+    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| is_exactly(l, c, n));
     (saved.or_else(|| (0..CUSTOM).find(|&n| is_exactly(l, c, n))).unwrap_or(CUSTOM), false)
 }
 
@@ -1111,13 +1095,26 @@ pub(super) fn look_word(c: &Choices) -> &'static str {
     (0..CUSTOM).find(|&n| is(n)).map_or("own", |n| IDS[n])
 }
 
-/// The preset in use, where one is as it is (2026-12-24): the Settings page then shows no
-/// graphics settings, only what the preset is. `None` in Custom, with a saved profile, whose
-/// settings are the player's own, and with a preset changed since (by the in-game menu, or the
-/// card's advice): its settings are then no longer its console's alone, and the page shows
-/// them as Custom does.
-pub(super) fn preset_in_use(c: &Choices) -> Option<usize> {
-    LIST.with_borrow(|l| Some(in_use(l, c)).filter(|&(n, changed)| n < CUSTOM && !changed).map(|(n, _)| n))
+/// What the settings rest at while a preset or a saved profile is in use (2026-12-25): its own,
+/// over this PC's defaults `d`; `None` in Custom, whose settings rest at `d`. The Settings page
+/// marks what differs from it, and its Reset goes back to it.
+pub(super) fn rest(c: &Choices, d: &Choices) -> Option<Choices> {
+    LIST.with_borrow(|l| {
+        let index = selected(l, c);
+        (index != CUSTOM).then(|| {
+            let mut p = d.clone();
+            put(l, &mut p, index);
+            p
+        })
+    })
+}
+
+/// The preset or saved profile in use put into `c` whole, where one is (Reset all).
+pub(super) fn put_back(c: &mut Choices) {
+    LIST.with_borrow(|l| {
+        let index = selected(l, c);
+        put(l, c, index);
+    });
 }
 
 /// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
@@ -1165,11 +1162,6 @@ fn move_old_profiles(home: &Path) {
     }
 }
 
-/// What the preset `index` is, in a sentence.
-pub(super) fn about(index: usize) -> &'static str {
-    t(ABOUT[index.min(ABOUT.len() - 1)])
-}
-
 /// The name of the profile in use, and whether its settings were changed
 /// since.
 pub(super) fn in_use_now(c: &Choices) -> (String, bool) {
@@ -1183,127 +1175,253 @@ pub(super) fn own(action: Action) -> Own {
     Own::Hub(hub::Action::Profile(action))
 }
 
-/// 2026-12-18, the launcher revamp. The presets and profiles in one slim
-/// row (vodka 0.7.7's settings header, `settings-shell.ts`): Performance,
-/// Balanced, Quality and Custom side by side, the profile in use between
-/// two arrows beside them, and New profile, Rename, Delete, Import and Export in
-/// the menu behind the last button ([`menu_items`]). Returns that button's
-/// place, for the menu to open under it, and the height it took.
-/// (2026-12-23, beside the settings' explanations: the arrows, which lead to
-/// the saved profiles, only where there are any; under the presets where the
-/// two do not fit on one row.)
-pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> (Rect, i32) {
-    const H: i32 = 34;
-    let more = [x + w - H, y, H, H];
-    let mut used = H;
-    LIST.with_borrow(|list| {
-        let i = selected(list, c);
-        let count = list.saved.len() + CUSTOM + 1;
-        let title = if i <= CUSTOM { t(CHOICES[i]) } else { &list.saved[i - CUSTOM - 1].name };
-        let labels = CHOICES.map(t);
-        // Undo beside the menu button while a preset or the console
-        // profile can be taken back (2026-12-19, vodka 0.8.0).
-        let undo = kit::Button::quiet(t("launcher.preset.undo")).icon(kit::Icon::Left).enabled(enabled);
-        let undo_w = if list.undo.is_some() { ui.button_w(&undo) + 8 } else { 0 };
-        const STEP_W: i32 = 210;
-        let room = w - H - 8 - undo_w;
-        let names_w = ui.segmented_w(&labels);
-        let saved = !list.saved.is_empty();
-        let beside = saved && names_w + 10 + STEP_W <= room;
-        let seg_w = if beside { names_w.max(room * 60 / 100).min(room - 10 - STEP_W) } else { room };
-        ui.segmented([x, y, seg_w, H], &labels, i, enabled, |n| Hit::Own(own(Action::Pick(n))));
-        if saved {
-            let step = if beside {
-                [x + seg_w + 10, y, room - seg_w - 10, H]
-            } else {
-                used += H + 6;
-                [x, y + H + 6, w, H]
-            };
-            ui.stepper(step, title, enabled, own(Action::Pick((i + count - 1) % count)), own(Action::Pick((i + 1) % count)));
-        }
-        if undo_w > 0 {
-            ui.button([more[0] - undo_w, y, undo_w - 8, H], &undo, Hit::Own(own(Action::Undo)));
-        }
+/// The preset this PC's card is best played with (`recommend::profile_for`), where the card is
+/// known: its card says so.
+fn advised() -> Option<usize> {
+    #[cfg(test)]
+    let id = Some("medium");
+    #[cfg(not(test))]
+    let id = crate::launcher::pc::pc().card.as_ref().filter(|(_, _, bytes)| *bytes > 0).map(|(_, name, bytes)| {
+        let screen_h = super::super::choices::screen().map(|(_, h, _)| h);
+        super::super::recommend::profile_for(super::super::recommend::card(name, *bytes), screen_h)
     });
-    let hover = ui.hit(more, own(Action::Menu));
-    ui.c.round_argb(more, 10, mix(0x12ffffff, 0x2affffff, hover));
-    ui.c.stroke_round_argb(more, 10, 1.0, 0x22ffffff);
-    for n in -1..=1 {
-        ui.c.circle_f((more[0] + H / 2 + n * 6) as f32, (y + H / 2) as f32, 1.8, with_alpha(INK, 0.85));
+    id.and_then(|id| IDS.iter().position(|&n| n == id))
+}
+
+/// The settings the preset for this PC's card makes of `c`, where the card is known: what the
+/// Quick setup marks as recommended.
+pub(super) fn advised_choices(c: &Choices) -> Option<Choices> {
+    advised().map(|n| {
+        let mut p = c.clone();
+        preset(&mut p, n);
+        p
+    })
+}
+
+/// How many of five, in small bars beside `label`, over the width `w`.
+fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
+    // (Shorter bars on a narrow card: the word goes first.)
+    let (bar, between) = if w < 130 { (7, 2) } else { (10, 3) };
+    let bars_w = 5 * bar + 4 * between;
+    ui.c.text(label, [x, y, w - bars_w - 6, 16], 12, 600, kit::SUBTEXT, kit::LINE);
+    for i in 0..5 {
+        let at = [x + w - bars_w + i * (bar + between), y + 6, bar, 5];
+        ui.c.round_argb(at, 2, if i < i32::from(n) { with_alpha(rgb, 1.0) } else { 0x24ffffff });
     }
-    (more, used)
+}
+
+/// The room over the cards for the word on the one for this PC's card.
+const TAG_OVER: i32 = 10;
+
+/// The presets, a card each (2026-12-25, the owner: "super easy for guys with shit cards, medium
+/// end cards, high end cards to know what button to click", then "make it cleaner, easier to
+/// read"; plain names as in vodka and PengVIn): the name, how fast and how good it is in small
+/// bars, and the cards it is for. The one for this PC's card says so over its edge; the one in
+/// use is lit, with its settings changed since or not. Returns their height.
+pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
+    const BETWEEN: i32 = 10;
+    const IN: i32 = 14;
+    let count = CUSTOM as i32;
+    let card_w = (w - (count - 1) * BETWEEN) / count;
+    let text_w = card_w - 2 * IN;
+    let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
+    let best = advised();
+    let word = t("launcher.lowend.tag");
+    // (Every card as high as the one with the most lines.)
+    let for_h = ABOUT.iter().map(|(_, who)| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
+    let y = y + TAG_OVER;
+    let h = 14 + 22 + 10 + 16 + 4 + 16 + 10 + for_h + 12;
+    if !ui.visible(y - TAG_OVER, h + TAG_OVER) {
+        return h + TAG_OVER;
+    }
+    for n in 0..CUSTOM {
+        let at = [x + n as i32 * (card_w + BETWEEN), y, card_w, h];
+        let lit = n == now;
+        let hover = if enabled { ui.hit(at, own(Action::Pick(n))) } else { 0.0 };
+        if lit {
+            ui.c.round_argb(at, kit::RADIUS, with_alpha(kit::ROSE, 0.14 + 0.05 * hover));
+            ui.c.stroke_round_argb(at, kit::RADIUS, 1.5, with_alpha(kit::ROSE_BRIGHT, 0.9));
+        } else {
+            ui.c.round_argb(at, kit::RADIUS, mix(kit::CARD_ARGB, 0x20ffffff, hover));
+            ui.c.stroke_round_argb(at, kit::RADIUS, 1.0, mix(kit::CARD_EDGE_ARGB, 0x50ffffff, hover));
+        }
+        let tx = at[0] + IN;
+        // A tick on the one in use, a pencil once it is changed.
+        let name_w = if lit { text_w - 22 } else { text_w };
+        ui.c.text(t(CHOICES[n]), [tx, y + 14, name_w, 22], 16, 700, INK, kit::LINE);
+        if lit {
+            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 16, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
+        }
+        let (fast, good) = METERS[n];
+        meter(ui, [tx, y + 46, text_w], "FPS", fast, kit::TEAL);
+        meter(ui, [tx, y + 66, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
+        ui.c.text(t(ABOUT[n].1), [tx, y + 92, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
+        if best == Some(n) {
+            let tag_w = ui.tag_w(word);
+            let place = [at[0] + (card_w - tag_w) / 2, y - TAG_OVER];
+            ui.c.round_argb([place[0], place[1], tag_w, kit::TAG_H], kit::TAG_H / 2, with_alpha(kit::NIGHT, 1.0));
+            ui.tag(place[0], place[1], word, Tone::Good);
+        }
+    }
+    h + TAG_OVER
 }
 
 /// The height of [`tools`]' row.
 pub(super) const TOOLS_H: i32 = 34;
 
-/// 2026-12-21 (the owner: "make that easier to do. You know, to edit, delete,
-/// add profiles"). Under the presets: the profile in use and whether it was
-/// changed, and what can be done with it, in plain sight: Save changes into a
-/// saved profile, New profile, and Rename and Delete for a saved profile. A
-/// preset is its console and is never saved over (2026-12-24): changed by the
-/// in-game menu, it can be put back as it is.
+/// Under the presets (2026-12-21, slimmer since 2026-12-25): what is in use in one line, amber
+/// once it is changed, and beside it only what can be done now: a changed preset put back as it
+/// is, the changes kept as a profile (a saved one's in itself, else in a new one), and Undo while
+/// a preset can be taken back. The saved profiles have a page of their own ([`page`]).
 pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) {
-    let (index, changed, name) = LIST.with_borrow(|l| {
+    let (index, changed, name, undo) = LIST.with_borrow(|l| {
         let (index, changed) = in_use(l, c);
-        (index, changed, title(l, index))
+        (index, changed, title(l, index), l.undo.is_some())
     });
     let mut right = x + w;
-    let mut button = |label: &'static str, action: Action, main: bool| {
-        let b = if main { kit::Button::primary(t(label)) } else { kit::Button::quiet(t(label)) }.enabled(enabled);
+    let mut button = |ui: &mut Ui, label: &'static str, action: Action, main: bool| {
+        let b = if main { kit::Button::primary(t(label)) } else { kit::Button::secondary(t(label)) }.enabled(enabled);
         let bw = ui.button_w(&b);
         ui.button([right - bw, y, bw, TOOLS_H], &b, Hit::Own(own(action)));
-        right -= bw + 6;
+        right -= bw + 8;
     };
-    if index > CUSTOM {
-        button("launcher.hub.delete", Action::Delete, false);
-        button("launcher.hub.rename", Action::Rename, false);
-        // (Copy while nothing waits to be saved, 2026-12-22: it copies the
-        // profile as it is saved, and the row never holds more buttons than
-        // it did.)
-        if !changed {
-            button("launcher.profile.copy", Action::Duplicate, false);
-        }
+    if index > CUSTOM && changed {
+        button(ui, "launcher.profile.save", Action::Save, true);
     }
     // (A changed preset too, 2026-12-24: its changes can be kept as a profile of their own,
     // the preset itself being never saved over.)
-    if index >= CUSTOM || changed {
-        button("launcher.hub.create", Action::Create, index == CUSTOM);
+    if index == CUSTOM || changed && index < CUSTOM {
+        button(ui, "launcher.hub.create", Action::Create, false);
     }
     if changed {
-        // (Picked again: as it was saved, and Undo has the changes.)
-        button("launcher.profile.discard", Action::Use(index), index < CUSTOM);
-        if index > CUSTOM {
-            button("launcher.profile.save", Action::Save, true);
-        }
+        // (Picked again: as it was, and Undo has the changes.)
+        button(ui, if index < CUSTOM { "look.foot.reset" } else { "launcher.profile.discard" }, Action::Use(index), false);
+    }
+    if undo && index <= CUSTOM {
+        button(ui, "launcher.preset.undo", Action::Undo, false);
     }
     let text = if changed {
-        tf("launcher.profile.changed", &[&name])
+        tf(if index < CUSTOM { "launcher.setup.picture.kept_changed" } else { "launcher.profile.changed" }, &[&name])
     } else if index == CUSTOM {
         t("launcher.profile.custom").to_owned()
     } else if index < CUSTOM {
-        format!("{}  \u{b7}  {}", tf("launcher.profile.in_use", &[&name]), about(index))
+        format!("{name}: {}", t(ABOUT[index].0))
     } else {
         tf("launcher.profile.in_use", &[&name])
     };
     let colour = if changed { kit::AMBER } else { kit::SUBTEXT };
-    ui.c.text(&text, [x + 4, y, (right - x - 12).max(0), TOOLS_H], 13, 600, colour, kit::LINE);
+    ui.c.text(&text, [x + 2, y, (right - x - 12).max(0), TOOLS_H], 13, 600, colour, kit::LINE);
 }
 
-/// The profile menu's entries: their names, what they do, and whether they
-/// can be used now (Rename and Delete only for a saved profile; Copy,
-/// 2026-12-22, for one with nothing waiting to be saved, as in [`tools`]).
-pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 6] {
-    let (index, changed) = LIST.with_borrow(|l| in_use(l, c));
-    let saved = index > CUSTOM;
-    [
-        (t("launcher.hub.create"), Action::Create, true),
-        (t("launcher.hub.rename"), Action::Rename, saved),
-        (t("launcher.profile.copy"), Action::Duplicate, saved && !changed),
-        (t("launcher.hub.delete"), Action::Delete, saved),
-        (t("look.share.import.label"), Action::Import, true),
-        (t("look.share.export.label"), Action::Export, true),
-    ]
+/// How many profiles the player has saved.
+pub(super) fn saved_count() -> usize {
+    LIST.with_borrow(|l| l.saved.len())
+}
+
+/// What a saved profile holds, in a few words: its upscaler, ray tracing and frame generation.
+fn holds(l: &List, c: &Choices, index: usize) -> String {
+    let mut p = c.clone();
+    put(l, &mut p, index);
+    let word = |what: What| {
+        let id = settings::Id::Row(what);
+        let (all, at) = settings::catalog::options(id, &p);
+        all.get(at).map(|value| format!("{}: {value}", settings::catalog::label(id)))
+    };
+    [What::Fsr, What::RayTracing, What::FramegenLevel].into_iter().filter_map(word).collect::<Vec<_>>().join("   \u{b7}   ")
+}
+
+/// Settings > My profiles (2026-12-25, the owner: "have profile options"; behind a small menu
+/// until then): a button for a new one, the way in and out for a file, and each saved profile
+/// with what it holds and what can be done with it, in use or not. Returns its height.
+pub(super) fn page(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
+    const CARD_H: i32 = 64;
+    const MORE_H: i32 = 46;
+    let (now, changed, names) = LIST.with_borrow(|l| {
+        let (now, changed) = in_use(l, c);
+        let names: Vec<(String, String)> = (0..l.saved.len()).map(|n| (l.saved[n].name.clone(), holds(l, c, CUSTOM + 1 + n))).collect();
+        (now, changed, names)
+    });
+    let mut at = y;
+    let lead_h = ui.c.text_height(t("launcher.profile.lead"), w, 16, 600);
+    ui.c.text(t("launcher.profile.lead"), [x, at, w, lead_h], 16, 600, INK, DT_WORDBREAK);
+    at += lead_h + 14;
+    if ui.visible(at, kit::BUTTON_H) {
+        let mut bx = x;
+        for (label, icon, action, main) in [
+            ("launcher.hub.create", kit::Icon::Add, Action::Create, true),
+            ("look.share.import.label", kit::Icon::Folder, Action::Import, false),
+            ("look.share.export.label", kit::Icon::Page, Action::Export, false),
+        ] {
+            let b = if main { kit::Button::primary(t(label)) } else { kit::Button::secondary(t(label)) }.icon(icon).enabled(enabled);
+            let bw = ui.button_w(&b);
+            ui.button([bx, at, bw, kit::BUTTON_H], &b, Hit::Own(own(action)));
+            bx += bw + 8;
+        }
+    }
+    at += kit::BUTTON_H + 18;
+    if names.is_empty() {
+        ui.empty([x, at, w, 190], kit::Icon::Person, t("launcher.profile.none"), "");
+        return at + 190 - y;
+    }
+    for (n, (name, holds)) in names.iter().enumerate() {
+        let index = CUSTOM + 1 + n;
+        let lit = index == now;
+        let unsaved = lit && changed;
+        let h = CARD_H + if unsaved { MORE_H } else { 0 };
+        if ui.visible(at, h) {
+            let place = [x, at, w, h];
+            ui.c.round_argb(place, kit::RADIUS, if lit { with_alpha(kit::ROSE, 0.12) } else { kit::CARD_ARGB });
+            ui.c.stroke_round_argb(place, kit::RADIUS, if lit { 1.5 } else { 1.0 }, if lit { with_alpha(kit::ROSE_BRIGHT, 0.85) } else { kit::CARD_EDGE_ARGB });
+            let mut right = x + w - 14;
+            let mut button = |ui: &mut Ui, y: i32, label: &'static str, action: Action, kind: u8| {
+                let b = match kind {
+                    0 => kit::Button::quiet(t(label)),
+                    1 => kit::Button::secondary(t(label)),
+                    _ => kit::Button::primary(t(label)),
+                }
+                .enabled(enabled);
+                let bw = ui.button_w(&b);
+                ui.button([right - bw, y, bw, TOOLS_H], &b, Hit::Own(own(action)));
+                right -= bw + 6;
+            };
+            let by = at + (CARD_H - TOOLS_H) / 2;
+            if !lit {
+                button(ui, by, "launcher.profile.use", Action::Pick(index), 1);
+            }
+            button(ui, by, "launcher.hub.delete", Action::Delete(index), 0);
+            // (Not while its changes wait to be saved, 2026-12-22: a copy is of the file.)
+            if !unsaved {
+                button(ui, by, "launcher.profile.copy", Action::Duplicate(index), 0);
+            }
+            button(ui, by, "launcher.hub.rename", Action::Rename(index), 0);
+            let room = right - x - 52;
+            let word = t("launcher.saves.in_use");
+            let tag_w = if lit { ui.tag_w(word) + 10 } else { 0 };
+            ui.icon(kit::Icon::Person, [x + 14, at, 24, CARD_H], 17, if lit { kit::ROSE } else { kit::DIM });
+            let name_w = ui.c.text_width(name, 15, 700).min(room - tag_w);
+            ui.c.text(name, [x + 50, at + 11, name_w + 2, 22], 15, 700, INK, kit::LINE);
+            if lit {
+                ui.tag(x + 50 + name_w + 10, at + 12, word, Tone::Accent);
+            }
+            ui.c.text(holds, [x + 50, at + 34, room, 18], 12, 400, kit::SUBTEXT, kit::LINE);
+            if unsaved {
+                ui.hairline(x + 14, at + CARD_H, w - 28);
+                right = x + w - 14;
+                let y = at + CARD_H + 6;
+                let mut button = |ui: &mut Ui, label: &'static str, action: Action, main: bool| {
+                    let b = if main { kit::Button::primary(t(label)) } else { kit::Button::quiet(t(label)) }.enabled(enabled);
+                    let bw = ui.button_w(&b);
+                    ui.button([right - bw, y, bw, TOOLS_H], &b, Hit::Own(own(action)));
+                    right -= bw + 6;
+                };
+                button(ui, "launcher.profile.save", Action::Save, true);
+                button(ui, "launcher.profile.discard", Action::Use(index), false);
+                ui.c.text(t("launcher.profile.unsaved"), [x + 50, y, right - x - 56, TOOLS_H], 13, 600, kit::AMBER, kit::LINE);
+            }
+        }
+        at += h + 10;
+    }
+    at - y
 }
 /// The saved profile `c` is now, if it is one.
 fn saved_of<'l>(l: &'l List, c: &Choices) -> Option<&'l Named> {
@@ -1322,21 +1440,22 @@ fn delete(dir: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The saved profile in use, or in words why there is none to rename, copy
-/// or delete (2026-12-22): a preset and Custom are the launcher's own. Their
-/// buttons are not offered; where one is asked for all the same, this is
-/// said instead of nothing.
-fn saved_or_why<'l>(l: &'l List, c: &Choices) -> std::result::Result<&'l Named, String> {
-    saved_of(l, c).ok_or_else(|| tf("launcher.profile.built_in", &[&title(l, selected(l, c)), &t("launcher.hub.create")]))
+/// The saved profile at the place `index` of the list, or in words why there is none to rename,
+/// copy or delete (2026-12-22): a preset and Custom are the launcher's own. Their buttons are not
+/// offered; where one is asked for all the same, this is said instead of nothing.
+fn saved_or_why(l: &List, index: usize) -> std::result::Result<&Named, String> {
+    index
+        .checked_sub(CUSTOM + 1)
+        .and_then(|n| l.saved.get(n))
+        .ok_or_else(|| tf("launcher.profile.built_in", &[&title(l, index), &t("launcher.hub.create")]))
 }
-
 /// The name of the profile in use once the saved profile at `gone` is
 /// deleted (2026-12-22, the owner: a clear answer to "what is used now").
 /// The settings stay as they are, so it is another saved profile or a
 /// preset where they are one to the letter, else Custom: what [`in_use`]
 /// finds with none picked.
 fn title_after_delete(l: &List, c: &Choices, gone: &Path) -> String {
-    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| l.saved[n - CUSTOM - 1].path != gone && is_at(l, c, n));
+    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| l.saved[n - CUSTOM - 1].path != gone && is_exactly(l, c, n));
     title(l, saved.or_else(|| (0..CUSTOM).find(|&n| is_exactly(l, c, n))).unwrap_or(CUSTOM))
 }
 
@@ -1531,11 +1650,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             if matches!(a, Action::Pick(_)) && ask_first && !ask::yes(window, replace_box(&name)) {
                 return Ok(());
             }
-            // (A preset picked: Custom's own menu again, not Advanced's every setting, the
-            // next time Custom is.)
-            if n < CUSTOM {
-                settings::advanced_off();
-            }
+
             LIST.with_borrow_mut(|l| {
                 l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(&c) });
                 put(l, &mut c, n);
@@ -1585,8 +1700,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         // (Its name alone since 2026-12-21: Save changes keeps the settings.)
         // (A preset or Custom refused in words, the name checked, and what
         // was done said, 2026-12-22: [`saved_or_why`], [`ask_name`].)
-        Action::Rename => {
-            let (path, was) = LIST.with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone()))).map_err(anyhow::Error::msg)?;
+        Action::Rename(n) => {
+            let (path, was) = LIST.with_borrow(|l| saved_or_why(l, n).map(|p| (p.path.clone(), p.name.clone()))).map_err(anyhow::Error::msg)?;
             let Some(name) = ask_name(window, rename_box(&was), &was, Some(path.as_path())) else { return Ok(()) };
             if name != was {
                 rename(&profiles, &path, &name)?;
@@ -1595,29 +1710,43 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             }
             return Ok(());
         }
-        // 2026-12-22. The saved profile in use a second time, under a name
-        // of its own (one that is free is in the box to start from). The
-        // copy is the one in use from then on, so that it can be changed
-        // and saved at once; the settings are the same, and the first stays
-        // as it is.
-        Action::Duplicate => {
-            let (path, of) = LIST.with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone()))).map_err(anyhow::Error::msg)?;
+        // 2026-12-22. A saved profile a second time, under a name of its own
+        // (one that is free is in the box to start from). A copy of the one in
+        // use is the one in use from then on, so that it can be changed and
+        // saved at once; the settings are the same, and the first stays as it
+        // is.
+        Action::Duplicate(n) => {
+            let (path, of, was_in_use) = LIST
+                .with_borrow(|l| saved_or_why(l, n).map(|p| (p.path.clone(), p.name.clone(), selected(l, &c) == n)))
+                .map_err(anyhow::Error::msg)?;
             let start = LIST.with_borrow(|l| copy_name(l, &of));
             let Some(name) = ask_name(window, copy_box(&of), &start, None) else { return Ok(()) };
             let made = duplicate(&profiles, &path, &name)?;
-            keep_base(&root, made.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
+            if was_in_use {
+                keep_base(&root, made.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
+            }
             refresh();
-            ask::toast(window, Tone::Good, &tf("launcher.profile.copied", &[&of, &name]));
+            let done = if was_in_use { tf("launcher.profile.copied", &[&of, &name]) } else { tf("launcher.profile.saved", &[&name]) };
+            ask::toast(window, Tone::Good, &done);
             return Ok(());
         }
-        Action::Delete => {
-            let (path, name, then) = LIST
-                .with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone(), title_after_delete(l, &c, &p.path))))
+        Action::Delete(n) => {
+            let (path, name, then, was_in_use) = LIST
+                .with_borrow(|l| {
+                    let now = selected(l, &c);
+                    saved_or_why(l, n).map(|p| (p.path.clone(), p.name.clone(), if now == n { title_after_delete(l, &c, &p.path) } else { title(l, now) }, now == n))
+                })
                 .map_err(anyhow::Error::msg)?;
             if !ask::yes(window, delete_box(&name, &then)) {
                 return Ok(());
             }
             delete(&profiles, &path)?;
+            // (Another than the one in use: that one stays in use.)
+            if !was_in_use {
+                refresh();
+                ask::toast(window, Tone::Good, &tf("launcher.profile.deleted", &[&name, &then]));
+                return Ok(());
+            }
             // The settings stay as they are: no longer a saved profile's,
             // they are a preset's where they match one, else Custom's. That one is
             // kept as the one in use (2026-12-24): with none kept, Custom's page
@@ -1773,7 +1902,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             return Ok(());
         }
         // (The page's own, `act`.)
-        Action::Changed | Action::Sizes | Action::Menu | Action::Advanced | Action::Shape(_) => return Ok(()),
+        Action::Changed | Action::Sizes | Action::Advanced | Action::Shape(_) => return Ok(()),
     }
     show(window, c);
     saved(window);
@@ -2058,20 +2187,20 @@ mod tests {
                 put(&list, &mut custom, CUSTOM);
                 assert_eq!(custom, c, "{maker:?} {n}");
                 use_for_test(Some(n), None);
-                assert_eq!(preset_in_use(&c), Some(n));
+                assert_eq!(in_use_now(&c), (t(CHOICES[n]).to_owned(), false));
                 use_for_test(Some(CUSTOM), None);
-                assert_eq!(preset_in_use(&c), None, "Custom");
+                assert_eq!(in_use_now(&c), (t(CHOICES[CUSTOM]).to_owned(), false));
                 use_for_test(None, Some((&c, "Mine")));
-                assert_eq!(preset_in_use(&c), None, "a saved profile");
+                assert_eq!(in_use_now(&c), ("Mine".to_owned(), false));
             }
         }
         use_for_test(None, None);
         // None picked: the preset the settings are, else Custom.
         let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
         preset(&mut c, HIGH);
-        assert_eq!(preset_in_use(&c), Some(HIGH));
+        assert_eq!(preset_for_start(&c), "high");
         c.fsr = QUALITY;
-        assert_eq!(preset_in_use(&c), None);
+        assert_eq!(preset_for_start(&c), "");
     }
 
     /// A launcher before 2026-12-24 kept CMAC, Max FPS, Performance, Balanced or Quality as the
@@ -2115,7 +2244,6 @@ mod tests {
         delete(&dir, &path).unwrap();
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&root);
-        assert!(menu_items(&Choices::default()).iter().any(|(_, a, _)| *a == Action::Delete));
     }
 
     /// 2026-12-22. Rename writes the saved profile's own file again under
@@ -2207,9 +2335,7 @@ mod tests {
     }
 
     /// 2026-12-22. Only a saved profile is renamed, copied or deleted: a
-    /// preset and Custom are refused in words that name them, and the menu
-    /// offers none of the three for them (Copy for a saved profile only
-    /// while nothing waits to be saved). Before a delete, the profile said
+    /// preset and Custom are refused in words that name them. Before a delete, the profile said
     /// to be in use afterwards is the one that is, once the file is gone: a
     /// preset or another saved profile where the settings are one to the
     /// letter, else Custom.
@@ -2225,7 +2351,7 @@ mod tests {
         // A preset in use, then Custom: refused, by name.
         for index in [3, CUSTOM] {
             list.base = key_at(&list, index);
-            let Err(why) = saved_or_why(&list, &c) else { panic!("{index} is not a saved profile") };
+            let Err(why) = saved_or_why(&list, selected(&list, &c)) else { panic!("{index} is not a saved profile") };
             assert!(why.contains(&title(&list, index)) && why.contains(t("launcher.hub.create")), "{why}");
         }
         let add = |list: &mut List, file: &str, name: &str, of: &Choices| {
@@ -2235,7 +2361,7 @@ mod tests {
         // What is said before, and what is in use once the file is gone
         // (`perform` and `refresh` leave the list so).
         let delete_first = |list: &mut List, c: &Choices| {
-            let gone = saved_or_why(list, c).map(|p| p.path.clone()).expect("a saved profile is in use");
+            let gone = saved_or_why(list, selected(list, c)).map(|p| p.path.clone()).expect("a saved profile is in use");
             let said = title_after_delete(list, c, &gone);
             list.saved.retain(|s| s.path != gone);
             list.base = None;
@@ -2243,7 +2369,7 @@ mod tests {
         };
         // A saved profile with a preset's settings: that preset.
         add(&mut list, "a.mudprofile", "Mine", &c);
-        assert_eq!(saved_or_why(&list, &c).map(|p| p.name.as_str()).ok(), Some("Mine"));
+        assert_eq!(saved_or_why(&list, selected(&list, &c)).map(|p| p.name.as_str()).ok(), Some("Mine"));
         let balanced = title(&list, 3);
         assert_eq!(delete_first(&mut list, &c), (balanced.clone(), balanced));
         // Its settings changed and saved nowhere else: Custom.
@@ -2254,15 +2380,6 @@ mod tests {
         add(&mut list, "a.mudprofile", "Mine", &own);
         list.saved.push(Named { path: PathBuf::from("b.mudprofile"), name: "Mine (2)".to_owned(), picture: Picture::capture(&own) });
         assert_eq!(delete_first(&mut list, &own), ("Mine (2)".to_owned(), "Mine (2)".to_owned()));
-        // The menu.
-        let offers = |c: &Choices| [Action::Rename, Action::Duplicate, Action::Delete].map(|a| menu_items(c).iter().any(|&(_, b, on)| b == a && on));
-        assert_eq!(offers(&c), [false; 3], "a preset");
-        assert_eq!(offers(&own), [false; 3], "Custom");
-        use_for_test(None, Some((&c, "Mine")));
-        assert_eq!(offers(&c), [true; 3], "a saved profile");
-        assert_eq!(offers(&own), [true, false, true], "changed: saved first, then copied");
-        use_for_test(None, None);
-        assert_eq!(menu_items(&c).len(), 6);
     }
 
     /// 2026-12-21. The profile picked stays the one in use while its settings
@@ -2753,17 +2870,19 @@ mod tests {
         assert!(!asks_first(&list, &c, CUSTOM + 1));
     }
 
-    /// 2026-12-24: a preset changed since it was picked (the in-game menu, the card's advice)
-    /// is no longer shown as the preset alone: the page shows its settings as Custom does. A
-    /// start still names it, for its console.
+    /// A preset stays the one in use while its settings are changed (2026-12-25: every one can
+    /// be), and says so; a start still names it, for its console.
     #[test]
-    fn a_changed_preset_shows_its_settings() {
+    fn a_changed_preset_stays_in_use() {
         let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
         preset(&mut c, MEDIUM);
         use_for_test(Some(MEDIUM), None);
-        assert_eq!((preset_in_use(&c), preset_for_start(&c)), (Some(MEDIUM), "medium"));
-        c.draw = 2;
-        assert_eq!((preset_in_use(&c), preset_for_start(&c)), (None, "medium"));
+        assert_eq!((in_use_now(&c).1, preset_for_start(&c)), (false, "medium"));
+        for change in [(|c: &mut Choices| c.draw = 2) as fn(&mut Choices), |c| c.fsr = BALANCED, |c| c.ray_tracing = !c.ray_tracing, |c| c.framegen = !c.framegen] {
+            let mut mine = c.clone();
+            change(&mut mine);
+            assert_eq!((in_use_now(&mine).1, preset_for_start(&mine)), (true, "medium"));
+        }
         use_for_test(Some(CUSTOM), None);
         assert_eq!(preset_for_start(&c), "");
         use_for_test(None, Some((&c, "Mine")));
@@ -2772,9 +2891,9 @@ mod tests {
         let mut capped = Choices { maker: Maker::Amd, cap: "16.667".into(), ..Choices::default() };
         preset(&mut capped, HIGH);
         use_for_test(Some(HIGH), None);
-        assert_eq!(preset_in_use(&capped), Some(HIGH));
+        assert!(!in_use_now(&capped).1);
         capped.cap = "33.333".into();
-        assert_eq!(preset_in_use(&capped), Some(HIGH));
+        assert!(!in_use_now(&capped).1);
         use_for_test(None, None);
     }
 
@@ -2796,15 +2915,10 @@ mod tests {
         assert!(with_levels(&mut amd), "cmac's levels on an AMD card too");
     }
 
-    /// 2026-12-24, the owner: "rt and resolution and upscale option must be avalible for all
-    /// presets and frame gen". Each preset sets them to its console's (Potato 4x frame
-    /// generation, no rays on a card under 10.5 GB); the player's ray tracing, upscaler and its
-    /// mode and frame generation changed after leave it the preset, not "(changed)", on every
-    /// card; any other setting changed still does. Picking another preset puts its own back.
-    /// None picked, and a saved profile, go by every setting as before.
+    /// Each preset sets ray tracing, the upscaler and frame generation to its console's (Potato
+    /// 4x frame generation, no rays on a card under 10.5 GB), whatever they were changed to.
     #[test]
-    fn a_presets_rays_upscaler_and_frame_generation_are_the_players() {
-        let list = List::default();
+    fn a_preset_picked_puts_its_own_rays_upscaler_and_frame_generation() {
         let rows = |c: &Choices| (c.fsr, c.fsr4, c.dlss, c.xess_sr, c.framegen, c.framegen_times, c.ray_tracing, c.rt_level);
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
             for small in [false, true] {
@@ -2812,55 +2926,27 @@ mod tests {
                 for n in 0..CUSTOM {
                     let mut c = layered(maker);
                     preset(&mut c, n);
-                    let picked = rows(&c);
                     if n == POTATO {
                         assert!(c.framegen && c.framegen_times == POTATO_FRAMES && !c.ray_tracing, "{maker:?} small={small}");
                     }
                     if small && [LOW, MEDIUM, HIGH].contains(&n) {
                         assert!(!c.ray_tracing && c.rt_level == 0, "{maker:?} {n}");
                     }
-                    use_for_test(Some(n), None);
-                    // Each changed by the player: still the preset.
                     let mut mine = c.clone();
-                    mine.ray_tracing = !c.ray_tracing;
-                    mine.rt_level = if c.ray_tracing { 0 } else { 2 };
-                    assert!(is_at(&list, &mine, n) && !is_exactly(&list, &mine, n), "{maker:?} {n} rays");
-                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} rays");
-                    mine.fsr = if c.fsr == QUALITY { BALANCED } else { QUALITY };
-                    mine.fsr4 = !c.fsr4;
-                    mine.dlss = !c.dlss;
-                    mine.xess_sr = true;
-                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} upscaler");
-                    mine.framegen = !c.framegen;
-                    mine.framegen_times = 3;
-                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} frame generation");
-                    assert_eq!(in_use(&List { base: key_at(&list, n), ..List::default() }, &mine), (n, false));
-                    // Another setting changed: changed.
-                    let mut other = mine.clone();
-                    other.draw = 2;
-                    assert_eq!(preset_in_use(&other), None, "{maker:?} {n} draw");
-                    // Picked again, or another picked: that preset's own.
+                    (mine.ray_tracing, mine.rt_level) = (!c.ray_tracing, if c.ray_tracing { 0 } else { 2 });
+                    (mine.fsr, mine.fsr4, mine.dlss, mine.xess_sr) = (if c.fsr == QUALITY { BALANCED } else { QUALITY }, !c.fsr4, !c.dlss, true);
+                    (mine.framegen, mine.framegen_times) = (!c.framegen, 3);
                     for b in 0..CUSTOM {
                         let mut again = mine.clone();
                         preset(&mut again, b);
                         let mut fresh = layered(maker);
                         preset(&mut fresh, b);
                         assert_eq!(rows(&again), rows(&fresh), "{maker:?} {n} then {b}");
-                        if b == n {
-                            assert_eq!(rows(&again), picked);
-                        }
                     }
-                    // None picked: the preset to the letter alone.
-                    use_for_test(None, None);
-                    assert_eq!(preset_in_use(&mine), None, "{maker:?} {n}: none picked");
-                    // A saved profile is compared whole.
-                    use_for_test(None, Some((&c, "Mine")));
-                    assert!(in_use_now(&mine).1, "{maker:?} {n}: a saved profile");
                 }
             }
         }
         SMALL_FOR_TEST.set(false);
-        use_for_test(None, None);
     }
 
     /// 2026-12-24: a new player's settings start in Medium, the Series X.

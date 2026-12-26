@@ -1,9 +1,11 @@
 //! The add-on data packs on the Mods page (2026-12-19): each pack in
-//! `%LOCALAPPDATA%\mudskipper\addons` with its files, an on/off switch (its
-//! `disabled` marker) and an Open folder button, as the VISE group is drawn
-//! (`library.rs`). Painted from a snapshot ([`refresh`]); a pack is only
-//! listed, never read past its file names and sizes, and never changed but
-//! for its marker. Both engines read the packs at their next start
+//! `%LOCALAPPDATA%\mudskipper\addons` with its files and an on/off switch (its
+//! `disabled` marker), as the VISE group is drawn (`library.rs`), and Browse,
+//! which copies a folder of the player's there as a new pack (2026-12-25; until
+//! then the packs' folder was opened and its path shown). Painted from a
+//! snapshot ([`refresh`]); a pack is only listed, never read past its file
+//! names and sizes, and never changed but for its marker. Both engines read
+//! the packs at their next start
 //! (`mudskipper_menu::addon_data`, the engines' `modules::addon_data`).
 //!
 //! The Mods page draws it with [`draw_packs`]; the hub sends its buttons to
@@ -20,11 +22,14 @@ use std::result::Result::Ok;
 pub(super) enum Action {
     /// A pack on or off, by its place in the list.
     Toggle(usize),
-    /// A pack's folder, by its place.
-    Open(usize),
-    /// The packs' folder (made where it is missing).
-    OpenRoot,
+    /// A folder of the player's copied in as a pack (2026-12-25).
+    Add,
 }
+
+/// The pack being copied in, by name ([`Action::Add`]); one at a time.
+static ADDING: Mutex<Option<String>> = Mutex::new(None);
+/// One was copied: the next paint lists the packs again.
+static ADDED: AtomicBool = AtomicBool::new(false);
 
 /// A pack as the page shows it.
 #[derive(Clone, Debug, Default)]
@@ -153,24 +158,26 @@ fn group(ui: &mut Ui, x: i32, at: &mut i32, w: i32, rows: Vec<(Row<'_>, Ctl<'_>)
 /// The Add-on data group at `at`, `w` wide: the packs' folder, then each
 /// pack with its switch and folder button. `idle`: nothing is running, so
 /// the controls may be used. The Mods page draws it under VISE (2026-12-19).
-pub(super) fn draw_packs(ui: &mut Ui, x: i32, at: &mut i32, w: i32, idle: bool) {
+pub(super) fn draw_packs(ui: &mut Ui, x: i32, at: &mut i32, w: i32, c: &Choices, idle: bool) {
+    if ADDED.swap(false, Ordering::AcqRel) {
+        refresh(c);
+    }
     PACKS.with_borrow(|s| draw(ui, x, at, w, s, idle));
 }
 
 fn draw(ui: &mut Ui, x: i32, at: &mut i32, w: i32, s: &Snapshot, idle: bool) {
-    let open = || Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder);
-    let root = s.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
     let forced = s.forced.map(|sw| mudskipper_core::i18n::format("launcher.mods.forced", &[&sw]));
-    let any_on = s.forced.is_none() && s.packs.iter().any(|p| p.on && !p.refused);
+    let adding = ADDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let browse = Button::secondary(t("launcher.mods.import.folder")).icon(Icon::Folder).enabled(idle && s.root.is_some() && adding.is_none());
     let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
-        Row::new(t("launcher.mods.addons"))
-            .dot(if any_on { Tone::Good } else { Tone::Idle }, false)
-            .text(t("launcher.mods.addons.text"))
-            .note(forced.as_deref().unwrap_or(&root)),
-        Ctl { switch: None, buttons: vec![(open().enabled(idle && s.root.is_some()), Action::OpenRoot)] },
+        Row::new(t("launcher.mods.addons")).text(forced.as_deref().unwrap_or(t("launcher.mods.addons.text"))),
+        Ctl { switch: None, buttons: vec![(browse, Action::Add)] },
     )];
+    if let Some(name) = &adding {
+        rows.push((Row::new(name).dot(Tone::Busy, true).text(t("launcher.mods.addons.adding")), Ctl { switch: None, buttons: vec![] }));
+    }
     // Each pack's words, kept while the rows borrow them.
-    let words: Vec<(String, String, String)> = s
+    let words: Vec<(String, String)> = s
         .packs
         .iter()
         .map(|p| {
@@ -188,12 +195,12 @@ fn draw(ui: &mut Ui, x: i32, at: &mut i32, w: i32, s: &Snapshot, idle: bool) {
             if p.truncated {
                 notes.push(t("launcher.mods.addons.truncated").to_owned());
             }
-            (files, notes.join(" "), p.dir.display().to_string())
+            (files, notes.join(" "))
         })
         .collect();
     let inactive = t("launcher.mods.inactive");
-    for (i, (p, (files, notes, dir))) in s.packs.iter().zip(&words).enumerate() {
-        let mut r = Row::new(&p.name).tag(files, Tone::Idle).text(notes).note(dir);
+    for (i, (p, (files, notes))) in s.packs.iter().zip(&words).enumerate() {
+        let mut r = Row::new(&p.name).tag(files, Tone::Idle).text(notes);
         if p.refused || (p.lost > 0 && p.on) {
             r = r.dot(Tone::Warn, false);
         } else if p.on && s.forced.is_some() {
@@ -203,17 +210,17 @@ fn draw(ui: &mut Ui, x: i32, at: &mut i32, w: i32, s: &Snapshot, idle: bool) {
             r,
             Ctl {
                 switch: Some((p.on, idle && !p.refused, Action::Toggle(i))),
-                buttons: vec![(open().enabled(idle), Action::Open(i))],
+                buttons: vec![],
             },
         ));
     }
-    if s.packs.is_empty() {
+    if s.packs.is_empty() && adding.is_none() {
         rows.push((Row::new(t("launcher.mods.addons.none")).enabled(false), Ctl { switch: None, buttons: vec![] }));
     }
     group(ui, x, at, w, rows);
 }
 
-/// A button of the group: a pack turned on or off, or a folder opened.
+/// A button of the group: a pack turned on or off, or one brought in.
 pub(super) fn act(window: HWND, a: Action) {
     if BUSY.load(Ordering::Acquire) {
         return;
@@ -226,30 +233,79 @@ pub(super) fn act(window: HWND, a: Action) {
 }
 
 fn perform(window: HWND, a: Action) -> Result<()> {
-    let open = |dir: &Path| {
-        if !open_folder(window, dir) {
-            ask::tell(window, folder_box(dir));
-        }
-    };
     match a {
         Action::Toggle(i) => {
             if let Some((dir, on)) = PACKS.with_borrow(|s| s.packs.get(i).map(|p| (p.dir.clone(), p.on))) {
                 packs::set_enabled(&dir, !on)?;
             }
         }
-        Action::Open(i) => {
-            if let Some(dir) = PACKS.with_borrow(|s| s.packs.get(i).map(|p| p.dir.clone())) {
-                open(&dir);
-            }
-        }
-        Action::OpenRoot => {
-            if let Some(root) = PACKS.with_borrow(|s| s.root.clone()) {
-                std::fs::create_dir_all(&root)?;
-                open(&root);
-            }
+        Action::Add => {
+            let Some(from) = pick_folder(window, t("launcher.mods.addons")).map(PathBuf::from) else { return Ok(()) };
+            let Some(root) = PACKS.with_borrow(|s| s.root.clone()) else { return Ok(()) };
+            let name = pack_name(&from, &root)?;
+            *ADDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
+            // (Packs can be gigabytes: copied off the window's thread.)
+            let target = window as usize;
+            std::thread::spawn(move || {
+                let window = target as HWND;
+                let done = bring(&from, &root, &name);
+                *ADDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                ADDED.store(true, Ordering::Release);
+                match done {
+                    Ok(()) => ask::toast(window, Tone::Good, &mudskipper_core::i18n::format("launcher.mods.addons.added", &[&name])),
+                    Err(e) => ask::tell(window, ask::failed(t("launcher.pop.failed.addons"), &e)),
+                }
+                again(window);
+            });
         }
     }
     Ok(())
+}
+
+/// The name `from` gets as a pack under `root`: its own. Refused where there is
+/// one of that name, or where one of the two folders is in the other.
+fn pack_name(from: &Path, root: &Path) -> Result<String> {
+    let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let apart = !lower(from).starts_with(&lower(root)) && !lower(root).starts_with(&lower(from));
+    anyhow::ensure!(!name.is_empty() && apart, "{}", t("launcher.mods.extra_bad"));
+    anyhow::ensure!(!root.join(&name).exists(), "{}", mudskipper_core::i18n::format("launcher.mods.zip.taken", &[&name]));
+    Ok(name)
+}
+
+/// Copies the folder `from` to `root\name`, whole or not at all: into a folder
+/// beside `root` first, then moved. Links are left out, as the engine would.
+fn bring(from: &Path, root: &Path, name: &str) -> Result<()> {
+    let part = root.with_file_name("addons-part").join(name);
+    let _ = std::fs::remove_dir_all(&part);
+    let copied = copy_plain(from, &part).and_then(|files| {
+        anyhow::ensure!(files > 0, "{}", t("launcher.hub.empty_folder"));
+        std::fs::create_dir_all(root)?;
+        Ok(std::fs::rename(&part, root.join(name))?)
+    });
+    let _ = std::fs::remove_dir_all(root.with_file_name("addons-part"));
+    copied
+}
+
+fn copy_plain(from: &Path, to: &Path) -> Result<usize> {
+    use std::os::windows::fs::MetadataExt as _;
+    std::fs::create_dir_all(to)?;
+    let mut files = 0;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if meta.file_attributes() & 0x400 != 0 {
+            continue;
+        }
+        let to = to.join(entry.file_name());
+        if meta.is_dir() {
+            files += copy_plain(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+            files += 1;
+        }
+    }
+    Ok(files)
 }
 
 /// A sample snapshot for the pictures (tests only): 0, no packs; 1, packs
@@ -281,6 +337,26 @@ mod tests {
         assert_eq!(size_text(1), "1 KB");
         assert_eq!(size_text(5 << 20), "5.0 MB");
         assert_eq!(size_text(5_150_000_000), "4.8 GB");
+    }
+
+    /// (2026-12-25) A folder is copied in whole as a pack of its own name, once.
+    #[test]
+    fn a_folder_becomes_a_pack() {
+        let base = tempfile::tempdir().unwrap();
+        let (from, root) = (base.path().join("Car Pack"), base.path().join("home").join("addons"));
+        std::fs::create_dir_all(from.join("data")).unwrap();
+        std::fs::write(from.join("data").join("car.bin"), b"car").unwrap();
+        let name = pack_name(&from, &root).unwrap();
+        assert_eq!(name, "Car Pack");
+        bring(&from, &root, &name).unwrap();
+        assert_eq!(std::fs::read(root.join("Car Pack").join("data").join("car.bin")).unwrap(), b"car");
+        assert_eq!(std::fs::read_dir(root.parent().unwrap()).unwrap().count(), 1, "nothing is left beside the packs");
+        assert_eq!(snapshot(Some(root.clone()), None).packs.len(), 1);
+        assert!(pack_name(&from, &root).is_err(), "there already");
+        assert!(pack_name(&root.join("Car Pack"), &root).is_err() && pack_name(base.path(), &root).is_err(), "one in the other");
+        let empty = base.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(bring(&empty, &root, "empty").is_err() && !root.join("empty").exists());
     }
 
     #[test]
