@@ -86,7 +86,7 @@ pub use crash::{
     report_unhandled, report_unhandled_crashes,
 };
 pub use scrub::folders as crash_report_folders;
-pub use after::call_after;
+pub use after::{AfterStats, after_stats, call_after, freeze_sites};
 pub use console_insn::exchange_code;
 pub use frame_batch_take::enable_frame_batch_take;
 pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, near_data, patch, replace};

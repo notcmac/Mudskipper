@@ -12,7 +12,8 @@
 //! no function's.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, TryLockError};
 
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
@@ -38,14 +39,136 @@ thread_local! {
     static UNDER_WAY: RefCell<Vec<(usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
+// The AMD speed plan's sc-everything-11 (`CMAC_AMD_AFTER_FROZEN`, AMD cards only, off by default;
+// decided in cmac-gpu's `amd_speed::loader_title`, set by [`freeze_sites`] before title code runs):
+// the sites as they stand then, read without `SITES`' lock, and the calls and lock waits counted
+// (`CMAC_AMD_W0_COUNTERS`). With [`MODE`] 0, every other card's and every run's unless asked,
+// `enter` and `leave` take the lock as they always did: one relaxed load more, nothing else.
+
+/// The sites when [`freeze_sites`] ran. Sites are only ever pushed, never changed, so these are
+/// the same as `SITES`' first ones; a site added later is read from `SITES` again.
+static FROZEN: OnceLock<Box<[Site]>> = OnceLock::new();
+/// 0: the old way. [`READ_FROZEN`]: read [`FROZEN`]. [`COUNT`]: count calls and lock waits.
+static MODE: AtomicU8 = AtomicU8::new(0);
+const READ_FROZEN: u8 = 1;
+const COUNT: u8 = 2;
+/// Calls entered, lock waits (the lock held by another thread when asked for) and frozen reads,
+/// counted only with [`COUNT`].
+static CALLS: AtomicU64 = AtomicU64::new(0);
+static LOCK_WAITS: AtomicU64 = AtomicU64::new(0);
+static FROZEN_READS: AtomicU64 = AtomicU64::new(0);
+
+/// The mode for the ways asked for: 0 (the old way) unless one is.
+const fn mode_for(read_frozen: bool, count: bool) -> u8 {
+    (if read_frozen { READ_FROZEN } else { 0 }) | if count { COUNT } else { 0 }
+}
+
+/// Site `index`, the old way: under `SITES`' lock.
+fn site_locked(index: usize) -> Site {
+    SITES.lock().unwrap_or_else(|e| e.into_inner())[index]
+}
+
+/// Site `index` in a mode that is not 0: from [`FROZEN`] if asked and it holds the site, else
+/// under the lock (a wait for it counted with [`COUNT`]).
+fn site_in(mode: u8, index: usize) -> Site {
+    let count = mode & COUNT != 0;
+    if mode & READ_FROZEN != 0
+        && let Some(&site) = FROZEN.get().and_then(|sites| sites.get(index))
+    {
+        if count {
+            FROZEN_READS.fetch_add(1, Ordering::Relaxed);
+        }
+        return site;
+    }
+    if count {
+        match SITES.try_lock() {
+            Ok(sites) => return sites[index],
+            Err(TryLockError::Poisoned(e)) => return e.into_inner()[index],
+            Err(TryLockError::WouldBlock) => {
+                LOCK_WAITS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    site_locked(index)
+}
+
+/// Site `index`, the way [`MODE`] says.
+#[inline]
+fn site(index: usize) -> Site {
+    match MODE.load(Ordering::Relaxed) {
+        0 => site_locked(index),
+        mode => site_in(mode, index),
+    }
+}
+
+/// What [`freeze_sites`] did and what was counted since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AfterStats {
+    /// Sites made so far.
+    pub sites: u64,
+    /// Sites read without the lock (0 unless frozen).
+    pub frozen: u64,
+    /// Calls entered (0 unless counted).
+    pub calls: u64,
+    /// Reads that found the lock held by another thread (0 unless counted).
+    pub lock_waits: u64,
+    /// Reads from the frozen sites (0 unless frozen and counted).
+    pub frozen_reads: u64,
+}
+
+/// The speed plan's sc-everything-11, for cmac-gpu's `amd_speed::loader_title` to ask for (AMD
+/// cards only): with `read_frozen`, the sites made so far are read without the lock from now on;
+/// with `count`, calls and lock waits are counted. Neither asked for: nothing changes. Call once,
+/// after every [`call_after`] of the setup and before title code runs; a later call changes
+/// nothing. Returns the sites frozen (0 without `read_frozen`).
+pub fn freeze_sites(read_frozen: bool, count: bool) -> usize {
+    let mode = mode_for(read_frozen, count);
+    if mode == 0 || MODE.load(Ordering::Relaxed) != 0 {
+        return FROZEN.get().map_or(0, |sites| sites.len());
+    }
+    let frozen = if read_frozen {
+        let sites: Box<[Site]> = SITES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_slice()
+            .into();
+        FROZEN.get_or_init(|| sites).len()
+    } else {
+        0
+    };
+    MODE.store(mode, Ordering::Release);
+    frozen
+}
+
+/// What was frozen and counted; with `take`, the counts start again from 0.
+pub fn after_stats(take: bool) -> AfterStats {
+    let read = |c: &AtomicU64| {
+        if take {
+            c.swap(0, Ordering::Relaxed)
+        } else {
+            c.load(Ordering::Relaxed)
+        }
+    };
+    AfterStats {
+        sites: SITES.lock().unwrap_or_else(|e| e.into_inner()).len() as u64,
+        frozen: FROZEN.get().map_or(0, |sites| sites.len()) as u64,
+        calls: read(&CALLS),
+        lock_waits: read(&LOCK_WAITS),
+        frozen_reads: read(&FROZEN_READS),
+    }
+}
+
 extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
     UNDER_WAY.with_borrow_mut(|calls| calls.push((site, back, first)));
-    SITES.lock().unwrap_or_else(|e| e.into_inner())[site].callee
+    if MODE.load(Ordering::Relaxed) & COUNT != 0 {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+    self::site(site).callee
 }
 
 extern "C" fn leave() -> usize {
     let (site, back, first) = UNDER_WAY.with_borrow_mut(|calls| calls.pop()).expect("a call that was entered");
-    let site = SITES.lock().unwrap_or_else(|e| e.into_inner())[site];
+    let site = self::site(site);
     (site.after)(first, site.cookie);
     back
 }
@@ -180,6 +303,69 @@ mod tests {
     }
 
     fn after(_first: usize, _cookie: usize) {}
+
+    fn same(a: Site, b: Site) -> bool {
+        a.callee == b.callee && a.cookie == b.cookie && std::ptr::fn_addr_eq(a.after, b.after)
+    }
+
+    /// sc-everything-11: unasked (every card but an AMD one with `CMAC_AMD_AFTER_FROZEN` or
+    /// `CMAC_AMD_W0_COUNTERS`), nothing changes; asked, every site reads as it did under the lock,
+    /// a site made after the freeze included. One test: the mode is the process's.
+    #[test]
+    fn frozen_sites_read_as_the_locked_ones_and_unasked_changes_nothing() {
+        assert_eq!(mode_for(false, false), 0, "unasked is the old way");
+        let first = {
+            let mut sites = SITES.lock().unwrap();
+            let first = sites.len();
+            for k in 0..4 {
+                sites.push(Site {
+                    callee: 0x1000 + k,
+                    after,
+                    cookie: k,
+                });
+            }
+            first
+        };
+        assert_eq!(freeze_sites(false, false), 0);
+        assert_eq!(
+            MODE.load(Ordering::Relaxed),
+            0,
+            "unasked, enter and leave take the lock as before"
+        );
+        assert!(FROZEN.get().is_none());
+        assert_eq!(after_stats(false).calls, 0, "nothing counted while unasked");
+
+        assert!(freeze_sites(true, true) >= first + 4);
+        assert_eq!(MODE.load(Ordering::Relaxed), READ_FROZEN | COUNT);
+        let late = {
+            let mut sites = SITES.lock().unwrap();
+            sites.push(Site {
+                callee: 0x2000,
+                after,
+                cookie: 99,
+            });
+            sites.len() - 1
+        };
+        for k in first..first + 4 {
+            assert!(same(site(k), site_locked(k)));
+            assert!(same(site_in(READ_FROZEN, k), site_locked(k)));
+            assert!(same(site_in(COUNT, k), site_locked(k)));
+        }
+        assert!(
+            same(site(late), site_locked(late)),
+            "a site made after the freeze is read under the lock"
+        );
+        assert_eq!(site(late).cookie, 99);
+        let stats = after_stats(true);
+        assert!(stats.frozen_reads >= 4, "the counted mode's frozen reads");
+        assert!(stats.sites > stats.frozen);
+        assert_eq!(
+            freeze_sites(false, true),
+            stats.frozen as usize,
+            "a second freeze changes nothing"
+        );
+        assert_eq!(MODE.load(Ordering::Relaxed), READ_FROZEN | COUNT);
+    }
 
     #[test]
     fn call_after_patches_call_site_to_stub() {
