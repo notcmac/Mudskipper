@@ -7,7 +7,10 @@
 //! - [`value_watch`]: sc-barriers-12, the memory value watcher's met wakes and arm->met time (code 765).
 //! - [`whole_first_fit`]: sc-diagnostics-06, first fit with no chunk counts on streamed geometry's
 //!   buffers committed whole (`CMAC_AMD_WHOLE_FIRST_FIT`, code 766).
+//! - [`card_clock_off`]: sc-barriers-21, the card's clock left out for an optional Potato A/B
+//!   (`CMAC_AMD_CARD_CLOCK_OFF`, code 767).
 
+pub mod card_clock_off;
 pub mod sweep_split;
 pub mod value_watch;
 pub mod whole_first_fit;
