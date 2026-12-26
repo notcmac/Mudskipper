@@ -99,7 +99,8 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // (P11-K1, `CMAC_AMD_GATHER_HOIST`: its branch-handle hook, 2026-12-25; its module line and
         // loop hook lie in the X7 module region and the hoist budget's.)
         // (X15, `CMAC_AMD_DEAD_LDS`: its module line in opt.rs and its hook in shader.rs, 2026-12-25)
-        ("emit/bitcode/opt.rs", 12),
+        // (PO-K8, the atomic merge across lanes: its module line in opt.rs, 2026-12-25)
+        ("emit/bitcode/opt.rs", 13),
         ("emit/shader.rs", 3),
     ] {
         let text = src(name);
