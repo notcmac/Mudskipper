@@ -270,6 +270,8 @@ pub(crate) fn submitted(queue: usize) {
 /// wait for (diagnostics; [`HANDOFFS`] with `CMAC_CARD_TIMES`, without `beside`).
 pub(crate) fn sent(queue: usize, beside: bool) {
     handoff(queue, 1);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::host_sent(queue);
     #[cfg(feature = "diagnostics")]
     {
         count(queue, 1);
@@ -473,6 +475,8 @@ pub(crate) fn write(what: usize) {
 /// A submission to host queue `queue` was sent in one more group
 /// (diagnostics).
 pub(crate) fn marked(queue: usize) {
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::marked(queue);
     #[cfg(feature = "diagnostics")]
     WRITES[8 + queue].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(feature = "diagnostics"))]

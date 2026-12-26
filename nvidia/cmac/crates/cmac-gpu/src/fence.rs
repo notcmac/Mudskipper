@@ -169,7 +169,10 @@ impl Drop for FenceRef {
 /// The title's call: the value.
 extern "system" fn completed(this: This) -> u64 {
     let _zone = cmac_tracy::zone_fine!("fence: completed value");
-    fence(this).value.load(Ordering::Acquire)
+    let now = fence(this).value.load(Ordering::Acquire);
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::polled(this as usize, now);
+    now
 }
 /// The value, for the layer's own looks.
 pub(crate) fn value(this: This) -> u64 {
@@ -205,6 +208,10 @@ impl Fence {
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
     let _zone = cmac_tracy::zone!("fence: SetEventOnCompletion");
     let fence = fence(this);
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::event(this as usize, value, fence.value.load(Ordering::Acquire));
+    }
     if event.is_null() {
         return fence.wait_null_event_with(value, || {
             // With submissions sent to the card and not waited for
@@ -267,6 +274,8 @@ extern "system" fn creation_flags(this: This) -> u32 {
 }
 /// Where the value lives (GPU addresses are CPU addresses).
 extern "system" fn gpu_address(this: This) -> u64 {
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::address(this as usize);
     (&raw const fence(this).value) as u64
 }
 

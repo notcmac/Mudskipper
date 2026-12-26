@@ -10,5 +10,10 @@ pub mod carrier_limit;
 /// queue's wait (black-box 802-804, `amd.copy_signal*`).
 pub mod copy_signal;
 
+/// p11-s1 counter (merged with p11-a1): the title's submission boundaries by cause, the joinable
+/// count J and the fence-reader audit (black-box 805-807, `amd.w0.submit_splits*`,
+/// `amd.w0.fence_readers`).
+pub mod submit_splits;
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}

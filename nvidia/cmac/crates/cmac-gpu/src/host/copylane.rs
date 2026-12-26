@@ -609,6 +609,8 @@ fn latency_payload(w: &LatencyWindow, frames: f64) -> [u64; 4] {
 pub(super) fn window(frames: f64) {
     // (sc-barriers-13's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
     copy_signal::window(frames);
+    // (p11-s1's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::window(frames);
     let placed: [u64; SITES] = std::array::from_fn(|i| PLACED[i].swap(0, Ordering::Relaxed));
     let waited: [u64; SITES] = std::array::from_fn(|i| WAITED[i].swap(0, Ordering::Relaxed));
     let poll: [u64; 4] = std::array::from_fn(|i| POLL[i].swap(0, Ordering::Relaxed));

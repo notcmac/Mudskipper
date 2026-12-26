@@ -446,6 +446,8 @@ impl EarlyGroup<'_> {
         self.order = Some(order);
         send_late(self.host, lists, self.queue.kind, held);
         self.sent = lists.len();
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::early(crate::queues::for_kind(self.queue.kind));
     }
 }
 
@@ -556,6 +558,8 @@ fn submit_now(this: This, host: &crate::host::Host, lists: &[This], sent: usize)
     crate::overlay::pictures::submitted(lists);
     if first < lists.len() {
         let parts = crate::list::detach_parts(&lists[first..]);
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::cut(crate::queues::for_kind(queue(this).kind), parts.len());
         static SEEN: AtomicU64 = AtomicU64::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
             tracing::debug!(
@@ -1220,6 +1224,10 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if !this.is_null() && crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::executed(this as usize, crate::queues::for_kind(queue(this).kind));
+    }
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
@@ -1391,6 +1399,8 @@ fn apply_pix_marker_with(
         return;
     }
     let q = queue(this);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::marker(this as usize, crate::queues::for_kind(q.kind));
     let op = pix_op_from(marker);
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
@@ -1461,6 +1471,11 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if crate::amd_speed::submission::submit_splits::on() {
+        let title = (!this.is_null()).then(|| (this as usize, crate::queues::for_kind(queue(this).kind)));
+        crate::amd_speed::submission::submit_splits::signalled(title, fence as usize, value);
+    }
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
@@ -1504,6 +1519,16 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if !this.is_null() && crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::waited(
+            this as usize,
+            crate::queues::for_kind(queue(this).kind),
+            fence as usize,
+            value,
+            crate::fence::value(fence),
+        );
+    }
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
@@ -1719,6 +1744,8 @@ extern "system" fn present(
     cmac_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::presented();
     // (Behind the rest of a submission whose first lists were sent early.)
     let order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: every queued submission is sent before the present
