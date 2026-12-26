@@ -41,6 +41,17 @@
 //!   one in [`ALLOC_CHECK_EVERY`] is still asked and compared, and the `CMAC_CARD_TIMES` report logs
 //!   "host textures: made N, size from heap H, driver queries Q, mismatches X" and black-box event
 //!   [`EV_ALLOC_SIZE`] (`amd.alloc_size`).
+//! - sc-streaming-28 (2026-12-26): `crate::residency` `set_pageable` casts the host device to
+//!   `ID3D12Device1` for every `SetResidencyPriority` call. With `CMAC_AMD_RESIDENCY_SKIP` on an AMD
+//!   card the first cast is kept (for that device only; another device is cast as before) and used
+//!   after. Off (and on every other card) every call casts, as before. Priorities, and which objects
+//!   get them, do not change, so nothing the card is given changes. The row's optional part (skip
+//!   the call while the budget is 16 GB or more and use under 85%) is NOT built: an object skipped
+//!   while use is low keeps the default priority when use later climbs past 85%, and nothing tags
+//!   it again then, so render targets would page out with streamed textures [read in code]. With
+//!   the counters on, the `CMAC_CARD_TIMES` report logs "residency priority calls N, skipped 0"
+//!   (with failures, casts saved and the calls' time) and black-box event [`EV_RESIDENCY`]
+//!   (`amd.residency`): that time is the most a budget skip could ever save.
 
 use super::w0::Counter;
 
@@ -193,6 +204,7 @@ pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     super::event(EV_OBJECT_BYTES, aux, p);
     overlap_line(frames);
     alloc_line(frames);
+    residency_line(frames);
 }
 
 /// The [`OBJECT_ROW`] row's ms a frame among the report's rows (graphics queue), else 0.
@@ -579,6 +591,107 @@ fn alloc_line(frames: f64) {
     super::event(EV_ALLOC_SIZE, aux, p);
 }
 
+// ---- sc-streaming-28: residency priorities with the device's ID3D12Device1 cast once ----
+
+/// The switch: `crate::residency` `set_pageable` casts the host device to `ID3D12Device1` once and
+/// keeps it (AMD cards only, off by default). Off (and on every other card) it casts every call, as
+/// before. Which objects get which priority does not change.
+pub static RESIDENCY_SKIP: super::Switch = super::Switch::new("CMAC_AMD_RESIDENCY_SKIP");
+
+/// Black-box code `amd.residency`: one per report window, while counting (see
+/// [`residency_event_words`]).
+pub const EV_RESIDENCY: u16 = 837;
+
+static RES_CALLS: Counter = Counter::new();
+static RES_FAILED: Counter = Counter::new();
+static RES_CASTS_SAVED: Counter = Counter::new();
+static RES_US: Counter = Counter::new();
+/// The longest single `SetResidencyPriority` since the last line (µs); written only while counting.
+static RES_LONGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Before a `SetResidencyPriority` call: the clock, only while counting ([`super::w0::on`]).
+#[inline]
+pub fn residency_begin() -> Option<std::time::Instant> {
+    super::w0::on().then(std::time::Instant::now)
+}
+
+/// After it: counted and timed only when [`residency_begin`] read the clock.
+#[inline]
+pub fn residency_done(began: Option<std::time::Instant>, ok: bool) {
+    let Some(at) = began else { return };
+    let us = at.elapsed().as_micros() as u64;
+    RES_CALLS.add_if(true, 1);
+    RES_FAILED.add_if(true, u64::from(!ok));
+    RES_US.add_if(true, us);
+    RES_LONGEST.fetch_max(us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The kept `ID3D12Device1` was used in place of a cast (counting only).
+#[inline]
+pub fn residency_cast_saved() {
+    RES_CASTS_SAVED.add(1);
+}
+
+/// One report window's residency priority calls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResidencyWindow {
+    pub calls: u64,
+    pub failed: u64,
+    /// Casts to `ID3D12Device1` the kept one stood in for.
+    pub casts_saved: u64,
+    pub total_us: u64,
+    pub longest_us: u64,
+    /// Whether the switch is on in this run.
+    pub on: bool,
+}
+
+impl ResidencyWindow {
+    /// The plan row's log line ("residency priority calls N, skipped M"). M is 0: the row's
+    /// optional budget skip is not built (see the module notes).
+    pub fn line(&self, frames: f64) -> String {
+        format!(
+            "residency priority calls {}, skipped 0 (sc-streaming-28, CMAC_AMD_RESIDENCY_SKIP {}; over {:.0} frames; \
+             failed {}, device casts saved {}, {} us in all, longest {} us; the budget skip is not built)",
+            self.calls,
+            if self.on { "on" } else { "off" },
+            frames.max(1.0),
+            self.failed,
+            self.casts_saved,
+            self.total_us,
+            self.longest_us,
+        )
+    }
+}
+
+/// [`EV_RESIDENCY`]'s words: aux = frames (`AUX_FRAMES`, `AUX_SWITCH` when the switch is on);
+/// p0 = calls | failed << 32; p1 = casts saved; p2 = total µs; p3 = longest µs.
+pub fn residency_event_words(w: &ResidencyWindow, frames: f64) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let aux = (frames.max(0.0).round().min(f64::from(mudskipper_blackbox::AUX_FRAMES)) as u16)
+        | if w.on { mudskipper_blackbox::AUX_SWITCH } else { 0 };
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    (aux, [pack_u32x2(c(w.calls), c(w.failed)), w.casts_saved, w.total_us, w.longest_us])
+}
+
+fn residency_take() -> ResidencyWindow {
+    ResidencyWindow {
+        calls: RES_CALLS.take(),
+        failed: RES_FAILED.take(),
+        casts_saved: RES_CASTS_SAVED.take(),
+        total_us: RES_US.take(),
+        longest_us: RES_LONGEST.swap(0, std::sync::atomic::Ordering::Relaxed),
+        on: RESIDENCY_SKIP.on(),
+    }
+}
+
+/// The report's residency line and event ([`card_rows`], which checked the counters).
+fn residency_line(frames: f64) {
+    let w = residency_take();
+    crate::overlay::record::logged("RESIDENCY", w.line(frames));
+    let (aux, p) = residency_event_words(&w, frames);
+    super::event(EV_RESIDENCY, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +737,38 @@ mod tests {
         PLACED.with(|p| p.set((t as usize, 8192)));
         assert_eq!(alloc_size_if(true, false, other, || 9), 9);
         assert_eq!(PLACED.with(std::cell::Cell::get), (0, 0));
+    }
+
+    /// sc-streaming-28 off (another card, or the counters not asked for): no clock, no count, no
+    /// line or event; the switch is off, so every call casts as before.
+    #[test]
+    fn residency_off_path_times_and_counts_nothing() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_RESIDENCY_SKIP and CMAC_AMD_W0_COUNTERS are not set in tests.)
+                assert!(!RESIDENCY_SKIP.on());
+                let began = residency_begin();
+                assert!(began.is_none());
+                residency_done(began, false);
+                residency_cast_saved();
+                assert_eq!(RES_CALLS.get() + RES_FAILED.get() + RES_CASTS_SAVED.get() + RES_US.get(), 0);
+                assert_eq!(RES_LONGEST.load(std::sync::atomic::Ordering::Relaxed), 0);
+            });
+        }
+        assert!(!super::super::on_for(true, false));
+    }
+
+    #[test]
+    fn residency_window_line_and_words() {
+        let w = ResidencyWindow { calls: 40, failed: 1, casts_saved: 39, total_us: 800, longest_us: 90, on: true };
+        assert!(w.line(300.0).starts_with("residency priority calls 40, skipped 0 (sc-streaming-28"));
+        assert!(w.line(300.0).contains("device casts saved 39"));
+        let (aux, p) = residency_event_words(&w, 300.0);
+        assert_eq!(aux, 300 | mudskipper_blackbox::AUX_SWITCH);
+        assert_eq!(p, [mudskipper_blackbox::payload::pack_u32x2(40, 1), 39, 800, 90]);
+        let off = ResidencyWindow { on: false, casts_saved: 0, ..w };
+        assert!(off.line(1.0).contains("CMAC_AMD_RESIDENCY_SKIP off"));
+        assert_eq!(residency_event_words(&off, 2.0).0, 2);
     }
 
     #[test]
