@@ -7,7 +7,10 @@
 //! - sc-barriers-20's shader cache entries found damaged (`amd.cache_nosync` aux 2);
 //! - sc-barriers-18's game saves that failed (`game.save_submit` aux bit 1);
 //! - sc-everything-14's core meter verdict, P cores over 90 % while E cores are under 40 %
-//!   (`amd.core_meter_verdict`; info: it measures, it changes nothing).
+//!   (`amd.core_meter_verdict`; info: it measures, it changes nothing);
+//! - the start-up guard's waits for a title frame heap not set up yet (`amd.frameheap_uninit_wait`,
+//!   spare 939, AMD only): info when every wait was served, a warning when one went to the title's
+//!   own path (no room, or not set up within 2 s).
 //!
 //! Nothing recorded (every switch off, any other card): no verdict.
 
@@ -112,6 +115,39 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         v.key = "speed:speed_plan:save_failed".into();
         out.push(v);
     }
+    // The start-up guard (spare 939): title threads that asked a frame heap before it was set up.
+    let waits: Vec<&EventRec> = view.events_of(EventKind::FrameheapUninitWait).collect();
+    if let (Some(a), Some(b)) = (waits.first(), waits.last()) {
+        let outcome = |n: u16| waits.iter().filter(|e| e.aux & 3 == n).count();
+        let (served, no_room, timed_out) = (outcome(1), outcome(2), outcome(3));
+        let longest_ms = waits.iter().map(|e| e.p[1]).max().unwrap_or(0) as f64 / 1000.0;
+        let severity = if timed_out + no_room > 0 { Severity::Warning } else { Severity::Info };
+        let mut v = Verdict::new(
+            severity,
+            format!("frameheap_uninit_wait: {} waits for a title frame heap not set up yet, longest {longest_ms:.1} ms", waits.len()),
+        );
+        let mut heaps: Vec<u16> = waits.iter().map(|e| (e.aux >> 3) & 0xff).collect();
+        heaps.sort_unstable();
+        heaps.dedup();
+        v.what = format!(
+            "{served} served after the set-up, {no_room} set up but without room, {timed_out} not set up within 2 s; heaps {heaps:?}; \
+             first caller title+{:#x}",
+            a.p[3]
+        );
+        v.cause = "a title thread asked its frame heap for room before the title's init ran (the start-up race of \
+                   crash-xkw: without the wait, the title's own assert at +0x31f50 ends the run); CMAC_AMD_FRAMEHEAP_WAIT \
+                   held it until the heap was set up"
+            .into();
+        v.confidence = 0.9;
+        v.frames = (u64::from(a.frame), u64::from(b.frame));
+        v.us = (a.us, b.us);
+        v.events = waits.iter().map(|e| e.id).take(8).collect();
+        if timed_out + no_room > 0 {
+            v.next.push("a wait that did not serve went to the title's own path: read the log's frameheap_uninit_wait line".into());
+        }
+        v.key = "speed:speed_plan:frameheap_wait".into();
+        out.push(v);
+    }
     // sc-everything-14: the core meter's verdict.
     if let Some(e) = view.events_of(EventKind::RegistryCoreMeterVerdict).last() {
         let mut v = Verdict::new(
@@ -193,5 +229,29 @@ mod tests {
         assert!(v[3].what.starts_with("1 of 2 recorded saves failed"), "{}", v[3].what);
         assert_eq!(v[4].severity, Severity::Info);
         assert!(v[4].title.contains("9 of 120 seconds"), "{}", v[4].title);
+    }
+
+    #[test]
+    fn frame_heap_waits_are_counted_and_a_timeout_warns() {
+        // aux: outcome | from the top << 2 | heap << 3.
+        let served = [
+            rec(1, EventKind::FrameheapUninitWait, 1 | 4 | (1 << 3), [0x7fc, 1500, 0, 0x4e3_19db]),
+            rec(2, EventKind::FrameheapUninitWait, 1 | (2 << 3), [0x100, 4200, 0, 0x4e3_19db]),
+        ];
+        let v = run(&served);
+        let w = v.iter().find(|v| v.key == "speed:speed_plan:frameheap_wait").expect("the guard's verdict");
+        assert_eq!(w.severity, Severity::Info);
+        assert!(w.title.starts_with("frameheap_uninit_wait: 2 waits"), "{}", w.title);
+        assert!(w.title.ends_with("longest 4.2 ms"), "{}", w.title);
+        assert!(w.what.starts_with("2 served after the set-up, 0 set up but without room, 0 not set up"), "{}", w.what);
+        assert!(w.what.contains("heaps [1, 2]") && w.what.contains("title+0x4e319db"), "{}", w.what);
+        assert!(v[0].what.contains("amd.frameheap_uninit_wait 2"), "{}", v[0].what);
+
+        let timed_out = [rec(1, EventKind::FrameheapUninitWait, 3 | (1 << 3), [0x7fc, 2_000_100, 0, 0])];
+        let v = run(&timed_out);
+        let w = v.iter().find(|v| v.key == "speed:speed_plan:frameheap_wait").unwrap();
+        assert_eq!(w.severity, Severity::Warning);
+        assert!(w.what.contains("1 not set up within 2 s"), "{}", w.what);
+        assert_eq!(w.next.len(), 1);
     }
 }

@@ -121,15 +121,90 @@ const KNOWN_ENDS: &[KnownEnd] = &[
 /// build); `None` for another module, another build, or a place not in
 /// [`KNOWN_ENDS`]. (Allocates nothing: the exception path asks.)
 pub(crate) fn known_end(image: &str, rva: usize) -> Option<&'static KnownEnd> {
-    let (name, build) = image.split_at_checked("cmac-image-".len())?;
-    let (build, extension) = build.split_at_checked(BUILD_1_0_2_1.len())?;
-    if !(name.eq_ignore_ascii_case("cmac-image-")
-        && build.eq_ignore_ascii_case(BUILD_1_0_2_1)
-        && extension.eq_ignore_ascii_case(".dll"))
-    {
+    if !is_build_1_0_2_1(image) {
         return None;
     }
     KNOWN_ENDS.iter().find(|end| end.rvas.contains(&rva))
+}
+
+/// Whether `image` is the title's copy of 1.0.2.1 (`cmac-image-<hash>.dll`, any case).
+fn is_build_1_0_2_1(image: &str) -> bool {
+    let Some((name, build)) = image.split_at_checked("cmac-image-".len()) else {
+        return false;
+    };
+    let Some((build, extension)) = build.split_at_checked(BUILD_1_0_2_1.len()) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("cmac-image-")
+        && build.eq_ignore_ascii_case(BUILD_1_0_2_1)
+        && extension.eq_ignore_ascii_case(".dll")
+}
+
+/// What a crash report knows of a fault, for [`known_title_fault`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FaultFacts {
+    /// The exception code.
+    pub code: u32,
+    /// The register r14 at the fault.
+    pub r14: u64,
+    /// An access violation's kind (0 read, 1 write, 8 execute) and address.
+    pub access: Option<(usize, usize)>,
+    /// Frame #1's offset, when it is in the same image as the fault.
+    pub caller_rva: Option<usize>,
+}
+
+/// 2026-12-26 (the AMD speed plan's flights): a fault of the title whose cause was read from its
+/// code and dumps, and that no switch makes (`research/speed-plan/exec/crash-xkw.md`,
+/// `crash-w0pf.md`). Not a user-facing end ([`KnownEnd`]): it tags the report, so a crash there
+/// is not blamed on a switch.
+pub(crate) struct KnownFault {
+    pub rva: usize,
+    pub code: u32,
+    /// The words the fault must show besides its address and code.
+    pub shows: fn(&FaultFacts) -> bool,
+    pub tag: &'static str,
+    pub cause: &'static str,
+}
+
+/// The frame heap's own `int3` with its state word 0 (r14): the heap not set up yet.
+fn frame_heap_unset(facts: &FaultFacts) -> bool {
+    facts.r14 == 0
+}
+
+/// A write to address 0 from the pool walk's call (+0x15811fb, returning to +0x1581200).
+fn pool_walk_null_write(facts: &FaultFacts) -> bool {
+    facts.access == Some((1, 0)) && facts.caller_rva == Some(0x158_1200)
+}
+
+/// The known title faults of 1.0.2.1.
+const KNOWN_FAULTS: &[KnownFault] = &[
+    KnownFault {
+        rva: 0x3_1f50,
+        code: 0x8000_0003,
+        shows: frame_heap_unset,
+        tag: "title frame heap used before set up",
+        cause: "a title thread asked frame heap (r12) for room before the title's init and first frame-ring turn ran \
+                (state word r14 = 0); its allocator breaks on its own assert (a start-up race, about 1 run in 200)",
+    },
+    KnownFault {
+        rva: 0x43_b750,
+        code: 0xc000_0005,
+        shows: pool_walk_null_write,
+        tag: "title null write in its pool walk",
+        cause: "the title's byte setter wrote through a null pointer of a live pool slot (+0xc38), called from \
+                +0x15811fb; seen 0.3-0.8 s after the pass-2 setup teleport (about 2 % of full-track flights)",
+    },
+];
+
+/// The known title fault at `rva` in the image named `image` that shows `facts`; `None` for another
+/// module, another build, or another fault. (Allocates nothing: the exception path asks.)
+pub(crate) fn known_title_fault(image: &str, rva: usize, facts: &FaultFacts) -> Option<&'static KnownFault> {
+    if !is_build_1_0_2_1(image) {
+        return None;
+    }
+    KNOWN_FAULTS
+        .iter()
+        .find(|fault| fault.rva == rva && fault.code == facts.code && (fault.shows)(facts))
 }
 
 #[cfg(test)]
@@ -211,5 +286,38 @@ mod tests {
             known, documented,
             "an address is in KNOWN_ENDS or in docs/troubleshooting-and-crashes.md (section 3) but not in both"
         );
+    }
+
+    /// The frame heap's assert is known only with its state word 0, in this build's image.
+    #[test]
+    fn the_frame_heap_assert_is_known_with_r14_zero() {
+        let facts = FaultFacts { code: 0x8000_0003, r14: 0, ..Default::default() };
+        let fault = known_title_fault(IMAGE, 0x31f50, &facts).expect("the frame heap's assert");
+        assert!(fault.tag.contains("frame heap"));
+        assert!(known_title_fault("CMAC-IMAGE-B99F876B74D4A77F.DLL", 0x31f50, &facts).is_some());
+        // A heap that was set up and is full is another story.
+        assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { r14: 0x8000_0000_0000_0100, ..facts }).is_none());
+        // Another code, place, module or build.
+        assert!(known_title_fault(IMAGE, 0x31f50, &FaultFacts { code: 0xc000_0005, ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x31f51, &facts).is_none());
+        assert!(known_title_fault("cmac.exe", 0x31f50, &facts).is_none());
+        assert!(known_title_fault("cmac-image-0000000000000000.dll", 0x31f50, &facts).is_none());
+    }
+
+    /// The null write is known only as a write to 0 from the pool walk's call.
+    #[test]
+    fn the_pool_walk_null_write_is_known_from_its_caller() {
+        let facts =
+            FaultFacts { code: 0xc000_0005, r14: 0x9_0738_6580, access: Some((1, 0)), caller_rva: Some(0x158_1200) };
+        let fault = known_title_fault(IMAGE, 0x43b750, &facts).expect("the pool walk's null write");
+        assert!(fault.cause.contains("pass-2"));
+        // The byte setter has other callers, and a read or a write elsewhere is not this one.
+        assert!(known_title_fault(IMAGE, 0x43b750, &FaultFacts { caller_rva: Some(0x1d0_ec29), ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x43b750, &FaultFacts { caller_rva: None, ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x43b750, &FaultFacts { access: Some((0, 0)), ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x43b750, &FaultFacts { access: Some((1, 8)), ..facts }).is_none());
+        assert!(known_title_fault(IMAGE, 0x43b750, &FaultFacts { code: 0x8000_0003, ..facts }).is_none());
+        // Neither fault is a known end: the troubleshooting page's table stays as it is.
+        assert!(known_end(IMAGE, 0x43b750).is_none() && known_end(IMAGE, 0x31f50).is_none());
     }
 }

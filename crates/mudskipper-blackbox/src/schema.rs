@@ -813,8 +813,8 @@ pub mod reserved_events {
     /// and the registry names them in [`super::EventKind`] at the end (named at
     /// the hook pass, 2026-12-26: every code a lane used, 704-978). The
     /// registry's spares are given out on request: 712-713 the registry's own,
-    /// 714 pieces-host, 715-719 and 737 mips; 738-739, 758-759 and 933-939 are
-    /// still free.
+    /// 714 pieces-host, 715-719 and 737 mips, 939 the frame heap start-up guard
+    /// (2026-12-26); 738-739, 758-759 and 933-938 are still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -5344,6 +5344,13 @@ event_kinds! {
     /// while it fires). `aux` 1; seconds fired in the window, seconds in the window, fired in the
     /// run, measured in the run.
     RegistryCoreMeterVerdict = 978, "amd.core_meter_verdict", ["fired_window", "window", "fired_run", "run"];
+    /// Speed plan registry spare 939 for the start-up guard (`CMAC_AMD_FRAMEHEAP_WAIT`, on unless
+    /// `0`, AMD only; the app's `spinfix::frameheap_no_room`): a title thread asked a frame heap for
+    /// room before the title set it up (base and state word 0) and waited. Every wait: `aux` the
+    /// outcome (bits 0-1: 1 served after the set-up, 2 set up but no room, 3 not set up within 2 s,
+    /// the title's own path), from the top (bit 2), the heap (bits 3-10); the size asked in bytes,
+    /// µs waited, `pack_u32x2(thread id, frame)`, the caller's offset in the title (0 not found).
+    FrameheapUninitWait = 939, "amd.frameheap_uninit_wait", ["size", "us_waited", "thread_frame", "caller"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -5533,24 +5540,24 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (127: the lanes'
-    /// 120 and the 7 spares given to mips and pieces-host).
+    /// range, names its first word, and every code a lane records has a name (128: the lanes'
+    /// 120, the 7 spares given to mips and pieces-host, and 939 the frame heap guard).
     #[test]
     fn speed_plan_kinds_are_named_in_their_ranges() {
         use reserved_events::speed_plan_lane;
         let named: Vec<EventKind> =
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
-        assert_eq!(named.len(), 127);
+        assert_eq!(named.len(), 128);
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
             assert!(!k.fields()[0].is_empty(), "{k:?}");
         }
-        for code in [714, 715, 716, 717, 718, 719, 737] {
+        for code in [714, 715, 716, 717, 718, 719, 737, 939] {
             assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
             assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
         }
-        for code in [738, 739, 758, 759, 933, 939] {
+        for code in [738, 739, 758, 759, 933, 938] {
             assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
         }
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));

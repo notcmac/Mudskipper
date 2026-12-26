@@ -83,7 +83,7 @@ mod windows;
 
 pub use crash::{
     crash_report_build, locate, log_crash, log_crashes_to, note_title_output, report_crashes,
-    report_unhandled, report_unhandled_crashes,
+    report_unhandled, report_unhandled_crashes, tag_known_title_faults,
 };
 pub use scrub::folders as crash_report_folders;
 pub use after::{AfterStats, after_stats, call_after, freeze_sites};
