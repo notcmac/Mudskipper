@@ -23,6 +23,11 @@
 //!   (the game writes it a minute in as today); words: ms the launcher took, outcome (0 none
 //!   missing, 1 written, 2 failed, 3 no word), 0, 0. The launcher's half is
 //!   `apps/mudskipper/src/launcher/cmac/bb_report.rs`.
+//! - 746 `game.save_submit` (sc-barriers-18): one game save, written on the save worker
+//!   (`CMAC_AMD_SAVE_ASYNC`) or in the title's call (timed under `CMAC_AMD_W0_COUNTERS`). See
+//!   [`GameSave::words`]. The worker is `cmac-hle` `modules/xgamesave/save_async.rs`.
+//! - 747 `game.save_wait` (sc-barriers-18): the title waited for queued saves (aux 0 another save
+//!   operation, 1 the ending; words µs waited, saves queued, 0, 0). Recorded by `save_async.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -303,6 +308,94 @@ pub(crate) fn report_plan(said: Option<&str>) -> ReportPlan {
     }
 }
 
+/// sc-barriers-18: a game save's update (`XGameSaveSubmitUpdateAsync`) is written on a save
+/// worker of ours instead of inside the title's call; the call stays pending until it is
+/// written (`cmac-hle` `modules/xgamesave/save_async.rs`). The plan's proposed switch, with the
+/// plan's prefix.
+pub const SAVE_ASYNC: &str = "CMAC_AMD_SAVE_ASYNC";
+
+/// `game.save_submit` (sc-barriers-18).
+pub const SAVE_SUBMIT_CODE: u16 = 746;
+
+static ASYNC_SAVE: Switch = Switch::new(SAVE_ASYNC);
+
+/// Whether game saves are written off the title's thread (sc-barriers-18): an AMD card and
+/// `CMAC_AMD_SAVE_ASYNC` set. Off by default and on every other card.
+pub fn save_async() -> bool {
+    ASYNC_SAVE.on()
+}
+
+/// Whether a game save is timed and recorded (event 746 and its line): the async save, or today's
+/// save under `CMAC_AMD_W0_COUNTERS`. Both are AMD only; otherwise nothing is timed.
+pub fn save_timed(asynchronous: bool) -> bool {
+    asynchronous || w0::on()
+}
+
+/// One game save's figures (sc-barriers-18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameSave {
+    /// Written on the save worker (the switch on), else inside the title's call.
+    pub asynchronous: bool,
+    /// The save failed (its HRESULT is negative).
+    pub failed: bool,
+    /// How long the title's call took: the copy and the queueing when asynchronous, the whole
+    /// write when not.
+    pub caller: Duration,
+    /// How long the write took (the lock wait included).
+    pub write: Duration,
+    /// Bytes of blob data the update brings.
+    pub bytes: u64,
+    /// The title's thread (Windows thread id) and the thread that wrote it.
+    pub caller_thread: u32,
+    pub writer_thread: u32,
+    /// Asynchronous saves still queued ahead of this one when it was queued.
+    pub ahead: u32,
+}
+
+impl GameSave {
+    /// The black-box event's aux and words: aux bit 0 async, bit 1 failed, bits 2-14 saves
+    /// queued ahead (at most 8191); words µs of the title's call, µs of the write, bytes,
+    /// `pack_u32x2(title's thread, writer's thread)`.
+    pub fn words(&self) -> (u16, [u64; 4]) {
+        let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+        let ahead = self.ahead.min(0x1fff) as u16;
+        let aux = u16::from(self.asynchronous) | u16::from(self.failed) << 1 | ahead << 2;
+        let threads = mudskipper_blackbox::payload::pack_u32x2(u64::from(self.caller_thread), u64::from(self.writer_thread));
+        (aux, [us(self.caller), us(self.write), self.bytes, threads])
+    }
+
+    /// The log line the plan row names: "game save: ms, thread T, async yes/no".
+    pub fn line(&self) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let failed = if self.failed { ", failed" } else { "" };
+        if self.asynchronous {
+            format!(
+                "game save: {:.2} ms in the title's call, written in {:.2} ms, thread {} (written on {}), async yes, {} bytes, {} ahead{failed}",
+                ms(self.caller),
+                ms(self.write),
+                self.caller_thread,
+                self.writer_thread,
+                self.bytes,
+                self.ahead
+            )
+        } else {
+            format!(
+                "game save: {:.2} ms, thread {}, async no, {} bytes{failed}",
+                ms(self.caller),
+                self.caller_thread,
+                self.bytes
+            )
+        }
+    }
+}
+
+/// Records one game save (event 746 and its line). Call it only where [`save_timed`] said yes.
+pub fn note_game_save(save: &GameSave) {
+    let (aux, p) = save.words();
+    super::event(SAVE_SUBMIT_CODE, aux, p);
+    tracing::info!("{}", save.line());
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -410,6 +503,46 @@ mod tests {
         assert_eq!(report_plan(Some("failed,12")).words, [12, 2, 0, 0]);
         assert_eq!(report_plan(None).words, [0, 3, 0, 0]);
         assert!(super::super::plan_code(REPORT_MISSING_CODE));
+    }
+
+    #[test]
+    fn save_async_is_off_on_other_cards_and_unset() {
+        assert!(!super::super::test_card(false, save_async));
+        if std::env::var_os(SAVE_ASYNC).is_none() {
+            assert!(!super::super::test_card(true, save_async));
+        }
+        if std::env::var_os(w0::SWITCH).is_none() {
+            assert!(!save_timed(false), "off: today's save is not even timed");
+        }
+        assert!(save_timed(true));
+    }
+
+    #[test]
+    fn game_save_words_and_line() {
+        let s = GameSave {
+            asynchronous: true,
+            failed: false,
+            caller: Duration::from_micros(250),
+            write: Duration::from_micros(18_000),
+            bytes: 4096,
+            caller_thread: 7,
+            writer_thread: 9,
+            ahead: 2,
+        };
+        let (aux, p) = s.words();
+        assert_eq!(aux, 1 | 2 << 2);
+        assert_eq!(p[..3], [250, 18_000, 4096]);
+        assert_eq!(mudskipper_blackbox::payload::unpack_u32x2(p[3]), [7, 9]);
+        assert_eq!(
+            s.line(),
+            "game save: 0.25 ms in the title's call, written in 18.00 ms, thread 7 (written on 9), async yes, 4096 bytes, 2 ahead"
+        );
+        let sync = GameSave { asynchronous: false, failed: true, caller: Duration::from_millis(18), writer_thread: 7, ahead: 0, ..s };
+        assert_eq!(sync.words().0, 2);
+        assert_eq!(sync.line(), "game save: 18.00 ms, thread 7, async no, 4096 bytes, failed");
+        let many = GameSave { ahead: 100_000, ..s };
+        assert_eq!(many.words().0 >> 2, 0x1fff);
+        assert!(super::super::plan_code(SAVE_SUBMIT_CODE));
     }
 
     #[test]
