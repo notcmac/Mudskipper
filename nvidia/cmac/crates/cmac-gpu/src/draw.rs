@@ -8637,6 +8637,9 @@ impl State {
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: shader reads noted while the
+        // tables are built are this stage's program's.)
+        let _twin_stage = crate::twinreaders::on().then(|| crate::twinreaders::stage(self.pipeline, t, compute));
         let Some(heap) = (match self.heaps[0] {
             0 => None,
             h => Some(crate::descriptor::heap(h as This)),

@@ -18145,6 +18145,11 @@ impl HostList {
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn uses(&self, resource: crate::object::This, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> bool {
         copy.note_drawn();
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
+        // twin was copied out into it. One byte load with the switch off.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::used(copy.texture.as_raw() as usize, wanted);
+        }
         // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: a use that writes the texture makes a stencil twin of
         // it dirty; ahead of the short way out below. One load with no twin marked.)
         if wanted & WRITE_STATES != 0 {
@@ -18536,6 +18541,11 @@ impl HostList {
         // stencil twin's bytes read back; none where the pass draws them, which fills no buffer.)
         if crate::cutdiag::on() {
             crate::cutdiag::twins::copied(self, depth, twin, colour, false, !drawn);
+        }
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: the copy out, after which the
+        // depth texture's uses are counted.)
+        if !colour && crate::twinreaders::on() {
+            crate::twinreaders::out(depth, twin);
         }
         if !drawn {
             self.own_use(&twin.colour, UNORDERED_ACCESS);
@@ -22238,6 +22248,7 @@ impl Meter {
         crate::tune::siblings::frame(interval);
         crate::rtstate::frame();
         crate::cutdiag::frame();
+        crate::twinreaders::frame();
         crate::twinfast::frame();
         crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
@@ -22600,6 +22611,7 @@ impl Meter {
             crate::rtstate::report();
             crate::cutdiag::report();
             crate::twinfast::report();
+            crate::twinreaders::report();
             crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)

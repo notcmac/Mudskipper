@@ -104,6 +104,8 @@ pub mod heapfeed;
 mod lmbsmall;
 mod twingate;
 mod twinfast;
+// PO-M1 of the cut plan (2026-12-25): `CMAC_TWIN_READERS`, a measurement, AMD cards.
+mod twinreaders;
 /// X9 of the cut plan: three barrier cuts on AMD cards, each off unless asked (2026-12-25).
 mod barriercut;
 /// What ends the host's render passes, counted.
