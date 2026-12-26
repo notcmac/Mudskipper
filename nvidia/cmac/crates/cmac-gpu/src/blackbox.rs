@@ -111,9 +111,13 @@ pub fn start(info: &RunInfo<'_>) {
             }
             bb::on_tick(Box::new(tick));
             // The online detectors (verdicts while the run goes on).
+            crate::amd_speed::registry::before_online_detectors(); // sc-diagnostics-05: off = today's pass
             mudskipper_blackbox::detect::install_online();
-            // A killed run's report, written a minute in.
-            report_missing_later();
+            // A killed run's report, written a minute in (sc-streaming-25: by the launcher before the
+            // start instead, on AMD with CMAC_AMD_BB_REPORT_AT_START; `cache_async::launcher_wrote_report`).
+            if !crate::amd_speed::cache_async::launcher_wrote_report() {
+                report_missing_later();
+            }
             tracing::info!(path = %path.display(), switches = switches.len(), "black box: session file {}", path.display());
         }
         Ok(None) => {}
@@ -132,6 +136,7 @@ pub fn stop() {
         tracing::info!("{line} (stopping)");
     }
     shader_census("the run's end");
+    crate::amd_speed::registry::before_bb_stop(); // sc-diagnostics-08: off = today's exit
     bb::stop();
     match mudskipper_blackbox::report::write_latest() {
         Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: report {}", page.display()),
@@ -436,6 +441,7 @@ pub(crate) fn shader_census(when: &str) {
 /// `shader.wave32_retry` says whether it is armed (on an AMD card only; nothing on NVIDIA).
 pub(crate) fn wave32_retry_start(is_amd: bool) {
     cmac_shader::emit::set_wave32_retry_note(wave32_retry);
+    crate::amd_speed::translator_pipeline::start(is_amd); // sc-gpu-23: skips + timed second tries -> log + event 704
     if !is_amd {
         return;
     }
@@ -1676,6 +1682,7 @@ fn status_line() -> Option<String> {
 /// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
 fn tick(t: &bb::Tick<'_>) {
     shape::tick();
+    crate::amd_speed::registry::online_tick(t.now_us); // sc-diagnostics-05: event 974 + line once a minute while timed
     // (The streaming's minute and ten-second events, 898/903/480, AMD only.)
     storage::tick(t.now_us);
     static SAID_AT: AtomicU64 = AtomicU64::new(0);
