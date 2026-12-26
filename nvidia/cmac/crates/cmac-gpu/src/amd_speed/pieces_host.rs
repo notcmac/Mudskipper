@@ -13,8 +13,11 @@
 //!   preparing (`CMAC_AMD_TILES_FIRST`, code 768).
 //! - [`warp_passes_late`]: sc-diagnostics-07, the native camera-warp passes made after the world
 //!   shows, off the title's hold, with Frame Warp off (`CMAC_AMD_WARP_PASSES_LATE`, code 769).
+//! - [`make_unlocked`]: sc-streaming-06, a new large geometry buffer made with the pieces' lock let
+//!   go, and one spare made ahead on a worker (`CMAC_AMD_PIECES_MAKE_UNLOCKED`, code 770).
 
 pub mod card_clock_off;
+pub mod make_unlocked;
 pub mod sweep_split;
 pub mod tiles_first;
 pub mod value_watch;
