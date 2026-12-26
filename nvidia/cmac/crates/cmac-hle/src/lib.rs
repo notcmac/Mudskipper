@@ -112,6 +112,7 @@ pub use cmac_gpu::bvh;
 /// Frames begun so far, for the hang dumps (`cmac_loader::watch_for_hangs`).
 pub use cmac_gpu::frame::current as frames_begun;
 pub use cmac_gpu::cardmem;
+pub use cmac_gpu::finer;
 // For the app's recording threads (`CMAC_SMALL_CPU`, 2026-12-06, the master
 // plan's S3.4): the app reaches cmac-gpu only through this crate.
 pub use cmac_gpu::smallcpu;

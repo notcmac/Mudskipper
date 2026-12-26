@@ -431,6 +431,8 @@ pub fn run(
     }
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
+    crate::hooks::textures_at_speed(&hash, image.base());
+    crate::hooks::textures_for_screen(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());

@@ -180,6 +180,8 @@ pub mod dxgi;
 pub mod fence;
 pub mod frame;
 mod finals;
+// Streamed textures as sharp as their distance asks, at speed and under an upscaler (2026-12-26).
+pub mod finer;
 pub mod cardzones;
 // What the card did in each of the title's frames, for our own low latency wait (after COROQ 1.4.2; 2026-12-24).
 mod cardpace;

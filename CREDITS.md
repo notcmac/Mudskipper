@@ -491,3 +491,8 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 - Darner as above (`5353ce58`), `crates/darner-gpu/src/mips.rs` and `shadow.rs`: cards of 6 and 8 GB keep fewer unused texture levels and fewer buffer copies. In `cmac-gpu/src/mips.rs` (`kept_limit`) and `shadow.rs` (`small_card_most`).
 - [VCRR](https://github.com/sh4rron/vcrr) by sh4rron: the idea of few choices filled in from the card, with a star at what suits it, on the Settings page (2026-12-25). No code was taken.
 - PengVIn: the idea of saying beside each setting what it costs, and plain preset names, on the Settings page (2026-12-25). No code was taken.
+
+## Textures at speed, the launcher's opening and the game's loading picture · 2026-12-26
+
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 by yotikz_0 and its contributors (`743854c`, GPL-3.0-or-later), `crates/yotikz-gpu/src/cardmem.rs`: textures keep the detail their distance asks for while the player drives fast. In `nvidia/cmac/crates/cmac-gpu/src/finer.rs`, `cmac-game/src/hooks.rs` and `apps/cmac/src/hooks.rs` (`CMAC_TEXTURES_AT_SPEED`). Ours: the title's own rule holds while its streaming pool refuses loads.
+- [Darner](https://github.com/tyr0nsur/Darner) by tyr0nsur and its contributors (`b71ed859`, GPL-3.0-or-later), `native/crates/darner-pc/src/engine/finer.rs`: texture levels loaded for the size the picture is shown at. In the same files (`CMAC_TEXTURES_FOR_SCREEN`, off unless asked for).

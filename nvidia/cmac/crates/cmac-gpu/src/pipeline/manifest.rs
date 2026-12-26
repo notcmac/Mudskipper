@@ -565,7 +565,8 @@ const RUNTIME_ONLY_STREAM081: [&str; 12] = ["CMAC_FED_DIRECT", "CMAC_RT_TRANSIEN
 /// `crate::cardmem` `lower_frames`, vodka 82200c5 and larp-more-better v0.8.1): which levels of a read
 /// are detiled, and how many calm frames the streaming pressure waits. Bytes of textures and a count of
 /// frames, no shader and nothing a pipeline is described by. Kept apart so the other lists merge as they are.
-const RUNTIME_ONLY_TEX_DETAIL: [&str; 2] = ["CMAC_FULL_READ_REPAIR", "CMAC_STREAM_PRESSURE_CALM"];
+/// (And which levels are asked for at speed and under an upscaler, `crate::finer`, 2026-12-26.)
+const RUNTIME_ONLY_TEX_DETAIL: [&str; 4] = ["CMAC_FULL_READ_REPAIR", "CMAC_STREAM_PRESSURE_CALM", "CMAC_TEXTURES_AT_SPEED", "CMAC_TEXTURES_FOR_SCREEN"];
 /// Nor do vodka 0.8.1's CPU hot-path switches (2026-12-20): how a recorder keeps its transient
 /// tables (bd4b7c7's `LARP_COMPACT_TRANSIENT_CACHE`, runtime-only there too), never a pipeline.
 const RUNTIME_ONLY_CPU081: [&str; 1] = ["CMAC_COMPACT_TRANSIENT_CACHE"];

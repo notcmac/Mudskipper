@@ -670,6 +670,31 @@ pub struct MipCounts {
     pub motion: usize,
 }
 
+/// The title's rule for streamed textures while the player drives fast
+/// (`apps/cmac` `hooks.rs` `band_at_speed`). From Yotikz 4.3
+/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later), 2026-12-26.
+#[derive(Debug, Clone, Copy)]
+pub struct SpeedRule {
+    /// `tex_stream_band_motion_demote_q(new, old, entity) -> band` (cl, dl,
+    /// r8; the band in eax): every request path gives it the band it has
+    /// chosen ([`Hooks::stream_band`], capped by the owner) and the one the
+    /// texture's record holds. Its answer is the new band, unless that one is
+    /// finer while the player is in a road vehicle at `least` or faster: then
+    /// 0, the coarsest, for no entity (the ground's textures among them) and
+    /// for one whose radius is under 7 m, else 1 while the camera looks away
+    /// from where the vehicle goes, else at most 2. A leaf; replaced whole.
+    pub band: Function,
+    /// Offsets in the image of what it reads: the speed and the least one
+    /// (f32, metres a second; 28 in the title), whether the player is in a
+    /// road vehicle and whether the camera looks elsewhere (a byte each).
+    pub speed: usize,
+    pub least: usize,
+    pub driving: usize,
+    pub aside: usize,
+    /// Offset in the entity of its radius (f32).
+    pub radius_at: usize,
+}
+
 /// The title's settings manager, through which the layer's settings
 /// (`crate::settings`) reach it: at every apply of a settings block, and
 /// for a change made while the game runs, by the route the title's own
@@ -1435,6 +1460,12 @@ pub struct Hooks {
     /// Replaced whole (`apps/cmac` `hooks.rs`
     /// `stream_band`).
     pub stream_band: Option<Function>,
+    /// The title's rule for streamed textures while the player drives fast.
+    pub speed_rule: Option<SpeedRule>,
+    /// `vmovss xmm0, [1.0]` in `tex_stream_frame_tick_q`, by offset, with its
+    /// eight bytes: the scale of the drawn picture its levels are chosen for
+    /// (`MipCounts::scales`), which every quality of its streaming holds at 1.
+    pub screen_scale: Option<(usize, [u8; 8])>,
     pub settings: Option<SettingsManager>,
     /// The title's world LOD scale and the metres global beside it, which
     /// the layer's `lod_scale` option holds (`apps/cmac` `hooks.rs`
@@ -1930,6 +1961,17 @@ const HOOKS: &[Hooks] = &[Hooks {
     // test r8d, r8d; jz short (compared only: the function is replaced, not
     // run).
     stream_band: Some(Function { rva: 0x4F5_0520, entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C], rip_relative: &[] }),
+    speed_rule: Some(SpeedRule {
+        // cmp cl, dl; ja short; mov eax, ecx; ret (compared only: replaced).
+        band: Function { rva: 0x4FC_AB50, entry: &[0x38, 0xD1, 0x77, 0x03, 0x89, 0xC8, 0xC3], rip_relative: &[] },
+        speed: 0x98D_7810,
+        least: 0x98D_7830,
+        driving: 0x98D_781D,
+        aside: 0x98D_7820,
+        radius_at: 0xC8,
+    }),
+    // (From Darner b71ed859, GPL-3.0-or-later, `engine/finer.rs`.)
+    screen_scale: Some((0xB1_8F8C, [0xC5, 0xFA, 0x10, 0x05, 0x44, 0xDF, 0x4A, 0x05])),
     settings: Some(SettingsManager {
         apply: Function {
             rva: 0x1D7_0C40,
@@ -2517,7 +2559,9 @@ mod tests {
             .collect();
         // (Came in after it, the same day: the maker of the mip jobs, `mip_job_alloc`.)
         assert!(places.contains(&0x20C_F700));
-        places.retain(|&at| at != 0x20C_F700);
+        // (And on 2026-12-26 the texture rule for fast driving, `speed_rule`.)
+        assert!(places.contains(&0x4FC_AB50));
+        places.retain(|&at| at != 0x20C_F700 && at != 0x4FC_AB50);
         places.sort_unstable();
         let folded = places.iter().fold(0xCBF2_9CE4_8422_2325_u64, |h, at| (h ^ at).wrapping_mul(0x100_0000_01B3));
         assert_eq!((places.len(), folded), (223, 0xE260_822E_35DB_AD03));
