@@ -750,6 +750,15 @@ pub(crate) fn identity() -> [u8; 32] {
     // NVIDIA run's identity stays what it was.)
     if !amd_rt_replace() {
         hash.update(b"amd-rt-replacements-left-out");
+        // (2026-12-26, sc-gpu-06: and those `CMAC_AMD_RT_REPLACE_ONLY` puts back, only when it
+        // names one on an AMD card: off, the identity is the one it was, on every card.)
+        let only = crate::amd_speed::shader_replace::rt_replace_only();
+        if !only.is_empty() {
+            hash.update(b"amd-rt-replace-only-v1");
+            for h in only {
+                hash.update(h.as_bytes());
+            }
+        }
     }
     // (2026-12-22: and the AMD builds without out-of-line calls taken, an AMD card's default;
     // likewise only then.)
@@ -927,8 +936,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
         return None;
     }
     // 2026-12-22. larp-amd 4.7.4's seven ray-walking replacements, left out on an AMD card
-    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back).
-    if amd_left_out_for(hash, stage, amd_rt_replace()) {
+    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back). 2026-12-26, sc-gpu-06: but those
+    // `CMAC_AMD_RT_REPLACE_ONLY` names on an AMD card (off by default; never 3592/b58e).
+    if amd_left_out_for(hash, stage, amd_rt_replace())
+        && !crate::amd_speed::shader_replace::rt_only_takes(hash, stage)
+    {
         return None;
     }
     // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
@@ -998,7 +1010,7 @@ fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str
 /// the title's own programs, as translated, run in their place; an NVIDIA card keeps them.
 /// `CMAC_AMD_RT_REPLACE=1` (or `on`) puts them back on AMD; `0` leaves them out on any card. The
 /// shader files stay.
-const AMD_LEFT_OUT: [&str; 7] = [
+pub(crate) const AMD_LEFT_OUT: [&str; 7] = [
     "0873f80dd84a3c5c",
     "32ed072b9f845048",
     "3592426e3e9142d8",
