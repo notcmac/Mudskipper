@@ -1401,6 +1401,7 @@ pub extern "system" fn XMemMapPhysicalPages(
 /// `XMemMapPhysicalPages` with `CMAC_AMD_REMAP_WAIT_UNLOCKED` (AMD only): the same checks and the
 /// same change, its wait for reads in place made with the table let go
 /// (`cmac_gpu::amd_speed::pieces_host::remap_wait::change`: the steps of the comment above).
+/// `change` times its own retakes of the table, so the plain lock is passed to retake it.
 fn map_unlocked(
     physical: std::sync::MutexGuard<'static, Physical>,
     address: *mut c_void,
@@ -1412,7 +1413,7 @@ fn map_unlocked(
     let Some(end) = physical_mapping_end(base, n) else {
         return std::ptr::null_mut();
     };
-    let (mut physical, changing) = remap_wait::change(physical, || remap_wait::table(self::physical), |physical| {
+    let (mut physical, changing) = remap_wait::change(physical, self::physical, |physical| {
         if pages.is_null() && empty_clear(physical, base, n) {
             return Step::Done(None);
         }
