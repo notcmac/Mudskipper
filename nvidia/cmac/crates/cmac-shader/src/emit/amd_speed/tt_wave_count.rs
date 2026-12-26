@@ -39,6 +39,17 @@
 //!
 //! Black box: each lowering that counts tells `cmac-gpu` ([`set_note`], [`WaveCountNote`]), which
 //! logs "wave skip count: ..." and records events 722 and 723.
+//!
+//! 2026-12-26 (the WSK fix, `research/speed-plan/exec/wsk-fix.md`): the first counting flight read 0
+//! at every site with a53a running. Two changes, both on the switch's path alone:
+//! - The host now says the slot is reserved when it starts (`cmac-gpu` `wave_count::start`), not
+//!   when the first view heap is made: compute pipelines are made before that heap [measured: 57 to
+//!   256 of them in each of the four tries], and a key made in that window was the stock key, so a
+//!   warm cache could serve a53a's stock translation with the switch on. [`keyed`] counts the keys
+//!   made with the count, so a run that finds a53a in the cache still says which key it took.
+//! - A counted translation also counts at its entry ([`ENTRY`], [`count_entry`]: lanes and waves
+//!   that start a53a), so a report tells "the adds do not reach the buffer" (entry 0) from "a53a
+//!   runs but never reaches the counted selects" (entry above 0, sites 0).
 
 use super::super::{Bin, Cast, Module, Op, TypeDef, V, for_each_operand};
 use super::{Effect, effect};
@@ -65,8 +76,12 @@ pub const SITES: usize = 4;
 /// Dwords a site counts: lanes, lanes with `m == 0`, waves, waves whose every lane has `m == 0`.
 pub const CELLS: usize = 4;
 
-/// Dwords of the counter buffer.
-pub const DWORDS: u32 = (SITES * CELLS) as u32;
+/// The row of the counter buffer after the sites': lanes (cell 0) and waves (cell 2) at the entry
+/// of a counted translation; cells 1 and 3 stay 0.
+pub const ENTRY: usize = SITES;
+
+/// Dwords of the counter buffer: the sites' rows, then the entry's.
+pub const DWORDS: u32 = ((SITES + 1) * CELLS) as u32;
 
 /// The rules digest's tag of the program while the switch takes it ("AMDWC" 1).
 const TAG: u64 = 0x414d_4457_4300_0001;
@@ -147,6 +162,7 @@ pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bo
     if !on {
         return false;
     }
+    KEYED.fetch_add(1, Relaxed);
     f.u64(TAG);
     f.bytes(blake3::hash(crate::baseline_code_of(include_str!("tt_wave_count.rs")).as_bytes()).as_bytes());
     f.usize(MIN_CONE);
@@ -243,14 +259,26 @@ pub struct Counted {
     pub cones: [u32; SITES],
 }
 
-/// After the clean-up (`Shader::finish`): in a translation [`feed`] armed for a53a, the counters
-/// at each site. Nothing for any other translation (the module as it was).
+/// Keys of a53a made with the count in this process ([`feed`]; a key that finds its entry in the
+/// cache is counted too).
+static KEYED: AtomicU64 = AtomicU64::new(0);
+
+/// Keys of a53a made with the count so far: above 0 with no lowering, a53a's counted translation
+/// came from the cache; 0 with the switch on, no key took the count.
+pub fn keyed() -> u64 {
+    KEYED.load(Relaxed)
+}
+
+/// After the clean-up (`Shader::finish`, after `Module::optimise`, so no pass sees the adds): in a
+/// translation [`feed`] armed for a53a, the counters at each site and at the entry. Nothing for
+/// any other translation (the module as it was).
 pub(in crate::emit) fn run_scoped(s: &mut Shader) {
     let hash = crate::emit::by_hash::current_hash();
     if hash != PROGRAM || ARMED_HERE.get() != hash {
         return;
     }
     let counted = count_sites(s);
+    count_entry(s);
     let lowerings = LOWERINGS.fetch_add(1, Relaxed) + 1;
     tell(&WaveCountNote { program: hash, counted, lowerings });
 }
@@ -286,6 +314,26 @@ pub(in crate::emit) fn count_sites(s: &mut Shader) -> Counted {
     }
     s.flags |= flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
     counted
+}
+
+/// The entry's row ([`ENTRY`]) at the end of the entry block, which every lane that starts the
+/// program runs: each lane adds 1 (lanes) and `WaveIsFirstLane()` (waves).
+pub(in crate::emit) fn count_entry(s: &mut Shader) {
+    let (b, i1t, i32t) = (s.entry, s.t.i1, s.t.i32);
+    let first = s.op(b, "waveIsFirstLane", Attr::NoUnwind, i1t, 110, &[]);
+    let slot = s.m.i32(count_slot());
+    let (no, no2) = (s.m.bool(false), s.m.bool(false));
+    let h = s.op(b, "createHandleFromHeap", Attr::ReadNone, s.t.handle, 218, &[slot, no, no2]);
+    // (a raw buffer, writable, as the sites')
+    let h = s.annotate(b, h, 11 | 0x1000, 0);
+    let one = s.m.i32(1);
+    let waves = s.m.cast(b, Cast::ZExt, first, i32t);
+    let (add, iu) = (s.m.i32(0), s.m.undef(i32t));
+    for (cell, v) in [(0usize, one), (2, waves)] {
+        let byte = s.m.i32(((ENTRY * CELLS + cell) * 4) as u32);
+        s.op(b, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[h, add, byte, iu, iu, v]);
+    }
+    s.flags |= flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
 }
 
 // ---- the black box (told to `cmac-gpu`) ----
@@ -353,6 +401,8 @@ mod tests {
             (fed, f.finish_for_tests(), ARMED_HERE.get())
         };
         let empty = crate::emit::by_hash::Feed::for_tests().finish_for_tests();
+        // (Only this test makes a key with the count, so the tally moves here alone.)
+        let keyed_before = keyed();
         for (amd, asked, reserved) in [(false, false, false), (false, true, true), (true, false, true), (true, true, false)] {
             crate::emit::amd_speed::test_host(amd, || {
                 test_with(asked, reserved, || {
@@ -360,10 +410,12 @@ mod tests {
                 })
             });
         }
+        assert_eq!(keyed(), keyed_before, "off: no key is told as counted");
         crate::emit::amd_speed::test_host(true, || {
             test_with(true, true, || {
                 let (fed, d, armed) = digest(PROGRAM);
                 assert!(fed && d != empty && armed == PROGRAM, "on: keyed and armed");
+                assert_eq!(keyed(), keyed_before + 1, "on: the key is told as counted");
                 assert_eq!(digest(PROGRAM ^ 1), (false, empty, PROGRAM), "another program: not keyed, the latch untouched");
                 // An off digest of a53a afterwards takes the latch back.
                 test_with(false, true, || assert_eq!(digest(PROGRAM), (false, empty, 0)));
@@ -416,16 +468,57 @@ mod tests {
         assert_eq!(counted.cones[0], MIN_CONE as u32 + 1);
         let after = s.m.listing();
         assert_ne!(before, after);
-        let calls = |m: &Module, name: &str| {
-            m.blocks
-                .iter()
-                .flat_map(|b| &b.body)
-                .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name.contains(name)))
-                .count()
-        };
         assert_eq!(calls(&s.m, "atomicBinOp"), 4);
         assert_eq!((calls(&s.m, "waveIsFirstLane"), calls(&s.m, "waveAllTrue"), calls(&s.m, "createHandleFromHeap")), (1, 1, 1));
         assert_eq!(s.flags & (flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS), flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS);
+    }
+
+    fn calls(m: &Module, name: &str) -> usize {
+        m.blocks
+            .iter()
+            .flat_map(|b| &b.body)
+            .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name.contains(name)))
+            .count()
+    }
+
+    /// The WSK fix: the entry's row is two adds at the entry block, past the sites' rows, and the
+    /// counting survives the whole clean-up (`finish` adds it after `optimise`; this runs every
+    /// pass over it anyway, so a pass order change could not drop it either).
+    #[test]
+    fn the_entry_row_adds_two_cells_and_the_counting_survives_the_clean_up() {
+        assert_eq!(ENTRY, SITES);
+        assert_eq!(DWORDS as usize, (SITES + 1) * CELLS, "the sites' rows, then the entry's");
+        let mut s = shader(MIN_CONE);
+        let b = s.entry;
+        if s.m.blocks[b].term.is_none() {
+            s.m.terminate(b, super::super::super::Term::Ret);
+        }
+        let counted = count_sites(&mut s);
+        count_entry(&mut s);
+        assert_eq!(counted.found, 1);
+        assert_eq!(calls(&s.m, "atomicBinOp"), CELLS + 2, "a site's four cells and the entry's two");
+        assert_eq!(calls(&s.m, "waveIsFirstLane"), 2);
+        s.m.optimise(super::super::ALL);
+        assert_eq!(calls(&s.m, "atomicBinOp"), CELLS + 2, "no pass drops an add (atomics are writes)");
+        assert!(calls(&s.m, "waveAllTrue") >= 1, "the whole-wave test stays: an add reads it");
+        assert_eq!(s.flags & (flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS), flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS);
+    }
+
+    /// The WSK fix: an armed a53a translation counts at its sites and at its entry; an unarmed one
+    /// (switch off, NVIDIA, another program) gets neither.
+    #[test]
+    fn an_armed_translation_counts_at_its_entry_too() {
+        let adds = |hash: u64, armed: u64| {
+            let mut s = shader(MIN_CONE);
+            let _h = crate::emit::by_hash::enter_hash(hash);
+            let was = ARMED_HERE.replace(armed);
+            run_scoped(&mut s);
+            ARMED_HERE.set(was);
+            calls(&s.m, "atomicBinOp")
+        };
+        assert_eq!(adds(PROGRAM, PROGRAM), CELLS + 2);
+        assert_eq!(adds(PROGRAM, 0), 0, "not armed: nothing");
+        assert_eq!(adds(PROGRAM ^ 1, PROGRAM ^ 1), 0, "another program: nothing");
     }
 
     /// The NVIDIA / off path: a translation not armed by [`feed`] is left as it was, byte for

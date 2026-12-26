@@ -4918,7 +4918,8 @@ event_kinds! {
     AmdTtWaveCountArmed = 722, "amd_tt_wave_count_armed", ["program", "lowerings", "cones_01", "cones_23"];
     /// Speed plan translator-tune sc-gpu-07: a site's counts at a `CMAC_CARD_TIMES` report, since the
     /// start. `aux` the site (0-3); waves, waves whose every lane has `m == 0`, lanes, lanes with
-    /// `m == 0`.
+    /// `m == 0`. `aux` 4 (2026-12-26, the WSK fix): a53a's entry row, words waves, the verdict
+    /// (0 not keyed, 1 entry 0, 2 sites not reached, 3 counted), lanes, keys made with the count.
     AmdTtWaveCount = 723, "amd_tt_wave_count", ["waves", "waves_all_m0", "lanes", "lanes_m0"];
     /// Speed plan translator-tune p05-a5 (`CMAC_AMD_HALF_ALU_FMA`): the native half fma in 59b1.
     /// `aux` 0 armed (once), 1 a lowering surveyed; the program's hash, native `v_fma_f16` |
