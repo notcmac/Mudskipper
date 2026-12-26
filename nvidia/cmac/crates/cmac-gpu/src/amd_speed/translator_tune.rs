@@ -4,7 +4,8 @@
 //! [`super::w0::on`].
 //!
 //! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
-//! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]). 724-728 are free.
+//! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
+//! [`half_fma_note`]). 725-728 are free.
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -29,6 +30,7 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 /// Nothing on another card or with the switch unset (no log line, no meta, no event).
 pub fn start(is_amd: bool) {
     wave_count::start(is_amd);
+    half_fma_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::switch(tt::HOIST_BOUND)) {
         return;
     }
@@ -70,11 +72,76 @@ fn hoist_note(n: &tt::HoistNote) {
     }
 }
 
+/// Event 724: p05-a5's native half fma in 59b1 (`CMAC_AMD_HALF_ALU_FMA`). `aux` =
+/// [`hf::FmaKind::code`] (0 armed: keyed with the switch on, once; 1 a lowering surveyed); words:
+/// program hash, native `v_fma_f16` | `v_fmac_f16` << 32, native `v_pk_fma_f16` | kept << 32,
+/// lowerings so far.
+pub const EVENT_HALF_FMA: u16 = 724;
+
+use cmac_shader::emit::amd_speed::translator_tune::half_fma as hf;
+
+/// p05-a5 at the host's start: on an AMD card with the switch set, the translator's note is
+/// registered and the switch said. Nothing on another card or with the switch unset.
+fn half_fma_start(is_amd: bool) {
+    if !start_plan(is_amd, crate::amd_speed::switch(hf::SWITCH)) {
+        return;
+    }
+    hf::set_note(half_fma_note);
+    tracing::info!(switch = hf::SWITCH, "half fma: armed for 59b1 (native v_fma_f16, rounded once as the console; not today's bits: a user picture call before any default)");
+    mudskipper_blackbox::set_meta("amd.half_alu_fma", "armed, not yet lowered");
+}
+
+/// The log line's words for a note.
+pub fn half_fma_text(n: &hf::FmaNote) -> String {
+    match n.kind {
+        hf::FmaKind::Armed => format!("half fma: program {:016x} keyed with the switch on, native v_fma_f16 due", n.program),
+        hf::FmaKind::Lowered => format!(
+            "half fma: program {:016x} native v_fma_f16 sites {} ({}), kept {} ({}), lowerings {}",
+            n.program,
+            n.sites.native_total(),
+            n.sites.native_text(),
+            n.sites.kept_total(),
+            n.sites.kept_text(),
+            n.counts.lowerings
+        ),
+    }
+}
+
+/// Event 724's words for a note.
+pub fn half_fma_words(n: &hf::FmaNote) -> [u64; 4] {
+    let s = &n.sites;
+    [
+        n.program,
+        u64::from(s.native[0]) | u64::from(s.native[1]) << 32,
+        u64::from(s.native[2]) | u64::from(s.kept_total()) << 32,
+        n.counts.lowerings,
+    ]
+}
+
+/// The translator's note (`hf::set_note`): a log line, event 724 and the meta.
+fn half_fma_note(n: &hf::FmaNote) {
+    let text = half_fma_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_HALF_FMA, n.kind.code(), half_fma_words(n));
+        let meta = match n.kind {
+            hf::FmaKind::Armed => "armed, not yet lowered".to_owned(),
+            hf::FmaKind::Lowered => format!("native {}, kept {}, lowerings {}", n.counts.native, n.counts.kept, n.counts.lowerings),
+        };
+        mudskipper_blackbox::set_meta("amd.half_alu_fma", &meta);
+    }
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p02-g2 is
 /// judged per program on 39f0's own row). With the switch on, the line says whether 39f0 was
 /// read through the first lane ("no" when armed but never lowered with it).
 pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
     wave_count::card_rows(frames, rows);
+    static FMA_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let f = hf::counts();
+    if f.armed && !FMA_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!("half fma: programs {}, native v_fma_f16 sites {}, kept {}, lowerings {} (59b1's own row judges it)", f.programs, f.native, f.kept, f.lowerings);
+    }
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let c = tt::counts();
     if c.armed && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -107,5 +174,23 @@ mod tests {
         let a = tt::HoistNote { kind: tt::HoistKind::Armed, ..n };
         assert!(hoist_text(&a).contains("39f0e9aeb156a61c"));
         assert_eq!((tt::HoistKind::Armed.code(), tt::HoistKind::Wrapped.code()), (0, 1));
+    }
+
+    #[test]
+    fn half_fma_is_off_on_nvidia_and_its_event_is_the_lanes() {
+        // NVIDIA / another card: the switch is off whatever is set, so nothing is registered.
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(hf::SWITCH)));
+        assert!(!start_plan(false, true));
+        assert!(crate::amd_speed::plan_code(EVENT_HALF_FMA));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_HALF_FMA), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(721));
+        let sites = hf::FmaSites { native: [30, 6, 20], kept: [1, 0, 2, 0] };
+        let counts = hf::FmaCounts { armed: true, programs: 1, native: 56, kept: 3, lowerings: 2 };
+        let n = hf::FmaNote { program: hf::PROGRAMS[0], kind: hf::FmaKind::Lowered, sites, counts };
+        assert_eq!(
+            half_fma_text(&n),
+            "half fma: program 59b1ba494f18c894 native v_fma_f16 sites 56 (v_fma_f16 30, v_fmac_f16 6, v_pk_fma_f16 20), kept 3 (rtz 1, omod 2), lowerings 2"
+        );
+        assert_eq!(half_fma_words(&n), [hf::PROGRAMS[0], 30 | 6 << 32, 20 | 3 << 32, 2]);
+        assert_eq!((hf::FmaKind::Armed.code(), hf::FmaKind::Lowered.code()), (0, 1));
     }
 }

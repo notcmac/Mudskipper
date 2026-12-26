@@ -64,6 +64,12 @@ pub mod wave_count {
         set_reserved, takes_for,
     };
 }
+
+/// p05-a5: native 16-bit fma in 59b1 (`CMAC_AMD_HALF_ALU_FMA`, a sub-switch of the native half
+/// form; not today's bits, so off until the user's picture call). Its lowering is
+/// `tt_half_fma_lower.rs`, a child of `lower.rs`.
+#[path = "tt_half_fma.rs"]
+pub mod half_fma;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
