@@ -28,9 +28,14 @@
 //!
 //! sc-barriers-10 ([`shards`], `CMAC_AMD_COUNTER_SHARDS`): the tally's counters and the draw and
 //! dispatch counts kept per thread, summed at each read; the black box's `counter_shards` (796).
+//!
+//! sc-gpu-20 ([`twin_batch`], `CMAC_AMD_TWIN_BARRIER_BATCH`): adjacent legacy transitions of a
+//! twin's copies and plane pass in one `ResourceBarrier` call; the black box's
+//! `twin_barrier_batch` (797).
 
 pub mod class;
 pub mod shards;
+pub mod twin_batch;
 pub mod twin_narrow;
 
 use super::w0::{self, Counter};
@@ -149,6 +154,7 @@ impl Counts {
 pub(crate) fn window(frames: u64) {
     twin_narrow::window(frames);
     shards::window(frames);
+    twin_batch::window(frames);
     if !on() {
         return;
     }
