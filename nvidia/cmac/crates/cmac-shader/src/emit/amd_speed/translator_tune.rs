@@ -60,8 +60,8 @@ use crate::ir::Inst;
 /// clean-up for `Module`'s own fields (`emit/amd_speed/tt_wave_count.rs`).
 pub mod wave_count {
     pub use crate::emit::bitcode::opt::tt_wave_count::{
-        CELLS, Counted, DWORDS, MIN_CONE, PROGRAM, SITES, WAVE_COUNT, WaveCountNote, count_slot, lowerings, set_note,
-        set_reserved, takes_for,
+        CELLS, Counted, DWORDS, ENTRY, MIN_CONE, PROGRAM, SITES, WAVE_COUNT, WaveCountNote, count_slot, keyed, lowerings,
+        set_note, set_reserved, takes_for,
     };
 }
 

@@ -13,8 +13,19 @@
 //! a53a's time (wave operations and atomics in it): judge time on a run with the switch off.
 //!
 //! Off, and on any other card: no slot kept, no buffer, no line, no event; the view heaps are
-//! made exactly as before and no translation changes (the translator counts only once
-//! [`fixed_slots`] has said the slot is kept).
+//! made exactly as before and no translation changes (the translator counts only once the host
+//! has said the slot is kept).
+//!
+//! 2026-12-26 (the WSK fix, `research/speed-plan/exec/wsk-fix.md`). The first counting flight
+//! read 0 waves at every site with a53a running. [`start`] now says the slot is kept, at the host's
+//! start, before any pipeline is made: until then it was said only when the first view heap was
+//! made ([`fixed_slots`]), and compute pipelines are made before that heap [measured: 57 to 256 of
+//! them in each of the four tries], so a53a's key could be the stock key with the switch on and a
+//! warm cache then served the stock program. Every view heap made with the switch on keeps the slot
+//! ([`fixed_slots`] asks the same switch), so saying it early promises nothing the heaps do not
+//! keep. The report also reads the translation's entry row (`wc::ENTRY`: lanes and waves that
+//! start a53a) and the keys made with the count (`wc::keyed`), and says which of four things the
+//! counts show ([`verdict`]), in its line, event 723 (`aux` 4: the entry row) and the meta.
 
 use cmac_shader::emit::amd_speed::translator_tune::wave_count as wc;
 use std::sync::OnceLock;
@@ -27,7 +38,8 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 pub const EVENT_ARMED: u16 = 722;
 
 /// Event 723: a site's counts at a report, since the start. `aux` = the site (0-3); words: waves,
-/// waves whose every lane has `m == 0`, lanes, lanes with `m == 0`.
+/// waves whose every lane has `m == 0`, lanes, lanes with `m == 0`. `aux` 4 (`wc::ENTRY`): the
+/// entry row, words waves, [`verdict`]'s code, lanes, keys made with the count.
 pub const EVENT_COUNTS: u16 = 723;
 
 static COUNT: crate::amd_speed::Switch = crate::amd_speed::Switch::new(wc::WAVE_COUNT);
@@ -95,11 +107,14 @@ pub fn start(is_amd: bool) {
     if !(is_amd && COUNT.on()) {
         return;
     }
+    // (The WSK fix: kept from now on, before any pipeline is made, so every key of a53a takes the
+    // count; every view heap made with the switch on keeps the slot, `fixed_slots`.)
+    wc::set_reserved();
     wc::set_note(note);
+    // (No slot here: it follows the view heap's limits, probed later; the report says it.)
     tracing::info!(
         switch = wc::WAVE_COUNT,
-        slot = wc::count_slot(),
-        "wave skip count: armed (a53a's legacy-product selects with cones of {} or more), not a timed run",
+        "wave skip count: armed (a53a's legacy-product selects with cones of {} or more, and its entry), the slot kept from the start, not a timed run",
         wc::MIN_CONE
     );
     mudskipper_blackbox::set_meta("amd.wave_skip_count", "armed, a53a not yet lowered");
@@ -168,10 +183,15 @@ pub fn card_rows(_frames: f64, _rows: &mut Vec<crate::amd_speed::CardRow>) {
         // in the middle of an add is the one before or after it).
         .map(|i| unsafe { (made.data as *const u32).add(i).read_volatile() })
         .collect();
-    let lowered = wc::lowerings() > 0;
+    let (keyed, lowered) = (wc::keyed(), wc::lowerings());
+    // (The WSK fix: every site the last lowering found, even at 0, once a53a's key took the count:
+    // a 0 is then a reading, not a line left out.)
+    let shown = if keyed > 0 || lowered > 0 { (FOUND.load(Relaxed) as usize).clamp(1, wc::SITES) } else { 0 };
+    let mut site_lanes = 0;
     for k in 0..wc::SITES {
         let c = site_counts(&d, k);
-        if c.lanes == 0 && !(k == 0 && lowered) {
+        site_lanes += c.lanes;
+        if c.lanes == 0 && k >= shown {
             continue;
         }
         let cone = CONES[k].load(Relaxed) as u32;
@@ -180,13 +200,86 @@ pub fn card_rows(_frames: f64, _rows: &mut Vec<crate::amd_speed::CardRow>) {
             super::super::event(EVENT_COUNTS, k as u16, [c.waves, c.whole_waves, c.lanes, c.zero_lanes]);
         }
     }
+    let entry = site_counts(&d, wc::ENTRY);
+    let v = verdict(keyed, lowered, entry.lanes, site_lanes);
+    tracing::info!("{}", entry_text(entry, keyed, lowered, wc::count_slot(), v));
+    if mudskipper_blackbox::running() {
+        super::super::event(EVENT_COUNTS, wc::ENTRY as u16, [entry.waves, u64::from(v.code()), entry.lanes, keyed]);
+        mudskipper_blackbox::set_meta("amd.wave_skip_count", &format!("{} (entry lanes {}, site lanes {site_lanes}, keys {keyed}, lowerings {lowered})", v.words(), entry.lanes));
+    }
 }
+
+/// What a report's counts show (the WSK fix), in the order they are told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// No key of a53a took the count and no lowering counted: a53a runs its stock program (or has
+    /// not been made yet).
+    NotKeyed,
+    /// a53a's key took the count, yet no add reached the buffer, not even the entry's: the adds do
+    /// not land where the host reads (the slot's view, the buffer, or the readback).
+    EntryZero,
+    /// The entry counts, the sites do not: a53a runs, but its counted selects are not reached in
+    /// this run (a true zero for the wave-skip question).
+    SitesNotReached,
+    /// The sites count: the shares on the site lines are the answer.
+    Counted,
+}
+
+impl Verdict {
+    /// The code on event 723's entry row.
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::NotKeyed => 0,
+            Self::EntryZero => 1,
+            Self::SitesNotReached => 2,
+            Self::Counted => 3,
+        }
+    }
+
+    /// The words of the entry line and the meta.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::NotKeyed => "not keyed with the count (a53a runs its stock program)",
+            Self::EntryZero => "keyed with the count, but no add reached the buffer, not even the entry's",
+            Self::SitesNotReached => "a53a runs, its counted selects are not reached",
+            Self::Counted => "counted",
+        }
+    }
+}
+
+/// [`Verdict`] from the keys made with the count, the lowerings that counted, the entry's lanes
+/// and every site's lanes. Pure.
+pub const fn verdict(keyed: u64, lowered: u64, entry_lanes: u64, site_lanes: u64) -> Verdict {
+    if keyed == 0 && lowered == 0 {
+        Verdict::NotKeyed
+    } else if site_lanes > 0 {
+        Verdict::Counted
+    } else if entry_lanes == 0 {
+        Verdict::EntryZero
+    } else {
+        Verdict::SitesNotReached
+    }
+}
+
+/// The report's entry line.
+pub fn entry_text(entry: SiteCounts, keyed: u64, lowered: u64, slot: u32, v: Verdict) -> String {
+    format!(
+        "wave skip count: a53a entry: waves {}, lanes {}; keys with the count {keyed}, lowerings {lowered}, slot {slot}: {}",
+        entry.waves,
+        entry.lanes,
+        v.words()
+    )
+}
+
+/// Sites the last counting lowering found (for the lines).
+static FOUND: AtomicU64 = AtomicU64::new(0);
 
 /// Keeps the cones a note told, for the report's lines.
 pub(crate) fn keep_cones(n: &wc::WaveCountNote) {
     for (k, c) in n.counted.cones.iter().enumerate() {
         CONES[k].store(u64::from(*c), Relaxed);
     }
+    FOUND.store(n.counted.found as u64, Relaxed);
 }
 
 #[cfg(test)]
@@ -228,5 +321,31 @@ mod tests {
         assert!(t.starts_with("wave skip count: a53a site 0 (cone 343 ops): waves 2, every lane m==0 1 (50.00%)"), "{t}");
         let n = wc::WaveCountNote { program: wc::PROGRAM, counted: wc::Counted { found: 3, cones: [343, 343, 343, 0] }, lowerings: 1 };
         assert_eq!(armed_text(&n), "wave skip count: program a53a7977fe762268 counted at 3 sites (cones 343, 343, 343), lowerings 1");
+    }
+
+    /// The WSK fix: the entry row sits past the sites' rows, and the four readings are told apart
+    /// (the first flight's "keyed, lowered once, every site 0" is no longer a silent 0).
+    #[test]
+    fn the_entry_row_and_the_verdicts() {
+        assert_eq!(wc::ENTRY, wc::SITES);
+        assert_eq!(wc::DWORDS as usize, (wc::SITES + 1) * wc::CELLS);
+        let mut d = vec![0u32; wc::DWORDS as usize];
+        d[wc::ENTRY * wc::CELLS] = 640;
+        d[wc::ENTRY * wc::CELLS + 2] = 10;
+        assert_eq!(site_counts(&d, wc::ENTRY), SiteCounts { lanes: 640, zero_lanes: 0, waves: 10, whole_waves: 0 });
+        assert_eq!(site_counts(&d, 0), SiteCounts::default(), "the entry's cells are not a site's");
+        assert_eq!(verdict(0, 0, 0, 0), Verdict::NotKeyed);
+        assert_eq!(verdict(0, 0, 640, 0), Verdict::NotKeyed, "no key took the count: whatever the buffer says");
+        assert_eq!(verdict(1, 1, 0, 0), Verdict::EntryZero, "the first flight's reading");
+        assert_eq!(verdict(1, 0, 0, 0), Verdict::EntryZero, "a cache hit of the counted key");
+        assert_eq!(verdict(1, 1, 640, 0), Verdict::SitesNotReached);
+        assert_eq!(verdict(1, 1, 640, 64), Verdict::Counted);
+        let codes = [Verdict::NotKeyed, Verdict::EntryZero, Verdict::SitesNotReached, Verdict::Counted].map(Verdict::code);
+        assert_eq!(codes, [0, 1, 2, 3]);
+        let t = entry_text(site_counts(&d, wc::ENTRY), 2, 1, 606_785, Verdict::SitesNotReached);
+        assert_eq!(
+            t,
+            "wave skip count: a53a entry: waves 10, lanes 640; keys with the count 2, lowerings 1, slot 606785: a53a runs, its counted selects are not reached"
+        );
     }
 }
