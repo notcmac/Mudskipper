@@ -2480,6 +2480,7 @@
     "overlay.compile_all_title": "Alles kompilieren ist an",
     "overlay.compiling_pipelines": "Kompiliere Pipelines",
     "overlay.loading_pipelines": "Lade Pipeline-Cache",
+    "overlay.loading_world": "Die Welt wird geladen",
     "overlay.pipelines_loaded": "Geladen",
     "overlay.pipelines_new": "Neu",
     "overlay.pipelines_skipped": "Übersprungen",
@@ -3280,9 +3281,9 @@
     "launcher.cost.little": "Ändert deine FPS kaum",
     "launcher.cost.some": "Ändert deine FPS etwas",
     "launcher.cost.much": "Ändert deine FPS stark",
-    "launcher.setup.preset.high": "Der Modus der PS5 Pro: die Series X mit den höheren Stufen der PS5 Pro.",
+    "launcher.setup.preset.high": "Das Bild der PS5 Pro: höhere Stufen als die Series X. RTX-40- und RTX-50-Karten zeigen die klarsten Raytracing-Spiegelungen.",
     "launcher.setup.preset.low": "Der Modus der Xbox Series S: ein leichteres Bild für Karten mit weniger Grafikspeicher oder Leistung.",
-    "launcher.setup.preset.medium": "Der Modus der Xbox Series X: das Spiel, wie die Konsole es zeigt.",
+    "launcher.setup.preset.medium": "Das Bild der Xbox Series X bei gutem Tempo. RTX-40- und RTX-50-Karten zeigen klarere Raytracing-Spiegelungen.",
     "launcher.setup.preset.potato": "Alles aus oder auf der niedrigsten Stufe, mit Framegenerierung bis 4x (2x auf RTX-40-Karten mit DLSS-Framegenerierung): die meisten Bilder auf einem schwachen PC.",
     "launcher.setup.preset.ultra": "Das Preset von LARP More Better für die PS5 Pro: die Stufen der PS5 Pro und mehr. Braucht eine starke Grafikkarte."
   }

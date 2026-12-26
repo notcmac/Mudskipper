@@ -718,6 +718,14 @@ fn gain_index(o: &Start, db: f32) -> usize {
     o.values.iter().position(|(v, _)| v.parse::<f32>().is_ok_and(|v| v == db)).unwrap_or_else(|| default_of(o))
 }
 
+/// The places of a row's values in the order the menu shows them: Off on the left, On on the
+/// right (2026-12-26, the owner: (words left out)). [`STARTS`] keeps each row's
+/// own list, whose first value is mostly the one it has with nothing kept.
+pub(super) fn shown_order(o: &Start) -> Vec<usize> {
+    let words: Vec<&str> = o.values.iter().map(|v| v.1).collect();
+    mudskipper_menu::order::off_first(&words, "menu.choice.off", "menu.choice.on", "menu.choice.auto")
+}
+
 /// The preset index used by menu navigation and settings import/export.
 pub(super) fn current(s: &State, i: usize) -> usize {
     selection(s, i).index

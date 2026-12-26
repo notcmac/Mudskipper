@@ -780,7 +780,11 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::Start(i) if icons(i) && !super::extra::fixed(i) => {
             Some((ICONS.len(), icon_choice(super::extra::current(s, i)).unwrap_or_default()))
         }
-        Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
+        Item::Start(i) if !super::extra::fixed(i) => {
+            let order = super::extra::shown_order(&super::extra::STARTS[i]);
+            let now = super::extra::current(s, i);
+            Some((order.len(), order.iter().position(|&n| n == now).unwrap_or(0)))
+        }
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::Cheat(i) => match CHEAT_ROWS[i] {
@@ -820,6 +824,8 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::Start(i) => {
+            // (`to` counts them as they are shown, 2026-12-26.)
+            let Some(&to) = super::extra::shown_order(&super::extra::STARTS[i]).get(to) else { return };
             // (2026-12-11, round 3 upstream sync: upstream #2626, Youness El
             // Alami, 792dc65c: a sensitivity between two presets is set to the
             // one picked, though the nearest preset's index is the one asked.)
@@ -1193,15 +1199,17 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Item::Start(i) => {
-                let n = super::extra::STARTS[i].values.len();
-                let now = super::extra::current(s, i);
+                let order = super::extra::shown_order(&super::extra::STARTS[i]);
+                let n = order.len();
+                let kept = super::extra::current(s, i);
+                let now = order.iter().position(|&v| v == kept).unwrap_or(0);
                 // (Reset is the value the row has with nothing kept, `extra::rest_of`: not always the first.)
                 let to = if act & RESET != 0 {
                     super::extra::rest_of(s, i)
                 } else if back {
-                    (now + n - 1) % n
+                    order[(now + n - 1) % n]
                 } else {
-                    (now + 1) % n
+                    order[(now + 1) % n]
                 };
                 super::extra::set(s, i, to);
             }
@@ -1611,7 +1619,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             // shows as it is, not as the nearest preset.)
             let at = super::extra::selection(s, i);
             let fixed = super::extra::fixed(i);
-            let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
+            let values: Vec<String> = super::extra::shown_order(o).into_iter().map(|n| super::extra::name(o.values[n].1).to_owned()).collect();
             let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
             // A start row changed from what this run started with shows the
             // mark of a change that waits for a restart, as an option's row
@@ -1621,7 +1629,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             *pending_any |= pending;
             SideLine::Row {
                 label: t(&format!("look.start.{}.label", o.key)).to_owned(),
-                value: at.custom.map_or_else(|| values[at.index].clone(), |sens| sens.to_string()),
+                value: at.custom.map_or_else(|| super::extra::name(o.values[at.index].1).to_owned(), |sens| sens.to_string()),
                 control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                 values,
                 dim: fixed,
@@ -1691,11 +1699,12 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                     // one set is always among them.
                     let offered = menu::offered(s, o);
                     let set = offered.iter().position(|&i| i == menu::index(opt.wanted)).unwrap_or(0);
-                    let values: Vec<String> = std::iter::once(default_name(opt))
-                        .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
-                        .enumerate()
-                        .filter(|(j, _)| offered.contains(j))
-                        .map(|(j, v)| with_size(s, opt, j.checked_sub(1), v))
+                    let values: Vec<String> = offered
+                        .iter()
+                        .map(|&j| {
+                            let at = j.checked_sub(1);
+                            with_size(s, opt, at, if at.is_none() { default_name(opt) } else { opt.display_text(at) })
+                        })
                         .collect();
                     let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                     let control = match opt.wanted {
@@ -1783,7 +1792,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                 if icons(i) {
                     ICONS.iter().map(|&(j, name)| (name.to_owned(), at.selected(j))).collect()
                 } else {
-                    o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), at.selected(j))).collect()
+                    super::extra::shown_order(o).into_iter().map(|j| (super::extra::name(o.values[j].1).to_owned(), at.selected(j))).collect()
                 },
                 notes,
             )
@@ -1844,8 +1853,9 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             // (Native left out on a Series S: vodka 5fc8088, 2026-12-10).
             let offered = menu::offered(s, o);
             options.extend(
-                (0..opt.def.choices.len())
-                    .filter(|i| offered.contains(&(i + 1)))
+                offered
+                    .iter()
+                    .filter_map(|&n| n.checked_sub(1))
                     .map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))),
             );
             let mut notes = Vec::new();
@@ -2913,7 +2923,7 @@ pub(super) mod tests {
 
     #[test]
     fn f10_controls_survive_a_key_rebind() {
-        use super::super::extra::{STARTS, selection, start};
+        use super::super::extra::{STARTS, selection, shown_order, start};
         let untouched = "; Caméra\r\nfocus = F\r\n";
         let ini = format!("{untouched}profile = custom\r\njump = E\r\nsensitivity = 1.48\r\ninvert_y = off\r\nwheel_invert = off\r\nvehicle_auto_center = on\r\n");
         let mut bytes = vec![0xff, 0xfe];
@@ -2939,7 +2949,7 @@ pub(super) mod tests {
             for (key, value) in [("sensitivity", "2"), ("invert_y", "1"), ("wheel_invert", "1"), ("vehicle_auto_center", "auto")] {
                 let i = start(key).unwrap();
                 let choice = STARTS[i].values.iter().position(|&(v, _)| v == value).unwrap();
-                set_to(s, Item::Start(i), choice);
+                set_to(s, Item::Start(i), shown_order(&STARTS[i]).iter().position(|&n| n == choice).unwrap());
                 assert!(selection(s, i).selected(choice), "{key}");
             }
             mouse::rebind_control("jump", b'Q').unwrap();
@@ -2972,7 +2982,7 @@ pub(super) mod tests {
 
     #[test]
     fn f10_can_override_all_four_environment_defaults() {
-        use super::super::extra::{STARTS, selection, start};
+        use super::super::extra::{STARTS, selection, shown_order, start};
         with_controls(b"profile = custom\r\njump = E\r\n", |s, path| {
             for (key, initial, edit, saved) in [
                 ("sensitivity", "0.75", "2", "2.00"),
@@ -2983,8 +2993,9 @@ pub(super) mod tests {
                 let i = start(key).unwrap();
                 let values = STARTS[i].values;
                 let index = |value: &str| values.iter().position(|&(v, _)| v == value).unwrap();
-                assert_eq!(values_of(s, &Item::Start(i)), Some((values.len(), index(initial))), "{key}");
-                set_to(s, Item::Start(i), index(edit));
+                let shown = |value: &str| shown_order(&STARTS[i]).iter().position(|&n| n == index(value)).unwrap();
+                assert_eq!(values_of(s, &Item::Start(i)), Some((values.len(), shown(initial))), "{key}");
+                set_to(s, Item::Start(i), shown(edit));
                 assert!(selection(s, i).selected(index(edit)), "{key}");
                 let text = std::fs::read_to_string(path).unwrap();
                 let line = format!("{key} = {saved}");

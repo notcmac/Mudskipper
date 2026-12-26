@@ -382,6 +382,12 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     if group.is_none() {
         *c = d.clone();
     }
+    // (A graphics preset of LARP More Better's sets the upscaler too, as it is put back below: a
+    // group's Reset leaves the upscaler of the preset or profile in use as it stood, 2026-12-26.
+    // Where another graphics preset was picked, which moved it, it goes back with that one.)
+    let upscaler = Id::Row(What::Fsr);
+    let beside = group.is_some_and(|g| rest.is_some() && !all.iter().any(|e| e.id == upscaler && e.group == g));
+    let stood = beside.then(|| if changed(Id::Row(What::MediumGraphics), c, &d, rest.as_ref()) { rest_at(upscaler, &d, rest.as_ref()) } else { catalog::options(upscaler, c).1 });
     // (LARP More Better's one click and presets first, 2026-12-22: what they bring
     // back is then set to its default as well.)
     let resets = |id: Id| all.iter().any(|e| e.id == id && group.is_none_or(|g| e.group == g));
@@ -403,6 +409,10 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
             }
             _ => {}
         }
+    }
+    if let Some(n) = stood {
+        catalog::set(upscaler, n, c);
+        d.extra.clone_from(&c.extra);
     }
     // (The preset or profile in use whole, with what no row of the page shows: at Reset all, and
     // once nothing is changed from it any more, as a row put back is written out where the preset
@@ -459,7 +469,7 @@ const WIDE: i32 = 1080;
 const STRIP_H: i32 = 128;
 /// A setting's one line, and one of the Quick setup's, with what it does under its name.
 const ROW_H: i32 = 46;
-const BIG_ROW_H: i32 = 54;
+const BIG_ROW_H: i32 = 46;
 
 /// The page (the module's text says how it is laid out): the places down its left, and beside
 /// them the one that is open. A search and the "changed" filter look through every setting there
@@ -926,8 +936,9 @@ struct Stands {
     enabled: bool,
     /// What it does stands on the right.
     explained: bool,
-    /// A line of the Quick setup: larger, with what the setting does under its name, and the
-    /// place of the value recommended for this PC, where one is known.
+    /// A line of the Quick setup: larger, and the place of the value recommended for this PC,
+    /// where one is known. (Its name alone: 2026-12-26, the owner: (words left out)
+    ///.)
     big: Option<Option<usize>>,
 }
 
@@ -1050,22 +1061,21 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     // (The way back's place is kept: a name is not cut anew as it is changed.)
     let name = catalog::label(id);
     let room = ctl[0] - 44 - x - 16;
-    let (size, name_y, name_h) = if big.is_some() { (15, y + 6, 22) } else { (14, y, row_h) };
+    let size = if big.is_some() { 15 } else { 14 };
+    let (name_y, name_h) = (y, row_h);
     let name_w = ui.c.text_width(name, size, 600).min(if sized { room - 26 } else { room });
     if sized {
         // Its name opens every size there is under it.
-        let at = if big.is_some() { [x + 8, y + 4, name_w + 38, 26] } else { [x + 8, y + 6, name_w + 38, row_h - 12] };
+        let at = [x + 8, y + 6, name_w + 38, row_h - 12];
         let hover = ui.hit(at, own(Action::Sizes));
         ui.c.round_argb(at, 8, with_alpha(0xffffff, 0.05 + 0.08 * hover));
         ui.icon(if sizes.is_some() { Icon::Up } else { Icon::Down }, [x + 20 + name_w, name_y, 20, name_h], 10, mix(0xff00_0000 | DIM, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
     }
     ui.c.text(name, [x + 16, name_y, name_w + 2, name_h], size, 600, if on || sized { INK } else { FAINT }, LINE);
     if let Some(best) = big {
-        let short = what.map_or_else(|| catalog::help(id), lang::short);
-        ui.c.text(short, [x + 16, y + 30, room + 30, 18], 12, 400, if on { SUBTEXT } else { FAINT }, LINE);
         if let Some((n, value)) = best.and_then(|n| Some((n, all.get(n)?))) {
             let sx = name_w + if sized { 38 } else { 12 };
-            star(ui, [x + 16 + sx, y + 7, room - sx], value, n == chosen, on, pick(n));
+            star(ui, [x + 16 + sx, y + (row_h - 20) / 2, room - sx], value, n == chosen, on, pick(n));
         }
     }
     match (what, kind) {
@@ -1592,7 +1602,7 @@ mod tests {
         assert!(!changed(once, &rays, &d, None));
         catalog::set(once, 0, &mut rays);
         assert!(changed(once, &rays, &d, None));
-        reset(&mut rays, Some(Group::Upscaling)).unwrap();
+        reset(&mut rays, Some(Group::Quality)).unwrap();
         assert!(!changed(once, &rays, &d, None) && rays.before_beer.is_empty(), "{}", rays.extra);
         assert_eq!(quality.exe, "x.exe");
         assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini.water_reflection_quality"), "{}", quality.extra);

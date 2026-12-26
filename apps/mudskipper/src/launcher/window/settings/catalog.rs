@@ -86,13 +86,15 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
         Group::Upscaling => match e.id {
             Id::Row(What::Fsr | What::FsrVersion | What::Sharpen | What::Int8) | Id::Key("CMAC_SHARPENER") => (0, "look.section.upscaler"),
             Id::Row(What::Reflex | What::AntiLag) | Id::Ini("frame_warp" | "frame_warp_reach") => (2, "look.section.latency"),
-            Id::Mine(Mine::BeerRr) | Id::Ini("ray_reconstruction") | Id::Key(BEER) => (3, "Ray Reconstruction"),
-            Id::Row(what) if what == What::Neural || super::super::neural_row(what).is_some() => (4, "DLSS 5"),
+            Id::Row(what) if what == What::Neural || super::super::neural_row(what).is_some() => (3, "DLSS 5"),
             _ => (1, "look.section.generation"),
         },
         Group::Quality => match e.id {
             Id::Row(What::MediumGraphics) => (0, "look.section.preset"),
-            Id::Row(What::RayTracing | What::RtParts) | Id::Start("full_reflections") => (1, "look.section.ray_tracing"),
+            // (All of it, 2026-12-26, the owner: (words left out)
+            //.)
+            Id::Row(What::RayTracing | What::RtParts) | Id::Start("full_reflections") | Id::Mine(Mine::BeerRr) | Id::Key(BEER) => (1, "look.section.ray_tracing"),
+            Id::Ini(key) if is_ray_tracing(key) => (1, "look.section.ray_tracing"),
             Id::Key(key) if key.starts_with("CMAC_RT_") || key == "CMAC_RR_DENOISER" => (1, "look.section.ray_tracing"),
             Id::Row(What::Draw) | Id::Key("CMAC_DRAW_SCALE" | "CMAC_CROWD_DENSITY" | "CMAC_TRAFFIC_DENSITY") => (3, "look.section.world_detail"),
             Id::Key("CMAC_MOTION_BLUR" | "CMAC_DEPTH_OF_FIELD" | "CMAC_AIM_VIGNETTE" | "CMAC_DARK_EDGES" | "CMAC_HEAT_HAZE") | Id::Ini("vignette") | Id::Start("yellow_cast") => {
@@ -135,6 +137,12 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
     }
 }
 
+/// Whether the game's own setting `key` is one of ray tracing: its section on the Quality tab,
+/// with Show all too.
+fn is_ray_tracing(key: &str) -> bool {
+    key.starts_with("rt_") || matches!(key, "ray_reconstruction" | "global_illumination_quality" | "reflection_quality" | "bvh_quality")
+}
+
 /// The page's main settings (2026-12-24, the owner: (words left out)
 /// 
 /// 
@@ -160,8 +168,11 @@ const CUSTOM_MENU: &[(Id, u8, &str)] = &[
     (Id::Row(What::AntiLag), 3, "look.section.latency"),
     // Ray tracing.
     (Id::Row(What::RayTracing), 4, "look.section.ray_tracing"),
+    (Id::Mine(Mine::BeerRr), 4, "look.section.ray_tracing"),
     (Id::Ini("ray_reconstruction"), 4, "look.section.ray_tracing"),
+    (Id::Key(BEER), 4, "look.section.ray_tracing"),
     (Id::Key("CMAC_RT_QUALITY"), 4, "look.section.ray_tracing"),
+    (Id::Start("full_reflections"), 4, "look.section.ray_tracing"),
     (Id::Ini("global_illumination_quality"), 4, "look.section.ray_tracing"),
     (Id::Ini("reflection_quality"), 4, "look.section.ray_tracing"),
     // The picture's quality.
@@ -656,7 +667,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             // DLSS Ray Reconstruction (2026-12-19, vodka 0.8.1's Image
             // quality row): handed to cmac's settings.ini as F1's row. Around it, as in
             // LARP More Better (2026-12-22): the one click above, Beer RR's own row below.
-            add(Group::Upscaling, &[Id::Mine(Mine::BeerRr), Id::Ini("ray_reconstruction"), Key(BEER)]);
+            // (With the ray tracing rows on the Quality tab, below, since 2026-12-26.)
             // Reflex 2 Frame Warp (vodka 0.8.1's Input delay row, 2026-12-19): RTX
             // cards, greyed until Ready Check installs its runtime.
             add(Group::Upscaling, &[Id::Ini("frame_warp"), Id::Ini("frame_warp_reach")]);
@@ -691,6 +702,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     }
     // Quality.
     add(Group::Quality, &[Row(What::RayTracing)]);
+    if cmac && rtx {
+        add(Group::Quality, &[Id::Mine(Mine::BeerRr), Id::Ini("ray_reconstruction"), Key(BEER)]);
+    }
     if !cmac && c.ray_tracing {
         add(Group::Quality, &[Row(What::RtParts)]);
     }
@@ -850,7 +864,11 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             }
         }
         for sub in Sub::ALL {
-            all.extend(experimental::ALL.iter().filter(|f| f.sub == sub).map(|f| Entry { id: Id::Ini(f.key), group: Group::Experimental, sub: Some(sub) }));
+            // (Those of ray tracing with the rest of it on the Quality tab, 2026-12-26.)
+            all.extend(experimental::ALL.iter().filter(|f| f.sub == sub).map(|f| {
+                let (group, sub) = if is_ray_tracing(f.key) { (Group::Quality, None) } else { (Group::Experimental, Some(sub)) };
+                Entry { id: Id::Ini(f.key), group, sub }
+            }));
         }
     }
     all
@@ -941,8 +959,37 @@ pub(in super::super) fn mine_on(m: Mine) -> usize {
     }
 }
 
+/// The places of `all`, a row's values as [`listed`] has them, in the order the page shows them:
+/// Off on the left, On on the right (2026-12-26, the owner: (words left out)).
+fn order(all: &[String]) -> Vec<usize> {
+    mudskipper_menu::order::off_first(all, t("launcher.value.off"), t("launcher.value.on"), t("menu.choice.auto"))
+}
+
 /// Its values as shown, and which is chosen; empty for a button or a box.
 pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
+    let (all, at) = listed(id, c);
+    let order = order(&all);
+    let shown = order.iter().position(|&n| n == at).unwrap_or(0);
+    (order.into_iter().map(|n| all[n].clone()).collect(), shown)
+}
+
+/// The value it has with the defaults, by its place among [`options`]: what "changed" and Reset
+/// compare with.
+pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
+    let at = default_listed(id, defaults);
+    order(&listed(id, defaults).0).iter().position(|&n| n == at).unwrap_or(at)
+}
+
+/// Sets `id` to its value `n` of [`options`] in `c`; the launcher's own behaviours are
+/// set by the caller ([`super::act`]).
+pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
+    let n = order(&listed(id, c).0).get(n).copied().unwrap_or(n);
+    set_listed(id, n, c);
+}
+
+/// Its values as its own list has them (mostly the one that is not set first), and which is
+/// chosen.
+fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
     let off_on = || vec![t("launcher.value.off").to_owned(), t("launcher.value.on").to_owned()];
     match id {
         Id::Row(what) => match kind_of(what) {
@@ -1054,10 +1101,10 @@ fn typed_default(key: &str) -> Option<&'static str> {
         .map(|(_, v)| v)
 }
 
-/// The value it has with the defaults: what "changed" and Reset compare with.
-pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
+/// [`default_of`] by its place in [`listed`].
+fn default_listed(id: Id, defaults: &Choices) -> usize {
     match id {
-        Id::Row(_) => options(id, defaults).1,
+        Id::Row(_) => listed(id, defaults).1,
         // (The defaults' own value where they type one: the CMAC profile's, 2026-12-20.)
         Id::Ini(key) => experimental::field(key)
             .and_then(|f| {
@@ -1089,9 +1136,8 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
     }
 }
 
-/// Sets `id` to its value `n` in `c`; the launcher's own behaviours are
-/// set by the caller ([`super::act`]).
-pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
+/// [`set`] by its place in [`listed`].
+fn set_listed(id: Id, n: usize, c: &mut Choices) {
     match id {
         Id::Row(what) => match kind_of(what) {
             Kind::Step => choose(what, n, c),
@@ -1197,8 +1243,7 @@ pub(in super::super) fn matches(haystack: &str, terms: &[String]) -> bool {
 /// video memory ray tracing takes, `memory.rs`), else what the engine
 /// does. `None` where its plain help says it all.
 pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
-    let (all, at) = options(id, c);
-    let _ = all;
+    let (_, at) = listed(id, c);
     Some(match id {
         Id::Row(What::Fsr) => {
             if c.fsr == 0 {
@@ -1669,14 +1714,16 @@ mod tests {
             // Greyed with DLSS 5 off, else usable where DLSS 5's own row is.
             assert!(!usable(what, &off, false), "{what:?}");
             assert_eq!(usable(what, &on, false), usable(What::Neural, &on, false), "{what:?}");
-            // F1's default stands first, and is the launcher's.
+            // F1's default (the first of its values) is the launcher's, wherever it is shown: Off
+            // stands on the left and On on the right (2026-12-26).
             let (values, chosen) = options(id, &on);
             let words = super::super::super::super::choices::NEURAL_ROWS[n].values;
-            assert_eq!((values.len(), chosen, default_of(id, &d)), (words.len(), 0, 0), "{what:?}");
+            assert_eq!((values.len(), on.neural_more[n], chosen), (words.len(), 0, default_of(id, &d)), "{what:?}");
             let mut changed = on.clone();
-            let last = values.len() - 1;
-            set(id, last, &mut changed);
-            assert_eq!((options(id, &changed).1, changed.neural_more[n]), (last, last), "{what:?}");
+            let other = if chosen == values.len() - 1 { 0 } else { values.len() - 1 };
+            set(id, other, &mut changed);
+            assert_eq!(options(id, &changed).1, other, "{what:?}");
+            assert_ne!(changed.neural_more[n], 0, "{what:?}");
             assert_eq!(changed.extra, on.extra, "{what:?}: nothing in the Extra settings");
             assert_eq!(Choices { neural_more: on.neural_more, ..changed }, on, "{what:?}: nothing else changes");
         }
@@ -1792,7 +1839,7 @@ mod tests {
         let mut changed = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         profiles::set(&mut changed, "CMAC_NEW_PICTURE_WORK", "0");
         for id in [Id::Start("aniso16"), Id::Start("texture_sharpness"), Id::Key(BEER)] {
-            assert_eq!(options(id, &changed).1, options(id, &changed).0.len() - 1, "{id:?}");
+            assert_eq!(options(id, &changed).1, 0, "{id:?}: Off, on the left");
             assert_eq!(options(id, &changed).1, default_of(id, &defaults(&changed)), "{id:?}");
         }
     }
@@ -1827,20 +1874,20 @@ mod tests {
             assert_eq!((pad[at - 1], pad[at + 1]), (Id::Key("CMAC_DS_TRIGGER_STRENGTH"), rumble));
         }
         for (id, key) in [(pull, "CMAC_DS_TRIGGER_PULL"), (rumble, "CMAC_DS_TRIGGER_RUMBLE")] {
-            assert_eq!(options(id, &c), (vec![t("launcher.value.on").to_owned(), t("launcher.value.off").to_owned()], 0), "{key}");
-            assert_eq!(default_of(id, &defaults(&c)), 0, "{key}");
+            assert_eq!(options(id, &c), (vec![t("launcher.value.off").to_owned(), t("launcher.value.on").to_owned()], 1), "{key}");
+            assert_eq!(default_of(id, &defaults(&c)), 1, "{key}");
             let mut changed = c.clone();
-            set(id, 1, &mut changed);
-            assert!(changed.extra.contains(&format!("{key}=0")), "{key}: {}", changed.extra);
-            assert_eq!(options(id, &changed).1, 1, "{key}");
             set(id, 0, &mut changed);
+            assert!(changed.extra.contains(&format!("{key}=0")), "{key}: {}", changed.extra);
+            assert_eq!(options(id, &changed).1, 0, "{key}");
+            set(id, 1, &mut changed);
             assert!(!changed.extra.contains(key), "{key}: {}", changed.extra);
             // Its name is in the catalog, as F1's row of the same words.
             assert!(!label(id).starts_with("look.start."), "{key}");
         }
         // Trigger rumble's other style, typed by hand, is still On.
         let wall = Choices { extra: "CMAC_DS_TRIGGER_RUMBLE=wall".into(), ..c.clone() };
-        assert_eq!(options(rumble, &wall).1, 0);
+        assert_eq!(options(rumble, &wall).1, 1);
     }
 
     /// The varied weather row (2026-12-22, LARP More Better v0.8.1's): beside the weather fix
@@ -1942,6 +1989,66 @@ mod tests {
         assert!(about.contains("farther") && about.contains("costs frame rate"), "{about}");
     }
 
+    /// 2026-12-26, the owner: (words left out)
+    ///. Every setting there is, on each maker's card, with DLSS 5's rows and without:
+    /// where it has Off, Off is first; where it has On beside it, On is last (but Reflex's boost
+    /// and such, which are more than On). What is chosen and the default are the same values as
+    /// in the row's own list, and each value picked is the one that is then shown.
+    #[test]
+    fn off_is_on_the_left_and_on_on_the_right_for_every_setting() {
+        let (off, on) = (t("launcher.value.off"), t("launcher.value.on"));
+        let mut switches = 0;
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            for neural in [0, 1] {
+                let c = Choices { neural, ..Choices::default().for_maker(maker) };
+                let d = defaults(&c);
+                for e in entries(&c, true).into_iter().filter(|e| has_value(e.id)) {
+                    let (shown, at) = options(e.id, &c);
+                    let place = |word: &str| shown.iter().position(|v| v == word);
+                    let Some(first) = place(off) else { continue };
+                    assert_eq!(first, 0, "{maker:?} {:?}: {shown:?}", e.id);
+                    if let Some(last) = place(on) {
+                        switches += 1;
+                        let more = shown[last + 1..].iter().all(|v| v.starts_with(on));
+                        assert!(last + 1 == shown.len() || more, "{maker:?} {:?}: {shown:?}", e.id);
+                    }
+                    let (own, own_at) = listed(e.id, &c);
+                    assert_eq!(shown[at], own[own_at], "{maker:?} {:?}: what is chosen", e.id);
+                    assert_eq!(shown[default_of(e.id, &d)], listed(e.id, &d).0[default_listed(e.id, &d)], "{maker:?} {:?}: the default", e.id);
+                }
+            }
+        }
+        assert!(switches > 60, "{switches}");
+    }
+
+    /// 2026-12-26, the owner: (words left out)
+    ///: one heading on the Quality tab holds every row of it, in both views.
+    #[test]
+    fn every_ray_tracing_setting_stands_under_ray_tracing() {
+        let c = Choices::default().for_maker(Maker::NvidiaRtx);
+        let all = entries(&c, true);
+        for id in [
+            Id::Row(What::RayTracing),
+            Id::Mine(Mine::BeerRr),
+            Id::Ini("ray_reconstruction"),
+            Id::Key(BEER),
+            Id::Key("CMAC_RT_QUALITY"),
+            Id::Start("full_reflections"),
+            Id::Ini("global_illumination_quality"),
+            Id::Ini("reflection_quality"),
+            Id::Ini("rt_directional_shadows"),
+            Id::Ini("rt_dynamic_shadows"),
+            Id::Ini("bvh_quality"),
+        ] {
+            let e = all.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("{id:?}: no row"));
+            assert_eq!((e.group, heading(e).1), (Group::Quality, "look.section.ray_tracing"), "{id:?}");
+            assert!(custom_place(id).is_none_or(|(_, name)| name == "look.section.ray_tracing"), "{id:?}");
+        }
+        for e in all.iter().filter(|e| label(e.id).to_lowercase().contains("ray-traced")) {
+            assert_eq!(heading(e).1, "look.section.ray_tracing", "{:?}", e.id);
+        }
+    }
+
     /// Beer RR (2026-12-22, LARP More Better v0.8.1): its one click and its row
     /// around Ray Reconstruction's on an RTX card where cmac plays, on no other;
     /// both on by default (the click since the CMAC profile has all of it, 2026-12-23), and
@@ -1965,10 +2072,8 @@ mod tests {
         let c = Choices::default().for_maker(Maker::NvidiaRtx);
         let d = defaults(&c);
         for id in [once, row] {
-            let usual = usize::from(id == once);
-            assert_eq!((options(id, &c).1, default_of(id, &d)), (usual, usual), "{id:?}");
-            let (first, then) = if id == once { ("launcher.value.off", "launcher.value.on") } else { ("launcher.value.on", "launcher.value.off") };
-            assert_eq!(options(id, &c).0, vec![t(first), t(then)]);
+            assert_eq!((options(id, &c).1, default_of(id, &d)), (1, 1), "{id:?}");
+            assert_eq!(options(id, &c).0, vec![t("launcher.value.off"), t("launcher.value.on")]);
             for text in [label(id), help(id)] {
                 assert!(!text.is_empty() && !text.starts_with("launcher.") && !text.starts_with("look."), "{text}");
             }
@@ -2003,10 +2108,10 @@ mod tests {
         assert_eq!(why(once, &on).as_deref(), Some(t("launcher.beer_rr.small_card")));
         SMALL_CARD.set(Some(false));
         assert_eq!(why(row, &on).as_deref(), Some(t("launcher.beer_rr.on")));
-        set(row, 1, &mut on);
-        assert!(on.extra.contains("CMAC_RR_RAW=0"), "{}", on.extra);
-        assert_eq!((options(row, &on).1, why(row, &on).as_deref()), (1, Some(t("launcher.beer_rr.off"))));
         set(row, 0, &mut on);
+        assert!(on.extra.contains("CMAC_RR_RAW=0"), "{}", on.extra);
+        assert_eq!((options(row, &on).1, why(row, &on).as_deref()), (0, Some(t("launcher.beer_rr.off"))));
+        set(row, 1, &mut on);
         assert!(!on.extra.contains(BEER), "{}", on.extra);
         // Ray Reconstruction's own lines: On's with On, Off's with Off.
         assert!(why(rr, &on).unwrap().contains("cleans up ray-traced"));
@@ -2220,14 +2325,13 @@ mod tests {
             // (AMD: a row whose gate passed rests on, its line gone from NOT_YET_ON_AMD.)
             for key in test_build::LEARNING.into_iter().filter(|k| maker != Maker::Amd || test_build::NOT_YET_ON_AMD.contains(k)) {
                 let id = Id::Start(key);
-                let off = options(id, &c).0.len() - 1;
-                assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (off, off), "{maker:?}: {key}");
+                assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (0, 0), "{maker:?}: {key}");
             }
         }
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_KEEP=1".into(), ..Choices::default() };
         let mut changed = c.clone();
-        set(Id::Start("library"), 0, &mut changed);
-        assert_eq!(options(Id::Start("library"), &changed).1, 0);
+        set(Id::Start("library"), 1, &mut changed);
+        assert_eq!(options(Id::Start("library"), &changed).1, 1);
         assert!(library_on(&changed) && !library_on(&c));
         // (Advanced's Reset is Advanced's view's, where its rows show, 2026-12-24.)
         super::super::advanced_as(true);
@@ -2235,7 +2339,7 @@ mod tests {
         super::super::advanced_as(false);
         assert!(!changed.extra.contains("library"), "{}", changed.extra);
         let all_on = Choices { extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..c.clone() };
-        assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 == 0), "the toggle on is all of it");
+        assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 > 0), "the toggle on is all of it");
         let found = |q: &str| entries(&c, true).iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
         assert!(found("library").contains(&Id::Start("library")) && found("tune").contains(&Id::Mine(Mine::TuneNow)) && found("trim").contains(&Id::Start("lds_auto_trim")));
     }

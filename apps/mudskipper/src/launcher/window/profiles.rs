@@ -124,7 +124,9 @@ pub(super) const ULTRA: usize = 4;
 /// these of the title's own levels, handed to cmac's `settings.ini` as the
 /// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
 /// where cmac plays only.
-pub(in crate::launcher) const PRO: [(&str, &str); 45] = [
+/// (Without vodka's `volumetrics_raymarch_resolution_unclamped` on since 2026-12-26: the game's own
+/// is off, and players saw blocky bands in lamp light with it. `lmb_presets::LEFT_OUT`.)
+pub(in crate::launcher) const PRO: [(&str, &str); 44] = [
     ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"),
     ("rt_lod_light_shadows", "on"),
@@ -163,7 +165,6 @@ pub(in crate::launcher) const PRO: [(&str, &str); 45] = [
     ("vehicle_texture_limit", "ultra"),
     ("vehicle_hd_count", "2"),
     ("volumetrics_lighting_quality", "medium"),
-    ("volumetrics_raymarch_resolution_unclamped", "on"),
     ("water_lighting_quality", "high"),
     ("water_simulation_quality", "high"),
     ("water_surface_wave_sim_quality", "high"),
@@ -240,10 +241,13 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // - Potato: every graphics setting off or at its lowest ([`potato`]), with frame
 //   generation on at 4x (the owner, the same evening);
 // - Low: the Series S console mode (`--console series-s`), FSR or DLSS Balanced;
-// - Medium: the Series X console mode, the game's own, Quality;
-// - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Balanced;
-// - Ultra: LARP More Better's "PS5 Pro (More Better)" preset as it is
-//   (`mudskipper_menu::lmb_presets`, `more_better::choose`).
+// - Medium: the Series X console mode, the game's own, Balanced;
+// - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Quality;
+// - Ultra: LARP More Better's "PS5 Pro (More Better)" preset
+//   (`mudskipper_menu::lmb_presets`, `more_better::choose`), with Quality.
+// (2026-12-26, the owner: the upscaler's mode goes by the preset's name, (words left out)
+//, and Balanced, Quality and Best picture have "beer reflections and all
+// those nice reflections and crisp": [`fine_reflections`].)
 // The output, the window and the game's place are never a preset's.
 // (Until that day: CMAC, then vodka v0.8.1's Max FPS, Performance, Balanced
 // and Quality, which set draw distances, densities and levels of their own.)
@@ -486,6 +490,22 @@ fn potato(c: &mut Choices) {
     }
 }
 
+/// Ray Reconstruction with raw reflections (Beer RR, on by itself with it) where the card is quick
+/// enough for it and traces rays (`recommend::ray_reconstruction_suits`), and with `crisp` the
+/// ray tracing quality that traces reflections half as far again. (2026-12-26, the owner:
+/// (words left out); the
+/// three together took 8 to 10 frames a second from an RTX 4070 Ti at 3440x1440.)
+fn fine_reflections(c: &mut Choices, crisp: bool) {
+    if c.maker != Maker::NvidiaRtx || !c.ray_tracing || !crate::launcher::recommend::ray_reconstruction_suits() {
+        return;
+    }
+    if crisp {
+        more_better::set_ray_reconstruction_whole(c, true);
+    } else {
+        more_better::set_ray_reconstruction(c, true);
+    }
+}
+
 /// The place in the graphics row of LARP More Better's "PS5 Pro (More Better)".
 fn ultra_graphics() -> usize {
     mudskipper_menu::lmb_presets::FIRST + mudskipper_menu::lmb_presets::ALL.iter().position(|p| p.key == "ps5_pro").unwrap_or(0)
@@ -500,10 +520,14 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             c.series_s = true;
             c.fsr = BALANCED;
         }
-        MEDIUM => {}
-        HIGH => {
+        MEDIUM => {
             c.fsr = BALANCED;
+            fine_reflections(c, false);
+        }
+        HIGH => {
+            c.fsr = QUALITY;
             console(c, 2);
+            fine_reflections(c, true);
             // Ray tracing at Medium (2026-12-24, the owner: (words left out)
             //), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
             // holds Low and Medium only; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
@@ -512,7 +536,10 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             }
             set(c, &pro_key("rt_directional_shadows"), "");
         }
-        ULTRA => more_better::choose(c, ultra_graphics()),
+        ULTRA => {
+            more_better::choose(c, ultra_graphics());
+            c.fsr = QUALITY;
+        }
         // (No other: Custom is the settings as they are, [`put`].)
         _ => debug_assert!(false, "no preset {index}"),
     }
@@ -2030,7 +2057,7 @@ mod tests {
         assert!(Picture::decode(&format!("{text}exe=other\n")).is_none());
         preset(&mut c, MEDIUM);
         assert_eq!((extra(&c, "CMAC_DRAW_SCALE"), extra(&c, "CMAC_TRAFFIC_DENSITY")), (None, None));
-        assert_eq!((c.fsr, extra(&c, "SECRET")), (QUALITY, Some("test")));
+        assert_eq!((c.fsr, extra(&c, "SECRET")), (BALANCED, Some("test")));
     }
 
     /// Settings of a player's own over everything a preset can take off: what each
@@ -2067,32 +2094,37 @@ mod tests {
                 assert_eq!(c.cap, "16.667", "{maker:?} {n}");
                 for key in ["CMAC_HEAT_HAZE", "CMAC_RT_QUALITY", "CMAC_DLSS_PRESET", "start.aniso16", "start.texture_sharpness", "CMAC_MIP_BIAS"]
                     .into_iter()
-                    .filter(|k| (n != POTATO || POTATO_KEYS.iter().all(|(p, _)| p != k)) && (n != ULTRA || *k != "CMAC_RT_QUALITY"))
+                    .filter(|k| (n != POTATO || POTATO_KEYS.iter().all(|(p, _)| p != k)) && ((n != ULTRA && n != HIGH) || *k != "CMAC_RT_QUALITY"))
                 {
                     assert_eq!(extra(&c, key), None, "{maker:?} {n}: {key} is no console's");
                 }
             }
             // The three consoles: their own console mode, the game's own levels, rays at the
             // console's own, no frame generation, Reflex on.
-            for (n, series_s, fsr) in [(LOW, true, BALANCED), (MEDIUM, false, QUALITY), (HIGH, false, BALANCED)] {
+            for (n, series_s, fsr) in [(LOW, true, BALANCED), (MEDIUM, false, BALANCED), (HIGH, false, QUALITY)] {
                 let mut c = layered(maker);
                 preset(&mut c, n);
                 assert_eq!((c.series_s, c.fsr, c.graphics, c.draw), (series_s, fsr, CONSOLE_GRAPHICS, 0), "{maker:?} {n}");
                 let level = if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 };
                 assert_eq!((c.ray_tracing, c.rt_level, c.framegen, c.reflex), (true, level, false, 1), "{maker:?} {n}");
                 assert_eq!(pro_active(&c), n == HIGH, "{maker:?} {n}");
-                assert!(!more_better::ray_reconstruction_on(&c) && more_better::of(&c).is_none(), "{maker:?} {n}");
+                // Ray Reconstruction with raw reflections at Balanced and Quality where the card has
+                // it, Quality with Crisp too; never at Performance (2026-12-26).
+                assert_eq!(more_better::ray_reconstruction_on(&c), rtx && n != LOW, "{maker:?} {n}");
+                assert_eq!(extra(&c, "CMAC_RT_QUALITY"), (rtx && n == HIGH).then_some("crisp"), "{maker:?} {n}");
+                assert!(more_better::beer_row_on(&c) && more_better::of(&c).is_none(), "{maker:?} {n}");
                 for f in carried().filter(|f| f.key != "sync_interval") {
                     let pro = PRO.iter().find(|(k, _)| *k == f.key && *k != "rt_directional_shadows").map(|(_, v)| *v);
                     assert_eq!(extra(&c, &pro_key(f.key)), pro.filter(|_| n == HIGH), "{maker:?} {n}: {}", f.key);
                 }
             }
-            // Ultra: LARP More Better's PS5 Pro preset as it is.
+            // Ultra: LARP More Better's PS5 Pro preset, at DLSS or FSR Quality.
             let mut c = layered(maker);
             preset(&mut c, ULTRA);
             assert_eq!(more_better::of(&c).map(|p| p.key), Some("ps5_pro"), "{maker:?}");
             assert_eq!(GRAPHICS[c.graphics].0, "ps5_pro");
-            assert_eq!((c.series_s, c.fsr, c.framegen, c.framegen_times, REFLEX[c.reflex].0), (false, BALANCED, true, 2, "boost"), "{maker:?}");
+            assert_eq!((c.series_s, c.fsr, c.framegen, c.framegen_times, REFLEX[c.reflex].0), (false, QUALITY, true, 2, "boost"), "{maker:?}");
+            assert_eq!(more_better::beer_on(&c), rtx, "{maker:?}: raw reflections and Crisp with it");
             assert_eq!(more_better::ray_reconstruction_on(&c), rtx, "{maker:?}: Ray Reconstruction where the card has it");
             assert!(c.ray_tracing, "{maker:?}");
         }
@@ -2166,6 +2198,7 @@ mod tests {
                     preset(&mut c, n);
                     let rays = if small { (false, 0) } else { (true, if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 }) };
                     assert_eq!((c.ray_tracing, c.rt_level), rays, "{maker:?} {n} small={small}");
+                    assert_eq!(more_better::ray_reconstruction_on(&c), !small && maker == Maker::NvidiaRtx && n != LOW, "{maker:?} {n} small={small}: no rays, nothing to clean");
                     assert_eq!(look_word(&c), IDS[n], "{maker:?} {n} small={small}");
                 }
             }
@@ -2199,7 +2232,7 @@ mod tests {
         let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
         preset(&mut c, HIGH);
         assert_eq!(preset_for_start(&c), "high");
-        c.fsr = QUALITY;
+        c.fsr = BALANCED;
         assert_eq!(preset_for_start(&c), "");
     }
 
@@ -2395,12 +2428,12 @@ mod tests {
         assert_eq!(extra(&c, "ini.mirror_quality"), Some("high"));
         list.base = key_at(&list, HIGH);
         set(&mut c, "ini.mirror_quality", "low");
-        c.fsr = QUALITY;
+        c.fsr = BALANCED;
         assert_eq!(in_use(&list, &c), (HIGH, true), "changed, and still High");
         // Custom from there: the same settings, now the player's own.
         put(&list, &mut c, CUSTOM);
         list.base = key_at(&list, CUSTOM);
-        assert_eq!((in_use(&list, &c), extra(&c, "ini.mirror_quality"), c.fsr), ((CUSTOM, false), Some("low"), QUALITY));
+        assert_eq!((in_use(&list, &c), extra(&c, "ini.mirror_quality"), c.fsr), ((CUSTOM, false), Some("low"), BALANCED));
         assert_eq!((extra(&c, "SECRET"), extra(&c, "ini.rain_fix")), (Some("test"), Some("on")), "never a profile's");
         // The file: read back whole, and nothing in it but graphics values.
         let p = Picture::capture(&c);
@@ -2699,19 +2732,19 @@ mod tests {
             assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some(console), "{card:?}");
             assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(reflex), "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}");
-            // Medium: the Series X, Quality.
+            // Medium (shown as Balanced): the Series X, the upscaler on Balanced as its name says.
             let c = on(card, dir.path(), MEDIUM);
             let h = handed(&c);
             assert!(!c.series_s, "{card:?}: no --console series-s");
-            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(QUALITY).as_str()), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
             assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some(console), "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}");
-            // High: the PS5 Pro's levels on the Series X, named for the black box.
+            // High (shown as Quality): the PS5 Pro's levels on the Series X, named for the black box.
             let c = on(card, dir.path(), HIGH);
             let h = handed(&c);
             assert!(!c.series_s, "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), Some("ps5pro"), "{card:?}");
-            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(QUALITY).as_str()), "{card:?}");
             // (Its sun shadows the Medium level's, the owner's (words left out);
             // an RTX card keeps CMAC's low.)
             for (k, v) in PRO.iter().filter(|(k, _)| *k != "rt_directional_shadows") {
@@ -2878,7 +2911,7 @@ mod tests {
         preset(&mut c, MEDIUM);
         use_for_test(Some(MEDIUM), None);
         assert_eq!((in_use_now(&c).1, preset_for_start(&c)), (false, "medium"));
-        for change in [(|c: &mut Choices| c.draw = 2) as fn(&mut Choices), |c| c.fsr = BALANCED, |c| c.ray_tracing = !c.ray_tracing, |c| c.framegen = !c.framegen] {
+        for change in [(|c: &mut Choices| c.draw = 2) as fn(&mut Choices), |c| c.fsr = QUALITY, |c| c.ray_tracing = !c.ray_tracing, |c| c.framegen = !c.framegen] {
             let mut mine = c.clone();
             change(&mut mine);
             assert_eq!((in_use_now(&mine).1, preset_for_start(&mine)), (true, "medium"));

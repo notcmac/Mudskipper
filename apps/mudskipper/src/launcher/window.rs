@@ -5981,8 +5981,8 @@ mod tests {
                 controls_lie_clear(&tables, &name);
                 let on = more_better::beer_on(&c);
                 assert_eq!(has(&tables, Choose(once, u16::from(!on))), there, "{name}: the one click");
-                // (On by default: Off is what is left to choose.)
-                assert_eq!(has(&tables, Choose(row, 1)), on, "{name}: its own row");
+                // (On by default: Off, on the left, is what is left to choose.)
+                assert_eq!(has(&tables, Choose(row, 0)), on, "{name}: its own row");
             }
             more_better::beer(&mut c, false);
             for preset in ["ps5_pro", "low_spec_8gb"] {

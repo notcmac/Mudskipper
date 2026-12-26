@@ -126,7 +126,7 @@ fn fish(x: f32, y: f32) -> bool {
 fn lock(x: f32, y: f32) -> bool {
     let shackle = {
         let d = x.hypot(y + 0.14);
-        (d < 0.23 && d > 0.145 && y < -0.13) || (y >= -0.13 && y < 0.02 && x.abs() > 0.145 && x.abs() < 0.23)
+        (d < 0.23 && d > 0.145 && y < -0.13) || ((-0.13..0.02).contains(&y) && x.abs() > 0.145 && x.abs() < 0.23)
     };
     let (qx, qy) = ((x.abs() - 0.24).max(0.0), ((y - 0.18).abs() - 0.14).max(0.0));
     let body = qx.hypot(qy) < 0.07;

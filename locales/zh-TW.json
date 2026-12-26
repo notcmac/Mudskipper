@@ -2480,6 +2480,7 @@
     "overlay.compile_all_title": "已開啟全部編譯",
     "overlay.compiling_pipelines": "正在編譯管線",
     "overlay.loading_pipelines": "正在載入管線快取",
+    "overlay.loading_world": "正在載入世界",
     "overlay.pipelines_loaded": "已載入",
     "overlay.pipelines_new": "新建",
     "overlay.pipelines_skipped": "已略過",
@@ -3280,9 +3281,9 @@
     "launcher.cost.little": "幾乎不影響幀率",
     "launcher.cost.some": "對幀率有一些影響",
     "launcher.cost.much": "對幀率影響很大",
-    "launcher.setup.preset.high": "PS5 Pro 模式：Series X 搭配 PS5 Pro 的較高等級。",
+    "launcher.setup.preset.high": "PS5 Pro 畫面：等級高於 Series X。RTX 40 和 50 顯示卡的光線追蹤反射最清晰。",
     "launcher.setup.preset.low": "Xbox Series S 模式：較輕的畫面，適合顯示記憶體較少或速度較慢的顯示卡。",
-    "launcher.setup.preset.medium": "Xbox Series X 模式：遊戲在主機上呈現的樣子。",
+    "launcher.setup.preset.medium": "以良好的速度呈現 Xbox Series X 畫面。RTX 40 和 50 顯示卡的光線追蹤反射更清晰。",
     "launcher.setup.preset.potato": "全部關閉或調至最低，幀生成最高 4x（使用 DLSS 幀生成的 RTX 40 顯示卡為 2x）：在低階電腦上獲得最多幀數。",
     "launcher.setup.preset.ultra": "LARP More Better 的 PS5 Pro 預設：PS5 Pro 的等級，還有更多。需要強大的顯示卡。"
   }
