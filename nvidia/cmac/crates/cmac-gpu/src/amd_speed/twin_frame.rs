@@ -322,8 +322,14 @@ pub(crate) fn rt_post_report(frames: f64) {
     }
 }
 
-/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
-pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
+// p02-a2 (+ p03-a1's wait columns): the static RGA table next to the card times, `rga`.
+pub(crate) mod rga;
+
+/// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
+/// `CMAC_AMD_W0_COUNTERS` on an AMD card, p02-a2's RGA line next to the window's rows (only read).
+pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
+    rga::report(super::w0::on(), frames, rows);
+}
 
 #[cfg(test)]
 mod tests {
