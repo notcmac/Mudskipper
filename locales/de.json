@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "Feste Größe setzen",
     "launcher.checks.fix.power": "Auf „Ausbalanciert“ stellen",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "Das Spiel liegt auf einer Festplatte ({0}:). Die ist zu langsam für schnelle Fahrten: Straßen und Autos erscheinen spät oder unscharf, und das Spiel ruckelt. Verschiebe seinen Ordner auf eine SSD und wähle es auf der Startseite neu.",
     "launcher.checks.game.lone": "Die ausführbare Datei des Spiels liegt allein in ihrem Ordner. Lass sie im Ordner mit allen anderen Dateien des Spiels und wähle sie auf der Startseite neu.",
     "launcher.checks.game.ok": "Der Ordner des Spiels ist vollständig.",
     "launcher.checks.game_mode.off": "Aus. Ist er an, gibt Windows dem Spiel Vorrang und hält Updates zurück, während du spielst.",

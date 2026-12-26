@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "Sabit boyut ayarla",
     "launcher.checks.fix.power": "Dengeli'ye geç",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "Oyun bir sabit diskte ({0}:). Bu, hızlı sürüş için fazla yavaş: yollar ve arabalar geç ya da bulanık görünür ve oyun takılır. Klasörünü bir SSD'ye taşı, sonra Ana Sayfa'da yeniden seç.",
     "launcher.checks.game.lone": "Oyunun çalıştırılabilir dosyası klasöründe tek başına. Onu oyunun diğer tüm dosyalarıyla aynı klasörde tut, sonra Ana sayfada yeniden seç.",
     "launcher.checks.game.ok": "Oyunun klasörü eksiksiz.",
     "launcher.checks.game_mode.off": "Kapalı. Açıkken Windows oyuna öncelik verir ve sen oynarken güncellemeleri bekletir.",

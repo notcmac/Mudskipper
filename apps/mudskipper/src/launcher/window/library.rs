@@ -445,16 +445,27 @@ fn place_of(data: &Path) -> (usize, Option<SystemTime>) {
     backup::saves_of(data).iter().map(|(_, d)| story(d)).fold((0, None), |(n, t), (m, u)| (n + m, t.max(u)))
 }
 
+/// What the folders of the ports' data are named for.
+const PORTS: [&str; 9] = ["larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq"];
+
+fn of_a_port(folder: &str) -> bool {
+    let lower = folder.to_ascii_lowercase();
+    PORTS.iter().any(|port| lower.contains(port))
+}
+
 /// Other installs' saves (vodka's `save_candidates`): the other engine's data
 /// folder, then every `data` folder one or two levels under a local folder
-/// named for larp, vodka, cmac or mudskipper. Read only.
+/// named for a port ([`PORTS`]). Read only. The roaming folder too since
+/// 2026-12-26: some ports keep theirs there.
 fn sources(root: &Path, data: &Path, c: &Choices) -> Vec<Place> {
     let mut candidates = vec![(amd_engine_saves(c, root), "Mudskipper".to_owned())];
-    if let Some(local) = root.parent() {
-        for e in fs::read_dir(local).into_iter().flatten().flatten() {
+    let local = root.parent().map(Path::to_path_buf);
+    // (Beside the local one, as Windows has them.)
+    let roaming = local.as_deref().and_then(Path::parent).map(|p| p.join("Roaming"));
+    for base in local.into_iter().chain(roaming) {
+        for e in fs::read_dir(base).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let lower = name.to_ascii_lowercase();
-            if !["larp", "vodka", "cmac", "mudskipper"].iter().any(|k| lower.contains(k)) || !e.path().is_dir() {
+            if !of_a_port(&name) || !e.path().is_dir() {
                 continue;
             }
             candidates.push((e.path().join("data"), name.clone()));

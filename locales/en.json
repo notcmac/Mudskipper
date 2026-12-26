@@ -663,6 +663,7 @@
     "launcher.checks.fix.page_file": "Set a fixed size",
     "launcher.checks.fix.power": "Switch to Balanced",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "The game is on a hard disk ({0}:). That is too slow for fast drives: roads and cars turn up late or blurred, and the game stutters. Move its folder to an SSD, then choose it again on Home.",
     "launcher.checks.game.lone": "The game's executable is alone in its folder. Keep it in the folder with all of the game's other files, then choose it again on Home.",
     "launcher.checks.game.ok": "The game's folder is whole.",
     "launcher.checks.game_mode.off": "Off. With it on, Windows gives the game priority and holds back updates while you play.",

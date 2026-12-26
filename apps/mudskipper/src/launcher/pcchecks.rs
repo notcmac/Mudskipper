@@ -592,6 +592,8 @@ struct Facts {
     /// Whether the chosen game's folder is whole (`None`: none chosen).
     /// (Windows' build number went with the Windows check, 2026-12-11.)
     game: Option<bool>,
+    /// The drive the game is on, where that is a hard disk with moving heads (2026-12-26).
+    hard_disk: Option<char>,
     /// Whether Windows' Game Mode is switched off.
     game_mode_off: bool,
     power: Option<Power>,
@@ -669,7 +671,7 @@ fn all(f: &Facts) -> Vec<Check> {
     out.push(game_mode(f.game_mode_off));
     out.extend(f.card.as_ref().and_then(|(_, _, bytes)| card_memory(*bytes, f.kept_back)));
     out.extend(f.power.as_ref().map(power));
-    out.extend(game(f.game));
+    out.extend(game(f.game, f.hard_disk));
     out.push(remappers(&f.running));
     out.extend(overlays(&f.running));
     out.extend(memory_speed(f.ram_speed));
@@ -1185,14 +1187,62 @@ fn card_memory(bytes: u64, set: KeptBack) -> Option<Check> {
 }
 
 /// The chosen game's folder (vodka's game files check, with no file named:
-/// `super::whole`).
-fn game(whole: Option<bool>) -> Option<Check> {
+/// `super::whole`), and whether it is on a hard disk: the roads and cars of a
+/// fast drive are read from it as they come, and one with moving heads is too
+/// slow for that (2026-12-26).
+fn game(whole: Option<bool>, hard_disk: Option<char>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.game";
-    Some(if whole? {
-        check(Id::Game, NAME, Level::Good, t("launcher.checks.game.ok").to_owned(), None)
-    } else {
-        check(Id::Game, NAME, Level::Problem, t("launcher.checks.game.lone").to_owned(), None)
+    Some(match (whole?, hard_disk) {
+        (true, None) => check(Id::Game, NAME, Level::Good, t("launcher.checks.game.ok").to_owned(), None),
+        (true, Some(drive)) => check(Id::Game, NAME, Level::Recommended, tf("launcher.checks.game.hard_disk", &[&drive]), None),
+        (false, _) => check(Id::Game, NAME, Level::Problem, t("launcher.checks.game.lone").to_owned(), None),
     })
+}
+
+/// The letter of the drive a path is on.
+fn drive_of(path: &str) -> Option<char> {
+    let mut start = path.chars();
+    let letter = start.next().filter(char::is_ascii_alphabetic)?;
+    (start.next() == Some(':')).then(|| letter.to_ascii_uppercase())
+}
+
+/// Whether a drive has moving heads, which take time to go from place to
+/// place. `None` where Windows does not say.
+fn seeks(drive: char) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+        StorageDeviceSeekPenaltyProperty,
+    };
+    let volume: Vec<u16> = format!(r"\\.\{drive}:").encode_utf16().chain([0]).collect();
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let (mut answer, mut size) = (DEVICE_SEEK_PENALTY_DESCRIPTOR::default(), 0u32);
+    // SAFETY: a NUL-terminated name, opened without access, for queries alone, and closed here;
+    // both buffers are of the sizes passed, and the call waits.
+    unsafe {
+        let handle = CreateFileW(volume.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of_val(&query) as u32,
+            (&raw mut answer).cast(),
+            size_of_val(&answer) as u32,
+            &mut size,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(handle);
+        (ok != 0 && size as usize >= size_of_val(&answer)).then_some(answer.IncursSeekPenalty)
+    }
 }
 
 /// Programs that remap pads (and can swap or double buttons), by their
@@ -1341,6 +1391,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
             Maker::Other => None,
         },
         game: Some(Path::new(c.exe.trim())).filter(|p| p.is_file()).map(super::whole),
+        hard_disk: drive_of(c.exe.trim()).filter(|&d| seeks(d) == Some(true)),
         game_mode_off: game_mode_is_off(
             reg_dword(HKEY_CURRENT_USER, GAME_BAR, "AutoGameModeEnabled"),
             reg_dword(HKEY_CURRENT_USER, GAME_BAR, "AllowAutoGameMode"),
@@ -2427,6 +2478,7 @@ mod samples {
             amd_cache_off: false,
             cache_bytes: Some(26 * GB),
             game: Some(true),
+            hard_disk: None,
             game_mode_off: false,
             power: Some(Power { plan: Some("Balanced".into()), ..Power::default() }),
             ram_speed: None,
@@ -2501,6 +2553,7 @@ mod samples {
             running: vec!["ds4windows.exe".into(), "msiafterburner.exe".into()],
             ram: Some(12 * GB),
             game: Some(false),
+            hard_disk: None,
             ..amd_pc()
         }
     }
@@ -2694,7 +2747,12 @@ mod tests {
         assert_eq!(disk(Some(('D', 10 * GB))).unwrap().level, Level::Recommended);
         assert_eq!(disk(Some(('D', 2 * GB))).unwrap().level, Level::Problem);
         assert_eq!(disk(Some(('C', 100 * GB))).unwrap().level, Level::Good);
-        assert_eq!((game(Some(true)).unwrap().level, game(Some(false)).unwrap().level, game(None)), (Level::Good, Level::Problem, None));
+        assert_eq!((game(Some(true), None).unwrap().level, game(Some(false), None).unwrap().level, game(None, None)), (Level::Good, Level::Problem, None));
+        // On a hard disk: said, with its drive; a folder that is not whole comes first.
+        let slow = game(Some(true), Some('E')).unwrap();
+        assert!(slow.level == Level::Recommended && slow.found.contains("E:"), "{}", slow.found);
+        assert_eq!(game(Some(false), Some('E')).unwrap().level, Level::Problem);
+        assert_eq!((drive_of(r"d:\Games\x.exe"), drive_of(r"\\nas\Games\x.exe"), drive_of("")), (Some('D'), None, None));
         let running = vec!["explorer.exe".to_owned(), "rewasd.exe".to_owned(), "rewasdengine.exe".to_owned(), "rtss.exe".to_owned()];
         let pads = remappers(&running);
         assert_eq!(pads.level, Level::Recommended);
@@ -2757,6 +2815,7 @@ mod tests {
         // check that gave it went, 2026-12-11.)
         let bad = Facts {
             game: Some(false),
+            hard_disk: None,
             adapters: vec![Adapter { vendor: NVIDIA, name: "NVIDIA GeForce RTX 4070".into(), driver: version(31, 0, 15, 6636), hags: Some((true, false)) }],
             paging: Some("C:\\pagefile.sys 4096 8192".into()),
             heap: Some(None),

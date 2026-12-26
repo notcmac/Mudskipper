@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "Fixar um tamanho",
     "launcher.checks.fix.power": "Mudar para Equilibrado",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "O jogo está em um disco rígido ({0}:). Isso é lento demais para dirigir rápido: ruas e carros aparecem tarde ou borrados, e o jogo trava. Mova a pasta dele para um SSD e escolha-o de novo no Início.",
     "launcher.checks.game.lone": "O executável do jogo está sozinho na pasta. Mantenha-o na pasta com todos os outros arquivos do jogo e escolha-o de novo no Início.",
     "launcher.checks.game.ok": "A pasta do jogo está completa.",
     "launcher.checks.game_mode.off": "Desativado. Com ele ativado, o Windows dá prioridade ao jogo e segura as atualizações enquanto você joga.",

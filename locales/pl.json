@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "Ustaw stały rozmiar",
     "launcher.checks.fix.power": "Przełącz na Zrównoważony",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "Gra jest na dysku twardym ({0}:). To za wolno na szybką jazdę: drogi i samochody pojawiają się późno albo rozmazane, a gra się przycina. Przenieś jej folder na dysk SSD i wybierz ją ponownie na stronie głównej.",
     "launcher.checks.game.lone": "Plik wykonywalny gry leży sam w swoim folderze. Trzymaj go w folderze ze wszystkimi pozostałymi plikami gry i wybierz go ponownie na stronie głównej.",
     "launcher.checks.game.ok": "Folder gry jest kompletny.",
     "launcher.checks.game_mode.off": "Wyłączony. Gdy jest włączony, Windows daje grze pierwszeństwo i wstrzymuje aktualizacje na czas gry.",

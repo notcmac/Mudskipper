@@ -46,6 +46,8 @@ windows-sys = { workspace = true, features = [
     # The game's processes, for the fish's glow to follow the game's music
     # (`launcher\music.rs`, 2026-12-12): CreateToolhelp32Snapshot.
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

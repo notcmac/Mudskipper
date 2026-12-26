@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "設為固定大小",
     "launcher.checks.fix.power": "切換為「平衡」",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "遊戲位於傳統硬碟（{0}:）。高速駕駛時它太慢：道路和車輛會很晚出現或模糊，遊戲也會卡頓。請把遊戲資料夾移到固態硬碟，然後在首頁重新選擇。",
     "launcher.checks.game.lone": "遊戲的執行檔單獨放在一個資料夾裡。請把它和遊戲的其他所有檔案放在同一個資料夾，然後在首頁重新選擇它。",
     "launcher.checks.game.ok": "遊戲資料夾完整。",
     "launcher.checks.game_mode.off": "已關閉。開啟後，Windows 會優先照顧遊戲，並在你遊玩時暫緩更新。",

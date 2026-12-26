@@ -627,6 +627,7 @@
     "launcher.checks.fix.page_file": "Fixer une taille",
     "launcher.checks.fix.power": "Passer à Utilisation normale",
   "launcher.checks.fix.shaders": "Restore",
+    "launcher.checks.game.hard_disk": "Le jeu est sur un disque dur ({0}:). C'est trop lent pour rouler vite : routes et voitures apparaissent en retard ou floues, et le jeu saccade. Déplacez son dossier sur un SSD, puis choisissez-le à nouveau sur l'accueil.",
     "launcher.checks.game.lone": "L'exécutable du jeu est seul dans son dossier. Gardez-le dans le dossier avec tous les autres fichiers du jeu, puis choisissez-le de nouveau dans Accueil.",
     "launcher.checks.game.ok": "Le dossier du jeu est complet.",
     "launcher.checks.game_mode.off": "Désactivé. Quand il est activé, Windows donne la priorité au jeu et retient les mises à jour pendant que vous jouez.",
