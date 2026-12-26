@@ -179,6 +179,149 @@ pub(crate) fn fsr_exposure(named: bool, host: bool, auto_exposure: bool, ditto: 
     true
 }
 
+// sc-gpu-15: the RT build calls' post-build slots by kind (the counter alone; gate-a2-rt-check 2).
+//
+// `crate::rt::record_jobs` gives every job built with ALLOW_COMPACTION a qword of the call's
+// post-build buffer, the card writing its compacted size there. Two kinds of those slots are
+// counted, on updates only:
+// - (2) "empty-posts": an update slot the title asked no size of (`job.posts` empty). It still
+//   serves a later compaction copy (`Structure::compacted_size` reads an update's own qword), so
+//   it is not dead.
+// - (1) "on compaction results": of those (2), the ones on a compaction copy's result (or a
+//   clone or an update of one, `Structure::of_compaction`). Only these are dead posts. A slot on
+//   such an update that the title asks a size of answers that ask, so it is not counted.
+// Also counted: the calls with slots, and of them the calls whose every slot is kind (1), the only
+// case where a skip would also drop the post buffer's transitions and give_sizes' barrier. No
+// skip is built (the plan's CMAC_AMD_RT_SKIP_DEAD_POST waits on kind (1) >= 10 a frame), so
+// "skipped" is always 0. Counters and a log line only: nothing recorded changes.
+
+/// The black box's `amd.rt_dead_post` (787), one a report window with the counters on: `aux` the
+/// slots skipped (0: no skip is built); words: kind (1) slots, kind (2) slots, (the calls whose
+/// every slot is kind (1)) << 32 | the calls with slots, the window's frames (whole).
+pub(crate) const RT_POST_EVENT: u16 = 787;
+
+/// One build call's slots (`crate::rt::record_jobs`, kept only while [`super::w0::on`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PostSlots {
+    /// The slots taken.
+    pub slots: u32,
+    /// Kind (2): update slots with no title ask.
+    pub empty: u32,
+    /// Kind (1): of those, on a compaction result.
+    pub dead: u32,
+}
+
+impl PostSlots {
+    /// A slot was taken: by an update or not, on a compaction result or not, the title asking
+    /// its size or not.
+    pub(crate) fn slot(&mut self, updating: bool, of_compaction: bool, asked: bool) {
+        self.slots += 1;
+        if updating && !asked {
+            self.empty += 1;
+            self.dead += u32::from(of_compaction);
+        }
+    }
+
+    /// Every slot the call took is kind (1).
+    pub(crate) const fn all_dead(&self) -> bool {
+        self.slots > 0 && self.dead == self.slots
+    }
+}
+
+static RT_DEAD: super::w0::Counter = super::w0::Counter::new();
+static RT_EMPTY: super::w0::Counter = super::w0::Counter::new();
+static RT_SLOTS: super::w0::Counter = super::w0::Counter::new();
+static RT_CALLS: super::w0::Counter = super::w0::Counter::new();
+static RT_CALLS_DEAD: super::w0::Counter = super::w0::Counter::new();
+
+/// `crate::rt::record_jobs`, each call's builds made: its slots counted (while
+/// [`super::w0::on`]; off nothing is counted).
+pub(crate) fn rt_post_call(s: PostSlots) {
+    let on = super::w0::on();
+    if !on || s.slots == 0 {
+        return;
+    }
+    RT_SLOTS.add_if(on, u64::from(s.slots));
+    RT_EMPTY.add_if(on, u64::from(s.empty));
+    RT_DEAD.add_if(on, u64::from(s.dead));
+    RT_CALLS.add_if(on, 1);
+    RT_CALLS_DEAD.add_if(on, u64::from(s.all_dead()));
+}
+
+/// The window's line.
+pub(crate) fn rt_post_line(dead: u64, empty: u64, slots: u64, calls: u64, calls_dead: u64, frames: f64) -> String {
+    let f = frames.max(1.0);
+    let per = |n: u64| n as f64 / f;
+    format!(
+        "RT post slots (sc-gpu-15, CMAC_AMD_W0_COUNTERS): on compaction results {dead}, empty-posts {empty}, \
+         skipped 0; of {slots} slots in {calls} build calls, calls with every slot on a compaction result \
+         {calls_dead}; over {frames:.0} frames, a frame: on compaction results {:.2}, empty-posts {:.2}, slots {:.2}, \
+         calls all on compaction results {:.2} (the skip's gate: on compaction results >= 10 a frame)",
+        per(dead),
+        per(empty),
+        per(slots),
+        per(calls_dead)
+    )
+}
+
+/// The window's event's words.
+pub(crate) fn rt_post_words(dead: u64, empty: u64, calls: u64, calls_dead: u64, frames: f64) -> [u64; 4] {
+    let c = |n: u64| n.min(u64::from(u32::MAX));
+    [dead, empty, c(calls_dead) << 32 | c(calls), frames.max(0.0) as u64]
+}
+
+static RT_FRAMES: super::w0::Counter = super::w0::Counter::new();
+
+/// A title present (`crate::host`'s frame meter, next to `crate::twinreaders::frame`; hook
+/// request in `exec/hooks/twin-frame.md`): counted while [`super::w0::on`].
+#[inline]
+// (Called once the registry applies the host.rs hook.)
+#[allow(dead_code)]
+pub(crate) fn rt_post_frame() {
+    RT_FRAMES.add(1);
+}
+
+/// `crate::host`'s every-second report (next to `crate::twinreaders::report`; hook request in
+/// `exec/hooks/twin-frame.md`): every 5 s, with frames and slots counted, [`rt_post_report`].
+/// Off it returns at once.
+#[allow(dead_code)]
+pub(crate) fn rt_post_window() {
+    if !super::w0::on() {
+        return;
+    }
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let now = std::time::Instant::now();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            Some(l) if now.duration_since(l) < std::time::Duration::from_secs(5) => return,
+            _ => *last = Some(now),
+        }
+    }
+    let frames = RT_FRAMES.take();
+    if frames == 0 {
+        return;
+    }
+    // (No build call with a slot in the window: no ray tracing then, and no line.)
+    if RT_CALLS.get() == 0 {
+        return;
+    }
+    rt_post_report(frames as f64);
+}
+
+/// The line and the event over `frames`, while [`super::w0::on`] alone.
+pub(crate) fn rt_post_report(frames: f64) {
+    if !super::w0::on() {
+        return;
+    }
+    let (dead, empty, slots) = (RT_DEAD.take(), RT_EMPTY.take(), RT_SLOTS.take());
+    let (calls, calls_dead) = (RT_CALLS.take(), RT_CALLS_DEAD.take());
+    crate::overlay::record::logged("RTPOST", rt_post_line(dead, empty, slots, calls, calls_dead, frames));
+    if mudskipper_blackbox::running() {
+        super::event(RT_POST_EVENT, 0, rt_post_words(dead, empty, calls, calls_dead, frames));
+    }
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -262,6 +405,55 @@ mod tests {
         assert_eq!(fsr_exposure_words(true, false, true, false), [1, 0, 1, 0]);
         assert_eq!(fsr_exposure_words(false, false, false, true), [0, 0, 0, 1]);
         assert!(crate::amd_speed::plan_code(FSR_EXPOSURE_EVENT));
+    }
+
+    #[test]
+    fn rt_post_slots_by_kind() {
+        let mut s = PostSlots::default();
+        // A full build's slot: neither kind, whatever it is.
+        s.slot(false, false, false);
+        s.slot(false, true, false);
+        assert_eq!(s, PostSlots { slots: 2, empty: 0, dead: 0 });
+        // An update the title asks a size of: neither kind.
+        s.slot(true, true, true);
+        assert_eq!(s, PostSlots { slots: 3, empty: 0, dead: 0 });
+        // An update with no ask: kind (2); on a compaction result also kind (1).
+        s.slot(true, false, false);
+        s.slot(true, true, false);
+        assert_eq!(s, PostSlots { slots: 5, empty: 2, dead: 1 });
+        assert!(!s.all_dead());
+        let mut d = PostSlots::default();
+        assert!(!d.all_dead());
+        d.slot(true, true, false);
+        d.slot(true, true, false);
+        assert!(d.all_dead());
+    }
+
+    #[test]
+    fn off_or_another_card_the_rt_post_counter_counts_nothing() {
+        // (CMAC_AMD_W0_COUNTERS is never set in the tests: off on either card.)
+        let all = PostSlots { slots: 4, empty: 4, dead: 4 };
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                rt_post_call(all);
+                rt_post_frame();
+                rt_post_window();
+                rt_post_report(300.0);
+            });
+        }
+        for c in [&RT_DEAD, &RT_EMPTY, &RT_SLOTS, &RT_CALLS, &RT_CALLS_DEAD, &RT_FRAMES] {
+            assert_eq!(c.get(), 0);
+        }
+    }
+
+    #[test]
+    fn the_rt_post_line_and_event() {
+        let l = rt_post_line(30, 60, 90, 20, 5, 3.0);
+        assert!(l.starts_with("RT post slots (sc-gpu-15, CMAC_AMD_W0_COUNTERS): on compaction results 30, empty-posts 60, skipped 0;"), "{l}");
+        assert!(l.contains("of 90 slots in 20 build calls, calls with every slot on a compaction result 5;"), "{l}");
+        assert!(l.contains("over 3 frames, a frame: on compaction results 10.00, empty-posts 20.00, slots 30.00"), "{l}");
+        assert_eq!(rt_post_words(30, 60, 20, 5, 3.0), [30, 60, 5 << 32 | 20, 3]);
+        assert!(crate::amd_speed::plan_code(RT_POST_EVENT));
     }
 
     #[test]
