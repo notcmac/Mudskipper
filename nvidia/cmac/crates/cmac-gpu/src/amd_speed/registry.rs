@@ -1,5 +1,5 @@
 //! The AMD speed plan's `registry` lane (`research/speed-plan/exec/lanes.md` section 4, row 1):
-//! its black-box codes 970-974, 976-978 (spares 712-719, 737-739, 758-759, 933-939) (`mudskipper_blackbox::schema::reserved_events`), recorded through
+//! its black-box codes 970-974, 976-978 (spares 712-719, 737-739, 758-759, 933-938; 939 given to the frame heap start-up guard) (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.
 //!

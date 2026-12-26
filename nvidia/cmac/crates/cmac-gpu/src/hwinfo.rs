@@ -257,11 +257,26 @@ pub(crate) fn set_offline_amd() {
     OFFLINE_AMD.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 2026-12-26 (the AMD speed plan's frame heap start-up guard): [`amd_card`] only when it is known without
+/// asking a card: the host device's once made, the offline choice, or the first card once [`first_card_amd`]
+/// has read it; `None` before any of them. Never enumerates adapters (a crash report asks it).
+pub fn amd_card_if_known() -> Option<bool> {
+    if let Some(host) = crate::host::host_if_initialized() {
+        return Some(host.is_amd());
+    }
+    if OFFLINE_AMD.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(true);
+    }
+    FIRST_CARD_AMD.get().copied()
+}
+
+/// [`first_card_amd`]'s answer, once read.
+static FIRST_CARD_AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 /// [`amd_card`] before the host device is made: the first card [`card`] finds, read once (2026-12-11).
 #[cfg(windows)]
 fn first_card_amd() -> bool {
-    static AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AMD.get_or_init(|| card().is_some_and(|(name, vendor, ..)| vendor == Vendor::Amd && !name.to_ascii_uppercase().contains("NVIDIA")))
+    *FIRST_CARD_AMD.get_or_init(|| card().is_some_and(|(name, vendor, ..)| vendor == Vendor::Amd && !name.to_ascii_uppercase().contains("NVIDIA")))
 }
 
 #[cfg(not(windows))]

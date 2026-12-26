@@ -268,8 +268,9 @@ const RUNTIME_ONLY_VARIED_WEATHER: [&str; 3] = ["CMAC_VARIED_WEATHER", "CMAC_WEA
 /// small patches of the title's processor work (`apps/cmac` `title_opt`; the pipeline cache among them
 /// hands back the title's own objects), and two guards against crashes of the title's own
 /// (`cmac_hle::crashguard`, `cmac_hle::recguard`). None reaches a shader or a pipeline's description.
-/// (`CMAC_ANISO` is not here: it is in the static samplers.)
-const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
+/// (`CMAC_ANISO` is not here: it is in the static samplers.) With them (2026-12-26) the AMD speed
+/// plan's frame heap start-up guard (`apps/cmac` `spinfix`), a wait in the title's allocator.
+const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
     "CMAC_HAIR_TILE_SHADOWS",
     "CMAC_WATER_DISTURBER_ORDER",
     "CMAC_FG_CAMERA",
@@ -283,6 +284,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
     "CMAC_CHILD_GUARD",
     "CMAC_RECSET_GUARD",
     "CMAC_TTAS_SPINFIX",
+    "CMAC_AMD_FRAMEHEAP_WAIT",
     "CMAC_TTAS_SPIN_CAP",
     "CMAC_WIDE_SMALL",
     "CMAC_MIPS_PRECREATE",
@@ -2516,6 +2518,7 @@ mod tests {
             ("CMAC_CHILD_GUARD", "0"),
             ("CMAC_RECSET_GUARD", "report"),
             ("CMAC_TTAS_SPINFIX", "0"),
+            ("CMAC_AMD_FRAMEHEAP_WAIT", "0"),
             ("CMAC_TTAS_SPIN_CAP", "256"),
             ("CMAC_WIDE_SMALL", "0"),
             ("CMAC_MIPS_PRECREATE", "0"),

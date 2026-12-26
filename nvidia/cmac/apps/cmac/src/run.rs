@@ -526,7 +526,15 @@ pub fn run(
     crate::structure_pool::install(&hash, image.base());
     // Its lock, job queue and frame heap without their hot spots (`CMAC_TTAS_SPINFIX`, on unless `0`):
     // after the parts above, which compare the lock's first bytes.
-    crate::spinfix::install(&hash, image.base());
+    crate::spinfix::install(&hash, image.base(), image.info().size_of_image as usize);
+    // 2026-12-26 (AMD only, with the frame heap start-up guard's switch): the crash report tags the
+    // title's two known start-up and teleport faults, so a crash there is not blamed on a switch
+    // (`cmac_loader::tag_known_title_faults`). The card is asked at the report, never here, and only
+    // as already known (`spinfix::card_known_amd`): another card, or `CMAC_AMD_FRAMEHEAP_WAIT=0`,
+    // reports as before.
+    if crate::spinfix::frameheap_wait_switched_on() {
+        cmac_loader::tag_known_title_faults(crate::spinfix::card_known_amd);
+    }
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::mapmouse::install(image.base()) };

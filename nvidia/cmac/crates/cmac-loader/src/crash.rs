@@ -70,6 +70,28 @@ pub fn crash_report_build(build: &str) {
     let _ = BUILD.set(build.to_owned());
 }
 
+/// What [`tag_known_title_faults`] was given (a `fn() -> bool`), 0 until then.
+static KNOWN_TITLE_FAULTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 2026-12-26 (the AMD speed plan): reports tag the title's known faults (`hooks::known_title_fault`)
+/// with a `known title fault:` line under the frames, so a crash there is not blamed on a switch,
+/// when `when` says so at the report. `when` must not allocate or ask a card (the app's says
+/// whether the card is known to be AMD's), so another card's report is as it was.
+pub fn tag_known_title_faults(when: fn() -> bool) {
+    KNOWN_TITLE_FAULTS.store(when as usize, Ordering::Release);
+}
+
+/// Whether this report tags known title faults ([`tag_known_title_faults`]).
+fn known_title_faults_tagged() -> bool {
+    let when = KNOWN_TITLE_FAULTS.load(Ordering::Acquire);
+    if when == 0 {
+        return false;
+    }
+    // SAFETY: only `tag_known_title_faults` stores here, a `fn() -> bool`.
+    let when: fn() -> bool = unsafe { std::mem::transmute::<usize, fn() -> bool>(when) };
+    when()
+}
+
 /// Reports say `begun`'s count, the frames so far.
 pub(crate) fn frames_from(begun: fn() -> u64) {
     let _ = FRAMES.set(begun);
@@ -1371,6 +1393,9 @@ fn report_details(
     if to_file && !known && detail() && writes_zero(record) {
         known_end_lines(caller, line);
     }
+    if to_file && known_title_faults_tagged() {
+        known_fault_lines(record, context, at, caller, line);
+    }
     // A breakpoint is a title assertion. One of them fires on a pointer
     // read from the thread's static block (the texture-request job's lists
     // at +0x188 to +0x1C8): the words
@@ -1721,6 +1746,37 @@ fn known_end_lines(at: usize, line: &mut impl FnMut(&str)) -> bool {
     line(
         fixed!(800, "  what helps: {} (docs/troubleshooting-and-crashes.md, +{rva:#x})", end.what_helps).as_str(),
     );
+    true
+}
+
+/// For a known title fault (`hooks::known_title_fault`; reports tag them only after
+/// [`tag_known_title_faults`]), the report's line that says it. Whether there was one.
+fn known_fault_lines(
+    record: &EXCEPTION_RECORD,
+    context: &CONTEXT,
+    at: usize,
+    caller: usize,
+    line: &mut impl FnMut(&str),
+) -> bool {
+    let mut name = Text::<400>::new();
+    let Some(rva) = heap_report::module(&mut name, at) else {
+        return false;
+    };
+    let mut caller_name = Text::<400>::new();
+    let caller_rva = heap_report::module(&mut caller_name, caller).filter(|_| caller_name.as_str() == name.as_str());
+    let access = (record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2)
+        .then(|| (record.ExceptionInformation[0], record.ExceptionInformation[1]));
+    // The frame heap's base word for the heap in r12 (`hooks::FRAME_HEAP_BASES`), read safely.
+    let heap_base = (context.R12 < crate::hooks::FRAME_HEAP_COUNT)
+        .then(|| (at - rva) + crate::hooks::FRAME_HEAP_BASES + context.R12 as usize * 8)
+        .and_then(diagnostic_bytes::<8>)
+        .map(u64::from_le_bytes);
+    let facts =
+        crate::hooks::FaultFacts { code: record.ExceptionCode as u32, r14: context.R14, heap_base, access, caller_rva };
+    let Some(fault) = crate::hooks::known_title_fault(name.as_str(), rva, &facts) else {
+        return false;
+    };
+    line(fixed!(900, "  known title fault: {} (+{rva:#x}): {}; not a switch's crash", fault.tag, fault.cause).as_str());
     true
 }
 
