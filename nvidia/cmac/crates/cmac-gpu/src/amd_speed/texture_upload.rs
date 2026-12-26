@@ -52,6 +52,17 @@
 //!   the counters on, the `CMAC_CARD_TIMES` report logs "residency priority calls N, skipped 0"
 //!   (with failures, casts saved and the calls' time) and black-box event [`EV_RESIDENCY`]
 //!   (`amd.residency`): that time is the most a budget skip could ever save.
+//! - sc-memory-05 (2026-12-26): `crate::stall` `took` stamps the thread that last took the guards'
+//!   or the journal's lock (`crate::watch`) into one shared line (`stall::TAKER`), inside the lock's
+//!   critical section; every change of taker moves that line between cores. With
+//!   `CMAC_AMD_TAKER_SLOTS` on an AMD card each thread stamps the time into its own stall slot (its
+//!   own cache line, stored only on change) and a stall or hitch report finds the last taker by the
+//!   newest stamp ([`last_taker`]); its head line reads as before. A thread with no slot (past 256)
+//!   still stamps `TAKER`. With the counters on as well, `TAKER` is kept too, for the comparison.
+//!   Each report with the switch on logs "stall report: last taker found via slots (same as TAKER:
+//!   yes/no)" and records black-box event [`EV_TAKER_SLOTS`] (`amd.taker_slots`). Off (and on every
+//!   other card) `TAKER` is stamped as before and nothing is logged or recorded. Bookkeeping only:
+//!   nothing the card is given changes.
 
 use super::w0::Counter;
 
@@ -692,9 +703,177 @@ fn residency_line(frames: f64) {
     super::event(EV_RESIDENCY, aux, p);
 }
 
+// ---- sc-memory-05: the locks' last taker stamped in each thread's own stall slot ----
+
+/// The switch: `crate::stall` `took` stamps each thread's own slot in place of the shared
+/// `stall::TAKER` line (AMD cards only, off by default). Off (and on every other card) `TAKER` is
+/// stamped as before.
+pub static TAKER_SLOTS: super::Switch = super::Switch::new("CMAC_AMD_TAKER_SLOTS");
+
+/// Black-box code `amd.taker_slots`: one per stall or hitch report while the switch is on (see
+/// [`taker_event_words`]).
+pub const EV_TAKER_SLOTS: u16 = 838;
+
+/// The last taker of one lock as the slots say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taker {
+    /// The thread's id (0: no thread took the lock).
+    pub thread: u32,
+    /// When, as the stall watcher's coarse clock had it (ms).
+    pub at: u64,
+    /// Other threads stamped at the same time (the slots cannot order them; the coarse clock moves
+    /// every 100 ms).
+    pub ties: u32,
+}
+
+/// The newest stamp among `(thread, stamp)`, a stamp being the coarse time + 1 (0: never took the
+/// lock), against `shared` (`TAKER`'s thread and time, given when only threads with no slot stamp
+/// it): the newer of the two. Pure, for the report and its test.
+pub fn last_taker(slots: impl IntoIterator<Item = (u32, u64)>, shared: Option<(u32, u64)>) -> Taker {
+    let mut best = Taker { thread: 0, at: 0, ties: 0 };
+    let mut stamp = 0u64;
+    for (thread, s) in slots {
+        if s == 0 {
+            continue;
+        }
+        if s > stamp {
+            (stamp, best) = (s, Taker { thread, at: s - 1, ties: 0 });
+        } else if s == stamp {
+            best.ties += 1;
+        }
+    }
+    match shared {
+        Some((thread, at)) if thread != 0 && (stamp == 0 || at > best.at) => Taker { thread, at, ties: 0 },
+        _ => best,
+    }
+}
+
+/// One report's answer for both locks (0 the guards', 1 the journal's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TakerReport {
+    pub slots: [Taker; 2],
+    /// `TAKER`'s thread per lock, when it is kept beside the slots (the counters on).
+    pub shared: Option<[u32; 2]>,
+    /// The slots looked at.
+    pub scanned: u32,
+}
+
+impl TakerReport {
+    /// Whether the slots name the same thread as `TAKER` for lock `w` (None: `TAKER` not kept).
+    pub fn same(&self, w: usize) -> Option<bool> {
+        self.shared.map(|t| t[w] == self.slots[w].thread)
+    }
+
+    /// The plan row's log line.
+    pub fn line(&self) -> String {
+        let yn = |s: Option<bool>| match s {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "not kept",
+        };
+        let both = match (self.same(0), self.same(1)) {
+            (Some(a), Some(b)) => Some(a && b),
+            _ => None,
+        };
+        format!(
+            "stall report: last taker found via slots (same as TAKER: {}; sc-memory-05, CMAC_AMD_TAKER_SLOTS on; \
+             guards' lock thread {} ({}, {} more in the same tick), journal's thread {} ({}, {} more); {} slots)",
+            yn(both),
+            self.slots[0].thread,
+            yn(self.same(0)),
+            self.slots[0].ties,
+            self.slots[1].thread,
+            yn(self.same(1)),
+            self.slots[1].ties,
+            self.scanned,
+        )
+    }
+}
+
+/// [`EV_TAKER_SLOTS`]'s words: aux = `AUX_SWITCH` | slots scanned (at most 0x3FFF); p0 = guards'
+/// thread | journal's thread << 32; p1 = their stamps' coarse ms (guards' | journal's << 32); p2 =
+/// bit 0 guards' same as `TAKER`, bit 1 journal's same, bit 2 `TAKER` kept; p3 = ties (guards' |
+/// journal's << 32).
+pub fn taker_event_words(r: &TakerReport) -> (u16, [u64; 4]) {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let c = |v: u64| v.min(u64::from(u32::MAX));
+    let aux = (r.scanned.min(0x3FFF) as u16) | mudskipper_blackbox::AUX_SWITCH;
+    let flags =
+        u64::from(r.same(0) == Some(true)) | (u64::from(r.same(1) == Some(true)) << 1) | (u64::from(r.shared.is_some()) << 2);
+    (
+        aux,
+        [
+            pack_u32x2(u64::from(r.slots[0].thread), u64::from(r.slots[1].thread)),
+            pack_u32x2(c(r.slots[0].at), c(r.slots[1].at)),
+            flags,
+            pack_u32x2(u64::from(r.slots[0].ties), u64::from(r.slots[1].ties)),
+        ],
+    )
+}
+
+/// A report's taker line and event (`crate::stall` `report`, only with the switch on). The line is
+/// logged on its own, so the report's own lines read as before.
+pub fn taker_report(r: &TakerReport) {
+    tracing::info!("{}", r.line());
+    let (aux, p) = taker_event_words(r);
+    super::event(EV_TAKER_SLOTS, aux, p);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-memory-05 off (another card, or the switch not set): the switch reads off, so
+    /// `stall::took` stamps `TAKER` as before and `report` reads it as before.
+    #[test]
+    fn taker_slots_off_path_keeps_taker() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_TAKER_SLOTS is not set in tests.)
+                assert!(!TAKER_SLOTS.on());
+            });
+        }
+        assert!(!super::super::on_for(true, false));
+        assert!(!super::super::on_for(false, true));
+    }
+
+    /// The "last taker" scan: the newest stamp wins, ties are counted, a slot that never took the
+    /// lock is skipped, and `TAKER` (stamped by threads with no slot) wins when newer.
+    #[test]
+    fn last_taker_scan() {
+        assert_eq!(last_taker([], None), Taker { thread: 0, at: 0, ties: 0 });
+        assert_eq!(last_taker([(7, 0), (8, 0)], None).thread, 0);
+        // Stamps are coarse ms + 1: a take at ms 0 is still seen.
+        assert_eq!(last_taker([(7, 1)], None), Taker { thread: 7, at: 0, ties: 0 });
+        assert_eq!(last_taker([(7, 501), (8, 901), (9, 301)], None), Taker { thread: 8, at: 900, ties: 0 });
+        assert_eq!(last_taker([(7, 901), (8, 901), (9, 301)], None), Taker { thread: 7, at: 900, ties: 1 });
+        // A thread with no slot took it later: TAKER's answer.
+        assert_eq!(last_taker([(7, 501)], Some((40, 800))), Taker { thread: 40, at: 800, ties: 0 });
+        assert_eq!(last_taker([(7, 901)], Some((40, 800))).thread, 7);
+        assert_eq!(last_taker([], Some((40, 0))).thread, 40);
+        assert_eq!(last_taker([(7, 901)], Some((0, 0))).thread, 7);
+    }
+
+    #[test]
+    fn taker_report_line_and_words() {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let r = TakerReport {
+            slots: [Taker { thread: 11, at: 900, ties: 0 }, Taker { thread: 12, at: 400, ties: 2 }],
+            shared: Some([11, 13]),
+            scanned: 30,
+        };
+        assert!(r.line().starts_with("stall report: last taker found via slots (same as TAKER: no;"));
+        assert_eq!((r.same(0), r.same(1)), (Some(true), Some(false)));
+        let (aux, p) = taker_event_words(&r);
+        assert_eq!(aux, 30 | mudskipper_blackbox::AUX_SWITCH);
+        assert_eq!(p, [pack_u32x2(11, 12), pack_u32x2(900, 400), 0b101, pack_u32x2(0, 2)]);
+        let yes = TakerReport { shared: Some([11, 12]), ..r };
+        assert!(yes.line().starts_with("stall report: last taker found via slots (same as TAKER: yes;"));
+        assert_eq!(taker_event_words(&yes).1[2], 0b111);
+        let alone = TakerReport { shared: None, ..r };
+        assert!(alone.line().contains("same as TAKER: not kept"));
+        assert_eq!(taker_event_words(&alone).1[2], 0);
+    }
 
     /// sc-everything-09 off (another card, or the switch not set): the driver is asked as before,
     /// nothing is kept or counted.
