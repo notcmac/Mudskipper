@@ -554,3 +554,13 @@ fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
         not_judged_count.load(Relaxed)
     );
 }
+
+/// sc-memory-11: a whole landing's hash of the mapped bytes is the hash the old path takes by
+/// re-reading title memory holding them (`title_hash`: a copy into the scratch, then the hash).
+#[test]
+fn readback_hash_mapped_equals_the_title_re_read() {
+    let mapped: Vec<u8> = (0..8000u32).map(|i| (i * 31 + 7) as u8).collect();
+    let title = mapped.clone();
+    let rb = test_readback(&title);
+    assert_eq!(title_hash(&rb), Some(crate::amd_speed::memory_shadow::mapped_hash(&mapped)));
+}
