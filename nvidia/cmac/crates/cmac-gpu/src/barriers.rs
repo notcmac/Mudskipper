@@ -4144,6 +4144,8 @@ mod tests {
     /// off an AMD card a call is not counted at all, so its globals are the ones of before.
     #[test]
     fn barrier_tally_counting_leaves_the_globals_as_they_were() {
+        // (It counts into the lane's process-wide counters: it takes turns with their off test.)
+        let _turn = crate::amd_speed::barrier_tally::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let globals = [
             Global { sync: [SYNC_DEPTH_STENCIL, SYNC_ALL], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON] },
             Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] },

@@ -64,8 +64,8 @@ static SEEN: [Counter; KINDS] = [const { Counter::new() }; KINDS];
 static SAMPLED: [Counter; KINDS] = [const { Counter::new() }; KINDS];
 
 /// Whether the class is kept: `gate(diagnostics build, CMAC_CARD_TIMES, W0 counters on an AMD
-/// card)`. Pure, for the tests.
-#[inline(always)]
+/// card)`. Pure, for the tests ([`on`] is the same `&&`, read left to right).
+#[cfg(test)]
 pub(crate) const fn gate(diagnostics: bool, times: bool, w0: bool) -> bool {
     diagnostics && times && w0
 }
@@ -77,10 +77,11 @@ pub(crate) const fn sampled_frame(frame: u64) -> bool {
 }
 
 /// Whether the class is kept in this run ([`gate`]). A release build answers `false` at compile
-/// time; a diagnostics build loads two bytes.
+/// time and reads neither switch (the `&&` stops at the `cfg!`); a diagnostics build loads two
+/// bytes.
 #[inline(always)]
 pub(crate) fn on() -> bool {
-    gate(cfg!(feature = "diagnostics"), crate::cardzones::times(), w0::on())
+    cfg!(feature = "diagnostics") && crate::cardzones::times() && w0::on()
 }
 
 /// Ahead of a `Barrier` call of kind `kind` into `list`: counted, and on a sampled frame a mark

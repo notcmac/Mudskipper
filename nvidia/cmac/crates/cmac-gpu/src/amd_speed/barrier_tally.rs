@@ -178,6 +178,10 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
     class::report(frames);
 }
 
+/// For tests: the tests that count into this lane's process-wide counters take turns.
+#[cfg(test)]
+pub(crate) static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,14 +189,18 @@ mod tests {
     /// Off (another card, or the counters unset): nothing is counted, so no line and no event.
     #[test]
     fn off_amd_nothing_is_counted() {
+        // (The counters are process-wide: a test that counts on purpose takes turns with this one,
+        // and what earlier tests left is read first, not taken to be 0.)
+        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let all = [&ANY_TWIN, &ANY_BUFFER, &FULLS, &TERMINAL, &DEPTH_COMMON, &DEPTH_WRITTEN];
+        let before = all.map(Counter::get);
         super::super::test_card(false, || {
             assert!(!on());
             any_access(on(), 3, 4);
             full(on());
             texture_entry(on(), true, true);
             depth_written_pair();
-            let all = [&ANY_TWIN, &ANY_BUFFER, &FULLS, &TERMINAL, &DEPTH_COMMON, &DEPTH_WRITTEN];
-            assert!(all.iter().all(|c| c.get() == 0));
+            assert_eq!(all.map(Counter::get), before);
         });
     }
 
