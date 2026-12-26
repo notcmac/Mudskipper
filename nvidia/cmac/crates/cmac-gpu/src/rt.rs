@@ -1514,6 +1514,10 @@ struct Structure {
     compacted: Option<(Arc<PostBuild>, u32)>,
     /// An updated structure: where the card writes its newest update's compacted size.
     updated: Option<(Arc<PostBuild>, u32)>,
+    /// sc-gpu-15: a compaction copy's result, a clone of one, or an update of one. The
+    /// compacted-size qword an update of it takes is kind (1) of
+    /// `crate::amd_speed::twin_frame::PostSlots`. Bookkeeping only: nothing recorded reads it.
+    of_compaction: bool,
 }
 
 /// What a top level rebuilt over itself (the same name, the same memory) held before the
@@ -3813,6 +3817,7 @@ fn land_prebuilt_compactions() {
                     prebuilt_source: PrebuiltSource::Other,
                     compacted: None,
                     updated: None,
+                    of_compaction: true,
                 };
                 from += s.size;
                 to += c.size;
@@ -4110,6 +4115,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             Some(_) => (from.updatable, false, None, None),
             None => (from.updatable, from.compactable, from.compacted.clone(), from.updated.clone()),
         };
+        // (sc-gpu-15: a compaction's result, or a clone of one.)
+        let of_compaction = compact.is_some() || from.of_compaction;
         if let Some(n) = compact {
             C[C_COMPACTED].fetch_add(1, Ordering::Relaxed);
             C[C_COMPACTED_FROM].fetch_add(from.size, Ordering::Relaxed);
@@ -4222,6 +4229,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 prebuilt_source: PrebuiltSource::Other,
                 compacted,
                 updated,
+                of_compaction,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -5336,6 +5344,9 @@ fn record_jobs(
         (compactable > 0).then(|| post_build(compactable)).flatten()
     };
     let mut slots = 0u32;
+    // sc-gpu-15 (`CMAC_AMD_W0_COUNTERS` on an AMD card alone): the call's slots by kind.
+    let w0 = crate::amd_speed::w0::on();
+    let mut post_slots = crate::amd_speed::twin_frame::PostSlots::default();
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
@@ -5531,6 +5542,11 @@ fn record_jobs(
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
+            // (sc-gpu-15: an update of a compaction's result stays one; a full build is not one.)
+            let of_compaction = updating && m.get(&job.dest).is_some_and(|s| s.of_compaction);
+            if w0 && at.is_some() {
+                post_slots.slot(updating, of_compaction, !job.posts.is_empty());
+            }
             // A top level rebuilt over itself: what the build before held stays kept by the
             // lists that read it until this list's submission has finished ([`Prev`], AMD by
             // default; ported from larp-more-better v0.8.1, GPL-3.0).
@@ -5567,6 +5583,7 @@ fn record_jobs(
                     prebuilt_source: PrebuiltSource::build(rehydrate, job.top, flags),
                     compacted,
                     updated,
+                    of_compaction,
                 },
             );
             descs.push((
@@ -5625,6 +5642,9 @@ fn record_jobs(
                 with(&MADE, |m| m.insert(job.dest, Made { how: how.to_owned(), geometries }));
             }
         }
+    }
+    if w0 {
+        crate::amd_speed::twin_frame::rt_post_call(post_slots);
     }
     if descs.is_empty() {
         give_back(&mut taken);
