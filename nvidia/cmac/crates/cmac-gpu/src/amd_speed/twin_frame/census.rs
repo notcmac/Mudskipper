@@ -249,6 +249,8 @@ fn note_made(c: &mut Census, key: usize, depth: bool, format: u32, width: u64, h
 #[allow(clippy::too_many_arguments)] // the made texture's own facts
 #[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
 pub(crate) fn made(texture: usize, format: u32, flags: u32, width: u64, height: u32, clear: Option<&[u32; 5]>, how: Made, casts: usize) {
+    // (p09-s3, `CMAC_AMD_CLEAR_HINT`: whether this target was made with a learned clear value.)
+    super::clear_hint::made(texture, flags);
     if !w0::on() || flags & (RENDER_TARGET | DEPTH_STENCIL) == 0 {
         return;
     }
@@ -285,13 +287,21 @@ pub(crate) fn clear(texture: usize, clear: Clear, width: u64, height: u32) {
 /// the texture's), the colour, rectangles or not.
 #[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
 pub(crate) fn clear_colour(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, view_format: u32, colour: &[f32; 4], rects: bool) {
-    if !w0::on() {
+    let hint = super::clear_hint::on();
+    if !w0::on() && !hint {
         return;
     }
     // SAFETY: a plain query of a live texture.
     let d = unsafe { texture.GetDesc() };
     let tf = d.Format.0 as u32;
     let value = colour.map(f32::to_bits);
+    if hint {
+        let v = [view_format, value[0], value[1], value[2], value[3]];
+        super::clear_hint::cleared(texture, &d, super::clear_hint::Cleared { value: v, depth_flags: 0 }, rects);
+    }
+    if !w0::on() {
+        return;
+    }
     let c = Clear { depth: false, flags: 0, view_format: if view_format == 0 { tf } else { view_format }, texture_format: tf, value, rects };
     clear(windows::core::Interface::as_raw(texture) as usize, c, d.Width, d.Height);
 }
@@ -307,12 +317,20 @@ pub(crate) fn clear_depth(
     stencil: u8,
     rects: bool,
 ) {
-    if !w0::on() {
+    let hint = super::clear_hint::on();
+    if !w0::on() && !hint {
         return;
     }
     // SAFETY: a plain query of a live texture.
     let d = unsafe { texture.GetDesc() };
     let tf = d.Format.0 as u32;
+    if hint {
+        let v = [view_format, depth.to_bits(), u32::from(stencil), 0, 0];
+        super::clear_hint::cleared(texture, &d, super::clear_hint::Cleared { value: v, depth_flags: flags & 3 }, rects);
+    }
+    if !w0::on() {
+        return;
+    }
     let c = Clear {
         depth: true,
         flags: flags & 3,

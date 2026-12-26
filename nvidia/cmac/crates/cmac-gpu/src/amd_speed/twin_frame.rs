@@ -278,6 +278,8 @@ static RT_FRAMES: super::w0::Counter = super::w0::Counter::new();
 // (Called once the registry applies the host.rs hook.)
 #[allow(dead_code)]
 pub(crate) fn rt_post_frame() {
+    // (p09-s3's window counts its frames with `CMAC_AMD_CLEAR_HINT` alone.)
+    clear_hint::frame();
     RT_FRAMES.add(1);
 }
 
@@ -286,6 +288,8 @@ pub(crate) fn rt_post_frame() {
 /// Off it returns at once.
 #[allow(dead_code)]
 pub(crate) fn rt_post_window() {
+    // (p09-s3: the clear hints' own 5 s window, with `CMAC_AMD_CLEAR_HINT` alone.)
+    clear_hint::window();
     if !super::w0::on() {
         return;
     }
@@ -329,6 +333,9 @@ pub(crate) mod rga;
 
 // p09-a0: the W0 census (clears, targets made, the depth copy's grid, phase words), `census`.
 pub(crate) mod census;
+
+// p09-s3 (+ p09-a2 part 1): the clear value a target is made with, `CMAC_AMD_CLEAR_HINT`, `clear_hint`.
+pub(crate) mod clear_hint;
 
 // p09-a0: the twin readers named, the layer's own readers among them.
 //
