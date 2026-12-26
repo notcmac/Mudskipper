@@ -1194,6 +1194,7 @@ pub(super) fn finish_preload(limit: Duration) -> bool {
         drain_ms = began.elapsed().as_millis() as u64,
         "pipeline preparation: writer and sampler status"
     );
+    note_queue(crate::amd_speed::cache_async::BlobAt::Preparation);
     ready
 }
 
@@ -1258,6 +1259,7 @@ fn send(job: Job) -> bool {
                     Job::Created => {
                         let _ = persist_lists(super::make::entered_world());
                         say("a save of the list");
+                        note_queue(crate::amd_speed::cache_async::BlobAt::Save);
                     }
                 }
             }
@@ -1346,6 +1348,18 @@ pub(crate) fn end() {
         std::thread::sleep(Duration::from_millis(10));
     }
     say("the end");
+    note_queue(crate::amd_speed::cache_async::BlobAt::End);
+}
+
+/// sc-barriers-19 (the AMD speed plan): the writer's counts in the black box (`amd.blob_queue`),
+/// on an AMD card with `CMAC_AMD_W0_COUNTERS`; nothing otherwise (the counts are not read).
+fn note_queue(at: crate::amd_speed::cache_async::BlobAt) {
+    crate::amd_speed::cache_async::note_blob_queue(at, || crate::amd_speed::cache_async::BlobQueue {
+        queued: ACCEPTED.load(Relaxed),
+        written: COUNTS.written.load(Relaxed),
+        left: COUNTS.queue.load(Relaxed),
+        peak: COUNTS.queue_peak.load(Relaxed),
+    });
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the
@@ -1404,6 +1418,7 @@ fn say(at: &str) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
     say("the diagnostics report");
+    note_queue(crate::amd_speed::cache_async::BlobAt::Report);
 }
 
 #[cfg(test)]

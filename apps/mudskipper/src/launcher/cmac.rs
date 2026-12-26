@@ -51,6 +51,9 @@ pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, 
 // (Cache packs, 2026-12-22: Settings > Advanced.)
 pub(super) mod cachepack;
 
+// (The AMD speed plan's sc-barriers-19: Play's passes before the Benchmark flights, AMD only.)
+pub(super) mod bench_drain;
+
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
 /// agility.rs`), and its replacement shaders' folder.

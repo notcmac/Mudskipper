@@ -12,6 +12,11 @@
 //!   (`CMAC_AMD_CACHE_NOSYNC`), each with a checksum mark a later process checks. aux 0 = turned
 //!   on (at the host), 1 = every 256 writes, 2 = a check failed; words: entries written without
 //!   a flush, marked entries found whole, marked entries found damaged (made again), 0.
+//! - 744 `amd.blob_queue` (sc-barriers-19): the pipeline blob writer's counts, under
+//!   `CMAC_AMD_W0_COUNTERS`. aux 0 = a save of the lists, 1 = the engine's end, 2 = a preparation
+//!   pass's end, 3 = the diagnostics report; words: entries queued, written, left, most at once.
+//!   Its runner half (`CMAC_AMD_BENCH_DRAIN`, Play's passes before the Benchmark flights) is the
+//!   launcher's (`apps/mudskipper/src/launcher/cmac/bench_drain.rs`).
 
 use std::time::{Duration, Instant};
 
@@ -151,6 +156,64 @@ fn note(save: Save) {
     tracing::info!("{}", save.line());
 }
 
+/// `amd.blob_queue` (sc-barriers-19): the pipeline blob writer's queue (`pipeline::blobs`).
+pub const BLOB_QUEUE_CODE: u16 = 744;
+
+/// Where the blob writer's counts were taken (the event's aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobAt {
+    /// A save of the lists (at most every 20 s while entries are written): on an end by force,
+    /// the last of these is what the black box has.
+    Save = 0,
+    /// The engine's own end (`blobs::end`, after its 2 s wait).
+    End = 1,
+    /// The end of a preparation pass (`blobs::finish_preload`, acknowledged by the writer).
+    Preparation = 2,
+    /// The diagnostics report.
+    Report = 3,
+}
+
+/// The blob writer's counts since the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlobQueue {
+    /// Entries given to the writer.
+    pub queued: u64,
+    /// Entries it wrote.
+    pub written: u64,
+    /// Entries given and not written yet.
+    pub left: u64,
+    /// The most not written at once.
+    pub peak: u64,
+}
+
+/// sc-barriers-19: records the blob writer's counts `at` (event 744 and its line), with the W0
+/// counters on (an AMD card and `CMAC_AMD_W0_COUNTERS`). Otherwise nothing: `counts` is not
+/// even called, so the writer's path is today's.
+pub fn note_blob_queue(at: BlobAt, counts: impl FnOnce() -> BlobQueue) {
+    if !w0::on() {
+        return;
+    }
+    let q = counts();
+    let (aux, p) = blob_words(at, q);
+    super::event(BLOB_QUEUE_CODE, aux, p);
+    tracing::info!("{}", blob_line(at, q));
+}
+
+/// The event's aux and words: queued, written, left, peak.
+pub(crate) const fn blob_words(at: BlobAt, q: BlobQueue) -> (u16, [u64; 4]) {
+    (at as u16, [q.queued, q.written, q.left, q.peak])
+}
+
+/// The log line the plan row names.
+pub(crate) fn blob_line(at: BlobAt, q: BlobQueue) -> String {
+    let when = match at {
+        BlobAt::End => "left at end",
+        BlobAt::Preparation => "left at the preparation's end",
+        BlobAt::Save | BlobAt::Report => "left now",
+    };
+    format!("blob writer: queued {}, written {}, {when} {} (most at once {})", q.queued, q.written, q.left, q.peak)
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none yet.
 pub fn card_rows(_frames: f64, _rows: &mut Vec<super::CardRow>) {}
 
@@ -202,6 +265,32 @@ mod tests {
         assert_eq!(nosync_why(1, 2), NoSync::Failed);
         assert_eq!(nosync_why(2, 2), NoSync::Counts);
         assert!(super::super::plan_code(CACHE_NOSYNC_CODE));
+    }
+
+    #[test]
+    fn blob_queue_is_nothing_without_w0() {
+        // Off (another card, or the counters unset): the counts are never read, nothing recorded.
+        if std::env::var_os(w0::SWITCH).is_none() {
+            let mut read = false;
+            note_blob_queue(BlobAt::End, || {
+                read = true;
+                BlobQueue::default()
+            });
+            assert!(!read, "off: the writer's counts are not even read");
+        }
+        assert!(!super::super::on_for(true, false));
+    }
+
+    #[test]
+    fn blob_queue_words_and_line() {
+        let q = BlobQueue { queued: 900, written: 850, left: 50, peak: 400 };
+        assert_eq!(blob_words(BlobAt::End, q), (1, [900, 850, 50, 400]));
+        assert_eq!(blob_words(BlobAt::Save, q).0, 0);
+        assert_eq!(blob_words(BlobAt::Preparation, q).0, 2);
+        assert_eq!(blob_words(BlobAt::Report, q).0, 3);
+        assert_eq!(blob_line(BlobAt::End, q), "blob writer: queued 900, written 850, left at end 50 (most at once 400)");
+        assert!(blob_line(BlobAt::Save, q).contains("left now 50"));
+        assert!(super::super::plan_code(BLOB_QUEUE_CODE));
     }
 
     #[test]

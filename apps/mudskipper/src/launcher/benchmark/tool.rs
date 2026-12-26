@@ -209,7 +209,7 @@ impl Drop for Taken {
 
 /// Flies the track `at` with the choices `c`: the warm-up, then the runs,
 /// each a start of the game by the tool. The figures go to `entry`.
-pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
+pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
     let package = place().context("the scene tool is not installed")?;
     let name = TRACKS[at.min(TRACKS.len() - 1)];
     let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
@@ -220,6 +220,15 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
     let home = super::super::home()?;
     let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
     let game = PathBuf::from(&c.exe);
+    // sc-barriers-19 (the AMD speed plan): on an AMD card with CMAC_AMD_BENCH_DRAIN typed, Play's
+    // passes first, so that no flight ends with blobs still queued; nothing otherwise.
+    let vendor = super::super::pc::pc().card.as_ref().map(|(vendor, ..)| *vendor);
+    if let Some(drained) = cmac::bench_drain::before_flights(&engine, c, &game, &home, dir, window as HWND, vendor) {
+        drained?;
+        if stopping() {
+            return Ok(());
+        }
+    }
     let play = cmac::play_command(&engine, c, &game, &home)?;
     let own = home.join("cmac");
     // The run's own copy of the engine's settings: the player's are only read.
