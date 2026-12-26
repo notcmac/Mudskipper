@@ -68,6 +68,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use cmac_game::hooks::Function;
+use cmac_gpu::amd_speed::mips::ramp;
 use cmac_hle::mips::{self as layer, Kind, Range};
 
 /// The table of the build and where the image is.
@@ -1840,7 +1841,12 @@ unsafe fn release_with(texture: u64, release_parts: impl FnOnce(&Block<32>)) {
         put::<u64>(tex + 0x20, 0);
         if layer::is_loaded(memory) {
             layer::field_names(memory, false);
-            RAMP_IMAGES.write().unwrap_or_else(|e| e.into_inner()).remove(&memory);
+            let mut images = RAMP_IMAGES.write().unwrap_or_else(|e| e.into_inner());
+            // The speed plan's colour ramp cache (sc-everything-10): old before the image goes.
+            // Writes only with CMAC_AMD_RAMP_FAST set.
+            ramp::bump();
+            images.remove(&memory);
+            drop(images);
             ROWS_MEMORY.write().unwrap_or_else(|e| e.into_inner()).remove(&memory);
         }
     }
@@ -2241,6 +2247,16 @@ extern "system" fn ramp_address(memory: u64, resource: u64) -> u64 {
     } else {
         memory
     };
+    // The speed plan's colour ramp counter and cache (sc-everything-10): counted only with
+    // CMAC_AMD_W0_COUNTERS, cached only with CMAC_AMD_RAMP_FAST, both on an AMD card. The
+    // generation is read before `is_loaded`, so a handle let go after it makes the entry old.
+    ramp::sampled();
+    let fast = ramp::fast().then(ramp::generation);
+    if let Some(now) = fast
+        && let Some(address) = ramp::hit(handle, now)
+    {
+        return address;
+    }
     if !layer::is_loaded(handle) {
         warn(Warn::RampTexture, || {
             format!("the colour ramp's texture (memory {memory:#x}, resource {resource:#x}) has no loaded handle: read at its memory through a plain layout")
@@ -2249,7 +2265,11 @@ extern "system" fn ramp_address(memory: u64, resource: u64) -> u64 {
         return unsafe { t.call2(t.m.calls.cpu_address_of, memory, resource) };
     }
     if let Some(image) = RAMP_IMAGES.read().unwrap_or_else(|e| e.into_inner()).get(&handle) {
-        return image.as_ptr() as u64;
+        let address = image.as_ptr() as u64;
+        if let Some(then) = fast {
+            ramp::remember(handle, address, then);
+        }
+        return address;
     }
     let Some(image) = layer::level_image(handle, 0) else {
         warn(Warn::RampTexture, || format!("the colour ramp's texture at handle {handle:#x} has no plain image: not sampled"));
@@ -2262,7 +2282,11 @@ extern "system" fn ramp_address(memory: u64, resource: u64) -> u64 {
     // SAFETY: `plain`'s bytes.
     unsafe { lay_out(&image, m, plain.as_mut_ptr(), plain.len(), "the colour ramp") };
     let mut images = RAMP_IMAGES.write().unwrap_or_else(|e| e.into_inner());
-    images.entry(handle).or_insert(plain).as_ptr() as u64
+    let address = images.entry(handle).or_insert(plain).as_ptr() as u64;
+    if let Some(then) = fast {
+        ramp::remember(handle, address, then);
+    }
+    address
 }
 
 /// At the call of `tex_xg_layout_create_q(description block)` in

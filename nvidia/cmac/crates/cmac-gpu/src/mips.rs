@@ -340,6 +340,13 @@ struct Name {
     first: u32,
 }
 
+impl Name {
+    /// As words, for the speed plan's kept-store counters (`crate::amd_speed::mips`, p17-a1).
+    fn words(self) -> crate::amd_speed::mips::Name {
+        [self.path, self.index, self.first]
+    }
+}
+
 /// With [`kept_check`]: a hash of the detiled bytes of each (level, slice)
 /// piece of a texture, with the kind and `shifted` of the handle whose read
 /// brought it.
@@ -553,7 +560,15 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
-    std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    // p09-a1: with CMAC_AMD_MIP_BUDGET on an AMD card, a list over its byte or piece budget is cut
+    // right after a `Shows`, the rest left queued in order (`crate::amd_speed::mips::budget`).
+    // Off: one cached read, the whole queue taken as before.
+    if let Some(at) = crate::amd_speed::mips::budget::cut(&queued) {
+        let rest = queued.split_off(at);
+        return std::mem::replace(&mut *queued, rest);
+    }
+    std::mem::take(&mut *queued)
 }
 
 /// The record of `handle`, or the premise its use breaks: not of a
@@ -690,6 +705,9 @@ fn free(m: &mut Mips, handle: u64) {
     slot.generation = slot.generation.wrapping_add(1).max(1);
     m.free.push_back(index);
     crate::texevents::handle_released(handle);
+    // The speed plan's colour ramp cache (sc-everything-10): its answers are old now. Writes
+    // only with CMAC_AMD_RAMP_FAST set.
+    crate::amd_speed::mips::ramp::bump();
 }
 
 /// The in-place handle's level set becomes the levels from `first` on
@@ -1601,19 +1619,28 @@ fn detile(
     // Rev 5 streamed uploads, 2026-12-15: retain diagnostics only for an
     // eligible GPU request that failed. Ordinary runs allocate no samples.
     let mut misses = Vec::new();
+    // The speed plan's CPU detile reasons (p15-a1; counted only with `CMAC_AMD_W0_COUNTERS` on an
+    // AMD card): `why` is set where a piece leaves for the CPU and read by nothing else.
+    use crate::amd_speed::mips::Why;
+    let w0_on = crate::amd_speed::w0::on();
     for (level, slice, sub, f, rows, row_bytes, n) in parts {
+        let mut why = Why::Declined;
         let source = (|| {
             if !gpu || cpu || hashes {
+                why = Why::not_asked(hashes, cpu);
                 return None;
             }
             let m = &layout.mips[(level - shift) as usize];
             if rows != m.height || row_bytes != u64::from(m.width) * u64::from(layout.desc.element_bytes) || f.Footprint.Depth != 1 {
+                why = Why::Shape;
                 return None;
             }
+            why = Why::Range;
             let (start, end) = place(layout, level - shift, slice);
             let start = usize::try_from(start.checked_sub(offset)?).ok()?;
             let end = usize::try_from(end.checked_sub(offset)?).ok()?;
             let source = bytes.get(start..end)?;
+            why = Why::Declined;
             let mut miss = None;
             let prepared = crate::detile_gpu::prepare(layout, level - shift, source, f, n, &mut miss);
             if let Some(mut miss) = miss {
@@ -1626,7 +1653,9 @@ fn detile(
             d.done.push((level, slice));
             add(count, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
             d.gpu.push(Op::GpuUpload { into: hosted.clone(), subresource: sub, prepared });
+            crate::amd_speed::mips::to_card(w0_on, n);
         } else {
+            crate::amd_speed::mips::to_cpu(w0_on, why, n, || crate::amd_speed::mips::declined(layout, level - shift));
             cpu_parts.push((level, slice, sub, f, rows, row_bytes, n));
         }
     }
@@ -1641,6 +1670,8 @@ fn detile(
         total += p.6;
     }
     let parts = cpu_parts;
+    // (p15-a1: the CPU's detile time, with the counters on alone.)
+    let cpu_began = crate::amd_speed::mips::cpu_began(w0_on);
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
         // 2026-12-15: distinguish failed CPU staging from zero conversion time.
         for (_, _, miss) in misses {
@@ -1735,6 +1766,7 @@ fn detile(
             }
         }
     }
+    crate::amd_speed::mips::cpu_took(cpu_began);
     // 2026-12-15: report attempted conversions and any skipped after an error.
     for (_, _, miss) in misses {
         miss.report();
@@ -2143,6 +2175,7 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             self.trimmed.asked(name);
             return None;
         };
@@ -2152,6 +2185,7 @@ impl Store {
                 format!("{name:?} (texinfo {texinfo:#x}) asked for with description {key:x?}; the store's is of {other:x?}")
             });
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             return None;
         }
         // (Nor one a drain left a copy out of: counted whole when it entered,
@@ -2160,6 +2194,7 @@ impl Store {
         // 2026-12-22.)
         if s.hosted.unmade() || s.hosted.left_out() {
             add(NOT_FOUND, 1);
+            crate::amd_speed::mips::missed(name.words());
             return None;
         }
         if s.users == 0 {
@@ -2189,6 +2224,7 @@ impl Store {
             add(SUPERSEDED, 1);
         }
         let back = self.trimmed.made(name);
+        crate::amd_speed::mips::entered(name.words());
         self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, kept_at: 0, back, hashes });
         true
     }
@@ -2254,7 +2290,10 @@ impl Store {
         // Not less frame generation's burst room: charged here too it drains textures that can be used
         // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
         let target = if follow { f.base_target() } else { f.target() };
-        self.limit = kept_limit(target, kept_cap(), ceiling_asked());
+        // The speed plan's p17-a4: on an AMD card of 20 GB or more, with CMAC_AMD_KEPT_MIPS_DEFAULT,
+        // a larger ceiling where CMAC_KEPT_MIPS_MB is not set (off: `None`, the ceiling as before).
+        let cap = kept_cap().or_else(|| crate::amd_speed::mips::kept_default::cap(ceiling_asked()));
+        self.limit = kept_limit(target, cap, ceiling_asked());
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
@@ -2269,7 +2308,7 @@ impl Store {
         let Some(holes) = free_block_bytes(credits_holes(dedicated), crate::texheap::bytes) else { return };
         let mut free = holes + going;
         while free < asked {
-            let Some(bytes) = self.drop_oldest(frame) else { break };
+            let Some(bytes) = self.drop_oldest(frame, crate::amd_speed::mips::Cause::Budget) else { break };
             free += bytes;
         }
     }
@@ -2279,23 +2318,26 @@ impl Store {
     fn trim_to_limit(&mut self, frame: u64) {
         let Some(limit) = self.limit else { return };
         while self.kept_bytes > limit {
-            if self.drop_oldest(frame).is_none() {
+            if self.drop_oldest(frame, crate::amd_speed::mips::Cause::Limit).is_none() {
                 break;
             }
         }
     }
 
-    /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
-    fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
+    /// The least recently kept texture leaves the store for `cause`
+    /// (counted): its bytes, none with nothing kept.
+    fn drop_oldest(&mut self, frame: u64, cause: crate::amd_speed::mips::Cause) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
-        self.leave(name, frame).map(|s| s.bytes)
+        self.leave(name, frame, cause).map(|s| s.bytes)
     }
 
     /// Kept texture `name`, out of [`Store::kept`] already, leaves the store
     /// (counted). (Out of [`Store::drop_oldest`] for `trimmed.rs`, 2026-12-22.)
-    fn leave(&mut self, name: Name, frame: u64) -> Option<Stored> {
+    /// `cause` is for the speed plan's split of the drops (p17-a1; counted
+    /// only with `CMAC_AMD_W0_COUNTERS` on an AMD card).
+    fn leave(&mut self, name: Name, frame: u64, cause: crate::amd_speed::mips::Cause) -> Option<Stored> {
         let s = self.by_name.remove(&name)?;
+        crate::amd_speed::mips::dropped(cause, name.words(), s.bytes);
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
         add(DROPPED, 1);

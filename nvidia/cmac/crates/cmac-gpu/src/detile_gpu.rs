@@ -111,7 +111,10 @@ fn scratch_order() -> Order {
     static ORDER: OnceLock<Order> = OnceLock::new();
     *ORDER.get_or_init(|| {
         let value = std::env::var("CMAC_DETILE_DRAIN").unwrap_or_default();
-        let order = if crate::rev5::stream() { Order::Ranges } else { Order::parse(&value) };
+        // p15-a3: `CMAC_AMD_DETILE_GROUP` (AMD only, off by default) takes the per-range
+        // leases the grouped recorder needs, without the rest of `CMAC_REV5` (2026-12-26).
+        let ranged = crate::rev5::stream() || crate::amd_speed::mips::detile_group::on();
+        let order = if ranged { Order::Ranges } else { Order::parse(&value) };
         tracing::info!(?order, "texture scratch reuse order (two 8 MiB buffers)");
         order
     })
@@ -310,6 +313,12 @@ fn pass() -> Option<&'static Pass> {
     .as_ref()
 }
 
+/// Whether the pass was made (none is made here): for the speed plan's CPU detile reasons
+/// (`crate::amd_speed::mips::declined`, p15-a1).
+pub(crate) fn pass_made() -> bool {
+    PASS.get().is_some_and(Option::is_some)
+}
+
 fn make_pass() -> windows::core::Result<Pass> {
     let host = crate::host::host().ok_or_else(windows::core::Error::empty)?;
     make_pass_for(&host.device)
@@ -369,6 +378,17 @@ fn switch_on(value: Option<&str>) -> bool {
         let v = v.trim();
         v == "0" || v.eq_ignore_ascii_case("off")
     })
+}
+
+/// p15-a3 (2026-12-26): whether the card's pieces are grouped on their own, without the
+/// trial bundles: `CMAC_AMD_DETILE_GROUP` on an AMD card and the scratch order by ranges.
+/// `Host::mips_send` asks it for its grouped flag and for retiring each piece's range with its
+/// submission (both lines together: `research/speed-plan/exec/hooks/mips.md`). Off this is one
+/// cached read and the scratch order is not asked.
+// (Called by the host.rs hook once the registry applies it.)
+#[allow(dead_code)]
+pub(crate) fn grouping_alone() -> bool {
+    crate::amd_speed::mips::detile_group::on() && scratch_order() == Order::Ranges
 }
 
 /// The source upload and scratch output must live until the mip send finishes.
@@ -526,6 +546,8 @@ pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList, prepared: &Prepare
     let Some(pass) = pass() else { return false };
     // SAFETY: the caller owns an open list and live resources.
     unsafe { record_with(pass, list, prepared) };
+    // p15-a3: a piece recorded on its own, counted only with CMAC_AMD_DETILE_GROUP on.
+    crate::amd_speed::mips::detile_group::alone();
     // 2026-12-15: count the actual singleton path in diagnostic runs.
     if crate::rev5::trace() {
         pressure::recorded(1);
