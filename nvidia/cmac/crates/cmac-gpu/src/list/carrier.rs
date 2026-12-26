@@ -54,6 +54,7 @@ use std::sync::Weak;
 
 use super::*;
 use crate::amd_speed::submission::carrier_limit::{self as limit_stop, Stop as LimitStop, Stops as LimitStops};
+use crate::amd_speed::submission::carrier_raise as limit_raise;
 
 pub(super) fn on() -> bool {
     crate::host::carrying::on()
@@ -82,9 +83,23 @@ struct Limits {
 impl Limits {
     const DEFAULT: Limits = Limits { small_words: CHUNK, max_words: 8192, max_segments: 32, run_words: 1536 };
 
-    fn from(asked: impl Fn(&str) -> Option<String>) -> Self {
+    /// The three limits p11-s3 raises, as its module keeps them.
+    const fn raise_part(&self) -> limit_raise::Raise {
+        limit_raise::Raise { max_words: self.max_words, max_segments: self.max_segments, run_words: self.run_words }
+    }
+
+    /// These, or p11-s3's raised ones where `raise` (off: these as they are).
+    const fn raised(self, raise: bool) -> Self {
+        let r = limit_raise::defaults(raise, self.raise_part());
+        Limits { small_words: self.small_words, max_words: r.max_words, max_segments: r.max_segments, run_words: r.run_words }
+    }
+
+    /// The limits asked for, from the defaults, or from p11-s3's raised ones where `raise`
+    /// (`CMAC_AMD_CARRIER_LIMITS` on an AMD card only). A limit set by its own variable keeps
+    /// that value either way.
+    fn from_with(asked: impl Fn(&str) -> Option<String>, raise: bool) -> Self {
         let number = |name: &str| asked(name).and_then(|v| v.trim().parse::<u64>().ok());
-        let d = Self::DEFAULT;
+        let d = Self::DEFAULT.raised(raise);
         Limits {
             small_words: number("CMAC_CARRIER_SMALL_WORDS").map_or(d.small_words, |n| n.min(CHUNK as u64) as usize),
             max_words: number("CMAC_CARRIER_MAX_WORDS").map_or(d.max_words, |n| n.clamp(CHUNK as u64, 1 << 20)),
@@ -97,7 +112,13 @@ impl Limits {
 fn limits() -> &'static Limits {
     static LIMITS: OnceLock<Limits> = OnceLock::new();
     LIMITS.get_or_init(|| {
-        let limits = Limits::from(|name| std::env::var(name).ok());
+        // p11-s3 (`CMAC_AMD_CARRIER_LIMITS`, AMD 0x1002 only, read only with carriers on): off,
+        // as on every other card, the limits are the defaults as before.
+        let raise = on() && limit_raise::on();
+        let limits = Limits::from_with(|name| std::env::var(name).ok(), raise);
+        limit_raise::note(raise, limits.raise_part(), Limits::DEFAULT.raise_part(), |name| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).is_some()
+        });
         if on() {
             tracing::info!(
                 small_words = limits.small_words,
@@ -1117,6 +1138,29 @@ mod tests {
         assert_eq!(runs.iter().map(|r| r.slots.len()).collect::<Vec<_>>(), [3, 3, 1]);
         let runs = plan(&[free(600), free(600), free(300)], &limits, 1, None);
         assert_eq!(runs, [run(None, &[0]), run(None, &[1, 2])]);
+    }
+
+    /// p11-s3 (`CMAC_AMD_CARRIER_LIMITS`): off (as on NVIDIA, where the switch is never on) the
+    /// limits are the stock ones, whatever is set; on they are raised, but one set by hand keeps
+    /// its own value, and the placing then folds more.
+    #[test]
+    fn the_amd_switch_raises_only_the_unset_limits_and_off_nothing_moves() {
+        let none = |_: &str| None;
+        assert_eq!(Limits::from_with(none, false), Limits::DEFAULT);
+        let segs = |n: &str| (n == "CMAC_CARRIER_MAX_SEGMENTS").then(|| "48".to_string());
+        assert_eq!(Limits::from_with(segs, false), Limits { max_segments: 48, ..Limits::DEFAULT });
+        let raised = Limits::from_with(none, true);
+        let r = limit_raise::RAISED;
+        assert_eq!(raised, Limits { max_words: r.max_words, max_segments: r.max_segments, run_words: r.run_words, ..Limits::DEFAULT });
+        assert_eq!(Limits::from_with(segs, true).max_segments, 48);
+        assert_eq!(Limits::from_with(segs, true).max_words, r.max_words);
+        crate::amd_speed::test_card(false, || {
+            assert!(!limit_raise::on());
+            assert_eq!(Limits::from_with(none, limit_raise::on()), Limits::DEFAULT);
+        });
+        // 40 recordings of 10 words: 32 then 8 a list stock, all 40 in one raised.
+        assert_eq!(plan(&[free(10); 40], &Limits::DEFAULT, 1, None).len(), 2);
+        assert_eq!(plan(&[free(10); 40], &raised, 1, None).len(), 1);
     }
 
     /// p11-s3 counter: what the placing says of each free recording, and that saying it

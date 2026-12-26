@@ -6,6 +6,10 @@
 /// p11-s3 counter: which carrier limit stopped each fold (black-box 801, `amd.carrier_limit`).
 pub mod carrier_limit;
 
+/// p11-s3 (= p13-a4): the carrier limits raised by `CMAC_AMD_CARRIER_LIMITS` on AMD (black-box
+/// 855, `amd.carrier_limits`).
+pub mod carrier_raise;
+
 /// sc-barriers-13 counter: each copy queue signal's bytes by class, sent->ended and the graphics
 /// queue's wait (black-box 802-804, `amd.copy_signal*`).
 pub mod copy_signal;
