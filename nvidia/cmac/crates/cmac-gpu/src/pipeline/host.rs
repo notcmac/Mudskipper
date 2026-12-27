@@ -1234,12 +1234,15 @@ impl HostPipeline {
         // 490597c, 2026-12-10.)
         let translation = translation_with(fallback);
         // Whether a refusal below is tried once more without replacements.
-        let overhauled = overhauled_programs(&stages);
-        let can_fallback = can_fall_back(
+        let replace_retry = can_fall_back(
             fallback,
             replace_fallback(),
             stages.iter().map(|&(s, _, q)| (q, s.translated().is_some_and(|t| t.replaced))),
-        ) || can_fall_back_to_stock(overhauled.iter().map(|_| (false, false, true)));
+        );
+        // (2026-12-27, scale-7: or with an overhauled stage, made again with that program stock;
+        // a replaced stage keeps its replacement unless the replacement fallback is due too.)
+        let overhauled = overhauled_programs(&stages);
+        let can_fallback = replace_retry || can_fall_back_to_stock(overhauled.iter().map(|_| (false, false, true)));
         // (2026-12-27, scale-7: an overhauled program refused goes back to stock before the next making.)
         let to_stock = |site, e: &windows::core::Error| {
             crate::amd_speed::overhaul_fallback::refused(overhauled.iter().copied(), site, e.code().0);
@@ -1637,7 +1640,7 @@ impl HostPipeline {
                     ?shaders,
                     "host root signature: refused with a shader replacement, made again from the translation"
                 );
-                return Self::build(shaders, g, quad, true);
+                return Self::build(shaders, g, quad, fallback || replace_retry);
             }
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
@@ -1809,7 +1812,7 @@ impl HostPipeline {
                         "host pipeline: refused with a shader replacement, made again from the translation"
                     );
                     host.log_messages();
-                    return Self::build(shaders, g, quad, true);
+                    return Self::build(shaders, g, quad, fallback || replace_retry);
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
@@ -1949,7 +1952,7 @@ impl HostPipeline {
                         "host mesh pipeline: refused with a shader replacement, made again from the translation"
                     );
                     host.log_messages();
-                    return Self::build(shaders, Some(g), quad, true);
+                    return Self::build(shaders, Some(g), quad, fallback || replace_retry);
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
@@ -2094,7 +2097,7 @@ impl HostPipeline {
                     "host pipeline: refused with a shader replacement, made again from the translation"
                 );
                 host.log_messages();
-                return Self::build(shaders, Some(g), quad, true);
+                return Self::build(shaders, Some(g), quad, fallback || replace_retry);
             }
             Fallback::Refused(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
