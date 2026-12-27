@@ -4855,6 +4855,15 @@ event_kinds! {
     /// 32); boundaries kept open by `CMAC_AMD_QUERY_IDLE_KEEP` ×10 (high 32) and the most slots a
     /// list (low 32); the frames (bit 63 the keep switch). Code 1001, of the experiments' range.
     AmdQueryReport = 1001, "amd_query_report", ["begins_ends_x10", "segments_idle_x10", "by_draws_x10", "inside_draws_x10"];
+    /// The next plan's c11 (the CMAC engine's compiler guard, `pipeline::guard` and `make`,
+    /// 2026-12-27; every card, `CMAC_COMPILER_GUARD` on by default): a pipeline the driver's compiler
+    /// hung or crashed on, or one left out for it (`warm-bad.txt`), and the draws and dispatches
+    /// dropped for want of it. `aux` what ([`PIPELINE_GUARD_HUNG`] and the others); `text` its
+    /// programs as the log names them (`[compute 5a51983c7d66607b]`); the pipeline key's first 8
+    /// bytes (its first 16 hex digits); its first two programs' hashes (0 none); the count: seconds
+    /// for a hang, 1 for a crash or a skip, the draws and dispatches dropped so far for a drop (one
+    /// event at each report line where they grew).
+    PipelineGuard = 991, "pipeline_guard", ["pipeline", "program", "program_2", "count"];
     // -- The AMD speed plan's lane kinds (registry step 0 ranges, `reserved_events::SPEED_PLAN`),
     // named at the hook pass (2026-12-26); the codes are the lanes' own (`cmac-gpu`'s
     // `amd_speed::<lane>`). Every one is recorded on an AMD card only, under its lane's switch or
@@ -5457,6 +5466,18 @@ pub const AUX_FRAMES: u16 = 0x3fff;
 pub const AMD_PROMOTE_TOLD: u16 = 1;
 /// [`EventKind::AmdPromoteCbvs`]'s `aux`: a bind of a promoted view shorter than its fixed reads.
 pub const AMD_PROMOTE_PAST: u16 = 2;
+
+/// [`EventKind::PipelineGuard`]'s `aux`: the driver's compiler taken as hung on the pipeline this run.
+pub const PIPELINE_GUARD_HUNG: u16 = 1;
+/// [`EventKind::PipelineGuard`]'s `aux`: the driver's compiler crashed on the pipeline this run.
+pub const PIPELINE_GUARD_CRASHED: u16 = 2;
+/// [`EventKind::PipelineGuard`]'s `aux`: left out by a `warm-bad.txt` line naming its very form.
+pub const PIPELINE_GUARD_SKIPPED: u16 = 3;
+/// [`EventKind::PipelineGuard`]'s `aux`: left out by a `warm-bad.txt` line naming no form (by hand,
+/// or written before the form tag): every form of it, the stock one too.
+pub const PIPELINE_GUARD_SKIPPED_ANY: u16 = 4;
+/// [`EventKind::PipelineGuard`]'s `aux`: its draws and dispatches dropped so far (`count`).
+pub const PIPELINE_GUARD_DROPPED: u16 = 5;
 
 /// One event: a fixed 64-byte record.
 #[repr(C)]

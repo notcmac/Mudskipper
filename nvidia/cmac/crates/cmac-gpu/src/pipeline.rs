@@ -2055,7 +2055,7 @@ mod make;
 // Play while compiling (`CMAC_PLAY_COMPILE`; S2.3, 2026-12-07).
 mod play_compile;
 pub(crate) use make::frame_presented;
-pub(crate) use make::{bulk_building, draws_without_pipeline, preparing};
+pub(crate) use make::{bulk_building, draws_without_pipeline, guard_report, preparing};
 // Before the world shows, and the memory guard's kept-back pipelines (`crate::drivercache`, 2026-12-22).
 pub(crate) use make::{before_world, entered_world, memory_freed, memory_wanted};
 // The self-tuning's siblings: their guarded maker and the commit headroom (`crate::tune::siblings`, 2026-12-23).
