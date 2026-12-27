@@ -50,6 +50,9 @@ pub struct RunInfo<'a> {
     /// The game program's hash and its build's name (`unknown` where not known).
     pub game_hash: &'a str,
     pub game_build: &'a str,
+    /// What named the cache folder (`cmac_core::config::CacheFrom::word`: `CMAC_CACHE_DIR` or
+    /// `default`), kept as the meta `cache.from` (2026-12-27, the cold-cache flights). Never a path.
+    pub cache_from: &'a str,
 }
 
 /// The columns this engine leaves 0 for want of a source (the report names
@@ -99,6 +102,7 @@ pub fn start(info: &RunInfo<'_>) {
             bb::set_meta("game.hash", info.game_hash);
             bb::set_meta("game.build", info.game_build);
             bb::set_meta("exe.build", info.build);
+            bb::set_meta("cache.from", info.cache_from);
             if let Some(id) = exe_id() {
                 bb::set_meta("exe.id", &id);
             }

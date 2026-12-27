@@ -47,6 +47,32 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// What named the cache folder [`Config::load`] took (2026-12-27, the cold-cache flights: the
+/// start line and the black box's `cache.from` say it; the path itself is never a meta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheFrom {
+    /// `CMAC_CACHE_DIR`, set and not empty once its spaces and quotes are gone.
+    Env,
+    /// Not set (or empty): the default folder.
+    Default,
+}
+
+impl CacheFrom {
+    /// The word for the start line and the black box: `CMAC_CACHE_DIR` or `default`.
+    pub fn word(self) -> &'static str {
+        match self {
+            CacheFrom::Env => "CMAC_CACHE_DIR",
+            CacheFrom::Default => "default",
+        }
+    }
+}
+
+/// What [`Config::load`] takes the cache folder from, for the value `env` of
+/// `CMAC_CACHE_DIR` (read as [`env_path_value`] reads it). Pure.
+pub fn cache_from(env: Option<&OsStr>) -> CacheFrom {
+    if env.and_then(env_path_value).is_some() { CacheFrom::Env } else { CacheFrom::Default }
+}
+
 /// What asked for a pipelines folder other than `<cache>/pipelines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelinesFrom {
@@ -133,6 +159,17 @@ mod tests {
 
     fn env(v: &str) -> Option<&OsStr> {
         Some(OsStr::new(v))
+    }
+
+    #[test]
+    fn the_cache_folder_says_what_named_it() {
+        assert_eq!(cache_from(None), CacheFrom::Default);
+        assert_eq!(cache_from(env("")), CacheFrom::Default);
+        assert_eq!(cache_from(env("  \"\"  ")), CacheFrom::Default, "only spaces and quotes: as unset");
+        assert_eq!(cache_from(env(r"D:\cold")), CacheFrom::Env);
+        assert_eq!(cache_from(env(r#" "D:\my cache" "#)), CacheFrom::Env);
+        assert_eq!(CacheFrom::Env.word(), "CMAC_CACHE_DIR");
+        assert_eq!(CacheFrom::Default.word(), "default");
     }
 
     #[test]
