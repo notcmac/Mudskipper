@@ -828,7 +828,8 @@ pub const HAND_39F0_PROGRAM: &str = "39f0e9aeb156a61c";
 
 /// RGA gfx1100 on the shipped build (both heaps): (VGPRs, scratch bytes), for the log line and
 /// event 778's p3. From the p05-s3 RGA gate (RGA 2.15.1 on the frozen source after the FMad
-/// unmark step, 2026-12-26): 96 VGPRs, 0 bytes of scratch. `hand_39f0_rga_is_the_gate_s_pass`
+/// unmark step and the NaN-exact compares, 2026-12-27): 96 VGPRs, 0 bytes of scratch, 96 SGPRs,
+/// 8,530 instructions. `hand_39f0_rga_is_the_gate_s_pass`
 /// fails on (0, 0) or on numbers outside the gate.
 pub const HAND_39F0_RGA: (u32, u32) = (96, 0);
 

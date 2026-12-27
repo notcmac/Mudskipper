@@ -591,7 +591,7 @@ void PostLoop(uint3 gid, Probe p, LaneRay ray, uint budget, uint n2, uint lane)
             precise float s = 1.0f - ad1;
             precise bool sPos = 0.0f < s;
             precise bool sNeg = 0.0f > s;
-            bool ok = and(or(sPos, sNeg), notRing);
+            bool ok = and(sPos != sNeg, notRing);   // xor, not or(): see test_a in pre
             precise float inv = 1.0f / s;
             precise float rs = select(ok, inv, 0.0f);
             precise float dv = asfloat(avb) - asfloat(aub);

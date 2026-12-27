@@ -1566,7 +1566,7 @@ Retry PlaceRetry(uint3 gid, Probe p, LoopState ls, First a, RetryState rs)
         precise float hf = asfloat(hBits);
         precise bool above = -1000.0f < hf;
         precise bool below = -1000.0f > hf;
-        bool known = or(above, below);
+        bool known = above != below;   // as test_a in pre
         precise float ground = asfloat(p.t1s15_w2) - pz;
         uint hPick = select(known, hBits, fallback);
         precise float hSum = ground + asfloat(hPick);

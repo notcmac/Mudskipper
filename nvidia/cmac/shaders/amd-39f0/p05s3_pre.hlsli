@@ -1017,14 +1017,14 @@ uint PackAndBudget(uint3 gid, uint lane, Setup s, History h, inout Probe p)
         precise float k1375f = asfloat(k1375);
         precise bool aLt = k1375f < -1.0f;
         precise bool aGt = k1375f > -1.0f;
-        p.test_a = or(aLt, aGt);
+        p.test_a = aLt != aGt;   // never both true, so this is their or; an or() becomes one ordered-not-equal compare, which the driver lowers unordered
         p.zero_b = q2512.w == 0u;
         p.mul_b = p.t0s28_w2 * txn;
         p.seed_b = k1333 * 0x915F77F5u + 1013904223u;
         precise float k1398f = asfloat(k1398);
         precise bool bLt = k1398f < -1.0f;
         precise bool bGt = k1398f > -1.0f;
-        p.test_b = or(bLt, bGt);
+        p.test_b = bLt != bGt;   // as test_a
     }
     return budget;
 }
