@@ -517,6 +517,27 @@ mod tests {
 
     include!("../../vise_pins.rs");
 
+    include!("../../cmac_pack_list.rs");
+
+    /// np-narrow (2026-12-27): the build's cmac list is today's three unless a test build asks for
+    /// the debug layer and has it; asked without the file, or there but not asked, still three.
+    #[test]
+    fn the_cmac_pack_carries_the_debug_layer_only_when_asked_and_there() {
+        let three = vec!["cmac.exe", "SDL3.dll", "D3D12/D3D12Core.dll"];
+        assert_eq!(cmac_release_files(false, false), three);
+        assert_eq!(cmac_release_files(false, true), three);
+        assert_eq!(cmac_release_files(true, false), three);
+        let mut four = three.clone();
+        four.push("D3D12/d3d12SDKLayers.dll");
+        assert_eq!(cmac_release_files(true, true), four);
+        for on in ["1", "on", " YES ", "true"] {
+            assert!(cmac_pack_debug_layer_asked(Some(on)), "{on}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off")] {
+            assert!(!cmac_pack_debug_layer_asked(off), "{off:?}");
+        }
+    }
+
     /// VISE's kit (2026-12-18): where carried, the runtime, both stock
     /// plugins, its settings and its licence.
     #[test]

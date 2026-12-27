@@ -93,25 +93,34 @@ fn main() {
 /// release build (`nvidia/cmac/target/release`) and its replacement shaders
 /// (`nvidia/cmac/target/shader-replace`). Build cmac first. Where they are not
 /// there, or `MUD_CMAC_PACK=0`, the pack is empty and the launcher looks for
-/// cmac's folder beside it only.
+/// cmac's folder beside it only. With `MUD_CMAC_PACK_DEBUG_LAYER=1` (a test
+/// build's, off by default; 2026-12-27) `D3D12\d3d12SDKLayers.dll` too where
+/// cmac's build placed it (`CMAC_RUNTIME_DEBUG_LAYER=1`); the list is in
+/// `src/cmac_pack_list.rs`.
 ///
 /// The format: `CMACPACK`, the number of files (u32), then for each its path
 /// with `/` (u16 length, UTF-8) and its bytes (u64 length); little-endian.
 fn cmac_pack() {
     println!("cargo:rerun-if-env-changed=MUD_CMAC_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_CMAC_PACK_DEBUG_LAYER");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("cmac-pack.bin");
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let target = here.join("..").join("..").join("nvidia").join("cmac").join("target");
     let release = target.join("release");
     let shaders = target.join("shader-replace");
-    let mut files: Vec<(String, PathBuf)> = vec![
-        ("cmac.exe".into(), release.join("cmac.exe")),
-        ("SDL3.dll".into(), release.join("SDL3.dll")),
-        ("D3D12/D3D12Core.dll".into(), release.join("D3D12").join("D3D12Core.dll")),
-    ];
+    let in_release = |name: &str| name.split('/').fold(release.clone(), |path, part| path.join(part));
+    let mut files: Vec<(String, PathBuf)> = CMAC_NEEDED.iter().map(|&name| (name.to_owned(), in_release(name))).collect();
     for (_, path) in &files {
         println!("cargo:rerun-if-changed={}", path.display());
     }
+    // 2026-12-27 (np-narrow): the debug layer, for a test build that asks (`cmac_pack_list.rs`).
+    let debug_layer = in_release(CMAC_DEBUG_LAYER);
+    println!("cargo:rerun-if-changed={}", debug_layer.display());
+    let debug_layer_files = cmac_release_files(
+        cmac_pack_debug_layer_asked(std::env::var("MUD_CMAC_PACK_DEBUG_LAYER").ok().as_deref()),
+        debug_layer.is_file(),
+    );
+    let debug_layer_packed = debug_layer_files.contains(&CMAC_DEBUG_LAYER);
     println!("cargo:rerun-if-changed={}", shaders.display());
     let off = std::env::var("MUD_CMAC_PACK").is_ok_and(|v| v.trim() == "0");
     // Every file under the folder, its subfolders' too (2026-12-07): cmac's
@@ -162,6 +171,13 @@ fn cmac_pack() {
         }
         files.clear();
         listed.clear();
+    }
+    // (Outside `complete`: never needed, and only with the cmac files it goes with.)
+    if debug_layer_packed && !files.is_empty() {
+        println!(
+            "cargo:warning=MUD_CMAC_PACK_DEBUG_LAYER: {CMAC_DEBUG_LAYER} is packed with cmac (a test build's launcher, not a release's)"
+        );
+        files.push((CMAC_DEBUG_LAYER.to_owned(), debug_layer));
     }
     if !listed.is_empty() {
         check_promoted(&here.join("..").join("..").join("nvidia").join("cmac").join("shaders").join("promoted"), &shaders, &listed);
@@ -309,6 +325,7 @@ fn stop_a_release(what: &str, dir: &std::path::Path, problem: &str, switch: &str
 }
 
 include!("src/vise_pins.rs");
+include!("src/cmac_pack_list.rs");
 
 /// VISE's stock kit (VISE c7dbaae, MIT; 2026-12-18) packed into
 /// `OUT_DIR/vise-pack.bin`, so the mod menu ships ready to use with both

@@ -79,6 +79,10 @@ mod native_triangles;
 // 2026-12-26 (speed plan p05-s3): the AMD 39f0 hand program's FMads without dxc's precise mark.
 #[path = "build_support/fmad_unmark.rs"]
 mod fmad_unmark;
+// 2026-12-27 (np-narrow): the runtime files' list, with the debug layer for test builds.
+#[path = "build_support/runtimes.rs"]
+mod runtimes;
+use runtimes::Runtime;
 use shader_sources::source_files;
 
 fn main() {
@@ -107,44 +111,7 @@ fn main() {
     replacements();
 }
 
-/// A runtime file cmac loads from beside `cmac.exe`, and where a build takes
-/// it from.
-struct Runtime {
-    /// Its path beside the program, with `/`.
-    name: &'static str,
-    /// The archive it comes in.
-    url: &'static str,
-    /// Its path in that archive.
-    entry: &'static str,
-    /// Its SHA-256, lowercase hex.
-    sha256: &'static str,
-}
-
-/// 2026-12-20. Microsoft's Agility SDK runtime (`D3D12\D3D12Core.dll`, which
-/// `src/agility.rs` asks for at the version it exports, 620) and SDL3
-/// (`SDL3.dll`, `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with
-/// `cmac.exe` from `target/release` (`apps/mudskipper/build.rs` `cmac_pack`),
-/// and packs none of cmac's files where one is missing. They were only ever
-/// copied there by hand (`nvidia/cmac-port-notes.md`), so a fresh checkout's
-/// release build had `cmac.exe` alone and its launcher was built without
-/// cmac: NVIDIA cards played Mudskipper's engine. The same releases and
-/// hashes as the launcher's Ready Check components (vodka 0.7.7's catalogue).
-const RUNTIMES: [Runtime; 2] = [
-    Runtime {
-        name: "D3D12/D3D12Core.dll",
-        url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
-        entry: "build/native/bin/x64/D3D12Core.dll",
-        sha256: "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0",
-    },
-    Runtime {
-        name: "SDL3.dll",
-        url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
-        entry: "SDL3.dll",
-        sha256: "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40",
-    },
-];
-
-/// Puts [`RUNTIMES`] beside the program in a release build's folder
+/// Puts [`runtimes::RUNTIMES`] beside the program in a release build's folder
 /// (`target/release`, or `target/<triple>/release`) where one is missing:
 /// from the folder `CMAC_RUNTIME_DIR` names (each by its path there, or by
 /// its file name alone), else from `target/runtime-cache`, else downloaded
@@ -152,9 +119,16 @@ const RUNTIMES: [Runtime; 2] = [
 /// download). A file already there is kept. A release build that cannot get
 /// one stops; other builds say so and go on (cmac then takes Windows' own
 /// D3D12 runtime and reads pads through XInput and HID only).
+///
+/// 2026-12-27 (np-narrow): with `CMAC_RUNTIME_DEBUG_LAYER=1` (a test build's,
+/// off by default) the Agility SDK's debug layer [`runtimes::DEBUG_LAYER`]
+/// too, the same way, from the same pinned package; one it cannot get is
+/// said and the build goes on. The launcher packs it only with
+/// `MUD_CMAC_PACK_DEBUG_LAYER=1` (`apps/mudskipper/build.rs` `cmac_pack`).
 fn runtime_files() {
     println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_DIR");
     println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_FETCH");
+    println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_DEBUG_LAYER");
     if std::env::var("PROFILE").as_deref() != Ok("release") {
         return;
     }
@@ -165,9 +139,10 @@ fn runtime_files() {
     };
     let named = std::env::var_os("CMAC_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
     let fetch = !std::env::var("CMAC_RUNTIME_FETCH").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+    let debug_layer = runtimes::debug_layer_asked(std::env::var("CMAC_RUNTIME_DEBUG_LAYER").ok().as_deref());
     let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target").join("runtime-cache");
     let mut failed = Vec::new();
-    for runtime in &RUNTIMES {
+    for (runtime, needed) in runtimes::placed(debug_layer) {
         let to = runtime.name.split('/').fold(folder.clone(), |path, part| path.join(part));
         // Deleting it runs this again.
         println!("cargo:rerun-if-changed={}", to.display());
@@ -189,8 +164,13 @@ fn runtime_files() {
                 .map(drop)
                 .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
         });
-        if let Err(e) = placed {
-            failed.push(format!("{}: {e}", runtime.name));
+        match placed {
+            Err(e) if needed => failed.push(format!("{}: {e}", runtime.name)),
+            Err(e) => println!(
+                "cargo:warning={} (CMAC_RUNTIME_DEBUG_LAYER) is not beside cmac.exe: {e}; CMAC_D3D12_DEBUG then gets no layer",
+                runtime.name
+            ),
+            Ok(()) => {}
         }
     }
     if !failed.is_empty() {

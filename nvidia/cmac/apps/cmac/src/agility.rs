@@ -12,6 +12,13 @@
 //! two files (the package `Microsoft.Direct3D.D3D12` on nuget.org, its
 //! `build/native/bin/x64`; both redistributable) go into `D3D12\` beside
 //! `cmac.exe`. vkd3d-proton reads neither export.
+//!
+//! 2026-12-27 (np-narrow): a release build places `D3D12Core.dll` always and
+//! `d3d12SDKLayers.dll` only when built with `CMAC_RUNTIME_DEBUG_LAYER=1`
+//! (`build_support/runtimes.rs`, same pinned package), and the launcher packs
+//! the layer only with `MUD_CMAC_PACK_DEBUG_LAYER=1`. Nothing here reads it:
+//! the loader opens it only when `CMAC_D3D12_DEBUG` asks for the layer
+//! (`cmac_gpu` `host`), so a test build without that switch runs as a release.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

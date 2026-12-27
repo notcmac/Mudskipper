@@ -2139,6 +2139,28 @@ pub(crate) fn d3d12_debug_on() -> bool {
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_D3D12_DEBUG"))
 }
 
+/// np-narrow (2026-12-27): the black box's meta `d3d12.debug_layer` at device creation: `off`
+/// (not asked), `on`, or `not available <HRESULT>` (`failed`: the code the interface call answered,
+/// 0 for no interface; 0x887A002D is the layer file missing beside `D3D12Core.dll`). Pure.
+fn debug_layer_meta(asked: bool, failed: Option<i32>) -> String {
+    match (asked, failed) {
+        (false, _) => "off".to_owned(),
+        (true, None) => "on".to_owned(),
+        (true, Some(code)) => format!("not available {:#010x}", code as u32),
+    }
+}
+
+#[cfg(test)]
+mod debug_layer_meta_tests {
+    #[test]
+    fn the_meta_names_what_the_layer_did() {
+        assert_eq!(super::debug_layer_meta(false, Some(1)), "off");
+        assert_eq!(super::debug_layer_meta(true, None), "on");
+        assert_eq!(super::debug_layer_meta(true, Some(0x887A_002Du32 as i32)), "not available 0x887a002d");
+        assert_eq!(super::debug_layer_meta(true, Some(0)), "not available 0x00000000");
+    }
+}
+
 /// `CMAC_D3D12_GBV`: whether GPU-based validation is asked for, which acts
 /// only with the debug layer on ([`d3d12_debug_on`]). Read once per run.
 pub(crate) fn d3d12_gbv_on() -> bool {
@@ -5467,9 +5489,22 @@ fn create() -> windows::core::Result<Host> {
         // The debug layer under its switch, in every build: a fault that
         // shows only at a release build's frame times is looked for there.
         let debug = d3d12_debug_on();
+        // (np-narrow, 2026-12-27: the black box's meta `d3d12.debug_layer`, so a verdict that needs
+        // the layer reads whether it came on from the report; any card, a meta entry only.)
+        if !debug && mudskipper_blackbox::running() {
+            mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(false, None));
+        }
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
-            match D3D12GetDebugInterface(&mut layer) {
+            let got = D3D12GetDebugInterface(&mut layer);
+            if mudskipper_blackbox::running() {
+                let code = match &got {
+                    Ok(()) => (layer.is_none()).then_some(0),
+                    Err(e) => Some(e.code().0),
+                };
+                mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(true, code));
+            }
+            match got {
                 Ok(()) => match &layer {
                     Some(l) => {
                         l.EnableDebugLayer();
