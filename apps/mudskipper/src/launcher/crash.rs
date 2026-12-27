@@ -175,12 +175,13 @@ pub(super) fn by_the_watchdog(text: &str) -> bool {
 }
 
 /// The last lines of the newest `crashes.log` in the engines' data folders
-/// under `home` (cmac's `cmac\data\<title>`, Mudskipper's `data\<title>`:
-/// every title's folder is looked in, none is named) written within
+/// under `home` (cmac's `cmac\data\<title>`, the native engine's
+/// `cmac-windows\data\<title>`, Mudskipper's `data\<title>`: every
+/// title's folder is looked in, none is named) written within
 /// [`RECENT`] of `now`; `None` where there is none.
 pub(super) fn recent_crash_tail(home: &Path, now: SystemTime) -> Option<String> {
     let mut newest: Option<(SystemTime, PathBuf)> = None;
-    for data in [home.join("cmac").join("data"), home.join("data")] {
+    for data in [home.join("cmac").join("data"), home.join("cmac-windows").join("data"), home.join("data")] {
         let Ok(titles) = std::fs::read_dir(&data) else { continue };
         for title in titles.flatten() {
             let log = title.path().join("crashes.log");

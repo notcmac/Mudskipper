@@ -9,6 +9,7 @@
 //! The saves are CMAC's: they are lent before a start and brought back after it ([`saves`]). The settings are the launcher's, said in this engine's
 //! words ([`words`]), and what the player changes in F1 stays until the launcher's own choice changes, as with CMAC.
 
+mod awards;
 mod known;
 mod saves;
 mod words;
@@ -109,6 +110,10 @@ pub(in crate::launcher) enum Played {
 
 /// Saves another engine's start left with this one (the PC went off while it played), before anything else plays. What was done.
 pub(in crate::launcher) fn before_any_play(home: &Path) -> Result<Option<String>> {
+    // (What it saw of the achievements, too. That it cannot be read is no reason not to play.)
+    if own(home).join("Achievements").is_dir() {
+        let _ = awards::share(&home.join("cmac").join("data").join(TITLE), &own(home));
+    }
     saves::bring_back(&own(home), &home.join("cmac").join("data")).map_err(|why| anyhow::anyhow!("The saves are still with {NAME}, and could not be brought back: {why}"))
 }
 
@@ -145,6 +150,12 @@ pub(in crate::launcher) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Pa
         // (They stay where they are, with their mark, and the next start brings them.)
         Err(why) => writeln!(out, "saves          not brought back to CMAC yet: {why}"),
     };
+    let share = |out: &mut std::fs::File| match awards::share(&theirs.join(TITLE), &own) {
+        Ok(Some(n)) => writeln!(out, "achievements   {n} complete, the same for both engines"),
+        Ok(None) => Ok(()),
+        Err(why) => writeln!(out, "achievements   each engine has its own for now: {why}"),
+    };
+    share(&mut out)?;
     let mut now = PLAY_NOW.swap(false, Ordering::AcqRel);
     let its_log = own.join("play.log");
     let came = loop {
@@ -190,6 +201,7 @@ pub(in crate::launcher) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Pa
     };
     drop(tail);
     words::back(&data.join(TITLE), &theirs.join(TITLE), &own, &mut out)?;
+    share(&mut out)?;
     back(&mut out)?;
     ended.map(Played::Ended)
 }
@@ -562,6 +574,31 @@ mod tests {
         for maker in [Maker::Amd, Maker::Other] {
             c.maker = maker;
             assert!(!offered(&c) && !chosen(&c), "{maker:?}");
+        }
+    }
+
+    /// The way Play goes, with the game itself: `MUD_TEST_GAME` is its executable, `MUD_TEST_HOME` a folder for everything else, `MUD_TEST_PRESET` one of
+    /// the five, `MUD_TEST_SWITCHES` what is typed in Settings > Advanced (a scene that ends by itself, say).
+    #[test]
+    #[ignore = "plays the game"]
+    fn a_start_as_the_launcher_makes_it() {
+        let said = |name: &str| std::env::var(name).unwrap_or_default();
+        let (game, home) = (PathBuf::from(said("MUD_TEST_GAME")), PathBuf::from(said("MUD_TEST_HOME")));
+        assert!(game.is_file() && home.is_absolute(), "no game, or no folder");
+        let mut c = Choices::for_this_pc();
+        let preset = said("MUD_TEST_PRESET");
+        let of = window::profiles::presets_of(&c).find(|(name, _)| *name == preset);
+        if let Some((_, of)) = of {
+            c = of;
+        }
+        (c.native_engine, c.exe, c.extra) = (true, game.to_string_lossy().into_owned(), said("MUD_TEST_SWITCHES"));
+        assert!(chosen(&c));
+        std::fs::create_dir_all(&home).unwrap();
+        let cmac = super::super::find(&home).unwrap();
+        println!("saves: {:?}", before_any_play(&home).unwrap());
+        match play(&cmac, &c, &game, &home, &home.join("run.txt"), std::ptr::null_mut()).unwrap() {
+            Played::Ended(code) => println!("ended with {code}"),
+            Played::CouldNotStart(why) => panic!("it could not start: {why}"),
         }
     }
 
