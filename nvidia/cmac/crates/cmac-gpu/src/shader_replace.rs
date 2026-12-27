@@ -794,6 +794,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if crate::amd_speed::shader_replace::raybin_scan() {
         hash.update(b"amd-raybin-v1");
     }
+    // (2026-12-27, the next plan's onewave-4: and 9d1d's light one-wave form, an AMD card with
+    // CMAC_AMD_RAYBIN_9D1D under CMAC_AMD_RAYBIN_SCAN; likewise only then.)
+    if crate::amd_speed::shader_replace::raybin_9d1d() {
+        hash.update(b"amd-raybin-9d1d-v1");
+    }
     // (2026-12-26, p05-s3: and 39f0's hand program, an AMD card with CMAC_AMD_39F0_HAND; likewise
     // only then.)
     if crate::amd_speed::shader_replace::hand_39f0() {
@@ -1896,23 +1901,36 @@ fn take_amd_raybin(dir: &Path, files: &mut HashMap<(String, &'static str), File>
     if !crate::amd_speed::shader_replace::raybin_scan() {
         return;
     }
-    let (why, wide) = raybin_choice(dir, files, refused);
+    let (why, wide) = raybin_choice(dir, files, refused, crate::amd_speed::shader_replace::RAYBIN_PROGRAM);
     crate::amd_speed::shader_replace::note_raybin(why, wide);
 }
 
-/// The work of [`take_amd_raybin`], whatever the switch: what became of the build, and whether its
-/// wide heap's was taken with it.
+/// 2026-12-27 (the next plan's onewave-4). On an AMD card with `CMAC_AMD_RAYBIN_9D1D` under
+/// `CMAC_AMD_RAYBIN_SCAN` ([`crate::amd_speed::shader_replace::raybin_9d1d`]): 9d1d's light
+/// one-wave build from [`AMD_RAYBIN_DIR`], with its wide heap's, becomes the program's replacement
+/// (both or neither), as 2809's. Off: nothing is read, logged or recorded.
+fn take_amd_raybin_9d1d(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !crate::amd_speed::shader_replace::raybin_9d1d() {
+        return;
+    }
+    let (why, wide) = raybin_choice(dir, files, refused, crate::amd_speed::shader_replace::RAYBIN_9D1D_PROGRAM);
+    crate::amd_speed::shader_replace::note_raybin_9d1d(why, wide);
+}
+
+/// The work of [`take_amd_raybin`] (and, 2026-12-27, [`take_amd_raybin_9d1d`]) for `program`,
+/// whatever the switch: what became of the build, and whether its wide heap's was taken with it.
 fn raybin_choice(
     dir: &Path,
     files: &mut HashMap<(String, &'static str), File>,
     refused: &mut u64,
+    program: &str,
 ) -> (crate::amd_speed::shader_replace::RayBin, bool) {
-    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RayBin};
-    let key = (RAYBIN_PROGRAM.to_owned(), "compute");
+    use crate::amd_speed::shader_replace::RayBin;
+    let key = (program.to_owned(), "compute");
     if files.contains_key(&key) {
         return (RayBin::HasReplacement, false);
     }
-    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    let name = format!("{program}.compute.dxil");
     let (narrow, wide) = (dir.join(AMD_RAYBIN_DIR).join(&name), dir.join(AMD_RAYBIN_WIDE_DIR).join(&name));
     if !narrow.is_file() || !wide.is_file() {
         return (RayBin::NoBuild, false);
@@ -1954,15 +1972,43 @@ fn amd_raybin_is_off_by_default_and_takes_both_heaps_or_nothing() {
         take_amd_raybin(&root, &mut files, &mut refused);
         assert!(files.is_empty() && refused == 0);
     }
-    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::NoBuild, false));
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
     // One heap's build alone: not taken.
     let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
     std::fs::write(root.join(AMD_RAYBIN_DIR).join(&name), b"no").unwrap();
-    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::NoBuild, false));
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
     // Both, but not containers: refused, nothing taken.
     std::fs::write(root.join(AMD_RAYBIN_WIDE_DIR).join(&name), b"no").unwrap();
-    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::Refused, false));
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::Refused, false));
     assert!(files.is_empty() && refused == 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-27 (onewave-4). 9d1d's light form: off unless asked (and never off AMD or without the
+// scan); its choice takes both heaps' builds or none, under its own name, and leaves 2809's alone.
+#[cfg(test)]
+#[test]
+fn amd_raybin_9d1d_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{RAYBIN_9D1D, RAYBIN_9D1D_PROGRAM, RAYBIN_PROGRAM, RayBin, raybin_9d1d};
+    let root = std::env::temp_dir().join(format!("cmac-raybin-9d1d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    if std::env::var_os(RAYBIN_9D1D).is_none() {
+        assert!(!raybin_9d1d());
+        take_amd_raybin_9d1d(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::NoBuild, false));
+    let name = format!("{RAYBIN_9D1D_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_RAYBIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::NoBuild, false));
+    std::fs::write(root.join(AMD_RAYBIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    // 9d1d's files are not 2809's build.
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1978,10 +2024,16 @@ fn amd_raybin_builds_load_and_stay_out_of_the_own_set() {
     assert!(!root.join(&name).exists() && !root.join("heap-2097152").join(&name).exists());
     let mut files = HashMap::new();
     let mut refused = 0;
-    assert_eq!(raybin_choice(&root, &mut files, &mut refused), (RayBin::Taken, true));
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::Taken, true));
     assert_eq!(refused, 0);
     let file = &files[&(RAYBIN_PROGRAM.to_owned(), "compute")];
     assert!(file.wide.is_some() && !file.native_16bit);
+    // (2026-12-27, onewave-4: 9d1d's light form loads the same way, and is not in the own set.)
+    let p = crate::amd_speed::shader_replace::RAYBIN_9D1D_PROGRAM;
+    assert!(!root.join(format!("{p}.compute.dxil")).exists());
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, p), (RayBin::Taken, true));
+    assert_eq!(refused, 0);
+    assert!(files[&(p.to_owned(), "compute")].wide.is_some());
 }
 
 /// 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c (the big ray
@@ -2996,6 +3048,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_heap_6d7f(dir, &mut files, &mut refused);
     // 2026-12-26 (p09-g1-a). On an AMD card with CMAC_AMD_RAYBIN_SCAN, 2809's parallel scan ([`AMD_RAYBIN_DIR`]).
     take_amd_raybin(dir, &mut files, &mut refused);
+    // 2026-12-27 (onewave-4). On an AMD card with CMAC_AMD_RAYBIN_9D1D (under the scan), 9d1d's light form ([`AMD_RAYBIN_DIR`]).
+    take_amd_raybin_9d1d(dir, &mut files, &mut refused);
     // 2026-12-26 (p05-s3). On an AMD card with CMAC_AMD_39F0_HAND, 39f0's hand program ([`AMD_39F0_DIR`]).
     take_amd_39f0(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);

@@ -518,6 +518,64 @@ pub fn note_raybin(why: RayBin, wide: bool) {
     );
 }
 
+// ---------------------------------------------------------------------------------------------
+// The next plan's onewave-4 (2026-12-27, N2 area 5): `CMAC_AMD_RAYBIN_9D1D`, a sub-switch of
+// `CMAC_AMD_RAYBIN_SCAN` (on only with it), a replacement of 9d1d228b02e56a96 (the second
+// CS_GenerateRayBinOffsets: the same body as 2809's, other inputs) in the light one-wave form: 64
+// threads, no group memory, the 8 counts loaded at once, ONE atomic of the 8 types' sum, then the
+// console's per-type offsets and per-lane store loops. Its source
+// (`shaders/amd-raybin/9d1d228b02e56a96.compute.hlsl`) is built beside 2809's, read only by
+// `crate::shader_replace::take_amd_raybin_9d1d` on an AMD card with both switches on. Off by
+// default; never read on another card. No black-box event of its own (the plan's spares are given
+// out): its line and the meta `amd.replacement.9d1d`.
+// ---------------------------------------------------------------------------------------------
+
+/// The sub-switch (an on word: `1`, `on`, `true`, `yes`); taken only while [`RAYBIN_SCAN`] is on.
+pub const RAYBIN_9D1D: &str = "CMAC_AMD_RAYBIN_9D1D";
+
+/// The program it replaces (lower-case hash, as the replacements' folder names it).
+pub const RAYBIN_9D1D_PROGRAM: &str = "9d1d228b02e56a96";
+
+/// The replacement's group: one wave of 64 (the light form; not 2809's 256 threads).
+pub const RAYBIN_9D1D_THREADS: u32 = 64;
+
+/// Whether 9d1d's light form is wanted: an AMD card, 2809's scan on, and its own switch asked (read
+/// only when the first two hold). Pure, for the tests.
+pub fn raybin_9d1d_for(amd: bool, scan: bool, asked: impl FnOnce() -> bool) -> bool {
+    amd && scan && asked()
+}
+
+/// Whether this run takes 9d1d's light form: `CMAC_AMD_RAYBIN_9D1D` with `CMAC_AMD_RAYBIN_SCAN` on
+/// an AMD card. Off by default. Read once, so the folder's identity and the files agree.
+pub fn raybin_9d1d() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| raybin_9d1d_for(super::amd(), raybin_scan(), || super::switch(RAYBIN_9D1D)))
+}
+
+/// Its log line and meta value.
+pub fn raybin_9d1d_line(why: RayBin, wide: bool) -> String {
+    match why {
+        RayBin::Taken => format!(
+            "ray-bin offsets 9d1d: light one-wave form on, groups 1 of {RAYBIN_9D1D_THREADS} threads, one atomic (onewave-4; amd-raybin{})",
+            if wide { ", both heaps" } else { "" }
+        ),
+        why => format!("ray-bin offsets 9d1d: light one-wave form asked, not used ({why:?}); the translation runs"),
+    }
+}
+
+/// Says what became of 9d1d's build: once in the log and as the black box's meta
+/// `amd.replacement.9d1d` (no event: the plan's spare codes are all given out). Called by
+/// `crate::shader_replace` only when [`raybin_9d1d`] is on.
+pub fn note_raybin_9d1d(why: RayBin, wide: bool) {
+    let line = raybin_9d1d_line(why, wide);
+    if why == RayBin::Taken {
+        tracing::info!(program = RAYBIN_9D1D_PROGRAM, wide, "{line} ({RAYBIN_9D1D}, AMD only; the same values at the same indices)");
+    } else {
+        tracing::warn!(program = RAYBIN_9D1D_PROGRAM, ?why, "{line} ({RAYBIN_9D1D}, AMD only)");
+    }
+    super::meta("amd.replacement.9d1d", &line);
+}
+
 /// A model of the program on the host, for the tests: the translation's walk (one lane at a time
 /// per type, in wave order) and the replacement's (`shaders/amd-raybin/...`), written from the two
 /// listings. Each returns the written list and offsets slots and the counter's end value.
@@ -550,6 +608,21 @@ mod raybin_model {
     /// chunks through one atomic of the wave's sum (first return + exclusive prefix); then each runs
     /// its store loop and ends after the 4,096th pass.
     pub fn serial(input: &Input) -> (Writes, Writes, u32) {
+        serial_with(input, high_2809)
+    }
+
+    /// 2809's high term: `(i * S) << 15`.
+    pub fn high_2809(i: u32, stride: u32) -> u32 {
+        i.wrapping_mul(stride) << 15
+    }
+
+    /// 9d1d's high term (onewave-4): `i * S * S`.
+    pub fn high_9d1d(i: u32, stride: u32) -> u32 {
+        i.wrapping_mul(stride).wrapping_mul(stride)
+    }
+
+    /// The translation's walk with the program's high term (`high_of(i, S)`).
+    pub fn serial_with(input: &Input, high_of: fn(u32, u32) -> u32) -> (Writes, Writes, u32) {
         let (mut list, mut offsets, mut counter) = (Writes::new(), Writes::new(), input.counter);
         let lane_i = |lane: u32| (input.group << 6).wrapping_add(lane);
         let mut alive: Vec<bool> = (0..64).map(|l| input.active > lane_i(l)).collect();
@@ -573,7 +646,7 @@ mod raybin_model {
                 let (n, c, i) = (count(input, l, t), chunks(l), lane_i(l));
                 let base = first.wrapping_add(prefix);
                 prefix = prefix.wrapping_add(c);
-                let high = i.wrapping_mul(input.stride) << 15;
+                let high = high_of(i, input.stride);
                 let mut ended = false;
                 let mut k = 0u32;
                 let mut passes = 0u32;
@@ -678,6 +751,71 @@ mod raybin_model {
         }
         (list, offsets, counter)
     }
+
+    /// onewave-4: 9d1d's light one-wave replacement (`shaders/amd-raybin/9d1d...`): each lane's walk
+    /// from its counts alone, ONE atomic of the 8 types' wave sums, then type by type every lane's
+    /// offset and every lane's store loop (min(c, 4,096) stores), as the console orders them.
+    pub fn light_9d1d(input: &Input) -> (Writes, Writes, u32) {
+        let (mut list, mut offsets, mut counter) = (Writes::new(), Writes::new(), input.counter);
+        let mut alive_at = [[false; 64]; 8];
+        let mut run_at = [[0u32; 64]; 8];
+        let mut chunks = [[0u32; 64]; 8];
+        let mut stores = [[0u32; 64]; 8];
+        let mut n_at = [[0u32; 64]; 8];
+        let mut high = [0u32; 64];
+        let mut any = false;
+        for lane in 0..64u32 {
+            let i = (input.group << 6).wrapping_add(lane);
+            let active = input.active > i;
+            if active {
+                high[lane as usize] = high_9d1d(i, input.stride);
+            }
+            let (mut alive, mut run) = (active, 0u32);
+            for t in 0..8usize {
+                let n = if active { count(input, lane, t as u32) } else { 0 };
+                let l = lane as usize;
+                n_at[t][l] = n;
+                alive_at[t][l] = alive;
+                run_at[t][l] = run;
+                let part = alive && n != 0;
+                any |= part;
+                let c = n.wrapping_add(31) >> 5;
+                chunks[t][l] = if part { c } else { 0 };
+                stores[t][l] = if part { c.min(PASS_CAP) } else { 0 };
+                if part && c > PASS_CAP {
+                    alive = false;
+                } else if alive {
+                    run = run.wrapping_add(n);
+                }
+            }
+        }
+        let sums: Vec<u32> = chunks.iter().map(|t| t.iter().fold(0u32, |a, &c| a.wrapping_add(c))).collect();
+        let grand = sums.iter().fold(0u32, |a, &s| a.wrapping_add(s));
+        let first = counter;
+        if any {
+            counter = counter.wrapping_add(grand);
+        }
+        let mut type_base = first;
+        for t in 0..8usize {
+            for lane in 0..64usize {
+                let i = (input.group << 6).wrapping_add(lane as u32);
+                if alive_at[t][lane] {
+                    offsets.insert(i.wrapping_shl(3).wrapping_add(t as u32).min(MAX_ELEMENT), run_at[t][lane]);
+                }
+            }
+            let mut prefix = 0u32;
+            for lane in 0..64usize {
+                let base = type_base.wrapping_add(prefix);
+                prefix = prefix.wrapping_add(chunks[t][lane]);
+                let (n, c) = (n_at[t][lane], chunks[t][lane]);
+                for k in 0..stores[t][lane] {
+                    list.insert(base.wrapping_add(k).min(MAX_ELEMENT), value(k, run_at[t][lane], high[lane], n, c));
+                }
+            }
+            type_base = type_base.wrapping_add(sums[t]);
+        }
+        (list, offsets, counter)
+    }
 }
 
 #[cfg(test)]
@@ -742,6 +880,64 @@ mod raybin_tests {
         assert!(!text.contains("[RootSignature"));
     }
 
+    fn source_9d1d() -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/amd-raybin/9d1d228b02e56a96.compute.hlsl"),
+        )
+        .unwrap()
+    }
+
+    // onewave-4: AMD only, only with 2809's scan on, off unless asked; never read off AMD.
+    #[test]
+    fn raybin_9d1d_needs_the_scan_and_its_own_switch() {
+        assert!(!raybin_9d1d_for(false, true, || panic!("not read off AMD")));
+        assert!(!raybin_9d1d_for(true, false, || panic!("not read without the scan")));
+        assert!(!raybin_9d1d_for(true, true, || false));
+        assert!(raybin_9d1d_for(true, true, || true));
+        assert!(!super::super::AMD_DEFAULT_ON.contains(&RAYBIN_9D1D), "nothing new on by default");
+        super::super::test_card(false, || assert!(!super::super::switch(RAYBIN_9D1D)));
+        if std::env::var_os(RAYBIN_9D1D).is_none() {
+            assert!(!raybin_9d1d());
+        }
+        assert_ne!(RAYBIN_9D1D_PROGRAM, RAYBIN_PROGRAM);
+        assert!(raybin_9d1d_line(RayBin::Taken, true).ends_with("(onewave-4; amd-raybin, both heaps)"));
+        assert!(raybin_9d1d_line(RayBin::Refused, false).contains("not used (Refused)"));
+    }
+
+    // The light form's source: one wave of 64, no group memory or barrier, one atomic, the
+    // translation's bounds and guard, and 9d1d's own inputs (12 user-data dwords).
+    #[test]
+    fn raybin_9d1d_source_is_the_light_form_with_9d1d_s_inputs() {
+        let text = source_9d1d();
+        for needle in [
+            "static const uint PASS_CAP = 4096u;",
+            "static const uint MAX_ELEMENT = 134217727u;",
+            "static const uint BOUND_CAP = 0x7FFFFFC0u;",
+            "[WaveSize(64)]",
+            "[numthreads(64, 1, 1)]",
+            "uint4 ud[3];",
+            "table_entry(ud[1].x, 4128u)",
+            "((ud[1].z + 49u) << 4u) | 8u",
+            "group.x + ud[2].z",
+            "constants.Load4(cb + 176u).y",
+            "i * stride * stride",
+            "table_entry(views, 0u)",
+            "table_entry(views, 32u)",
+            "table_entry(views, 64u)",
+            "table_entry(views, 96u)",
+            "e & 0xCFFFFFFFu",
+            "(ae >> 26u) & 12u",
+            "& 0x07FFFFFFu",
+            "#include \"../replace/view_heap_layout.hlsli\"",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        assert_eq!(text.matches("InterlockedAdd(").count(), 1);
+        assert!(!text.contains("groupshared") && !text.contains("GroupMemoryBarrier"));
+        assert!(!text.contains("[RootSignature"));
+        assert_eq!(RAYBIN_9D1D_THREADS, 64);
+    }
+
     struct Rng(u64);
     impl Rng {
         fn next(&mut self) -> u32 {
@@ -758,6 +954,52 @@ mod raybin_tests {
         assert_eq!(c1, c2, "counter");
         assert_eq!(o1, o2, "offsets");
         assert_eq!(l1, l2, "list");
+    }
+
+    // onewave-4: 9d1d's light form writes what 9d1d's translation does, slot for slot, and leaves
+    // the same counter: random counts, inactive lanes, lanes past the guard, n near 2^32, later groups.
+    #[test]
+    fn raybin_9d1d_light_form_matches_the_translation() {
+        use super::raybin_model::{high_9d1d, light_9d1d, serial_with};
+        let mut rng = Rng(0x9d1d_228b_02e5_6a96);
+        let check = |input: &Input| {
+            let (l1, o1, c1) = serial_with(input, high_9d1d);
+            let (l2, o2, c2) = light_9d1d(input);
+            assert_eq!(c1, c2, "counter");
+            assert_eq!(o1, o2, "offsets");
+            assert_eq!(l1, l2, "list");
+        };
+        for case in 0..400u32 {
+            let mut counts = vec![0u32; 512];
+            for c in counts.iter_mut() {
+                *c = match rng.next() % 8 {
+                    0..=3 => 0,
+                    4 | 5 => rng.next() % 64,
+                    6 => rng.next() % 4000,
+                    _ => rng.next() % 40_000,
+                };
+            }
+            if case % 5 == 0 {
+                counts[(rng.next() % 512) as usize] = 4097 * 32 + rng.next() % 100_000;
+            }
+            if case % 37 == 0 {
+                counts[(rng.next() % 512) as usize] = u32::MAX - rng.next() % 31;
+            }
+            check(&Input {
+                counts,
+                active: if case % 3 == 0 { rng.next() % 70 } else { 64 + rng.next() % 200 },
+                stride: rng.next() % 100_000,
+                counter: rng.next(),
+                group: case % 4,
+            });
+        }
+        let zero = Input { counts: vec![0; 512], active: 64, stride: 7, counter: 99, group: 0 };
+        let (list, offsets, counter) = light_9d1d(&zero);
+        assert!(list.is_empty() && offsets.len() == 512 && counter == 99);
+        check(&zero);
+        // 9d1d's high term is i * S * S, not 2809's (i * S) << 15.
+        assert_eq!(high_9d1d(3, 5), 75);
+        assert_ne!(high_9d1d(3, 5), super::raybin_model::high_2809(3, 5));
     }
 
     // The replacement's walk writes what the translation's does, slot for slot, and leaves the

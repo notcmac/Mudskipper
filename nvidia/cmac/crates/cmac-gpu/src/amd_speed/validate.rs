@@ -39,7 +39,10 @@ pub struct Item {
 
 /// The area-5 barrier and order items of PLAN.md (risk-7's list), and the barrier items built
 /// today whose flights failed or are owed (twin-narrow: E_INVALIDARG, c2tg; twin-batch: C8).
-pub const ITEMS: [Item; 7] = [
+///
+/// 2026-12-27 (N2 area 5): the two items built in that wave, so their flights can name them too
+/// (onewave-4: 9d1d's light ray-bin form; gain5-1a: the serial-chain programs' place word).
+pub const ITEMS: [Item; 9] = [
     Item { name: "gaps-2", switch: "CMAC_AMD_GLOBAL_COMMON_NARROW", built: false },
     Item { name: "flush-2", switch: "CMAC_AMD_BUFFER_ENTRIES", built: false },
     Item { name: "queues-1", switch: "CMAC_AMD_NO_SCOPE_CUT", built: false },
@@ -47,6 +50,8 @@ pub const ITEMS: [Item; 7] = [
     Item { name: "prior-6", switch: "CMAC_AMD_TAIL_REORDER", built: false },
     Item { name: "twin-narrow", switch: "CMAC_AMD_TWIN_GLOBAL_NARROW", built: true },
     Item { name: "twin-batch", switch: "CMAC_AMD_TWIN_BARRIER_BATCH", built: true },
+    Item { name: "onewave-4", switch: "CMAC_AMD_RAYBIN_9D1D", built: true },
+    Item { name: "gain5-1a", switch: "CMAC_AMD_SERIAL_PLACE", built: true },
 ];
 
 /// The items named in `value` (comma or space separated, any case), and the names not known. Pure.
@@ -252,6 +257,13 @@ pub fn verdict_text(v: &Verdict) -> String {
     }
 }
 
+/// Whether `item` runs this flight: built, and its switch on (`switch`); onewave-4 by its whole
+/// condition (`raybin_9d1d`: an AMD card with 2809's scan on too), not its own switch alone. Pure.
+pub fn item_on(item: Item, switch: impl Fn(&'static str) -> bool, raybin_9d1d: impl Fn() -> bool) -> bool {
+    item.built
+        && if item.switch == super::shader_replace::RAYBIN_9D1D { raybin_9d1d() } else { switch(item.switch) }
+}
+
 /// The black box started: while on, `validate.items`.
 pub fn at_bb_start() {
     if !on() {
@@ -275,7 +287,7 @@ pub fn before_bb_stop() {
     );
     super::meta("validate.messages", &format!("corruption {corruption}, errors {errors}, warnings {warnings}, other {other}, error ids {ids:?}"));
     for &item in asked() {
-        let switch_on = item.built && super::switch(item.switch);
+        let switch_on = item_on(item, super::switch, super::shader_replace::raybin_9d1d);
         let v = verdict(item, switch_on, layer, gbv, corruption + errors);
         let text = verdict_text(&v);
         tracing::info!("validation flight: {} ({}): {text}", item.name, item.switch);
@@ -301,6 +313,15 @@ mod tests {
         }
         assert_eq!(item("twin-narrow").switch, super::super::barrier_tally::twin_narrow::SWITCH);
         assert!(parse_items("").0.is_empty());
+        // N2 area 5's built items, each under its own switch.
+        assert_eq!(item("onewave-4").switch, super::super::shader_replace::RAYBIN_9D1D);
+        assert_eq!(item("gain5-1a").switch, crate::tune::forced::SERIAL_PLACE);
+        assert!(item("onewave-4").built && item("gain5-1a").built);
+        // onewave-4 reads its whole condition: its switch on with the scan off is off.
+        assert!(!item_on(item("onewave-4"), |_| true, || false));
+        assert!(item_on(item("onewave-4"), |_| false, || true));
+        assert!(item_on(item("gain5-1a"), |s| s == crate::tune::forced::SERIAL_PLACE, || false));
+        assert!(!item_on(item("gaps-2"), |_| true, || true), "not built");
     }
 
     #[test]

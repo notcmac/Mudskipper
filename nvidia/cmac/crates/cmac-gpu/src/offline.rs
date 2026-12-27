@@ -380,6 +380,8 @@ mod tests {
         ("CMAC_AMD_ONE_EXIT", "all"),
         ("CMAC_AMD_PROMOTE_CBVS", "all"),
         ("CMAC_AMD_RAYBIN_SCAN", "1"),
+        ("CMAC_AMD_RAYBIN_9D1D", "1"),
+        ("CMAC_AMD_SERIAL_PLACE", "1"),
         ("CMAC_AMD_REGS_6D7F", "1"),
         ("CMAC_AMD_RT_REPLACE", "1"),
         ("CMAC_AMD_RULES_MEMO", "1"),

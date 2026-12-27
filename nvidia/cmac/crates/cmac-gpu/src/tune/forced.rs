@@ -108,6 +108,37 @@ a53a7977fe762268=0x9400008
 71883e40620a567a=0x9400008
 ";
 
+/// 2026-12-27 (the next plan's gain5-1a, N2 area 5). `CMAC_AMD_SERIAL_PLACE` (an AMD card only, off
+/// by default, not in the AMD defaults table): [`SERIAL_PLACE_ENTRIES`] added after the switch's
+/// entries (or [`AMD_DEFAULT`]'s), for one flight pair with no long `CMAC_TUNE_FORCE` value.
+pub const SERIAL_PLACE: &str = "CMAC_AMD_SERIAL_PLACE";
+
+/// gain5-1a's entries: the place knob's one-dword form (`0x400000`, an exact knob) on three
+/// serial-chain programs that run only as indirect dispatches (so they need
+/// `CMAC_AMD_INDIRECT_SIBLINGS`, an AMD default): ba8d (ShadeVerify; RGA vm/lgkm waits 1,349 -> 1,190,
+/// heap-clamp sites 300 -> 66, VGPR 168 = 168), cabb (NonLocalLights; 250 -> 211, VGPR 96 = 96) and
+/// 6608 (UpdateParticles; 746 -> 724, VGPR 90 = 90) [measured, next-plan n0\gain5-1.md]. 6608 last:
+/// it failed its own wait gate (746 vs the console's 745), so it is the one left out past [`MOST`].
+pub const SERIAL_PLACE_ENTRIES: &str = "ba8d7e9186d13c60=0x400000 cabb87599722e59a=0x400000 660814153af43185=0x400000";
+
+/// `base` with `extra`'s entries after it: an entry for a program `base` already forces is left out
+/// (the first is kept), none past [`MOST`], each said in the refused list. Pure.
+pub fn with_extra(base: (Vec<Forced>, Vec<String>), extra: &str) -> (Vec<Forced>, Vec<String>) {
+    let (mut out, mut refused) = base;
+    let (more, bad) = parse(extra);
+    refused.extend(bad);
+    for f in more {
+        if out.iter().any(|e| e.program == f.program) {
+            refused.push(format!("{:016x}: already forced (the first entry is kept)", f.program));
+        } else if out.len() >= MOST {
+            refused.push(format!("{:016x}={:#x}: past {MOST} programs", f.program, f.knobs));
+        } else {
+            out.push(f);
+        }
+    }
+    (out, refused)
+}
+
 /// The words a forced sibling's note carries when it is the AMD default's (the black box's
 /// `tuning_exact` reads them).
 pub const DEFAULT_NOTE: &str = "(the AMD default)";
@@ -258,8 +289,46 @@ pub fn entries() -> &'static (Vec<Forced>, Vec<String>) {
     static READ: std::sync::OnceLock<(Vec<Forced>, Vec<String>)> = std::sync::OnceLock::new();
     READ.get_or_init(|| {
         let value = std::env::var(SWITCH).ok();
-        if cfg!(test) { of_value(value.as_deref()) } else { of_value_with_default(value.as_deref()) }
+        let base = if cfg!(test) { of_value(value.as_deref()) } else { of_value_with_default(value.as_deref()) };
+        // (2026-12-27, gain5-1a: an AMD card with CMAC_AMD_SERIAL_PLACE adds its entries.)
+        if !cfg!(test) && crate::amd_speed::switch(SERIAL_PLACE) {
+            let base_len = base.0.len();
+            let out = with_extra(base, SERIAL_PLACE_ENTRIES);
+            let _ = SERIAL_PLACE_ADDED.set(added_programs(base_len, &out.0));
+            out
+        } else {
+            base
+        }
     })
+}
+
+/// The programs [`entries`] took from [`SERIAL_PLACE_ENTRIES`] (not from the switch's own list or
+/// the AMD default), set once with them.
+static SERIAL_PLACE_ADDED: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+/// The programs of `out` past its first `base_len` entries ([`with_extra`] adds only after them). Pure.
+pub fn added_programs(base_len: usize, out: &[Forced]) -> Vec<u64> {
+    out.iter().skip(base_len).map(|f| f.program).collect()
+}
+
+/// Whether `program`'s forced entry came from `CMAC_AMD_SERIAL_PLACE` (gain5-1a), not from
+/// [`SWITCH`] or its AMD default.
+pub fn from_serial_place(program: u64) -> bool {
+    let _ = entries();
+    SERIAL_PLACE_ADDED.get().is_some_and(|a| a.contains(&program))
+}
+
+/// The switch a forced entry's note names (`forced by ...`): [`SERIAL_PLACE`] for one of its own
+/// entries (never with [`DEFAULT_NOTE`]: those choices have no proof and the black box must count
+/// them so), else [`SWITCH`], with [`DEFAULT_NOTE`] when the AMD default (`default`). Pure.
+pub fn forced_by(serial_place: bool, default: bool) -> String {
+    if serial_place {
+        SERIAL_PLACE.to_owned()
+    } else if default {
+        format!("{SWITCH} {DEFAULT_NOTE}")
+    } else {
+        SWITCH.to_owned()
+    }
 }
 
 /// The entries a card of `vendor` takes: an AMD card's (0x1002) only.
@@ -423,6 +492,63 @@ mod tests {
             );
             assert_eq!(d.variant(), VariantId::ORIGINAL, "e622: the stock knobs and the chain");
         }
+    }
+
+    /// 2026-12-27 (gain5-1a): its three entries are exact place words, taken after the AMD default
+    /// within [`MOST`]; a program already forced keeps its first entry; past [`MOST`] the last
+    /// (6608) goes first; the switch is AMD only and not on by default.
+    #[test]
+    fn serial_place_adds_its_entries_after_the_default() {
+        use cmac_shader::emit::TunePlace;
+        let (extra, bad) = parse(SERIAL_PLACE_ENTRIES);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(extra.len(), 3);
+        assert_eq!(extra[2].program, 0x6608_1415_3af4_3185, "6608 last");
+        for e in &extra {
+            let k = AmdKnobs::from_word(e.knobs).unwrap();
+            assert_eq!(k.passes.place, Some(TunePlace::OneDword), "{:016x}", e.program);
+            assert_eq!(e.chain, 0);
+            assert!(of(e.program, &of_value_with_default(None).0).is_none(), "{:016x} is not in the default", e.program);
+        }
+        let (f, refused) = with_extra(of_value_with_default(None), SERIAL_PLACE_ENTRIES);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(f.len(), default_lines() + 3);
+        assert!(f.len() <= MOST);
+        assert_eq!(&f[default_lines()..], &extra[..]);
+        // A program already forced keeps its own word.
+        let (f, refused) = with_extra(parse("ba8d7e9186d13c60=0xc00000"), SERIAL_PLACE_ENTRIES);
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[0].knobs, 0xc0_0000);
+        assert_eq!(refused.len(), 1);
+        // Two short of the cap: 6608 is the one left out.
+        let full: Vec<String> = (1..=MOST as u64 - 2).map(|p| format!("{p:016x}=0x400000")).collect();
+        let (f, refused) = with_extra(parse(&full.join(" ")), SERIAL_PLACE_ENTRIES);
+        assert_eq!(f.len(), MOST);
+        assert!(of(0x6608_1415_3af4_3185, &f).is_none());
+        assert_eq!(refused.len(), 1);
+        assert!(SERIAL_PLACE.starts_with(crate::amd_speed::PREFIX));
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&SERIAL_PLACE), "nothing new on by default");
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(SERIAL_PLACE)));
+        assert!(for_vendor(0x10de, &f).is_empty());
+    }
+
+    /// 2026-12-27 (gain5-1a review): its own entries name its switch, never the AMD default, so the
+    /// black box counts them as choices with no proof; the base list's keep their words.
+    #[test]
+    fn serial_place_entries_name_their_own_switch() {
+        assert_eq!(forced_by(true, true), SERIAL_PLACE);
+        assert_eq!(forced_by(true, false), SERIAL_PLACE);
+        assert!(!forced_by(true, true).contains(DEFAULT_NOTE));
+        assert_eq!(forced_by(false, true), format!("{SWITCH} {DEFAULT_NOTE}"));
+        assert_eq!(forced_by(false, false), SWITCH);
+        let base = of_value_with_default(None);
+        let n = base.0.len();
+        let (out, _) = with_extra(base, SERIAL_PLACE_ENTRIES);
+        assert_eq!(added_programs(n, &out), vec![0xba8d_7e91_86d1_3c60, 0xcabb_8759_9722_e59a, 0x6608_1415_3af4_3185]);
+        // One already in the base list stays the base list's.
+        let (out, _) = with_extra(parse("ba8d7e9186d13c60=0xc00000"), SERIAL_PLACE_ENTRIES);
+        assert_eq!(added_programs(1, &out), vec![0xcabb_8759_9722_e59a, 0x6608_1415_3af4_3185]);
+        assert!(!from_serial_place(0xba8d_7e91_86d1_3c60), "unit tests add nothing");
     }
 
     #[test]
