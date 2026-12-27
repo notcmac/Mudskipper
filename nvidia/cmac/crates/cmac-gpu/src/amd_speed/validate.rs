@@ -39,7 +39,10 @@ pub struct Item {
 
 /// The area-5 barrier and order items of PLAN.md (risk-7's list), and the barrier items built
 /// today whose flights failed or are owed (twin-narrow: E_INVALIDARG, c2tg; twin-batch: C8).
-pub const ITEMS: [Item; 7] = [
+///
+/// 2026-12-27 (N2 area 5): the two items built in that wave, so their flights can name them too
+/// (onewave-4: 9d1d's light ray-bin form; gain5-1a: the serial-chain programs' place word).
+pub const ITEMS: [Item; 9] = [
     Item { name: "gaps-2", switch: "CMAC_AMD_GLOBAL_COMMON_NARROW", built: false },
     Item { name: "flush-2", switch: "CMAC_AMD_BUFFER_ENTRIES", built: false },
     Item { name: "queues-1", switch: "CMAC_AMD_NO_SCOPE_CUT", built: false },
@@ -47,6 +50,8 @@ pub const ITEMS: [Item; 7] = [
     Item { name: "prior-6", switch: "CMAC_AMD_TAIL_REORDER", built: false },
     Item { name: "twin-narrow", switch: "CMAC_AMD_TWIN_GLOBAL_NARROW", built: true },
     Item { name: "twin-batch", switch: "CMAC_AMD_TWIN_BARRIER_BATCH", built: true },
+    Item { name: "onewave-4", switch: "CMAC_AMD_RAYBIN_9D1D", built: true },
+    Item { name: "gain5-1a", switch: "CMAC_AMD_SERIAL_PLACE", built: true },
 ];
 
 /// The items named in `value` (comma or space separated, any case), and the names not known. Pure.
@@ -301,6 +306,10 @@ mod tests {
         }
         assert_eq!(item("twin-narrow").switch, super::super::barrier_tally::twin_narrow::SWITCH);
         assert!(parse_items("").0.is_empty());
+        // N2 area 5's built items, each under its own switch.
+        assert_eq!(item("onewave-4").switch, super::super::shader_replace::RAYBIN_9D1D);
+        assert_eq!(item("gain5-1a").switch, crate::tune::forced::SERIAL_PLACE);
+        assert!(item("onewave-4").built && item("gain5-1a").built);
     }
 
     #[test]
