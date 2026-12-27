@@ -157,24 +157,58 @@ pub fn cap_blocks(value: Option<&str>) -> Option<Vec<usize>> {
     Some(list.split([',', ' ', ';']).filter_map(|w| w.trim().parse().ok()).collect())
 }
 
+/// How a loop's cap leaves (`lower.rs` `exit`): pipe-3's split (2026-12-27, wave N3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapKind {
+    /// An unconditional back edge: the cap is a second way out, to the program's end (`abort_block`).
+    Abort,
+    /// A conditional back edge: the cap is folded into the loop's own test (`cond & ok`).
+    Folded,
+}
+
+/// The cap kind a value of `CMAC_DIAG_NO_LOOP_CAPS` names (`k:abort`, `k:folded`): those caps
+/// alone; `None` for any other value. Pure.
+pub fn cap_kind(value: Option<&str>) -> Option<CapKind> {
+    match value?.trim().strip_prefix("k:")?.trim() {
+        "abort" => Some(CapKind::Abort),
+        "folded" => Some(CapKind::Folded),
+        _ => None,
+    }
+}
+
+/// Whether a cap is taken out, given the switch's value: a `b:` list names headers, a `k:` kind
+/// names one kind of cap, anything else every cap. Pure.
+pub fn cap_named(value: Option<&str>, block: usize, kind: CapKind) -> bool {
+    if let Some(blocks) = cap_blocks(value) {
+        return blocks.contains(&block);
+    }
+    match value.map(str::trim).filter(|v| v.starts_with("k:")) {
+        Some(_) => cap_kind(value) == Some(kind),
+        None => true,
+    }
+}
+
 /// Whether the cap of the loop at console block `block` is taken out of this translation
-/// ([`Feature::LoopCaps`] taken out, and [`cap_blocks`] names the block or names none). In a
+/// ([`Feature::LoopCaps`] taken out, and the switch names the block, its kind, or names none). In a
 /// diagnostics build's offline translate, each capped header is told on stderr (the program, the
-/// block, taken out or kept), so the sweep can name the blocks. False in play, always.
-pub fn cap_taken_out(program: u64, block: usize) -> bool {
+/// block, its kind, taken out or kept), so the sweep can name the blocks. False in play, always.
+pub fn cap_taken_out(program: u64, block: usize, kind: CapKind) -> bool {
     if !off(Feature::LoopCaps) {
         return false;
     }
     #[cfg(test)]
-    let blocks: Option<Vec<usize>> = None;
+    let value: Option<String> = None;
     #[cfg(not(test))]
-    let blocks = {
-        static READ: OnceLock<Option<Vec<usize>>> = OnceLock::new();
-        READ.get_or_init(|| cap_blocks(std::env::var(Feature::LoopCaps.switch()).ok().as_deref())).clone()
+    let value = {
+        static READ: OnceLock<Option<String>> = OnceLock::new();
+        READ.get_or_init(|| std::env::var(Feature::LoopCaps.switch()).ok()).clone()
     };
-    let out = blocks.as_ref().is_none_or(|b| b.contains(&block));
+    let out = cap_named(value.as_deref(), block, kind);
     if cfg!(feature = "diagnostics") && OFFLINE.load(Relaxed) {
-        eprintln!("loop cap ablation: program {program:016x} header block {block}: {}", if out { "taken out" } else { "kept" });
+        eprintln!(
+            "loop cap ablation: program {program:016x} header block {block} ({kind:?}): {}",
+            if out { "taken out" } else { "kept" }
+        );
     }
     out
 }
@@ -377,8 +411,24 @@ mod tests {
         assert_eq!(cap_blocks(Some("b:")), Some(vec![]));
         assert_eq!(cap_blocks(Some("1")), None);
         assert_eq!(cap_blocks(None), None);
-        assert!(!cap_taken_out(1, 12), "not taken out: every cap stays");
-        with_off(&[Feature::LoopCaps], || assert!(cap_taken_out(1, 12), "no list: every cap"));
+        assert!(!cap_taken_out(1, 12, CapKind::Abort), "not taken out: every cap stays");
+        with_off(&[Feature::LoopCaps], || assert!(cap_taken_out(1, 12, CapKind::Folded), "no list: every cap"));
+    }
+
+    /// pipe-3's probe: `k:abort` / `k:folded` name one kind of cap; a `b:` list names headers
+    /// whatever their kind; any other on word names every cap.
+    #[test]
+    fn a_kind_names_the_caps_taken_out() {
+        assert_eq!(cap_kind(Some("k:abort")), Some(CapKind::Abort));
+        assert_eq!(cap_kind(Some(" k:folded ")), Some(CapKind::Folded));
+        assert_eq!(cap_kind(Some("k:other")), None);
+        assert_eq!(cap_kind(Some("1")), None);
+        assert!(cap_named(Some("k:abort"), 3, CapKind::Abort));
+        assert!(!cap_named(Some("k:abort"), 3, CapKind::Folded));
+        assert!(cap_named(Some("k:folded"), 3, CapKind::Folded));
+        assert!(!cap_named(Some("k:nonsense"), 3, CapKind::Abort), "an unknown kind names no cap");
+        assert!(cap_named(Some("b:3"), 3, CapKind::Folded) && !cap_named(Some("b:4"), 3, CapKind::Abort));
+        assert!(cap_named(Some("1"), 3, CapKind::Abort) && cap_named(None, 3, CapKind::Folded));
     }
 
     #[test]

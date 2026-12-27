@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub mod lower_diag;
 pub mod overhaul;
+pub mod overhaul_caps;
 pub mod overhaul_pin;
 // (2026-12-27, the next plan's dk-2: views in the root signature.)
 pub mod root_views;
@@ -259,6 +260,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ),
     (
         "CMAC_AMD_SHARED_BOUNDS",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+    ),
+    (
+        "CMAC_AMD_LOOP_CAPS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
     ),
 ];

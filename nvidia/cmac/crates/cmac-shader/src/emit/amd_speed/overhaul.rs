@@ -60,7 +60,7 @@ pub const SCALAR_WRAP: &str = "scalar_wrap";
 /// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
 /// off unless set: one taken only in an armed program ([`armed`]), whose key names it
 /// ([`transforms_now`]), so a program not armed keeps its key and its translation.
-pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS")];
+pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"), (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS")];
 
 /// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
 /// view. A read through a raw view that begins `shift` bytes early, at an offset that may pass
@@ -77,6 +77,11 @@ pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHAR
 /// `TRANSFORMS` rows for the programs that passed in place of this hand switch (review of dk-1,
 /// finding 6).
 pub const SHARED_BOUNDS: &str = "shared_bounds";
+
+/// The next plan's pipe-3 (wave N3, 2026-12-27): the single-exit cap form (`overhaul_caps`): a loop
+/// whose back edge is unconditional and whose only way out is its header's test has its cap tested
+/// on that way out, not at the back edge, so the loop has one exit.
+pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
 static HAND_SWITCHES: [super::Switch; 2] = [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1)];
@@ -126,9 +131,20 @@ pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'s
 }
 
 /// The transforms of `hash` in this process: its row of [`TRANSFORMS`], then the hand transforms
-/// switched on. They take effect only in an armed program.
+/// switched on, but those the run cannot take ([`runnable`]). They take effect only in an armed
+/// program.
 pub fn transforms_now(hash: u64) -> Vec<&'static str> {
-    transforms_with(transforms_for(hash), &hand_on())
+    runnable(transforms_with(transforms_for(hash), &hand_on()), super::super::loop_report())
+}
+
+/// `all` without the transforms a run with the loop report on (`CMAC_LOOP_REPORT`, a diagnostics
+/// build's) does not take: [`LOOP_CAPS`] (the report's own cap block stands at the back edge), so
+/// a key never names a transform its translation lacks (pure).
+pub fn runnable(mut all: Vec<&'static str>, loop_report: bool) -> Vec<&'static str> {
+    if loop_report {
+        all.retain(|&t| t != LOOP_CAPS);
+    }
+    all
 }
 
 /// Whether the translation being made on this thread (`by_hash::current_hash`) takes `name`.
@@ -329,7 +345,8 @@ pub fn transforms_for(hash: u64) -> &'static [&'static str] {
 
 /// The overhaul's own files, hashed whole into its code ([`crate::overhaul_code`]): this one, and
 /// each transform's own file when a later build adds one.
-pub const FILES: &[&str] = &[include_str!("overhaul.rs"), include_str!("overhaul_xlate.rs")];
+pub const FILES: &[&str] =
+    &[include_str!("overhaul.rs"), include_str!("overhaul_xlate.rs"), include_str!("overhaul_caps.rs")];
 
 /// The overhaul's part of `hash`'s key with the program armed (`armed`) or not: its tag, the
 /// overhaul's code ([`crate::overhaul_code`]: [`FILES`] and every `overhaul` region's hook in the
@@ -740,5 +757,14 @@ mod tests {
         told(&TransformNote { program: A, transform: SCALAR_WRAP, sites: 3, left: 0 });
         let (r, s) = transform_totals();
         assert!(r > runs && s >= sites + 3);
+    }
+
+    /// With the loop report on, the key and the translation agree: neither names nor takes the
+    /// single-exit cap form; every other transform stays.
+    #[test]
+    fn the_loop_report_leaves_out_the_loop_caps() {
+        assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], true), vec![SCALAR_WRAP]);
+        assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], false), vec![SCALAR_WRAP, LOOP_CAPS]);
+        assert_eq!(runnable(vec![], true), Vec::<&str>::new());
     }
 }
