@@ -50,8 +50,9 @@ pub struct RunInfo<'a> {
     /// The game program's hash and its build's name (`unknown` where not known).
     pub game_hash: &'a str,
     pub game_build: &'a str,
-    /// What named the cache folder (`cmac_core::config::CacheFrom::word`: `CMAC_CACHE_DIR` or
-    /// `default`), kept as the meta `cache.from` (2026-12-27, the cold-cache flights). Never a path.
+    /// The cache folder's kind (`cmac_core::config::CacheFrom::word`: `launcher-default`,
+    /// `engine-default` or `elsewhere`), kept as the meta `cache.from` (2026-12-27, the
+    /// cold-cache flights). Never a path.
     pub cache_from: &'a str,
 }
 

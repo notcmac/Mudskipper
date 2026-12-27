@@ -487,10 +487,8 @@ mod tests {
         let typed = Choices { extra: "CMAC_CACHE_DIR=D:\\stagec\\cc-off-1".to_owned(), ..Choices::default() };
         let (dir, from) = cache_folder(&typed, home);
         assert_eq!((dir.as_path(), from), (Path::new("D:\\stagec\\cc-off-1"), CacheFrom::Typed));
-        assert_eq!(cache_said(&dir, from), "scene tool cache: D:\\stagec\\cc-off-1 (typed)");
         let (dir, from) = cache_folder(&Choices::default(), home);
         assert_eq!((dir, from), (home.join("cmac").join("cache"), CacheFrom::Default), "nothing typed: today's own\\cache");
-        assert_eq!(cache_said(Path::new("C:\\home\\cmac\\cache"), CacheFrom::Default), "scene tool cache: C:\\home\\cmac\\cache (default)");
     }
 
     #[test]

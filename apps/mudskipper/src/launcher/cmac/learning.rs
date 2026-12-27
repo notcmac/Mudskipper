@@ -109,12 +109,14 @@ impl CacheFrom {
 
 /// The cache folder Play's env holds for `c` under the launcher's `home`, and what named it:
 /// a typed `CMAC_CACHE_DIR` (its spaces and quotes gone, as the engine reads it) when it is not
-/// empty, else `home\cmac\cache`. Pure. Every reader of "the cache folder" goes through this
-/// (the scene tool's `--cache`, the drain's blob counts, the learning status).
+/// empty, else `home\cmac\cache`. A relative typed folder is taken under `home`, so the scene
+/// tool, the drain and Play's engine (each started in its own folder) all name one folder.
+/// Pure. Every reader of "the cache folder" goes through this (Play's env in `cmac_env`, the
+/// scene tool's `--cache`, the drain's blob counts, the learning status).
 pub(crate) fn cache_folder(c: &Choices, home: &Path) -> (PathBuf, CacheFrom) {
     let typed = super::typed(&c.extra).get("CMAC_CACHE_DIR").map(|v| v.trim().trim_matches('"').trim().to_owned());
     match typed.filter(|v| !v.is_empty()) {
-        Some(v) => (PathBuf::from(v), CacheFrom::Typed),
+        Some(v) => (home.join(v), CacheFrom::Typed),
         None => (home.join("cmac").join("cache"), CacheFrom::Default),
     }
 }
@@ -428,6 +430,11 @@ mod tests {
             cache_folder(&with("cmac_cache_dir = \"D:\\my cache\" "), home),
             (PathBuf::from("D:\\my cache"), CacheFrom::Typed),
             "the engine's reading: spaces and quotes go"
+        );
+        assert_eq!(
+            cache_folder(&with("CMAC_CACHE_DIR=cold"), home),
+            (home.join("cold"), CacheFrom::Typed),
+            "relative: under home, one folder for every reader"
         );
         assert_eq!(CacheFrom::Typed.word(), "typed");
         assert_eq!(CacheFrom::Default.word(), "default");

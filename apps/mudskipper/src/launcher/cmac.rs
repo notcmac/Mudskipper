@@ -1320,6 +1320,15 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
                 switch_value: value.to_owned(), why: "motion blur chosen in the launcher", file: MenuFile::Settings });
             continue;
         }
+        // 2026-12-27 (the cold-cache flights). The cache folder as every other reader takes it
+        // (`learning::cache_folder`): empty or quotes only keeps CMAC's own above (the engine
+        // would fall back to a third folder), a relative one goes under `home`.
+        if k == "CMAC_CACHE_DIR" {
+            if let (dir, learning::CacheFrom::Typed) = learning::cache_folder(c, home) {
+                set(&k, dir.to_string_lossy().into_owned(), "typed in the launcher");
+            }
+            continue;
+        }
         set(&k, v, "typed in the launcher");
     }
     // 2026-12-23. "Adaptive Engine" turned off by hand (`CMAC_ADAPTIVE=0`, typed above): every
@@ -4302,6 +4311,27 @@ mod tests {
         c.ray_tracing = true;
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert_eq!(menu.iter().find(|m| m.key == "ray_tracing").unwrap().switch_value, "hardware");
+    }
+
+    /// 2026-12-27 (the cold-cache flights). Play's `CMAC_CACHE_DIR` is the folder every other
+    /// reader takes (`learning::cache_folder`): an empty or quotes-only value keeps CMAC's own,
+    /// a relative one goes under `home`, any other is handed on.
+    #[test]
+    fn play_hands_the_cache_folder_every_reader_takes() {
+        let home = std::path::Path::new("C:\\home");
+        let cmac = Cmac { exe: home.join("cmac.exe"), shaders: home.join("shaders") };
+        let cache = |extra: &str| {
+            let c = Choices { maker: Maker::Amd, extra: extra.to_owned(), ..Choices::default() };
+            let (env, _, _) = cmac_env(&c, &cmac, home, &home.join("fsr"));
+            (env.get("CMAC_CACHE_DIR").map(PathBuf::from), learning::cache_folder(&c, home).0)
+        };
+        let own = home.join("cmac").join("cache");
+        for extra in ["", "CMAC_CACHE_DIR=", "CMAC_CACHE_DIR=\"\"", "CMAC_CACHE_DIR=  "] {
+            assert_eq!(cache(extra), (Some(own.clone()), own.clone()), "{extra:?}: CMAC's own");
+        }
+        assert_eq!(cache("CMAC_CACHE_DIR=cold"), (Some(home.join("cold")), home.join("cold")));
+        let typed = PathBuf::from("D:\\stagec\\cc-off-1");
+        assert_eq!(cache("CMAC_CACHE_DIR=D:\\stagec\\cc-off-1"), (Some(typed.clone()), typed));
     }
 
     /// No card safety and no tier is handed to cmac (2026-12-08, the user's
