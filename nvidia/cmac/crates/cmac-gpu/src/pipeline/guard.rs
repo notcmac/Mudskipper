@@ -25,12 +25,31 @@
 //!
 //! Either way the pipeline's key goes into `warm-bad.txt` beside the
 //! pipeline blobs, tagged with the translator and the driver
-//! ([`fingerprint`]), and later starts with the switch leave it out
-//! ([`is_bad`]) until either changes. The file's lines are Mudskipper's:
-//! `<key> fp=<16 hex> <reason>`; a bare `<key> ...` line (added by hand)
-//! applies to every fingerprint, and `#` begins a comment.
+//! ([`fingerprint`]) and with the form its programs were translated in
+//! ([`form_of`]), and later starts with the switch leave it out ([`is_bad`])
+//! until either changes. The file's lines are Mudskipper's:
+//! `<key> fp=<16 hex> form=<32 hex> <reason>`; a bare `<key> ...` line (added
+//! by hand) applies to every fingerprint and every form, and `#` begins a
+//! comment.
+//!
+//! The form (2026-12-27, the next plan's c11): the pipeline key names the
+//! programs by the title's containers and the fingerprint the stock
+//! translator, so neither tells an off-by-default translator experiment's
+//! translation of a program from its stock one. A hang of the AMD driver's
+//! compiler on dk-2's form of 5a51 (`CMAC_AMD_ROOT_VIEWS`) was written as
+//! `<key> fp=<fp>`, and every later start left the stock 5a51 out too. The
+//! form tag is the BLAKE3 of the host code (DXIL) of the pipeline's programs
+//! as that run translated them, so a line leaves out only the exact form that
+//! crashed or hung: the stock form, and another experiment's, are made.
+//!
+//! A line with `fp=` but no `form=` (written before the tag) is still honoured
+//! for its key and every form, and said loudly at the start: it cannot tell
+//! which form hung, and making a form that hangs again holds the world back
+//! for good (c11's flight timed out after 16 minutes), where leaving one
+//! pipeline out costs its pass. Delete the line to have the pipeline made
+//! again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -97,9 +116,72 @@ fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The keys of `text` (the file's lines) that apply to `fingerprint`.
-fn parse(text: &str, fingerprint: &str) -> HashSet<String> {
-    let mut keys = HashSet::new();
+/// The prefix of a line's form tag ([`form_of`], 32 hex digits).
+const FORM: &str = "form=";
+
+/// What the lines naming one key leave out.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Rule {
+    /// Every form: a line by hand, or one written before the form tag.
+    any: bool,
+    /// Only these forms (32 lowercase hex digits).
+    forms: HashSet<String>,
+}
+
+/// The file's lines that apply to this fingerprint, by key ([`parse`]), and
+/// how many of them the guard wrote without a form (for the start's line).
+#[derive(Debug, Default)]
+struct Rules {
+    keys: HashMap<String, Rule>,
+    untagged: usize,
+}
+
+impl Rules {
+    /// How the pipeline `key` in the form `form` gives (asked only when a
+    /// line names the key with a form) is left out, if it is.
+    fn skips(&self, key: &str, form: impl FnOnce() -> String) -> Option<Skip> {
+        let rule = self.keys.get(key)?;
+        if rule.any {
+            return Some(Skip::AnyForm);
+        }
+        rule.forms.contains(&form()).then_some(Skip::Form)
+    }
+
+    /// How lines name `key`, before its form is known: `AnyForm` left out
+    /// whatever its form, `Form` left out in some forms (only then is the
+    /// pipeline's form needed, [`Rules::skips`]), `None` not named.
+    fn listed(&self, key: &str) -> Option<Skip> {
+        let rule = self.keys.get(key)?;
+        if rule.any {
+            Some(Skip::AnyForm)
+        } else {
+            (!rule.forms.is_empty()).then_some(Skip::Form)
+        }
+    }
+
+    /// Adds `key` in `form` (every form with `None`); whether it was new.
+    fn insert(&mut self, key: &str, form: Option<&str>) -> bool {
+        let rule = self.keys.entry(key.to_owned()).or_default();
+        if rule.any {
+            return false;
+        }
+        match form {
+            None => {
+                rule.any = true;
+                true
+            }
+            Some(form) => rule.forms.insert(form.to_ascii_lowercase()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.keys.values().map(|r| usize::from(r.any) + r.forms.len()).sum()
+    }
+}
+
+/// The lines of `text` (the file's) that apply to `fingerprint`.
+fn parse(text: &str, fingerprint: &str) -> Rules {
+    let mut rules = Rules::default();
     // The file is meant to be edited by hand too: an editor's UTF-8
     // signature is no part of the first key (vodka v0.9.0 4a770ce's fault).
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
@@ -111,54 +193,115 @@ fn parse(text: &str, fingerprint: &str) -> HashSet<String> {
         let Some(key) = parts.next() else {
             continue;
         };
-        if let Some(fp) = parts.next().and_then(|p| p.strip_prefix("fp="))
-            && is_hex(fp, 16)
-            && fp != fingerprint
-        {
+        let fp = parts.next().and_then(|p| p.strip_prefix("fp=")).filter(|fp| is_hex(fp, 16));
+        if fp.is_some_and(|fp| fp != fingerprint) {
             continue;
         }
-        keys.insert(key.to_owned());
+        // (A form only after a fingerprint: a line by hand names neither.)
+        let form = fp.and(parts.next()).and_then(|p| p.strip_prefix(FORM)).filter(|f| is_hex(f, 32));
+        if fp.is_some() && form.is_none() {
+            rules.untagged += 1;
+        }
+        rules.insert(key, form);
     }
-    keys
+    rules
 }
 
 /// A line of the file.
-fn entry(key: &str, fingerprint: &str, reason: &str) -> String {
-    format!("{key} fp={fingerprint} {reason}")
+fn entry(key: &str, fingerprint: &str, form: Option<&str>, reason: &str) -> String {
+    match form {
+        Some(form) => format!("{key} fp={fingerprint} {FORM}{form} {reason}"),
+        None => format!("{key} fp={fingerprint} {reason}"),
+    }
 }
 
-/// The keys left out this run, read from the file on first use.
-static BAD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// The form tag of a pipeline's programs: the first 16 bytes (32 hex digits)
+/// of the BLAKE3 of each stage's name and host code (`None`: not translated),
+/// in the pipeline's order.
+pub(super) fn form_of<'a>(stages: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>)>) -> String {
+    let mut h = blake3::Hasher::new();
+    for (stage, code) in stages {
+        h.update(&(stage.len() as u64).to_le_bytes());
+        h.update(stage.as_bytes());
+        match code {
+            Some(code) => {
+                h.update(&[1]);
+                h.update(&(code.len() as u64).to_le_bytes());
+                h.update(code);
+            }
+            None => {
+                h.update(&[0]);
+            }
+        }
+    }
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+/// The lines left out this run, read from the file on first use.
+static BAD: Mutex<Option<Rules>> = Mutex::new(None);
 /// Pipelines not made for being in the file (for the log).
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 
-fn bad<R>(f: impl FnOnce(&mut HashSet<String>) -> R) -> R {
-    let mut keys = BAD.lock().unwrap_or_else(|e| e.into_inner());
-    let keys = keys.get_or_insert_with(|| {
+fn bad<R>(f: impl FnOnce(&mut Rules) -> R) -> R {
+    let mut rules = BAD.lock().unwrap_or_else(|e| e.into_inner());
+    let rules = rules.get_or_insert_with(|| {
         let text = super::blobs::dir().and_then(|d| std::fs::read_to_string(d.join(BAD_FILE)).ok()).unwrap_or_default();
-        let keys = parse(&text, fingerprint());
-        if !keys.is_empty() {
-            tracing::info!(count = keys.len(), "pipelines: those the driver's compiler crashed or hung on before are left out (CMAC_COMPILER_GUARD, {BAD_FILE})");
+        let rules = parse(&text, fingerprint());
+        if rules.len() != 0 {
+            tracing::info!(
+                count = rules.len(),
+                "pipelines: those the driver's compiler crashed or hung on before are left out, each only in the form \
+                 it crashed or hung in (CMAC_COMPILER_GUARD, {BAD_FILE})"
+            );
         }
-        keys
+        if rules.untagged != 0 {
+            tracing::warn!(
+                lines = rules.untagged,
+                "pipelines: lines of {BAD_FILE} written before the form tag leave out EVERY form of their pipeline, the \
+                 stock one too, as they cannot tell which form crashed or hung; delete such a line to have its pipeline \
+                 made again (CMAC_COMPILER_GUARD)"
+            );
+        }
+        rules
     });
-    f(keys)
+    f(rules)
 }
 
-/// Whether the pipeline `key` is to be left out: the driver's compiler
-/// crashed or hung on it in an earlier run with this translator and driver.
-pub(super) fn is_bad(key: &str) -> bool {
-    if !on() || !bad(|keys| keys.contains(key)) {
-        return false;
+/// How a pipeline was found in the file ([`is_bad`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Skip {
+    /// By a line with its own form.
+    Form,
+    /// By a line naming no form (by hand, or written before the form tag).
+    AnyForm,
+}
+
+/// Whether, and how, the pipeline `key` is to be left out: the driver's
+/// compiler crashed or hung on it in the form `form` gives (asked only when a
+/// line names the key with a form), in an earlier run with this translator
+/// and driver.
+pub(super) fn is_bad(key: &str, form: impl FnOnce() -> String) -> Option<Skip> {
+    if !on() {
+        return None;
     }
+    // (One look under the lock for the many pipelines no line names; the form
+    // is made outside it, as it may translate the programs.)
+    let skip = match bad(|rules| rules.listed(key)) {
+        Some(Skip::Form) => {
+            let form = form();
+            bad(|rules| rules.skips(key, || form))
+        }
+        skip => skip,
+    }?;
     SKIPPED.fetch_add(1, Ordering::Relaxed);
-    true
+    Some(skip)
 }
 
-/// The driver's compiler crashed or hung (`reason`) on the pipeline `key`:
-/// into the file, once. Whether it was new.
-pub(super) fn note(key: &str, reason: &str) -> bool {
-    if bad(|keys| !keys.insert(key.to_owned())) {
+/// The driver's compiler crashed or hung (`reason`) on the pipeline `key` in
+/// the form `form` (every form with `None`): into the file, once. Whether it
+/// was new.
+pub(super) fn note(key: &str, form: Option<&str>, reason: &str) -> bool {
+    if !bad(|rules| rules.insert(key, form)) {
         return false;
     }
     let Some(dir) = super::blobs::dir() else {
@@ -168,7 +311,7 @@ pub(super) fn note(key: &str, reason: &str) -> bool {
     let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(BAD_FILE));
     match file {
         Ok(mut f) => {
-            let _ = writeln!(f, "{}", entry(key, fingerprint(), reason));
+            let _ = writeln!(f, "{}", entry(key, fingerprint(), form, reason));
         }
         Err(e) => tracing::warn!(error = %e, "pipelines: {BAD_FILE} not written (CMAC_COMPILER_GUARD)"),
     }
@@ -304,20 +447,86 @@ pub(super) fn skipped() -> u64 {
 mod tests {
     use super::*;
 
+    const FP: &str = "0123456789abcdef";
+
+    fn keys(rules: &Rules) -> HashSet<&str> {
+        rules.keys.keys().map(String::as_str).collect()
+    }
+
     #[test]
     fn a_line_applies_to_its_own_fingerprint_and_a_bare_one_to_all() {
-        let fp = "0123456789abcdef";
         let text = format!(
             "# comment\n\n{}\nk2 fp=fedcba9876543210 older driver\nk3 added by hand\nk4\n",
-            entry("k1", fp, "crashed")
+            entry("k1", FP, None, "crashed")
         );
-        let keys = parse(&text, fp);
-        assert!(keys.contains("k1"));
-        assert!(!keys.contains("k2"), "another fingerprint");
-        assert!(keys.contains("k3"));
-        assert!(keys.contains("k4"));
-        assert_eq!(keys.len(), 3);
-        assert_eq!(parse(&format!("\u{feff}k1 by hand\r\nk5\r\n"), fp), HashSet::from(["k1".to_owned(), "k5".to_owned()]));
-        assert!(parse("\u{feff}# comment\n", fp).is_empty());
+        let rules = parse(&text, FP);
+        assert_eq!(keys(&rules), HashSet::from(["k1", "k3", "k4"]), "k2: another fingerprint");
+        for k in ["k1", "k3", "k4"] {
+            assert_eq!(rules.skips(k, || unreachable!("no form asked of a line naming none")), Some(Skip::AnyForm));
+        }
+        assert_eq!(rules.skips("k2", String::new), None);
+        assert_eq!(keys(&parse("\u{feff}k1 by hand\r\nk5\r\n", FP)), HashSet::from(["k1", "k5"]));
+        assert!(parse("\u{feff}# comment\n", FP).keys.is_empty());
+    }
+
+    /// c11 (2026-12-27): dk-2's form of 5a51 hung the compiler; the stock form, and another
+    /// experiment's, must still be made, and the hung form still be left out.
+    #[test]
+    fn only_the_form_that_hung_is_left_out() {
+        let key = "4539ab0edf093fa25d31d5d196fdd065";
+        let stock: &[u8] = b"DXBC stock 5a51";
+        let dk2: &[u8] = b"DXBC dk-2 5a51 root views";
+        let other: &[u8] = b"DXBC another experiment";
+        let hung = form_of([("compute", Some(dk2))]);
+        let rules = parse(&format!("{}\n", entry(key, FP, Some(&hung), "hung the compiler for 124 s: [compute 5a51983c7d66607b]")), FP);
+        assert_eq!(rules.untagged, 0);
+        assert_eq!(rules.listed(key), Some(Skip::Form));
+        assert_eq!(rules.skips(key, || form_of([("compute", Some(stock))])), None, "the stock form is made");
+        assert_eq!(rules.skips(key, || form_of([("compute", Some(other))])), None, "another experiment's form is made");
+        assert_eq!(rules.skips(key, || form_of([("compute", Some(dk2))])), Some(Skip::Form), "the hung form is left out");
+        assert_eq!(rules.skips("another key", || hung.clone()), None);
+        assert_eq!(rules.listed("another key"), None);
+        // Another fingerprint (translator or driver) still lets it be made again.
+        assert!(parse(&entry(key, "fedcba9876543210", Some(&hung), "hung"), FP).keys.is_empty());
+        // The form tag tells the stages, their code and an untranslated stage apart.
+        assert_ne!(form_of([("compute", Some(stock))]), form_of([("pixel", Some(stock))]));
+        assert_ne!(form_of([("vertex", Some(stock)), ("pixel", None)]), form_of([("vertex", Some(stock))]));
+        let code = |s: &'static str| Some(s.as_bytes());
+        assert_ne!(form_of([("vertex", code("ab")), ("pixel", code("c"))]), form_of([("vertex", code("a")), ("pixel", code("bc"))]));
+        assert_eq!(hung.len(), 32);
+    }
+
+    /// A line the guard wrote before the form tag (`<key> fp=<fp> <reason>`) still leaves out its key
+    /// in every form, and is counted for the start's warning; a form tag of an upper-case hand edit
+    /// still matches; a malformed form tag counts as none.
+    #[test]
+    fn old_format_lines_leave_out_every_form_and_are_counted() {
+        let key = "4539ab0edf093fa25d31d5d196fdd065";
+        let old = format!("{key} fp={FP} hung the compiler for 124 s: [compute 5a51983c7d66607b]\n");
+        let rules = parse(&old, FP);
+        assert_eq!(rules.untagged, 1);
+        assert_eq!(rules.listed(key), Some(Skip::AnyForm));
+        assert_eq!(rules.skips(key, || unreachable!()), Some(Skip::AnyForm));
+        // A hand-written bare line is no guard line: not counted.
+        assert_eq!(parse(&format!("{key} by hand\n"), FP).untagged, 0);
+        // An old line beside a tagged one: the old one wins, every form is left out.
+        let form = form_of([("compute", Some(b"x".as_slice()))]);
+        let both = parse(&format!("{}\n{old}", entry(key, FP, Some(&form), "hung")), FP);
+        assert_eq!(both.skips(key, || unreachable!()), Some(Skip::AnyForm));
+        let upper = parse(&entry(key, FP, Some(&form.to_ascii_uppercase()), "by hand"), FP);
+        assert_eq!(upper.skips(key, || form.clone()), Some(Skip::Form));
+        let short = parse(&format!("{key} fp={FP} form=abc hung\n"), FP);
+        assert_eq!((short.untagged, short.listed(key)), (1, Some(Skip::AnyForm)));
+    }
+
+    #[test]
+    fn a_form_once_noted_is_new_only_once() {
+        let mut rules = Rules::default();
+        assert!(rules.insert("k", Some("00112233445566778899aabbccddeeff")));
+        assert!(!rules.insert("k", Some("00112233445566778899aabbccddeeff")));
+        assert!(rules.insert("k", Some("ffeeddccbbaa99887766554433221100")));
+        assert_eq!(rules.len(), 2);
+        assert!(rules.insert("k", None));
+        assert!(!rules.insert("k", Some("0123456789abcdef0123456789abcdef")), "every form is out already");
     }
 }

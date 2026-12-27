@@ -99,6 +99,9 @@ pub(crate) struct Pending {
     /// later draws wait as without the watchdog's feed (2026-12-07, Round 5
     /// R5-1.5, the twin of Mudskipper's `MUD_PIPELINE_WAIT_MOST_S`).
     gave_up: AtomicBool,
+    /// Left out by the compiler guard (`warm-bad.txt`, [`guard_left`]): its draws and
+    /// dispatches dropped are counted for the black box ([`guard_dropped`]; 2026-12-27, c11).
+    guard_left: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -138,6 +141,7 @@ impl Pending {
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
             gave_up: AtomicBool::new(false),
+            guard_left: AtomicBool::new(false),
         }
     }
 
@@ -164,6 +168,7 @@ impl Pending {
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
             gave_up: AtomicBool::new(false),
+            guard_left: AtomicBool::new(false),
         }
     }
 
@@ -213,13 +218,19 @@ impl Pending {
             // since its leak fixes, so they are written out here, 2026-12-08.)
             // Rev 6, 2026-12-15. Avoid allocating 84,000 temporary key
             // strings on a warm launch. The compiler guard still checks each.
+            // (2026-12-27, c11: and only the form that crashed or hung, made only for a key the
+            // file names, `super::guard::form_of`.)
+            let form = || form_of(&self.shaders);
             let bad = if crate::rev5::warmup() {
                 let hex = self.key.hex_bytes();
-                super::guard::is_bad(std::str::from_utf8(&hex).expect("ASCII pipeline key"))
+                super::guard::is_bad(std::str::from_utf8(&hex).expect("ASCII pipeline key"), form)
             } else {
-                super::guard::is_bad(&self.key.to_string())
+                super::guard::is_bad(&self.key.to_string(), form)
             };
-            bad.then_some("the driver's compiler crashed or hung on it before (CMAC_COMPILER_GUARD, warm-bad.txt)")
+            let skip = bad?;
+            self.guard_left.store(true, Ordering::Relaxed);
+            guard_left(self, skip);
+            Some("the driver's compiler crashed or hung on it before (CMAC_COMPILER_GUARD, warm-bad.txt)")
         });
         if let Some(why) = why {
             // Counted for the stats line (R2-V1, 2026-12-06: [`left_out_count`]).
@@ -1857,6 +1868,9 @@ pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
 #[inline(always)]
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if let Some(made) = p.drawn.get() {
+        if made.is_none() {
+            guard_dropped(p);
+        }
         return made.as_ref();
     }
     let out = first_ready(p);
@@ -1993,8 +2007,88 @@ pub(crate) fn draws_without_pipeline() -> u64 {
 fn counted<'a>(p: &Pending, made: Option<&'a HostPipeline>) -> Option<&'a HostPipeline> {
     if made.is_none() && p.base.is_none() {
         DRAWS_WITHOUT.fetch_add(1, Ordering::Relaxed);
+        guard_dropped(p);
     }
     made
+}
+
+// ---- Pipelines the compiler guard left out, and their draws dropped (2026-12-27, c11) ----
+//
+// c11's session report named neither the compiler's hang on dk-2's 5a51 nor the stock 5a51's
+// dispatches dropped at every later start. Each guard skip, hang and crash is said loudly and put in
+// the black box (`pipeline_guard`, event 991), with the draws and dispatches dropped for want of a
+// pipeline left out, by pipeline, at each report line where they grew ([`guard_report`]).
+
+/// The pipelines left out by the guard this run: key, programs, draws and dispatches dropped, and
+/// the count last put in the black box.
+static GUARD_LEFT: Mutex<Vec<(PipelineKey, String, u64, u64)>> = Mutex::new(Vec::new());
+
+/// The programs of `shaders` as the log names them (`[compute 5a51983c7d66607b]`).
+fn programs_of(shaders: &[Arc<Shader>]) -> String {
+    format!("{shaders:?}")
+}
+
+/// The form tag of `shaders` as this run translates them (`super::guard::form_of`): read only
+/// for a pipeline the guard's file names, or one it is about to name.
+fn form_of(shaders: &[Arc<Shader>]) -> String {
+    let codes: Vec<Option<Arc<[u8]>>> = shaders.iter().map(|s| s.dxil_bytes(false)).collect();
+    super::guard::form_of(shaders.iter().zip(&codes).map(|(s, c)| (s.stage, c.as_deref())))
+}
+
+/// `p` left out by the guard's file: said loudly, remembered for its drops, and in the black box.
+fn guard_left(p: &Pending, skip: super::guard::Skip) {
+    let programs = programs_of(&p.shaders);
+    let any = skip == super::guard::Skip::AnyForm;
+    tracing::warn!(
+        pipeline = %p.key,
+        shaders = %programs,
+        every_form = any,
+        "pipeline: LEFT OUT, the driver's compiler crashed or hung on {} before; its draws and dispatches are dropped \
+         (CMAC_COMPILER_GUARD; delete its line in warm-bad.txt to have it made again)",
+        if any { "it (a line naming no form: every form of it is left out)" } else { "this very form of it" }
+    );
+    crate::blackbox::pipeline_guard(
+        if any { crate::blackbox::GuardWhat::SkippedAnyForm } else { crate::blackbox::GuardWhat::Skipped },
+        &p.key.0,
+        &programs,
+        1,
+    );
+    GUARD_LEFT.lock().unwrap_or_else(|e| e.into_inner()).push((p.key, programs, 0, 0));
+}
+
+/// A draw or dispatch dropped for want of `p`'s pipeline: counted if the guard left it out (a
+/// quad variant falls back to its base pipeline and is not).
+#[inline]
+fn guard_dropped(p: &Pending) {
+    if p.base.is_none() && p.guard_left.load(Ordering::Relaxed) {
+        guard_dropped_cold(p.key);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn guard_dropped_cold(key: PipelineKey) {
+    let mut left = GUARD_LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(row) = left.iter_mut().find(|r| r.0 == key) {
+        row.2 += 1;
+        if row.2 == 1 {
+            tracing::warn!(
+                pipeline = %key,
+                shaders = %row.1,
+                "pipeline: a draw or dispatch DROPPED, its pipeline left out by the compiler guard (CMAC_COMPILER_GUARD, \
+                 warm-bad.txt); the black box counts the rest"
+            );
+        }
+    }
+}
+
+/// At each report line: the guard's left-out pipelines whose drops grew, into the black box.
+pub(crate) fn guard_report() {
+    let mut left = GUARD_LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    for row in left.iter_mut().filter(|r| r.2 != r.3) {
+        row.3 = row.2;
+        crate::blackbox::pipeline_guard(crate::blackbox::GuardWhat::Dropped, &row.0.0, &row.1, row.2);
+    }
 }
 
 /// Said once: the first draw that went without its pipeline ([`goes_without`]).
@@ -6279,7 +6373,7 @@ fn spawn_side() -> bool {
                 }
             };
             let Some(SideJob { key, make, crashed }) = job else { return };
-            if super::guard::is_bad(&key) {
+            if super::guard::is_bad(&key, String::new).is_some() {
                 tracing::warn!(key, "self-tuning: a sibling the driver's compiler crashed on before is left out (CMAC_COMPILER_GUARD)");
                 crashed();
                 continue;
@@ -6405,7 +6499,7 @@ fn side_lost(rip: u64, address: u64) {
             address = format_args!("{address:#x}"),
             "self-tuning: the driver's compiler crashed making a sibling; it is left out from now on (CMAC_COMPILER_GUARD)"
         );
-        let _ = super::guard::note(&key, "crashed the compiler (a self-tuning sibling)");
+        let _ = super::guard::note(&key, None, "crashed the compiler (a self-tuning sibling)");
         crashed();
     }
     let mut side = SIDE.lock().unwrap_or_else(|e| e.into_inner());
@@ -6434,7 +6528,13 @@ fn lost(slot: usize, rip: u64, address: u64) {
         address = format_args!("{address:#x}"),
         "pipeline: the driver's compiler crashed making it; it is left out from now on, the worker is replaced (CMAC_COMPILER_GUARD)"
     );
-    let _ = super::guard::note(&p.key.to_string(), &format!("crashed the compiler: {:?}", p.shaders));
+    // (2026-12-27, c11: with the form it crashed in, so only that form is left out.)
+    let programs = programs_of(&p.shaders);
+    let _ = super::guard::note(&p.key.to_string(), Some(&form_of(&p.shaders)), &format!("crashed the compiler: {programs}"));
+    crate::blackbox::pipeline_guard(crate::blackbox::GuardWhat::Crashed, &p.key.0, &programs, 1);
+    // (Its draws and dispatches dropped from now on are counted as a skipped one's.)
+    p.guard_left.store(true, Ordering::Relaxed);
+    GUARD_LEFT.lock().unwrap_or_else(|e| e.into_inner()).push((p.key, programs, 0, 0));
     let _ = p.made.set(None);
     {
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
@@ -6471,6 +6571,8 @@ fn watch_slow() {
     let spawned = std::thread::Builder::new().name("cmac-pipelines-slow".into()).spawn(|| {
         // Per worker: the making last seen, and the age that is said next.
         let mut said: Vec<Option<(Instant, Duration)>> = Vec::new();
+        // The pipelines already taken as hung (their form is read once).
+        let mut hung: std::collections::HashSet<PipelineKey> = std::collections::HashSet::new();
         loop {
             std::thread::sleep(Duration::from_secs(5));
             let now: Vec<Option<(Instant, Arc<Pending>)>> = IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -6485,16 +6587,21 @@ fn watch_slow() {
                     *next = (*began, Duration::from_secs(30));
                 }
                 let age = began.elapsed();
-                if super::guard::on()
-                    && age >= super::guard::hang_limit()
-                    && super::guard::note(&p.key.to_string(), &format!("hung the compiler for {} s: {:?}", age.as_secs(), p.shaders))
-                {
-                    tracing::error!(
-                        s = age.as_secs(),
-                        pipeline = %p.key,
-                        shaders = ?p.shaders,
-                        "pipeline: the driver's compiler is taken as hung on it; it is left out from the next start (CMAC_COMPILER_GUARD)"
-                    );
+                // (2026-12-27, c11: noted with the form it hung in, so only that form is left out.)
+                if super::guard::on() && age >= super::guard::hang_limit() && hung.insert(p.key) {
+                    let form = form_of(&p.shaders);
+                    let programs = programs_of(&p.shaders);
+                    if super::guard::note(&p.key.to_string(), Some(&form), &format!("hung the compiler for {} s: {programs}", age.as_secs())) {
+                        tracing::error!(
+                            s = age.as_secs(),
+                            pipeline = %p.key,
+                            shaders = %programs,
+                            form,
+                            "pipeline: the driver's compiler is taken as HUNG on it; this form of it is left out from the next \
+                             start (CMAC_COMPILER_GUARD)"
+                        );
+                        crate::blackbox::pipeline_guard(crate::blackbox::GuardWhat::Hung, &p.key.0, &programs, age.as_secs());
+                    }
                 }
                 if age >= next.1 {
                     next.1 *= 2;

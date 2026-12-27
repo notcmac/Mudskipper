@@ -766,6 +766,60 @@ fn amd_promote_text(list: &[u64], armed: bool) -> String {
     if armed { format!("on ({names})") } else { format!("off: CMAC_PROMOTE_BINDINGS is on ({names})") }
 }
 
+/// What the compiler guard says of a pipeline ([`pipeline_guard`]; the next plan's c11, 2026-12-27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardWhat {
+    /// The driver's compiler taken as hung on it this run (`n` the seconds).
+    Hung,
+    /// The driver's compiler crashed on it this run.
+    Crashed,
+    /// Left out by a `warm-bad.txt` line naming its very form.
+    Skipped,
+    /// Left out by a line naming no form: every form of it.
+    SkippedAnyForm,
+    /// Its draws and dispatches dropped so far (`n`).
+    Dropped,
+}
+
+/// The `pipeline_guard` event's words: the key's first 8 bytes, the first two 16-digit hex
+/// program hashes `programs` names (`[compute 5a51983c7d66607b]`), and `n`.
+fn pipeline_guard_words(key: &[u8; 16], programs: &str, n: u64) -> [u64; 4] {
+    let mut hashes = programs
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .filter(|t| t.len() == 16)
+        .filter_map(|t| u64::from_str_radix(t, 16).ok());
+    let head = u64::from_be_bytes(key[..8].try_into().expect("8 bytes"));
+    [head, hashes.next().unwrap_or(0), hashes.next().unwrap_or(0), n]
+}
+
+/// A pipeline the driver's compiler hung or crashed on, one left out for it (`warm-bad.txt`), or
+/// its draws and dispatches dropped so far: a `pipeline_guard` event (991) and the meta's line.
+pub(crate) fn pipeline_guard(what: GuardWhat, key: &[u8; 16], programs: &str, n: u64) {
+    if !bb::running() {
+        return;
+    }
+    let aux = match what {
+        GuardWhat::Hung => bb::PIPELINE_GUARD_HUNG,
+        GuardWhat::Crashed => bb::PIPELINE_GUARD_CRASHED,
+        GuardWhat::Skipped => bb::PIPELINE_GUARD_SKIPPED,
+        GuardWhat::SkippedAnyForm => bb::PIPELINE_GUARD_SKIPPED_ANY,
+        GuardWhat::Dropped => bb::PIPELINE_GUARD_DROPPED,
+    };
+    bb::event_with(bb::EventKind::PipelineGuard, aux, bb::intern(programs), pipeline_guard_words(key, programs, n));
+    if what != GuardWhat::Dropped {
+        bb::set_meta("pipeline.guard", &format!("{what:?} {programs}"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_pipeline_guard_words_name_the_key_and_programs() {
+    let key = [0x45, 0x39, 0xab, 0x0e, 0xdf, 0x09, 0x3f, 0xa2, 0x5d, 0x31, 0xd5, 0xd1, 0x96, 0xfd, 0xd0, 0x65];
+    assert_eq!(pipeline_guard_words(&key, "[compute 5a51983c7d66607b]", 124), [0x4539_ab0e_df09_3fa2, 0x5a51_983c_7d66_607b, 0, 124]);
+    let two = pipeline_guard_words(&key, "[vertex 0123456789abcdef, pixel fedcba9876543210]", 7);
+    assert_eq!((two[1], two[2], two[3]), (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 7));
+}
+
 /// The meta's count of binds past a view, and the first such bind told.
 static AMD_PROMOTE_PAST: AtomicU64 = AtomicU64::new(0);
 

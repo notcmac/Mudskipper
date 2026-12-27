@@ -22948,6 +22948,8 @@ impl Meter {
             crate::cardzones::report();
             crate::rtstate::report();
             crate::cutdiag::report();
+            // (2026-12-27, c11: the draws and dispatches dropped for the compiler guard's left-out pipelines.)
+            crate::pipeline::guard_report();
             crate::bakeprobe::report();
             crate::queryreport::report();
             crate::twinfast::report();
