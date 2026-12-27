@@ -253,6 +253,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
         "CMAC_AMD_SCALAR_WRAP",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
     ),
+    (
+        "CMAC_AMD_SHARED_BOUNDS",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+    ),
 ];
 
 /// 59b1's case (held here, not in `tt_half_fma.rs`: 59b1's native half fma is on by default on

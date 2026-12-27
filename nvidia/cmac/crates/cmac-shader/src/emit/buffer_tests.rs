@@ -4512,6 +4512,108 @@ pub(super) mod gpu {
         );
     }
 
+    /// 2026-12-27 (the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`): S3's dynamic-offset read
+    /// through a table's raw view, lowered stock and then in a translation whose overhaul key
+    /// named the transform. Stock keeps the wrap guard (a compare and a select a read); the
+    /// shared bound has neither, the same number of loads and UMins (its own bound in place of
+    /// the clamp), and validates. A program keyed without it is stock to the byte.
+    #[test]
+    fn dk1_shared_bound_drops_the_wrap_guard_of_an_armed_read_alone() {
+        use super::super::amd_speed::overhaul as oh;
+        const P: u64 = 0xd1c1_0000_0000_0001;
+        let lower_once = || -> (lower::Lowered, Vec<String>, String) {
+            let smem_load = [(0x3Du32 << 26) | (0x08 << 18) | (16u32 << 6) | (8u32 >> 1), (4u32 << 25) | 16];
+            let mut words: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
+            words.extend_from_slice(&s_load_dwordx4(8, 0));
+            words.extend_from_slice(&s_load_dwordx4(12, 2));
+            words.extend_from_slice(&smem_load);
+            words.push(vop1(0x001, 0, 16));
+            words.extend_from_slice(&buffer_store_dword(0, 12, 0));
+            words.push(S_ENDPGM);
+            let table = |user_data, slot| RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data,
+                slot,
+            };
+            let used = |kind, user_data, slot| UsedResource {
+                kind,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data,
+                slot,
+            };
+            let native = NativeProgram {
+                stage: HwStage::Cs,
+                wave64: false,
+                vgprs: 2,
+                layout: vec![
+                    table(0, 0),
+                    table(2, 1),
+                    RootParam {
+                        root: RootType::Constants,
+                        table_offset_dwords: 0,
+                        sgprs: 1,
+                        base_register: 0,
+                        user_data: 4,
+                        slot: 2,
+                    },
+                ],
+                used: vec![used(ResourceType::Srv, 0, 0), used(ResourceType::Uav, 2, 1)],
+                io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+            let st = structure::structure(&p).expect("structure");
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource");
+            let stage_io = io::raise(&p, &native).expect("io");
+            let (lowered, ops) = super::super::shader::recording(|| {
+                lower::lower(&lower::Parts {
+                    native: &native,
+                    p: &p,
+                    st: &st,
+                    io: &stage_io,
+                    res: &res,
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    prims: Vec::new(),
+                    mesh_stride: 0,
+                })
+                .expect("lower")
+            });
+            (lowered, ops, super::super::shader::LISTING.with(|l| l.take()))
+        };
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |transforms: &[&'static str]| oh::test_setting(oh::Setting::Off, || oh::test_keyed(P, transforms, lower_once));
+        let (stock, stock_ops, stock_text) = keyed(&[]);
+        let (shared, shared_ops, shared_text) = keyed(&[oh::SHARED_BOUNDS]);
+        // Another program's key named it; this one (P) is not armed (the setting pinned off).
+        let (again, _, _) = oh::test_setting(oh::Setting::Off, || {
+            oh::test_keyed(P ^ 1, &[oh::SHARED_BOUNDS], || {
+                let _h = super::super::by_hash::enter_hash(P);
+                lower_once()
+            })
+        });
+        let count = |text: &str, op: &str| text.lines().filter(|l| l.contains(&format!("= {op}("))).count();
+        let count_ops = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        assert!(count(&stock_text, "Select") >= 1 && count(&stock_text, "Cmp") >= 1, "stock: the wrap guard\n{stock_text}");
+        assert_eq!(count(&shared_text, "Select") + 1, count(&stock_text, "Select"), "shared: no wrap select\n{shared_text}");
+        assert_eq!(count(&shared_text, "Cmp") + 1, count(&stock_text, "Cmp"), "shared: no wrap compare\n{shared_text}");
+        assert_eq!(count_ops(&shared_ops, "rawBufferLoad.i32"), count_ops(&stock_ops, "rawBufferLoad.i32"));
+        assert_eq!(count_ops(&shared_ops, "binary.i32"), count_ops(&stock_ops, "binary.i32"), "the view's bound in place of the clamp");
+        assert_ne!(shared.dxil, stock.dxil);
+        assert_eq!(again.dxil, stock.dxil, "not armed: stock to the byte");
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = shared.dxil.clone();
+            v.validate(&mut copy).expect("the shared-bound read validates");
+        }
+    }
+
     /// `v_mul_legacy_f32` gives +0 whenever a factor is ±0, whatever the sign of the
     /// other, with every `CMAC_HOST_FLOAT` bit: a plain product would give -0 for a
     /// negative factor times +0, or a positive one times -0, which a later reciprocal,

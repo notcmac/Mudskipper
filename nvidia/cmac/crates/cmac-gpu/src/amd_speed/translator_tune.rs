@@ -229,12 +229,29 @@ pub fn transform_text(n: &oh::TransformNote, totals: (u64, u64)) -> String {
     )
 }
 
+/// The next plan's dk-1 (`CMAC_AMD_SHARED_BOUNDS`) line of a program (pure): the raw reads it
+/// moved to their view's one bound and those it left; `None` for any other transform.
+pub fn shared_bounds_text(n: &oh::TransformNote) -> Option<String> {
+    (n.transform == oh::SHARED_BOUNDS).then(|| {
+        format!(
+            "bounds shared: program {:016x}, {} raw reads through their view's one bound (2 instructions a read), {} left (shift not bounded to 2 GiB)",
+            n.program, n.sites, n.left
+        )
+    })
+}
+
 /// The translator's transform note (`oh::set_transform_note`): a log line and the meta
 /// `amd.overhaul_transform` (wave N2; no new event: the speed plan's spares are used).
 fn transform_note(n: &oh::TransformNote) {
     let text = transform_text(n, oh::transform_totals());
     tracing::info!(program = format!("{:016x}", n.program), transform = n.transform, sites = n.sites, "{text}");
     mudskipper_blackbox::set_meta("amd.overhaul_transform", &text);
+    // (The next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: its own line and meta per program, "bounds
+    // shared", beside the transform's.)
+    if let Some(line) = shared_bounds_text(n) {
+        tracing::info!(program = format!("{:016x}", n.program), reads = n.sites, left = n.left, "{line}");
+        mudskipper_blackbox::set_meta("amd.shared_bounds", &line);
+    }
 }
 
 /// The translator's note (`oh::set_note`): a log line and the meta.
@@ -318,6 +335,16 @@ mod tests {
         assert_eq!((n.sites, n.left, n.transform), (4, 1, "scalar_wrap"));
         assert!(!transform_text(&n, (1, 4)).is_empty());
         assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::SCALAR_WRAP && *switch == "CMAC_AMD_SCALAR_WRAP"));
+    }
+
+    /// dk-1: the shared bounds have their own hand switch and their own per-program line; no
+    /// other transform has that line.
+    #[test]
+    fn the_shared_bounds_note_is_its_own() {
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::SHARED_BOUNDS && *switch == "CMAC_AMD_SHARED_BOUNDS"));
+        let n = oh::TransformNote { program: 0x915e_d81e_a580_a276, transform: oh::SHARED_BOUNDS, sites: 7, left: 2 };
+        assert!(shared_bounds_text(&n).is_some());
+        assert!(shared_bounds_text(&oh::TransformNote { transform: oh::SCALAR_WRAP, ..n }).is_none());
     }
 
     /// Review finding 2: the host decides a translator switch as the translator does, so a

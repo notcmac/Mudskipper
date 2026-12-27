@@ -60,10 +60,20 @@ pub const SCALAR_WRAP: &str = "scalar_wrap";
 /// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
 /// off unless set: one taken only in an armed program ([`armed`]), whose key names it
 /// ([`transforms_now`]), so a program not armed keeps its key and its translation.
-pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP")];
+pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS")];
+
+/// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
+/// view. A read through a raw view that begins `shift` bytes early, at an offset that may pass
+/// 2^32 with the shift added, is `umin(off, 0x7fff_ffc0 - shift) + shift` (the bound made once
+/// for the view, two instructions a read) in place of
+/// `umin(select((off + shift) <u shift, off, off + shift), 0x7fff_ffc0)` (four). The same byte
+/// for every offset while the view begins at most `0x7fff_ffc0` bytes early, which the
+/// lowering's own bound on the shift proves (`CONSTANTS_REACH`, or 12); a read whose shift it
+/// cannot bound so is left as it was (`overhaul_xlate`, `shared_bound_applies`).
+pub const SHARED_BOUNDS: &str = "shared_bounds";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 1] = [super::Switch::new(HAND[0].1)];
+static HAND_SWITCHES: [super::Switch; 2] = [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1)];
 
 #[cfg(test)]
 thread_local! {
