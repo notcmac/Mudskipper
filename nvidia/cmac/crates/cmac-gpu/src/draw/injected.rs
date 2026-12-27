@@ -167,7 +167,7 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("planes.rs", 3, Kind::OwnList),
     ("pipeline/prebind.rs", 1, Kind::OwnList),
     ("rt/native.rs", 3, Kind::OwnList),
-    ("amd_speed/shader_replace/ei_micro.rs", 4, Kind::Test),
+    ("amd_speed/shader_replace/ei_micro.rs", 6, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),
     ("tune/check/draws.rs", 2, Kind::Comment),
