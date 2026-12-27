@@ -241,9 +241,55 @@ pub(in crate::emit) fn key_case() -> super::key_test::Case {
     }
 }
 
+/// The next plan's lows-8 (2026-12-27, PLAN.md 4a): one cache-key move per release. What moves
+/// the AMD keys a player's card takes by default: the default list ([`DEFAULT_ARMED`]), each
+/// listed program's transforms and the overhaul's code; `None` while nothing is armed by default
+/// (no default key moves). `tests/overhaul_stock/release.in` pins it once per release: every
+/// rung that ships in a release lands before the pin, so the release moves the keys once.
+pub fn default_move() -> Option<[u8; 32]> {
+    default_move_with(DEFAULT_ARMED, crate::overhaul_code())
+}
+
+/// [`default_move`] with `armed` as the default list and `code` as the overhaul's code (pure).
+pub fn default_move_with(armed: &[u64], code: &[u8; 32]) -> Option<[u8; 32]> {
+    if armed.is_empty() {
+        return None;
+    }
+    let mut sorted = armed.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut h = blake3::Hasher::new();
+    h.update(b"cmac overhaul default move 1");
+    for p in sorted {
+        // (each program's own key: its transforms and the code)
+        h.update(&key_with(true, p, code).expect("armed").to_vec());
+    }
+    Some(*h.finalize().as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lows-8: a program's key is its own (arming others with it, in one rung or two, moves it
+    /// the same once); the default move is none with nothing armed and moves with the list and the
+    /// code, not with the list's order.
+    #[test]
+    fn rungs_shipped_together_move_each_key_once() {
+        let code = [7u8; 32];
+        let (a, b, c) = (0x1cd9_bc63_4417_a981, 0x15c3_4c90_6ac8_b908, 0x39f0_e9ae_b156_a61c);
+        let alone = key_with(true, a, &code);
+        // The key of `a` does not depend on what else is armed (rung 1 alone, rungs 1-3 together).
+        for _others in [&[b][..], &[b, c][..]] {
+            assert_eq!(key_with(true, a, &code), alone);
+        }
+        assert_eq!(default_move_with(&[], &code), None, "nothing armed: no default key moves");
+        assert_eq!(default_move(), None, "nothing is armed by default today");
+        let one = default_move_with(&[a, b], &code).unwrap();
+        assert_eq!(default_move_with(&[b, a, a], &code), Some(one), "order and repeats do not matter");
+        assert_ne!(default_move_with(&[a, b, c], &code), Some(one), "a further rung is another move");
+        assert_ne!(default_move_with(&[a, b], &[8u8; 32]), Some(one), "an edit to the code is another move");
+    }
 
     const A: u64 = 0x39f0_e9ae_b156_a61c;
     const B: u64 = 0x59b1_ba49_4f18_c894;

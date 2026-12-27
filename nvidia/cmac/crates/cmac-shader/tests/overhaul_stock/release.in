@@ -1,0 +1,8 @@
+# The next plan's lows-8 (2026-12-27): one cache-key move per release.
+#
+# Each line: <release> <the AMD default overhaul keys' move, emit::amd_speed::overhaul::default_move,
+# 64 hex digits, or none>. The last line is the release being made. Every overhaul rung that ships in
+# a release lands before that release's line is taken, so the release moves the AMD keys once (only
+# the listed programs rebuild: their per-program keys). A release has one line; a new release that
+# moves them again adds a line under its own version. `none`: nothing is armed by default.
+2.2.4 none

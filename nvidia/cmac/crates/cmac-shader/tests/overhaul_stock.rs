@@ -186,3 +186,39 @@ fn run_as(run: &str) {
         assert_eq!(overhaul::keyed() > before, armed, "{run}: only the armed program is keyed with it");
     }
 }
+
+/// The next plan's lows-8 (2026-12-27): `overhaul_stock/release.in` pins what moves the AMD default
+/// keys, one line per release; its last line is today's default move, each release appears once,
+/// and a move (not `none`) is pinned under the release being made (the repository's version, when
+/// this tree has the launcher's `Cargo.toml` above it).
+#[test]
+fn the_amd_default_keys_move_once_per_release() {
+    let pin = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/overhaul_stock/release.in")).unwrap();
+    let rows: Vec<(String, String)> = pin
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next().unwrap().to_owned(), w.next().expect("a release and its move").to_owned())
+        })
+        .collect();
+    let (release, pinned) = rows.last().expect("a release line");
+    let mut releases: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    releases.sort_unstable();
+    releases.dedup();
+    assert_eq!(releases.len(), rows.len(), "a release moves the AMD default keys once: one line each");
+    let now = overhaul::default_move().map_or_else(|| "none".to_owned(), |d| d.iter().map(|b| format!("{b:02x}")).collect());
+    assert_eq!(
+        &now, pinned,
+        "the AMD default overhaul keys moved: ship this release's rungs together and pin the move once (release.in)"
+    );
+    // A move is pinned under the release that ships it.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../Cargo.toml");
+    if pinned != "none"
+        && let Ok(text) = std::fs::read_to_string(root)
+        && let Some(v) = text.lines().find_map(|l| l.trim().strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
+    {
+        assert_eq!(release, v, "a move is pinned under the release being made");
+    }
+}
