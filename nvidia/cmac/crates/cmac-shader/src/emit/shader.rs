@@ -1011,9 +1011,9 @@ impl Shader {
         };
         // cmac-key:sibling-begin
         // cmac-key:new-work-begin diag
-        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: the index unclamped, the `UMin` left
-        // dead; a diagnostics build's offline translate only, never run.)
-        let index = if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) { unclamped } else { index };
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: a view index unclamped, the `UMin` left
+        // dead; a sampler keeps its 2,047 clamp; a diagnostics build's offline translate only, never run.)
+        let index = if !sampler && super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) { unclamped } else { index };
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         self.flags |= if sampler {

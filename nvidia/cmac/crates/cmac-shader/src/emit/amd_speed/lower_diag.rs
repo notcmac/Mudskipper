@@ -17,8 +17,10 @@
 //!   pixel program, `shader.rs`; a scalar load's per-lane address term, `lower.rs` `smem`).
 //! - `CMAC_DIAG_NO_MOVREL_TREES`: `v_movrels_b32` reads its first register, no select tree
 //!   (`lower/perm.rs` `indexed_read`).
-//! - `CMAC_DIAG_NO_HEAP_CLAMPS`: no `UMin` of a heap index with the heap's last slot (`shader.rs`
-//!   `heap_handle`, `lower.rs` the title-limit clamp and the bounded handle).
+//! - `CMAC_DIAG_NO_HEAP_CLAMPS`: no `UMin` of a view heap index with the heap's last slot
+//!   (`shader.rs` `heap_handle`) and no title-limit clamp (`lower.rs`). Only the clamps: the
+//!   first-lane read and the non-uniform marking stay as they are (`FirstLane` is its own
+//!   switch), and a sampler index keeps its 2,047 clamp.
 //! - The plan's sixth feature, "`ResRet` aggregates held across joins", has no switch: the lowering
 //!   extracts each `ResRet` dword in the block of its load (`lower.rs`, `extract(c, r, k)` after each
 //!   `bufferLoad`/`rawBufferLoad`/`textureLoad`) [read in code], so no aggregate it makes crosses a

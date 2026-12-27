@@ -14371,12 +14371,6 @@ impl<'a> Lower<'a> {
         props: (u32, u32),
         bounded: bool,
     ) -> V {
-        // cmac-key:sibling-begin
-        // cmac-key:new-work-begin diag
-        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: no `VIEW_LIMIT` clamp; offline only.)
-        let bounded = bounded || super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps);
-        // cmac-key:new-work-end
-        // cmac-key:sibling-end
         if sampler || !bounded {
             return self.s.heap_handle(block, index, sampler, nonuniform, props);
         }
