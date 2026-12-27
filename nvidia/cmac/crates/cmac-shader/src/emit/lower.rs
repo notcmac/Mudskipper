@@ -7377,7 +7377,14 @@ impl<'a> Lower<'a> {
             // (2026-12-27, cfg-3 gate 3: `CMAC_DIAG_NO_LOOP_CAPS=b:<blocks>` takes out only the caps of
             // those console loop headers, and each header's cap is told, so one loop's cap can be
             // measured alone.)
-            let header = header && !super::amd_speed::lower_diag::cap_taken_out(super::by_hash::current_hash(), b);
+            // (pipe-3's probe, 2026-12-27: `k:abort` / `k:folded` take out one kind of cap alone: an
+            // unconditional back edge leaves through the program's end, a conditional one has the cap
+            // folded into its own test, `exit`.)
+            let header = header && {
+                let folded = p.blocks[b].preds.iter().filter(|&&q| back(q)).all(|&q| !matches!(self.x.st.exits[q], LaneExit::Jump(_)));
+                let kind = if folded { super::amd_speed::lower_diag::CapKind::Folded } else { super::amd_speed::lower_diag::CapKind::Abort };
+                !super::amd_speed::lower_diag::cap_taken_out(super::by_hash::current_hash(), b, kind)
+            };
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             if header {
