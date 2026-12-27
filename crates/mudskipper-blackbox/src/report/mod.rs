@@ -488,6 +488,23 @@ pub struct Report {
 }
 
 impl Report {
+    /// 2026-12-27 (the next plan's risk-10): the card the header names (`card`, else the engine's
+    /// `gpu`, in `pc` or the meta).
+    pub fn card(&self) -> Option<&str> {
+        ["card", "gpu"].iter().find_map(|k| self.pc.iter().chain(&self.meta).find(|p| p.0 == *k)).map(|p| p.1.as_str())
+    }
+
+    /// 2026-12-27 (the next plan's risk-10): the card driver's version the header records (`pc`'s
+    /// `driver`, the engine's black box writes it at the start), for the stamp on every verdict.
+    pub fn driver(&self) -> Option<&str> {
+        self.pc.iter().chain(&self.meta).find(|p| p.0 == "driver").map(|p| p.1.as_str()).filter(|d| !d.is_empty())
+    }
+
+    /// The driver stamp's words: the version, or `not recorded`.
+    pub fn driver_text(&self) -> &str {
+        self.driver().unwrap_or("not recorded")
+    }
+
     /// The memory peaks in words (md and html; 2026-12-18): VRAM in use,
     /// budget, ours (and whether it is split), not noted by us, the top
     /// owners at the peak, holes, windows on the bus, RAM and its source.

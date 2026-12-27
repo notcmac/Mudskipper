@@ -23,8 +23,19 @@ pub fn summary(r: &Report) -> String {
         s.frames,
         if s.loading_frames > 0 { format!(" (+{} loading)", s.loading_frames) } else { String::new() }
     );
-    if let Some(card) = r.pc.iter().find(|p| p.0 == "card").or_else(|| r.meta.iter().find(|p| p.0 == "card")) {
-        let _ = writeln!(o, "Card: {}\n", card.1);
+    // (2026-12-27, the next plan's risk-10: the driver stamped on the verdicts below; the engine's
+    // header names the card `gpu`, which this line did not read.)
+    match (r.card(), r.driver()) {
+        (Some(card), Some(driver)) => {
+            let _ = writeln!(o, "Card: {card} · driver {driver}\n");
+        }
+        (Some(card), None) => {
+            let _ = writeln!(o, "Card: {card}\n");
+        }
+        (None, Some(driver)) => {
+            let _ = writeln!(o, "Driver: {driver}\n");
+        }
+        (None, None) => {}
     }
     // (The run's conditions; lane m-report, 2026-12-22.)
     if let Some(c) = &r.conditions {
