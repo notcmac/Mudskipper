@@ -6,7 +6,7 @@
 //! first-chance, since a handler may still take them (ntdll's loader does
 //! with its own probes). What nobody handles, of any kind (an uncaught C++
 //! exception too), is reported from the unhandled-exception filter
-//! (`report_unhandled`, which the runtime calls ahead of the title's own)
+//! (`crash_exit::end_unhandled`, which the runtime calls with the title's own)
 //! and appended to the crash log, with the title's last debug output, which
 //! often states the reason, and a memory dump is written beside the log
 //! (`crash_dump`). Panics of ours go to the crash log too.
@@ -49,7 +49,8 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, GetCurrentThreadStackLimits};
 
-const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+pub(crate) const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+pub(crate) const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 /// Frames listed per report.
 pub(crate) const MAX_FRAMES: usize = 40;
 
@@ -232,7 +233,7 @@ static TURN: AtomicU32 = AtomicU32::new(0);
 /// How long a report waits for another thread's: one is written in
 /// milliseconds, but its thread may have faulted again or stand at a full
 /// pipe, and this one must still be said.
-const TURN_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const TURN_WAIT: Duration = Duration::from_secs(2);
 
 /// One report at a time (2026-12-22): the exception path writes line by
 /// line, so two threads that fail together would mix theirs. Never waits for
@@ -310,14 +311,13 @@ fn format_title_output<'a>(messages: impl Iterator<Item = &'a str>) -> String {
 pub fn report_unhandled_crashes() {
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
-        unsafe { report_unhandled(info) };
-        EXCEPTION_CONTINUE_SEARCH
+        unsafe { crate::crash_exit::end_unhandled(info, None) }
     }
     START.get_or_init(Instant::now);
     detail();
     // SAFETY: the callback is valid until process exit and lets the system's
     // handling go on; the title's own filter, once it sets one, takes the
-    // place of ours and calls `report_unhandled` first.
+    // place of ours and goes through `crash_exit::end_unhandled` too.
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
 }
 
@@ -326,6 +326,8 @@ pub fn report_crashes() {
     crate::console_insn::configure();
     // (Read here and not first inside the handler: see `stacks_at_kill_asked`.)
     stacks_at_kill_asked();
+    // The thread that ends a crash that would stay on screen (`CMAC_CRASH_EXIT_S`).
+    crate::crash_exit::start();
     // SAFETY: registers a handler that only reads the exception it is given.
     unsafe { AddVectoredExceptionHandler(0, Some(handler)) };
     report_unhandled_crashes();
@@ -619,6 +621,17 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    // A script that calls on what is gone, a frame pool asked before it is set up, and the title's own
+    // code at a thing another thread has taken away (2026-12-27). Each answers at places of its own alone.
+    // SAFETY: the faulting thread's context for this exception.
+    let context = unsafe { &mut *(*info).ContextRecord };
+    if crate::script_null::recover(fault, context)
+        || crate::script_guard::recover(fault, context)
+        || crate::frame_pools::recover(fault, context)
+        || crate::gone_things::recover(fault, context)
+    {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     if fault.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
         // SAFETY: the faulting thread's context, for the exception being dispatched.
@@ -787,7 +800,7 @@ unsafe fn dump(info: *const EXCEPTION_POINTERS) {
 
 /// Diagnostic pointers may be stale. Let Windows check the source range and
 /// discard partial reads instead of faulting again inside the crash reporter.
-fn diagnostic_read(address: usize, bytes: &mut [u8]) -> bool {
+pub(crate) fn diagnostic_read(address: usize, bytes: &mut [u8]) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -1237,6 +1250,19 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         return;
     }
     report_whole(what, record, context, to_file);
+}
+
+/// The last line of a crash that was not over in time, before
+/// [`crate::crash_exit`] ends the process with `code`: to the file alone, with
+/// no allocation and no wait for another thread's turn.
+pub(crate) fn say_ended(reported: bool, seconds: u64, code: u32) {
+    let Some(mut file) = SEH_LOG.get() else { return };
+    let line = if reported {
+        fixed!(200, "  still there {seconds} s after its crash report: the process was ended here with {code:#010x} (CMAC_CRASH_EXIT_S)")
+    } else {
+        fixed!(200, "  the crash report was not written within {seconds} s: the process was ended here with {code:#010x} (CMAC_CRASH_EXIT_S)")
+    };
+    report_line(&mut file, line.as_str());
 }
 
 /// One line of numbers and nothing else, for where the stack or the reporter

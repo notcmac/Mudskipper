@@ -268,7 +268,12 @@ pub mod rr;
 pub mod rrhit;
 // Beer RR (Raw Reflections; larp-more-better v0.8.1, 2026-12-22).
 pub mod rrraw;
+pub mod patience;
 mod rt;
+/// Whether ray tracing is off for this run (`CMAC_RT=off`, read once): every ray of the title's misses.
+pub fn rays_off() -> bool {
+    rt::off()
+}
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
 // the traced indirect light, so players without ray tracing keep lit rooms.
 mod light;

@@ -13,6 +13,13 @@
 //!   without it and in none of 12 with it, and that it may cost some frames.
 //!   From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 15449c1 (#1176),
 //!   `crates/larp-gpu/src/host.rs` `parse_bg_mode`, `apply_background_mode`.
+//! - `CMAC_DRIVER_WORK`: the driver measures how shaders are used and compiles
+//!   them again beside the game. NVIDIA's compiler can fail in that work while
+//!   DLSS generates frames, inside the driver, and the game ends with it. While
+//!   DLSS does, the driver is told every ten seconds that it has measured
+//!   enough, and finishes. `commit` tells it always, `discard` that what it
+//!   measured counts no more, `0` nothing. It needs no Developer Mode.
+//!   (2026-12-27.)
 //! - `CMAC_RTSS_HINT`: a line in the log where RivaTuner Statistics Server's
 //!   overlay (`RTSSHooks64.dll`) is in this process while DLSS frame
 //!   generation is asked for: vodka's players had crashes with the two
@@ -32,6 +39,7 @@ pub(crate) fn before_the_world() {
         // (2026-12-26: work that goes on can be kept beside the title's cores.)
         if !apply_background_mode() {
             crate::aside::start();
+            tell_the_driver();
         }
         rtss_hint();
     });
@@ -76,6 +84,54 @@ fn apply_background_mode() -> bool {
     result.is_ok() && mode == D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK
 }
 
+/// What the driver is told of its measuring; `generated` while DLSS makes frames.
+fn to_tell(asked: Option<&str>, generated: bool) -> Option<D3D12_MEASUREMENTS_ACTION> {
+    let enough = D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS;
+    match asked.map(str::trim) {
+        Some("commit" | "1") => Some(enough),
+        Some("discard") => Some(D3D12_MEASUREMENTS_ACTION_DISCARD_PREVIOUS),
+        Some("0" | "off") => None,
+        _ => generated.then_some(enough),
+    }
+}
+
+/// How often it is told.
+const TOLD_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Starts the thread that tells it, unless `CMAC_DRIVER_WORK` says never.
+fn tell_the_driver() {
+    let asked = std::env::var("CMAC_DRIVER_WORK").ok();
+    if to_tell(asked.as_deref(), true).is_none() {
+        tracing::info!("driver background work: never told that it has measured enough (CMAC_DRIVER_WORK=0)");
+        return;
+    }
+    let telling = move || {
+        let mut told = false;
+        loop {
+            std::thread::sleep(TOLD_EVERY);
+            let by_dlss = crate::dlssfg::generating_now() != 0 && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Dlss);
+            let Some(what) = to_tell(asked.as_deref(), by_dlss) else { continue };
+            let Some(host) = crate::host::host_if_initialized() else { continue };
+            let result = host.device.cast::<ID3D12Device6>().and_then(|device| {
+                // SAFETY: a live device; no completion event and no output pointer.
+                unsafe { device.SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, what, None, None) }
+            });
+            match result {
+                Ok(()) if !told => tracing::info!("driver background work: told every {} s that it has measured enough (CMAC_DRIVER_WORK)", TOLD_EVERY.as_secs()),
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::info!(%error, "driver background work: it cannot be told that it has measured enough");
+                    return;
+                }
+            }
+            told = true;
+        }
+    };
+    if let Err(error) = std::thread::Builder::new().name("cmac-driver-work".into()).spawn(telling) {
+        tracing::warn!(%error, "driver background work: the thread that tells the driver did not start");
+    }
+}
+
 /// Whether the RTSS line is said: the switch, the overlay in this process, and
 /// DLSS frame generation asked for.
 fn rtss_said(switch: Option<&str>, overlay: bool, dlss_frames: bool) -> bool {
@@ -110,6 +166,15 @@ fn loaded(name: *const u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_driver_is_told_while_dlss_makes_frames_or_when_asked() {
+        let (enough, no_more) = (Some(D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS), Some(D3D12_MEASUREMENTS_ACTION_DISCARD_PREVIOUS));
+        assert_eq!([None, Some(""), Some("what")].map(|v| (to_tell(v, true), to_tell(v, false))), [(enough, None); 3]);
+        for generated in [false, true] {
+            assert_eq!([" commit ", "1", "discard", "0", "off"].map(|v| to_tell(Some(v), generated)), [enough, enough, no_more, None, None]);
+        }
+    }
 
     /// vodka's `bg_mode_only_overrides_the_driver_for_explicit_modes`, with this tree's off words.
     #[test]

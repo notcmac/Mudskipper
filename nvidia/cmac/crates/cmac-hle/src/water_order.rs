@@ -103,7 +103,7 @@ const GUEST_ID: usize = 0x1454;
 /// Rotations are taken to have stopped once this many swaps pass without one.
 const STALL_SWAPS: u64 = 2;
 /// Frame swaps between two looks at the counts for the log line.
-const LOG_EVERY_SWAPS: u64 = 150;
+const LOG_EVERY_SWAPS: u64 = 5_000;
 
 // The fields are read as atomics: each must sit at its size's alignment
 // (the image base is page aligned, so the offsets carry it).

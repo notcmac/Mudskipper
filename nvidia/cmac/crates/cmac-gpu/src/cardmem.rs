@@ -518,6 +518,7 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 pub(crate) fn pressure_tick(frame: u64) {
     trim::start();
     crate::finer::frame(frame);
+    crate::patience::frame();
     crate::pager::raise::tick(frame);
     crate::pager::hold::tick(frame);
     static ALWAYS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));

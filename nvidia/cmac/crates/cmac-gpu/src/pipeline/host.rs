@@ -747,7 +747,8 @@ pub(crate) struct TablePlan {
     pub(crate) halves: Vec<u32>,
     pub(crate) half_dwords: Vec<u32>,
     /// The entries whose dword the shader takes as a view's slot alone
-    /// (`slot_views`), as bits (entry k is bit k % 64 of word k / 64);
+    /// (`slot_views`), and those whose reads need the view's end
+    /// ([`ended_entries`]), as bits (entry k is bit k % 64 of word k / 64);
     /// `every_slot`: every entry of the table. At the others a buffer
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
@@ -761,6 +762,26 @@ pub(crate) struct TablePlan {
     /// computed ones. Diagnostics builds.
     #[cfg(feature = "diagnostics")]
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
+}
+
+/// The entries of the table `slot` whose reads may pass the end of the title's view and rely on the zeros the console
+/// gives there (2026-12-27). A buffer view named by its bytes' place has no end: such a read gives whatever memory follows.
+///
+/// They are the 64-byte records of the programs that look up what a ray hit. An object drawn in a batch reads its paint
+/// there by its number in the batch, and where the batch has no paint of its own the title binds one record: every object
+/// but the first reads past it, and flashed in another colour in reflections. The programs are known by two lists of the
+/// scene's records that only they read, of 68 and of 116 bytes each. `CMAC_HIT_RECORD_ENDS=0` leaves them as they were.
+fn ended_entries(table_used: &[cmac_shader::UsedResource], slot: u8) -> Vec<u32> {
+    let records = |stride| table_used.iter().filter(move |u| u.kind == cmac_shader::ResourceType::Srv && u.stride == stride);
+    if records(68).next().is_none() || records(116).next().is_none() {
+        return Vec::new();
+    }
+    records(64).filter(|u| u.slot == slot).map(|u| u.table_offset_dwords / 8).collect()
+}
+
+fn hit_records_end() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on_unless_off("CMAC_HIT_RECORD_ENDS"));
+    *ON
 }
 
 impl Plan {
@@ -843,6 +864,7 @@ impl Plan {
                         let mut bits = Vec::new();
                         let own = promoted_views().filter(|p| p.1 == slot).map(|p| p.2);
                         let own = own.chain(lmb_views().filter(|v| v.0 == slot).map(|v| v.1));
+                        let own = own.chain(if hit_records_end() { ended_entries(&table_used, slot) } else { Vec::new() });
                         for entry in host
                             .slot_views
                             .iter()
@@ -3701,5 +3723,24 @@ mod input_layout_tests {
         let slot_two = usize::from(ranges[2].0);
         assert_eq!(inputs[slot_two].offset, 20);
         assert_eq!(inputs[slot_two + 1].offset, 24);
+    }
+}
+
+#[cfg(test)]
+mod ended_entries_tests {
+    use cmac_shader::{ResourceType, RootType, UsedResource};
+
+    use super::ended_entries;
+
+    fn read(kind: ResourceType, slot: u8, entry: u32, stride: u32) -> UsedResource {
+        UsedResource { kind, root: RootType::Table, table_offset_dwords: entry * 8, lower_bound: 0, stride, dwords: 4, user_data: 0, slot }
+    }
+
+    #[test]
+    fn only_the_programs_that_look_up_a_hit_have_records_with_an_end() {
+        use ResourceType::{Srv, Uav};
+        let hit = [read(Srv, 2, 0, 68), read(Srv, 2, 1, 116), read(Srv, 2, 70, 64), read(Srv, 3, 5, 64), read(Uav, 2, 9, 64), read(Srv, 2, 11, 32)];
+        assert_eq!([2, 3, 4].map(|slot| ended_entries(&hit, slot)), [vec![70], vec![5], vec![]]);
+        assert!(ended_entries(&hit[1..], 2).is_empty() && ended_entries(&[hit[0], hit[2]], 2).is_empty(), "another program");
     }
 }

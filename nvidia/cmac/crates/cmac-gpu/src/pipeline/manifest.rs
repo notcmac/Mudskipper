@@ -670,6 +670,26 @@ const RUNTIME_ONLY_VODKA9_ENGINE: [&str; 12] = [
     "CMAC_DSTORAGE_TOPOLOGY_V2",
     "CMAC_DSTORAGE_ZLIB_RECLAIM",
 ];
+/// Nor do the guards for five crashes of the title's own code and the places for its sound (`apps/cmac`
+/// `title_guards.rs`), and the time a crash gets before the process ends (`cmac_loader` `crash_exit.rs`):
+/// none touches a shader's bytes nor how a pipeline is described.
+const RUNTIME_ONLY_TITLE_CRASHES: [&str; 12] = [
+    "CMAC_TITLE_CRASH_GUARDS",
+    "CMAC_SOUND_PLACES",
+    "CMAC_CRASH_EXIT_S",
+    // (What the title uses although it is gone, and the way of a thing just made: 2026-12-27.)
+    "CMAC_GONE_THINGS",
+    "CMAC_SCRIPT_NULL",
+    "CMAC_STILL_THINGS",
+    // (Which of its own ways the title takes without rays; its programs are the same.)
+    "CMAC_RT_OFF_SKIP",
+    "CMAC_BUFFER_PATIENCE",
+    "CMAC_STEADY_CORNERS",
+    "CMAC_PHONE_LIGHT",
+    // (What the driver is told in play, and which views a bind gives an end.)
+    "CMAC_DRIVER_WORK",
+    "CMAC_HIT_RECORD_ENDS",
+];
 /// Nor do the performance panel at the start and the FPS counter (ours, 2026-12-22, `crate::overlay`):
 /// painted and drawn by the layer's own programs over the title's picture. With their prefix below, the
 /// `CMAC_PANEL_` ones (size, corner, colour, motion): F1 and the launcher set them, and choosing another
@@ -2049,6 +2069,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_DSTORAGE22.contains(&key.as_str())
         // (Vodka v0.9.0's engine fixes and guards, 2026-12-22.)
         && !RUNTIME_ONLY_VODKA9_ENGINE.contains(&key.as_str())
+        // (The guards for crashes of the title's own code and the end of a crash, 2026-12-26.)
+        && !RUNTIME_ONLY_TITLE_CRASHES.contains(&key.as_str())
         && !RUNTIME_ONLY_PANELS.contains(&key.as_str())
         // (The savings in recording ray tracing builds: LARP More Better v0.8.1, 2026-12-22.)
         && !RUNTIME_ONLY_RT_NATIVE.contains(&key.as_str())
@@ -2491,6 +2513,19 @@ mod tests {
             ("CMAC_DISABLE_ECOQOS", "0"),
             ("CMAC_FRAME_BATCH_POOL", "8"),
             ("CMAC_PARACHUTE_GUARD", "1"),
+            // (The title's crashes, 2026-12-26.)
+            ("CMAC_TITLE_CRASH_GUARDS", "0"),
+            ("CMAC_SOUND_PLACES", "0"),
+            ("CMAC_GONE_THINGS", "0"),
+            ("CMAC_SCRIPT_NULL", "0"),
+            ("CMAC_STILL_THINGS", "0"),
+            ("CMAC_RT_OFF_SKIP", "0"),
+            ("CMAC_BUFFER_PATIENCE", "0"),
+            ("CMAC_STEADY_CORNERS", "0"),
+            ("CMAC_PHONE_LIGHT", "0"),
+            ("CMAC_DRIVER_WORK", "0"),
+            ("CMAC_HIT_RECORD_ENDS", "0"),
+            ("CMAC_CRASH_EXIT_S", "0"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
@@ -2780,6 +2815,8 @@ mod tests {
             .chain(RUNTIME_ONLY_PAGER090)
             .chain(RUNTIME_ONLY_DSTORAGE22)
             .chain(RUNTIME_ONLY_VODKA9_ENGINE)
+            // (2026-12-26.)
+            .chain(RUNTIME_ONLY_TITLE_CRASHES)
             .chain(RUNTIME_ONLY_PANELS)
             // (2026-12-22.)
             .chain(RUNTIME_ONLY_RT_NATIVE)

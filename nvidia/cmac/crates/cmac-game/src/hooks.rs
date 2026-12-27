@@ -1195,17 +1195,30 @@ pub struct RecordPool {
     pub record: usize,
 }
 
-/// The title's fixed list of drawn instances and the one routine that appends to
-/// it (`apps/cmac` `title_guards.rs`; on unless `CMAC_INSTANCE_LIST_GUARD=0`).
+/// The title's fixed list of drawn instances and the two routines that append to
+/// it (`apps/cmac` `title_guards.rs`; on unless `CMAC_INSTANCE_LIST_GUARD=0`), with
+/// the array of the batches they came in. The setup at `+0x80d5c3` writes both
+/// capacities (47,500 and 5,500) into the scan's settings, but neither routine reads
+/// them.
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f87f5a6 (#2700, @sanleesam's
 /// #3217); ported 2026-12-22.
 #[derive(Debug, Clone, Copy)]
 pub struct InstanceList {
+    /// `(object) -> record`: adds one record.
     pub add: Function,
+    /// `(job, batch)`: adds what one visibility job found, up to 320 records, their
+    /// count (u32) at `batch + 4`. The job's first word is the scan's settings.
+    pub add_batch: Function,
+    /// In the scan's settings: the address of the next-record pointer of the list the
+    /// batch goes to.
+    pub scan_next_at: usize,
     /// Start of the 32-byte records, relative to the image.
     pub first: usize,
     /// RVA of the next-record pointer immediately after the array.
     pub end_at: usize,
+    /// RVA of the batches (16 bytes each) and of their count (u32) immediately after.
+    pub batches: usize,
+    pub batches_used: usize,
 }
 
 /// The room of the record pool ([`RecordPool`]): where the title keeps its
@@ -2248,8 +2261,17 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0x56, 0x57, 0x53, 0xB8, 0x20, 0x00, 0x00, 0x00],
             rip_relative: &[],
         },
+        // push rsi, rdi, rbx; sub rsp, 20h.
+        add_batch: Function {
+            rva: 0x4F2_AAD0,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        scan_next_at: 0x2_8578,
         first: 0x940_BFF0,
         end_at: 0x957_F170,
+        batches: 0x93F_6820,
+        batches_used: 0x940_BFE0,
     }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
@@ -2578,6 +2600,12 @@ mod tests {
         assert_eq!(list.add.entry, [0x56, 0x57, 0x53, 0xB8, 32, 0, 0, 0]);
         assert!(list.add.rip_relative.is_empty());
         assert_eq!(list.end_at - list.first, 47_500 * 32);
+        // (The batches', 2026-12-26: the capacity the title's setup writes, 0x157c.)
+        assert_eq!(list.add_batch.rva, 0x4F2_AAD0);
+        assert_eq!(list.add_batch.entry, [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20]);
+        assert!(list.add_batch.rip_relative.is_empty());
+        assert_eq!(list.batches_used - list.batches, 0x157C * 16);
+        assert_eq!((list.scan_next_at % 8, list.batches_used % 4), (0, 0));
     }
 
     /// The record room's table agrees with the record pool's and with what the title's code is safe with. From

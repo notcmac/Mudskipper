@@ -563,8 +563,8 @@ pub fn run(
             cmac_loader::title_patches::stream_limits::apply_asked(image.base(), size);
         }
     }
-    // The guards a player turns on for one fault, each off unless asked (`title_guards`; from
-    // vodka v0.9.0, GPL-3.0-or-later; 2026-12-22), after every other hook of ours.
+    // The guards of the title's own code, each for one fault and with a switch (`title_guards`;
+    // the first of them from vodka v0.9.0, GPL-3.0-or-later, 2026-12-22), after every other hook of ours.
     crate::title_guards::install(&hash, image.base(), image.info().size_of_image as usize);
     // VI-Ultrawide's edits (`CMAC_ULTRAWIDE=1`; from vodka 0e0b3ca and e414efc,
     // 2026-12-10), last: they compare every byte they change, so code a hook

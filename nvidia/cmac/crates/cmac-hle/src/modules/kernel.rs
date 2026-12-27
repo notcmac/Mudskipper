@@ -362,8 +362,10 @@ fn host_abort_line(thread: &std::thread::Thread, stack: &[String]) -> String {
     )
 }
 
-/// The title's unhandled-exception filter. Ours stands in front of it and
-/// reports the crash first; the title still gets its own back.
+/// The title's unhandled-exception filter. Ours stands in front of it: it
+/// reports the crash first, and the process ends should the title's not return
+/// in time (`cmac_loader::end_unhandled`, `CMAC_CRASH_EXIT_S`; 2026-12-26). The
+/// title still gets its own back.
 static TITLE_FILTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
@@ -372,16 +374,7 @@ pub extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
 }
 
 extern "system" fn report_unhandled(info: *const c_void) -> i32 {
-    host::report_unhandled(info);
-    match TITLE_FILTER.load(std::sync::atomic::Ordering::Acquire) {
-        0 => 0, // EXCEPTION_CONTINUE_SEARCH
-        filter => {
-            type Filter = extern "system" fn(*const c_void) -> i32;
-            // SAFETY: the title registered this filter.
-            let filter: Filter = unsafe { std::mem::transmute(filter) };
-            filter(info)
-        }
-    }
+    host::end_unhandled(info, TITLE_FILTER.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// See [`exit`]; only the current process is logged.
@@ -750,9 +743,12 @@ mod host {
         };
     }
 
-    pub(super) fn report_unhandled(info: *const c_void) {
+    /// `title`: the address of the title's own filter; 0: it has none.
+    pub(super) fn end_unhandled(info: *const c_void, title: usize) -> i32 {
+        // SAFETY: the title registered this filter; 0 is `None`.
+        let title = unsafe { std::mem::transmute::<usize, Option<cmac_loader::TitleFilter>>(title) };
         // SAFETY: the system's exception pointers, passed to the filter.
-        unsafe { cmac_loader::report_unhandled(info.cast()) };
+        unsafe { cmac_loader::end_unhandled(info.cast(), title) }
     }
 
     pub(super) fn note_title_output(line: &str) {
