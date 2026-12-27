@@ -31,6 +31,7 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 pub fn start(is_amd: bool) {
     wave_count::start(is_amd);
     half_fma_start(is_amd);
+    overhaul_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::switch(tt::HOIST_BOUND)) {
         return;
     }
@@ -132,6 +133,55 @@ fn half_fma_note(n: &hf::FmaNote) {
     }
 }
 
+use cmac_shader::emit::amd_speed::overhaul as oh;
+
+/// The next plan's scale-2 and risk-1 at the host's start (2026-12-27): on an AMD card, one log
+/// line and the meta `amd.overhaul` say the generation gate and the overhaul's armed list, and the
+/// translator's note is registered (a line per armed program keyed). No event code of its own in
+/// this round. Nothing on another card (the NVIDIA log is as it was).
+fn overhaul_start(is_amd: bool) {
+    if !is_amd {
+        return;
+    }
+    oh::set_note(overhaul_note);
+    let rdna3 = cmac_shader::emit::amd_speed::host_rdna3();
+    let (_, unread) = oh::setting();
+    let text = overhaul_start_text(&oh::armed_now(), rdna3, unread);
+    tracing::info!(switch = oh::SWITCH, rdna3, "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul", &text);
+}
+
+/// The start line's words (pure): the generation gate, the armed programs and the words of the
+/// switch that were not read.
+pub fn overhaul_start_text(armed: &[u64], rdna3: bool, unread: &[String]) -> String {
+    let gate = if rdna3 { "RDNA 3: area-2 defaults may go on" } else { "not RDNA 3: area-2 defaults stay stock" };
+    let list = if armed.is_empty() {
+        "none".to_owned()
+    } else {
+        armed.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(", ")
+    };
+    let mut text = format!("translator overhaul: {gate}; armed {} ({list})", armed.len());
+    if !unread.is_empty() {
+        text.push_str(&format!("; unread words in {}: {}", oh::SWITCH, unread.join(" ")));
+    }
+    text
+}
+
+/// The note's words (pure).
+pub fn overhaul_text(n: &oh::OverhaulNote) -> String {
+    format!(
+        "translator overhaul: program {:016x} keyed with its own overhaul key, transforms {}, keys made so far {}",
+        n.program, n.transforms, n.keyed
+    )
+}
+
+/// The translator's note (`oh::set_note`): a log line and the meta.
+fn overhaul_note(n: &oh::OverhaulNote) {
+    let text = overhaul_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul_keyed", &text);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p02-g2 is
 /// judged per program on 39f0's own row). With the switch on, the line says whether 39f0 was
 /// read through the first lane ("no" when armed but never lowered with it).
@@ -174,6 +224,20 @@ mod tests {
         let a = tt::HoistNote { kind: tt::HoistKind::Armed, ..n };
         assert!(hoist_text(&a).contains("39f0e9aeb156a61c"));
         assert_eq!((tt::HoistKind::Armed.code(), tt::HoistKind::Wrapped.code()), (0, 1));
+    }
+
+    /// scale-2 / risk-1: the start line's facts by typed parts (no log is read).
+    #[test]
+    fn the_overhaul_start_line_names_the_gate_and_the_armed_programs() {
+        let none = overhaul_start_text(&[], false, &[]);
+        assert!(none.contains("not RDNA 3") && none.contains("armed 0 (none)"));
+        let two = overhaul_start_text(&[0x39f0_e9ae_b156_a61c, 1], true, &["nope".to_owned()]);
+        assert!(two.contains("RDNA 3: area-2") && two.contains("armed 2 (39f0e9aeb156a61c, 0000000000000001)"));
+        assert!(two.contains("nope"));
+        let n = oh::OverhaulNote { program: 0x39f0_e9ae_b156_a61c, transforms: 0, keyed: 3 };
+        assert!(overhaul_text(&n).contains("39f0e9aeb156a61c"));
+        // The default list: nothing armed today on any card.
+        assert!(oh::DEFAULT_ARMED.is_empty());
     }
 
     #[test]

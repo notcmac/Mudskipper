@@ -55,6 +55,8 @@ impl AmdForm {
 pub struct AmdFacts {
     pub max_wave: u32,
     pub pre_rdna4: bool,
+    /// An RDNA 3 card: the area-2 translator defaults go on (the next plan's risk-1).
+    pub rdna3: bool,
     pub rdna2: bool,
     pub keep_waterfall: bool,
     /// The view heap's null slot (its views less one).
@@ -71,6 +73,7 @@ pub fn amd_facts(form: AmdForm, view_heap: Option<&str>) -> AmdFacts {
     AmdFacts {
         max_wave: 64,
         pre_rdna4: crate::amdgen::pre_rdna4(generation),
+        rdna3: crate::amdgen::rdna3(generation),
         rdna2: crate::amdgen::rdna2_workarounds(generation, true),
         keep_waterfall: crate::host::ps_keep_waterfall_default_for(true, false, false),
         view_null_slot: crate::descriptor::host::offline_views(true, view_heap) - 1,
@@ -96,6 +99,8 @@ pub fn translate_as_amd(form: AmdForm, view_limit: Option<u32>) -> AmdFacts {
     crate::new_work::resolve_at_host(true);
     cmac_shader::emit::set_new_work(crate::new_work::bits());
     cmac_shader::emit::set_host_amd_pre_rdna4(f.pre_rdna4);
+    // (2026-12-27, the next plan's risk-1: the area-2 defaults on RDNA 3 alone)
+    cmac_shader::emit::amd_speed::set_host_rdna3(f.rdna3);
     cmac_shader::emit::set_host_rdna2(f.rdna2);
     cmac_shader::emit::set_host_nvidia(false);
     cmac_shader::emit::set_ps_keep_waterfall_default(f.keep_waterfall);
@@ -140,12 +145,12 @@ mod tests {
     fn each_family_is_told_what_its_card_tells() {
         let r3 = amd_facts(AmdForm::Rdna3, None);
         assert_eq!(r3.max_wave, 64);
-        assert!(r3.pre_rdna4 && !r3.rdna2 && !r3.keep_waterfall);
+        assert!(r3.pre_rdna4 && r3.rdna3 && !r3.rdna2 && !r3.keep_waterfall);
         assert_eq!(r3.view_null_slot, 999_999, "an AMD card holds the portable heap unless asked");
         let r2 = amd_facts(AmdForm::Rdna2, None);
-        assert!(r2.pre_rdna4 && r2.rdna2);
+        assert!(r2.pre_rdna4 && r2.rdna2 && !r2.rdna3);
         let r4 = amd_facts(AmdForm::Rdna4, None);
-        assert!(!r4.pre_rdna4 && !r4.rdna2);
+        assert!(!r4.pre_rdna4 && !r4.rdna2 && !r4.rdna3);
         assert_eq!(amd_facts(AmdForm::Rdna3, Some("uncapped")).view_null_slot, (1 << 21) - 1);
         assert_eq!(amd_facts(AmdForm::Rdna3, Some("portable")).view_null_slot, 999_999);
     }
@@ -156,6 +161,7 @@ mod tests {
         for (form, id) in [(AmdForm::Rdna2, 0x73bf), (AmdForm::Rdna3, 0x744c), (AmdForm::Rdna4, 0x7550)] {
             let f = amd_facts(form, None);
             assert_eq!(f.pre_rdna4, crate::amdgen::host_pre_rdna4(Some((0x1002, id))), "{form:?}");
+            assert_eq!(f.rdna3, crate::amdgen::host_rdna3(Some((0x1002, id))), "{form:?}");
             assert_eq!(f.rdna2, crate::amdgen::rdna2_workarounds(crate::amdgen::generation(id), true), "{form:?}");
         }
     }

@@ -336,6 +336,19 @@ pub(in crate::emit) fn count_entry(s: &mut Shader) {
     s.flags |= flags::WAVE_OPS | flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
 }
 
+/// The case of the shared key test (`amd_speed::key_test`, the next plan's risk-5): a53a, the
+/// host's slot reserved.
+#[cfg(test)]
+pub(in crate::emit) fn key_case() -> crate::emit::amd_speed::key_test::Case {
+    crate::emit::amd_speed::key_test::Case {
+        switch: WAVE_COUNT,
+        programs: &[PROGRAM],
+        feed,
+        with: |amd, asked, f| crate::emit::amd_speed::test_host(amd, || test_with(asked, true, || f())),
+        source: include_str!("tt_wave_count.rs"),
+    }
+}
+
 // ---- the black box (told to `cmac-gpu`) ----
 
 /// One lowering of a53a that counts, for the host's note ([`set_note`]).
@@ -395,6 +408,9 @@ mod tests {
 
     #[test]
     fn the_key_moves_only_for_a53a_with_the_switch_on_an_amd_host() {
+        // (2026-12-27, the next plan's risk-5: the shared key test first; then the slot and the
+        // latch, this switch's own.)
+        crate::emit::amd_speed::key_test::check(&key_case());
         let digest = |hash: u64| {
             let mut f = crate::emit::by_hash::Feed::for_tests();
             let fed = feed(hash, &mut f);

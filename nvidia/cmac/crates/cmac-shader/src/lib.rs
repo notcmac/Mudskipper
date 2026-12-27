@@ -312,8 +312,16 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         include_str!("emit/amd_speed/tt_wave_count.rs"),
         include_str!("emit/amd_speed/tt_half_fma.rs"),
         include_str!("emit/amd_speed/tt_half_fma_lower.rs"),
+        // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
+        // programs it arms with this file's code itself.)
+        include_str!("emit/amd_speed/overhaul.rs"),
     ]
 }
+
+/// 2026-12-27 (the next plan's scale-2). The tag of the new-work regions that hold the translator
+/// overhaul's hooks (`emit::amd_speed::overhaul`): no part's, so no part digest and no stock,
+/// sibling or feature digest takes their lines; the overhaul keys the programs it arms itself.
+pub const NEW_WORK_OVERHAUL: &str = "overhaul";
 // cmac-key:new-work-end
 
 // cmac-key:sibling-end

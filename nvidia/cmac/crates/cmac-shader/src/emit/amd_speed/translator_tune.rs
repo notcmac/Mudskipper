@@ -174,6 +174,18 @@ pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bo
     true
 }
 
+/// The case of the shared key test (`amd_speed::key_test`, the next plan's risk-5): 39f0.
+#[cfg(test)]
+pub(in crate::emit) fn key_case() -> super::key_test::Case {
+    super::key_test::Case {
+        switch: HOIST_BOUND,
+        programs: &[BOUND_PROGRAM],
+        feed,
+        with: |amd, asked, f| super::test_host(amd, || test_asked(asked, || f())),
+        source: include_str!("translator_tune.rs"),
+    }
+}
+
 // ---- the black box (told to `cmac-gpu`) ----
 
 /// What a [`HoistNote`] says.
@@ -268,28 +280,10 @@ mod tests {
         assert!(!is_bound_site("ds_read_b32", 0x978, 1));
     }
 
+    /// (2026-12-27, the next plan's risk-5: the shared key test, `amd_speed::key_test`.)
     #[test]
     fn the_key_moves_only_for_39f0_with_the_switch_on_an_amd_host() {
-        let digest = |hash: u64| {
-            let mut f = crate::emit::by_hash::Feed::for_tests();
-            let fed = feed(hash, &mut f);
-            (fed, f.finish_for_tests())
-        };
-        let empty = crate::emit::by_hash::Feed::for_tests().finish_for_tests();
-        for (amd, asked) in [(false, false), (false, true), (true, false)] {
-            super::super::test_host(amd, || {
-                test_asked(asked, || {
-                    assert_eq!(digest(BOUND_PROGRAM), (false, empty), "off: amd {amd}, asked {asked}");
-                })
-            });
-        }
-        super::super::test_host(true, || {
-            test_asked(true, || {
-                let (fed, d) = digest(BOUND_PROGRAM);
-                assert!(fed && d != empty, "on: keyed");
-                assert_eq!(digest(BOUND_PROGRAM ^ 1), (false, empty), "another program");
-            })
-        });
+        super::super::key_test::check(&key_case());
     }
 
     const S_ENDPGM: u32 = 0xBF81_0000;
