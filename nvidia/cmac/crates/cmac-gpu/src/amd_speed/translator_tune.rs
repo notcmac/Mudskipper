@@ -138,8 +138,10 @@ use cmac_shader::emit::amd_speed::overhaul as oh;
 
 /// The next plan's scale-2 and risk-1 at the host's start (2026-12-27): on an AMD card, one log
 /// line and the meta `amd.overhaul` say the generation gate and the overhaul's armed list, and the
-/// translator's note is registered (a line per armed program keyed). No event code of its own in
-/// this round. Nothing on another card (the NVIDIA log is as it was).
+/// translator's note is registered (a line per armed program keyed). Since scale-7/scale-8
+/// (2026-12-27) the line and the meta say the rollout rung, and event 938 records it when a
+/// program is armed (`super::overhaul_fallback::armed_event`). Nothing on another card (the
+/// NVIDIA log is as it was).
 fn overhaul_start(is_amd: bool) {
     if !is_amd {
         return;
@@ -147,8 +149,9 @@ fn overhaul_start(is_amd: bool) {
     oh::set_note(overhaul_note);
     let start = OverhaulStart::now();
     let text = start.text();
-    tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), "{text}");
+    tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), rung = start.rung.code(), "{text}");
     mudskipper_blackbox::set_meta("amd.overhaul", &text);
+    super::overhaul_fallback::armed_event(&start.armed, start.unread.len(), start.rung, start.rdna3);
 }
 
 /// The overhaul's facts at the start (typed; its words are [`Self::text`]): the generation gate,
@@ -160,6 +163,8 @@ pub struct OverhaulStart {
     pub setting: oh::Setting,
     pub armed: Vec<u64>,
     pub unread: Vec<String>,
+    /// The rollout rung (scale-8, `PLAN.md` 4c).
+    pub rung: oh::Rung,
 }
 
 impl OverhaulStart {
@@ -167,7 +172,8 @@ impl OverhaulStart {
     /// (`rdna3`) or not (pure).
     pub fn of(setting: oh::Setting, unread: Vec<String>, amd: bool, rdna3: bool) -> Self {
         let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
-        Self { rdna3, setting, armed, unread }
+        let rung = oh::Rung::of(&setting, amd, rdna3);
+        Self { rdna3, setting, armed, unread, rung }
     }
 
     /// This process's facts (the translator's host and the environment's setting); also the
@@ -192,7 +198,7 @@ impl OverhaulStart {
             oh::Setting::Default => "on (the default list)",
             oh::Setting::Programs(_) => "programs named",
         };
-        let mut text = format!("translator overhaul: {gate}; {setting}, armed {} ({list})", self.armed.len());
+        let mut text = format!("translator overhaul: {gate}; {setting}, {}, armed {} ({list})", self.rung.words(), self.armed.len());
         if !self.unread.is_empty() {
             text.push_str(&format!("; unread words in {}: {}", oh::SWITCH, self.unread.join(" ")));
         }
@@ -268,6 +274,9 @@ mod tests {
         assert_eq!((none.rdna3, none.armed.as_slice()), (false, &[][..]));
         let two = OverhaulStart::of(named.clone(), vec!["nope".to_owned()], true, true);
         assert_eq!((two.rdna3, two.armed.as_slice(), two.unread.as_slice()), (true, &[A, 1][..], &["nope".to_owned()][..]));
+        // Scale-8: the rung, in the line and the meta (two named: rungs 2-3; one: rung 1; none: no rung).
+        assert_eq!((two.rung, none.rung), (oh::Rung::List, oh::Rung::None));
+        assert_eq!(OverhaulStart::of(oh::Setting::Programs(vec![A]), vec![], true, false).rung, oh::Rung::One);
         // NVIDIA / another card: nothing armed, whatever is set.
         assert!(OverhaulStart::of(named, vec![], false, false).armed.is_empty());
         // Unset on RDNA 3: the default list, empty today on any card.

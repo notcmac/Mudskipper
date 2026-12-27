@@ -22,6 +22,7 @@ pub mod draw_indirect;
 pub mod loader_title;
 pub mod memory_shadow;
 pub mod mips;
+pub mod overhaul_fallback;
 pub mod pieces_host;
 pub mod registry;
 pub mod shader_replace;

@@ -524,11 +524,20 @@ impl Shader {
     /// stage's code through its slot, with vodka 490597c, which makes a refused
     /// pipeline again from the translations: both kept.)
     pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool) -> Option<Arc<[u8]>> {
-        if !quad && fallback && self.translated().is_some_and(|t| t.replaced) {
+        if (!quad && fallback && self.translated().is_some_and(|t| t.replaced)) || self.overhaul_stock(quad) {
             let t = self.unreplaced_translated()?;
             return t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone();
         }
         self.dxil_bytes(quad)
+    }
+
+    /// The next plan's scale-7 (2026-12-27): whether a stage of this program runs the stock form
+    /// ([`Shader::unreplaced_translated`], made after the program was disarmed) in place of its
+    /// translation: a program not replaced, not its quad variant, that fell back to stock after
+    /// the driver refused its overhauled form (`amd_speed::overhaul_fallback`). False for every
+    /// program while nothing is armed.
+    pub(crate) fn overhaul_stock(&self, quad: bool) -> bool {
+        !quad && crate::amd_speed::overhaul_fallback::fell_back(&self.hash) && self.translated().is_some_and(|t| !t.replaced)
     }
 
     /// The host code (DXIL) of its translation, or of its quad mask variant
