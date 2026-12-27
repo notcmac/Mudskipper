@@ -13,6 +13,13 @@
 //!   read-back differed when a read-back output differed;
 //! - each program a bind ran while a shader write to read-back memory was noted is tallied as a
 //!   read-back writer, with its checks and its refusals by reason;
+//! - the limit: a shader write is noted for read-back *buffers* at every bind (`shadow`'s
+//!   `gpu_writes`), but for a read-back *texture* (one the CPU reads, `copyback::buffers::kept_for`)
+//!   only where a check's outputs found it (`draw/check.rs`, the check's finish): a program that
+//!   writes such a texture and is never checked up to its outputs is not seen as a writer. The
+//!   writers line and meta `readback.scope` say so;
+//! - a full table ([`MOST_PROGRAMS`]) gives up a refused-only row for a writer; a write with no row
+//!   left is counted as dropped, and any dropped write keeps a lever's default from standing;
 //! - every 5 s with the tuning's minute (and at the black box's stop): the line `read-back
 //!   outputs: compares N, differ D` (or `none bound`) and `read-back writers: <program> writes W,
 //!   checked C (read-back compares R, differed D), refused {why: n}`; meta `readback.compares` and
@@ -61,6 +68,8 @@ pub struct Tally {
     /// Checks that came back with a read-back output, and those where one differed (any program).
     pub compares: u64,
     pub differed: u64,
+    /// Writes of programs that found no row (the table full of writers): any blocks the default.
+    pub dropped: u64,
 }
 
 /// The programs a table keeps (a few hundred at most [estimate, risk-2.md 5b]).
@@ -68,7 +77,7 @@ pub const MOST_PROGRAMS: usize = 1024;
 
 impl Tally {
     pub const fn new() -> Self {
-        Self { writers: BTreeMap::new(), compares: 0, differed: 0 }
+        Self { writers: BTreeMap::new(), compares: 0, differed: 0, dropped: 0 }
     }
 
     fn writer(&mut self, program: u64) -> Option<&mut Writer> {
@@ -78,8 +87,20 @@ impl Tally {
         Some(self.writers.entry(program).or_default())
     }
 
-    /// A shader write of `program` to read-back memory.
+    /// A shader write of `program` to read-back memory. With the table full, a row that holds only
+    /// refusals (no write) gives way to it; with none such, the write is counted as dropped.
     pub fn wrote(&mut self, program: u64) {
+        if !self.writers.contains_key(&program) && self.writers.len() >= MOST_PROGRAMS {
+            match self.writers.iter().find(|(_, w)| w.writes == 0).map(|(p, _)| *p) {
+                Some(spare) => {
+                    self.writers.remove(&spare);
+                }
+                None => {
+                    self.dropped += 1;
+                    return;
+                }
+            }
+        }
         if let Some(w) = self.writer(program) {
             w.writes += 1;
         }
@@ -133,9 +154,11 @@ pub fn gate(w: &Writer) -> Gate {
     }
 }
 
-/// Whether a lever's default may stand over these writers (only `Checked` ones). Pure.
+/// Whether a lever's default may stand over these writers (only `Checked` ones, and no write
+/// dropped from a full table). Pure.
 pub fn default_may_stand(t: &Tally) -> bool {
-    t.writers.iter().filter(|(p, w)| **p != 0 && w.writes > 0).all(|(_, w)| gate(w) == Gate::Checked)
+    t.dropped == 0
+        && t.writers.iter().filter(|(p, w)| **p != 0 && w.writes > 0).all(|(_, w)| gate(w) == Gate::Checked)
 }
 
 /// The read-back mask of a check: bit `k` where output `k` is read back. Pure.
@@ -160,8 +183,9 @@ pub fn compares_text(t: &Tally) -> String {
 /// The writers line (the most writes first, at most `most`). Pure.
 pub fn writers_text(t: &Tally, most: usize) -> String {
     let mut rows: Vec<(&u64, &Writer)> = t.writers.iter().filter(|(_, w)| w.writes > 0).collect();
+    let dropped = if t.dropped == 0 { String::new() } else { format!(" (dropped writes {}: the table was full)", t.dropped) };
     if rows.is_empty() {
-        return "read-back writers: none".to_owned();
+        return format!("read-back writers: none{dropped}");
     }
     rows.sort_by(|a, b| b.1.writes.cmp(&a.1.writes).then(a.0.cmp(b.0)));
     let parts: Vec<String> = rows
@@ -180,7 +204,7 @@ pub fn writers_text(t: &Tally, most: usize) -> String {
             )
         })
         .collect();
-    format!("read-back writers ({}): {}", rows.len(), parts.join("; "))
+    format!("read-back writers ({}){dropped}: {}", rows.len(), parts.join("; "))
 }
 
 static TALLY: Mutex<Tally> = Mutex::new(Tally::new());
@@ -210,6 +234,15 @@ pub(crate) fn wrote() {
     TALLY.lock().unwrap_or_else(|e| e.into_inner()).wrote(program);
 }
 
+/// A check's outputs hold a texture the title's CPU reads (`draw/check.rs`; only while on): the
+/// program is a read-back writer (module doc: the one place a texture write is seen).
+pub(crate) fn wrote_texture(program: u64) {
+    TALLY.lock().unwrap_or_else(|e| e.into_inner()).wrote(program);
+}
+
+/// What the tally sees (module doc, the limit).
+pub const SCOPE: &str = "buffers at every bind; textures only where a check's outputs found them";
+
 /// A check came back (`tune::check::poll`; only while on).
 pub(crate) fn checked(program: u64, mask: u8, differed: bool) {
     TALLY.lock().unwrap_or_else(|e| e.into_inner()).checked(program, mask, differed);
@@ -232,9 +265,10 @@ pub fn say() {
     let compares = compares_text(&t);
     let writers = writers_text(&t, LINE_WRITERS);
     tracing::info!("{compares} ({SWITCH})");
-    tracing::info!("{writers} (G7: a refused or unchecked read-back writer blocks a lever's default; {SWITCH})");
+    tracing::info!("{writers} (G7: a refused or unchecked read-back writer blocks a lever's default; seen: {SCOPE}; {SWITCH})");
     super::meta("readback.compares", &compares);
     super::meta("readback.writers", &writers);
+    super::meta("readback.scope", SCOPE);
     super::meta("readback.default_may_stand", if default_may_stand(&t) { "yes" } else { "no" });
 }
 
@@ -301,12 +335,30 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_bounded() {
+    fn the_table_is_bounded_and_a_dropped_write_blocks_the_default() {
         let mut t = Tally::new();
-        for p in 0..(MOST_PROGRAMS as u64 + 10) {
+        for p in 1..=(MOST_PROGRAMS as u64 + 10) {
             t.wrote(p);
+            t.checked(p, 1, false);
         }
         assert_eq!(t.writers.len(), MOST_PROGRAMS);
+        assert_eq!(t.dropped, 10);
+        assert!(!default_may_stand(&t), "a writer the table could not keep counts as unchecked");
+    }
+
+    #[test]
+    fn refusals_of_programs_that_never_write_give_way_to_a_writer() {
+        let mut t = Tally::new();
+        for p in 1..=(MOST_PROGRAMS as u64) {
+            t.refused(p, "Other");
+        }
+        assert_eq!(t.writers.len(), MOST_PROGRAMS);
+        let writer = MOST_PROGRAMS as u64 + 1;
+        t.wrote(writer);
+        assert_eq!(t.dropped, 0);
+        assert_eq!(t.writers.len(), MOST_PROGRAMS);
+        assert_eq!(gate(&t.writers[&writer]), Gate::Unchecked);
+        assert!(!default_may_stand(&t), "the unchecked writer blocks the default");
     }
 
     #[test]

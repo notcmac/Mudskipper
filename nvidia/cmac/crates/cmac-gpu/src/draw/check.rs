@@ -521,6 +521,11 @@ impl State {
         moved += BEGUN_MOVED.with(std::cell::Cell::take);
         let buffers = outs.iter().enumerate().filter(|(_, o)| o.is_buffer()).fold(0u8, |m, (i, _)| m | 1 << i);
         let readback = crate::amd_speed::readback::mask(outs.iter().map(Out::is_readback));
+        // (risk-2: a texture the CPU reads among the outputs makes the program a read-back writer;
+        // the one place a texture write is seen (`readback`'s limit). Off: `readback` is 0.)
+        if readback & !buffers != 0 {
+            crate::amd_speed::readback::wrote_texture(ask.program);
+        }
         tc::begun(
             tc::Pending {
                 seq,

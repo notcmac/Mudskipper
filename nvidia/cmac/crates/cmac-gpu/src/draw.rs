@@ -4735,6 +4735,17 @@ impl State {
         }
     }
 
+    /// The bind's heap rule: when the title's heaps are not the list's, `set` sets them, and both
+    /// root signatures are forgotten (a heap change drops them and their arguments). (np-n1risk
+    /// risk-8: named so `injected`'s tests run the same rule.)
+    fn bind_heaps_if_changed(&mut self, set: impl FnOnce(&[usize; 2])) {
+        if self.host_heaps != self.heaps {
+            set(&self.heaps);
+            self.host_heaps = self.heaps;
+            self.host_roots = [0; 2];
+        }
+    }
+
     pub(crate) fn reset(&mut self, pipeline: This) {
         if !std::mem::take(&mut self.recycled_clean) {
             self.clear();
@@ -6285,10 +6296,10 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetHeaps);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
-        if self.host_heaps != self.heaps {
+        self.bind_heaps_if_changed(|title_heaps| {
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut n = 0usize;
-            for &h in &self.heaps {
+            for &h in title_heaps {
                 if h != 0
                     && let Some(host_heap) = crate::descriptor::heap(h as This).host()
                 {
@@ -6301,9 +6312,7 @@ impl State {
             }
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
-            self.host_heaps = self.heaps;
-            self.host_roots = [0; 2];
-        }
+        });
         drop(timed);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetRoot);
         let root = p.root.as_raw() as usize;

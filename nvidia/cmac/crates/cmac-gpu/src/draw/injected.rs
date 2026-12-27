@@ -14,7 +14,8 @@
 //!   targets, topology, viewports, scissors, blend factor, stencil reference and depth bounds set
 //!   again on the list.
 //!
-//! The tests here: (1) every registered pass's restore covers what it sets; (2) each restore, run on
+//! The tests here: (1) every registered pass's restore covers what it sets, and the file it names
+//! (`restore_in`) holds a call of that restore; (2) each restore, run on
 //! a real `State`, makes the next bind set what the model says (heaps, both signatures, pipeline,
 //! root arguments); (3) every call in this crate's sources that sets a root signature, heaps or a
 //! pipeline is accounted for, file by file ([`SITES`]): a new pass fails the test until it is
@@ -61,6 +62,16 @@ impl Restore {
             Self::Full => state.forget_binds(),
         }
     }
+
+    /// The calls that are this restore (a method call, so never its definition): a registered
+    /// pass's [`Pass::restore_in`] holds one of them.
+    pub(super) const fn calls(self) -> &'static [&'static str] {
+        match self {
+            Self::OwnCompute => &[".own_compute_set()"],
+            Self::ComputeLost => &[".host_compute_lost()"],
+            Self::Full => &[".after_foreign(", ".pass_state_left()"],
+        }
+    }
 }
 
 /// A pass injected into a title list.
@@ -71,6 +82,9 @@ pub(super) struct Pass {
     pub(super) file: &'static str,
     pub(super) sets: u32,
     pub(super) restore: Restore,
+    /// The source file (under `src/`) that calls the restore: the test reads it for one of
+    /// [`Restore::calls`].
+    pub(super) restore_in: &'static str,
     /// Where the restore is called [read in code].
     pub(super) restored_at: &'static str,
 }
@@ -80,25 +94,29 @@ const COMPUTE_PASS_HEAP: u32 = COMPUTE_PASS | HEAPS;
 
 /// Every pass injected into a title list today.
 pub(super) const PASSES: &[Pass] = &[
-    Pass { name: "indirect clamp", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restored_at: "draw.rs dispatch preparing (own_compute_set)" },
-    Pass { name: "indirect record check (diagnostics)", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restored_at: "draw.rs dispatch preparing (own_compute_set)" },
-    Pass { name: "p12-g2 empty-count dispatch", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restored_at: "draw.rs dispatch preparing (own_compute_set)" },
-    Pass { name: "ray-tracing build passes", file: "rt.rs", sets: COMPUTE_PASS, restore: Restore::ComputeLost, restored_at: "rt.rs record / copy (host_compute_lost)" },
-    Pass { name: "depth-plane twin pass", file: "host.rs", sets: ROOT_GRAPHICS | PIPELINE | HEAPS | ARGS | FIXED, restore: Restore::Full, restored_at: "HostList::twin_out pass_state -> bind set_again" },
-    Pass { name: "light passes after a dispatch", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restored_at: "draw.rs after the dispatch (after_foreign)" },
-    Pass { name: "light chroma scrub", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restored_at: "draw.rs after the dispatch (after_foreign)" },
-    Pass { name: "B3 twin check (variant, original, compare)", file: "tune/check/record.rs", sets: COMPUTE_PASS, restore: Restore::Full, restored_at: "draw/check.rs check_finish (after_foreign)" },
-    Pass { name: "raw reflections energy pass", file: "rrraw/energy.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restored_at: "draw.rs raw_dispatched (after_foreign)" },
-    Pass { name: "ray reconstruction guides", file: "rr/convert.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restored_at: "dlss.rs / draw.rs keep_rr_water (after_foreign)" },
-    Pass { name: "sharpening after the upscaler", file: "sharpen.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restored_at: "sharpen.rs (after_foreign)" },
+    Pass { name: "indirect clamp", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
+    Pass { name: "indirect record check (diagnostics)", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
+    Pass { name: "p12-g2 empty-count dispatch", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
+    Pass { name: "ray-tracing build passes", file: "rt.rs", sets: COMPUTE_PASS, restore: Restore::ComputeLost, restore_in: "rt.rs", restored_at: "rt.rs record / copy (host_compute_lost)" },
+    Pass { name: "depth-plane twin pass", file: "host.rs", sets: ROOT_GRAPHICS | PIPELINE | HEAPS | ARGS | FIXED, restore: Restore::Full, restore_in: "draw.rs", restored_at: "HostList::twin_out pass_state -> bind set_again" },
+    Pass { name: "light passes after a dispatch", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs after the dispatch (after_foreign)" },
+    Pass { name: "light chroma scrub", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs after the dispatch (after_foreign)" },
+    Pass { name: "B3 twin check (variant, original, compare)", file: "tune/check/record.rs", sets: COMPUTE_PASS, restore: Restore::Full, restore_in: "draw/check.rs", restored_at: "draw/check.rs check_finish (after_foreign)" },
+    Pass { name: "raw reflections energy pass", file: "rrraw/energy.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs raw_dispatched (after_foreign)" },
+    Pass { name: "ray reconstruction guides", file: "rr/convert.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "dlss.rs", restored_at: "dlss.rs / draw.rs keep_rr_water (after_foreign)" },
+    Pass { name: "sharpening after the upscaler", file: "sharpen.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "sharpen.rs", restored_at: "sharpen.rs (after_foreign)" },
 ];
+
+/// A planned pass's file, before it is built.
+pub(super) const NOT_BUILT: &str = "(not built)";
 
 /// Passes the plan will inject, with what they must restore (registered before they are built).
 pub(super) const PLANNED: &[Pass] = &[Pass {
     name: "onewave-1 step 2 predicate writer",
-    file: "(not built)",
+    file: NOT_BUILT,
     sets: COMPUTE_PASS,
     restore: Restore::OwnCompute,
+    restore_in: NOT_BUILT,
     restored_at: "(to be called where it is recorded)",
 }];
 
@@ -180,6 +198,49 @@ mod tests {
         }
     }
 
+    fn source(rel: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// Every registered pass's restore is really called where the registry says: the file holds
+    /// one of the restore's method calls.
+    #[test]
+    fn every_pass_calls_its_restore() {
+        for p in PASSES {
+            let text = source(p.restore_in);
+            assert!(
+                p.restore.calls().iter().any(|c| text.contains(c)),
+                "{}: {} calls none of {:?} ({})",
+                p.name,
+                p.restore_in,
+                p.restore.calls(),
+                p.restored_at
+            );
+        }
+        for p in PLANNED {
+            assert_eq!((p.file, p.restore_in), (NOT_BUILT, NOT_BUILT), "{}: built: register it in PASSES", p.name);
+        }
+    }
+
+    #[test]
+    fn a_restore_call_is_a_call_not_its_definition() {
+        for r in [Restore::OwnCompute, Restore::ComputeLost, Restore::Full] {
+            for c in r.calls() {
+                assert!(c.starts_with('.'), "{c}");
+            }
+        }
+        assert!(!"fn own_compute_set(&mut self)".contains(Restore::OwnCompute.calls()[0]));
+    }
+
+    #[test]
+    fn a_heap_change_forgets_both_signatures() {
+        let mut s = bound();
+        s.heaps = [0x30, 0x20];
+        assert_eq!(next_bind_sets(&mut s), HEAPS | ROOT_GRAPHICS | ROOT_COMPUTE | ARGS);
+        assert_eq!(s.host_heaps, s.heaps);
+    }
+
     #[test]
     fn every_injected_file_has_a_pass_and_every_pass_an_injected_file() {
         for p in PASSES {
@@ -210,11 +271,8 @@ mod tests {
     /// same fields): heaps, each signature, the pipeline, and each bind point's arguments.
     fn next_bind_sets(s: &mut State) -> u32 {
         let mut sets = 0;
-        if s.host_heaps != s.heaps {
-            sets |= HEAPS;
-            // (`bind` forgets both signatures with the heaps: a heap change drops the arguments.)
-            s.host_roots = [0; 2];
-        }
+        // (`bind`'s own heap rule: a heap change forgets both signatures, so drops the arguments.)
+        s.bind_heaps_if_changed(|_| sets |= HEAPS);
         let mut graphics = false;
         s.bind_root_if_changed(false, 7, || graphics = true);
         let mut compute = false;

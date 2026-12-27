@@ -3978,6 +3978,16 @@ pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
 }
 
+/// Whether the failure being reported is a lost card (the device removed), set by [`end_run`]
+/// before it calls the report (risk-3: `crate::amd_speed::soak` tells a lost card from any other
+/// host failure).
+static CARD_REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host GPU failure being reported is a lost card ([`CARD_REMOVED`]).
+pub(crate) fn card_removed() -> bool {
+    CARD_REMOVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the runtime prints with the diagnostics report, after the GPU side's
 /// lines (`cmac-hle`: the storage module's counts, the settings
 /// manager's update), in the order they were added.
@@ -4271,6 +4281,9 @@ fn fail_with(code: windows::core::HRESULT, text: String, runs: Option<&[&HostLis
 /// Says `text` with the debug layer's first error and ends the process ([`fail`]); `removed`: the
 /// card is lost.
 fn end_run(host: Option<&Host>, mut text: String, removed: bool) -> ! {
+    if removed {
+        CARD_REMOVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(host) = host {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
@@ -5643,6 +5656,11 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        // (risk-7: a layer with no info queue has no message read, so it is no layer for a
+        // validation flight's verdict; a store.)
+        if debug {
+            crate::amd_speed::validate::note_queue(messages.is_some());
+        }
         // With Streamline's frame generation the direct queue is made through
         // its device proxy (the native queue behind it is ours to submit on).
         let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {

@@ -63,19 +63,24 @@ pub fn parse_items(value: &str) -> (Vec<Item>, Vec<String>) {
     (items, unknown)
 }
 
-/// The items asked, read once: empty when unset or on another card.
-fn asked() -> &'static [Item] {
-    static ASKED: std::sync::OnceLock<Vec<Item>> = std::sync::OnceLock::new();
-    ASKED.get_or_init(|| {
+/// The items named in the environment, read once (any card).
+fn named() -> &'static [Item] {
+    static NAMED: std::sync::OnceLock<Vec<Item>> = std::sync::OnceLock::new();
+    NAMED.get_or_init(|| {
         let Ok(value) = std::env::var(SWITCH) else { return Vec::new() };
         let (items, unknown) = parse_items(&value);
-        let amd = super::amd();
-        tracing::info!(amd, "{SWITCH}: validation flight for {:?}, unknown {:?} (AMD cards only)", items.iter().map(|i| i.name).collect::<Vec<_>>(), unknown);
+        tracing::info!("{SWITCH}: validation flight for {:?}, unknown {:?} (AMD cards only)", items.iter().map(|i| i.name).collect::<Vec<_>>(), unknown);
         if !unknown.is_empty() {
             tracing::warn!("{SWITCH}: not an item of the plan: {unknown:?}; the items are {:?}", ITEMS.map(|i| i.name));
         }
-        if super::on_for(true, amd) { items } else { Vec::new() }
+        items
     })
+}
+
+/// The items asked: empty when unset or on another card. The card is asked each call (`amd`: the
+/// host device's once it is made, so a call before it is never kept).
+fn asked() -> &'static [Item] {
+    if super::on_for(true, super::amd()) { named() } else { &[] }
 }
 
 /// Whether a validation flight is on (items asked, an AMD card).
@@ -99,7 +104,20 @@ const LAYER_MISSING: u64 = 2;
 /// The layer as noted: kind, and the cause's index in [`CAUSES`] + 1 (0 none).
 static LAYER: AtomicU64 = AtomicU64::new(LAYER_OFF);
 static GBV: AtomicU64 = AtomicU64::new(0);
-const CAUSES: [&str; 2] = ["graphics-tools-missing", "layers-file-missing"];
+const CAUSES: [&str; 3] = ["graphics-tools-missing", "layers-file-missing", NO_INFO_QUEUE];
+
+/// The cause when the layer came on but the device gave no info queue: no message can be read, so
+/// a flight would read clean with nothing counted.
+pub const NO_INFO_QUEUE: &str = "no-info-queue";
+
+/// What the layer did, given whether the device gave an info queue (`host` reads every message
+/// through it): `On` without one is no layer for the verdict. Pure.
+pub const fn with_queue(layer: Layer, queue: bool) -> Layer {
+    match layer {
+        Layer::On if !queue => Layer::NotAvailable(Some(NO_INFO_QUEUE)),
+        other => other,
+    }
+}
 
 /// The host's device making: what the layer did (every card; a store, nothing else).
 pub(crate) fn note_layer(layer: Layer) {
@@ -116,6 +134,12 @@ pub(crate) fn note_layer(layer: Layer) {
 /// The host's device making: GPU-based validation came on (every card; a store).
 pub(crate) fn note_gbv(on: bool) {
     GBV.store(u64::from(on), Relaxed);
+}
+
+/// The host's device making, after it asked for the info queue: `queue` whether it got one (every
+/// card; a load and a store).
+pub(crate) fn note_queue(queue: bool) {
+    note_layer(with_queue(layer(), queue));
 }
 
 fn layer() -> Layer {
@@ -305,6 +329,20 @@ mod tests {
         assert_eq!(layer(), Layer::On);
         note_layer(Layer::Off);
         assert_eq!(layer(), Layer::Off);
+    }
+
+    #[test]
+    fn a_layer_without_an_info_queue_is_no_check() {
+        assert_eq!(with_queue(Layer::On, true), Layer::On);
+        let none = with_queue(Layer::On, false);
+        assert_eq!(none, Layer::NotAvailable(Some(NO_INFO_QUEUE)));
+        assert_eq!(with_queue(Layer::Off, false), Layer::Off);
+        // Kept through the store, and never read as clean with nothing counted.
+        assert!(CAUSES.contains(&NO_INFO_QUEUE));
+        assert_eq!(
+            verdict(item("twin-narrow"), true, none, true, 0),
+            Verdict::NotChecked(Why::LayerNotAvailable(Some(NO_INFO_QUEUE)))
+        );
     }
 
     #[test]

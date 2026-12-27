@@ -8,7 +8,8 @@
 //! While on, the run keeps (nothing changes in what is recorded or bound):
 //! - the last host pipeline whose creation ended (its name and shaders, as `pipeline::blobs` lists
 //!   them, and when), from `pipeline::blobs`'s creation guard;
-//! - the last shader replacement handed out (hash, stage, when), from `crate::shader_replace`;
+//! - the last shader replacement handed out (hash, stage, when), from `crate::shader_replace`'s
+//!   `apply` and `without_translation` (where a replacement is really used, not its lookups);
 //! - on a lost card, the pipelines of each list the runtime's breadcrumbs say stopped part way
 //!   (`host::removal_data`; with `hw` the runtime keeps no marker texts, so the list's pipelines
 //!   are the nearest name it has).
@@ -22,8 +23,12 @@
 //!
 //! 1. A crash (not a lost card) is matched first against the known title fault (risk-4's
 //!    `known title fault:` line in the crash report). A match is the title's, never a switch's.
+//!    A host failure that is no lost card (`crate::host` ended the run with no device removal: a
+//!    failed create, E_INVALIDARG) gets the verdict `not-a-lost-card`: it names no program, counts
+//!    against no switch, and the run's `soak.result` says the run ended on it (no soak pass).
 //! 2. A lost card is read from the soak note, in this order ([`attribute`]):
-//!    - `in-flight`: the breadcrumbs name a list that stopped part way. The programs of that list
+//!    - `in-flight`: the breadcrumbs name a list that stopped part way (at least one of its
+//!      commands done; a list queued but never started is not one). The programs of that list
 //!      (its pipelines) are the suspects; any of them on a switch's armed list (an overhauled,
 //!      replaced or tuned program) goes to that switch's refused list.
 //!    - `just-made`: no stopped list, but a pipeline's creation ended within [`RECENT_MS`] of the
@@ -111,6 +116,8 @@ pub enum Verdict {
     JustReplaced,
     NoBreadcrumbs,
     Unmatched,
+    /// A host failure with no device removal (rule 1): not a lost card.
+    NotLostCard,
 }
 
 impl Verdict {
@@ -121,6 +128,7 @@ impl Verdict {
             Self::JustReplaced => "just-replaced",
             Self::NoBreadcrumbs => "no-breadcrumbs",
             Self::Unmatched => "unmatched",
+            Self::NotLostCard => "not-a-lost-card",
         }
     }
 
@@ -129,10 +137,17 @@ impl Verdict {
         matches!(self, Self::InFlight | Self::JustMade | Self::JustReplaced)
     }
 
-    /// Whether the loss counts against the switches on (rule 3: always, for a lost card).
+    /// Whether the loss counts against the switches on (rule 3: always, for a lost card; never
+    /// for a failure that is none, rule 1).
     pub const fn counts_against_switches(self) -> bool {
-        true
+        !matches!(self, Self::NotLostCard)
     }
+}
+
+/// The verdict on a host failure: `removed` whether the card was lost (`crate::host`'s
+/// `card_removed`), then the rule over the facts. Pure.
+pub fn verdict_for(removed: bool, f: &Facts) -> Verdict {
+    if removed { attribute(f) } else { Verdict::NotLostCard }
 }
 
 /// The rule (module doc, point 2). Pure.
@@ -183,9 +198,19 @@ fn switches_on() -> Vec<String> {
     switches_on_in(&env, super::AMD_DEFAULT_ON)
 }
 
-/// The facts read from the removal text `what` (as `host::fail_with` writes it). Pure.
+/// The text `host::removal_data` writes for each list with commands left (done of count).
+const STOPPED_AT: &str = "a list stopped at command ";
+
+/// The facts read from the removal text `what` (as `host::fail_with` writes it): a list that
+/// stopped part way (one with at least one command done; `done` 0 is a list queued but never
+/// started), and a page fault. Pure.
 pub fn read_removal(what: &str) -> (bool, bool) {
-    (what.contains("a list stopped at command"), what.contains("page fault at"))
+    let stopped = what.match_indices(STOPPED_AT).any(|(at, _)| {
+        let rest = &what[at + STOPPED_AT.len()..];
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        rest[..digits].parse::<u64>().is_ok_and(|done| done > 0)
+    });
+    (stopped, what.contains("page fault at"))
 }
 
 /// The soak paragraph of the loss note. Pure.
@@ -210,6 +235,7 @@ pub fn note_text(f: &Facts, v: Verdict) -> String {
             Verdict::JustReplaced => "the replacement just taken is the suspect",
             Verdict::NoBreadcrumbs => "nothing can be named: fly the soak again with CMAC_D3D12_DRED=hw",
             Verdict::Unmatched => "nothing named: counts against every switch on (two stop it)",
+            Verdict::NotLostCard => "a host failure with no device removal: not a lost card, counts against no switch",
         },
     )
 }
@@ -254,6 +280,12 @@ pub const fn soak_passed(minutes: u64, dred: Dred) -> bool {
     is_soak(dred) && minutes >= SOAK_MINUTES
 }
 
+/// Whether a run with no loss passes as a soak; `failed`: it ended on a host failure that was no
+/// lost card (rule 1: no pass). Pure.
+pub const fn run_passed(minutes: u64, dred: Dred, failed: bool) -> bool {
+    !failed && soak_passed(minutes, dred)
+}
+
 /// The mode's meta text. Pure.
 pub fn mode_text(dred: Dred) -> String {
     match dred {
@@ -278,15 +310,25 @@ pub fn at_bb_start() {
     super::meta(META_MODE, &text);
 }
 
-/// The result's meta text with no loss. Pure.
-pub fn result_text(minutes: u64, dred: Dred) -> String {
-    let passed = soak_passed(minutes, dred);
+/// The result's meta text with no loss; `failed`: the run ended on a host failure that was no
+/// lost card (rule 1: no soak pass, whatever its minutes). Pure.
+pub fn result_text(minutes: u64, dred: Dred, failed: bool) -> String {
+    let passed = run_passed(minutes, dred, failed);
     format!(
         "no device loss over {minutes} min (dred {}; {})",
         dred.word(),
-        if passed { "a soak passed" } else { "not a whole soak" }
+        if failed {
+            "the run ended on a host failure that was not a lost card: not a whole soak"
+        } else if passed {
+            "a soak passed"
+        } else {
+            "not a whole soak"
+        }
     )
 }
+
+/// The run ended on a host failure that was no lost card ([`removal_note`]).
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Before the black box's stop: while on and with no loss, `soak.result`.
 pub fn before_bb_stop() {
@@ -295,18 +337,26 @@ pub fn before_bb_stop() {
         return;
     }
     let minutes = crate::host::now_us().saturating_sub(STARTED_US.load(Relaxed)) / 60_000_000;
-    let text = result_text(minutes, Dred::now());
+    let text = result_text(minutes, Dred::now(), FAILED.load(Relaxed));
     tracing::info!("soak: {text} (CMAC_AMD_SOAK)");
     super::meta(META_RESULT, &text);
 }
 
-/// The host card was lost (`crate::blackbox::failed`, `what` the report): while on, the soak
-/// paragraph for the loss note (said in the log, its verdict as meta); `None` while off.
+/// The host GPU failed (`crate::blackbox::failed`, `what` the report): while on, the soak
+/// paragraph for the note (said in the log, its verdict as meta); `None` while off. Only a lost
+/// card (`crate::host::card_removed`) is attributed and marks the run lost; any other failure is
+/// `not-a-lost-card` (rule 1).
 pub fn removal_note(what: &str) -> Option<String> {
+    use std::sync::atomic::Ordering::Relaxed;
     if !on() {
         return None;
     }
-    LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+    let removed = crate::host::card_removed();
+    if removed {
+        LOST.store(true, Relaxed);
+    } else {
+        FAILED.store(true, Relaxed);
+    }
     let now = crate::host::now_us();
     let (made, replacement) = {
         let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,9 +365,13 @@ pub fn removal_note(what: &str) -> Option<String> {
     };
     let (stopped, page_fault) = read_removal(what);
     let facts = Facts { dred: Some(Dred::now()), stopped, page_fault, made, replacement, switches: switches_on() };
-    let verdict = attribute(&facts);
+    let verdict = verdict_for(removed, &facts);
     let text = note_text(&facts, verdict);
-    tracing::error!("device removal: {text}");
+    if removed {
+        tracing::error!("device removal: {text}");
+    } else {
+        tracing::error!("host failure (no device removal): {text}");
+    }
     super::meta(META_ATTRIBUTION, verdict.word());
     Some(text)
 }
@@ -387,6 +441,29 @@ mod tests {
     fn the_removal_text_is_read_for_a_stopped_list_and_a_fault() {
         assert_eq!(read_removal("x; page fault at 0x1; a list stopped at command 3 of 9 (op 5)"), (true, true));
         assert_eq!(read_removal("x; no breadcrumbs"), (false, false));
+    }
+
+    #[test]
+    fn a_list_queued_but_never_started_is_no_stopped_list() {
+        assert_eq!(read_removal("x; a list stopped at command 0 of 9 (op 5), its pipelines []"), (false, false));
+        assert!(read_removal("a list stopped at command 0 of 4 (op 1); a list stopped at command 2 of 9 (op 3)").0);
+        assert!(!read_removal("a list stopped at command  of 9").0);
+        let mut f = facts();
+        f.stopped = read_removal("a list stopped at command 0 of 9 (op 5)").0;
+        assert_eq!(attribute(&f), Verdict::Unmatched);
+    }
+
+    #[test]
+    fn a_host_failure_with_no_removal_is_no_lost_card() {
+        let mut f = facts();
+        f.stopped = true;
+        let v = verdict_for(false, &f);
+        assert_eq!(v, Verdict::NotLostCard);
+        assert!(!v.counts_against_switches() && !v.names_program());
+        assert_eq!(verdict_for(true, &f), Verdict::InFlight);
+        // Such a run is no soak pass, however long.
+        assert!(!run_passed(SOAK_MINUTES, Dred::Hw, true));
+        assert!(run_passed(SOAK_MINUTES, Dred::Hw, false));
     }
 
     #[test]

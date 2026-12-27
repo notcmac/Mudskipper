@@ -2771,13 +2771,13 @@ impl Shadow {
         address.checked_sub(self.start).filter(|&at| at < self.len).map(|at| self.base_offset() + at)
     }
 
-    /// Bytes from a title address to the buffer's end.
     /// Whether this is a readback object's copy (`crate::copyback`): the title's CPU reads what
     /// shaders write to it (risk-2, `crate::amd_speed::readback`).
     pub(crate) fn is_readback(&self) -> bool {
         self.readback.is_some()
     }
 
+    /// Bytes from a title address to the buffer's end.
     pub(crate) fn left(&self, address: u64) -> u64 {
         (self.start + self.len).saturating_sub(address)
     }
