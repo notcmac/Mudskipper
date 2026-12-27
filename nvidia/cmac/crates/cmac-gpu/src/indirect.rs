@@ -829,7 +829,7 @@ fn record_empty_count(
         return false;
     }
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "count (ours, p12-g2: the records of an indirect dispatch that run no group)".to_owned());
+    list.note_op(|| "count (ours, p12-g2 / gaps-3: the records of an indirect dispatch or draw that run nothing)".to_owned());
     let how = how(counted);
     let constants = [kind, stride, records, args_offset, how, count_offset];
     // SAFETY: an open list; our root signature and pipeline; the record's and the count's buffers
