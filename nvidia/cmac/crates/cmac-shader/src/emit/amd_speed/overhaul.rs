@@ -115,9 +115,20 @@ pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'s
 }
 
 /// The transforms of `hash` in this process: its row of [`TRANSFORMS`], then the hand transforms
-/// switched on. They take effect only in an armed program.
+/// switched on, but those the run cannot take ([`runnable`]). They take effect only in an armed
+/// program.
 pub fn transforms_now(hash: u64) -> Vec<&'static str> {
-    transforms_with(transforms_for(hash), &hand_on())
+    runnable(transforms_with(transforms_for(hash), &hand_on()), super::super::loop_report())
+}
+
+/// `all` without the transforms a run with the loop report on (`CMAC_LOOP_REPORT`, a diagnostics
+/// build's) does not take: [`LOOP_CAPS`] (the report's own cap block stands at the back edge), so
+/// a key never names a transform its translation lacks (pure).
+pub fn runnable(mut all: Vec<&'static str>, loop_report: bool) -> Vec<&'static str> {
+    if loop_report {
+        all.retain(|&t| t != LOOP_CAPS);
+    }
+    all
 }
 
 /// Whether the translation being made on this thread (`by_hash::current_hash`) takes `name`.
@@ -730,5 +741,14 @@ mod tests {
         told(&TransformNote { program: A, transform: SCALAR_WRAP, sites: 3, left: 0 });
         let (r, s) = transform_totals();
         assert!(r > runs && s >= sites + 3);
+    }
+
+    /// With the loop report on, the key and the translation agree: neither names nor takes the
+    /// single-exit cap form; every other transform stays.
+    #[test]
+    fn the_loop_report_leaves_out_the_loop_caps() {
+        assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], true), vec![SCALAR_WRAP]);
+        assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], false), vec![SCALAR_WRAP, LOOP_CAPS]);
+        assert_eq!(runnable(vec![], true), Vec::<&str>::new());
     }
 }

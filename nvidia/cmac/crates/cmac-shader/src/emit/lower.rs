@@ -1013,6 +1013,43 @@ struct MeshAllocPlan {
     early_return_empty: bool,
 }
 
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin overhaul
+/// pipe-3 (2026-12-27, `CMAC_AMD_LOOP_CAPS`): [`super::amd_speed::overhaul_caps::cap_test`]'s
+/// operations as DXIL, in block `c`.
+struct CapBuild<'m> {
+    m: &'m mut super::bitcode::Module,
+    c: usize,
+}
+
+impl super::amd_speed::overhaul_caps::CapOps for CapBuild<'_> {
+    type Bool = V;
+    type Int = V;
+    fn add_one(&mut self, n: V) -> V {
+        let one = self.m.i32(1);
+        self.m.bin(self.c, Bin::Add, n, one)
+    }
+    fn at_least(&mut self, n: V, limit: V) -> V {
+        self.m.cmp(self.c, pred::IUGE, n, limit)
+    }
+    fn below(&mut self, n: V, limit: V) -> V {
+        self.m.cmp(self.c, pred::IULT, n, limit)
+    }
+    fn or(&mut self, a: V, b: V) -> V {
+        self.m.bin(self.c, Bin::Or, a, b)
+    }
+    fn and(&mut self, a: V, b: V) -> V {
+        self.m.bin(self.c, Bin::And, a, b)
+    }
+    fn select(&mut self, c: V, t: V, f: V) -> V {
+        self.m.select(self.c, c, t, f)
+    }
+    fn constant(&mut self, v: bool) -> V {
+        self.m.bool(v)
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -7393,7 +7430,12 @@ impl<'a> Lower<'a> {
             // unconditional back edge leaves through the program's end, a conditional one has the cap
             // folded into its own test, `exit`.)
             let header = header && {
-                let folded = p.blocks[b].preds.iter().filter(|&&q| back(q)).all(|&q| !matches!(self.x.st.exits[q], LaneExit::Jump(_)));
+                // (one rule with pipe-3's plan, `overhaul_caps::back_kind`: any unconditional back
+                // edge makes the cap an abort-form one)
+                let backs: Vec<usize> = p.blocks[b].preds.iter().copied().filter(|&q| back(q)).collect();
+                let jumps = backs.iter().filter(|&&q| matches!(self.x.st.exits[q], LaneExit::Jump(_))).count();
+                let folded = super::amd_speed::overhaul_caps::back_kind(jumps, backs.len())
+                    == Err(super::amd_speed::overhaul_caps::Kept::Folded);
                 let kind = if folded { super::amd_speed::lower_diag::CapKind::Folded } else { super::amd_speed::lower_diag::CapKind::Abort };
                 !super::amd_speed::lower_diag::cap_taken_out(super::by_hash::current_hash(), b, kind)
             };
@@ -21160,6 +21202,8 @@ impl<'a> Lower<'a> {
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
         self.counters.get_mut(&to).expect("header").1.push((next, self.cur));
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::LatchCountsOnly);
     }
 
     /// pipe-3: exiting block `b`'s condition (`taken` where it holds) with its loop's cap, and the
@@ -21171,15 +21215,7 @@ impl<'a> Lower<'a> {
     /// [`Site::next`]: super::amd_speed::overhaul_caps::Site::next
     fn head_cap_cond(&mut self, b: usize, taken: usize, cond: V) -> (V, Option<(usize, V)>) {
         let Some(site) = self.head_caps.iter().find(|s| s.exiting == b).copied() else { return (cond, None) };
-        let out = site.out;
-        let c = self.cur;
         let (phi, _) = self.counters[&site.header];
-        let count = if site.next {
-            let one = self.s.m.i32(1);
-            self.s.m.bin(c, Bin::Add, phi, one)
-        } else {
-            phi
-        };
         let limit = super::amd_speed::overhaul_caps::limit(
             super::loop_limit(),
             LOOP_LIMIT,
@@ -21187,24 +21223,12 @@ impl<'a> Lower<'a> {
             self.s.mesh.is_some() || self.s.threads.is_none(),
         );
         let limit = self.s.m.i32(limit);
-        let over = self.s.m.cmp(c, pred::IUGE, count, limit);
-        if out == taken {
-            let leave = self.s.m.bin(c, Bin::Or, cond, over);
-            let stop = if site.next {
-                let yes = self.s.m.bool(true);
-                let stay = self.s.m.bin(c, Bin::Xor, cond, yes);
-                self.s.m.bin(c, Bin::And, over, stay)
-            } else {
-                over
-            };
-            (leave, Some((out, stop)))
-        } else {
-            // (no `xor` of a compare: the stay test is its own compare)
-            let under = self.s.m.cmp(c, pred::IULT, count, limit);
-            let stay = self.s.m.bin(c, Bin::And, cond, under);
-            let stop = if site.next { self.s.m.bin(c, Bin::And, over, cond) } else { over };
-            (stay, Some((out, stop)))
-        }
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::Test { next: site.next });
+        let mut ops = CapBuild { m: &mut self.s.m, c: self.cur };
+        let (cond, stop) =
+            super::amd_speed::overhaul_caps::cap_test(&mut ops, site.next, site.out == taken, cond, phi, limit);
+        (cond, Some((site.out, stop)))
     }
 
     /// pipe-3: the exiting block's way out first ends the lanes the cap stopped (the program's end,
@@ -21216,6 +21240,12 @@ impl<'a> Lower<'a> {
         let abort = self.abort_block();
         let e = self.s.m.new_block();
         self.s.m.terminate(e, Term::CondBr(stop, abort, via));
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::Edge {
+            ends_at_abort: self.s.m.term(abort).is_some_and(|t| matches!(t, Term::Ret)),
+            goes_on: via == self.block[out].expect("reachable") || self.edges.get(&(b, out)) == Some(&via),
+            out_taken: out == taken,
+        });
         if via == self.block[out].expect("reachable") {
             // no edge block: this one is the edge's
             self.edges.insert((b, out), e);
