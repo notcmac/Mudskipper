@@ -652,6 +652,8 @@ pub fn run(
     // The learning library's last learning flushed and its status file written, before the
     // black box closes; nothing with the library off (2026-12-23).
     cmac_hle::modules::dstorage::library_at_exit();
+    // The frame heap start-up guard's count (AMD only, armed): its line and meta (2026-12-27).
+    crate::spinfix::frameheap_wait_at_end();
     // The black box's last second and the run's report (2026-12-22).
     cmac_gpu::blackbox::stop();
     Ok(())

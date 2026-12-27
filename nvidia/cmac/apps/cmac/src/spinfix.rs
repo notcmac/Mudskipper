@@ -178,6 +178,51 @@ static FRAMEHEAP_TITLE_SIZE: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_WAIT_SAID: AtomicU64 = AtomicU64::new(0);
 /// Waits in this run.
 static FRAMEHEAP_WAITS: AtomicU64 = AtomicU64::new(0);
+/// The time waited in this run, all waits (µs).
+static FRAMEHEAP_WAITED_US: AtomicU64 = AtomicU64::new(0);
+/// The waits that reached the cap in this run.
+static FRAMEHEAP_WAIT_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// The black box's meta with the guard's count (`armed, waits N, ...`).
+const FRAMEHEAP_WAIT_META: &str = "amd.frameheap_wait";
+
+/// The guard's summary (the minute line, the run's end line and the meta): `None` unless it is
+/// `armed` on a card known to be AMD's (`amd`), so another card or the switch off says nothing new.
+/// Pure.
+fn frameheap_wait_summary(armed: bool, amd: Option<bool>, waits: u64, waited_us: u64, timeouts: u64) -> Option<String> {
+    (armed && amd == Some(true)).then(|| {
+        format!(
+            "armed, waits {waits}, waited {:.1} ms, at the cap {timeouts}",
+            waited_us as f64 / 1000.0
+        )
+    })
+}
+
+/// [`frameheap_wait_summary`] from this run's counters.
+fn frameheap_wait_summary_now() -> Option<String> {
+    frameheap_wait_summary(
+        FRAMEHEAP_WAIT.load(Ordering::Acquire),
+        cmac_gpu::hwinfo::amd_card_if_known(),
+        FRAMEHEAP_WAITS.load(Ordering::Relaxed),
+        FRAMEHEAP_WAITED_US.load(Ordering::Relaxed),
+        FRAMEHEAP_WAIT_TIMEOUTS.load(Ordering::Relaxed),
+    )
+}
+
+/// The minute line (`cmac_gpu::also_each_minute`, registered with the guard armed): the summary,
+/// also kept as the meta [`FRAMEHEAP_WAIT_META`]; nothing on another card.
+fn frameheap_wait_minute() -> Option<String> {
+    let text = frameheap_wait_summary_now()?;
+    cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
+    Some(format!("frameheap_uninit_wait: {text} ({FRAMEHEAP_WAIT_OPT}=0 leaves the wait out)"))
+}
+
+/// The run's end, before the black box stops (`run`): the summary in the log and the meta, as the
+/// minute line; nothing with the guard off or on another card.
+pub fn frameheap_wait_at_end() {
+    if let Some(line) = frameheap_wait_minute() {
+        tracing::info!("{line} (the run's end)");
+    }
+}
 
 /// Whether the guard is armed: an AMD card and `CMAC_AMD_FRAMEHEAP_WAIT` not turned off. Pure.
 const fn frameheap_wait_armed(amd: bool, not_off: bool) -> bool {
@@ -793,6 +838,13 @@ fn frameheap_wait_said(
     let frame = cmac_hle::frames_begun();
     let caller = frameheap_title_caller();
     let us = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+    let total_us = FRAMEHEAP_WAITED_US.fetch_add(us, Ordering::Relaxed).saturating_add(us);
+    let capped = u64::from(outcome == WaitOutcome::TimedOut);
+    let timeouts = FRAMEHEAP_WAIT_TIMEOUTS.fetch_add(capped, Ordering::Relaxed) + capped;
+    // (Here the card is AMD's: the wait asked it. The meta's count is current whatever ends the run.)
+    if let Some(text) = frameheap_wait_summary(true, Some(true), n, total_us, timeouts) {
+        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
+    }
     cmac_gpu::amd_speed::event(
         FRAMEHEAP_WAIT_CODE,
         frameheap_wait_aux(outcome, reverse, heap, in_gate),
@@ -893,6 +945,8 @@ pub fn install(blake3_hex: &str, base: usize, size: usize) {
         FRAMEHEAP_TITLE_BASE.store(base, Ordering::Relaxed);
         FRAMEHEAP_TITLE_SIZE.store(size, Ordering::Relaxed);
         FRAMEHEAP_WAIT.store(true, Ordering::Release);
+        // Its count each minute (`armed, waits N`), said only once the card is known to be AMD's.
+        cmac_gpu::also_each_minute(frameheap_wait_minute);
     }
 }
 
@@ -1131,6 +1185,23 @@ mod tests {
             frameheap_wait_until_ready(|| (0x1000, 1 << 32), || unreachable!("no clock"), |_| unreachable!("no pause"));
         assert!(ready);
         assert_eq!(n, 0);
+    }
+
+    /// 2026-12-27 (next plan item 8): the guard's count is said only armed on a card known to be
+    /// AMD's, and says the waits, the time and the waits at the cap.
+    #[test]
+    fn frameheap_wait_summary_only_armed_on_a_known_amd_card() {
+        assert_eq!(frameheap_wait_summary(false, Some(true), 3, 1500, 0), None, "switch off");
+        assert_eq!(frameheap_wait_summary(true, Some(false), 0, 0, 0), None, "another card");
+        assert_eq!(frameheap_wait_summary(true, None, 0, 0, 0), None, "card not known yet");
+        assert_eq!(
+            frameheap_wait_summary(true, Some(true), 0, 0, 0).as_deref(),
+            Some("armed, waits 0, waited 0.0 ms, at the cap 0")
+        );
+        assert_eq!(
+            frameheap_wait_summary(true, Some(true), 4, 2_501_300, 1).as_deref(),
+            Some("armed, waits 4, waited 2501.3 ms, at the cap 1")
+        );
     }
 
     #[test]

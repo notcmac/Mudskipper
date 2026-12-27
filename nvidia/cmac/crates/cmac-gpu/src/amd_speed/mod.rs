@@ -209,6 +209,12 @@ pub fn event_note(code: u16, aux: u16, p: [u64; 4], note: &str) -> mudskipper_bl
     mudskipper_blackbox::event_raw(code, aux, mudskipper_blackbox::StrId::NONE, p, Some(note))
 }
 
+/// A session meta (`key`, `value`; its last value kept) for a lane outside this crate. Nothing
+/// when the black box is not running. Gate it on the lane's switch and card: this does not.
+pub fn meta(key: &str, value: &str) {
+    mudskipper_blackbox::set_meta(key, value);
+}
+
 /// A row of the `CMAC_CARD_TIMES` costs line, as `crate::cardzones::report` sums them: ms a
 /// frame, stretches a frame, the longest stretch in ms, the name. A lane's names begin with its
 /// own (`"twin-frame: ..."`), so a reader tells them from the card's kinds.
