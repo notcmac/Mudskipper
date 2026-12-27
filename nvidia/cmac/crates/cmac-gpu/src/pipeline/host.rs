@@ -508,6 +508,9 @@ pub(crate) struct Stage {
     /// the replacement ([`replace_fallback`]). From vodka (skuza-oss/vodka,
     /// GPL-3.0-or-later) 490597c, ported 2026-12-10.
     pub(crate) fallback: bool,
+    /// The stage runs its program's stock form (`Shader::stock_translated`; `fallback` is set
+    /// too): the program fell back from the translator overhaul (the next plan's scale-7).
+    pub(crate) stock: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
     /// 2026-12-17. Its promoted constant views (`CMAC_PROMOTE_BINDINGS`,
@@ -608,12 +611,15 @@ pub(crate) struct Lean {
 }
 
 /// [`Lean`] of `shader` (its quad mask variant's with `quad`), made once.
-/// None if it does not translate so, which is said.
-fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
-    type Made = std::collections::HashMap<(String, &'static str, bool), Option<Arc<Lean>>>;
+/// None if it does not translate so, which is said. With `stock` (the stage's form is
+/// `Form::Stock`, the next plan's scale-7 review fix, 2026-12-27) a form of its own, made after
+/// the program fell back from the translator overhaul: a lean form made while it was armed is the
+/// overhaul's and never stands in for the stock one.
+fn lean_of(shader: &Arc<Shader>, quad: bool, stock: bool) -> Option<Arc<Lean>> {
+    type Made = std::collections::HashMap<(String, &'static str, bool, bool), Option<Arc<Lean>>>;
     static MADE: OnceLock<std::sync::Mutex<Made>> = OnceLock::new();
     let made = MADE.get_or_init(Default::default);
-    let key = (shader.hash.clone(), shader.stage, quad);
+    let key = (shader.hash.clone(), shader.stage, quad, stock);
     if let Some(lean) = made.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return lean.clone();
     }
@@ -645,7 +651,12 @@ fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
                 // which its pipelines past the root signature's size really run.)
                 if let Some(dir) = super::shader_save::dir() {
                     let stem = super::shader_save::stem(&shader.hash, shader.stage);
-                    let kind = if quad { "lean-quad" } else { "lean" };
+                    let kind = match (quad, stock) {
+                        (true, _) => "lean-quad",
+                        // (2026-12-27, scale-7: the stock lean form after an overhaul fallback.)
+                        (false, true) => "lean-stock",
+                        (false, false) => "lean",
+                    };
                     super::shader_save::write(dir, &format!("{stem}.{kind}.dxil"), &lean.dxil);
                 }
                 tracing::debug!(
@@ -881,6 +892,9 @@ impl Stage {
         // made from it: vodka 490597c, 2026-12-10.)
         if self.quad {
             self.shader.quad_translated()
+        } else if self.stock {
+            // (2026-12-27, scale-7: the stock form after the overhaul's fallback.)
+            self.shader.stock_translated()
         } else if self.fallback {
             self.shader.unreplaced_translated()
         } else {
@@ -906,25 +920,14 @@ fn replace_fallback() -> bool {
 }
 
 /// The translation a stage of a pipeline is made from: its quad mask
-/// variant (`quad`), else, with `fallback`, the translation without its
+/// variant, else, in the replacement fallback, the translation without its
 /// replacement where the program has one, else the program's translation
 /// (the replacement's code where it has one). `fallback`: vodka 490597c,
-/// ported 2026-12-10.
-fn stage_translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
-    if quad {
-        s.quad_translated()
-    } else if (fallback && s.translated().is_some_and(|t| t.replaced)) || s.overhaul_stock(false) {
-        // (2026-12-27, the next plan's scale-7: or the stock form of a program that fell back
-        // from the overhaul; `Shader::overhaul_stock`.)
-        s.unreplaced_translated()
-    } else {
-        s.translated()
-    }
-}
-
-/// [`stage_translation`] for one making of a pipeline (vodka 490597c, 2026-12-10).
-fn translation_with(fallback: bool) -> impl for<'a> Fn(&'a Shader, bool) -> Option<&'a Translated> {
-    move |s, quad| stage_translation(s, quad, fallback)
+/// ported 2026-12-10. (2026-12-27, the next plan's scale-7 review fix: by the stage's
+/// [`super::Form`], taken once per making with [`Shader::stage_form`], which adds the stock form
+/// of a program that fell back from the translator overhaul.)
+fn stage_translation(s: &Shader, form: super::Form) -> Option<&Translated> {
+    s.form_translated(form)
 }
 
 #[cfg(test)]
@@ -947,34 +950,47 @@ fn can_fall_back(fallback: bool, on: bool, replaced: impl IntoIterator<Item = (b
     !fallback && on && replaced.into_iter().any(|(quad, replaced)| !quad && replaced)
 }
 
-/// The next plan's scale-7 (2026-12-27): whether a refused pipeline of `stages` (each with
-/// whether it runs its quad mask variant, its code is a replacement's, and its program runs the
-/// translator overhaul's form now) is made again from the stock form: a stage that is neither and
-/// is overhauled. Each such program is sent back to stock first
-/// (`amd_speed::overhaul_fallback::refused`), so the next making finds none and this ends. No
-/// switch: nothing is armed by default, and an armed program's refusal always falls back.
-fn can_fall_back_to_stock(stages: impl IntoIterator<Item = (bool, bool, bool)>) -> bool {
-    stages.into_iter().any(|(quad, replaced, overhauled)| !quad && !replaced && overhauled)
+/// The next plan's scale-7 (2026-12-27): whether a refused pipeline whose stages have `forms`
+/// (each taken once, [`Shader::stage_form`]) is made again from the stock form: a stage runs the
+/// overhaul's form ([`super::StageForm::of`] decides: not a quad variant, not a replacement's code
+/// outside the replacement fallback, listed and not fallen back). Each such program is sent back
+/// to stock first (`amd_speed::overhaul_fallback::refused`), so the next making finds it
+/// [`super::Form::Stock`] and this ends. No switch: nothing is armed by default, and an armed
+/// program's refusal always falls back.
+fn can_fall_back_to_stock(forms: &[super::StageForm]) -> bool {
+    forms.iter().any(|f| f.overhauled)
 }
 
 #[cfg(test)]
 #[test]
 fn a_refused_overhauled_stage_falls_back_to_stock() {
-    // (quad variant, replaced, overhauled) per stage.
-    assert!(can_fall_back_to_stock([(false, false, false), (false, false, true)]));
-    assert!(!can_fall_back_to_stock([(false, false, false)]), "nothing overhauled");
-    assert!(!can_fall_back_to_stock([(true, false, true)]), "a quad variant has no stock twin here");
-    assert!(!can_fall_back_to_stock([(false, true, true)]), "a replaced program runs its replacement, never the overhaul");
-    assert!(!can_fall_back_to_stock([]));
+    use super::{StageFacts, StageForm};
+    let form = |quad, replaced, fallback, listed, fell_back| {
+        StageForm::of(StageFacts { quad, title: true, replaced, fallback, listed, fell_back })
+    };
+    let plain = form(false, false, false, false, false);
+    assert!(can_fall_back_to_stock(&[plain, form(false, false, false, true, false)]));
+    assert!(!can_fall_back_to_stock(&[plain]), "nothing listed");
+    assert!(!can_fall_back_to_stock(&[form(true, false, false, true, false)]), "a quad variant has no stock twin here");
+    assert!(!can_fall_back_to_stock(&[form(false, true, false, true, false)]), "a replaced program runs its replacement");
+    assert!(can_fall_back_to_stock(&[form(false, true, true, true, false)]), "the replacement fallback runs the overhaul's form");
+    assert!(!can_fall_back_to_stock(&[form(false, false, false, true, true)]), "fallen back: stock, refused for good");
+    assert!(!can_fall_back_to_stock(&[form(false, true, true, true, true)]));
+    let made_here = StageForm::of(StageFacts { quad: false, title: false, replaced: false, fallback: false, listed: true, fell_back: false });
+    assert!(!can_fall_back_to_stock(&[made_here]), "a raw sibling keeps its own code");
+    assert!(!can_fall_back_to_stock(&[]));
 }
 
-/// The overhauled programs among `stages`, for [`crate::amd_speed::overhaul_fallback::refused`].
-fn overhauled_programs<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)]) -> Vec<&'a str> {
-    stages
-        .iter()
-        .filter(|&&(s, _, quad)| !quad && s.translated().is_some_and(|t| !t.replaced) && crate::amd_speed::overhaul_fallback::overhauled(&s.hash))
-        .map(|&(s, _, _)| s.hash.as_str())
-        .collect()
+/// The overhauled programs among `stages` with their `forms`, for
+/// [`crate::amd_speed::overhaul_fallback::refused`].
+fn overhauled_programs<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)], forms: &[super::StageForm]) -> Vec<&'a str> {
+    stages.iter().zip(forms).filter(|(_, f)| f.overhauled).map(|(&(s, _, _), _)| s.hash.as_str()).collect()
+}
+
+/// The programs among `stages` whose stage runs the stock form after the overhaul's fallback
+/// (a refusal then stays: `overhaul_fallback::stays_refused`).
+fn stock_programs<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)], forms: &[super::StageForm]) -> Vec<&'a str> {
+    stages.iter().zip(forms).filter(|(_, f)| f.form == super::Form::Stock).map(|(&(s, _, _), _)| s.hash.as_str()).collect()
 }
 
 pub(crate) struct HostPipeline {
@@ -1232,7 +1248,12 @@ impl HostPipeline {
         }
         // (With `fallback`, a replaced program's own translation: vodka
         // 490597c, 2026-12-10.)
-        let translation = translation_with(fallback);
+        // (2026-12-27, the next plan's scale-7 review fix: each stage's form, the translator
+        // overhaul's fallback state read once here; every reader below (the translation, the
+        // stage's flags, its code, its lean form) uses this value alone, so a fallback on another
+        // thread meanwhile cannot mix the overhauled and the stock form in one pipeline.)
+        let forms: Vec<super::StageForm> = stages.iter().map(|&(s, _, quad)| s.stage_form(quad, fallback)).collect();
+        let translation = |k: usize| stage_translation(stages[k].0, forms[k].form);
         // Whether a refusal below is tried once more without replacements.
         let replace_retry = can_fall_back(
             fallback,
@@ -1241,33 +1262,38 @@ impl HostPipeline {
         );
         // (2026-12-27, scale-7: or with an overhauled stage, made again with that program stock;
         // a replaced stage keeps its replacement unless the replacement fallback is due too.)
-        let overhauled = overhauled_programs(&stages);
-        let can_fallback = replace_retry || can_fall_back_to_stock(overhauled.iter().map(|_| (false, false, true)));
+        let overhauled = overhauled_programs(&stages, &forms);
+        let can_fallback = replace_retry || can_fall_back_to_stock(&forms);
         // (2026-12-27, scale-7: an overhauled program refused goes back to stock before the next making.)
         let to_stock = |site, e: &windows::core::Error| {
             crate::amd_speed::overhaul_fallback::refused(overhauled.iter().copied(), site, e.code().0);
         };
-        for &(s, _, quad) in &stages {
-            translation(s, quad)?;
+        // (2026-12-27, scale-7 review fix: a stock form refused too stays refused, and is said.)
+        let stock = stock_programs(&stages, &forms);
+        let stays = |site, e: &windows::core::Error| {
+            crate::amd_speed::overhaul_fallback::stays_refused(stock.iter().copied(), site, e.code().0);
+        };
+        for k in 0..stages.len() {
+            translation(k)?;
         }
         // 2026-12-17. With `lean`, the unpromoted form of each stage that
         // has promoted bindings, in place of its translation from here on.
         let mut leans: Vec<Option<Arc<Lean>>> = Vec::with_capacity(stages.len());
-        for &(s, _, quad) in &stages {
+        for (k, &(s, _, quad)) in stages.iter().enumerate() {
             // (2026-12-22: and of every stage LMB's translator made, whose unpromoted form alone
             // has the 32-bit stage interface every other stage has.)
-            let t = translation(s, quad)?;
+            let t = translation(k)?;
             leans.push(if lean && (has_promotions(t) || t.lmb.is_some()) {
-                Some(lean_of(s, quad)?)
+                Some(lean_of(s, quad, forms[k].form == super::Form::Stock)?)
             } else {
                 None
             });
         }
         let mut chosen: Vec<&Translated> = Vec::with_capacity(stages.len());
-        for (&(s, _, quad), lean) in stages.iter().zip(&leans) {
+        for (k, lean) in leans.iter().enumerate() {
             chosen.push(match lean {
                 Some(lean) => &lean.translated,
-                None => translation(s, quad)?,
+                None => translation(k)?,
             });
         }
         let translation = |k: usize, _: &Arc<Shader>, _: bool| Some(chosen[k]);
@@ -1316,7 +1342,7 @@ impl HostPipeline {
             // where the pipeline is made from translations or lean.
             let form = if compute.is_some() && !fallback && !lean && translated.replaced && crate::shader_replace::promote_replaced() {
                 shader
-                    .dxil_bytes_for(quad, fallback)
+                    .dxil_bytes_of(forms[k].form)
                     .and_then(|bytes| crate::shader_replace::promoted_form(&shader.hash, t, &bytes))
             } else {
                 None
@@ -1324,7 +1350,7 @@ impl HostPipeline {
             let promoted = form.map_or(&t.promoted, |form| &form.promoted);
             // This stage runs the translation in place of its replacement
             // (vodka 490597c, 2026-12-10).
-            let stage_fallback = (fallback && !quad && shader.translated().is_some_and(|t| t.replaced)) || shader.overhaul_stock(quad);
+            let stage_fallback = forms[k].fallback();
             let mut stage = Stage {
                 shader: shader.clone(),
                 gi: None,
@@ -1340,6 +1366,7 @@ impl HostPipeline {
                 heap_structures: !stage_fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
                 fallback: stage_fallback,
+                stock: forms[k].form == super::Form::Stock,
                 plan: Plan::of(translated),
                 promoted_cbvs: Vec::new(),
                 promoted_tables: Vec::new(),
@@ -1608,7 +1635,7 @@ impl HostPipeline {
                     && stage.translated().replaced
                     && crate::shader_replace::reads_triangles(&stage.shader.hash) =>
             {
-                let current = stage.shader.dxil_bytes_for(quad, fallback);
+                let current = stage.shader.dxil_bytes_of(forms[0].form);
                 let form = crate::rt::native::form(&stage.shader.hash, current.as_deref(), &mut params, &mut ranges);
                 stage.native = form.as_ref().map(|form| form.param);
                 form
@@ -1643,6 +1670,7 @@ impl HostPipeline {
                 return Self::build(shaders, g, quad, fallback || replace_retry);
             }
             Err(e) => {
+                stays(crate::amd_speed::overhaul_fallback::Site::RootSignature, &e);
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
                 return None;
             }
@@ -1666,9 +1694,10 @@ impl HostPipeline {
         let dxils: Vec<Option<Arc<[u8]>>> = stages
             .iter()
             .zip(&leans)
-            .map(|(&(s, _, quad), lean)| match lean {
+            .zip(&forms)
+            .map(|((&(s, _, _), lean), form)| match lean {
                 Some(lean) => Some(lean.dxil.clone()),
-                None => s.dxil_bytes_for(quad, fallback),
+                None => s.dxil_bytes_of(form.form),
             })
             .collect();
         if dxils.iter().any(Option::is_none) {
@@ -1815,6 +1844,7 @@ impl HostPipeline {
                     return Self::build(shaders, g, quad, fallback || replace_retry);
                 }
                 Err(e) => {
+                    stays(crate::amd_speed::overhaul_fallback::Site::Compute, &e);
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
                     return None;
@@ -1909,7 +1939,7 @@ impl HostPipeline {
                 // (2026-12-22: this tree's translator links its own stages alone.)
                 && chosen.iter().all(|t| t.lmb.is_none())
             {
-                linked::pair(&stages, dxil(0), dxils.get(1).and_then(Option::as_deref), fallback)
+                linked::pair(&stages, dxil(0), dxils.get(1).and_then(Option::as_deref), &chosen)
             } else {
                 None
             };
@@ -1955,6 +1985,7 @@ impl HostPipeline {
                     return Self::build(shaders, Some(g), quad, fallback || replace_retry);
                 }
                 Err(e) => {
+                    stays(crate::amd_speed::overhaul_fallback::Site::Mesh, &e);
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
                     host.log_messages();
                     return None;
@@ -2100,6 +2131,7 @@ impl HostPipeline {
                 return Self::build(shaders, Some(g), quad, fallback || replace_retry);
             }
             Fallback::Refused(e) => {
+                stays(crate::amd_speed::overhaul_fallback::Site::Graphics, &e);
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                 host.log_messages();
                 return None;

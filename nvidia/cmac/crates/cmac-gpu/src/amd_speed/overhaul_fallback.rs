@@ -12,6 +12,14 @@
 //!   `amd.overhaul_fallback`, a warning line and the meta `amd.overhaul_fallback` say which
 //!   program, where it was refused and the HRESULT. A pixel program's quad variant has no stock
 //!   twin made here: its pipeline stays refused, but the program is still named.
+//! - (Review fixes, 2026-12-27.) Each stage's form is taken once per pipeline making
+//!   (`pipeline::StageForm`), so a fallback on another thread never mixes the two forms in one
+//!   pipeline. The stock form has a slot of its own (`Shader::stock_translated`), as has its lean
+//!   form (`lean-stock`): what was made while armed never stands in for it. A replaced program's
+//!   own translation in the replacement fallback counts as overhauled. A stock form refused too
+//!   is said by [`stays_refused`]. Stages made here (a raw reflection sibling, the quad mask
+//!   stage) keep their own code and never fall back. Open: tuned, inline and p05-s3 twin
+//!   siblings still compare against the program's live translation (the overhauled one).
 //! - A lost card ([`note_removal`]): the programs still armed are named in the removal's lines.
 //!
 //! Nothing here does anything while nothing is armed.
@@ -48,9 +56,10 @@ fn program(hash: &str) -> u64 {
     u64::from_str_radix(hash, 16).unwrap_or(0)
 }
 
-/// Whether the program `hash` runs its overhauled translation now: armed, not fallen back.
-pub(crate) fn overhauled(hash: &str) -> bool {
-    oh::armed(program(hash))
+/// Whether the overhaul lists the program `hash` in this process (fixed for the process; whether
+/// it fell back since is [`fell_back`]). A pipeline stage reads both once (`Shader::stage_form`).
+pub(crate) fn listed(hash: &str) -> bool {
+    oh::listed(program(hash))
 }
 
 /// Whether the program `hash` fell back to stock in this run (its pipelines are made from the
@@ -110,6 +119,33 @@ pub(crate) fn refused<'a>(programs: impl IntoIterator<Item = &'a str>, site: Sit
         notes.push(note);
     }
     notes
+}
+
+/// The driver refused a pipeline made with the stock form of `programs` (each fell back from the
+/// overhaul before): the stock form is refused too, so the pipeline stays refused and its draws
+/// are dropped. One warning line and the meta `amd.overhaul_stays_refused` say so (review fix,
+/// 2026-12-27: event 933 said the pipeline was made again from stock, not that this worked).
+/// Nothing when `programs` is empty.
+pub(crate) fn stays_refused<'a>(programs: impl IntoIterator<Item = &'a str>, site: Site, hresult: i32) {
+    let programs: Vec<&str> = programs.into_iter().collect();
+    if let Some(text) = stays_refused_text(&programs, site, hresult) {
+        tracing::warn!(site = site.words(), "{text}");
+        super::meta("amd.overhaul_stays_refused", &text);
+    }
+}
+
+/// [`stays_refused`]'s words (pure); `None` with no program.
+pub fn stays_refused_text(programs: &[&str], site: Site, hresult: i32) -> Option<String> {
+    if programs.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "translator overhaul: the driver refused the {} made from the stock form of {} (HRESULT {:#010x}): it stays refused, \
+         its draws are dropped (not the overhaul's form)",
+        site.words(),
+        programs.join(", "),
+        hresult as u32
+    ))
 }
 
 /// Event 938's aux: the rung (bits 0-3) and an RDNA 3 card (bit 4). Pure.
@@ -198,9 +234,15 @@ mod tests {
     fn nothing_armed_falls_back_nothing() {
         // In this test process nothing is armed (no AMD host told, the switch unset).
         assert!(refused(["39f0e9aeb156a61c", "not a hash", ""], Site::Graphics, 0x8007_0057_u32 as i32).is_empty());
-        assert!(!overhauled("39f0e9aeb156a61c") && !fell_back("39f0e9aeb156a61c"));
+        assert!(!listed("39f0e9aeb156a61c") && !fell_back("39f0e9aeb156a61c"));
         let n = FallbackNote { program: 0x39f0_e9ae_b156_a61c, site: Site::Compute, fallen_back: 1, armed: 3, hresult: 0x8007_0057_u32 as i32 };
         assert_eq!(n.words(), [0x39f0_e9ae_b156_a61c, 1, 3, 0x8007_0057]);
         assert_eq!(Site::Compute as u16, 2);
+    }
+
+    #[test]
+    fn a_stock_form_refused_says_it_stays_refused_and_nothing_else_does() {
+        assert_eq!(stays_refused_text(&[], Site::Graphics, 1), None);
+        assert!(stays_refused_text(&["39f0e9aeb156a61c"], Site::Mesh, 1).is_some());
     }
 }
