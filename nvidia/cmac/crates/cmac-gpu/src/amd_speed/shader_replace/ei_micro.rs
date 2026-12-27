@@ -827,3 +827,266 @@ fn the_median_is_the_middle() {
     assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
     assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
 }
+
+// ---------------------------------------------------------------------------------------------
+// onewave-1 step 1 (the next plan's 3c, 2026-12-27): empty indirect dispatches, plain or skipped
+//
+// The reflection-resolve runs record many `ExecuteIndirect` dispatches whose record runs no group
+// (704 calls, 509 empty; li65: 157 empty calls in 32 us) [measured, RGP]. Is a call the card skips
+// cheaper than a plain empty one? 157 different compute pipelines, each bound and then one
+// `ExecuteIndirect` of a 0-group record, timed four ways (`--ignored`, by hand, as above):
+// - `plain`: the record as the title made it (0, 0, 0 groups);
+// - `predicated`: `SetPredication(pred, slot i, EQUAL_ZERO)` before each call, every word 0, so
+//   every call is skipped (step 2 would write one word a record);
+// - `zero-count`: the call with a count buffer of 0;
+// - `bind-only`: the pipeline bound, no call (the floor).
+// Lines: `ei empty: <way>: card C us/call (cpu P us/call)` and `ei empty verdict: ...`: step 2
+// (`onewave-1`) is built only if `predicated` or `zero-count` costs at most half of `plain`.
+
+/// Pipelines (one call each) in a timed section: li65's run.
+const EMPTY_PIPELINES: u32 = 157;
+/// Sections a timed repeat runs back to back (more card time for the timer).
+const EMPTY_LOOPS: u32 = 8;
+/// The step-2 gate: a skipped call at most this share of a plain one.
+const EMPTY_GATE: f64 = 0.5;
+
+/// One way to record the empty calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Empty {
+    Plain,
+    Predicated,
+    ZeroCount,
+    BindOnly,
+}
+
+impl Empty {
+    const ALL: [Empty; 4] = [Empty::Plain, Empty::Predicated, Empty::ZeroCount, Empty::BindOnly];
+
+    fn name(self) -> &'static str {
+        match self {
+            Empty::Plain => "plain",
+            Empty::Predicated => "predicated",
+            Empty::ZeroCount => "zero-count",
+            Empty::BindOnly => "bind-only",
+        }
+    }
+}
+
+/// One way's medians, per call, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EmptyRow {
+    way: Empty,
+    cpu: f64,
+    card: f64,
+}
+
+/// The best skipped way's card time over `plain`'s, and whether the step-2 gate opens.
+fn empty_gate(rows: &[EmptyRow]) -> (Option<f64>, bool) {
+    let card = |w: Empty| rows.iter().find(|r| r.way == w).map(|r| r.card);
+    let Some(plain) = card(Empty::Plain).filter(|&p| p > 0.0) else { return (None, false) };
+    let best = [Empty::Predicated, Empty::ZeroCount].into_iter().filter_map(card).reduce(f64::min);
+    let ratio = best.map(|b| b / plain);
+    (ratio, ratio.is_some_and(|r| r <= EMPTY_GATE))
+}
+
+fn empty_line(row: &EmptyRow) -> String {
+    format!("ei empty: {}: card {:.3} us/call (cpu {:.3} us/call)", row.way.name(), row.card, row.cpu)
+}
+
+fn empty_verdict(rows: &[EmptyRow]) -> String {
+    let (ratio, open) = empty_gate(rows);
+    format!(
+        "ei empty verdict: best skipped / plain {}; onewave-1 step 2 gate (<= {EMPTY_GATE}x) {}",
+        ratio.map_or_else(|| "-".to_owned(), |r| format!("{r:.2}x")),
+        if open { "open" } else { "closed" }
+    )
+}
+
+/// Each pipeline's program: distinct code (its own constant), one group of 64 that would write a
+/// word, which never runs (every record has 0 groups).
+fn empty_program(k: u32) -> String {
+    format!("RWByteAddressBuffer o : register(u0);\n[numthreads(64, 1, 1)]\nvoid cs(uint i : SV_DispatchThreadID) {{ o.Store(i * 4u, {k}u + i); }}\n")
+}
+
+struct EmptyBench {
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    ticks: f64,
+    root: ID3D12RootSignature,
+    psos: Vec<ID3D12PipelineState>,
+    sig: ID3D12CommandSignature,
+    /// 3 words of 0 a record (one record per pipeline).
+    args: ID3D12Resource,
+    /// A count of 0, and the predication words (0 each, 8 bytes a call).
+    zeros: ID3D12Resource,
+    out: ID3D12Resource,
+    queries: ID3D12QueryHeap,
+    stamps: ID3D12Resource,
+    fence: ID3D12Fence,
+    fenced: std::cell::Cell<u64>,
+}
+
+impl EmptyBench {
+    /// On the first AMD adapter; none (the test skips) elsewhere.
+    fn new() -> Option<EmptyBench> {
+        // SAFETY: plain DXGI enumeration; the adapters live through the loop.
+        let adapters: Vec<IDXGIAdapter1> = unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            (0..).map_while(|i| factory.EnumAdapters1(i).ok()).collect()
+        };
+        // SAFETY: a live adapter.
+        let vendors: Vec<u32> = adapters.iter().map(|a| unsafe { a.GetDesc1() }.map_or(0, |d| d.VendorId)).collect();
+        let Some(at) = pick(&vendors) else {
+            eprintln!("ei empty: skipped, no AMD adapter (vendors {vendors:x?})");
+            return None;
+        };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: a live adapter; the out pointer lives through the call.
+        if unsafe { D3D12CreateDevice(&adapters[at], D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("ei empty: skipped, no D3D12 device on the AMD adapter");
+            return None;
+        }
+        let d = device?;
+        // SAFETY: initialized descriptions throughout; every pointer lives through its call.
+        unsafe {
+            let queue: ID3D12CommandQueue =
+                d.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let ticks = queue.GetTimestampFrequency().ok()? as f64;
+            let root = root_signature(&d, &[crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)]);
+            let mut psos = Vec::new();
+            for k in 0..EMPTY_PIPELINES {
+                let cs = compile(&empty_program(k), "cs", "cs_6_5", k);
+                psos.push(
+                    d.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: code(&cs),
+                        ..Default::default()
+                    })
+                    .ok()?,
+                );
+            }
+            let dispatch = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, ..Default::default() };
+            let sig = signature(&d, 12, &[dispatch], None);
+            let args = upload(&d, &vec![0u32; 3 * EMPTY_PIPELINES as usize]);
+            let zeros = upload(&d, &vec![0u32; 2 * EMPTY_PIPELINES as usize + 2]);
+            let out = buffer(&d, 64 * 4, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            let mut queries: Option<ID3D12QueryHeap> = None;
+            d.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut queries).ok()?;
+            let stamps = buffer(&d, 16, D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST);
+            let fence: ID3D12Fence = d.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            Some(EmptyBench {
+                device: d,
+                queue,
+                ticks,
+                root,
+                psos,
+                sig,
+                args,
+                zeros,
+                out,
+                queries: queries?,
+                stamps,
+                fence,
+                fenced: std::cell::Cell::new(0),
+            })
+        }
+    }
+
+    /// One timed section of `way`: (cpu, card) per call in microseconds.
+    fn section(&self, way: Empty) -> (f64, f64) {
+        // SAFETY: an open list; every resource lives in `self` past the wait at the end.
+        unsafe {
+            let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            list.SetComputeRootSignature(&self.root);
+            list.SetComputeRootUnorderedAccessView(0, self.out.GetGPUVirtualAddress());
+            list.EndQuery(&self.queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            let started = std::time::Instant::now();
+            for _ in 0..EMPTY_LOOPS {
+                for (k, pso) in self.psos.iter().enumerate() {
+                    list.SetPipelineState(pso);
+                    let record = (k * 12) as u64;
+                    match way {
+                        Empty::Plain => list.ExecuteIndirect(&self.sig, 1, &self.args, record, None, 0),
+                        Empty::Predicated => {
+                            // (word pair k + 1: the count buffer's word 0 is never a predicate)
+                            list.SetPredication(&self.zeros, ((k + 1) * 8) as u64, D3D12_PREDICATION_OP_EQUAL_ZERO);
+                            list.ExecuteIndirect(&self.sig, 1, &self.args, record, None, 0);
+                        }
+                        Empty::ZeroCount => list.ExecuteIndirect(&self.sig, 1, &self.args, record, &self.zeros, 0),
+                        Empty::BindOnly => {}
+                    }
+                }
+            }
+            if way == Empty::Predicated {
+                list.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+            }
+            let calls = f64::from(EMPTY_PIPELINES * EMPTY_LOOPS);
+            let cpu = started.elapsed().as_secs_f64() * 1e6 / calls;
+            list.EndQuery(&self.queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            list.ResolveQueryData(&self.queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &self.stamps, 0);
+            list.Close().unwrap();
+            self.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let n = self.fenced.get() + 1;
+            self.fenced.set(n);
+            self.queue.Signal(&self.fence, n).unwrap();
+            let event = CreateEventW(None, false, false, None).unwrap();
+            self.fence.SetEventOnCompletion(n, event).unwrap();
+            assert_eq!(WaitForSingleObject(event, 10_000), WAIT_OBJECT_0, "the section did not finish");
+            CloseHandle(event).unwrap();
+            let mut mapped = std::ptr::null_mut();
+            self.stamps.Map(0, None, Some(&mut mapped)).unwrap();
+            let t = std::slice::from_raw_parts(mapped.cast::<u64>(), 2).to_vec();
+            self.stamps.Unmap(0, None);
+            (cpu, t[1].saturating_sub(t[0]) as f64 * 1e6 / self.ticks / calls)
+        }
+    }
+}
+
+/// Every way, [`REPS`] times each after one warm-up; medians.
+fn measure_empty(bench: &EmptyBench) -> Vec<EmptyRow> {
+    Empty::ALL
+        .into_iter()
+        .map(|way| {
+            let _warm = bench.section(way);
+            let (mut cpu, mut card) = (Vec::new(), Vec::new());
+            for _ in 0..REPS {
+                let (c, k) = bench.section(way);
+                cpu.push(c);
+                card.push(k);
+            }
+            EmptyRow { way, cpu: median(&mut cpu), card: median(&mut card) }
+        })
+        .collect()
+}
+
+/// onewave-1 step 1 itself (uses the card: by hand, see above).
+#[test]
+#[ignore = "uses an AMD card (onewave-1 step 1): run by hand on a quiet PC, no flight up"]
+fn ei_empty_rdna3() {
+    let Some(bench) = EmptyBench::new() else { return };
+    let rows = measure_empty(&bench);
+    for row in &rows {
+        println!("{}", empty_line(row));
+    }
+    println!("{}", empty_verdict(&rows));
+}
+
+#[test]
+fn the_empty_gate_takes_the_best_skipped_way_at_half_or_less() {
+    let row = |way, card| EmptyRow { way, cpu: 0.0, card };
+    let rows = [row(Empty::Plain, 0.20), row(Empty::Predicated, 0.12), row(Empty::ZeroCount, 0.09), row(Empty::BindOnly, 0.05)];
+    let (r, open) = empty_gate(&rows);
+    assert!(open && (r.unwrap() - 0.45).abs() < 1e-9);
+    let rows = [row(Empty::Plain, 0.20), row(Empty::Predicated, 0.15), row(Empty::ZeroCount, 0.11)];
+    assert!(!empty_gate(&rows).1, "0.55x: closed");
+    assert!(empty_verdict(&rows).ends_with("closed"));
+    // No plain time (or 0): no ratio, closed.
+    assert_eq!(empty_gate(&[row(Empty::Predicated, 0.1)]), (None, false));
+    assert_eq!(empty_gate(&[row(Empty::Plain, 0.0), row(Empty::ZeroCount, 0.0)]), (None, false));
+    assert!(empty_line(&rows[0]).starts_with("ei empty: plain: card 0.200 us/call"));
+    // Every program differs (a pipeline change per call), and there is a predicate word a call
+    // past the count's word.
+    assert_ne!(empty_program(0), empty_program(1));
+    assert_eq!(Empty::ALL.len(), 4);
+}
