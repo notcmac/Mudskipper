@@ -18090,9 +18090,7 @@ impl HostList {
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
         crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
         // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: a reopened list has recorded no global.)
-        if crate::amd_speed::barrier_tally::close_fail::on() {
-            self.close_globals.clear();
-        }
+        self.close_globals.clear(crate::amd_speed::barrier_tally::close_fail::on());
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }

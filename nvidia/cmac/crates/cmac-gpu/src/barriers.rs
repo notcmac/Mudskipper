@@ -2404,11 +2404,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             let widened = widen_uav_after(&mut read.kept);
             crate::barriercut::note_uav_after(widened, read.kept.len());
         }
-        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: the globals as the host is given them,
-        // kept for a Close that fails; off, one load.)
-        if crate::amd_speed::barrier_tally::close_fail::on() {
-            list.close_globals().note(&read.kept, &read.kept_twin);
-        }
+        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: the globals and texture barriers as the
+        // host is given them, kept for a Close that fails; off, one load and nothing kept.)
+        list.close_globals().note(crate::amd_speed::barrier_tally::close_fail::on(), &read.kept, &read.kept_twin, &read.textures);
         // 2026-12-22, `CMAC_CARRIERS` (`crate::host::carrying`). Such a call is recorded at once,
         // as it would be with its entry that waits for nothing (`held`'s `alone`).
         let hold = if list.follows_another() && read.wait_for_carried(list) { held::Hold::No } else { hold };
@@ -4424,6 +4422,35 @@ mod tests {
         let (mut k, mut m) = (vec![twin, split, FULL], vec![true, true, false]);
         assert!(full_beside_splits_marked(&mut k, &mut m));
         assert_eq!((k, m), (vec![FULL, split], vec![false, true]));
+    }
+
+    /// np-narrow review finding 5: end to end through [`Read::host_access`] then
+    /// [`Read::coalesce_globals`] (the merge on, its default, or off: both keep the marks with their
+    /// entries), the narrowed twin global keeps its mark and stays apart from a global of the same
+    /// syncs from elsewhere; a second twin global of the same entry fields joins it.
+    #[test]
+    fn marks_stay_with_their_entries_from_host_access_through_coalesce() {
+        let copies = ACCESS_COPY_SOURCE | ACCESS_COPY_DEST;
+        let shaders = ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE;
+        let twin_entry = Global { sync: [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS] };
+        let narrowed_sync = [SYNC_PIXEL_SHADING | SYNC_COPY, SYNC_COMPUTE_SHADING | SYNC_COPY];
+        let other = Global { sync: narrowed_sync, access: [ACCESS_CONSTANT_BUFFER, ACCESS_CONSTANT_BUFFER] };
+        let mut r = Read { narrow: true, ..Default::default() };
+        for (g, twin) in [(twin_entry, true), (other, false), (twin_entry, true)] {
+            let at = r.kept.len();
+            r.take(g);
+            if twin && r.kept.len() > at {
+                r.kept_twin[at] = true;
+            }
+        }
+        r.host_access();
+        assert_eq!(r.kept_twin, vec![true, false, true]);
+        r.coalesce_globals();
+        assert_eq!(r.kept.len(), r.kept_twin.len());
+        let narrowed = Global { sync: narrowed_sync, access: [shaders | copies, shaders | copies] };
+        let mut got: Vec<(Global, bool)> = r.kept.iter().copied().zip(r.kept_twin.iter().copied()).collect();
+        got.sort_by_key(|(_, t)| *t);
+        assert_eq!(got, vec![(other, false), (narrowed, true)]);
     }
 
     #[test]

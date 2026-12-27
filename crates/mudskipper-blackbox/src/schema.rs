@@ -5024,10 +5024,11 @@ event_kinds! {
     /// Speed plan registry spare 759 for barrier-tally np-narrow (`cmac-gpu`'s
     /// `amd_speed::barrier_tally::close_fail`): a host list whose Close failed, on any card (logging
     /// only; the run ends there as before). The lists that did not close so far, the HRESULT Close
-    /// answered, the title globals the list recorded since it opened, `pack_u32x2(globals listed, of
-    /// them narrowed twins)`; `aux` 1 while the list keeps its last 16 globals
-    /// (`CMAC_AMD_TWIN_GLOBAL_NARROW` on, AMD only), else 0. The note lists their fields.
-    ListsNotClosed = 759, "lists_not_closed", ["lists", "hresult", "globals_seen", "listed_narrowed"];
+    /// answered, `pack_u32x2(title globals, title texture barriers)` the list recorded since it
+    /// opened, `pack_u32x2(globals listed, of them narrowed twins)`; `aux` 1 while the list keeps
+    /// its last 16 globals and 16 texture barriers (`CMAC_AMD_TWIN_GLOBAL_NARROW` on, AMD only),
+    /// else 0. The note lists their fields.
+    ListsNotClosed = 759, "lists_not_closed", ["lists", "hresult", "seen_globals_textures", "listed_narrowed"];
     /// Speed plan pieces-host sc-barriers-08 (W0 counters): a hitch frame's prep places sweep split
     /// into sub-steps. `aux` the sub-steps with time; `pack_u32x2(frame µs, the sweep's µs)`,
     /// `(sub-steps' µs, once-a-second bodies)`; the two heaviest as `pack_u32x2(step, µs)` (step

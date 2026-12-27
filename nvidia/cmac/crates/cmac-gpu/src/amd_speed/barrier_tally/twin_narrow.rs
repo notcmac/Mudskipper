@@ -19,7 +19,9 @@
 //! when every sync bit on both sides is one the narrowed accesses pair with ([`SYNC_PAIRED`]:
 //! the shader stages with UNORDERED_ACCESS and SHADER_RESOURCE, COPY with COPY_SOURCE and
 //! COPY_DEST, ALL with any). A side with any other bit (DEPTH_STENCIL, RENDER_TARGET, RESOLVE,
-//! INDEX_INPUT, EXECUTE_INDIRECT, ...) keeps today's COMMON access, so no sync bit is ever
+//! INDEX_INPUT, EXECUTE_INDIRECT, ..., and DRAW, the aggregate that covers INDEX_INPUT,
+//! DEPTH_STENCIL and RENDER_TARGET too, as `crate::barriers` `expand_sync` has it: np-narrow
+//! review, 2026-12-27) keeps today's COMMON access, so no sync bit is ever
 //! dropped and the ordering stays the title's. Before, such a side got copy-only access beside a
 //! sync naming depth or target stages (candidate A of the round 2 brief, item 2; which field
 //! D3D12 refused is not known yet [estimate]). `crate::barriers` also carries a twin mark on each
@@ -55,9 +57,11 @@ const SYNC_NONE: u32 = 0;
 const SYNC_ALL: u32 = 0x1;
 const SYNC_COPY: u32 = 0x200;
 const SYNC_SPLIT: u32 = 0x8000_0000;
-/// DRAW, VERTEX_SHADING, PIXEL_SHADING, COMPUTE_SHADING, RAYTRACING, ALL_SHADING,
-/// NON_PIXEL_SHADING: the syncs a shader's unordered access and reads are compatible with.
-const SYNC_SHADING: u32 = 0x2 | 0x8 | 0x10 | 0x80 | 0x100 | 0x1000 | 0x2000;
+/// VERTEX_SHADING, PIXEL_SHADING, COMPUTE_SHADING, RAYTRACING, ALL_SHADING, NON_PIXEL_SHADING:
+/// the syncs a shader's unordered access and reads are compatible with. Not DRAW (0x2): it also
+/// stands for INDEX_INPUT, DEPTH_STENCIL and RENDER_TARGET (the review of np-narrow, 2026-12-27),
+/// the depth and target stages a narrowed side must not name.
+const SYNC_SHADING: u32 = 0x8 | 0x10 | 0x80 | 0x100 | 0x1000 | 0x2000;
 const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
 const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 const ACCESS_COPY_DEST: u32 = 0x400;
@@ -169,14 +173,15 @@ mod tests {
         assert_eq!(SYNC_ALL, D3D12_BARRIER_SYNC_ALL.0 as u32);
         assert_eq!(SYNC_COPY, D3D12_BARRIER_SYNC_COPY.0 as u32);
         assert_eq!(SYNC_SPLIT, D3D12_BARRIER_SYNC_SPLIT.0 as u32);
-        let shading = D3D12_BARRIER_SYNC_DRAW.0
-            | D3D12_BARRIER_SYNC_VERTEX_SHADING.0
+        let shading = D3D12_BARRIER_SYNC_VERTEX_SHADING.0
             | D3D12_BARRIER_SYNC_PIXEL_SHADING.0
             | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
             | D3D12_BARRIER_SYNC_RAYTRACING.0
             | D3D12_BARRIER_SYNC_ALL_SHADING.0
             | D3D12_BARRIER_SYNC_NON_PIXEL_SHADING.0;
         assert_eq!(SYNC_SHADING, shading as u32);
+        // DRAW (the aggregate with the depth and target stages) is not a shading sync here.
+        assert_eq!(SYNC_PAIRED & D3D12_BARRIER_SYNC_DRAW.0 as u32, 0);
         assert_eq!(ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 as u32);
         assert_eq!(ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0 as u32);
         assert_eq!(ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_DEST.0 as u32);
@@ -185,13 +190,26 @@ mod tests {
 
     /// D3D12's pairing of one sync bit with the accesses `narrow` names: ALL with any, a shader
     /// stage with UNORDERED_ACCESS or SHADER_RESOURCE, COPY with COPY_SOURCE or COPY_DEST; any other
-    /// bit with none of them.
+    /// bit with none of them (DRAW among them: it stands for INDEX_INPUT, DEPTH_STENCIL and
+    /// RENDER_TARGET too, which pair with none). Written from D3D12's values, not from
+    /// [`SYNC_SHADING`], so it checks that constant (np-narrow review, 2026-12-27).
     fn pairs_with(sync_bit: u32) -> u32 {
-        match sync_bit {
-            SYNC_ALL => u32::MAX,
-            b if b & SYNC_SHADING != 0 => ACCESS_SHADERS,
-            SYNC_COPY => ACCESS_COPIES,
-            _ => 0,
+        let shader_stages = [
+            D3D12_BARRIER_SYNC_VERTEX_SHADING,
+            D3D12_BARRIER_SYNC_PIXEL_SHADING,
+            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_SYNC_RAYTRACING,
+            D3D12_BARRIER_SYNC_ALL_SHADING,
+            D3D12_BARRIER_SYNC_NON_PIXEL_SHADING,
+        ];
+        if sync_bit == D3D12_BARRIER_SYNC_ALL.0 as u32 {
+            u32::MAX
+        } else if shader_stages.iter().any(|s| s.0 as u32 == sync_bit) {
+            (D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0) as u32
+        } else if sync_bit == D3D12_BARRIER_SYNC_COPY.0 as u32 {
+            (D3D12_BARRIER_ACCESS_COPY_SOURCE.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0) as u32
+        } else {
+            0
         }
     }
 
@@ -231,7 +249,14 @@ mod tests {
     #[test]
     fn a_sync_bit_outside_the_pairs_is_not_narrowed() {
         let compute = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 as u32;
+        // Review finding 2: DRAW covers the depth and target stages, so it is outside too.
+        let draw = D3D12_BARRIER_SYNC_DRAW.0 as u32;
+        assert_eq!(narrow([draw, compute]), None);
+        assert_eq!(narrow([compute, draw]), None);
+        assert_eq!(narrow([draw | D3D12_BARRIER_SYNC_PIXEL_SHADING.0 as u32, SYNC_COPY]), None);
+        assert!(outside([draw, compute]) && outside([compute, draw]));
         let named = [
+            D3D12_BARRIER_SYNC_DRAW.0,
             D3D12_BARRIER_SYNC_INDEX_INPUT.0,
             D3D12_BARRIER_SYNC_DEPTH_STENCIL.0,
             D3D12_BARRIER_SYNC_RENDER_TARGET.0,
