@@ -1804,6 +1804,13 @@ fn dwm_text() -> String {
     if seen { "dwm.exe running".to_owned() } else { "not seen".to_owned() }
 }
 
+/// 2026-12-27 (the next plan's risk-10 and lows-4): the driver stamp an offline verdict carries,
+/// the same card and words as the black box header's `gpu` and `driver` (`pc`), asked without a
+/// device: `<card>, driver <version>`, or `unknown`.
+pub fn driver_stamp() -> String {
+    card().map_or_else(|| "unknown".to_owned(), |(name, _, driver)| format!("{name}, driver {driver}"))
+}
+
 /// The card of the most memory, asked without a device: name, bytes of its
 /// own memory, the user-mode driver's version.
 fn card() -> Option<(String, u64, String)> {

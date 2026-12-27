@@ -136,6 +136,23 @@ impl<'a> Compare<'a> {
         self.matched.line()
     }
 
+    /// 2026-12-27 (the next plan's risk-10): the two runs' drivers differ (both recorded). The
+    /// numbers are still shown and judged; the line says a driver change alone can move them.
+    pub fn drivers_differ(&self) -> bool {
+        matches!((self.a.driver(), self.b.driver()), (Some(a), Some(b)) if a != b)
+    }
+
+    /// [`Self::drivers_differ`]'s line, if they do.
+    pub fn drivers_line(&self) -> Option<String> {
+        self.drivers_differ().then(|| {
+            format!(
+                "The card drivers differ: {} in A, {} in B (a driver change alone can move these numbers; fly the base again on B's driver)",
+                self.a.driver_text(),
+                self.b.driver_text()
+            )
+        })
+    }
+
     /// Each run's scene, a line each.
     fn scenes(&self) -> [String; 2] {
         [self.a, self.b].map(|r| if r.scene.known() { r.scene.text() } else { "not recorded".to_owned() })
@@ -161,9 +178,10 @@ impl<'a> Compare<'a> {
         for (tag, r) in [("A", a), ("B", b)] {
             let _ = write!(
                 o,
-                "<div class=\"sub\"><b>{tag}</b> <span class=\"mono\">{}</span> · build <span class=\"mono\">{}</span> · started {} · {} · {} frames · switches: <span class=\"mono\">{}</span></div>",
+                "<div class=\"sub\"><b>{tag}</b> <span class=\"mono\">{}</span> · build <span class=\"mono\">{}</span> · driver <span class=\"mono\">{}</span> · started {} · {} · {} frames · switches: <span class=\"mono\">{}</span></div>",
                 esc(&r.session),
                 esc(&r.build),
+                esc(r.driver_text()),
                 utc(r.started_unix_ms),
                 clock(r.summary.seconds),
                 r.summary.frames,
@@ -178,6 +196,9 @@ impl<'a> Compare<'a> {
         );
         for (tag, scene) in ["A", "B"].iter().zip(self.scenes()) {
             let _ = write!(o, "<div class=\"sub\"><b>{tag} scene:</b> {}</div>", esc(&scene));
+        }
+        if let Some(line) = self.drivers_line() {
+            let _ = write!(o, "<div class=\"down\"><b>{}</b></div>", esc(&line));
         }
         // Switches that differ.
         let diff = switch_diff(a, b);
@@ -244,9 +265,23 @@ impl<'a> Compare<'a> {
     /// The markdown table.
     pub fn md(&self) -> String {
         let mut o = String::new();
-        let _ = writeln!(o, "# Black box comparison\n\n- A: {} (build {}, {})\n- B: {} (build {}, {})\n", self.a.session, self.a.build, clock(self.a.summary.seconds), self.b.session, self.b.build, clock(self.b.summary.seconds));
+        let _ = writeln!(
+            o,
+            "# Black box comparison\n\n- A: {} (build {}, driver {}, {})\n- B: {} (build {}, driver {}, {})\n",
+            self.a.session,
+            self.a.build,
+            self.a.driver_text(),
+            clock(self.a.summary.seconds),
+            self.b.session,
+            self.b.build,
+            self.b.driver_text(),
+            clock(self.b.summary.seconds)
+        );
         let [sa, sb] = self.scenes();
         let _ = writeln!(o, "**{}**\n\n- A scene: {sa}\n- B scene: {sb}\n", self.comparable_line());
+        if let Some(line) = self.drivers_line() {
+            let _ = writeln!(o, "**{}**\n", cell(&line));
+        }
         let diff = switch_diff(self.a, self.b);
         if !diff.is_empty() {
             let list: Vec<String> = diff.iter().map(|(k, a, b)| format!("{k}: {a} → {b}")).collect();
@@ -279,6 +314,7 @@ impl<'a> Compare<'a> {
             J::obj([
                 ("session", J::s(&r.session)),
                 ("build", J::s(&r.build)),
+                ("driver", r.driver().map_or(J::Null, J::s)),
                 ("summary", json::summary(r)),
                 ("scene", json::scene(&r.scene)),
                 ("ab", r.ab.as_ref().map_or(J::Null, super::ab::json)),
@@ -288,6 +324,7 @@ impl<'a> Compare<'a> {
             ("a", side(self.a)),
             ("b", side(self.b)),
             ("comparable", J::Bool(self.matched.comparable())),
+            ("drivers_differ", J::Bool(self.drivers_differ())),
             ("not_comparable_because", J::A(self.matched.reasons.iter().map(J::s).collect())),
             ("not_checked", J::A(self.matched.unchecked.iter().map(J::s).collect())),
             (
