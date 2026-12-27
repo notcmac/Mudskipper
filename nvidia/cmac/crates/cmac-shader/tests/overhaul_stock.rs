@@ -188,9 +188,10 @@ fn run_as(run: &str) {
 }
 
 /// The next plan's lows-8 (2026-12-27): `overhaul_stock/release.in` pins what moves the AMD default
-/// keys, one line per release; its last line is today's default move, each release appears once,
-/// and a move (not `none`) is pinned under the release being made (the repository's version, when
-/// this tree has the launcher's `Cargo.toml` above it).
+/// keys, one line per release; its last line is today's default move, releases ascend (each once),
+/// the first shipped line stays as it is, and a move (not `none`) is pinned under a release not
+/// below the repository's version (the last shipped one until the bump; when this tree has the
+/// launcher's `Cargo.toml` above it), so a new move gets a new line ([`pin_fault`]).
 #[test]
 fn the_amd_default_keys_move_once_per_release() {
     let pin = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/overhaul_stock/release.in")).unwrap();
@@ -203,22 +204,81 @@ fn the_amd_default_keys_move_once_per_release() {
             (w.next().unwrap().to_owned(), w.next().expect("a release and its move").to_owned())
         })
         .collect();
-    let (release, pinned) = rows.last().expect("a release line");
-    let mut releases: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    releases.sort_unstable();
-    releases.dedup();
-    assert_eq!(releases.len(), rows.len(), "a release moves the AMD default keys once: one line each");
-    let now = overhaul::default_move().map_or_else(|| "none".to_owned(), |d| d.iter().map(|b| format!("{b:02x}")).collect());
-    assert_eq!(
-        &now, pinned,
-        "the AMD default overhaul keys moved: ship this release's rungs together and pin the move once (release.in)"
-    );
-    // A move is pinned under the release that ships it.
+    let now = emit::amd_speed::overhaul_pin::default_move().map_or_else(|| "none".to_owned(), |d| d.iter().map(|b| format!("{b:02x}")).collect());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../Cargo.toml");
-    if pinned != "none"
-        && let Ok(text) = std::fs::read_to_string(root)
-        && let Some(v) = text.lines().find_map(|l| l.trim().strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
-    {
-        assert_eq!(release, v, "a move is pinned under the release being made");
+    let shipped = std::fs::read_to_string(root)
+        .ok()
+        .and_then(|text| text.lines().find_map(|l| l.trim().strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')).map(str::to_owned)));
+    assert_eq!(pin_fault(&rows, &now, shipped.as_deref()), None, "release.in");
+}
+
+/// The release the pin started at (shipped with nothing armed by default): its line stays as it is.
+const FIRST_PIN: (&str, &str) = ("2.2.4", "none");
+
+/// What is wrong with `release.in`'s rows.
+#[derive(Debug, PartialEq, Eq)]
+enum PinFault {
+    /// No release line.
+    Empty,
+    /// A release that is not `major.minor.patch`.
+    Unread,
+    /// The first line is not [`FIRST_PIN`] (a shipped release's line was edited).
+    FirstEdited,
+    /// A release not above every line before it (each release once, in order).
+    NotAscending,
+    /// The default move is not the last line's: ship this release's rungs together and pin the move
+    /// once, under the release being made.
+    Moved,
+    /// A move pinned under a release below the repository's version (one already shipped).
+    UnderShipped,
+}
+
+fn release_of(s: &str) -> Option<[u32; 3]> {
+    let mut w = s.split('.').map(|p| p.parse::<u32>().ok());
+    let v = [w.next()??, w.next()??, w.next()??];
+    w.next().is_none().then_some(v)
+}
+
+/// Checks `rows` (release, move) against the move today (`now`) and the repository's version
+/// (`version`, `None` outside the launcher's tree; it is the last shipped release until the bump,
+/// so a move may sit under it or the next one). Pure.
+fn pin_fault(rows: &[(String, String)], now: &str, version: Option<&str>) -> Option<PinFault> {
+    let Some(last) = rows.last() else { return Some(PinFault::Empty) };
+    let releases: Option<Vec<[u32; 3]>> = rows.iter().map(|r| release_of(&r.0)).collect();
+    let Some(releases) = releases else { return Some(PinFault::Unread) };
+    if (rows[0].0.as_str(), rows[0].1.as_str()) != FIRST_PIN {
+        return Some(PinFault::FirstEdited);
     }
+    if releases.windows(2).any(|w| w[0] >= w[1]) {
+        return Some(PinFault::NotAscending);
+    }
+    if last.1 != now {
+        return Some(PinFault::Moved);
+    }
+    if last.1 != "none"
+        && let Some(v) = version.and_then(release_of)
+        && releases[releases.len() - 1] < v
+    {
+        return Some(PinFault::UnderShipped);
+    }
+    None
+}
+
+#[test]
+fn release_pin_faults() {
+    let rows = |r: &[(&str, &str)]| r.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect::<Vec<_>>();
+    let today = rows(&[("2.2.4", "none")]);
+    assert_eq!(pin_fault(&today, "none", Some("2.2.4")), None);
+    assert_eq!(pin_fault(&[], "none", None), Some(PinFault::Empty));
+    // A move made before the bump: pinned under the next release, not the shipped one.
+    let next = rows(&[("2.2.4", "none"), ("2.2.5", "ab")]);
+    assert_eq!(pin_fault(&next, "ab", Some("2.2.4")), None, "before the version bump");
+    assert_eq!(pin_fault(&next, "ab", Some("2.2.5")), None, "after the version bump");
+    assert_eq!(pin_fault(&next, "ab", Some("2.2.6")), Some(PinFault::UnderShipped));
+    assert_eq!(pin_fault(&rows(&[("2.2.4", "ab")]), "ab", Some("2.2.4")), Some(PinFault::FirstEdited), "the shipped line rewritten");
+    assert_eq!(pin_fault(&next, "cd", Some("2.2.4")), Some(PinFault::Moved));
+    assert_eq!(pin_fault(&today, "ab", Some("2.2.4")), Some(PinFault::Moved));
+    assert_eq!(pin_fault(&rows(&[("2.2.4", "none"), ("2.2.4", "ab")]), "ab", None), Some(PinFault::NotAscending));
+    assert_eq!(pin_fault(&rows(&[("2.2.4", "none"), ("2.2.10", "ab"), ("2.2.9", "cd")]), "cd", None), Some(PinFault::NotAscending));
+    assert_eq!(pin_fault(&rows(&[("2.2.4", "none"), ("2.2", "ab")]), "ab", None), Some(PinFault::Unread));
 }

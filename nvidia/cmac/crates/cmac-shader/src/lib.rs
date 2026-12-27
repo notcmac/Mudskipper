@@ -315,6 +315,9 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
         // programs it arms with this file's code itself.)
         include_str!("emit/amd_speed/overhaul.rs"),
+        // (2026-12-27, the next plan's lows-8: the default move's pin, no translation; kept out
+        // of the overhaul's code so it moves no armed program's key.)
+        include_str!("emit/amd_speed/overhaul_pin.rs"),
         // (2026-12-27, the next plan's nvref-5 and uniform-3: the lowering diagnostics, offline
         // only and in no key; their hooks lie in `diag` regions.)
         include_str!("emit/amd_speed/lower_diag.rs"),
