@@ -19,8 +19,14 @@ py -I overhaul_harness.py rung   --changed <C> --target <hash> --opdiff <opdiff.
   `--jobs 1`, byte for byte, tuned siblings included) and G2 (the changed set C).
 - A contract is JSON: `{"name": "...", "classes": "float,math,wave,mem,sync", "allow": ["WaveReadLaneFirst"],
   "verdicts": ["IDENTICAL"], "expect": ["<hash>", ...], "args": []}`.
+- G0 judges the stock outputs alone (plain and `pixel.quad`, the plan's 24,063): hand
+  replacements, tuned siblings and lean forms are counted apart (`set_aside`), as are empty
+  reference files (`empty_in_ref`); `stock_in_ref` is the count to set against 24,063.
 - `sweep` reads `cmac translate --pipelines --pipeline-report`: a refused pipeline, a start with no
-  end (a hang) or the timeout fails the gate.
+  end (a hang) or the timeout fails the gate. `CMAC_AMD_OVERHAUL` is always removed from the
+  caller's environment (so the switch-off baseline sweep is off), as is each `--off-key`;
+  `sweep.json` records the programs swept (`swept`) and the switch's effective value, and `rung`
+  passes G6 only for swept programs.
 - `rung` writes `rung1.txt` .. `rung4.txt` (for `CMAC_AMD_OVERHAUL=@<file>`) and `rung4.rs`.
 
 Outputs hold game-derived shader bytes: keep `--out` outside the repository and delete it after

@@ -32,6 +32,13 @@ class NameTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.env_pairs(["NOEQUALS"])
 
+    def test_the_overhaul_switch_never_leaks_from_the_callers_environment(self):
+        base = {"PATH": "x", "CMAC_AMD_OVERHAUL": A, "CMAC_OTHER": "1"}
+        # (The baseline sweep: no --on, the caller's switch still set.)
+        self.assertEqual(h.arm_env(base, {}, False), {"PATH": "x", "CMAC_OTHER": "1"})
+        self.assertEqual(h.arm_env(base, {}, False, ["CMAC_OTHER"]), {"PATH": "x"})
+        self.assertEqual(h.arm_env(base, {"CMAC_OTHER": "2"}, True), {"PATH": "x", "CMAC_OTHER": "2"})
+
 
 class CompareTests(unittest.TestCase):
     def rows(self, a, b):
@@ -58,6 +65,20 @@ class CompareTests(unittest.TestCase):
         g = h.g0_verdict(self.rows(run, ref))
         self.assertEqual((g["pass"], g["same"], g["not_in_ref"]), (True, 1, 1))
         self.assertFalse(h.g0_verdict(self.rows(run, {A + ".compute.dxil": 9}))["pass"])
+
+    def test_g0_judges_the_stock_outputs_alone(self):
+        sizes = {"r": 5, "e": 0}
+        ref = {A + ".compute.dxil": "r", C + ".pixel.quad.dxil": "r", B + ".pixel.dxil": "e",
+               A + ".compute.replaced.dxil": "r", C + ".pixel.lean.dxil": "r", C + ".pixel.lean-quad.dxil": "r"}
+        run = {A + ".compute.dxil": "r", C + ".pixel.quad.dxil": "r", B + ".pixel.dxil": "r",
+               A + ".compute.tuned-00c00000.dxil": "r"}
+        keep_run, keep_ref, counts = h.g0_maps(run, ref, sizes.get)
+        self.assertEqual(sorted(keep_ref), [A + ".compute.dxil", C + ".pixel.quad.dxil"])
+        self.assertEqual(sorted(keep_run), sorted(keep_ref))
+        self.assertEqual((counts["empty_in_ref"], counts["stock_in_ref"]), (1, 2))
+        self.assertEqual(counts["set_aside"], {"ref replaced": 1, "ref other": 2, "run tuned": 1})
+        g = h.g0_verdict(self.rows(keep_run, keep_ref), counts)
+        self.assertEqual((g["pass"], g["same"], g["missing_from_run"], g["stock_in_ref"]), (True, 2, 0, 2))
         self.assertFalse(h.g0_verdict(self.rows(run, dict(ref, **{B + ".pixel.dxil": 1})))["pass"])
 
     def test_g2_compares_c_with_the_prediction(self):
@@ -134,6 +155,12 @@ class RungTests(unittest.TestCase):
         r = h.rungs(A, [A], {A}, None, {A}, {A}, hot=[A], refs=[{A}])
         self.assertEqual(r["3"], [], "rung 3 needs the RGA gate run")
         self.assertEqual(h.rungs(A, [A], {A}, ({A}, set()), {A}, {A}, hot=[A], refs=[])["4"], [], "no reference save: no rung 4")
+
+    def test_g6_passes_only_programs_the_sweep_covered(self):
+        s = {"swept": [A, B], "refused_list": [[B, "graphics", "x"]], "open_list": [], "timed_out": False}
+        self.assertEqual(h.g6_passed(s), {A})
+        self.assertEqual(h.g6_passed({"refused_list": [], "open_list": []}), set(), "no swept list: nothing passes")
+        self.assertEqual(h.g6_passed(dict(s, timed_out=True)), set())
 
     def test_the_rust_table(self):
         self.assertEqual(h.rust_table([A]), "pub const DEFAULT_ARMED: &[u64] = &[\n    0x%s,\n];\n" % A)

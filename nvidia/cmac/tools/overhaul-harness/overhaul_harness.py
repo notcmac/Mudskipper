@@ -102,9 +102,12 @@ def env_pairs(pairs):
     return out
 
 
-def arm_env(base, on, armed):
-    """The environment of an arm: the base without the change's keys, and with them when armed."""
-    env = {k: v for k, v in base.items() if k not in on}
+def arm_env(base, on, armed, off_keys=()):
+    """The environment of an arm: the base without the change's keys, the overhaul's switch
+    (SWITCH: a value left in the caller's environment never arms an arm by accident) and
+    `off_keys`, and with the change's keys when armed."""
+    drop = set(on) | {SWITCH} | set(off_keys)
+    env = {k: v for k, v in base.items() if k not in drop}
     if armed:
         env.update(on)
     return env
@@ -169,15 +172,41 @@ def identical(summary):
     return set(summary["verdicts"]) <= {"same"}
 
 
-def g0_verdict(rows):
+G0_KINDS = ("plain", "quad")
+
+
+def g0_maps(run, ref, size):
+    """The files G0 judges (PLAN.md 4b, F16: the stock outputs, plain and `pixel.quad`): both maps
+    cut to those kinds, and the reference's empty files left out (`size(path)` 0). Also the counts
+    set aside: every other kind (hand replacements, tuned siblings, lean forms a play save holds)
+    by kind and side, and the empty reference files. Pure but for `size`."""
+    def kind(n):
+        return parse_name(n)[2]
+
+    set_aside = {}
+    for side, m in (("run", run), ("ref", ref)):
+        for n in m:
+            if kind(n) not in G0_KINDS:
+                k = "%s %s" % (side, kind(n))
+                set_aside[k] = set_aside.get(k, 0) + 1
+    empty = sorted(n for n, p in ref.items() if kind(n) in G0_KINDS and size(p) == 0)
+    keep_ref = {n: p for n, p in ref.items() if kind(n) in G0_KINDS and n not in empty}
+    keep_run = {n: p for n, p in run.items() if kind(n) in G0_KINDS and n not in empty}
+    return keep_run, keep_ref, {"set_aside": set_aside, "empty_in_ref": len(empty), "stock_in_ref": len(keep_ref)}
+
+
+def g0_verdict(rows, counts=None):
     """G0 against the reference save: every reference file the run made is the same, and none is
     missing; files the reference does not hold (quads the game never drew, tuned siblings) are
-    counted, not failed. Rows are (run=a, ref=b)."""
+    counted, not failed. Rows are (run=a, ref=b), cut by `g0_maps` (whose `counts` are carried:
+    `stock_in_ref` is the count to set against the plan's 24,063)."""
     differ = sum(1 for r in rows if r[4] == "changed")
     missing = sum(1 for r in rows if r[4] == "only_b")
     extra = sum(1 for r in rows if r[4] == "only_a")
     same = sum(1 for r in rows if r[4] == "same")
-    return {"pass": differ == 0 and missing == 0, "same": same, "differ": differ, "missing_from_run": missing, "not_in_ref": extra}
+    out = {"pass": differ == 0 and missing == 0, "same": same, "differ": differ, "missing_from_run": missing, "not_in_ref": extra}
+    out.update(counts or {})
+    return out
 
 
 def g2_verdict(changed, expect):
@@ -314,6 +343,16 @@ def rungs(target, changed, g3, g5, g6, g7, hot, refs):
     in_refs = set.intersection(*refs) if refs else set()
     r4 = sorted(set(r3) & in_refs)
     return {"1": r1, "2": r2, "3": r3, "4": r4, "4_left_out_not_in_every_ref": sorted(set(r3) - in_refs)}
+
+
+def g6_passed(sweep):
+    """G6's passed programs from a sweep.json: the programs it swept (`swept`) less the refused
+    and the open ones; nothing after a timeout, and nothing from a sweep.json without `swept`
+    (made before it was written: a program never swept never passes)."""
+    if sweep.get("timed_out"):
+        return set()
+    bad = {h for h, _, _ in sweep.get("refused_list", [])} | {h for h, _ in sweep.get("open_list", [])}
+    return set(sweep.get("swept", [])) - bad
 
 
 def rust_table(programs):
@@ -459,8 +498,9 @@ def cmd_arms(a):
     if a.ref:
         # (Only the reference's files of the programs the input holds: a sample is judged on itself.)
         held = {n.split(".")[0] for n in os.listdir(a.input) if n.endswith(".cdxil")}
-        rows = compare_maps(dxil_files(off[0]), {n: p for n, p in dxil_files(a.ref).items() if n.split(".")[0] in held}, same_bytes)
-        result["G0"] = g0_verdict(rows)
+        run, ref, counts = g0_maps(dxil_files(off[0]), {n: p for n, p in dxil_files(a.ref).items() if n.split(".")[0] in held}, os.path.getsize)
+        rows = compare_maps(run, ref, same_bytes)
+        result["G0"] = g0_verdict(rows, counts)
         write_compare(os.path.join(a.out, "g0"), rows, summarize(rows))
         ok &= result["G0"]["pass"]
     if serial:
@@ -541,11 +581,13 @@ def cmd_sweep(a):
         return 0
     with Lock(a.lock, a.lock_timeout):
         t0 = time.time()
-        code, timed_out = run_idle(cmd, arm_env(dict(os.environ), on, bool(on)), os.path.join(a.out, "sweep.log"), a.timeout)
+        env = arm_env(dict(os.environ), on, bool(on), a.off_key or ())
+        code, timed_out = run_idle(cmd, env, os.path.join(a.out, "sweep.log"), a.timeout)
         wall = time.time() - t0
     with open(report, encoding="utf-8") as f:
         r = read_pipeline_report(f.read())
-    v = dict(sweep_verdict(r, code, timed_out), wall_s=round(wall, 1), programs=len(progs), refused_list=r["refused"], open_list=r["open"], slowest=r["slowest"])
+    v = dict(sweep_verdict(r, code, timed_out), wall_s=round(wall, 1), programs=len(progs), refused_list=r["refused"], open_list=r["open"], slowest=r["slowest"],
+             swept=progs, switch=env.get(SWITCH))
     with open(os.path.join(a.out, "sweep.json"), "w", encoding="utf-8") as f:
         json.dump(v, f, indent=1)
     log("G6 %s: %d made, %d refused, %d left open, %.0f s" % ("PASS" if v["pass"] else "FAIL", v["made"], v["refused"], v["open"], wall))
@@ -564,8 +606,7 @@ def cmd_rung(a):
     if a.sweep:
         with open(a.sweep, encoding="utf-8") as f:
             s = json.load(f)
-        bad = {h for h, _, _ in s.get("refused_list", [])} | {h for h, _ in s.get("open_list", [])}
-        g6 = set(changed) - bad if not s.get("timed_out") else set()
+        g6 = g6_passed(s)
     g7 = set(list_file(a.twin)) if a.twin else None
     refs = [{n.split(".")[0] for n in os.listdir(d) if n.endswith(".cdxil")} for d in (a.refs or [])]
     r = rungs(a.target.lower() if a.target else None, changed, g3, g5, g6, g7, list_file(a.hot), refs)
@@ -638,6 +679,7 @@ def main(argv=None):
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--host", default="amd-rdna3")
     s.add_argument("--on", action="append")
+    s.add_argument("--off-key", action="append", help="a key removed from the environment too (%s always is)" % SWITCH)
     s.add_argument("--jobs", type=int, default=4)
     s.add_argument("--timeout", type=int, default=3600, help="seconds for the whole sweep (a hang)")
     s.add_argument("--dry-run", action="store_true")
