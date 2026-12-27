@@ -71,6 +71,14 @@ pub(crate) const fn choose(on: bool, ceiling: bool, dedicated: u64) -> Choice {
     }
 }
 
+/// The choice, once made (the first [`cap`] after the host device, with the switch set).
+static CHOSEN: OnceLock<Choice> = OnceLock::new();
+
+/// What [`cap`] chose, if it has (np-keptlive: [`super::kept_live`] says why it is not acting).
+pub(crate) fn chosen() -> Option<Choice> {
+    CHOSEN.get().copied()
+}
+
 /// The ceiling this default gives the store (`crate::mips` `Store::trim`, where no
 /// `CMAC_KEPT_MIPS_MB` is set); `None` leaves it as it was. Off (the switch unset) this is one
 /// read of a cached answer. Before the host device is made it says `None` and fixes nothing.
@@ -78,7 +86,6 @@ pub(crate) fn cap(ceiling: bool) -> Option<u64> {
     if !SWITCH.asked() {
         return None;
     }
-    static CHOSEN: OnceLock<Choice> = OnceLock::new();
     if let Some(c) = CHOSEN.get() {
         return c.bytes();
     }

@@ -814,8 +814,8 @@ pub mod reserved_events {
     /// the hook pass, 2026-12-26: every code a lane used, 704-978). The
     /// registry's spares are given out on request: 712-713 the registry's own,
     /// 714 pieces-host, 715-719 and 737 mips, 738 shader-replace's p05-s3 twin, 939 the frame heap
-    /// start-up guard (2026-12-26), 739 twin-frame p04-s3's slots (2026-12-27); 758-759 and 933-938
-    /// are still free.
+    /// start-up guard (2026-12-26), 739 twin-frame p04-s3's slots (2026-12-27), 758 mips' kept
+    /// ceiling live by the card's room (np-keptlive, 2026-12-27); 759 and 933-938 are still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -5012,6 +5012,14 @@ event_kinds! {
     /// (extrq immediate, extrq register), (insertq register, insertq immediate), the rest of
     /// "other", the run's (extrq sites patched, refused). `aux` the window's frames (capped).
     LoaderConsoleTraps = 757, "console_traps", ["extrq_imm_reg", "insertq_reg_imm", "other", "thunks_refused"];
+    /// Speed plan registry spare 758 for mips np-keptlive (`CMAC_AMD_KEPT_MIPS_LIVE`, AMD only, with
+    /// `CMAC_AMD_KEPT_MIPS_DEFAULT`'s ceiling chosen), at each flip of the kept store's ceiling:
+    /// `aux` 1 to the old ceiling (the room under the margin), 2 to the default's 4096 MiB
+    /// (margin + hysteresis or more room); `pack_u32x2(free budget MB, heap holes MB)` (the free
+    /// budget is the target less used less reserve; the room is the two summed), the ceiling chosen
+    /// in bytes, the ms since the last flip (or the first look), the flips so far. The meta
+    /// `amd.kept_mips_live` holds the margin, hysteresis and hold, or why it is set but inactive.
+    MipsKeptLive = 758, "amd.kept_mips_live", ["free_mb_holes_mb", "ceiling_bytes", "ms_held", "flips"];
     /// Speed plan pieces-host sc-barriers-08 (W0 counters): a hitch frame's prep places sweep split
     /// into sub-steps. `aux` the sub-steps with time; `pack_u32x2(frame µs, the sweep's µs)`,
     /// `(sub-steps' µs, once-a-second bodies)`; the two heaviest as `pack_u32x2(step, µs)` (step
@@ -5581,9 +5589,10 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (at least 131: the
+    /// range, names its first word, and every code a lane records has a name (at least 132: the
     /// lanes' 120, the 7 spares given to mips and pieces-host, sc-gpu-15's 929, shader-replace's 778
-    /// (p05-s3), 738 its twin, 939 the frame heap guard and 739 p04-s3's slots).
+    /// (p05-s3), 738 its twin, 939 the frame heap guard, 739 p04-s3's slots and 758 the kept ceiling
+    /// live).
     /// Counted, not a constant (2026-12-26): branches that each add a kind would all edit one
     /// constant the same way and merge silently to a wrong count.
     #[test]
@@ -5593,13 +5602,13 @@ mod tests {
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
         let in_ranges = EventKind::ALL.iter().filter(|k| speed_plan_lane(**k as u16).is_some()).count();
         assert_eq!(named.len(), in_ranges, "every kind in a speed plan range is named as the speed plan's");
-        assert!(named.len() >= 131, "{} speed plan kinds: one was lost", named.len());
+        assert!(named.len() >= 132, "{} speed plan kinds: one was lost", named.len());
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
             assert!(!k.fields()[0].is_empty(), "{k:?}");
         }
-        for code in [714, 715, 716, 717, 718, 719, 737, 738, 739, 939] {
+        for code in [714, 715, 716, 717, 718, 719, 737, 738, 739, 758, 939] {
             assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
             assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
         }
@@ -5607,7 +5616,9 @@ mod tests {
         assert_eq!(EventKind::AmdP05s3Twin.name(), "amd.p05s3.twin");
         assert_eq!(EventKind::from_code(739), Some(EventKind::TwinOutSlots));
         assert_eq!(EventKind::TwinOutSlots.name(), "amd.twin_out_slots");
-        for code in [758, 759, 933, 938] {
+        assert_eq!(EventKind::from_code(758), Some(EventKind::MipsKeptLive));
+        assert_eq!(EventKind::MipsKeptLive.name(), "amd.kept_mips_live");
+        for code in [759, 933, 938] {
             assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
         }
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));
