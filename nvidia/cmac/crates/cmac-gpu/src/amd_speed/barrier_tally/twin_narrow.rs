@@ -161,6 +161,8 @@ pub(crate) fn window(frames: u64) {
     if mudskipper_blackbox::running() {
         amd_speed::event(BB_TWIN_GLOBAL_NARROW, 0, words(common, narrowed, skipped, frames));
     }
+    // (np-n1risk: which sync bits blocked the skips, by pattern; `super::twin_blocked`.)
+    super::twin_blocked::window(frames);
 }
 
 #[cfg(test)]
