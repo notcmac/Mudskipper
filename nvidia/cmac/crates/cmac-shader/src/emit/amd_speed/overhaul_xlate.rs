@@ -289,7 +289,12 @@ mod tests {
             seed ^= seed << 17;
             values.push(seed as u32);
         }
-        let shifts: Vec<u32> = edges.iter().copied().chain(values.iter().take(64).copied()).filter(|&s| s <= RAW_CAP).collect();
+        // The edges at or under the cap, then 256 of the spread (past the edges, which `values`
+        // begins with) folded under it (review of dk-1, finding 4: the spread was the edges again).
+        let at_or_under: Vec<u32> = edges.iter().copied().filter(|&s| s <= RAW_CAP).collect();
+        let spread = values.iter().skip(edges.len()).take(256).map(|&s| s % (RAW_CAP + 1));
+        let shifts: Vec<u32> = at_or_under.iter().copied().chain(spread).collect();
+        assert_eq!((at_or_under.len(), shifts.len()), (13, 13 + 256));
         assert!(shifts.contains(&RAW_CAP) && shifts.contains(&0x7fff_0000) && shifts.contains(&12));
         for &off in &values {
             for &shift in &shifts {

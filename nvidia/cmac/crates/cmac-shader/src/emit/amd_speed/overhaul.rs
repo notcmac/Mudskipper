@@ -70,6 +70,12 @@ pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHAR
 /// for every offset while the view begins at most `0x7fff_ffc0` bytes early, which the
 /// lowering's own bound on the shift proves (`CONSTANTS_REACH`, or 12); a read whose shift it
 /// cannot bound so is left as it was (`overhaul_xlate`, `shared_bound_applies`).
+///
+/// A hand transform runs in every armed program. Its N3 gate (`research/next-plan/n3/dk1.md`)
+/// passed on 17af, 4cde and 15c3 and failed on 1cd9 (pixel SGPRs 102 > 100): with the switch
+/// set, keep 1cd9 out of `CMAC_AMD_OVERHAUL`'s list, and when dk-1 is promoted give it
+/// `TRANSFORMS` rows for the programs that passed in place of this hand switch (review of dk-1,
+/// finding 6).
 pub const SHARED_BOUNDS: &str = "shared_bounds";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).

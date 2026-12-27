@@ -4614,6 +4614,114 @@ pub(super) mod gpu {
         }
     }
 
+    /// dk-1's vector-memory test program (2026-12-27, review of dk-1): `body` after a table's SRV
+    /// descriptor in `s[8:11]` (user data 0), a table's UAV one in `s[12:15]` (user data 2) and a
+    /// root constant in `s4` (user data 4), lowered: the result, the operations made, the listing.
+    fn dk1_lower(body: &[u32]) -> (lower::Lowered, Vec<String>, String) {
+        let mut words: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 0));
+        words.extend_from_slice(&s_load_dwordx4(12, 2));
+        words.extend_from_slice(body);
+        words.push(S_ENDPGM);
+        let table = |user_data, slot| RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data, slot };
+        let used = |kind, user_data, slot| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data,
+            slot,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 4,
+            layout: vec![
+                table(0, 0),
+                table(2, 1),
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 2 },
+            ],
+            used: vec![used(ResourceType::Srv, 0, 0), used(ResourceType::Uav, 2, 1)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource");
+        let stage_io = io::raise(&p, &native).expect("io");
+        let (lowered, ops) = super::super::shader::recording(|| {
+            lower::lower(&lower::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            })
+            .expect("lower")
+        });
+        (lowered, ops, super::super::shader::LISTING.with(|l| l.take()))
+    }
+
+    /// 2026-12-27 (review of dk-1, finding 1): the vector-memory site. Two `buffer_load_dword
+    /// offen` at a root constant (and 16 past it) through a table's raw view lose their wrap
+    /// guards (each an unsigned-less-than compare and a select today) in a translation keyed with
+    /// the transform, with the same loads and one bound for the view after the clean-up; a byte
+    /// load and a dword store at that offset (not plain loads) keep theirs: a program of either
+    /// alone is stock to the byte with the transform keyed, and beside a plain load the byte
+    /// load's guard stays.
+    #[test]
+    fn dk1_shared_bound_takes_a_plain_vector_load_and_leaves_bytes_and_stores() {
+        use super::super::amd_speed::overhaul as oh;
+        const P: u64 = 0xd1c1_0000_0000_0002;
+        // The wrap compare (`pred::IULT`) and the view's bound (`RAW_CAP - shift`) as listed.
+        let wraps = |text: &str| text.lines().filter(|l| l.contains("= Cmp(36,")).count();
+        let bounds = |text: &str| text.lines().filter(|l| l.contains("= Bin(Sub, Int(2147483584),")).count();
+        let count_ops = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
+        let mov_v1_s4 = [vop1(0x001, 1, sgpr(4))];
+        let load_dword = offen(mubuf(0x0C, 0, 1, 8, false, 0)); // buffer_load_dword v0, v1, s[8:11], 0 offen
+        let load_dword_16 = offen(mubuf(0x0C, 3, 1, 8, false, 16)); // buffer_load_dword v3, v1, s[8:11], 0 offen offset:16
+        let load_ubyte = offen(mubuf(0x08, 2, 1, 8, false, 0)); // buffer_load_ubyte v2, v1, s[8:11], 0 offen
+        let store_offen = offen(mubuf(0x1C, 0, 1, 12, false, 0)); // buffer_store_dword v0, v1, s[12:15], 0 offen
+        let (store_v0, store_v2, store_v3) = (buffer_store_dword(0, 12, 0), buffer_store_dword(2, 12, 4), buffer_store_dword(3, 12, 8));
+        let program = |parts: &[&[u32]]| -> Vec<u32> { parts.iter().flat_map(|p| p.iter().copied()).collect() };
+        let plain = program(&[&mov_v1_s4, &load_dword, &load_dword_16, &store_v0, &store_v3]);
+        let both = program(&[&mov_v1_s4, &load_dword, &load_ubyte, &store_v2, &store_v0]);
+        let byte = program(&[&mov_v1_s4, &load_ubyte, &store_v2]);
+        let store = program(&[&mov_v1_s4, &[vop1(0x001, 0, sgpr(4))], &store_offen]);
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |body: &[u32], transforms: &[&'static str]| {
+            oh::test_setting(oh::Setting::Off, || oh::test_keyed(P, transforms, || dk1_lower(body)))
+        };
+        let (stock, stock_ops, stock_text) = keyed(&plain, &[]);
+        let (shared, shared_ops, shared_text) = keyed(&plain, &[oh::SHARED_BOUNDS]);
+        assert_eq!((wraps(&stock_text), bounds(&stock_text)), (2, 0), "stock: a guard a read\n{stock_text}");
+        assert_eq!((wraps(&shared_text), bounds(&shared_text)), (0, 1), "shared: no guard, one bound\n{shared_text}");
+        assert_eq!(count_ops(&shared_ops, "rawBufferLoad.i32"), count_ops(&stock_ops, "rawBufferLoad.i32"));
+        assert_ne!(shared.dxil, stock.dxil);
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = shared.dxil.clone();
+            v.validate(&mut copy).expect("the shared-bound vector loads validate");
+        }
+        let (stock, _, stock_text) = keyed(&both, &[]);
+        let (shared, _, shared_text) = keyed(&both, &[oh::SHARED_BOUNDS]);
+        assert_eq!((wraps(&stock_text), bounds(&stock_text)), (1, 0), "stock: one guard (the clean-up merges the two)\n{stock_text}");
+        assert_eq!((wraps(&shared_text), bounds(&shared_text)), (1, 1), "the byte load keeps its guard\n{shared_text}");
+        assert_ne!(shared.dxil, stock.dxil);
+        for (what, body) in [("byte load", &byte), ("store", &store)] {
+            let (stock, _, stock_text) = keyed(body, &[]);
+            let (shared, _, _) = keyed(body, &[oh::SHARED_BOUNDS]);
+            assert_eq!(wraps(&stock_text), 1, "{what}: guarded today\n{stock_text}");
+            assert_eq!(shared.dxil, stock.dxil, "{what}: left as it was");
+        }
+    }
+
     /// `v_mul_legacy_f32` gives +0 whenever a factor is ±0, whatever the sign of the
     /// other, with every `CMAC_HOST_FLOAT` bit: a plain product would give -0 for a
     /// negative factor times +0, or a positive one times -0, which a later reciprocal,

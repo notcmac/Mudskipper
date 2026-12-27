@@ -563,6 +563,9 @@ fn say_form(f: &Form) -> Result<()> {
     println!("host form    {}", start.text());
     if !start.armed.is_empty() {
         emit::amd_speed::overhaul::set_note(say_overhaul_keyed);
+        // (Review of the next plan's dk-1, finding 5: the hand transforms' per-program lines, as
+        // a run logs them, so an offline gate shows dk-1's "bounds shared" counts too.)
+        emit::amd_speed::overhaul::set_transform_note(say_overhaul_transform);
     }
     Ok(())
 }
@@ -570,6 +573,15 @@ fn say_form(f: &Form) -> Result<()> {
 /// `--host`'s line per armed program keyed by the overhaul (the run's log line's words).
 fn say_overhaul_keyed(n: &emit::amd_speed::overhaul::OverhaulNote) {
     println!("overhaul     {}", cmac_gpu::amd_speed::translator_tune::overhaul_text(n));
+}
+
+/// `--host`'s lines per hand transform run in an armed program (the run's log lines' words).
+fn say_overhaul_transform(n: &emit::amd_speed::overhaul::TransformNote) {
+    use cmac_gpu::amd_speed::translator_tune as tt;
+    println!("transform    {}", tt::transform_text(n, emit::amd_speed::overhaul::transform_totals()));
+    if let Some(line) = tt::shared_bounds_text(n) {
+        println!("transform    {line}");
+    }
 }
 
 /// `--host`'s closing lines: what was saved, the wave-vote fold's counts while armed, and the f16
