@@ -979,8 +979,9 @@ mod hand_39f0_tests {
         assert!(!hand_39f0_for(true, || false));
         assert!(hand_39f0_for(true, || true));
         super::super::test_card(false, || assert!(!super::super::switch(HAND_39F0)));
+        // Unset it is an AMD default (2026-12-27): on exactly where the card is AMD's.
         if std::env::var_os(HAND_39F0).is_none() {
-            assert!(!hand_39f0());
+            assert_eq!(hand_39f0(), super::super::amd());
         }
         assert!(HAND_39F0.starts_with(super::super::PREFIX));
         assert!(super::super::plan_code(EV_HAND_39F0) && (772..=779).contains(&EV_HAND_39F0));

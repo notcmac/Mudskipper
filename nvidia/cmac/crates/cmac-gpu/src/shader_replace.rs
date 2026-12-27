@@ -2049,7 +2049,8 @@ fn amd_39f0_is_off_by_default_and_takes_both_heaps_or_nothing() {
     std::fs::create_dir_all(root.join(AMD_39F0_WIDE_DIR)).unwrap();
     let mut files = HashMap::new();
     let mut refused = 0;
-    if std::env::var_os(HAND_39F0).is_none() {
+    // Unset it is an AMD default (2026-12-27): the off case is another card's.
+    if std::env::var_os(HAND_39F0).is_none() && !crate::amd_speed::amd() {
         assert!(!hand_39f0());
         take_amd_39f0(&root, &mut files, &mut refused);
         assert!(files.is_empty() && refused == 0);
@@ -2098,7 +2099,8 @@ fn amd_39f0_is_off_by_default_and_takes_both_heaps_or_nothing() {
 fn amd_39f0_off_leaves_the_identity_alone() {
     use crate::amd_speed::shader_replace::{HAND_39F0, HAND_39F0_PROGRAM, hand_39f0, hand_39f0_for};
     assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
-    if std::env::var_os(HAND_39F0).is_none() {
+    // Unset it is an AMD default (2026-12-27): the off case is another card's.
+    if std::env::var_os(HAND_39F0).is_none() && !crate::amd_speed::amd() {
         assert!(!hand_39f0());
         let root = std::env::temp_dir().join(format!("cmac-hand-39f0-id-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

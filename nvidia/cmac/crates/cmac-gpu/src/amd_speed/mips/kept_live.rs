@@ -443,7 +443,12 @@ mod tests {
     fn off_or_without_the_default_nothing_changes() {
         for amd in [false, true] {
             test_card(amd, || {
-                assert!(!SWITCH.on(), "off by default");
+                // Unset it is an AMD default (2026-12-27): on exactly on an AMD card, so only another
+                // card's run is the off case here.
+                assert_eq!(SWITCH.on(), amd, "an AMD default");
+                if amd {
+                    return;
+                }
                 let unread = || -> Room { panic!("room read while off") };
                 let old = || -> Option<u64> { panic!("old read while off") };
                 assert_eq!(ceiling(Some(CAP), unread, old), Some(CAP));

@@ -95,6 +95,12 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // Duplicate descriptor mirrors skipped in batches: finish_send 70.7 us per 1000 frees against an
     // off range of 86.5-105 (C2-W, C4, C6).
     "CMAC_AMD_SLOT_BATCH",
+    // 39f0's hand build: its twin bit-exact 200/200 on three tracks, pictures the same as two bases,
+    // 0.64 -> 0.03 ms a frame, +1.3 fps (the next plan's C6 and C7, 2026-12-27).
+    "CMAC_AMD_39F0_HAND",
+    // The kept-mip cap follows the room live: the old ceiling under 1 GiB free, the default's again at
+    // 5 GiB (C7: flipped down under an 8 GB fill and back on its release, no hitch).
+    "CMAC_AMD_KEPT_MIPS_LIVE",
 ];
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word
