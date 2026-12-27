@@ -178,12 +178,19 @@ struct Checks<'a> {
     save: Option<&'a Path>,
 }
 
-/// `cmac translate --host amd-*` (2026-12-25, the cut plan's X4a): the AMD form the translator
-/// was told (`cmac_gpu::offline::translate_as_amd`, before anything translated), and `--save`.
+/// `cmac translate --host amd-*` (2026-12-25, the cut plan's X4a) or `--host nvidia`
+/// (2026-12-27, the next plan's scale-3): the form the translator was told
+/// (`cmac_gpu::offline::translate_as`, before anything translated), and `--save`.
 pub struct Form {
-    pub amd: cmac_gpu::offline::AmdForm,
-    pub facts: cmac_gpu::offline::AmdFacts,
+    pub host: cmac_gpu::offline::OfflineHost,
+    pub facts: cmac_gpu::offline::HostFacts,
     pub save: Option<PathBuf>,
+}
+
+/// What [`run`] made, for the load line (lows-4): the containers looked at and the workers.
+pub struct Made {
+    pub containers: usize,
+    pub workers: usize,
 }
 
 /// `CMAC_TRANSLATE_ONE_HOST` (on unless `0` or `off`): with `--pipelines`
@@ -315,7 +322,7 @@ pub fn run(
     list: bool,
     jobs: Option<usize>,
     form: Option<Form>,
-) -> Result<()> {
+) -> Result<Made> {
     let paths = crate::default_paths(paths)?;
     if let Some(f) = &form {
         say_form(f)?;
@@ -495,13 +502,14 @@ pub fn run(
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
     }
-    Ok(())
+    Ok(Made { containers: t.containers, workers: threads })
 }
 
 /// `--host`'s first lines: the form and what the translator was told.
 fn say_form(f: &Form) -> Result<()> {
-    if f.facts.passes_read_early {
-        anyhow::bail!("--host {}: the translator's passes were read before the host was said", f.amd.words());
+    // (NVIDIA's form: passes read before it are the not-AMD default, which is NVIDIA's own.)
+    if f.facts.passes_read_early && !f.facts.nvidia {
+        anyhow::bail!("--host {}: the translator's passes were read before the host was said", f.host.words());
     }
     for name in ["CMAC_HOST_NVIDIA", "CMAC_HOST_MAX_WAVE"] {
         if std::env::var_os(name).is_some() {
@@ -509,10 +517,33 @@ fn say_form(f: &Form) -> Result<()> {
         }
     }
     let a = f.facts;
+    if a.nvidia {
+        // 2026-12-27 (the next plan's scale-3): what a byte compare with an AMD switch set rests on.
+        let mut set: Vec<String> =
+            std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).filter(|k| k.starts_with("CMAC_AMD_")).collect();
+        set.sort();
+        println!(
+            "host form    nvidia (as an NVIDIA card's host device tells the translator in play): waves of {} lanes, \
+             passes {:#x}, AMD card {}, view heap null slot {}, learning parts {:#x}; {} CMAC_AMD_* set and off here{}",
+            a.max_wave,
+            cmac_shader::emit::shader_opt(),
+            cmac_gpu::hwinfo::amd_card(),
+            a.view_null_slot,
+            cmac_gpu::new_work::bits(),
+            set.len(),
+            if set.is_empty() { String::new() } else { format!(" ({})", set.join(", ")) }
+        );
+        // (The one found acting on any host: `1` turns the split joins on whatever the card, by
+        // larp-amd's rule; scale-3's first corpus run, 12 of 180 sampled compute programs.)
+        if set.iter().any(|k| k == "CMAC_AMD_SPLIT_JOINS") {
+            println!("host form    CMAC_AMD_SPLIT_JOINS acts on any host (its own rule): NOT off in NVIDIA's form");
+        }
+        return Ok(());
+    }
     println!(
         "host form    {} (as its host device tells the translator in play): waves of {} lanes, AMD passes {:#x}, \
          before RDNA 4 {}, RX 6000 workarounds {}, view heap null slot {}, learning parts {:#x}",
-        f.amd.words(),
+        f.host.words(),
         a.max_wave,
         cmac_shader::emit::shader_opt(),
         a.pre_rdna4,

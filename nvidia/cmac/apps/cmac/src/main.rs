@@ -39,6 +39,7 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod load_report;
 mod mips;
 mod mods;
 #[cfg(windows)]
@@ -193,7 +194,9 @@ enum Command {
         /// Translate as on this host (2026-12-25, the cut plan's X4a): `amd-rdna3` (RX 7000),
         /// `amd-rdna2` (RX 6000) or `amd-rdna4` (RX 9000) tells the translator what an AMD
         /// card's host device tells it in play (64-lane waves, the AMD passes and workarounds,
-        /// the portable view heap), with no device made. Unset: as before.
+        /// the portable view heap), with no device made. `nvidia` (2026-12-27, the next plan's
+        /// scale-3) tells it what an NVIDIA card's does (32-lane waves, no AMD pass, workaround
+        /// or `CMAC_AMD_*` switch), on any PC. Unset: as before.
         #[arg(long, value_enum)]
         host: Option<HostForm>,
         /// With `--host`: write each program as a run makes it, by the names a run's
@@ -201,7 +204,17 @@ enum Command {
         /// replacement runs, `.tuned-<knobs>.dxil` for a `CMAC_TUNE_FORCE` entry), into DIR.
         #[arg(long, value_name = "DIR", requires = "host")]
         save: Option<PathBuf>,
+        /// Write the start of a pass's load report to FILE (2026-12-27, the next plan's lows-4):
+        /// the card's driver and this run's translate wall time; an RGA runner adds a `program`
+        /// row per program, and `cmac load-compare` judges a pass's report against the base's.
+        #[arg(long, value_name = "FILE")]
+        load_report: Option<PathBuf>,
     },
+    /// Judge an overhaul pass's load report against the base's (2026-12-27, the next plan's
+    /// lows-4): translate wall time at most 1.1x, the base's top-10 ISA programs' RGA compile
+    /// seconds at most 1.1x, any one program over 3x a hard stop, and no judging across drivers.
+    /// Exit 0 keep, 1 not kept, 2 hard stop, 3 re-run the base on this driver.
+    LoadCompare { base: PathBuf, pass: PathBuf },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -364,15 +377,18 @@ enum HostForm {
     AmdRdna2,
     AmdRdna3,
     AmdRdna4,
+    /// 2026-12-27 (the next plan's scale-3): NVIDIA's form, for a save to compare byte for byte.
+    Nvidia,
 }
 
 impl HostForm {
-    fn amd(self) -> cmac_gpu::offline::AmdForm {
-        use cmac_gpu::offline::AmdForm;
+    fn offline(self) -> cmac_gpu::offline::OfflineHost {
+        use cmac_gpu::offline::{AmdForm, OfflineHost};
         match self {
-            HostForm::AmdRdna2 => AmdForm::Rdna2,
-            HostForm::AmdRdna3 => AmdForm::Rdna3,
-            HostForm::AmdRdna4 => AmdForm::Rdna4,
+            HostForm::AmdRdna2 => OfflineHost::Amd(AmdForm::Rdna2),
+            HostForm::AmdRdna3 => OfflineHost::Amd(AmdForm::Rdna3),
+            HostForm::AmdRdna4 => OfflineHost::Amd(AmdForm::Rdna4),
+            HostForm::Nvidia => OfflineHost::Nvidia,
         }
     }
 }
@@ -475,19 +491,23 @@ fn main() -> Result<()> {
             jobs,
             host,
             save,
+            load_report,
         } => {
+            // (lows-4, 2026-12-27: the translate wall time from the command's start, host facts and
+            // the replacement folder's reading included, as a load would have them)
+            let started = std::time::Instant::now();
             // `CMAC_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             let view_limit = view_limit_from_env(std::env::var("CMAC_VIEW_LIMIT").ok().as_deref());
-            // `--host amd-*` (2026-12-25): the host's facts first, before anything translates or
-            // reads the passes; the view limit is then one of them.
+            // `--host amd-*` (2026-12-25), `--host nvidia` (2026-12-27): the host's facts first,
+            // before anything translates or reads the passes; the view limit is then one of them.
             let amd = match host {
                 Some(form) => {
                     // (The learning parts are resolved with the settings' lists, as in play.)
                     cmac_hle::settings::groups::publish();
                     // (2026-12-25: each program `CMAC_AMD_HALF_ALU` takes, one line, as lowered)
                     cmac_shader::emit::set_half_alu_note(translate::half_alu_line);
-                    Some(cmac_gpu::offline::translate_as_amd(form.amd(), view_limit))
+                    Some(cmac_gpu::offline::translate_as(form.offline(), view_limit))
                 }
                 None => {
                     if let Some(n) = view_limit {
@@ -500,8 +520,13 @@ fn main() -> Result<()> {
             if pipelines {
                 cmac_loader::report_unhandled_crashes();
             }
-            let form = host.zip(amd).map(|(h, facts)| translate::Form { amd: h.amd(), facts, save });
-            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get), form)
+            let form = host.zip(amd).map(|(h, facts)| translate::Form { host: h.offline(), facts, save });
+            let made = translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get), form)?;
+            load_report::after_translate(started.elapsed(), made.containers, made.workers, load_report.as_deref())
+        }
+        Command::LoadCompare { base, pass } => {
+            let code = load_report::compare_files(&base, &pass)?;
+            std::process::exit(code);
         }
         Command::Run {
             exe,
@@ -997,13 +1022,38 @@ fn translate_takes_an_amd_host_form() {
     assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna3"]), Ok((Some(HostForm::AmdRdna3), None)));
     assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna2"]).unwrap().0, Some(HostForm::AmdRdna2));
     assert_eq!(form(&["cmac", "translate", "--host", "amd-rdna4"]).unwrap().0, Some(HostForm::AmdRdna4));
-    assert_eq!(form(&["cmac", "translate", "--host", "nvidia"]), Err(clap::error::ErrorKind::InvalidValue));
+    // (2026-12-27, the next plan's scale-3: NVIDIA's form too, with `--save`; it was refused)
+    assert_eq!(form(&["cmac", "translate", "--host", "nvidia"]), Ok((Some(HostForm::Nvidia), None)));
+    assert_eq!(
+        form(&["cmac", "translate", "--host", "nvidia", "--save", "out"]),
+        Ok((Some(HostForm::Nvidia), Some(PathBuf::from("out"))))
+    );
+    assert_eq!(form(&["cmac", "translate", "--host", "generic"]), Err(clap::error::ErrorKind::InvalidValue));
     assert_eq!(
         form(&["cmac", "translate", "--host", "amd-rdna3", "--save", "out"]),
         Ok((Some(HostForm::AmdRdna3), Some(PathBuf::from("out"))))
     );
     assert_eq!(form(&["cmac", "translate", "--save", "out"]), Err(clap::error::ErrorKind::MissingRequiredArgument));
-    assert_eq!(HostForm::AmdRdna3.amd(), cmac_gpu::offline::AmdForm::Rdna3);
+    use cmac_gpu::offline::{AmdForm, OfflineHost};
+    assert_eq!(HostForm::AmdRdna3.offline(), OfflineHost::Amd(AmdForm::Rdna3));
+    assert_eq!(HostForm::AmdRdna2.offline(), OfflineHost::Amd(AmdForm::Rdna2));
+    assert_eq!(HostForm::AmdRdna4.offline(), OfflineHost::Amd(AmdForm::Rdna4));
+    assert_eq!(HostForm::Nvidia.offline(), OfflineHost::Nvidia);
+}
+
+/// `--load-report FILE` (2026-12-27, lows-4) and `cmac load-compare BASE PASS`.
+#[cfg(test)]
+#[test]
+fn translate_takes_a_load_report_and_load_compare_takes_two() {
+    match Cli::try_parse_from(["cmac", "translate", "--load-report", "r.tsv"]).map(|c| c.command) {
+        Ok(Command::Translate { load_report, host, .. }) => assert_eq!((load_report, host), (Some(PathBuf::from("r.tsv")), None)),
+        _ => panic!("not translate"),
+    }
+    match Cli::try_parse_from(["cmac", "load-compare", "a.tsv", "b.tsv"]).map(|c| c.command) {
+        Ok(Command::LoadCompare { base, pass }) => assert_eq!((base, pass), (PathBuf::from("a.tsv"), PathBuf::from("b.tsv"))),
+        _ => panic!("not load-compare"),
+    }
+    assert!(Cli::try_parse_from(["cmac", "load-compare", "a.tsv"]).is_err());
 }
 
 /// Paths given on the command line, or the game directory (`CMAC_GAME_DIR`).
