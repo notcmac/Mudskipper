@@ -14906,6 +14906,14 @@ impl<'a> Lower<'a> {
                 self.s.m.bin(b, Bin::Add, addr, off)
             };
             let off_max = self.s.m.known_u32_max(a, 12);
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            // (2026-12-27, the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: in a translation whose
+            // overhaul key named it, the read through the view's shared bound; the form below is
+            // then dead and the clean-up drops it.)
+            let shared = shift.and_then(|(shift, shift_max)| self.shared_bound(a, shift, shift_max));
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let (a, proven) = match (shift, direct_shift) {
                 (Some((shift, shift_max)), _) => (
                     self.shifted_bounded(a, shift, shift_max),
@@ -14914,6 +14922,11 @@ impl<'a> Lower<'a> {
                 (None, Some(bias)) => (self.s.m.bin(b, Bin::Add, a, bias), off_max <= 0x7fff_ffb0),
                 (None, None) => (a, off_max <= 0x7fff_ffc0),
             };
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            let (a, proven) = shared.map_or((a, proven), |s| (s, true));
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let mask = (1u8 << n) - 1;
             let r = self.s.raw_buffer_load_i32(b, h, a, mask, 4, proven);
             for j in 0..n {
@@ -15556,6 +15569,39 @@ impl<'a> Lower<'a> {
         self.s.m.extract(c, r, 0)
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-27 (the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`, an armed program's translation
+    /// alone): the clamped byte of a raw read at `off` through a view that begins `shift` bytes
+    /// early (at most `shift_max`), as `umin(off, 0x7fff_ffc0 - shift) + shift`, the bound the
+    /// view's reads share; the same byte as [`Self::shifted_bounded`] then the clamp
+    /// (`overhaul_xlate`'s proof). `None` where the transform is not taken, today's form has no
+    /// wrap guard, or the shift is not bounded to the cap (counted as left).
+    fn shared_bound(&mut self, off: V, shift: V, shift_max: u32) -> Option<V> {
+        use super::bitcode::opt::overhaul_xlate as xl;
+        use super::amd_speed::overhaul as oh;
+        if !oh::takes(oh::SHARED_BOUNDS) {
+            return None;
+        }
+        match xl::shared_bound_applies(self.s.m.known_u32_max(off, 12), shift_max) {
+            xl::SharedBound::NotGuarded => None,
+            xl::SharedBound::Left => {
+                xl::count_shared(false);
+                None
+            }
+            xl::SharedBound::Shared => {
+                xl::count_shared(true);
+                let c = self.cur;
+                let cap = self.s.m.i32(xl::RAW_CAP);
+                let bound = self.s.m.bin(c, Bin::Sub, cap, shift);
+                let i32t = self.s.t.i32;
+                let low = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[off, bound]); // UMin
+                Some(self.s.m.bin(c, Bin::Add, low, shift))
+            }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The byte offset `off` through a raw view that begins `shift` bytes
     /// early (bounded by `shift_max`), in the current block: `off + shift`, or
     /// `off` itself where the sum passes 2^32.
@@ -20136,7 +20182,23 @@ impl<'a> Lower<'a> {
             if let Some((shift, shift_max)) = self.view_shift_bounded(src, !uav)? {
                 let off_max = self.s.m.known_u32_max(off, 12);
                 raw_in_bounds = off_max <= 0x7fff_ffc0u32.saturating_sub(shift_max);
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (2026-12-27, the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: a plain raw load
+                // alone (no store, atomic, byte, format or typed access, whose offsets are not
+                // only the clamped address) through the view's shared bound.)
+                let plain = !store && atomic.is_none() && narrow.is_none() && format.is_none() && !typed;
+                let shared = if plain { self.shared_bound(off, shift, shift_max) } else { None };
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 off = self.shifted_bounded(off, shift, shift_max);
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                if let Some(s) = shared {
+                    (off, raw_in_bounds) = (s, true);
+                }
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
             } else if let Some(bias) = root_bias {
                 let off_max = self.s.m.known_u32_max(off, 12);
                 raw_in_bounds = off_max <= 0x7fff_ffb0;

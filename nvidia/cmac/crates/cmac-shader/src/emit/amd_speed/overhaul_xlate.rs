@@ -90,10 +90,100 @@ impl Module {
     }
 }
 
+// ---- dk-1: shared buffer bounds (`CMAC_AMD_SHARED_BOUNDS`, `PLAN.md` 2f) ----
+//
+// The lowering's raw read through a view that begins `shift` bytes early (`lower.rs`
+// `shifted_bounded` and the clamp in `Shader::op_inner`) is, where the sum may pass 2^32,
+// `umin(select((off + shift) <u shift, off, off + shift), C)` with `C = 0x7fff_ffc0`: an add, a
+// compare, a select and the clamp a read. With the view's own bound `L = C - shift` (made once
+// for the view, a scalar subtract) it is `umin(off, L) + shift`: two a read, and the clamp then
+// proven (the result is at most `L + shift = C`).
+//
+// Exact for every 32-bit `off` and every `shift <= C` (`shared_bound_is_today` checks it):
+// - `off <= L`: `off + shift <= C`, no wrap; both give `off + shift`.
+// - `off > L`, no wrap: today `umin(off + shift, C) = C`; the new form `L + shift = C`.
+// - the sum wraps: `off > 2^32 - 1 - shift >= 2^32 - 1 - C = 0x8000_003f > C`, so today
+//   `umin(off, C) = C`; the new form `C`.
+// The lowering's bound on the shift (`shift_max`: `CONSTANTS_REACH = 0x7fff_0000` for a heap or
+// listed view, 12 for a table's packed one, the value itself for a constant) proves `shift <= C`
+// for every view it takes; one it cannot bound so (a constant whole-heap offset past `C`) is left.
+// The byte every read is made at is the one it was, so each load returns what it did.
+
+/// The raw-read clamp (`Shader::op_inner`'s cap for opcodes 139/140).
+pub const RAW_CAP: u32 = 0x7fff_ffc0;
+
+/// Whether dk-1 takes a read (pure): a read today guarded against the wrap (its offset may pass
+/// 2^32 with the shift, `off_max > u32::MAX - shift_max`) and clamped (not proven below the cap),
+/// through a view the lowering bounds to begin at most [`RAW_CAP`] bytes early. Elsewhere today's
+/// form has no wrap guard (an add and the clamp, already two) and is left.
+pub fn shared_bound_applies(off_max: u32, shift_max: u32) -> SharedBound {
+    let guarded = off_max > u32::MAX - shift_max;
+    let proven = off_max <= RAW_CAP.saturating_sub(shift_max);
+    match (guarded && !proven, shift_max <= RAW_CAP) {
+        (false, _) => SharedBound::NotGuarded,
+        (true, true) => SharedBound::Shared,
+        (true, false) => SharedBound::Left,
+    }
+}
+
+/// [`shared_bound_applies`]'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedBound {
+    /// No wrap guard today: nothing to share.
+    NotGuarded,
+    /// The read takes the view's shared bound.
+    Shared,
+    /// Guarded, but the shift is not bounded to [`RAW_CAP`]: left as it was (counted).
+    Left,
+}
+
+/// The byte today's form reads at (pure, for the tests and the notes).
+pub fn today_byte(off: u32, shift: u32) -> u32 {
+    let sum = off.wrapping_add(shift);
+    let sel = if sum < shift { off } else { sum };
+    sel.min(RAW_CAP)
+}
+
+/// The byte the shared-bound form reads at (pure).
+pub fn shared_byte(off: u32, shift: u32) -> u32 {
+    off.min(RAW_CAP.wrapping_sub(shift)).wrapping_add(shift)
+}
+
+thread_local! {
+    /// The reads dk-1 shared and left in the translation being made on this thread (its program
+    /// first; a count for another program is started again).
+    static SHARED: std::cell::Cell<(u64, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Counts one read dk-1 met (the lowering calls it).
+pub(in crate::emit) fn count_shared(shared: bool) {
+    let hash = crate::emit::by_hash::current_hash();
+    SHARED.with(|c| {
+        let (h, s, l) = c.get();
+        let (s, l) = if h == hash { (s, l) } else { (0, 0) };
+        c.set(if shared { (hash, s + 1, l) } else { (hash, s, l + 1) });
+    });
+}
+
+/// The reads shared and left for `hash` so far, and the count started again.
+fn take_shared(hash: u64) -> (u32, u32) {
+    SHARED.with(|c| {
+        let (h, s, l) = c.replace((0, 0, 0));
+        if h == hash { (s, l) } else { (0, 0) }
+    })
+}
+
 /// The transforms at the end of `Shader::finish` (after the clean-up and the other late passes):
 /// each one the current translation's key named (`overhaul::takes`); nothing in any other.
 pub(in crate::emit) fn run_scoped(m: &mut Module) {
     use crate::emit::amd_speed::overhaul as oh;
+    // dk-1 runs in the lowering (`lower.rs` `shared_bound`); its note is told here, once a
+    // translation.
+    if oh::takes(oh::SHARED_BOUNDS) {
+        let program = crate::emit::by_hash::current_hash();
+        let (sites, left) = take_shared(program);
+        oh::told(&oh::TransformNote { program, transform: oh::SHARED_BOUNDS, sites, left });
+    }
     if oh::takes(oh::SCALAR_WRAP) {
         let c = m.scalar_wrap();
         oh::told(&oh::TransformNote {
@@ -181,6 +271,82 @@ mod tests {
                 assert_eq!(today, compare, "off {off:#x}, shift {shift:#x}");
             }
         }
+    }
+
+    /// dk-1's identity: the shared-bound byte is today's for every offset and every shift up to
+    /// the cap (edges and a spread of values).
+    #[test]
+    fn the_shared_bound_is_today_for_every_offset_and_shift_up_to_the_cap() {
+        let edges = [
+            0u32, 1, 3, 4, 8, 12, 0x3f, 0x40, 0x80, 0xffc0, 0x7fff_0000, 0x7fff_ffbf, 0x7fff_ffc0, 0x7fff_ffc1,
+            0x7fff_ffff, 0x8000_0000, 0x8000_003f, 0x8000_0040, 0xffff_fff0, 0xffff_fff4, 0xffff_fffc, 0xffff_ffff,
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut values: Vec<u32> = edges.to_vec();
+        for _ in 0..4000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            values.push(seed as u32);
+        }
+        // The edges at or under the cap, then 256 of the spread (past the edges, which `values`
+        // begins with) folded under it (review of dk-1, finding 4: the spread was the edges again).
+        let at_or_under: Vec<u32> = edges.iter().copied().filter(|&s| s <= RAW_CAP).collect();
+        let spread = values.iter().skip(edges.len()).take(256).map(|&s| s % (RAW_CAP + 1));
+        let shifts: Vec<u32> = at_or_under.iter().copied().chain(spread).collect();
+        assert_eq!((at_or_under.len(), shifts.len()), (13, 13 + 256));
+        assert!(shifts.contains(&RAW_CAP) && shifts.contains(&0x7fff_0000) && shifts.contains(&12));
+        for &off in &values {
+            for &shift in &shifts {
+                assert_eq!(shared_byte(off, shift), today_byte(off, shift), "off {off:#x}, shift {shift:#x}");
+                assert!(shared_byte(off, shift) <= RAW_CAP, "the clamp is proven");
+            }
+        }
+        // Past the cap the identity fails (why such a read is left): a shift of 2^31 + 0x40 with
+        // offset 0 reads at the cap today and at the shift itself in the shared form.
+        assert_ne!(shared_byte(0, 0x8000_0040), today_byte(0, 0x8000_0040));
+    }
+
+    /// dk-1's choice of read: only a wrap-guarded, clamped read, and only with the shift bounded
+    /// to the cap.
+    #[test]
+    fn the_shared_bound_takes_guarded_reads_with_a_bounded_shift() {
+        let reach = 0x7fff_0000;
+        // An offset the code computes (unknown): guarded and clamped.
+        assert_eq!(shared_bound_applies(u32::MAX, reach), SharedBound::Shared);
+        assert_eq!(shared_bound_applies(u32::MAX, 12), SharedBound::Shared);
+        assert_eq!(shared_bound_applies(u32::MAX, RAW_CAP), SharedBound::Shared);
+        // A shift past the cap (a constant whole-heap offset): left.
+        assert_eq!(shared_bound_applies(u32::MAX, RAW_CAP + 1), SharedBound::Left);
+        assert_eq!(shared_bound_applies(u32::MAX, 0xffff_fff0), SharedBound::Left);
+        // An offset that cannot wrap: today's form has no guard (an add and the clamp).
+        assert_eq!(shared_bound_applies(u32::MAX - 12, 12), SharedBound::NotGuarded);
+        assert_eq!(shared_bound_applies(0xffff, reach), SharedBound::NotGuarded);
+        // A shift of 0 never wraps.
+        assert_eq!(shared_bound_applies(u32::MAX, 0), SharedBound::NotGuarded);
+    }
+
+    /// dk-1's black box: the reads a translation shared and left are told for its program alone,
+    /// once, and a count left by another program is not.
+    #[test]
+    fn the_shared_bound_count_is_the_translations_own() {
+        const P: u64 = 0x915e_0000_0000_0001;
+        const Q: u64 = 0x8bbc_0000_0000_0002;
+        {
+            let _h = crate::emit::by_hash::enter_hash(Q);
+            count_shared(true);
+        }
+        let _h = crate::emit::by_hash::enter_hash(P);
+        count_shared(true);
+        count_shared(true);
+        count_shared(false);
+        assert_eq!(take_shared(P), (2, 1));
+        assert_eq!(take_shared(P), (0, 0), "taken once");
+        {
+            let _q = crate::emit::by_hash::enter_hash(Q);
+            count_shared(true);
+        }
+        assert_eq!(take_shared(P), (0, 0), "another program's count");
     }
 
     /// Only a translation whose key named the transform takes it; a program not keyed so, or keyed
