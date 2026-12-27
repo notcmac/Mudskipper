@@ -789,14 +789,16 @@ pub(super) mod gpu {
     }
 
     /// dk-2's lines in `promote.rs` leave X6's code digest as it was before them (pinned at
-    /// 53bb8232, the branch's base), so X6's programs keep their keys.
+    /// 53bb8232, the branch's base), so X6's programs keep their keys. Moved once on purpose
+    /// (2026-12-27, after bf8cd20d): 9938 joined `AMD_PROMOTE_DEFAULT`, so X6's programs move
+    /// their keys once in this release (was 4a5bafdcb47f0b86003b4f9af6551c83bf50c04e3f28258145e70a0edb725fbe).
     #[test]
     fn the_root_views_lines_leave_x6s_code_digest_as_it_was() {
         let hex: String = super::super::lower::promote::x6_code_for_tests().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, X6_CODE_AT_BASE);
     }
 
-    const X6_CODE_AT_BASE: &str = "4a5bafdcb47f0b86003b4f9af6551c83bf50c04e3f28258145e70a0edb725fbe";
+    const X6_CODE_AT_BASE: &str = "7472226936a27fe95548f8e97003762f2d2b7edd8f0c534e60375d3fac609f91";
 
     // cmac-key:sibling-begin
     // cmac-key:new-work-begin tune

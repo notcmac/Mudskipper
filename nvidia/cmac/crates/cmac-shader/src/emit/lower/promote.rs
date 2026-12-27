@@ -1360,8 +1360,11 @@ pub(crate) fn with_amd_promote<R>(on: bool, f: impl FnOnce() -> R) -> R {
 }
 
 /// 2026-12-25 (the cut plan's chains 8 and 9). The programs an AMD host takes with the switch
-/// unset (sorted): the four gathers.
-pub const AMD_PROMOTE_DEFAULT: [u64; 4] = [0x8bbc_bda6_008e_aa37, 0x915e_d81e_a580_a276, 0x982f_3ccc_d5c0_4294, 0xa3d1_a26a_d0c8_c2cd];
+/// unset (sorted): the four gathers, and since 2026-12-27 9938 (next plan onewave-3 / opdiff-9938: X6
+/// takes its one table constant view; C9 and C10 flights: not slower, -11% on the full track, pictures
+/// pass, event 981 at 0).
+pub const AMD_PROMOTE_DEFAULT: [u64; 5] =
+    [0x8bbc_bda6_008e_aa37, 0x915e_d81e_a580_a276, 0x982f_3ccc_d5c0_4294, 0x9938_c251_a313_fe28, 0xa3d1_a26a_d0c8_c2cd];
 
 /// The switch as this process has it (read once): its programs, sorted; empty off; unset the AMD
 /// default ([`AMD_PROMOTE_DEFAULT`]; only an AMD host arms it, [`amd_promote_armed`]).
