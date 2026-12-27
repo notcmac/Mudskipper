@@ -1731,10 +1731,9 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     rows
 }
 
-/// The engine, as Home says it under the name: one for every card since
-/// 2026-12-22.
-fn engine_tag() -> &'static str {
-    t("launcher.engine.cmac")
+/// The engine the next run plays, as the top bar and Home say it under the name.
+fn engine_tag(c: &Choices) -> &'static str {
+    if super::cmac::native::chosen(c) { super::cmac::native::NAME } else { t("launcher.engine.cmac") }
 }
 
 
@@ -6051,6 +6050,12 @@ mod tests {
             settings::look_as("", false, Some(Id::Row(What::Output)));
             let name = format!("{prefix}-settings-sizes");
             controls_lie_clear(&shot(&name, &State { tab: Tab::Display, panel: false, ..state_of(c, Page::Settings) }), &name);
+            // The other engine chosen: the top bar and Home name it, where a card has it.
+            let other = Choices { native_engine: true, ..c.clone() };
+            assert_eq!(engine_tag(&other) == crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::offered(&other), "{prefix}");
+            for (page, name) in [(Page::Settings, "settings"), (Page::Home, "home")] {
+                shot(&format!("{prefix}-engine-{name}"), &State { tab: Tab::Game, panel: false, ..state_of(&other, page) });
+            }
             // The keys on a setting: it is the one explained.
             settings::look_as("", false, None);
             controls::focus(Hit::Own(Own::Step(What::Cap, false)));

@@ -2486,7 +2486,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }
     // NVIDIA's shader heap raised before cmac's first pipeline (2026-12-08).
     if c.maker == Maker::NvidiaRtx {
-        shader_heap(cmac, &mut out, window);
+        shader_heap(cmac, CMAC, &mut out, window);
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
     // The passes' bar is taken down, whatever they came to, and their
@@ -2656,13 +2656,16 @@ static HEAP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// release notes name that crash and that fix (its v1.2.6-rc.2). The doctor
 /// already told players the launcher would offer this at the next start,
 /// and nothing did. Said in the run's output either way.
-fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
-    let Some(now) = heap_now(&cmac.exe) else {
+///
+/// `program` is the one about to play, [`CMAC`] or the second engine's; where
+/// that is on offer both are set at once, so that Windows asks once.
+fn shader_heap(cmac: &Cmac, program: &str, out: &mut std::fs::File, window: HWND) {
+    let Some(now) = heap_now(&cmac.exe, program) else {
         let _ = writeln!(out, "nvidia         shader heap: the driver's profiles cannot be read; left as it is");
         return;
     };
     if let Some(mb) = now.filter(|&mb| mb >= 1024) {
-        let _ = writeln!(out, "nvidia         shader heap: {mb} MiB (the driver's profile for cmac.exe)");
+        let _ = writeln!(out, "nvidia         shader heap: {mb} MiB (the driver's profile for {program})");
         return;
     }
     if HEAP_ASKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -2674,12 +2677,16 @@ fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
     // (A toast since 2026-12-22: the preparation's bar stands where a status
     // line would be, so Windows' question came without a word.)
     super::window::toast(window, mudskipper_core::i18n::text("launcher.pop.toast.driver"));
-    let said = match elevated(&cmac.exe, &format!("nv-profile --mb {want}"), window) {
-        Ok(0) => match heap_now(&cmac.exe).flatten() {
-            Some(mb) => format!("raised from the driver's 512 MiB to {mb} MiB (cmac.exe nv-profile --mb {want})"),
-            None => format!("cmac.exe nv-profile --mb {want} ran, but the profile still reads 512 MiB"),
+    let mut asked = format!("nv-profile --mb {want}");
+    if program == native::PROGRAM || pack::carries_native() {
+        asked += &format!(" --exe {}", native::PROGRAM);
+    }
+    let said = match elevated(&cmac.exe, &asked, window) {
+        Ok(0) => match heap_now(&cmac.exe, program).flatten() {
+            Some(mb) => format!("raised from the driver's 512 MiB to {mb} MiB for {program} (cmac.exe {asked})"),
+            None => format!("cmac.exe {asked} ran, but the profile of {program} still reads 512 MiB"),
         },
-        Ok(code) => format!("cmac.exe nv-profile --mb {want} failed (exit {code}); still the driver's 512 MiB"),
+        Ok(code) => format!("cmac.exe {asked} failed (exit {code}); still the driver's 512 MiB"),
         Err(why) => format!("not raised ({why}); still the driver's 512 MiB, asked again at the launcher's next start"),
     };
     tracing::info!("shader heap: {said}");
@@ -2694,25 +2701,32 @@ pub(super) fn heap_for(card_mb: u64) -> u32 {
     if card_mb > 0 && card_mb < 10 * 1024 { 1024 } else { 2048 }
 }
 
-/// The shader heap the driver's profile gives `cmac.exe`: `Some(Some(mb))`
+/// CMAC's program, as the driver's profiles name it.
+pub(super) const CMAC: &str = "cmac.exe";
+
+/// The shader heap the driver's profile gives `program`: `Some(Some(mb))`
 /// where it is set, `Some(None)` at the driver's 512 MiB, `None` where it
 /// cannot be read (cmac's `nv-profile` status, run without a window).
-pub(super) fn heap_now(exe: &Path) -> Option<Option<u32>> {
-    let output = Command::new(exe)
-        .arg("nv-profile")
+pub(super) fn heap_now(exe: &Path, program: &str) -> Option<Option<u32>> {
+    let mut asked = Command::new(exe);
+    asked.arg("nv-profile");
+    if program != CMAC {
+        asked.arg("--exe").arg(program);
+    }
+    let output = asked
         .stdin(Stdio::null())
         .creation_flags(super::CREATE_NO_WINDOW)
         .output()
         .ok()
         .filter(|o| o.status.success())?;
-    heap_in(&String::from_utf8_lossy(&output.stdout))
+    heap_in(&String::from_utf8_lossy(&output.stdout), program)
 }
 
-/// [`heap_now`] from `cmac nv-profile`'s text: the `cmac.exe:` line says
+/// [`heap_now`] from `cmac nv-profile`'s text: the line of `program` says
 /// `shader heap not set (the driver's 512 MiB)` or `shader heap 2048 MiB
 /// (0x80000000)`.
-fn heap_in(text: &str) -> Option<Option<u32>> {
-    let line = text.lines().find(|l| l.trim_start().to_ascii_lowercase().starts_with("cmac.exe:"))?;
+fn heap_in(text: &str, program: &str) -> Option<Option<u32>> {
+    let line = text.lines().find(|l| l.trim_start().to_ascii_lowercase().starts_with(&format!("{program}:")))?;
     if line.contains("not set") {
         return Some(None);
     }
@@ -2724,6 +2738,10 @@ fn heap_in(text: &str) -> Option<Option<u32>> {
 /// Runs `exe` with `args` as an administrator, hidden, and waits for it: its
 /// exit code, or why it did not run (Windows' prompt answered No).
 pub(super) fn elevated(exe: &Path, args: &str, window: HWND) -> std::result::Result<u32, String> {
+    // (No test ever puts Windows' question on the screen.)
+    if cfg!(test) {
+        return Err("a test asks for nothing".to_owned());
+    }
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -4150,10 +4168,13 @@ mod tests {
     /// for by card (2026-12-08: an RTX 5080's run removed at the driver's 512).
     #[test]
     fn the_shader_heap_is_read_from_cmacs_text_and_asked_by_card() {
+        let heap_in = |text| super::heap_in(text, CMAC);
         assert_eq!(heap_in("cmac.exe: in no profile, shader heap not set (the driver's 512 MiB)\n"), Some(None));
         assert_eq!(heap_in("cmac.exe: profile \"CMAC (shader heap)\", shader heap 2048 MiB (0x80000000)\r\n"), Some(Some(2048)));
         assert_eq!(heap_in("Cmac.exe: profile \"x\", shader heap 1024 MiB (0x40000000)"), Some(Some(1024)));
         assert_eq!(heap_in("Error: NVAPI not found\n"), None);
+        let both = "cmac.exe: profile \"x\", shader heap 2048 MiB (0x80000000)\r\ncmac-windows.exe: in no profile, shader heap not set (the driver's 512 MiB)\r\n";
+        assert_eq!((heap_in(both), super::heap_in(both, native::PROGRAM)), (Some(Some(2048)), Some(None)));
         assert_eq!(heap_for(16_303), 2048);
         assert_eq!(heap_for(12_282), 2048);
         assert_eq!(heap_for(7_956), 1024);

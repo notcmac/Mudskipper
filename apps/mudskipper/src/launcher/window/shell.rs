@@ -110,7 +110,10 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
-    ui.c.text(engine_tag(), [58, 28, SIDE_W - 62 - BACK_W, 16], 12, 600, ROSE, LINE);
+    // (Whole, up to the back arrow: the longer of the two names a little smaller.)
+    let (tag, room) = (engine_tag(&s.choices), SIDE_W - 54 - BACK_W);
+    let size = [12, 11].into_iter().find(|&size| ui.c.text_width(tag, size, 600) <= room).unwrap_or(10);
+    ui.c.text(tag, [58, 28, room, 16], size, 600, ROSE, LINE);
     // One step back, before the tabs, on every page there is somewhere to go
     // back from (2026-12-23, the owner: (words left out)
     //). Its place is kept where it does not show: nothing moves.

@@ -205,7 +205,7 @@ impl View {
     /// nothing here takes the window.
     fn of(c: &Choices) -> View {
         View {
-            engine_tag: super::engine_tag(),
+            engine_tag: super::engine_tag(c),
             // 2026-12-17. Keep the requested comparison visible even if
             // the stored frame cap and generation settings differ.
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode

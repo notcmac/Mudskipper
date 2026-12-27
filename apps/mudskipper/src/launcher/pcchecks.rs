@@ -1381,7 +1381,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         running: running(),
         hags_setting: reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"),
         kept_back: kept_back_now(),
-        heap: (nvidia && cmac).then(|| programs.first().and_then(|exe| super::cmac::heap_now(exe))).flatten(),
+        heap: (nvidia && cmac).then(|| programs.first().and_then(|exe| super::cmac::heap_now(exe, super::cmac::CMAC))).flatten(),
         nv_cache: nvidia_setting.map(|(cache, _)| cache),
         nv_dxr: nvidia_setting.and_then(|(_, dxr)| dxr),
         amd_cache_off: amd.is_some_and(|(_, off)| off),

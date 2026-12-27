@@ -21,6 +21,7 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 
 use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool, tune};
 use super::super::choices::{Choices, Maker};
+use super::super::cmac;
 use super::ask;
 use super::canvas::Canvas;
 use super::kit::{self, BUTTON_H, Button, CHOICE_H, DIM, Hit, INK, Icon, LINE, NIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, Tables, Tone, Ui, with_alpha};
@@ -411,6 +412,8 @@ fn settings_said(c: &Choices, variant: &Variant) -> String {
         .enumerate()
         // (Texture detail is the engine's own row: said where a variant sets it.)
         .filter(|(field, _)| *field != 4 || variant[4] > 0)
+        // (One engine only: nothing to say.)
+        .filter(|(field, _)| *field != benchmark::ENGINE || cmac::native::offered(c))
         .map(|(_, (_, value))| value)
         .collect::<Vec<_>>()
         .join("  \u{b7}  ")
@@ -434,6 +437,9 @@ fn configurations(c: &Choices, p: &Page, on: bool) -> Vec<Line> {
             continue;
         }
         for (field, name) in FIELDS.iter().enumerate() {
+            if field == benchmark::ENGINE && !cmac::native::offered(c) {
+                continue;
+            }
             let value = match usize::from(variant[field]).checked_sub(1).and_then(|at| benchmark::choices(field).get(at).map(|(shown, _)| *shown)) {
                 Some(shown) => shown.to_owned(),
                 None => t("launcher.bench.as_set").to_owned(),

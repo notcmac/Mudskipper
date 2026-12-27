@@ -15,6 +15,7 @@ mod saves;
 mod words;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{BufRead as _, Read as _, Seek as _, Write as _};
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ pub(in crate::launcher) const NAME: &str = "CMAC Windows (Native)";
 const STARTER: &str = "cmacw.exe";
 const BESIDE: [&str; 3] = ["cmacw_native.dll", "cmacw-maker.exe", "D3D12/D3D12Core.dll"];
 /// The game's program as the starter makes it.
-const PROGRAM: &str = "cmac-windows.exe";
+pub(in crate::launcher) const PROGRAM: &str = "cmac-windows.exe";
 /// The game's folder in an engine's data, by its number.
 const TITLE: &str = "7952987A";
 /// Names the folder with the engine's files, for a build that carries none.
@@ -156,6 +157,8 @@ pub(in crate::launcher) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Pa
         Err(why) => writeln!(out, "achievements   each engine has its own for now: {why}"),
     };
     share(&mut out)?;
+    // (Before its first pipeline, as with CMAC.)
+    super::shader_heap(cmac, PROGRAM, &mut out, window);
     let mut now = PLAY_NOW.swap(false, Ordering::AcqRel);
     let its_log = own.join("play.log");
     let came = loop {
@@ -276,15 +279,60 @@ pub(in crate::launcher) fn ready(cmac: &Cmac, c: &Choices, game: &Path, home: &P
     }
 }
 
+/// What the benchmark's scene tool needs, which begins the game's program itself.
+pub(in crate::launcher) struct ForTheTool {
+    pub(in crate::launcher) program: PathBuf,
+    /// The folder of the settings it plays with, called by the game's number: the tool takes a copy.
+    pub(in crate::launcher) title: PathBuf,
+    pub(in crate::launcher) cache: PathBuf,
+    /// Everything it is told, Windows' own variables too.
+    pub(in crate::launcher) env: Vec<(OsString, OsString)>,
+}
+
+/// What a measurement sets, or lets a variant set: the launcher's choice of it counts then, whatever F1 has.
+const MEASURED: [&str; 7] = ["frame_rate", "sync_interval", "frame_generation", "resolution", "upscaler", "upscaler_mode", "texture_detail"];
+
+/// Has everything made that the engine needs, as Play does, and says how the tool begins it with the choices `c`. The settings are written in `dir`,
+/// the measurement's own folder: the player's files are only read, and no save is lent. (NVIDIA's heap is Play's to ask for: a question of Windows'
+/// would stand over the flight.)
+pub(in crate::launcher) fn for_the_tool(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, dir: &Path, window: HWND) -> Result<ForTheTool> {
+    let mut out = std::fs::File::create(dir.join("engine.log"))?;
+    let starter = starter(home).map_err(|why| anyhow::anyhow!("{NAME}: {why}"))?;
+    let own = own(home);
+    anyhow::ensure!(!saves::plays(&own), "{NAME} runs already");
+    let beside = dir.join("settings");
+    let title = beside.join(TITLE);
+    std::fs::create_dir_all(&title)?;
+    words::copied((&own.join("data").join(TITLE), &own), (&title, &beside), &MEASURED)?;
+    let mut env = written(cmac, c, home, (&title, &beside), &own, &mut out)?;
+    let came = run(&starter, "ready", c, game, &own, &own.join("ready.log"), &env, false, &mut out, window)?;
+    window::progress(window, None);
+    match came {
+        Came::Ready | Came::Playing(_) => {}
+        Came::Cancelled | Came::Now => anyhow::bail!("stopped"),
+        Came::Failed(why) => anyhow::bail!("{NAME}: {why}"),
+    }
+    // (Nobody plays: nothing is earned, no film is waited for, and nothing is asked.)
+    for (name, value) in [("CMACW_ACHIEVEMENTS", "0"), ("CMACW_SKIP_INTRO", "1"), ("CMACW_SKIP_START", "1"), ("CMACW_SKIP_BINK", "all"), ("CMACW_NO_ADVISOR", "1")] {
+        env.insert(name.to_owned(), value.to_owned());
+    }
+    let env = others().chain(env.into_iter().map(|(name, value)| (name.into(), value.into()))).collect();
+    Ok(ForTheTool { program: own.join("program").join(PROGRAM), title, cache: own.join("cache"), env })
+}
+
 /// The player's settings in this engine's files, and what it is told by variables.
 fn settings(cmac: &Cmac, c: &Choices, home: &Path, own: &Path, out: &mut std::fs::File) -> Result<BTreeMap<String, String>> {
+    written(cmac, c, home, (&own.join("data").join(TITLE), own), own, out)
+}
+
+/// [`settings`] in the folder `title`, with what the launcher wrote last beside them in `beside`.
+fn written(cmac: &Cmac, c: &Choices, home: &Path, (title, beside): (&Path, &Path), own: &Path, out: &mut std::fs::File) -> Result<BTreeMap<String, String>> {
     let fsr = crate::launcher::fidelityfx(home)?;
     let (theirs, _, menu) = cmac_env(c, cmac, home, &fsr);
     let said = words::said(c, &theirs, &menu);
-    let title = own.join("data").join(TITLE);
-    std::fs::create_dir_all(&title)?;
+    std::fs::create_dir_all(title)?;
     std::fs::create_dir_all(own.join("cache"))?;
-    for line in words::write(&said.rows, &title, &home.join("cmac").join("data").join(TITLE), own)? {
+    for line in words::write(&said.rows, title, &home.join("cmac").join("data").join(TITLE), beside)? {
         writeln!(out, "settings       {line}")?;
     }
     for (name, value) in &said.env {
@@ -298,7 +346,7 @@ fn settings(cmac: &Cmac, c: &Choices, home: &Path, own: &Path, out: &mut std::fs
         let (theirs, _, menu) = cmac_env(&of, cmac, home, &fsr);
         (name, words::said(&of, &theirs, &menu).rows)
     });
-    let at = own.join("presets.txt");
+    let at = beside.join("presets.txt");
     std::fs::write(&at, words::presets(presets))?;
     let mut env = said.env;
     env.insert("CMACW_PRESETS_FILE".to_owned(), at.to_string_lossy().into_owned());
@@ -332,13 +380,7 @@ fn run(
     if now {
         cmd.arg("--now");
     }
-    cmd.env_clear();
-    for (name, value) in std::env::vars_os() {
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if !["CMAC_", "CMACW_", "MUD_"].iter().any(|ours| upper.starts_with(ours)) && !mudskipper_core::names::is_old(&upper) {
-            cmd.env(name, value);
-        }
-    }
+    cmd.env_clear().envs(others());
     cmd.envs(env).current_dir(own).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     window::status(window, text("launcher.pop.status.preparing"));
     let mut child = cmd.spawn().with_context(|| format!("{} could not be started", starter.display()))?;
@@ -361,7 +403,7 @@ fn run(
     let mut came = None;
     let mut all = 0;
     loop {
-        if CANCELLED.load(Ordering::Acquire) {
+        if CANCELLED.load(Ordering::Acquire) || crate::launcher::benchmark::stopped() {
             end(&mut child);
             writeln!(out, "stop           cancelled before the game was started")?;
             return Ok(Came::Cancelled);
@@ -403,6 +445,14 @@ fn run(
         Some(came) => came,
         None if status.success() => Came::Ready,
         None => Came::Failed(format!("its starter ended with {status}")),
+    })
+}
+
+/// The variables of this program that are none of ours.
+fn others() -> impl Iterator<Item = (OsString, OsString)> {
+    std::env::vars_os().filter(|(name, _)| {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        !["CMAC_", "CMACW_", "MUD_"].iter().any(|ours| upper.starts_with(ours)) && !mudskipper_core::names::is_old(&upper)
     })
 }
 
@@ -591,7 +641,9 @@ mod tests {
         if let Some((_, of)) = of {
             c = of;
         }
-        (c.native_engine, c.exe, c.extra) = (true, game.to_string_lossy().into_owned(), said("MUD_TEST_SWITCHES"));
+        // (Beside the preset's own, which stay.)
+        c.extra = format!("{};{}", c.extra, said("MUD_TEST_SWITCHES"));
+        (c.native_engine, c.exe) = (true, game.to_string_lossy().into_owned());
         assert!(chosen(&c));
         std::fs::create_dir_all(&home).unwrap();
         let cmac = super::super::find(&home).unwrap();

@@ -93,6 +93,9 @@ fn other_words(key: &str, value: &str) -> Option<(&'static str, &'static str)> {
         ("texture_sharpness", "off") => ("mip_bias", "off"),
         ("texture_sharpness", _) => ("mip_bias", "auto"),
         ("fg_backend", "ngx") => ("fg_backend", "cmacw"),
+        // (Auto is Crisp there; what the last two leave to Ray Reconstruction is "raw reflections" here, a row of its own.)
+        ("rt_quality", "auto") => ("rt_quality", "crisp"),
+        ("rt_quality", "raw" | "rr") => ("rt_quality", "off"),
         _ => return None,
     })
 }
@@ -179,11 +182,12 @@ fn row_of(name: &str, value: &str) -> Option<(&'static str, String)> {
     let key = match name {
         "DRAW_SCALE" => "draw_distance".to_owned(),
         "RT" => "ray_tracing".to_owned(),
+        "UNFOCUSED_FPS" => "background_fps".to_owned(),
         other => other.to_ascii_lowercase(),
     };
     let at = place(&key)?;
     let (_, known) = at;
-    let value = value.trim();
+    let value = other_words(&key, value.trim()).filter(|here| here.0 == key).map_or(value.trim(), |here| here.1);
     let has = |word: &str| known.2.contains(&word);
     let switch = match value {
         "0" | "off" => Some("off"),
@@ -382,6 +386,19 @@ pub(super) fn write(rows: &[Row], title: &Path, theirs: &Path, own: &Path) -> st
     Ok(said)
 }
 
+/// The engine's files, and what the launcher wrote last, for a measurement: `from` and `to` are the folder of the files and the one of the mark each.
+/// `always`: rows whose value is the launcher's, whatever F1 has.
+pub(super) fn copied(from: (&Path, &Path), to: (&Path, &Path), always: &[&str]) -> std::io::Result<()> {
+    for file in [MenuFile::Settings, MenuFile::Menu] {
+        let at = from.0.join(file.name());
+        if at.is_file() {
+            std::fs::copy(at, to.0.join(file.name()))?;
+        }
+    }
+    let kept = mark(from.1).into_iter().filter(|(name, _)| name.split_once(':').is_none_or(|(_, key)| !always.contains(&key)));
+    std::fs::write(to.1.join(MARK), kept.map(|(k, v)| format!("{k} = {v}\r\n")).collect::<String>())
+}
+
 /// What the launcher shows and F1 can change: carried back into CMAC's files after a game, where the launcher finds it (`cmac::follow_menu`).
 const FOLLOWED: [&str; 14] = [
     "resolution",
@@ -527,6 +544,7 @@ mod tests {
         assert_eq!((value("potato", "crowd_density"), value("potato", "draw_distance")), (Some("10%"), Some("20%")));
         assert_eq!((value("potato", "motion_blur"), value("potato", "heat_haze")), (Some("off"), Some("off")));
         assert_eq!((value("low", "upscaler_mode"), value("high", "upscaler_mode")), (Some("balanced"), Some("quality")));
+        assert_eq!(value("high", "rt_quality"), Some("crisp"));
         let text = presets(all.clone());
         if std::env::var_os("MUD_SHOW_PRESETS").is_some() {
             println!("{text}");
@@ -547,6 +565,10 @@ mod tests {
         assert_eq!(said.env.get("CMACW_PACE").map(String::as_str), Some("2"));
         assert_eq!(said.env.get("CMACW_CUTSCENE_BARS").map(String::as_str), Some("0"));
         assert!(!said.env.contains_key("CMACW_JOB_FUTEX"), "one of CMAC's own parts");
+        let said = of(&Choices { extra: "CMAC_RT_QUALITY=auto; CMAC_UNFOCUSED_FPS=30; ini.fov_first_vehicle=100; ini.left_stick_curve=quadratic; ini.right_stick_sensitivity=120%".into(), ..rtx() });
+        assert_eq!((value(&said, "rt_quality"), value(&said, "background_fps")), (Some("crisp"), Some("30")));
+        assert_eq!((value(&said, "fov_first_vehicle"), value(&said, "left_stick_curve"), value(&said, "right_stick_sensitivity")), (Some("100"), Some("quadratic"), Some("120%")));
+        assert_eq!(value(&of(&Choices { extra: "CMAC_RT_QUALITY=raw".into(), ..rtx() }), "rt_quality"), Some("off"));
     }
 
     #[test]
@@ -555,7 +577,7 @@ mod tests {
         let (own, title, theirs) = (home.path().join("own"), home.path().join("own").join("title"), home.path().join("theirs"));
         std::fs::create_dir_all(&title).unwrap();
         std::fs::create_dir_all(&theirs).unwrap();
-        std::fs::write(theirs.join("settings.ini"), "[picture]\r\nfirst_person_fov = 95\r\nframe_rate = uncapped\r\ngraphics_preset = high\r\n").unwrap();
+        std::fs::write(theirs.join("settings.ini"), "[picture]\r\nfov_first_on_foot = 95\r\nframe_rate = uncapped\r\ngraphics_preset = high\r\n").unwrap();
         std::fs::write(theirs.join("menu_style.ini"), "ray_tracing = 1\nprompts = xbox\n").unwrap();
         let row = |key: &str, value: &str| {
             let at = place(key).unwrap();
@@ -563,7 +585,7 @@ mod tests {
         };
         let read = |file: &str, key: &str| ini_value(&std::fs::read_to_string(title.join(file)).unwrap(), key);
         write(&[row("frame_rate", "60"), row("reflex", "on")], &title, &theirs, &own).unwrap();
-        assert_eq!(read("settings.ini", "first_person_fov").as_deref(), Some("95"), "a first start begins with CMAC's");
+        assert_eq!(read("settings.ini", "fov_first_on_foot").as_deref(), Some("95"), "a first start begins with CMAC's");
         assert_eq!(read("settings.ini", "graphics_preset"), None);
         assert_eq!(read("menu_style.ini", "prompts").as_deref(), Some("xbox"));
         assert_eq!(read("settings.ini", "frame_rate").as_deref(), Some("60"));
