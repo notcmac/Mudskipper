@@ -1292,6 +1292,13 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-27 (the next plan's pipe-3, `CMAC_AMD_LOOP_CAPS`, `amd_speed::overhaul_caps`): the
+    /// capped loops whose cap is tested at their one exiting block.
+    head_caps: Vec<super::amd_speed::overhaul_caps::Site>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     // cmac-key:sibling-begin
@@ -6715,6 +6722,11 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            head_caps: Vec::new(),
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             rules: super::by_hash::current(),
             meets: Vec::new(),
             // cmac-key:sibling-begin
@@ -7393,6 +7405,25 @@ impl<'a> Lower<'a> {
                 self.counters.insert(b, (phi, Vec::new()));
             }
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-27, the next plan's pipe-3: in a program the overhaul arms with
+        // `CMAC_AMD_LOOP_CAPS` on, the loops with one exiting block that every way round passes
+        // have their cap tested there, `amd_speed::overhaul_caps`; not with the loop report.)
+        if super::amd_speed::overhaul::takes(super::amd_speed::overhaul::LOOP_CAPS) && !super::loop_report() {
+            let headers: HashSet<usize> = self.counters.keys().copied().collect();
+            let (taken, kept) =
+                super::amd_speed::overhaul_caps::plan_all(p, &self.x.st.exits, &self.rpo, &self.x.st.wide, &headers);
+            super::amd_speed::overhaul::told(&super::amd_speed::overhaul::TransformNote {
+                program: super::by_hash::current_hash(),
+                transform: super::amd_speed::overhaul::LOOP_CAPS,
+                sites: taken.len() as u32,
+                left: kept,
+            });
+            self.head_caps = taken;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
             // (every region lies behind its branch, `ir::unfit`)
@@ -20898,6 +20929,15 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            // (pipe-3: the back edge of a loop whose cap the header tests only counts.)
+            LaneExit::Jump(t) if self.head_caps.iter().any(|s| s.header == t) && self.rpo[t] <= self.rpo[b] => {
+                self.count_only(t);
+                Term::Br(self.block[t].expect("reachable"))
+            }
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
                 let abort = self.abort_block();
@@ -21007,9 +21047,22 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (pipe-3: an exiting block whose loop's cap it tests also leaves where the
+                // header's count has reached the limit.)
+                let (cond, cap_over) = self.head_cap_cond(b, taken, cond);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (pipe-3: that way out ends the lanes the limit stopped, before the loop's exit.)
+                let (t, f) = self.head_cap_edges(b, taken, (t, f), cap_over);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 for (to, via) in [(taken, t), (not_taken, f)] {
                     if !back(self, to) {
                         // From an edge block, or from here.
@@ -21097,6 +21150,81 @@ impl<'a> Lower<'a> {
         over
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// pipe-3 (2026-12-27, `CMAC_AMD_LOOP_CAPS`): a back edge to header `to` whose cap the header
+    /// tests ([`Self::head_caps`]): the count goes up, nothing is compared.
+    fn count_only(&mut self, to: usize) {
+        let c = self.cur;
+        let (phi, _) = self.counters[&to];
+        let one = self.s.m.i32(1);
+        let next = self.s.m.bin(c, Bin::Add, phi, one);
+        self.counters.get_mut(&to).expect("header").1.push((next, self.cur));
+    }
+
+    /// pipe-3: exiting block `b`'s condition (`taken` where it holds) with its loop's cap, and the
+    /// lanes the cap stops (which leave by the way out too). With [`Site::next`] the test is the back
+    /// edge's own, moved up (the next pass's count; a lane leaving by its own test is not stopped, as
+    /// it never reached the back edge); else this pass's count, which no lane reached before (the
+    /// back edge stopped it). Unchanged for any other block.
+    ///
+    /// [`Site::next`]: super::amd_speed::overhaul_caps::Site::next
+    fn head_cap_cond(&mut self, b: usize, taken: usize, cond: V) -> (V, Option<(usize, V)>) {
+        let Some(site) = self.head_caps.iter().find(|s| s.exiting == b).copied() else { return (cond, None) };
+        let out = site.out;
+        let c = self.cur;
+        let (phi, _) = self.counters[&site.header];
+        let count = if site.next {
+            let one = self.s.m.i32(1);
+            self.s.m.bin(c, Bin::Add, phi, one)
+        } else {
+            phi
+        };
+        let limit = super::amd_speed::overhaul_caps::limit(
+            super::loop_limit(),
+            LOOP_LIMIT,
+            self.s.pixel,
+            self.s.mesh.is_some() || self.s.threads.is_none(),
+        );
+        let limit = self.s.m.i32(limit);
+        let over = self.s.m.cmp(c, pred::IUGE, count, limit);
+        if out == taken {
+            let leave = self.s.m.bin(c, Bin::Or, cond, over);
+            let stop = if site.next {
+                let yes = self.s.m.bool(true);
+                let stay = self.s.m.bin(c, Bin::Xor, cond, yes);
+                self.s.m.bin(c, Bin::And, over, stay)
+            } else {
+                over
+            };
+            (leave, Some((out, stop)))
+        } else {
+            // (no `xor` of a compare: the stay test is its own compare)
+            let under = self.s.m.cmp(c, pred::IULT, count, limit);
+            let stay = self.s.m.bin(c, Bin::And, cond, under);
+            let stop = if site.next { self.s.m.bin(c, Bin::And, over, cond) } else { over };
+            (stay, Some((out, stop)))
+        }
+    }
+
+    /// pipe-3: the exiting block's way out first ends the lanes the cap stopped (the program's end,
+    /// [`Self::abort_block`]), the others go on to the loop's exit as before: a block of its own on
+    /// that edge, which the exit's joins take as the edge's block.
+    fn head_cap_edges(&mut self, b: usize, taken: usize, (t, f): (usize, usize), cap: Option<(usize, V)>) -> (usize, usize) {
+        let Some((out, stop)) = cap else { return (t, f) };
+        let via = if out == taken { t } else { f };
+        let abort = self.abort_block();
+        let e = self.s.m.new_block();
+        self.s.m.terminate(e, Term::CondBr(stop, abort, via));
+        if via == self.block[out].expect("reachable") {
+            // no edge block: this one is the edge's
+            self.edges.insert((b, out), e);
+        }
+        if out == taken { (e, f) } else { (t, e) }
+    }
+
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
     fn abort_block(&mut self) -> usize {
         if let Some(a) = self.abort {

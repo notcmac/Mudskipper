@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub mod lower_diag;
 pub mod overhaul;
+pub mod overhaul_caps;
 pub mod overhaul_pin;
 pub mod translator_pipeline;
 pub mod translator_tune;
@@ -251,6 +252,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_SPLIT_JOINS", "in `SWITCHES` (every key takes its value), emit/lower.rs"),
     (
         "CMAC_AMD_SCALAR_WRAP",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+    ),
+    (
+        "CMAC_AMD_LOOP_CAPS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
     ),
 ];

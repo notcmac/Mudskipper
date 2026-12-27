@@ -60,10 +60,15 @@ pub const SCALAR_WRAP: &str = "scalar_wrap";
 /// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
 /// off unless set: one taken only in an armed program ([`armed`]), whose key names it
 /// ([`transforms_now`]), so a program not armed keeps its key and its translation.
-pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP")];
+pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS")];
+
+/// The next plan's pipe-3 (wave N3, 2026-12-27): the single-exit cap form (`overhaul_caps`): a loop
+/// whose back edge is unconditional and whose only way out is its header's test has its cap tested
+/// on that way out, not at the back edge, so the loop has one exit.
+pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 1] = [super::Switch::new(HAND[0].1)];
+static HAND_SWITCHES: [super::Switch; 2] = [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1)];
 
 #[cfg(test)]
 thread_local! {
@@ -313,7 +318,8 @@ pub fn transforms_for(hash: u64) -> &'static [&'static str] {
 
 /// The overhaul's own files, hashed whole into its code ([`crate::overhaul_code`]): this one, and
 /// each transform's own file when a later build adds one.
-pub const FILES: &[&str] = &[include_str!("overhaul.rs"), include_str!("overhaul_xlate.rs")];
+pub const FILES: &[&str] =
+    &[include_str!("overhaul.rs"), include_str!("overhaul_xlate.rs"), include_str!("overhaul_caps.rs")];
 
 /// The overhaul's part of `hash`'s key with the program armed (`armed`) or not: its tag, the
 /// overhaul's code ([`crate::overhaul_code`]: [`FILES`] and every `overhaul` region's hook in the
