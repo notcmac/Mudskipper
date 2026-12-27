@@ -45,8 +45,8 @@ const SECOND_ENGINE: &str = "engines/cmac-windows/";
 /// What it has beside [`ALLOWED_EXTENSIONS`]: C, makefile lists, tables as text, the notes beside
 /// its replacement shaders, and a script of its icons'.
 const SECOND_ENGINE_EXTENSIONS: &[&str] = &["c", "h", "mk", "tsv", "ini", "py", "views", "tabled", "interface", "rooted"];
-/// Licence texts without an extension.
-const SECOND_ENGINE_NAMES: &[&str] = &["COPYING", "AUTHORS"];
+/// Licence texts without an extension, and the mark of its tree's root (one line of text, as ours has).
+const SECOND_ENGINE_NAMES: &[&str] = &["COPYING", "AUTHORS", ".cmacw-root"];
 /// Its largest shaders are up to 3 MiB of text.
 const SECOND_ENGINE_FILE_SIZE: usize = 4 * 1024 * 1024;
 /// Its files that are no text, by folder and extension, and what they are.
