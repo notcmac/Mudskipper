@@ -6304,7 +6304,8 @@ impl State {
         let w0_cause = if crate::amd_speed::w0::on() { Some(std::mem::take(&mut self.w0.cause)) } else { None };
         if self.host_pipeline != selected.as_raw() as usize {
             // (p08-s2: what this pipeline set is, by cause.)
-            if let Some(cause) = w0_cause {
+            // (gaps-3: not the set that puts back the draw's pipeline after our empty count.)
+            if let Some(cause) = w0_cause.filter(|_| self.w0.title_set()) {
                 self.w0.pipeline_set(compute, self.pipeline, selected.as_raw() as usize, p, cause);
             }
             // (2026-12-18, `CMAC_LAST_PIPELINE`: noted before the call, marked after it.)
@@ -11087,6 +11088,10 @@ impl State {
             if !unclamped || checked || counted {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
+                // (gaps-3: the draw's pipeline set again below is ours, not the title's, for p08-s2.)
+                if counted && kind != DISPATCH {
+                    self.w0.own_rebind();
+                }
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
