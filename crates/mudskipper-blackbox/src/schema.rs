@@ -5124,8 +5124,9 @@ event_kinds! {
     /// copy waits), (card-copy waits, buffer barriers), (calls sampled, the sampling step); frames.
     BarrierClass = 794, "barrier_class", ["title_copy_x10", "card_copy_buffer_x10", "sampled_every", "frames"];
     /// Speed plan barrier-tally sc-gpu-18: twin globals still given COMMON access ×10 (low 32) |
-    /// narrowed ×10 (high 32); the window's frames. `aux` 0.
-    TwinGlobalNarrow = 795, "twin_global_narrow", ["common_narrowed_x10", "frames", "", ""];
+    /// narrowed ×10 (high 32); the window's frames; of the COMMON ones, those left so for a sync
+    /// bit outside the narrowed accesses' pairs ×10 (np-narrow, 2026-12-27). `aux` 0.
+    TwinGlobalNarrow = 795, "twin_global_narrow", ["common_narrowed_x10", "frames", "skipped_x10", ""];
     /// Speed plan barrier-tally sc-barriers-10: `pack_u32x2(threads with a shard, of them pooled)`,
     /// `(draws ×10, dispatches ×10)`, barrier tally adds ×10, the window's frames. `aux` 0.
     CounterShards = 796, "counter_shards", ["threads_pooled", "draws_dispatches_x10", "tally_adds_x10", "frames"];
