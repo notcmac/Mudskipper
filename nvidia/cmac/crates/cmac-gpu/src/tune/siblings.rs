@@ -337,6 +337,22 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     if bb::running() {
         bb::set_meta("shader.tune.forced", &line);
     }
+    // (2026-12-27, the next plan's gain5-1a: which of its entries this card took, its own line and meta.)
+    if vendor == 0x1002 && crate::amd_speed::switch(super::forced::SERIAL_PLACE) {
+        let extra = super::forced::parse(super::forced::SERIAL_PLACE_ENTRIES).0;
+        let took: Vec<String> = extra
+            .iter()
+            .map(|e| {
+                let mine = super::forced::of(e.program, taken) == Some(*e);
+                format!("{:016x} {}", e.program, if mine { "taken" } else { "not taken" })
+            })
+            .collect();
+        let line = format!("serial-chain place word 0x400000 (gain5-1a): {}", took.join(", "));
+        tracing::info!(switch = super::forced::SERIAL_PLACE, "self-tuning siblings: {line} (AMD only; indirect dispatches need CMAC_AMD_INDIRECT_SIBLINGS)");
+        if bb::running() {
+            bb::set_meta("amd.serial_place", &line);
+        }
+    }
     taken
 }
 
