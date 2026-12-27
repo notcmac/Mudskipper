@@ -2256,13 +2256,15 @@ Retry PlaceRetry(uint3 gid, Probe p, LoopState ls, First a, RetryState rs)
     }
     m.b10 = dist;
     m.flags = flagsOut | matBit;
-    // Cascade-space input of the cell search.
+    // Cascade-space input of the cell search. The three mads stay in the translation's text order (z, x, y); each
+    // word is stored by role (step_w0 = x, step_w1 = y, step_w2 = z), as PlaceFirst does and as CascadeSelect reads
+    // them (bx, by, bz). The old stores put z in the x slot: the bit 29 hunt (rec0 bit 29 differed 1 in 60).
     precise float sw0 = mad(a.a47, pz, a.a48);
-    m.step_w0 = asuint(sw0);
     precise float sw1 = mad(a.a42, px, a.a43);
-    m.step_w1 = asuint(sw1);
     precise float sw2 = mad(a.a42, py, a.a45);
-    m.step_w2 = asuint(sw2);
+    m.step_w0 = asuint(sw1);
+    m.step_w1 = asuint(sw2);
+    m.step_w2 = asuint(sw0);
     return m;
 }
 // ==== END C5 ====================================================================================================
