@@ -6544,6 +6544,10 @@ pub(crate) struct HostList {
     /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: the stencil twins whose copy out this recording made,
     /// clean or why not (`crate::twinfast`).
     twin_marks: crate::twinfast::ListMarks,
+    /// np-narrow: the last title globals recorded into it, kept only while
+    /// `CMAC_AMD_TWIN_GLOBAL_NARROW` is on, for a Close that fails
+    /// (`crate::amd_speed::barrier_tally::close_fail`).
+    close_globals: crate::amd_speed::barrier_tally::close_fail::Ring,
     /// How often the last use of a texture the list names changed
     /// ([`HostList::uses_key`]), and how often to one that writes it
     /// ([`HostList::texture_writes`]).
@@ -12558,6 +12562,7 @@ impl Host {
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
                 twin_marks: crate::twinfast::ListMarks::default(),
+                close_globals: Default::default(),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 prelude,
@@ -18040,11 +18045,19 @@ impl HostList {
         self.list.closing();
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.raw().Close() } {
+            // (np-narrow: the line and black-box 759 on any card, the list's last globals while
+            // `CMAC_AMD_TWIN_GLOBAL_NARROW` keeps them; the failure itself is as before.)
+            let said = crate::amd_speed::barrier_tally::close_fail::failed(&self.close_globals, e.code().0);
             fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
+                "a host command list did not close ({e}): a command recorded into it was invalid ({said})"
             ));
         }
         self.closed_side(LEASE_LIST);
+    }
+
+    /// np-narrow: the list's last title globals (`crate::amd_speed::barrier_tally::close_fail`).
+    pub(crate) fn close_globals(&self) -> &crate::amd_speed::barrier_tally::close_fail::Ring {
+        &self.close_globals
     }
 
     /// Opens the list for recording on one of this thread's allocators,
@@ -18076,6 +18089,10 @@ impl HostList {
         self.twin_marks.clear();
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
         crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
+        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: a reopened list has recorded no global.)
+        if crate::amd_speed::barrier_tally::close_fail::on() {
+            self.close_globals.clear();
+        }
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -29871,6 +29888,7 @@ pub(crate) mod pix_test_support {
             dirty: std::sync::atomic::AtomicBool::new(false),
             pass_state: std::sync::atomic::AtomicBool::new(false),
             twin_marks: crate::twinfast::ListMarks::default(),
+            close_globals: Default::default(),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
             prelude: OnceLock::new(),

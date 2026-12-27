@@ -2404,6 +2404,11 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             let widened = widen_uav_after(&mut read.kept);
             crate::barriercut::note_uav_after(widened, read.kept.len());
         }
+        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: the globals as the host is given them,
+        // kept for a Close that fails; off, one load.)
+        if crate::amd_speed::barrier_tally::close_fail::on() {
+            list.close_globals().note(&read.kept, &read.kept_twin);
+        }
         // 2026-12-22, `CMAC_CARRIERS` (`crate::host::carrying`). Such a call is recorded at once,
         // as it would be with its entry that waits for nothing (`held`'s `alone`).
         let hold = if list.follows_another() && read.wait_for_carried(list) { held::Hold::No } else { hold };

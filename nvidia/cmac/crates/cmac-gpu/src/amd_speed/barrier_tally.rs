@@ -26,6 +26,9 @@
 //! sc-gpu-18 ([`twin_narrow`], `CMAC_AMD_TWIN_GLOBAL_NARROW`): the twin global narrowed from any
 //! access to the twin's own accesses; the black box's `twin_global_narrow` (795).
 //!
+//! np-narrow ([`close_fail`]): a host list that did not close says so with its last title globals
+//! (kept only while `CMAC_AMD_TWIN_GLOBAL_NARROW` is on); the black box's `lists_not_closed` (759).
+//!
 //! sc-barriers-10 ([`shards`], `CMAC_AMD_COUNTER_SHARDS`): the tally's counters and the draw and
 //! dispatch counts kept per thread, summed at each read; the black box's `counter_shards` (796).
 //!
@@ -38,6 +41,7 @@
 //! after it in the list; the black box's `terminal_keep` (798).
 
 pub mod class;
+pub mod close_fail;
 pub mod shards;
 pub mod terminal_keep;
 pub mod twin_batch;
