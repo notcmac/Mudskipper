@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use cmac_shader::emit::host::{self, Host};
+use cmac_gpu::offline::SavedKind;
 use cmac_shader::emit::{self, validator::Validator};
 use cmac_shader::structure::{self, Atom, LaneExit};
 use cmac_shader::{
@@ -524,7 +525,8 @@ fn say_form(f: &Form) -> Result<()> {
         set.sort();
         println!(
             "host form    nvidia (as an NVIDIA card's host device tells the translator in play): waves of {} lanes, \
-             passes {:#x}, AMD card {}, view heap null slot {}, learning parts {:#x}; {} CMAC_AMD_* set and off here{}",
+             passes {:#x}, AMD card {}, view heap null slot {}, learning parts {:#x}; {} CMAC_AMD_* set (the ones offline::tests names are checked off on NVIDIA, \
+             others unchecked; the one known to act on NVIDIA is named below){}",
             a.max_wave,
             cmac_shader::emit::shader_opt(),
             cmac_gpu::hwinfo::amd_card(),
@@ -679,32 +681,34 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
 /// `CMAC_TUNE_FORCE` entry for it also as `<hash>.<stage>.tuned-<knobs>.dxil`, made as a run
 /// makes the forced sibling. With `--list` a mesh program's output sites (`cmac_gpu::meshsites`).
 fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dyn Fn() -> String) {
-    let made = match cmac_gpu::offline::translation(bytes, hash) {
+    // (2026-12-27, the next plan's scale-3 review: what is written is `cmac_gpu::offline::program_save`'s,
+    // shared with its corpus test; a forced tuned sibling only for an AMD card's form, as in play.)
+    let made = match cmac_gpu::offline::program_save(bytes, hash) {
         Ok(made) => made,
         Err(e) => return t.fail(format!("as a run makes it: {e}"), example),
     };
     let stem = dir.join(format!("{hash}.{}", made.stage));
-    let write = |suffix: &str, dxil: &[u8]| std::fs::write(format!("{}.{suffix}", stem.display()), dxil);
-    if let Err(e) = write("dxil", &made.shader.dxil) {
-        return t.fail(format!("--save: {e}"), example);
-    }
-    t.saved[0] += 1;
-    if let Some(own) = &made.replaced
-        && write("replaced.dxil", &own.dxil).is_ok()
-    {
-        t.saved[1] += 1;
-    }
-    // (2026-12-25: a pixel program's quad mask variant too, `<hash>.pixel.quad.dxil`, the form
-    // every pixel draw runs in play)
-    if made.stage == "pixel" {
-        match cmac_gpu::offline::quad_translation(bytes) {
-            Ok(quad) if write("quad.dxil", &quad.dxil).is_ok() => {}
-            Ok(_) => t.fail("--save: a quad variant not written".into(), example),
-            Err(e) => t.fail(format!("quad variant: {e}"), example),
+    for (suffix, kind, dxil) in &made.files {
+        let written = std::fs::write(format!("{}.{suffix}", stem.display()), dxil);
+        match (kind, written) {
+            (SavedKind::Translation, Ok(())) => t.saved[0] += 1,
+            (SavedKind::Translation, Err(e)) => return t.fail(format!("--save: {e}"), example),
+            (SavedKind::Replaced, Ok(())) => t.saved[1] += 1,
+            (SavedKind::Replaced, Err(_)) => {}
+            (SavedKind::Quad, Ok(())) => {}
+            (SavedKind::Quad, Err(_)) => t.fail("--save: a quad variant not written".into(), example),
+            (SavedKind::Tuned, Ok(())) => t.saved[2] += 1,
+            (SavedKind::Tuned, Err(_)) => t.fail("--save: a tuned sibling not written".into(), example),
         }
     }
+    for failure in made.failures {
+        t.fail(failure, example);
+    }
+    for note in &made.notes {
+        println!("{note}");
+    }
     if t.list && made.stage == "mesh"
-        && let Some(s) = cmac_gpu::meshsites::of_container(&made.shader.dxil)
+        && let Some(s) = cmac_gpu::meshsites::of_container(&made.translation.dxil)
     {
         t.lines.push(format!(
             "{}  mesh output sites: emitIndices {}, vertex outputs {} ({} stored at more than one site), primitive \
@@ -718,49 +722,6 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
             s.non_lane,
             if s.stages() { "; the staging shape" } else { "" }
         ));
-    }
-    let forced = u64::from_str_radix(hash, 16).ok().and_then(|p| cmac_gpu::tune::forced::of(p, &cmac_gpu::tune::forced::entries().0));
-    if let Some(f) = forced {
-        // (2026-12-25, the cut plan's PO-K7: an entry's rewrite chain, `<hash>.<stage>.tuned-<knobs>-r<chain>.dxil`.)
-        let chain = f.rewrite_chain();
-        let tuned = emit::AmdKnobs::from_word(f.knobs).map_err(|r| r.words().to_owned()).and_then(|knobs| {
-            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || match chain {
-                Some(c) => emit::translate_amd_searched(bytes, knobs, c).map(|r| (r.shader, Some(r.outcome))).map_err(|e| e.refusal.words().to_owned()),
-                None => emit::translate_amd_tuned(bytes, knobs).map(|t| (t.shader, None)).map_err(|e| e.refusal.words().to_owned()),
-            })
-        });
-        let name = match chain {
-            Some(c) => format!("tuned-{:08x}-r{:x}.dxil", f.knobs, c.word()),
-            None => format!("tuned-{:08x}.dxil", f.knobs),
-        };
-        match tuned {
-            Ok((shader, outcome)) if write(&name, &shader.dxil).is_ok() => {
-                t.saved[2] += 1;
-                if let Some(o) = outcome {
-                    println!(
-                        "rewrite      {hash}: chain r{:x}: {} (cost {} -> {})",
-                        f.chain,
-                        cmac_gpu::tune::forced::chain_sites_words(&o),
-                        o.score_before,
-                        o.score_after
-                    );
-                }
-                // (2026-12-25, the cut plan's X5: place's first-lane form, what it did to the reads.)
-                if let Some(n) = emit::tune_first_lane_note(f.program) {
-                    println!("first lane   {hash}: {} first-lane reads placed, {} merged into them, {} left", n.placed, n.merged, n.left);
-                }
-                // (2026-12-25, the cut plan's PO-K1 step 3: hoist's view-read form, the texel reads it moved.)
-                if let Some(n) = emit::tune_view_read_note(f.program) {
-                    println!("view reads   {hash}: {} shader-resource texel reads moved out of loops ({} moves)", n.reads, n.moves);
-                }
-                // (2026-12-25, the cut plan's PO-K8: place's atomic merge, the splat atomics it pairs.)
-                if let Some(n) = emit::tune_atomic_merge_note(f.program) {
-                    println!("atomic merge {hash}: {} pairs of atomic sites merge across lanes ({} sites, {} cross-lane reads)", n.pairs, n.sites, n.reads);
-                }
-            }
-            Ok(_) => t.fail("--save: a tuned sibling not written".into(), example),
-            Err(why) => t.fail(format!("forced tuned sibling not made: {why}"), example),
-        }
     }
 }
 

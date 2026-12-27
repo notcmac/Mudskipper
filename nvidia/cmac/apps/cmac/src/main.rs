@@ -520,9 +520,11 @@ fn main() -> Result<()> {
             if pipelines {
                 cmac_loader::report_unhandled_crashes();
             }
+            // (2026-12-27 review: the options that change the translate time, for load-compare)
+            let flags = load_report::flags_words(host.map(|h| h.offline().words()), save.is_some(), pipelines, validate, list);
             let form = host.zip(amd).map(|(h, facts)| translate::Form { host: h.offline(), facts, save });
             let made = translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get), form)?;
-            load_report::after_translate(started.elapsed(), made.containers, made.workers, load_report.as_deref())
+            load_report::after_translate(started.elapsed(), made.containers, made.workers, &flags, load_report.as_deref())
         }
         Command::LoadCompare { base, pass } => {
             let code = load_report::compare_files(&base, &pass)?;

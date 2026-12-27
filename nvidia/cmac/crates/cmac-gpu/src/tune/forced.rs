@@ -263,7 +263,7 @@ pub fn entries() -> &'static (Vec<Forced>, Vec<String>) {
 }
 
 /// The entries a card of `vendor` takes: an AMD card's (0x1002) only.
-pub(crate) fn for_vendor(vendor: u32, entries: &[Forced]) -> &[Forced] {
+pub fn for_vendor(vendor: u32, entries: &[Forced]) -> &[Forced] {
     if vendor == 0x1002 { entries } else { &[] }
 }
 

@@ -11,7 +11,8 @@
 //! translate_s  <seconds>
 //! containers   <n>
 //! workers      <n>
-//! program      <hash>  <ISA bytes>  <RGA compile seconds>
+//! flags        host <form|none> save <0|1> pipelines <0|1> validate <0|1> list <0|1>
+//! program     <hash>  <ISA bytes>  <RGA compile seconds>
 //! ```
 //!
 //! `cmac translate --load-report FILE` writes all but the `program` rows (the driver from the same
@@ -19,7 +20,12 @@
 //! program it compiled. `cmac load-compare BASE PASS` gives the verdict ([`judge`]): a pass is kept
 //! only if translate grows at most 1.1x and the base's top-10 ISA programs' RGA seconds at most 1.1x;
 //! any one program over 3x is the hard stop (the plan's R7 and stop rule 3); two reports from
-//! different drivers are not judged (risk-10: after a driver update the base is run again).
+//! different drivers are not judged (risk-10: after a driver update the base is run again), nor two
+//! whose `containers`, `workers` or `flags` differ (exit 3 both).
+//!
+//! Open (risk-10's other half, [estimate] not done here): the RGA gate's own verdicts (VGPR,
+//! scratch, spills) carry no driver stamp yet; the RGA runner should write `driver_stamp()` with
+//! each verdict and re-run the gate on kept programs after a driver change.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,6 +54,12 @@ pub struct Program {
 pub struct Report {
     pub driver: String,
     pub translate_s: f64,
+    /// The `containers`, `workers` and `flags` lines (2026-12-27 review): two reports judged
+    /// against each other must agree on them ([`Outcome::NotComparable`]); `None` where a line
+    /// is missing.
+    pub containers: Option<u64>,
+    pub workers: Option<u64>,
+    pub flags: Option<String>,
     pub programs: BTreeMap<String, Program>,
 }
 
@@ -61,16 +73,20 @@ pub enum Outcome {
     HardStop(String, f64),
     /// The base and the pass ran on different drivers: run the base again on the pass's.
     ReRun,
+    /// The base and the pass were not translated alike (containers, workers or the command.s
+    /// flags differ): not judged; run the base again as the pass ran. The reasons, each a few words.
+    NotComparable(Vec<String>),
 }
 
 impl Outcome {
-    /// The command's exit code: 0 keep, 1 not kept, 2 hard stop, 3 re-run.
+    /// The command.s exit code: 0 keep, 1 not kept, 2 hard stop, 3 re-run (another driver, or
+    /// reports not made alike).
     pub fn code(&self) -> i32 {
         match self {
             Outcome::Keep => 0,
             Outcome::NotKept(_) => 1,
             Outcome::HardStop(..) => 2,
-            Outcome::ReRun => 3,
+            Outcome::ReRun | Outcome::NotComparable(_) => 3,
         }
     }
 }
@@ -118,7 +134,9 @@ pub fn parse(text: &str) -> Result<Report, String> {
                 r.translate_s = num(s).ok_or_else(|| bad("not a number of seconds"))?;
                 translate = true;
             }
-            ["containers" | "workers", _] => {}
+            ["containers", n] => r.containers = Some(n.parse().map_err(|_| bad("containers not a whole number"))?),
+            ["workers", n] => r.workers = Some(n.parse().map_err(|_| bad("workers not a whole number"))?),
+            ["flags", words] => r.flags = Some((*words).to_owned()),
             ["program", hash, isa, rga] => {
                 let isa = isa
                     .parse::<u64>()
@@ -160,8 +178,27 @@ pub fn top(base: &Report) -> Vec<&str> {
     v.into_iter().take(TOP).map(|(h, _)| h).collect()
 }
 
+/// What `base` and `pass` were not made alike in: their `containers`, `workers` and `flags` lines
+/// (2026-12-27 review: another input, `--jobs`, `--host`, `--save`, `--pipelines` or `--validate`
+/// changes the translate time by itself). Pure.
+pub fn unlike(base: &Report, pass: &Report) -> Vec<String> {
+    let mut v = Vec::new();
+    let show = |o: &Option<u64>| o.map_or("none".to_owned(), |n| n.to_string());
+    if base.containers != pass.containers {
+        v.push(format!("containers {} -> {}", show(&base.containers), show(&pass.containers)));
+    }
+    if base.workers != pass.workers {
+        v.push(format!("workers {} -> {}", show(&base.workers), show(&pass.workers)));
+    }
+    if base.flags != pass.flags {
+        let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "none".to_owned());
+        v.push(format!("flags {} -> {}", show(&base.flags), show(&pass.flags)));
+    }
+    v
+}
+
 /// The verdict on `pass` against `base`. A driver change wins over everything (nothing is
-/// judged), then a hard stop, then the not-kept reasons.
+/// judged), then reports not made alike ([`unlike`]), then a hard stop, then the not-kept reasons.
 pub fn judge(base: &Report, pass: &Report) -> Verdict {
     let top = top(base);
     let mut reasons = Vec::new();
@@ -207,8 +244,11 @@ pub fn judge(base: &Report, pass: &Report) -> Verdict {
                 .map(|p| (h.clone(), ratio(b.rga_s, p.rga_s)))
         })
         .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+    let unlike = unlike(base, pass);
     let outcome = if base.driver != pass.driver {
         Outcome::ReRun
+    } else if !unlike.is_empty() {
+        Outcome::NotComparable(unlike)
     } else if let Some((h, r)) = worst.as_ref().filter(|w| w.1 > HARD_STOP) {
         Outcome::HardStop(h.clone(), *r)
     } else if reasons.is_empty() {
@@ -237,6 +277,7 @@ pub fn line(v: &Verdict) -> String {
         Outcome::ReRun => {
             "not judged: the drivers differ, run the base again on the pass's driver".to_owned()
         }
+        Outcome::NotComparable(r) => format!("not judged: not made alike ({}), run the base again as the pass ran", r.join("; ")),
     };
     let driver = if v.drivers.0 == v.drivers.1 {
         format!("driver {}", v.drivers.0)
@@ -261,11 +302,25 @@ pub fn line(v: &Verdict) -> String {
 }
 
 /// The start of a report: every line but the `program` rows.
-pub fn header(driver: &str, translate: Duration, containers: usize, workers: usize) -> String {
+pub fn header(driver: &str, translate: Duration, containers: usize, workers: usize, flags: &str) -> String {
     format!(
-        "{HEAD}\ndriver\t{}\ntranslate_s\t{:.3}\ncontainers\t{containers}\nworkers\t{workers}\n",
+        "{HEAD}\ndriver\t{}\ntranslate_s\t{:.3}\ncontainers\t{containers}\nworkers\t{workers}\nflags\t{}\n",
         driver.replace(['\t', '\r', '\n'], " "),
-        translate.as_secs_f64()
+        translate.as_secs_f64(),
+        flags.replace(['\t', '\r', '\n'], " ")
+    )
+}
+
+/// The `flags` line's words (2026-12-27 review): the command's options that change the translate
+/// time by themselves. Pure.
+pub fn flags_words(host: Option<&str>, save: bool, pipelines: bool, validate: bool, list: bool) -> String {
+    format!(
+        "host {} save {} pipelines {} validate {} list {}",
+        host.unwrap_or("none"),
+        u8::from(save),
+        u8::from(pipelines),
+        u8::from(validate),
+        u8::from(list)
     )
 }
 
@@ -274,15 +329,16 @@ pub fn after_translate(
     took: Duration,
     containers: usize,
     workers: usize,
+    flags: &str,
     path: Option<&Path>,
 ) -> Result<()> {
     let driver = cmac_gpu::blackbox::driver_stamp();
     println!(
-        "load time    translate {:.2} s wall, {containers} containers, {workers} workers; {driver}",
+        "load time    translate {:.2} s wall, {containers} containers, {workers} workers, {flags}; {driver}",
         took.as_secs_f64()
     );
     if let Some(path) = path {
-        std::fs::write(path, header(&driver, took, containers, workers))
+        std::fs::write(path, header(&driver, took, containers, workers, flags))
             .with_context(|| format!("--load-report {}", path.display()))?;
         println!(
             "load report  {} (an RGA runner adds a program row per program)",
@@ -311,6 +367,9 @@ mod tests {
         Report {
             driver: driver.to_owned(),
             translate_s,
+            containers: Some(19_062),
+            workers: Some(24),
+            flags: Some(flags_words(Some("nvidia"), true, false, false, false)),
             programs: programs
                 .iter()
                 .map(|&(h, isa_bytes, rga_s)| (h.to_owned(), Program { isa_bytes, rga_s }))
@@ -341,11 +400,15 @@ mod tests {
             Duration::from_millis(12_345),
             19_062,
             4,
+            &flags_words(Some("amd-rdna3"), true, false, false, false),
         );
         text.push_str("program\t39f0\t3344\t70.5\nprogram\t8cb2\t2000\t9.25\n");
         let r = parse(&text).unwrap();
         assert_eq!(r.driver, "Card X, driver 32.0");
         assert_eq!(r.translate_s, 12.345);
+        assert_eq!(r.containers, Some(19_062));
+        assert_eq!(r.workers, Some(4));
+        assert_eq!(r.flags.as_deref(), Some("host amd-rdna3 save 1 pipelines 0 validate 0 list 0"));
         assert_eq!(r.programs.len(), 2);
         assert_eq!(
             r.programs["39f0"],
@@ -366,6 +429,8 @@ mod tests {
         assert!(parse("driver\tx\ntranslate_s\t1\nprogram\ta\t1.5\t2\n").is_err());
         assert!(parse("driver\tx\ntranslate_s\t1\nprogram\ta\t1\t2\nprogram\ta\t1\t2\n").is_err());
         assert!(parse("driver\tx\ntranslate_s\t1\nwhat\t1\n").is_err());
+        assert!(parse("driver\tx\ntranslate_s\t1\nworkers\tmany\n").is_err());
+        assert!(parse("driver\tx\ntranslate_s\t1\ncontainers\t-3\n").is_err());
         assert!(parse("# note\n\ndriver\tx\r\ntranslate_s\t1\r\n").is_ok());
     }
 
@@ -457,6 +522,36 @@ mod tests {
             v.drivers,
             ("Card, driver 1".to_owned(), "Card, driver 2".to_owned())
         );
+    }
+
+    #[test]
+    fn reports_not_made_alike_are_not_judged() {
+        let cases: [(&str, Report); 4] = [
+            ("containers", with(&base(), |r| r.containers = Some(180))),
+            ("workers", with(&base(), |r| r.workers = Some(8))),
+            ("flags", with(&base(), |r| r.flags = Some(flags_words(Some("nvidia"), true, true, false, false)))),
+            ("flags", with(&base(), |r| r.flags = None)),
+        ];
+        for (what, pass) in cases {
+            // (even a pass that would be kept on its numbers)
+            let v = judge(&base(), &with(&pass, |r| r.translate_s = 300.0));
+            assert!(matches!(&v.outcome, Outcome::NotComparable(r) if r.len() == 1 && r[0].starts_with(what)), "{what}: {v:?}");
+            assert_eq!(v.outcome.code(), 3);
+        }
+        // Another driver still wins: run the base again on it first.
+        let both = with(&base(), |r| {
+            r.driver = "Card, driver 2".to_owned();
+            r.workers = Some(8);
+        });
+        assert_eq!(judge(&base(), &both).outcome, Outcome::ReRun);
+        assert_eq!(unlike(&base(), &base()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_flags_line_names_each_option() {
+        assert_eq!(flags_words(None, false, false, false, false), "host none save 0 pipelines 0 validate 0 list 0");
+        assert_ne!(flags_words(Some("nvidia"), true, false, false, false), flags_words(Some("amd-rdna3"), true, false, false, false));
+        assert_ne!(flags_words(None, false, true, false, false), flags_words(None, false, false, true, false));
     }
 
     #[test]

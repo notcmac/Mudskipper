@@ -780,6 +780,15 @@ pub(crate) fn offline_views(amd: bool, value: Option<&str>) -> u32 {
     if view_heap_uncapped(amd, value) { UNCAPPED_VIEWS } else { PORTABLE_VIEWS }
 }
 
+/// 2026-12-27 (the next plan's scale-3 review). The views an NVIDIA card's host view heap holds,
+/// whatever `CMAC_VIEW_HEAP` says: [`probe_view_limit`] asks for the larger heap there unless
+/// `portable` is asked, but NVIDIA's driver refuses it, so the probe falls back to
+/// [`PORTABLE_VIEWS`] (null slot 999,999), as NVIDIA runs have held. For `cmac translate --host
+/// nvidia`, which has no device to probe.
+pub(crate) const fn offline_nvidia_views() -> u32 {
+    PORTABLE_VIEWS
+}
+
 /// The view heap is portable on AMD unless asked, and as before elsewhere (2026-12-22).
 #[cfg(test)]
 #[test]
