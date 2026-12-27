@@ -87,7 +87,7 @@ const SIBLINGS: &[&str] = &[
 const AMD: &[&str] = &["emit/wave32_retry.rs"];
 // 2026-12-26. The AMD speed plan's translator lanes (`cmac_shader::amd_speed_sources`): in no key while
 // they change no translation.
-const AMD_SPEED: &[&str] = &["emit/amd_speed/mod.rs", "emit/amd_speed/translator_pipeline.rs", "emit/amd_speed/translator_tune.rs", "emit/amd_speed/tt_wave_count.rs", "emit/amd_speed/tt_half_fma.rs", "emit/amd_speed/tt_half_fma_lower.rs", "emit/amd_speed/overhaul.rs"];
+const AMD_SPEED: &[&str] = &["emit/amd_speed/mod.rs", "emit/amd_speed/translator_pipeline.rs", "emit/amd_speed/translator_tune.rs", "emit/amd_speed/tt_wave_count.rs", "emit/amd_speed/tt_half_fma.rs", "emit/amd_speed/tt_half_fma_lower.rs", "emit/amd_speed/overhaul.rs", "emit/amd_speed/overhaul_pin.rs", "emit/amd_speed/lower_diag.rs"];
 // 2026-12-23 (plan §2.1). The learning-and-tuning work's own files (`cmac_shader::new_work_sources`): in
 // the parts' digests only (`cmac_shader::new_work_code`). Empty until the parts' lanes add
 // `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
@@ -359,9 +359,12 @@ fn core_reaches_scoped_only_at_known_sites() {
         items
     };
 
+    // (2026-12-27, uniform-3 step 1: `strike_of`, the rule that struck a K6 site, is called only
+    // from `lower.rs`'s `diag` regions, in no key, and lies in a sibling `diag` region of its own,
+    // out of `alike.rs`'s `code_of`.)
     assert_eq!(
         extract_exports("emit/alike.rs"),
-        vec!["struct Alike", "fn holds", "fn branches_around", "fn find"]
+        vec!["struct Alike", "fn holds", "fn branches_around", "fn strike_of", "fn find"]
     );
     assert_eq!(
         extract_exports("emit/own_bits.rs"),

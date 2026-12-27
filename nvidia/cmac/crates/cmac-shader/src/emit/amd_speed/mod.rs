@@ -12,7 +12,9 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
+pub mod lower_diag;
 pub mod overhaul;
+pub mod overhaul_pin;
 pub mod translator_pipeline;
 pub mod translator_tune;
 

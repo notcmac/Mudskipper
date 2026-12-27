@@ -890,6 +890,8 @@ fn the_half_value_words_name_programs() {
 /// AMD default (the switch unset). Nothing on another card with the switch off or unset.
 pub(crate) fn half_alu_start(is_amd: bool) {
     cmac_shader::emit::set_half_alu_note(half_alu);
+    // (2026-12-27, the next plan's uniform-3 step 1: a diagnostics build's K6 strike tallies.)
+    cmac_shader::emit::amd_speed::lower_diag::set_note(lowering_diag);
     let switch = cmac_shader::emit::half_alu_switch();
     let default = cmac_shader::emit::half_alu_from_default();
     // (the AMD default is nothing to refuse on another maker's card: said only on AMD's)
@@ -943,6 +945,17 @@ fn half_alu(n: &cmac_shader::emit::HalfAluNote) {
         let shape = bb::payload::fnv64(&[b"half_alu", &[u8::from(n.sites.native_total() > 0)]]);
         bb::log_event(3, "cmac_shader::half_alu", shape, &message);
         bb::set_meta("shader.half_alu.counts", &format!("programs {}, native {}, kept {}", c.programs, c.native, c.kept));
+    }
+}
+
+/// 2026-12-27 (the next plan's uniform-3 step 1 + mem-4 step 1). One K6 program's strike tally,
+/// from a diagnostics build (`cmac_shader::emit::amd_speed::lower_diag`): a log line and the meta
+/// `shader.lowering_diag` (its last program's line). Never in another build: the translator counts
+/// only in a diagnostics build, with `CMAC_AMD_SCALAR_READS` on an AMD card.
+fn lowering_diag(_program: u64, _tally: &cmac_shader::emit::amd_speed::lower_diag::StrikeTally, line: &str) {
+    tracing::info!("translator: {line}");
+    if bb::running() {
+        bb::set_meta("shader.lowering_diag", line);
     }
 }
 

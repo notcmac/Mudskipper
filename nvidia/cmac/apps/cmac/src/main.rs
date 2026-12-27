@@ -514,6 +514,10 @@ fn main() -> Result<()> {
                     cmac_hle::settings::groups::publish();
                     // (2026-12-25: each program `CMAC_AMD_HALF_ALU` takes, one line, as lowered)
                     cmac_shader::emit::set_half_alu_note(translate::half_alu_line);
+                    // (2026-12-27, the next plan's nvref-5 and uniform-3: the lowering
+                    // diagnostics; a diagnostics build reads `CMAC_DIAG_NO_*` here alone, never
+                    // in play, and prints each K6 program's strike tally.)
+                    translate::lowering_diag_start();
                     Some(cmac_gpu::offline::translate_as(form.offline(), view_limit))
                 }
                 None => {

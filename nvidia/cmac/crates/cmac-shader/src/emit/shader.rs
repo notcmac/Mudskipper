@@ -926,6 +926,15 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_FIRST_LANE`: no first-lane heap index; a diagnostics
+        // build's offline translate only, never run.)
+        if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::FirstLane) {
+            return self.heap_handle_with_first_lane(block, index, sampler, nonuniform, props, false);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         self.heap_handle_with_first_lane(
             block,
             index,
@@ -975,6 +984,12 @@ impl Shader {
         };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5: the index before its clamp, for `CMAC_DIAG_NO_HEAP_CLAMPS` below.)
+        let unclamped = index;
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
         let index = if !sampler && limit != 0 {
             let null = self.m.i32(limit);
@@ -994,6 +1009,13 @@ impl Shader {
         } else {
             index
         };
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: a view index unclamped, the `UMin` left
+        // dead; a sampler keeps its 2,047 clamp; a diagnostics build's offline translate only, never run.)
+        let index = if !sampler && super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) { unclamped } else { index };
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         self.flags |= if sampler {
             flags::SAMPLER_HEAP
         } else {

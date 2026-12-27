@@ -266,6 +266,9 @@ pub(crate) struct Track {
     last: Last,
     /// The cause bits of the variant being prepared (`prepare_variant`), taken at the bind.
     pub(crate) cause: u8,
+    /// gaps-3 (2026-12-27): the next pipeline set is ours (an empty-draw count bound its compute
+    /// pipeline, so the draw's pipeline is set again), and p08-s2 does not count it.
+    own_rebind: bool,
 }
 
 fn fold(h: u64, w: u64) -> u64 {
@@ -310,6 +313,17 @@ impl Track {
         let kind = self.target_kind(h, d, OWN_TARGETS.load(Relaxed));
         TALLY.targets(true, kind);
         tick();
+    }
+
+    /// gaps-3: a count of ours took the draw's pipeline off the list; the next set is ours.
+    pub(crate) fn own_rebind(&mut self) {
+        self.own_rebind = true;
+    }
+
+    /// Whether the pipeline set being made is the title's, for p08-s2 (false once after
+    /// [`Self::own_rebind`]: the set that puts back what our count took off).
+    pub(crate) fn title_set(&mut self) -> bool {
+        !std::mem::take(&mut self.own_rebind)
     }
 
     pub(crate) fn pipeline_kind(&mut self, now: Last) -> PipelineSet {
@@ -814,6 +828,15 @@ mod tests {
         );
         assert_eq!(pipeline_kind(a, Last { title: 2, host: 12, ..a }), PipelineSet::SamePrograms);
         assert_eq!(pipeline_kind(a, Last { title: 2, host: 12, programs: 6, cause: 0 }), PipelineSet::New);
+    }
+
+    #[test]
+    fn own_rebind_is_not_a_title_set() {
+        let mut t = Track::default();
+        assert!(t.title_set(), "no count of ours: the title's set");
+        t.own_rebind();
+        assert!(!t.title_set(), "the set after our count is ours");
+        assert!(t.title_set(), "only that one set");
     }
 
     #[test]

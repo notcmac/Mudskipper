@@ -756,32 +756,51 @@ fn tagged_check() -> Option<&'static Clamp> {
 /// clamp's. Replaces the list's compute root signature and pipeline (callers bind theirs after).
 /// Whether it was recorded; nothing is recorded where the pipeline, the budget or the layout is not
 /// there. `pipeline` (the title's) and the render phase are noted for the window's line.
+///
+/// gaps-3 (2026-12-27): `kind` 0, 1 or 10 (a draw, an indexed draw, a mesh draw) counts the
+/// records that draw nothing the same way, by kind and by render phase slot
+/// (`empty::phase_slot`); 2 is a dispatch. The draw's graphics pipeline is bound again by the
+/// caller (it clears its bound pipeline); a compute bind leaves the graphics root signature and
+/// its arguments as they were.
 pub(crate) fn empty_count(
     list: &HostList,
+    kind: u32,
     (src, src_offset): (&ID3D12Resource, u64),
     (stride, max): (u32, u32),
     count: Option<(&ID3D12Resource, u64)>,
     pipeline: usize,
 ) -> bool {
     use crate::amd_speed::draw_indirect::empty;
+    if let Some(draw) = empty::DrawKind::of(kind) {
+        let slot = empty::phase_slot(crate::cutdiag::phase());
+        let how = |counted| empty::draw_how(counted, slot);
+        let recorded = record_empty_count(list, kind, (src, src_offset), (stride, max), count, how);
+        empty::noted_draw(draw, recorded);
+        return recorded;
+    }
+    if kind != 2 {
+        return false;
+    }
     let bucket = empty::bucket(crate::cutdiag::phase());
-    let recorded = record_empty_count(list, (src, src_offset), (stride, max), count, bucket);
+    let how = |counted| empty::how(counted, bucket);
+    let recorded = record_empty_count(list, kind, (src, src_offset), (stride, max), count, how);
     empty::noted(bucket, pipeline, recorded);
     recorded
 }
 
 fn record_empty_count(
     list: &HostList,
+    kind: u32,
     (src, src_offset): (&ID3D12Resource, u64),
     (stride, max): (u32, u32),
     count: Option<(&ID3D12Resource, u64)>,
-    bucket: crate::amd_speed::draw_indirect::empty::Bucket,
+    how: impl Fn(bool) -> u32,
 ) -> bool {
     let records = max.min(crate::amd_speed::draw_indirect::empty::MOST_RECORDS);
     if records == 0 {
         return false;
     }
-    let Some(bytes) = validate_layout((2, stride, records), src_offset, count.map(|(_, off)| off)) else { return false };
+    let Some(bytes) = validate_layout((kind, stride, records), src_offset, count.map(|(_, off)| off)) else { return false };
     let (Some(c), Some(budget)) = (empty_check(), list.budget()) else { return false };
     // SAFETY: a live D3D12 buffer resource.
     let base = unsafe { src.GetGPUVirtualAddress() };
@@ -810,9 +829,9 @@ fn record_empty_count(
         return false;
     }
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "count (ours, p12-g2: the records of an indirect dispatch that run no group)".to_owned());
-    let how = crate::amd_speed::draw_indirect::empty::how(counted, bucket);
-    let constants = [2u32, stride, records, args_offset, how, count_offset];
+    list.note_op(|| "count (ours, p12-g2 / gaps-3: the records of an indirect dispatch or draw that run nothing)".to_owned());
+    let how = how(counted);
+    let constants = [kind, stride, records, args_offset, how, count_offset];
     // SAFETY: an open list; our root signature and pipeline; the record's and the count's buffers
     // and the list's budget words, live. Nothing is written but the budget's p12-g2 words, by
     // atomics.

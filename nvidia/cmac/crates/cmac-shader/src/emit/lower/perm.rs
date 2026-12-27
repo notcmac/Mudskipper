@@ -186,6 +186,15 @@ impl Lower<'_> {
         if regs.is_empty() {
             return zero;
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_MOVREL_TREES`: the first register, no select tree; a
+        // diagnostics build's offline translate only, not exact, never run.)
+        if super::super::amd_speed::lower_diag::off(super::super::amd_speed::lower_diag::Feature::MovrelTrees) {
+            return regs[0];
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let levels = regs.len().next_power_of_two().trailing_zeros();
         let (mut level, one) = (regs, self.s.m.i32(1));
         for bit in 0..levels {

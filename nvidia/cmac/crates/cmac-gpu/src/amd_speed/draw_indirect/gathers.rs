@@ -355,15 +355,16 @@ mod tests {
     #[test]
     fn p12_g2_words_ride_the_budget_hooks() {
         assert_eq!(budget_copy_with(false, false, 40), 40, "off: the stock bytes");
-        assert_eq!(budget_copy_with(false, true, 40), 104);
-        assert_eq!(budget_copy_with(true, true, 40), 104);
+        assert_eq!(budget_copy_with(false, true, 40), 240);
+        assert_eq!(budget_copy_with(true, true, 40), 240);
         assert_eq!(budget_copy_with(true, false, 40), 72);
         assert!(zeros_with(false, false, 0x1000).is_none(), "off: no command");
         let z = zeros_with(false, true, 0x1000).unwrap();
-        assert_eq!(z.len(), 8);
+        assert_eq!(z.len(), 42);
         assert_eq!(z[0].Dest, 0x1000 + 72);
         assert_eq!(z[7].Dest, 0x1000 + 100);
-        assert_eq!(zeros_with(true, true, 0x1000).unwrap().len(), 16);
+        assert_eq!(z[41].Dest, 0x1000 + 236);
+        assert_eq!(zeros_with(true, true, 0x1000).unwrap().len(), 50);
     }
 
     #[test]

@@ -6344,7 +6344,8 @@ impl State {
         let w0_cause = if crate::amd_speed::w0::on() { Some(std::mem::take(&mut self.w0.cause)) } else { None };
         if self.host_pipeline != selected.as_raw() as usize {
             // (p08-s2: what this pipeline set is, by cause.)
-            if let Some(cause) = w0_cause {
+            // (gaps-3: not the set that puts back the draw's pipeline after our empty count.)
+            if let Some(cause) = w0_cause.filter(|_| self.w0.title_set()) {
                 self.w0.pipeline_set(compute, self.pipeline, selected.as_raw() as usize, p, cause);
             }
             // (2026-12-18, `CMAC_LAST_PIPELINE`: noted before the call, marked after it.)
@@ -11109,11 +11110,15 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (2026-12-26, p12-g2, `CMAC_AMD_W0_COUNTERS` on an AMD card: one group of ours counts
-            // the title's records that run no group. Off, and on any other card, nothing.)
-            let counted = kind == DISPATCH
+            // the title's records that run no group. Off, and on any other card, nothing.
+            // 2026-12-27, gaps-3: the indirect draws' records that draw nothing too, by kind and
+            // phase; the draw's graphics pipeline is bound again below, as the cleared pipeline
+            // says.)
+            let counted = matches!(kind, DISPATCH | DRAW | INDEXED | MESH)
                 && crate::amd_speed::w0::on()
                 && crate::indirect::empty_count(
                     list,
+                    kind,
                     (&args.buffer, offset),
                     (stride, max),
                     counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
@@ -11122,6 +11127,10 @@ impl State {
             // (A clamp, a check or a count bound its own compute pipeline and root.)
             if !unclamped || checked || counted {
                 self.own_compute_set();
+                // (gaps-3: the draw's pipeline set again below is ours, not the title's, for p08-s2.)
+                if counted && kind != DISPATCH {
+                    self.w0.own_rebind();
+                }
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
