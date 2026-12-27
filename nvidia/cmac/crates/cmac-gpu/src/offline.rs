@@ -179,6 +179,9 @@ pub fn translate_as(host: OfflineHost, view_limit: Option<u32>) -> HostFacts {
     cmac_shader::emit::set_host_nvidia(f.nvidia);
     cmac_shader::emit::set_ps_keep_waterfall_default(f.keep_waterfall);
     crate::descriptor::translate_as_host(f.view_null_slot);
+    // (2026-12-27, the next plan's dk-2: the root views planned and spilled per program in the
+    // offline log too, as in play; nothing unless `CMAC_AMD_ROOT_VIEWS` is set on an AMD form.)
+    crate::blackbox::root_views_start(amd);
     f
 }
 
@@ -379,6 +382,7 @@ mod tests {
         ("CMAC_AMD_MESH_ONE_SITE", "all"),
         ("CMAC_AMD_ONE_EXIT", "all"),
         ("CMAC_AMD_PROMOTE_CBVS", "all"),
+        ("CMAC_AMD_ROOT_VIEWS", "auto"),
         ("CMAC_AMD_RAYBIN_SCAN", "1"),
         ("CMAC_AMD_RAYBIN_9D1D", "1"),
         ("CMAC_AMD_SERIAL_PLACE", "1"),
@@ -498,6 +502,7 @@ mod tests {
                 ("half alu", matches!(emit::half_alu_state(), Ok(true))),
                 ("mesh one site", emit::mesh_one_site_armed()),
                 ("promote cbvs", emit::amd_promote_armed()),
+                ("root views", emit::amd_speed::root_views::armed()),
             ];
             let armed: Vec<&str> = armed.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
             assert!(armed.is_empty(), "armed in NVIDIA's form: {armed:?}");

@@ -324,6 +324,9 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         // (2026-12-27, the next plan's nvref-5 and uniform-3: the lowering diagnostics, offline
         // only and in no key; their hooks lie in `diag` regions.)
         include_str!("emit/amd_speed/lower_diag.rs"),
+        // (2026-12-27, the next plan's dk-2: views in the root signature, which keys the programs it
+        // takes with this file's code itself.)
+        include_str!("emit/amd_speed/root_views.rs"),
     ]
 }
 

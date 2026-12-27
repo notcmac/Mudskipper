@@ -5763,6 +5763,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD card's table constant views
         // read only at fixed offsets promoted to root views by program, logged per program.
         crate::blackbox::amd_promote_start(is_amd);
+        // 2026-12-27 (the next plan's dk-2, `CMAC_AMD_ROOT_VIEWS`, off unless set): an AMD card's
+        // views in the root signature by program, the root views planned and spilled logged per program.
+        crate::blackbox::root_views_start(is_amd);
         // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
         // shader operations said to the translator with the vendor, before any translation is
         // keyed (`None`, the query failing, refuses the native half form); then logged and put

@@ -15,6 +15,8 @@ use std::sync::{Mutex, OnceLock};
 pub mod lower_diag;
 pub mod overhaul;
 pub mod overhaul_pin;
+// (2026-12-27, the next plan's dk-2: views in the root signature.)
+pub mod root_views;
 pub mod translator_pipeline;
 pub mod translator_tune;
 
@@ -216,6 +218,7 @@ pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::half_fma::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
+    root_views::SWITCH,
 ];
 
 /// The translator switches of these lanes that change no translation (the same output, in no key):
@@ -230,6 +233,7 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
     half_fma_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
+    root_views::key_case,
 ];
 
 /// The translator's other `CMAC_AMD_*` switches (2026-12-27, review of risk-5): they change a
