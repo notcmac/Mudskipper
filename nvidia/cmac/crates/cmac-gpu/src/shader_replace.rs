@@ -978,12 +978,19 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     // 2026-12-22. The kept ones run on an NVIDIA host in their build with the host's zero
     // ([`ZERO_DIR`]); a folder without that build has none for such a host.
     let zero = zero_form_for(hash, stage, graphics_retired(), cmac_shader::emit::host_nvidia());
+    let named = hash;
     let hash = ReplacementHash::parse(hash)?;
     // (the shadow atlas' seven: the build of the layout the run uses; the cascade shadow
     // program: its build with the unsigned tile list; 2026-12-10)
     // (2026-12-22: and before them, the lighting tiles' sixteen: the build of the word the run uses)
     let file = files().get(&(hash, stage)).map(wide_tiles_variant).map(atlas_variant).map(tiles_variant)?;
-    if zero { file.zero.as_deref() } else { Some(file) }
+    let file = if zero { file.zero.as_deref() } else { Some(file) };
+    // (risk-3, `CMAC_AMD_SOAK` (AMD): the last replacement handed out, for a lost card's note; off,
+    // one load.)
+    if file.is_some() && crate::amd_speed::soak::on() {
+        crate::amd_speed::soak::replacement(named, stage);
+    }
+    file
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the

@@ -25,6 +25,8 @@ pub mod mips;
 pub mod pieces_host;
 pub mod registry;
 pub mod shader_replace;
+pub mod soak;
+pub mod validate;
 pub mod submission;
 pub mod texture_upload;
 pub mod translator_pipeline;
@@ -34,6 +36,19 @@ pub mod w0;
 
 #[cfg(test)]
 mod tests;
+
+/// np-n1risk: the black box started (`crate::blackbox::start`): the soak's mode (risk-3) and the
+/// validation flight's items (risk-7), each only while its switch is on.
+pub fn risk_start() {
+    soak::at_bb_start();
+    validate::at_bb_start();
+}
+
+/// np-n1risk: just before the black box's stop: the soak's result and the validation verdicts.
+pub fn risk_stop() {
+    soak::before_bb_stop();
+    validate::before_bb_stop();
+}
 
 /// The prefix every switch of the plan takes: an AMD card's own.
 pub const PREFIX: &str = "CMAC_AMD_";

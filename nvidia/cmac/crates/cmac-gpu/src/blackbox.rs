@@ -117,6 +117,7 @@ pub fn start(info: &RunInfo<'_>) {
             bb::on_tick(Box::new(tick));
             // The online detectors (verdicts while the run goes on).
             crate::amd_speed::registry::before_online_detectors(); // sc-diagnostics-05: off = today's pass
+            crate::amd_speed::risk_start(); // np-n1risk: soak mode, validation items; off = nothing
             mudskipper_blackbox::detect::install_online();
             // A killed run's report, written a minute in (sc-streaming-25: by the launcher before the
             // start instead, on AMD with CMAC_AMD_BB_REPORT_AT_START; `cache_async::launcher_wrote_report`).
@@ -142,6 +143,7 @@ pub fn stop() {
     }
     shader_census("the run's end");
     crate::amd_speed::registry::before_bb_stop(); // sc-diagnostics-08: off = today's exit
+    crate::amd_speed::risk_stop(); // np-n1risk: soak result, validation verdicts; off = nothing
     bb::stop();
     match mudskipper_blackbox::report::write_latest() {
         Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: report {}", page.display()),
@@ -159,7 +161,12 @@ pub fn failed(what: &str) {
     shape::at_loss();
     if bb::running() {
         // (2026-12-22: with the memory paths that were live, [`note_memory_path`].)
-        let note = format!("{what}\nmemory paths: {}", memory_paths_text());
+        let mut note = format!("{what}\nmemory paths: {}", memory_paths_text());
+        // (risk-3, `CMAC_AMD_SOAK` (AMD): the soak's attribution; off, nothing.)
+        if let Some(soak) = crate::amd_speed::soak::removal_note(what) {
+            note.push_str("\n");
+            note.push_str(&soak);
+        }
         bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], &note);
         stop();
     }
