@@ -14,8 +14,10 @@
 //! anything, it fades out. A picture of the title's own (its intro, its menu, its loading pictures)
 //! is never covered: it is not black.
 //!
-//! Once the world has been seen the watch ends for the run ([`over`]) and a present reads one flag:
-//! nothing of this costs anything in play, and a cutscene's cut to black stays the title's.
+//! The world behind the title's menu is not the player's yet: the picture goes black once more before
+//! they have the controls. So the watch ends ([`over`]) when the world has been there for a while after
+//! such a gap, or for minutes without one ([`Ends`]). From then on a present reads one flag: nothing of
+//! this costs anything in play, and a cutscene's cut to black stays the title's.
 //!
 //! Drawn by the card from one painted sheet (`super::stage`), under every panel of ours. Where the
 //! card cannot, or the back buffer has a format that is not read here, the screen stays as it was.
@@ -48,6 +50,11 @@ const WORLD_DRAWS: u64 = 1000;
 /// The watch ends this long after the title's start is over, whatever it saw (a player may stay in
 /// the title's menu before the world is loaded).
 const AT_MOST: Duration = Duration::from_secs(1200);
+/// Black for so long between two pictures of the world is a load.
+const GAP: Duration = Duration::from_millis(700);
+/// The world has been there for so long: after a load, and without one.
+const STAYS: Duration = Duration::from_secs(20);
+const WITHOUT: Duration = Duration::from_secs(300);
 
 /// The watch is over for this run.
 static OVER: AtomicBool = AtomicBool::new(false);
@@ -88,6 +95,33 @@ impl Cover {
         let wanted = self.black_since.is_some_and(|since| now.saturating_duration_since(since) >= SHOWS_AFTER);
         self.shown = if wanted { (self.shown + past / COMES).min(1.0) } else { (self.shown - past / GOES).max(0.0) };
         self.shown
+    }
+}
+
+/// When the world has been seen for good.
+#[derive(Default)]
+struct Ends {
+    /// Since when there is a world, and since when it is lit without a gap.
+    world: Option<Instant>,
+    lit: Option<Instant>,
+    /// It was black for as long as a load is.
+    loaded: bool,
+}
+
+impl Ends {
+    /// `black`: since when the picture is; `world`: this one shows it.
+    fn saw(&mut self, black: Option<Instant>, world: bool, now: Instant) -> bool {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        if !world && self.world.is_none() {
+            return false;
+        }
+        let world = *self.world.get_or_insert(now);
+        if let Some(black) = black {
+            (self.lit, self.loaded) = (None, self.loaded || since(black.max(world)) >= GAP);
+            return false;
+        }
+        let lit = since(*self.lit.get_or_insert(now));
+        self.loaded && lit >= STAYS || since(world) >= WITHOUT
     }
 }
 
@@ -177,6 +211,7 @@ impl Copy {
 
 struct Watch {
     cover: Cover,
+    ends: Ends,
     copy: Option<Copy>,
     /// The copy has not been read yet.
     under_way: bool,
@@ -190,6 +225,7 @@ struct Watch {
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
     cover: Cover { black_since: None, shown: 0.0, last: None },
+    ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
     under_way: false,
     looked: None,
@@ -222,7 +258,9 @@ pub(super) fn look(
         };
         watch.cover.saw(share <= LIT_AT_MOST, now);
         // The world: a lit picture of thousands of draws, the title's start over.
-        if share > LIT_AT_MOST && draws >= WORLD_DRAWS && watch.started.is_some() && watch.cover.shown <= 0.0 {
+        let world = share > LIT_AT_MOST && draws >= WORLD_DRAWS && watch.started.is_some();
+        let black = watch.cover.black_since;
+        if watch.ends.saw(black, world, now) && watch.cover.shown <= 0.0 {
             end(&mut watch, "the world shows");
             return (0.0, None);
         }
@@ -432,6 +470,22 @@ mod tests {
         let going = run(&mut cover, &mut now, 100, false);
         assert!(going > 0.0 && going < 1.0, "and goes softly: {going}");
         assert_eq!(run(&mut cover, &mut now, 500, false), 0.0);
+    }
+
+    /// The world behind the menu, the black before the player has the controls, and then play.
+    #[test]
+    fn the_watch_goes_on_until_the_players_world_is_there() {
+        let start = Instant::now();
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        let mut ends = Ends::default();
+        assert!(!ends.saw(None, false, at(0.0)) && !ends.saw(None, true, at(10.0)));
+        assert!(!ends.saw(None, true, at(60.0)), "a player may take their time in the menu");
+        assert!(!ends.saw(Some(at(60.1)), false, at(61.0)) && !ends.saw(None, true, at(62.0)));
+        assert!(!ends.saw(None, true, at(81.9)) && ends.saw(None, true, at(82.1)));
+        // Without such a gap: a short one is a cut.
+        let mut ends = Ends::default();
+        assert!(!ends.saw(None, true, at(0.0)) && !ends.saw(Some(at(1.0)), false, at(1.3)));
+        assert!(!ends.saw(None, true, at(290.0)) && ends.saw(None, true, at(301.0)));
     }
 
     /// A long present (the title compiles) does not make ours jump.
