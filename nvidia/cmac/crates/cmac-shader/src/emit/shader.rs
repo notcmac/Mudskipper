@@ -1234,6 +1234,13 @@ impl Shader {
         super::bitcode::opt::tt_wave_count::run_scoped(&mut self);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-27, the next plan's wave N2: the overhaul's transforms last, after every
+        // clean-up; nothing in a translation whose key did not name one, `overhaul_xlate`.)
+        super::bitcode::opt::overhaul_xlate::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
         let mut resources = None;

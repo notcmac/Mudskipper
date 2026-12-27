@@ -249,6 +249,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),
     ("CMAC_AMD_PROMOTE_CBVS", "per program in its rules digest (`emit::lower::promote::amd_feed`, emit/lower/promote.rs)"),
     ("CMAC_AMD_SPLIT_JOINS", "in `SWITCHES` (every key takes its value), emit/lower.rs"),
+    (
+        "CMAC_AMD_SCALAR_WRAP",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+    ),
 ];
 
 /// 59b1's case (held here, not in `tt_half_fma.rs`: 59b1's native half fma is on by default on

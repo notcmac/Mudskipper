@@ -143,6 +143,15 @@ pub(in crate::emit) mod dead_lds;
 pub(in crate::emit) mod tt_wave_count;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin overhaul
+// (2026-12-27, the next plan's wave N2: the overhaul's transforms, `amd_speed::overhaul_xlate`,
+// each only in a program `CMAC_AMD_OVERHAUL` arms with its own switch on; a child here for
+// `Module`'s own fields, as `tt_wave_count` is; its code keys the armed programs alone.)
+#[path = "../amd_speed/overhaul_xlate.rs"]
+pub(in crate::emit) mod overhaul_xlate;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
