@@ -315,19 +315,26 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     }
     let taken = super::forced::for_vendor(vendor, all);
     // (2026-12-26: an entry's rewrite chain too, `+r<chain>`: the AMD default's e622 has one)
-    let names: Vec<String> = taken
-        .iter()
-        .map(|f| {
-            let chain = if f.chain != 0 { format!("+r{:x}", f.chain) } else { String::new() };
-            format!("{:016x}={:#010x}{chain}", f.program, f.knobs)
-        })
-        .collect();
+    let name = |f: &super::forced::Forced| {
+        let chain = if f.chain != 0 { format!("+r{:x}", f.chain) } else { String::new() };
+        format!("{:016x}={:#010x}{chain}", f.program, f.knobs)
+    };
+    // (2026-12-27, gain5-1a review: CMAC_AMD_SERIAL_PLACE's own entries apart, named by their
+    // switch, so they are not folded into the AMD default's count.)
+    let (serial, base): (Vec<_>, Vec<_>) = taken.iter().partition(|f| super::forced::from_serial_place(f.program));
+    let names: Vec<String> = base.iter().map(|f| name(f)).collect();
     let line = if taken.is_empty() && !all.is_empty() {
         format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
     } else {
+        let serial = if serial.is_empty() {
+            String::new()
+        } else {
+            let s: Vec<String> = serial.iter().map(|f| name(f)).collect();
+            format!("; {} forced by {}: {}", s.len(), super::forced::SERIAL_PLACE, s.join(" "))
+        };
         format!(
-            "{} programs forced{}: {}; {} entries refused",
-            taken.len(),
+            "{} programs forced{}: {}{serial}; {} entries refused",
+            base.len(),
             if default { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() },
             if names.is_empty() { "-".to_owned() } else { names.join(" ") },
             refused.len()
@@ -343,11 +350,17 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
         let took: Vec<String> = extra
             .iter()
             .map(|e| {
+                // (2026-12-27 review: list membership only; whether the sibling was made and used
+                // on the indirect path is for the 862/863 notes and the per-program sibling lines.)
                 let mine = super::forced::of(e.program, taken) == Some(*e);
-                format!("{:016x} {}", e.program, if mine { "taken" } else { "not taken" })
+                format!("{:016x} {}", e.program, if mine { "in the forced list" } else { "NOT in the forced list" })
             })
             .collect();
-        let line = format!("serial-chain place word 0x400000 (gain5-1a): {}", took.join(", "));
+        let line = format!(
+            "serial-chain place word 0x400000 (gain5-1a): {} (list only; made/used: the 862/863 notes forced by {})",
+            took.join(", "),
+            super::forced::SERIAL_PLACE
+        );
         tracing::info!(switch = super::forced::SERIAL_PLACE, "self-tuning siblings: {line} (AMD only; indirect dispatches need CMAC_AMD_INDIRECT_SIBLINGS)");
         if bb::running() {
             bb::set_meta("amd.serial_place", &line);
@@ -710,7 +723,9 @@ fn forced_not_made(program: u64, v: VariantId, why: &str) {
     if bb::running() {
         let e = ev::TuningReject { knob: ev::knob::SEVERAL, reason: ev::reject::TRANSLATION, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
-        let note = format!("variant {:016x} forced by {}: not made ({why})", v.pack(), super::forced::SWITCH);
+        // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE.)
+        let by = if super::forced::from_serial_place(program) { super::forced::SERIAL_PLACE } else { super::forced::SWITCH };
+        let note = format!("variant {:016x} forced by {by}: not made ({why})", v.pack());
         bb::event_raw(ev::TuningReject::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
 }
@@ -728,8 +743,9 @@ fn forced_chosen(program: u64, v: VariantId) {
     if bb::running() {
         let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
-        let default = if super::forced::from_default() { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() };
-        let note = format!("variant {:016x} forced by {}{default}", v.pack(), super::forced::SWITCH);
+        // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE, never the AMD default.)
+        let by = super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default());
+        let note = format!("variant {:016x} forced by {by}", v.pack());
         bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
     // 2026-12-25 (the cut plan's X5): with place's first-lane form, what its translation did to the

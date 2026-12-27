@@ -257,6 +257,13 @@ pub fn verdict_text(v: &Verdict) -> String {
     }
 }
 
+/// Whether `item` runs this flight: built, and its switch on (`switch`); onewave-4 by its whole
+/// condition (`raybin_9d1d`: an AMD card with 2809's scan on too), not its own switch alone. Pure.
+pub fn item_on(item: Item, switch: impl Fn(&'static str) -> bool, raybin_9d1d: impl Fn() -> bool) -> bool {
+    item.built
+        && if item.switch == super::shader_replace::RAYBIN_9D1D { raybin_9d1d() } else { switch(item.switch) }
+}
+
 /// The black box started: while on, `validate.items`.
 pub fn at_bb_start() {
     if !on() {
@@ -280,7 +287,7 @@ pub fn before_bb_stop() {
     );
     super::meta("validate.messages", &format!("corruption {corruption}, errors {errors}, warnings {warnings}, other {other}, error ids {ids:?}"));
     for &item in asked() {
-        let switch_on = item.built && super::switch(item.switch);
+        let switch_on = item_on(item, super::switch, super::shader_replace::raybin_9d1d);
         let v = verdict(item, switch_on, layer, gbv, corruption + errors);
         let text = verdict_text(&v);
         tracing::info!("validation flight: {} ({}): {text}", item.name, item.switch);
@@ -310,6 +317,11 @@ mod tests {
         assert_eq!(item("onewave-4").switch, super::super::shader_replace::RAYBIN_9D1D);
         assert_eq!(item("gain5-1a").switch, crate::tune::forced::SERIAL_PLACE);
         assert!(item("onewave-4").built && item("gain5-1a").built);
+        // onewave-4 reads its whole condition: its switch on with the scan off is off.
+        assert!(!item_on(item("onewave-4"), |_| true, || false));
+        assert!(item_on(item("onewave-4"), |_| false, || true));
+        assert!(item_on(item("gain5-1a"), |s| s == crate::tune::forced::SERIAL_PLACE, || false));
+        assert!(!item_on(item("gaps-2"), |_| true, || true), "not built");
     }
 
     #[test]
