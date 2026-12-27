@@ -33,6 +33,10 @@ use super::w0;
 mod sends;
 // p17-a4: the AMD default for the kept mip textures' ceiling (its own module comment).
 pub(crate) mod kept_default;
+// np-keptlive: the default's ceiling live by the card's room (its own module comment).
+pub(crate) mod kept_live;
+// np-keptlive: a test-only filler of the card's memory for its proof flight (its own module comment).
+pub(crate) mod vram_fill;
 // sc-everything-10: the colour ramp's CPU samples and its cache (its own module comment).
 pub mod ramp;
 // sc-gpu-01: per-monitor DPI awareness for the process, AMD only (its own module comment).

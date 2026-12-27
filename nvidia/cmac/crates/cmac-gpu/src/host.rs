@@ -4692,6 +4692,8 @@ pub(crate) fn host() -> Option<&'static Host> {
                     note_native_16bit(&host.device);
                     // (The pipeline of `CMAC_HEAP_SCATTER`, off unless asked for, 2026-12-22.)
                     scatter::prewarm(&host);
+                    // np-keptlive: CMAC_AMD_TEST_VRAM_FILL_MB, a test switch (AMD only; unset: nothing).
+                    crate::amd_speed::mips::vram_fill::start(&host.device, host.is_amd());
                     Some(host)
                 }
                 Err(refusal) => {
