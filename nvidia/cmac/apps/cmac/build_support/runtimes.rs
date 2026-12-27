@@ -71,3 +71,12 @@ pub(crate) fn placed(debug_layer: bool) -> Vec<(&'static Runtime, bool)> {
     }
     out
 }
+
+/// Whether a file's SHA-256 as read (`None`: it could not be read) is `runtime`'s pin (trimmed,
+/// any case). The build checks [`DEBUG_LAYER`] by it wherever it came from (`CMAC_RUNTIME_DIR`,
+/// or already beside `cmac.exe`), not only a download: a layer of another SDK version beside the
+/// pinned `D3D12Core.dll` fails the debug interface or validates against the wrong version
+/// (np-narrow review, 2026-12-27).
+pub(crate) fn sha256_matches(runtime: &Runtime, got: Option<&str>) -> bool {
+    got.is_some_and(|h| h.trim().eq_ignore_ascii_case(runtime.sha256))
+}

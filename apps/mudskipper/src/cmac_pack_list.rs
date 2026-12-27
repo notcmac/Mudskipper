@@ -26,3 +26,14 @@ fn cmac_release_files(debug_layer_asked: bool, debug_layer_there: bool) -> Vec<&
     }
     files
 }
+
+/// The debug layer's SHA-256 (lowercase hex): cmac's pin of it (`nvidia/cmac/apps/cmac/
+/// build_support/runtimes.rs` `DEBUG_LAYER`, the same package as the pinned `D3D12Core.dll`; a
+/// test keeps the two the same). np-narrow review, 2026-12-27.
+const CMAC_DEBUG_LAYER_SHA256: &str = "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d";
+
+/// Whether the layer's hash as read (`None`: it could not be read) is the pinned one (trimmed, any
+/// case): only then is it packed, wherever it came from.
+fn cmac_debug_layer_hash_ok(got: Option<&str>) -> bool {
+    got.is_some_and(|h| h.trim().eq_ignore_ascii_case(CMAC_DEBUG_LAYER_SHA256))
+}

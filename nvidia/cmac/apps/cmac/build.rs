@@ -146,8 +146,16 @@ fn runtime_files() {
         let to = runtime.name.split('/').fold(folder.clone(), |path, part| path.join(part));
         // Deleting it runs this again.
         println!("cargo:rerun-if-changed={}", to.display());
+        // (np-narrow review, 2026-12-27: the debug layer, never needed, is checked against its pin
+        // wherever it came from; one that is not the pinned file is taken away, said, and placed
+        // again from a source that is.)
+        let pinned = |path: &Path| needed || runtimes::sha256_matches(runtime, file_sha256(path).ok().as_deref());
         if to.is_file() {
-            continue;
+            if pinned(&to) {
+                continue;
+            }
+            println!("cargo:warning={} beside cmac.exe is not the pinned file (SHA-256 not {}): placed again", runtime.name, runtime.sha256);
+            let _ = std::fs::remove_file(&to);
         }
         let file_name = runtime.name.rsplit('/').next().expect("a file name");
         let from = match named.as_ref().and_then(|dir| {
@@ -163,6 +171,14 @@ fn runtime_files() {
                 .and_then(|()| std::fs::copy(&from, &to))
                 .map(drop)
                 .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
+                .and_then(|()| {
+                    if pinned(&to) {
+                        Ok(())
+                    } else {
+                        let _ = std::fs::remove_file(&to);
+                        Err(format!("{} is not the pinned file (SHA-256 not {})", from.display(), runtime.sha256))
+                    }
+                })
         });
         match placed {
             Err(e) if needed => failed.push(format!("{}: {e}", runtime.name)),
@@ -181,6 +197,27 @@ fn runtime_files() {
             failed.join("\n")
         );
     }
+}
+
+/// A file's SHA-256, lowercase hex, by Windows PowerShell's `Get-FileHash` (as [`cached`] checks a
+/// download). For the debug layer from any source (np-narrow review, 2026-12-27).
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let run = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:RUNTIME_HASH_FILE).Hash",
+        ])
+        .env("RUNTIME_HASH_FILE", path)
+        .output()
+        .map_err(|e| format!("powershell.exe did not start ({e})"))?;
+    if !run.status.success() {
+        return Err(format!("Get-FileHash failed: {}", String::from_utf8_lossy(&run.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&run.stdout).trim().to_ascii_lowercase())
 }
 
 /// `runtime` from the cache, downloaded into it first where it is not there

@@ -3,7 +3,7 @@
 #[path = "../build_support/runtimes.rs"]
 mod runtimes;
 
-use runtimes::{AGILITY_NUPKG, DEBUG_LAYER, RUNTIMES, debug_layer_asked, placed};
+use runtimes::{AGILITY_NUPKG, DEBUG_LAYER, RUNTIMES, debug_layer_asked, placed, sha256_matches};
 
 #[test]
 fn a_release_places_todays_two_and_the_layer_only_when_asked() {
@@ -37,4 +37,13 @@ fn only_an_on_word_asks_for_the_layer() {
     for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
         assert!(!debug_layer_asked(off), "{off:?}");
     }
+}
+
+#[test]
+fn only_the_pinned_hash_matches() {
+    assert!(sha256_matches(&DEBUG_LAYER, Some(DEBUG_LAYER.sha256)));
+    assert!(sha256_matches(&DEBUG_LAYER, Some(&format!("{}\r\n", DEBUG_LAYER.sha256.to_ascii_uppercase()))));
+    assert!(!sha256_matches(&DEBUG_LAYER, Some(RUNTIMES[0].sha256)));
+    assert!(!sha256_matches(&DEBUG_LAYER, Some("")));
+    assert!(!sha256_matches(&DEBUG_LAYER, None));
 }

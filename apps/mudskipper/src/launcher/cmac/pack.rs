@@ -538,6 +538,26 @@ mod tests {
         }
     }
 
+    /// np-narrow review (2026-12-27): the layer is packed only with the pinned hash, whatever the
+    /// case or spacing it was read with; another hash, or none read, leaves it out. The pin is
+    /// cmac's own (its build places the layer by it).
+    #[test]
+    fn the_debug_layer_is_packed_only_with_its_pinned_hash() {
+        assert!(cmac_debug_layer_hash_ok(Some(CMAC_DEBUG_LAYER_SHA256)));
+        assert!(cmac_debug_layer_hash_ok(Some(&format!(" {} \r\n", CMAC_DEBUG_LAYER_SHA256.to_ascii_uppercase()))));
+        assert!(!cmac_debug_layer_hash_ok(None));
+        assert!(!cmac_debug_layer_hash_ok(Some("")));
+        assert!(!cmac_debug_layer_hash_ok(Some("70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0")));
+        let cmac_pins =
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nvidia/cmac/apps/cmac/build_support/runtimes.rs"));
+        let pinned = cmac_pins
+            .split("pub(crate) const DEBUG_LAYER")
+            .nth(1)
+            .and_then(|rest| rest.split("sha256: \"").nth(1))
+            .and_then(|rest| rest.split('"').next());
+        assert_eq!(pinned, Some(CMAC_DEBUG_LAYER_SHA256));
+    }
+
     /// VISE's kit (2026-12-18): where carried, the runtime, both stock
     /// plugins, its settings and its licence.
     #[test]
