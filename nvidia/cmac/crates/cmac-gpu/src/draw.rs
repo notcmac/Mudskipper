@@ -4533,6 +4533,9 @@ pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 mod inline_bind;
 // 2026-12-23: the self-tuning shaders' exactness check, its outputs and halves (B3; `crate::tune::check`).
 mod check;
+/// np-n1risk risk-8: every pass injected into a title list, and what it restores (tests).
+#[cfg(test)]
+mod injected;
 pub(crate) use check::CheckAsk;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
@@ -5502,6 +5505,16 @@ impl State {
         }
     }
 
+    /// A pass of ours recorded inside the dispatch's preparing (the indirect clamp, its check,
+    /// p12-g2's count) set its own compute root signature and pipeline: the bind that follows
+    /// sets the title's again, and with the signature every compute root argument
+    /// (`Sent::begin`). The clamp run stays: it is what the shared clamp is. (np-n1risk risk-8:
+    /// named so `injected`'s tests run the same code.)
+    fn own_compute_set(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+    }
+
     /// Work of the layer's recorded on the host list set its own compute root signature and
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
@@ -5538,17 +5551,7 @@ impl State {
     }
 
     fn set_again(&mut self, list: &HostList) {
-        self.clamp_run = None;
-        self.host_pipeline = 0;
-        self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
-        self.input_vertex = None;
-        self.input_index = None;
-        self.host_vertex.list = None;
-        // (The title's scissor rectangles are set below.)
-        self.quad_hidden = false;
-        // (p08-s4: the host list has other targets or none, so the set below is always made.)
-        self.same_targets.forget();
+        self.forget_binds();
         if self.targets_set {
             self.targets_viewed(list);
         } else {
@@ -5577,6 +5580,24 @@ impl State {
         if let Some([min, max]) = self.depth_bounds {
             crate::draw::depth_bounds(list, min, max);
         }
+    }
+
+    /// [`Self::set_again`]'s first half: nothing the host list has set is known any more, so the
+    /// next bind sets the heaps, both root signatures (and with them every root argument) and the
+    /// pipeline, and the next draw its vertex and index buffers. (np-n1risk risk-8: named so
+    /// `injected`'s tests run the same code.)
+    fn forget_binds(&mut self) {
+        self.clamp_run = None;
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.host_heaps = [0; 2];
+        self.input_vertex = None;
+        self.input_index = None;
+        self.host_vertex.list = None;
+        // (The title's scissor rectangles are set below.)
+        self.quad_hidden = false;
+        // (p08-s4: the host list has other targets or none, so the set below is always made.)
+        self.same_targets.forget();
     }
 
     /// The user-data value of a root argument, as translated shaders read
@@ -11081,8 +11102,7 @@ impl State {
                 );
             // (A clamp, a check or a count bound its own compute pipeline and root.)
             if !unclamped || checked || counted {
-                self.host_pipeline = 0;
-                self.host_roots[1] = 0;
+                self.own_compute_set();
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
