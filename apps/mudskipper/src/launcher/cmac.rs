@@ -3033,9 +3033,15 @@ fn pipelines_dir(c: &Choices, own: &Path) -> PathBuf {
 
 /// CMAC's cache folder for `c` under its own folder `own` ([`pipelines_dir`]). Pure.
 fn cache_dir_of(c: &Choices, own: &Path) -> PathBuf {
+    cache_of(c, own).0
+}
+
+/// [`cache_dir_of`] and what named it (typed or CMAC's own), for the prepare output's line
+/// (review, 2026-12-27). Pure.
+fn cache_of(c: &Choices, own: &Path) -> (PathBuf, learning::CacheFrom) {
     match own.parent() {
-        Some(home) => learning::cache_folder(c, home).0,
-        None => own.join("cache"),
+        Some(home) => learning::cache_folder(c, home),
+        None => (own.join("cache"), learning::CacheFrom::Default),
     }
 }
 
@@ -3095,6 +3101,8 @@ fn preload(
         }
     }
     let pipelines = pipelines_dir(c, own);
+    // The folder the passes count, mark, stamp and tidy, and what named it (review, 2026-12-27).
+    writeln!(out, "preload        pipelines folder {} ({})", pipelines.display(), cache_of(c, own).1.word())?;
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let mark_path = pipelines.join(format!("{}-{}",preparation::stamp(c,true),preparation::effects(c,own)));
@@ -4571,15 +4579,16 @@ mod tests {
         let typed = of("CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\stagec\\cc-dr-1");
         assert_eq!(pipelines_dir(&typed, &own), Path::new("D:\\stagec\\cc-dr-1").join("pipelines"));
         assert_eq!(cache_dir_of(&typed, &own), PathBuf::from("D:\\stagec\\cc-dr-1"));
+        assert_eq!(cache_of(&typed, &own).1, learning::CacheFrom::Typed);
+        assert_eq!(cache_of(&of(""), &own).1, learning::CacheFrom::Default);
+        let cmac = Cmac { exe: home.join("cmac.exe"), shaders: home.join("shaders") };
         for extra in ["", "CMAC_CACHE_DIR=cold", "CMAC_CACHE_DIR=D:\\x"] {
             let c = of(extra);
-            assert_eq!(pipelines_dir(&c, &own), bench_drain_counted(&c, home), "{extra:?}: the drain's folder");
+            assert_eq!(pipelines_dir(&c, &own), bench_drain::counted(&c, home), "{extra:?}: the drain's folder");
+            let (env, _, _) = cmac_env(&c, &cmac, home, &home.join("fsr"));
+            let play = env.get("CMAC_CACHE_DIR").map(|d| PathBuf::from(d).join("pipelines"));
+            assert_eq!(Some(pipelines_dir(&c, &own)), play, "{extra:?}: Play's env");
         }
-    }
-
-    /// The drain's folder, as `bench_drain::counted` names it.
-    fn bench_drain_counted(c: &Choices, home: &Path) -> PathBuf {
-        learning::cache_folder(c, home).0.join("pipelines")
     }
 
     /// np-r3fix (2026-12-27): with a typed folder the count reads it, not CMAC's own; the

@@ -5516,12 +5516,15 @@ fn create() -> windows::core::Result<Host> {
                 Ok(()) => (layer.is_none()).then_some(0),
                 Err(e) => Some(e.code().0),
             };
+            // The SDK folder counts only when the loaded runtime came from it (review, 2026-12-27).
+            let core = crate::debuglayer::module_path(c"D3D12Core.dll");
+            let seen = seen.settled(core.as_deref());
             let cause = code.and_then(|c| crate::debuglayer::missing(c, seen.dxgidebug, seen.layers_file));
             tracing::info!(
                 "D3D12 debug layer: paths (CMAC_D3D12_DEBUG): {}",
                 crate::debuglayer::paths_text(
                     &seen,
-                    crate::debuglayer::module_path(c"D3D12Core.dll").as_deref(),
+                    core.as_deref(),
                     crate::debuglayer::module_path(c"d3d12SDKLayers.dll").as_deref(),
                 )
             );

@@ -158,11 +158,33 @@ pub(crate) fn look() -> Seen {
     Seen { sdk, layers_file, dxgidebug: dxgidebug_present(exe_dir.as_deref()) }
 }
 
+impl Seen {
+    /// What [`look`] read, settled by the runtime the call really loaded (review, 2026-12-27):
+    /// the Agility SDK folder counts as in use only when `core` (the loaded `D3D12Core.dll`)
+    /// lies in it. apps/cmac's `agility::choose()` keeps the `.\D3D12\` export when it picks
+    /// Windows' own runtime (`CMAC_AGILITY=0`, or no SDK `D3D12Core.dll` there), so the export
+    /// alone does not say which runtime runs. Otherwise the folder and its layer file are left
+    /// out (`None`), and [`missing`] does not blame a file that runtime never reads. Pure.
+    pub(crate) fn settled(self, core: Option<&Path>) -> Seen {
+        let in_use = match (&self.sdk, core.and_then(Path::parent)) {
+            (Some((_, folder)), Some(core_dir)) => same_dir(folder, core_dir),
+            _ => false,
+        };
+        if in_use { self } else { Seen { sdk: None, layers_file: None, dxgidebug: self.dxgidebug } }
+    }
+}
+
+/// Whether two folders are one, as Windows names them (case and trailing separators aside). Pure.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(b)
+}
+
 /// The log line's text for the paths used, after the interface call. Pure.
 pub(crate) fn paths_text(seen: &Seen, core: Option<&Path>, layers: Option<&Path>) -> String {
     let sdk = match &seen.sdk {
         Some((v, folder)) => format!("Agility SDK {v} from {}", folder.display()),
-        None => "no Agility SDK export (Windows' own runtime)".to_owned(),
+        None => "Windows' own runtime (no Agility SDK folder in use)".to_owned(),
     };
     let shown = |p: Option<&Path>| p.map_or_else(|| "not loaded".to_owned(), |p| p.display().to_string());
     format!(
@@ -210,6 +232,29 @@ mod tests {
         assert_eq!(sdk_folder(exe, "D3D12/"), exe.join("D3D12"));
         assert_eq!(sdk_folder(exe, ".\\"), exe.to_path_buf());
         assert_eq!(sdk_folder(exe, ""), exe.to_path_buf());
+    }
+
+    fn seen(folder: &str) -> Seen {
+        Seen { sdk: Some((616, PathBuf::from(folder))), layers_file: Some(false), dxgidebug: true }
+    }
+
+    #[test]
+    fn the_sdk_folder_counts_only_when_its_core_is_loaded() {
+        let s = seen(r"C:\x\engine\D3D12").settled(Some(Path::new(r"C:\x\engine\D3D12\D3D12Core.dll")));
+        assert_eq!(s.sdk, Some((616, PathBuf::from(r"C:\x\engine\D3D12"))));
+        assert_eq!(s.layers_file, Some(false));
+        let s = seen(r"C:\x\engine\D3D12\").settled(Some(Path::new(r"c:\X\Engine\d3d12\D3D12Core.dll")));
+        assert!(s.sdk.is_some(), "case and a trailing separator aside, one folder");
+    }
+
+    #[test]
+    fn windows_own_runtime_leaves_the_sdk_folder_out() {
+        let s = seen(r"C:\x\engine\D3D12").settled(Some(Path::new(r"C:\Windows\System32\D3D12Core.dll")));
+        assert_eq!((s.sdk, s.layers_file, s.dxgidebug), (None, None, true));
+        // The unused folder's missing layer file is not blamed.
+        assert_eq!(missing(SDK_COMPONENT_MISSING, s.dxgidebug, s.layers_file), None);
+        let s = seen(r"C:\x\engine\D3D12").settled(None);
+        assert_eq!((s.sdk, s.layers_file), (None, None));
     }
 
     #[test]
