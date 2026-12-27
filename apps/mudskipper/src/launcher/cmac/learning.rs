@@ -85,8 +85,40 @@ pub(crate) fn cache_dir(c: &Choices) -> Option<PathBuf> {
 }
 
 fn cache_dir_in(c: &Choices, home: &Path) -> Option<PathBuf> {
-    let typed = super::typed(&c.extra).get("CMAC_CACHE_DIR").filter(|v| !v.trim().is_empty()).map(PathBuf::from);
-    Some(typed.unwrap_or_else(|| home.join("cmac").join("cache")))
+    Some(cache_folder(c, home).0)
+}
+
+/// Where the engine's cache folder came from, in the launcher's words (2026-12-27, the
+/// cold-cache flights: the scene tool's `runner.log` says it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheFrom {
+    /// A `CMAC_CACHE_DIR` typed in Extra.
+    Typed,
+    /// None typed: `home\cmac\cache`, `cmac_env`'s own.
+    Default,
+}
+
+impl CacheFrom {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            CacheFrom::Typed => "typed",
+            CacheFrom::Default => "default",
+        }
+    }
+}
+
+/// The cache folder Play's env holds for `c` under the launcher's `home`, and what named it:
+/// a typed `CMAC_CACHE_DIR` (its spaces and quotes gone, as the engine reads it) when it is not
+/// empty, else `home\cmac\cache`. A relative typed folder is taken under `home`, so the scene
+/// tool, the drain and Play's engine (each started in its own folder) all name one folder.
+/// Pure. Every reader of "the cache folder" goes through this (Play's env in `cmac_env`, the
+/// scene tool's `--cache`, the drain's blob counts, the learning status).
+pub(crate) fn cache_folder(c: &Choices, home: &Path) -> (PathBuf, CacheFrom) {
+    let typed = super::typed(&c.extra).get("CMAC_CACHE_DIR").map(|v| v.trim().trim_matches('"').trim().to_owned());
+    match typed.filter(|v| !v.is_empty()) {
+        Some(v) => (home.join(v), CacheFrom::Typed),
+        None => (home.join("cmac").join("cache"), CacheFrom::Default),
+    }
 }
 
 /// The last status read, and when, for a few seconds (the Settings page asks at every paint).
@@ -379,6 +411,33 @@ mod tests {
         assert_eq!(cache_dir_in(&c, home), Some(home.join("cmac").join("cache")));
         let typed = Choices { extra: "CMAC_CACHE_DIR=D:\\elsewhere".to_owned(), ..Choices::default() };
         assert_eq!(cache_dir_in(&typed, home), Some(PathBuf::from("D:\\elsewhere")));
+    }
+
+    #[test]
+    fn the_cache_folder_and_what_named_it() {
+        let home = Path::new("C:\\home");
+        let normal = (home.join("cmac").join("cache"), CacheFrom::Default);
+        let with = |extra: &str| Choices { extra: extra.to_owned(), ..Choices::default() };
+        assert_eq!(cache_folder(&Choices::default(), home), normal, "nothing typed: today's folder");
+        assert_eq!(cache_folder(&with("CMAC_CACHE_DIR="), home), normal, "empty: as untyped");
+        assert_eq!(cache_folder(&with("CMAC_CACHE_DIR=   "), home), normal, "spaces only: as untyped");
+        assert_eq!(cache_folder(&with("CMAC_CACHE_DIR=\"\""), home), normal, "quotes only: as untyped");
+        assert_eq!(
+            cache_folder(&with("CMAC_CARD_TIMES=0; CMAC_CACHE_DIR=D:\\stagec\\cc-off-1"), home),
+            (PathBuf::from("D:\\stagec\\cc-off-1"), CacheFrom::Typed)
+        );
+        assert_eq!(
+            cache_folder(&with("cmac_cache_dir = \"D:\\my cache\" "), home),
+            (PathBuf::from("D:\\my cache"), CacheFrom::Typed),
+            "the engine's reading: spaces and quotes go"
+        );
+        assert_eq!(
+            cache_folder(&with("CMAC_CACHE_DIR=cold"), home),
+            (home.join("cold"), CacheFrom::Typed),
+            "relative: under home, one folder for every reader"
+        );
+        assert_eq!(CacheFrom::Typed.word(), "typed");
+        assert_eq!(CacheFrom::Default.word(), "default");
     }
 
     #[test]

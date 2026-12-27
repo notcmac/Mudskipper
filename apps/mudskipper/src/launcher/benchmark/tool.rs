@@ -231,6 +231,10 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
     }
     let play = cmac::play_command(&engine, c, &game, &home)?;
     let own = home.join("cmac");
+    // 2026-12-27 (the cold-cache flights): the cache folder Play's env holds, a typed
+    // `CMAC_CACHE_DIR` included. The tool hands its `--cache` to the engine as `CMAC_CACHE_DIR`
+    // (`--env-prefix CMAC_`), so `own\cache` here made every typed folder lose.
+    let (cache, cache_from) = cmac::learning::cache_folder(c, &home);
     // The run's own copy of the engine's settings: the player's are only read.
     // (In a folder named as the game's own is: the tool copies it under that
     // name into the run's data, and the engine reads no other. It was named
@@ -271,11 +275,15 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         if own_settings.is_some() {
             tool.arg("--title-settings").arg(&title);
         }
-        tool.arg("--runs").arg(&runs).arg("--cache").arg(own.join("cache")).arg("--mods-dir").arg(&mods);
+        tool.arg("--runs").arg(&runs).arg("--cache").arg(&cache).arg("--mods-dir").arg(&mods);
         tool.args(["--env-prefix", "CMAC_", "--startup-timeout", "900"]);
         tool.args(engine_args(play.get_args().map(|a| a.to_string_lossy().into_owned())));
         tool.current_dir(&package).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
-        tool.stdout(std::fs::File::create(runs.join("runner.log"))?).stderr(std::fs::File::create(runs.join("runner-errors.log"))?);
+        // (Its first line ours: the folder the flight's engine is told, for a chain's reader.)
+        let mut runner = std::fs::File::create(runs.join("runner.log"))?;
+        std::io::Write::write_all(&mut runner, format!("{}\n", cache_said(&cache, cache_from)).as_bytes())?;
+        tracing::info!("{}", cache_said(&cache, cache_from));
+        tool.stdout(runner).stderr(std::fs::File::create(runs.join("runner-errors.log"))?);
         let code = supervise(tool)?;
         if stopping() {
             return Ok(());
@@ -306,6 +314,12 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         }
     }
     Ok(())
+}
+
+/// The runner's line naming the cache folder the flight's engine is told (`--cache`) and what
+/// named it (`typed` in Extra, or `default`). Pure.
+fn cache_said(cache: &Path, from: cmac::learning::CacheFrom) -> String {
+    format!("scene tool cache: {} ({})", cache.display(), from.word())
 }
 
 /// The programs that kept the PC busy while the scene of `runs` was flown, by
@@ -465,6 +479,17 @@ fn read(text: &str) -> Option<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scene_tool_is_told_the_cache_play_holds() {
+        use cmac::learning::{CacheFrom, cache_folder};
+        let home = Path::new("C:\\home");
+        let typed = Choices { extra: "CMAC_CACHE_DIR=D:\\stagec\\cc-off-1".to_owned(), ..Choices::default() };
+        let (dir, from) = cache_folder(&typed, home);
+        assert_eq!((dir.as_path(), from), (Path::new("D:\\stagec\\cc-off-1"), CacheFrom::Typed));
+        let (dir, from) = cache_folder(&Choices::default(), home);
+        assert_eq!((dir, from), (home.join("cmac").join("cache"), CacheFrom::Default), "nothing typed: today's own\\cache");
+    }
 
     #[test]
     fn a_report_of_the_tool_is_read() {

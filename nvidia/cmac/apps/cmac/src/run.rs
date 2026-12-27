@@ -57,6 +57,17 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    // 2026-12-27 (the cold-cache flights): the cache folder this run uses, and what named it,
+    // on runs that play the title only. In this log, never in the startup report (its privacy).
+    // (Its kind from the folder: the launcher always sets `CMAC_CACHE_DIR`.)
+    let cache_from = cmac_core::config::cache_from(
+        std::env::var_os("CMAC_CACHE_DIR").as_deref(),
+        &cfg.cache_dir,
+        cmac_core::config::launcher_base().as_deref(),
+    );
+    if execute {
+        println!("{}", cache_line(&cfg.cache_dir, cache_from));
+    }
     // The black box (Mudskipper's recorder, one session file a run in
     // `%LOCALAPPDATA%\mudskipper\blackbox`; `MUD_BB=0` turns it off;
     // 2026-12-22): from here on, on runs that play the title only.
@@ -67,6 +78,7 @@ pub fn run(
             build: &ours,
             game_hash: &hash,
             game_build: build.map_or("unknown", |b| b.label),
+            cache_from: cache_from.word(),
         });
         // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
         // `CMAC_PLACE_MOVE` among them), for a lost card's report.
@@ -725,6 +737,12 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
     assert!(!uses_native_ultrawide((3840, 2160)));
     assert!(!uses_native_ultrawide((2560, 800)));
     assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
+}
+
+/// The start line naming the cache folder `dir` and its kind (`from`): `cache`, the folder,
+/// then the kind's word (`cmac_core::config::cache_from`, unit-tested there). Pure.
+fn cache_line(dir: &Path, from: cmac_core::config::CacheFrom) -> String {
+    format!("cache          {} ({})", dir.display(), from.word())
 }
 
 /// The folder compiled pipelines are kept in: `CMAC_PIPELINE_CACHE_DIR`,
