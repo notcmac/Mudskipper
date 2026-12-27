@@ -1939,7 +1939,9 @@ fn amd_raybin_is_off_by_default_and_takes_both_heaps_or_nothing() {
     std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
     let mut files = HashMap::new();
     let mut refused = 0;
-    if std::env::var_os(RAYBIN_SCAN).is_none() {
+    // Unset it is an AMD default (2026-12-27): off only where the card is not AMD's, and there
+    // nothing is taken.
+    if std::env::var_os(RAYBIN_SCAN).is_none() && !crate::amd_speed::amd() {
         assert!(!raybin_scan());
         take_amd_raybin(&root, &mut files, &mut refused);
         assert!(files.is_empty() && refused == 0);

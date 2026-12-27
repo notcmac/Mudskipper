@@ -89,6 +89,12 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // Forced siblings on indirect dispatches, so a53a's and 71883e's words in `tune::forced`'s AMD
     // default run: -0.077 and -0.018 ms (C2-T, C3, C4; pictures looked at by the user).
     "CMAC_AMD_INDIRECT_SIBLINGS",
+    // 2809's parallel ray-bin scan, exact (the same values at the same indices): 0.044 -> 0.009 ms a
+    // frame on 4 flights, pictures the same between two bases (the next plan's C6, 2026-12-27).
+    "CMAC_AMD_RAYBIN_SCAN",
+    // Duplicate descriptor mirrors skipped in batches: finish_send 70.7 us per 1000 frees against an
+    // off range of 86.5-105 (C2-W, C4, C6).
+    "CMAC_AMD_SLOT_BATCH",
 ];
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word

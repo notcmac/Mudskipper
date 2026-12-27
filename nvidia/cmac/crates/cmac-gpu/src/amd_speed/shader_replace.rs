@@ -699,8 +699,9 @@ mod raybin_tests {
         assert!(!raybin_scan_for(true, || false));
         assert!(raybin_scan_for(true, || true));
         super::super::test_card(false, || assert!(!super::super::switch(RAYBIN_SCAN)));
+        // Unset it is in the AMD defaults table (2026-12-27): on exactly where the card is AMD's.
         if std::env::var_os(RAYBIN_SCAN).is_none() {
-            assert!(!raybin_scan());
+            assert_eq!(raybin_scan(), super::super::amd());
         }
         assert!(super::super::plan_code(EV_RAYBIN_SCAN) && (772..=779).contains(&EV_RAYBIN_SCAN));
         let codes = [RayBin::Taken, RayBin::NoBuild, RayBin::Refused, RayBin::HasReplacement].map(RayBin::code);

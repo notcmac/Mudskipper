@@ -517,7 +517,8 @@ mod tests {
         }
         assert!(!slot_batch_timed(false, false), "nothing timed or counted with both off");
         for amd in [false, true] {
-            crate::amd_speed::test_card(amd, || assert!(!SLOT_BATCH.on()));
+            // Unset it is in the AMD defaults table (2026-12-27): on an AMD card only.
+            crate::amd_speed::test_card(amd, || assert_eq!(SLOT_BATCH.on(), amd));
         }
         assert!(!crate::amd_speed::on_for(true, false), "set, on another card: the locked look");
         assert_eq!(SLOT_BATCH.name(), "CMAC_AMD_SLOT_BATCH");
