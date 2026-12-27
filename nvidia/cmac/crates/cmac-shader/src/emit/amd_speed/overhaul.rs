@@ -16,10 +16,15 @@
 //!   armed. Fed into that program's own rules digest alone ([`feed`], from
 //!   `by_hash::rules_digest_with_scoped`, in a `new-work-begin overhaul` region, which no stock,
 //!   sibling, feature or part digest takes).
-//! - The transforms: none yet ([`TRANSFORMS`] is empty, [`DEFAULT_ARMED`] is empty). A later
-//!   build adds its transform's name to a program's row here and its lowering hook in its own
-//!   `overhaul` region (a file of its own goes in [`FILES`]); the name and that code then re-key
-//!   the armed programs alone.
+//! - The transforms: each program's row of [`TRANSFORMS`] (its defaults) and the hand transforms
+//!   switched on ([`HAND`]). A build adds its transform's name to a program's row here and its
+//!   lowering hook in its own `overhaul` region (a file of its own goes in [`FILES`]); the name and
+//!   that code then re-key the armed programs alone.
+//! - Since 2026-12-27 (C11 judge, `research/next-plan/c11/result.md`): [`DEFAULT_ARMED`] holds
+//!   the programs that won their flights and [`TRANSFORMS`] their rows (dk-1's shared bounds on
+//!   17af, 15c3 and 4cde; pipe-3's loop caps on 15c3). A hand switch set to an off word takes its
+//!   transform out of every row ([`hand_off`]: `CMAC_AMD_SHARED_BOUNDS=0`, `CMAC_AMD_LOOP_CAPS=0`,
+//!   the all-off flight's words); set to an on word it runs in every armed program, as before.
 //!
 //! This file is in no translation's key itself (`crate::amd_speed_sources`): an edit to it moves
 //! only the keys of armed programs, through [`overhaul_key_for`]. `tests/overhaul_stock.rs` pins
@@ -45,11 +50,24 @@ use std::sync::{Mutex, OnceLock};
 pub const SWITCH: &str = "CMAC_AMD_OVERHAUL";
 
 /// The AMD default list (the rollout's rung 4, `PLAN.md` 4c): armed when [`SWITCH`] is unset on an
-/// RDNA 3 card, or set to an on word on any AMD card. Empty: no program is armed by default.
-pub const DEFAULT_ARMED: &[u64] = &[];
+/// RDNA 3 card, or set to an on word on any AMD card (sorted). Since 2026-12-27 (C11): the programs
+/// whose [`TRANSFORMS`] rows won their flights; 1cd9 is not one (dk-1 failed its RGA gate, SGPR
+/// 100 -> 102), nor 982f (loop caps neutral).
+pub const DEFAULT_ARMED: &[u64] = &[P_15C3, P_17AF, P_4CDE];
 
-/// Each program's transforms, by name, in the order they run: empty until the N2/N3 builds.
-pub const TRANSFORMS: &[(u64, &[&str])] = &[];
+/// 15c3, a pixel program: dk-1 flat (exact), loop caps -0.001 to -0.005 ms (C11 s2, s3, virage).
+const P_15C3: u64 = 0x15c3_4c90_6ac8_b908;
+/// 17af, a compute program: dk-1 (360 reads shared, RGA VALU -10.6 %); not loop caps (slower on
+/// the card in C11: 0.126 -> 0.148 ms in its heavy windows).
+const P_17AF: u64 = 0x17af_15c4_015c_b4b6;
+/// 4cde, a pixel program: dk-1 -0.005 / -0.018 ms (C11 s2, s3).
+const P_4CDE: u64 = 0x4cde_9067_81d9_b043;
+
+/// Each program's transforms, by name (its key names them in this order): the defaults an armed
+/// program takes with no hand switch set (C11, 2026-12-27). 15c3 carries both; the two were not
+/// flown together (both exact by design; `research/next-plan/c11/result.md` section 3).
+pub const TRANSFORMS: &[(u64, &[&str])] =
+    &[(P_15C3, &[SHARED_BOUNDS, LOOP_CAPS]), (P_17AF, &[SHARED_BOUNDS]), (P_4CDE, &[SHARED_BOUNDS])];
 
 /// The next plan's emul-2 (a) (wave N2, 2026-12-27): the view-shift wrap test as a compare,
 /// `off >u ~shift` in place of `(off + shift) <u shift` (`overhaul_xlate`). The same truth for
@@ -73,14 +91,16 @@ pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHAR
 ///
 /// A hand transform runs in every armed program. Its N3 gate (`research/next-plan/n3/dk1.md`)
 /// passed on 17af, 4cde and 15c3 and failed on 1cd9 (pixel SGPRs 102 > 100): with the switch
-/// set, keep 1cd9 out of `CMAC_AMD_OVERHAUL`'s list, and when dk-1 is promoted give it
-/// `TRANSFORMS` rows for the programs that passed in place of this hand switch (review of dk-1,
-/// finding 6).
+/// set to an on word, keep 1cd9 out of `CMAC_AMD_OVERHAUL`'s list. Promoted 2026-12-27 (C11
+/// KEEP): [`TRANSFORMS`] rows for the three that passed; unset, it runs there alone, and
+/// `CMAC_AMD_SHARED_BOUNDS=0` takes it out of them.
 pub const SHARED_BOUNDS: &str = "shared_bounds";
 
 /// The next plan's pipe-3 (wave N3, 2026-12-27): the single-exit cap form (`overhaul_caps`): a loop
 /// whose back edge is unconditional and whose only way out is its header's test has its cap tested
-/// on that way out, not at the back edge, so the loop has one exit.
+/// on that way out, not at the back edge, so the loop has one exit. Promoted 2026-12-27 (C11): a
+/// [`TRANSFORMS`] row for 15c3 alone (17af was slower on the card; 1cd9 and 982f neutral);
+/// `CMAC_AMD_LOOP_CAPS=0` takes it out.
 pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
@@ -91,6 +111,10 @@ static HAND_SWITCHES: [super::Switch; 3] =
 thread_local! {
     /// A test's hand transforms switched on, on this thread (else the environment's).
     static TEST_HAND: std::cell::RefCell<Option<Vec<&'static str>>> = const { std::cell::RefCell::new(None) };
+    /// A test's hand transforms set to an off word, on this thread (else the environment's).
+    static TEST_HAND_OFF: std::cell::RefCell<Option<Vec<&'static str>>> = const { std::cell::RefCell::new(None) };
+    /// The transform notes told on this thread (tests read them back).
+    static TOLD_HERE: std::cell::RefCell<Vec<TransformNote>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -107,6 +131,37 @@ pub(crate) fn test_hand<R>(on: &[&'static str], f: impl FnOnce() -> R) -> R {
     let r = f();
     TEST_HAND.replace(was);
     r
+}
+
+/// For tests: runs `f` with the hand transforms `off` set to an off word, on this thread.
+#[cfg(test)]
+pub(crate) fn test_hand_off<R>(off: &[&'static str], f: impl FnOnce() -> R) -> R {
+    let was = TEST_HAND_OFF.replace(Some(off.to_vec()));
+    let r = f();
+    TEST_HAND_OFF.replace(was);
+    r
+}
+
+/// For tests: the transform notes told on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn test_take_told() -> Vec<TransformNote> {
+    TOLD_HERE.with_borrow_mut(std::mem::take)
+}
+
+/// The hand transforms set to an off word in this process (by name, [`HAND`]'s order): taken out
+/// of every program's [`TRANSFORMS`] row (the defaults' off words, 2026-12-27). Whatever the host:
+/// off AMD nothing is armed anyway.
+pub fn hand_off() -> Vec<&'static str> {
+    #[cfg(test)]
+    if let Some(off) = TEST_HAND_OFF.with_borrow(|t| t.clone()) {
+        return HAND.iter().map(|h| h.0).filter(|n| off.contains(n)).collect();
+    }
+    HAND.iter().zip(&HAND_SWITCHES).filter(|(_, s)| s.set_off()).map(|(h, _)| h.0).collect()
+}
+
+/// `table` without the transforms `off` names (pure).
+pub fn table_without(table: &[&'static str], off: &[&'static str]) -> Vec<&'static str> {
+    table.iter().copied().filter(|t| !off.contains(t)).collect()
 }
 
 /// The hand transforms switched on in this process (by name, [`HAND`]'s order). The switch's own
@@ -131,11 +186,12 @@ pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'s
     all
 }
 
-/// The transforms of `hash` in this process: its row of [`TRANSFORMS`], then the hand transforms
-/// switched on, but those the run cannot take ([`runnable`]). They take effect only in an armed
-/// program.
+/// The transforms of `hash` in this process: its row of [`TRANSFORMS`] without those switched off
+/// ([`hand_off`]), then the hand transforms switched on, but those the run cannot take
+/// ([`runnable`]). They take effect only in an armed program.
 pub fn transforms_now(hash: u64) -> Vec<&'static str> {
-    runnable(transforms_with(transforms_for(hash), &hand_on()), super::super::loop_report())
+    let table = table_without(transforms_for(hash), &hand_off());
+    runnable(transforms_with(&table, &hand_on()), super::super::loop_report())
 }
 
 /// `all` without the transforms a run with the loop report on (`CMAC_LOOP_REPORT`, a diagnostics
@@ -198,6 +254,8 @@ pub fn set_transform_note(note: fn(&TransformNote)) {
 
 /// Tells of a transform run (the transforms call it).
 pub fn told(n: &TransformNote) {
+    #[cfg(test)]
+    TOLD_HERE.with_borrow_mut(|t| t.push(*n));
     TRANSFORM_RUNS.fetch_add(1, Relaxed);
     TRANSFORM_SITES.fetch_add(u64::from(n.sites), Relaxed);
     if let Some(note) = TRANSFORM_NOTE.get() {
@@ -577,8 +635,10 @@ mod tests {
         assert_eq!(armed_list(&Setting::Unset, true, true), DEFAULT_ARMED);
         assert!(armed_list(&Setting::Unset, true, false).is_empty(), "not RDNA 3: stock");
         assert!(!armed_for(&Setting::Programs(vec![0]), true, true, 0), "outside a translation");
-        // No program armed by default today, and no transform yet.
-        assert!(DEFAULT_ARMED.is_empty() && TRANSFORMS.is_empty());
+        // C11 (2026-12-27): the default list is the programs with a row, sorted; 39f0 has none.
+        assert!(DEFAULT_ARMED.is_sorted());
+        assert_eq!(DEFAULT_ARMED.len(), TRANSFORMS.len());
+        assert!(DEFAULT_ARMED.iter().all(|p| !transforms_for(*p).is_empty()));
         assert!(transforms_for(A).is_empty());
     }
 
@@ -595,7 +655,7 @@ mod tests {
                         assert_eq!(overhaul_key_for(A), amd.then_some(a), "amd {amd}, rdna3 {rdna3}");
                         assert_eq!(overhaul_key_for(B), None);
                     });
-                    test_setting(Setting::Unset, || assert_eq!(overhaul_key_for(A), None, "unset: nothing armed today"));
+                    test_setting(Setting::Unset, || assert_eq!(overhaul_key_for(A), None, "unset: 39f0 is not on the default list"));
                 })
             });
         }
@@ -664,9 +724,14 @@ mod tests {
         assert_eq!(Rung::of(&one, true, false), Rung::One);
         assert_eq!(Rung::of(&two, true, true), Rung::List);
         assert_eq!(Rung::of(&two, false, true), Rung::None, "never off AMD");
-        for s in [Setting::Unset, Setting::Off, Setting::Default] {
-            // The default table is empty today: no rung 4 anywhere.
-            assert_eq!(Rung::of(&s, true, true), Rung::None, "{s:?}");
+        // C11 (2026-12-27): the default table holds programs, so unset on RDNA 3 and an on word on
+        // any AMD card stand at rung 4; an off word, another generation unset and NVIDIA at none.
+        assert_eq!(Rung::of(&Setting::Unset, true, true), Rung::Table);
+        assert_eq!(Rung::of(&Setting::Default, true, false), Rung::Table);
+        assert_eq!(Rung::of(&Setting::Unset, true, false), Rung::None);
+        assert_eq!(Rung::of(&Setting::Off, true, true), Rung::None);
+        for s in [Setting::Unset, Setting::Default] {
+            assert_eq!(Rung::of(&s, false, true), Rung::None, "{s:?}: never off AMD");
         }
         assert_eq!([Rung::None, Rung::One, Rung::List, Rung::Table].map(Rung::code), [0, 1, 2, 4]);
     }
@@ -767,5 +832,92 @@ mod tests {
         assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], true), vec![SCALAR_WRAP]);
         assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], false), vec![SCALAR_WRAP, LOOP_CAPS]);
         assert_eq!(runnable(vec![], true), Vec::<&str>::new());
+    }
+
+    /// C11 (2026-12-27): the default rows are exactly the programs that won their flights (dk-1 on
+    /// 17af, 15c3 and 4cde, never 1cd9; loop caps on 15c3 alone, never 17af, 1cd9 or 982f).
+    #[test]
+    fn the_default_rows_are_the_c11_winners_alone() {
+        const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
+        const C982F: u64 = 0x982f_3ccc_d5c0_4294;
+        assert_eq!(DEFAULT_ARMED, &[0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043]);
+        assert_eq!(transforms_for(P_15C3), &[SHARED_BOUNDS, LOOP_CAPS]);
+        assert_eq!(transforms_for(P_17AF), &[SHARED_BOUNDS]);
+        assert_eq!(transforms_for(P_4CDE), &[SHARED_BOUNDS]);
+        for p in [C1CD9, C982F, A, B] {
+            assert!(transforms_for(p).is_empty() && !DEFAULT_ARMED.contains(&p), "{p:016x}");
+        }
+    }
+
+    /// The default rows on each host, unset: on an AMD RDNA 3 card the three programs are keyed
+    /// with their rows and take them; on NVIDIA (and another AMD generation) nothing is armed, so no
+    /// key moves and nothing is taken, the rows notwithstanding.
+    #[test]
+    fn unset_the_rows_run_on_rdna3_and_nothing_moves_on_nvidia() {
+        for (amd, rdna3) in [(false, false), (false, true), (true, false), (true, true)] {
+            super::super::test_host(amd, || {
+                super::super::test_rdna3(rdna3, || {
+                    test_setting(Setting::Unset, || {
+                        test_hand(&[], || {
+                            test_hand_off(&[], || {
+                                let on = amd && rdna3;
+                                for &p in DEFAULT_ARMED {
+                                    let key = overhaul_key_for(p);
+                                    assert_eq!(key.is_some(), on, "amd {amd} rdna3 {rdna3} {p:016x}");
+                                    if on {
+                                        assert_eq!(key, key_of(p, crate::overhaul_code(), transforms_for(p)), "{p:016x}: its row");
+                                    }
+                                    let _h = crate::emit::by_hash::enter_hash(p);
+                                    feed(p, &mut crate::emit::by_hash::Feed::for_tests());
+                                    for t in [SHARED_BOUNDS, LOOP_CAPS, SCALAR_WRAP] {
+                                        assert_eq!(takes(t), on && transforms_for(p).contains(&t), "amd {amd} rdna3 {rdna3} {p:016x} {t}");
+                                    }
+                                }
+                            })
+                        })
+                    })
+                })
+            });
+        }
+    }
+
+    /// The off words: `CMAC_AMD_SHARED_BOUNDS=0` takes dk-1 out of every row, `CMAC_AMD_LOOP_CAPS=0`
+    /// loop caps; both off leave the armed programs with no transform (the all-off flight). An on
+    /// word keeps the hand rule: every armed program takes it, 1cd9 too when named.
+    #[test]
+    fn the_off_words_take_a_default_out_and_an_on_word_is_the_hand_rule() {
+        const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
+        assert_eq!(table_without(&[SHARED_BOUNDS, LOOP_CAPS], &[LOOP_CAPS]), [SHARED_BOUNDS]);
+        super::super::test_host(true, || {
+            super::super::test_rdna3(true, || {
+                test_hand(&[], || {
+                    test_setting(Setting::Unset, || {
+                        let now = |off: &[&'static str], p| test_hand_off(off, || transforms_now(p));
+                        assert_eq!(now(&[], P_15C3), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(now(&[SHARED_BOUNDS], P_15C3), [LOOP_CAPS]);
+                        assert_eq!(now(&[LOOP_CAPS], P_15C3), [SHARED_BOUNDS]);
+                        assert_eq!(now(&[SHARED_BOUNDS, LOOP_CAPS], P_15C3), Vec::<&str>::new());
+                        assert_eq!(now(&[SHARED_BOUNDS], P_17AF), Vec::<&str>::new());
+                        assert_eq!(now(&[LOOP_CAPS], P_17AF), [SHARED_BOUNDS]);
+                        // Each off word is its own key (an off flight compiles its own form).
+                        let key = |off: &[&'static str]| test_hand_off(off, || overhaul_key_for(P_15C3)).unwrap();
+                        let all = [key(&[]), key(&[SHARED_BOUNDS]), key(&[LOOP_CAPS]), key(&[SHARED_BOUNDS, LOOP_CAPS])];
+                        for i in 0..all.len() {
+                            for j in i + 1..all.len() {
+                                assert_ne!(all[i], all[j], "{i} {j}");
+                            }
+                        }
+                    });
+                });
+                // An on word: the hand rule, in every armed program (17af and 1cd9 too).
+                test_hand_off(&[], || {
+                    test_setting(Setting::Programs(vec![P_17AF, C1CD9]), || {
+                        assert_eq!(test_hand(&[LOOP_CAPS], || transforms_now(P_17AF)), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(test_hand(&[SHARED_BOUNDS], || transforms_now(C1CD9)), [SHARED_BOUNDS]);
+                        assert_eq!(test_hand(&[], || transforms_now(C1CD9)), Vec::<&str>::new(), "1cd9: no row");
+                    })
+                });
+            })
+        });
     }
 }

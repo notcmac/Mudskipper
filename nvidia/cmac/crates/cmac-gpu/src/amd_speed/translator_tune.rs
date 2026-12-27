@@ -168,6 +168,11 @@ pub struct OverhaulStart {
     pub rung: oh::Rung,
     /// The hand transforms switched on (wave N2, `oh::HAND`): they run in the armed programs alone.
     pub hand: Vec<&'static str>,
+    /// The hand transforms set to an off word (2026-12-27): taken out of the default rows.
+    pub off: Vec<&'static str>,
+    /// Each armed program's transforms (C11 default rows, 2026-12-27; with the hand switches in
+    /// [`Self::now`]): which program carries which transform this run.
+    pub rows: Vec<(u64, Vec<&'static str>)>,
 }
 
 impl OverhaulStart {
@@ -176,7 +181,8 @@ impl OverhaulStart {
     pub fn of(setting: oh::Setting, unread: Vec<String>, amd: bool, rdna3: bool) -> Self {
         let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
         let rung = oh::Rung::of(&setting, amd, rdna3);
-        Self { rdna3, setting, armed, unread, rung, hand: Vec::new() }
+        let rows = armed.iter().map(|&h| (h, oh::transforms_for(h).to_vec())).collect();
+        Self { rdna3, setting, armed, unread, rung, hand: Vec::new(), off: Vec::new(), rows }
     }
 
     /// This process's facts (the translator's host and the environment's setting); also the
@@ -184,7 +190,9 @@ impl OverhaulStart {
     pub fn now() -> Self {
         use cmac_shader::emit::amd_speed as tr;
         let (setting, unread) = oh::setting();
-        Self { hand: oh::hand_on(), ..Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3()) }
+        let of = Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3());
+        let rows = of.armed.iter().map(|&h| (h, oh::transforms_now(h))).collect();
+        Self { hand: oh::hand_on(), off: oh::hand_off(), rows, ..of }
     }
 
     /// The line's words.
@@ -207,6 +215,17 @@ impl OverhaulStart {
         }
         if !self.hand.is_empty() {
             text.push_str(&format!("; transforms on (armed programs alone): {}", self.hand.join(", ")));
+        }
+        if !self.off.is_empty() {
+            text.push_str(&format!("; transforms switched off (out of the default rows): {}", self.off.join(", ")));
+        }
+        if !self.rows.is_empty() {
+            let rows: Vec<String> = self
+                .rows
+                .iter()
+                .map(|(h, t)| format!("{h:016x} {}", if t.is_empty() { "none".to_owned() } else { t.join("+") }))
+                .collect();
+            text.push_str(&format!("; transforms by program: {}", rows.join(", ")));
         }
         text
     }
@@ -319,9 +338,14 @@ mod tests {
         assert_eq!(OverhaulStart::of(oh::Setting::Programs(vec![A]), vec![], true, false).rung, oh::Rung::One);
         // NVIDIA / another card: nothing armed, whatever is set.
         assert!(OverhaulStart::of(named, vec![], false, false).armed.is_empty());
-        // Unset on RDNA 3: the default list, empty today on any card.
-        assert_eq!(OverhaulStart::of(oh::Setting::Unset, vec![], true, true).armed, oh::DEFAULT_ARMED);
-        assert!(oh::DEFAULT_ARMED.is_empty());
+        // Unset on RDNA 3: the default list (C11, 2026-12-27), each with its row.
+        let table = OverhaulStart::of(oh::Setting::Unset, vec![], true, true);
+        assert_eq!(table.armed, oh::DEFAULT_ARMED);
+        assert_eq!(table.rung, oh::Rung::Table);
+        assert_eq!(table.rows.len(), oh::DEFAULT_ARMED.len());
+        assert!(table.rows.iter().all(|(h, t)| t.as_slice() == oh::transforms_for(*h)));
+        assert_eq!(none.rows, vec![], "nothing armed: no rows");
+        assert!(OverhaulStart::of(oh::Setting::Unset, vec![], false, true).rows.is_empty(), "NVIDIA: no rows");
         // Wave N2: `of` says no hand transform; the hand list is typed beside it.
         assert!(two.hand.is_empty());
         let with = OverhaulStart { hand: vec![oh::SCALAR_WRAP], ..two };

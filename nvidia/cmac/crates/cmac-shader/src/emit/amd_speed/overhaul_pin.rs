@@ -76,7 +76,9 @@ mod tests {
     fn the_default_move_follows_the_list_and_the_code() {
         let code = [7u8; 32];
         assert_eq!(default_move_with(&[], &code), None, "nothing armed: no default key moves");
-        assert_eq!(default_move(), None, "nothing is armed by default today");
+        // C11 (2026-12-27): the default list holds programs, so the default keys move.
+        assert_eq!(default_move(), default_move_with(DEFAULT_ARMED, crate::overhaul_code()));
+        assert!(default_move().is_some());
         let one = default_move_with(&[A, B], &code).unwrap();
         assert_eq!(default_move_with(&[B, A, A], &code), Some(one), "order and repeats do not matter");
         assert_ne!(default_move_with(&[A, B, C], &code), Some(one), "a further rung is another move");

@@ -6,3 +6,5 @@
 # the listed programs rebuild: their per-program keys). A release has one line; a new release that
 # moves them again adds a line under its own version. `none`: nothing is armed by default.
 2.2.4 none
+# 2.2.5: the C11 winners (2026-12-27): 15c3 (shared_bounds + loop_caps), 17af and 4cde (shared_bounds).
+2.2.5 24dcbc19fba0a63e26bec91b13ab7150b38bf21bafd1f4072b9877dc6499c99f

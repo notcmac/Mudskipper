@@ -6,7 +6,8 @@
 //!   without siblings, the sibling code), and the tag is no part's, so no part's digest takes them;
 //! - the overhaul's file is in `amd_speed_sources` (no key), not in the keyed lists;
 //! - in a process of its own with no `CMAC_` switch, on an NVIDIA host and on AMD hosts of every
-//!   generation, nothing is armed and no program has an overhaul key; with the player's programs
+//!   generation, nothing is armed but the default list on an RDNA 3 card (C11, 2026-12-27), and no
+//!   other program has an overhaul key; with the player's programs
 //!   (`CMAC_CORPUS_DXBC_DIR`) their rules digests are those with the overhaul's hook absent;
 //! - with `CMAC_AMD_OVERHAUL` naming a program: on an NVIDIA host still nothing; on an AMD host
 //!   that program alone.
@@ -114,14 +115,16 @@ fn the_overhauls_lines_are_in_no_stock_code_or_text() {
     assert!(!cmac_shader::amd_sources().iter().any(is_me));
 }
 
-/// Pure: nothing armed off AMD, by default, or with an off word; by hand on any AMD generation.
+/// Pure: nothing armed off AMD or with an off word; by default the default list (C11, 2026-12-27:
+/// 15c3, 17af, 4cde) on an RDNA 3 card alone; by hand on any AMD generation.
 #[test]
 fn nothing_is_armed_by_default_on_any_card() {
     use overhaul::Setting;
-    assert!(overhaul::DEFAULT_ARMED.is_empty(), "no program armed by default today");
+    assert_eq!(overhaul::DEFAULT_ARMED, &[0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043]);
     for amd in [false, true] {
         for rdna3 in [false, true] {
-            assert!(overhaul::armed_list(&Setting::Unset, amd, rdna3).is_empty(), "amd {amd}, rdna3 {rdna3}");
+            let want: &[u64] = if amd && rdna3 { overhaul::DEFAULT_ARMED } else { &[] };
+            assert_eq!(overhaul::armed_list(&Setting::Unset, amd, rdna3), want, "amd {amd}, rdna3 {rdna3}");
             assert!(!overhaul::armed_for(&Setting::Programs(vec![ARMED]), false, rdna3, ARMED));
         }
     }
@@ -167,7 +170,12 @@ fn run_as(run: &str) {
     if !amd {
         assert_eq!(emit::amd_code_key(), None, "an NVIDIA card's global key");
     }
-    assert_eq!(overhaul::armed_now(), if armed { vec![ARMED] } else { vec![] }, "{run}");
+    let by_default: &[u64] = if run == "amd-rdna3" { overhaul::DEFAULT_ARMED } else { &[] };
+    assert_eq!(overhaul::armed_now(), if armed { vec![ARMED] } else { by_default.to_vec() }, "{run}");
+    // (the default list's programs: keyed on an RDNA 3 card alone, never on NVIDIA)
+    for &hash in overhaul::DEFAULT_ARMED {
+        assert_eq!(overhaul::overhaul_key_for(hash).is_some(), by_default.contains(&hash), "{run} {hash:016x}");
+    }
     for hash in PROGRAMS {
         assert_eq!(overhaul::overhaul_key_for(hash), None, "{run} {hash:016x}");
     }
@@ -209,7 +217,7 @@ fn the_amd_default_keys_move_once_per_release() {
     let shipped = std::fs::read_to_string(root)
         .ok()
         .and_then(|text| text.lines().find_map(|l| l.trim().strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')).map(str::to_owned)));
-    assert_eq!(pin_fault(&rows, &now, shipped.as_deref()), None, "release.in");
+    assert_eq!(pin_fault(&rows, &now, shipped.as_deref()), None, "release.in: now {now}");
 }
 
 /// The release the pin started at (shipped with nothing armed by default): its line stays as it is.

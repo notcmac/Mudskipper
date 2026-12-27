@@ -4902,6 +4902,53 @@ pub(super) mod gpu {
         }
     }
 
+    /// 2026-12-27 (C11 promotion): 15c3's default row carries dk-1 and loop caps together, a pair
+    /// never flown together. A program with both sites (a guarded raw read through a table's view
+    /// and a `while (s6 < s4)` loop with a quiet body), keyed with 15c3's row: both transforms run
+    /// (both notes told, for this program), the result validates, and it differs from each
+    /// single-transform form and from stock.
+    #[test]
+    fn c15c3_row_runs_shared_bounds_and_loop_caps_together() {
+        use super::super::amd_speed::overhaul as oh;
+        const P15C3: u64 = 0x15c3_4c90_6ac8_b908;
+        let row = oh::transforms_for(P15C3);
+        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS]);
+        let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
+        let mut body: Vec<u32> = vec![vop1(0x001, 1, sgpr(4))]; // 0: v_mov v1, s4
+        body.extend_from_slice(&offen(mubuf(0x0C, 0, 1, 8, false, 0))); // 1-2: buffer_load_dword v0, v1, s[8:11] offen
+        body.push(s_mov_b32(6, 128)); // 3: s6 = 0
+        body.push(sopc(0x09, 6, 4)); // 4: header: s_cmp_ge_u32 s6, s4
+        body.push(sopp(0x05, 3)); // 5: s_cbranch_scc1 -> 9
+        body.push(vop1(0x001, 2, sgpr(6))); // 6: v_mov v2, s6 (quiet)
+        body.push(sop2(0x00, 6, 6, 129)); // 7: s_add_u32 s6, s6, 1
+        body.push(sopp(0x02, -5)); // 8: s_branch -> 4
+        body.extend_from_slice(&buffer_store_dword(0, 12, 0)); // 9-10
+        body.extend_from_slice(&buffer_store_dword(2, 12, 4)); // 11-12
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |transforms: &[&'static str]| {
+            oh::test_take_told();
+            let (lowered, _, text) = oh::test_setting(oh::Setting::Off, || oh::test_keyed(P15C3, transforms, || dk1_lower(&body)));
+            (lowered.dxil, text, oh::test_take_told())
+        };
+        let (stock, _, stock_told) = keyed(&[]);
+        let (bounds, _, _) = keyed(&[oh::SHARED_BOUNDS]);
+        let (caps, _, _) = keyed(&[oh::LOOP_CAPS]);
+        let (both, both_text, told) = keyed(row);
+        assert!(stock_told.is_empty(), "stock: no transform told: {stock_told:?}");
+        let note = |t: &str| told.iter().find(|n| n.transform == t && n.program == P15C3).copied();
+        let shared = note(oh::SHARED_BOUNDS).expect("the shared bounds' note");
+        let capped = note(oh::LOOP_CAPS).expect("the loop caps' note");
+        assert!(shared.sites >= 1, "a read shared: {shared:?}\n{both_text}");
+        assert_eq!(capped.sites, 1, "the loop taken: {capped:?}");
+        for (what, other) in [("stock", &stock), ("shared bounds alone", &bounds), ("loop caps alone", &caps)] {
+            assert_ne!(&both, other, "both against {what}");
+        }
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = both.clone();
+            v.validate(&mut copy).expect("15c3's row (both transforms) validates");
+        }
+    }
+
     /// `v_mul_legacy_f32` gives +0 whenever a factor is ±0, whatever the sign of the
     /// other, with every `CMAC_HOST_FLOAT` bit: a plain product would give -0 for a
     /// negative factor times +0, or a positive one times -0, which a later reciprocal,

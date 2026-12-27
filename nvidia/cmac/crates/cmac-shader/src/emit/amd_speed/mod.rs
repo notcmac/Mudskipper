@@ -189,6 +189,12 @@ impl Switch {
     pub fn on(&self) -> bool {
         self.asked() && host_amd()
     }
+
+    /// Set to an off word (`0`, `off`, ...), whatever the host (the environment read once): a
+    /// default the switch stands for is turned off (the overhaul's per-program rows, 2026-12-27).
+    pub fn set_off(&self) -> bool {
+        *self.set.get_or_init(|| read_set(self.name)) == Some(false)
+    }
 }
 
 static READ: Mutex<Vec<(&'static str, Option<bool>)>> = Mutex::new(Vec::new());
@@ -260,11 +266,11 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ),
     (
         "CMAC_AMD_SHARED_BOUNDS",
-        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),
     (
         "CMAC_AMD_LOOP_CAPS",
-        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`), emit/amd_speed/overhaul.rs",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),
 ];
 
