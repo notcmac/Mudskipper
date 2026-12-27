@@ -62,6 +62,8 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+// Why `CMAC_D3D12_DEBUG` got no layer, and the paths used (np-r3fix, 2026-12-27).
+mod debuglayer;
 // The player's own cache as one file to carry (2026-12-22; the file's layout from LARP More
 // Better v0.8.1's `packfile.rs`, GPL-3.0-or-later).
 pub mod cachepack;

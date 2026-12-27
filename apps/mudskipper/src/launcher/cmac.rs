@@ -2584,7 +2584,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
     // The game writes CMAC's warm manifest for this profile as it runs
     // ([`MANIFEST_PROFILE`], 2026-12-19).
-    let pipelines = own.join("cache").join("pipelines");
+    let pipelines = pipelines_dir(c, &own);
     manifest_now_for(&pipelines, &format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, &own)));
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
@@ -2843,7 +2843,7 @@ fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str
 fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
     // (Every processor, as the engine's preparation since 2026-12-20.)
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 24));
-    let pipelines = own.join("cache").join("pipelines");
+    let pipelines = pipelines_dir(c, own);
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let fast = prepares_offline(c.maker) && c.prepare_mode == 2;
     let blobs = blob_count(&pipelines);
@@ -2865,7 +2865,7 @@ pub(super) fn expected(cmac: &Cmac, c: &Choices, home: &Path) -> (f64, bool) {
     let own = home.join("cmac");
     let shaders = preparation::shader_stage(cmac, c, &own, false);
     let plan = countdown_plan(cmac, c, &own, shaders, false);
-    let listed = own.join("cache").join("pipelines").join("created-pipelines.bin");
+    let listed = pipelines_dir(c, &own).join("created-pipelines.bin");
     let counted = std::fs::metadata(listed).is_ok_and(|m| m.len() > 0);
     (super::countdown::Countdown::new(super::countdown::costs(&own), plan).left(0.0), counted)
 }
@@ -3022,6 +3022,29 @@ fn pipelines_to_go(listed: u64, blobs: u64) -> (u64, u64) {
     (all, all.saturating_sub(blobs))
 }
 
+/// np-r3fix (2026-12-27): CMAC's pipeline folder for `c` under its own folder `own`
+/// (`home\cmac`): the cache folder Play's env names ([`learning::cache_folder`], a typed
+/// `CMAC_CACHE_DIR` followed) and its `pipelines`, as `bench_drain`'s `counted()`. Every count,
+/// done mark, manifest stamp and driver tidy of the passes reads or writes here, so a drain with a
+/// typed folder no longer stamps the default cache. Pure.
+fn pipelines_dir(c: &Choices, own: &Path) -> PathBuf {
+    cache_dir_of(c, own).join("pipelines")
+}
+
+/// CMAC's cache folder for `c` under its own folder `own` ([`pipelines_dir`]). Pure.
+fn cache_dir_of(c: &Choices, own: &Path) -> PathBuf {
+    cache_of(c, own).0
+}
+
+/// [`cache_dir_of`] and what named it (typed or CMAC's own), for the prepare output's line
+/// (review, 2026-12-27). Pure.
+fn cache_of(c: &Choices, own: &Path) -> (PathBuf, learning::CacheFrom) {
+    match own.parent() {
+        Some(home) => learning::cache_folder(c, home),
+        None => (own.join("cache"), learning::CacheFrom::Default),
+    }
+}
+
 /// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
 /// NOW): the run then plays while compiling (2026-12-07). (Since 2026-12-13
 /// only with "Always compile pipelines before playing" off; on, it only names
@@ -3077,7 +3100,9 @@ fn preload(
             return Ok(true);
         }
     }
-    let pipelines = own.join("cache").join("pipelines");
+    let pipelines = pipelines_dir(c, own);
+    // The folder the passes count, mark, stamp and tidy, and what named it (review, 2026-12-27).
+    writeln!(out, "preload        pipelines folder {} ({})", pipelines.display(), cache_of(c, own).1.word())?;
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let mark_path = pipelines.join(format!("{}-{}",preparation::stamp(c,true),preparation::effects(c,own)));
@@ -3366,12 +3391,12 @@ impl Drop for PassRate {
 /// or there is no list yet: on a first start the title has to run to create
 /// its set, which the first pass does as before.
 pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
-    // (In cmac's own folder, [`Cmac::own`]; CMAC for AMD's count, 2026-12-11,
+    // (In the cache folder Play names, [`pipelines_dir`] since np-r3fix 2026-12-27; CMAC for AMD's count, 2026-12-11,
     // went with it the same day. `c` is kept for the callers.)
     if prepares_offline(c.maker) && c.prepare_mode == 2 {
         return 0;
     }
-    let pipelines = cmac.own(home).join("cache").join("pipelines");
+    let pipelines = pipelines_dir(c, &cmac.own(home));
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     if listed == 0 {
         return 0;
@@ -3394,8 +3419,8 @@ pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
 /// pipelines (about one a [`LISTED_EACH`]) and how many are still to make
 /// ([`to_compile`]).
 pub(super) fn cache_health(cmac: &Cmac, c: &Choices, home: &Path) -> super::CacheHealth {
-    // The engine's own folder ([`Cmac::own`]).
-    let cache = cmac.own(home).join("cache");
+    // The cache folder Play names ([`cache_dir_of`], np-r3fix 2026-12-27).
+    let cache = cache_dir_of(c, &cmac.own(home));
     let pipelines = cache.join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len()) / LISTED_EACH;
     let shaders = files_under(&cache.join("shaders"));
@@ -4538,6 +4563,56 @@ mod tests {
         let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 1000, 10);
         std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         assert_eq!(to_compile(&cmac, &c, home.path()), 0, "covered by finished passes");
+    }
+
+    /// np-r3fix (2026-12-27): the passes' pipeline folder is the one Play's env names, a typed
+    /// `CMAC_CACHE_DIR` followed (relative under `home`, absolute as typed), as the drain's
+    /// `counted()`; nothing typed, CMAC's own.
+    #[test]
+    fn the_passes_count_and_mark_the_typed_cache_folder() {
+        let home = Path::new("C:\\home");
+        let own = home.join("cmac");
+        let of = |extra: &str| Choices { maker: Maker::Amd, extra: extra.to_owned(), ..Choices::default() };
+        assert_eq!(pipelines_dir(&of(""), &own), own.join("cache").join("pipelines"));
+        assert_eq!(pipelines_dir(&of("CMAC_CACHE_DIR="), &own), own.join("cache").join("pipelines"));
+        assert_eq!(pipelines_dir(&of("CMAC_CACHE_DIR=cold"), &own), home.join("cold").join("pipelines"));
+        let typed = of("CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\stagec\\cc-dr-1");
+        assert_eq!(pipelines_dir(&typed, &own), Path::new("D:\\stagec\\cc-dr-1").join("pipelines"));
+        assert_eq!(cache_dir_of(&typed, &own), PathBuf::from("D:\\stagec\\cc-dr-1"));
+        assert_eq!(cache_of(&typed, &own).1, learning::CacheFrom::Typed);
+        assert_eq!(cache_of(&of(""), &own).1, learning::CacheFrom::Default);
+        let cmac = Cmac { exe: home.join("cmac.exe"), shaders: home.join("shaders") };
+        for extra in ["", "CMAC_CACHE_DIR=cold", "CMAC_CACHE_DIR=D:\\x"] {
+            let c = of(extra);
+            assert_eq!(pipelines_dir(&c, &own), bench_drain::counted(&c, home), "{extra:?}: the drain's folder");
+            let (env, _, _) = cmac_env(&c, &cmac, home, &home.join("fsr"));
+            let play = env.get("CMAC_CACHE_DIR").map(|d| PathBuf::from(d).join("pipelines"));
+            assert_eq!(Some(pipelines_dir(&c, &own)), play, "{extra:?}: Play's env");
+        }
+    }
+
+    /// np-r3fix (2026-12-27): with a typed folder the count reads it, not CMAC's own; the
+    /// default folder's list and blobs are not counted for it.
+    #[test]
+    fn the_count_to_compile_follows_a_typed_cache_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let cmac = Cmac { exe: home.path().join("cmac.exe"), shaders: home.path().join("shaders") };
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "CMAC_CACHE_DIR=typed".to_owned(), ..Choices::default() };
+        let default = home.path().join("cmac").join("cache").join("pipelines");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(default.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 500) as usize]).unwrap();
+        assert_eq!(to_compile(&cmac, &c, home.path()), 0, "the typed folder has no list yet");
+        let typed = home.path().join("typed").join("pipelines");
+        std::fs::create_dir_all(typed.join("blobs")).unwrap();
+        std::fs::write(typed.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 100) as usize]).unwrap();
+        std::fs::write(typed.join("blobs").join("1"), b"x").unwrap();
+        assert_eq!(to_compile(&cmac, &c, home.path()), 99);
+        let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 100, 1);
+        let name = format!("{}-{}", preparation::stamp(&c, true), preparation::effects(&c, &home.path().join("cmac")));
+        std::fs::write(default.join(&name), mark.text()).unwrap();
+        assert_eq!(to_compile(&cmac, &c, home.path()), 99, "a mark in the default folder does not cover the typed one");
+        std::fs::write(typed.join(&name), mark.text()).unwrap();
+        assert_eq!(to_compile(&cmac, &c, home.path()), 0, "its own mark covers it");
     }
 
     // (`cmac_plus_for_amd_counts_its_own_pipelines` went with CMAC for AMD

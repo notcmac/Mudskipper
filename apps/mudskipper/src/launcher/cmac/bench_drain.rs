@@ -71,7 +71,7 @@ pub(in crate::launcher) fn before_flights(
 /// `CMAC_CACHE_DIR`, else `home\cmac\cache`; [`super::learning::cache_folder`]) and its
 /// `pipelines`. Until 2026-12-27 it was always `home\cmac\cache`, so with a cache typed the
 /// line counted a folder the passes never wrote. Pure.
-fn counted(c: &Choices, home: &Path) -> std::path::PathBuf {
+pub(super) fn counted(c: &Choices, home: &Path) -> std::path::PathBuf {
     super::learning::cache_folder(c, home).0.join("pipelines")
 }
 
