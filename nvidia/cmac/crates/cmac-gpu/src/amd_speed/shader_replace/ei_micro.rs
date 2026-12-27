@@ -908,6 +908,29 @@ fn empty_program(k: u32) -> String {
     format!("RWByteAddressBuffer o : register(u0);\n[numthreads(64, 1, 1)]\nvoid cs(uint i : SV_DispatchThreadID) {{ o.Store(i * 4u, {k}u + i); }}\n")
 }
 
+/// `words` in a `DEFAULT` heap buffer, left in `INDIRECT_ARGUMENT` (the same state as
+/// `PREDICATION`): copied from an upload buffer once, on `queue`, waited for with `fence` at `n`.
+fn on_card(d: &ID3D12Device, queue: &ID3D12CommandQueue, fence: &ID3D12Fence, n: u64, words: &[u32]) -> ID3D12Resource {
+    let bytes = (words.len() * 4) as u64;
+    let from = upload(d, words);
+    let to = buffer(d, bytes, D3D12_HEAP_TYPE_DEFAULT, false, D3D12_RESOURCE_STATE_COPY_DEST);
+    // SAFETY: an open list; both buffers live past the wait at the end.
+    unsafe {
+        let allocator: ID3D12CommandAllocator = d.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+        let list: ID3D12GraphicsCommandList = d.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+        list.CopyBufferRegion(&to, 0, &from, 0, bytes);
+        list.ResourceBarrier(&[crate::host::transition(&to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)]);
+        list.Close().unwrap();
+        queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+        queue.Signal(fence, n).unwrap();
+        let event = CreateEventW(None, false, false, None).unwrap();
+        fence.SetEventOnCompletion(n, event).unwrap();
+        assert_eq!(WaitForSingleObject(event, 10_000), WAIT_OBJECT_0, "the setup copy did not finish");
+        CloseHandle(event).unwrap();
+    }
+    to
+}
+
 struct EmptyBench {
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -967,13 +990,15 @@ impl EmptyBench {
             }
             let dispatch = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, ..Default::default() };
             let sig = signature(&d, 12, &[dispatch], None);
-            let args = upload(&d, &vec![0u32; 3 * EMPTY_PIPELINES as usize]);
-            let zeros = upload(&d, &vec![0u32; 2 * EMPTY_PIPELINES as usize + 2]);
+            let fence: ID3D12Fence = d.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            // (Review finding 6: the records and the predicate words in card memory, as the title's
+            // are, so the command processor's fetch does not cross PCIe and skew plain vs skipped.)
+            let args = on_card(&d, &queue, &fence, 1, &vec![0u32; 3 * EMPTY_PIPELINES as usize]);
+            let zeros = on_card(&d, &queue, &fence, 2, &vec![0u32; 2 * EMPTY_PIPELINES as usize + 2]);
             let out = buffer(&d, 64 * 4, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             let mut queries: Option<ID3D12QueryHeap> = None;
             d.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut queries).ok()?;
             let stamps = buffer(&d, 16, D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST);
-            let fence: ID3D12Fence = d.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
             Some(EmptyBench {
                 device: d,
                 queue,
@@ -987,7 +1012,8 @@ impl EmptyBench {
                 queries: queries?,
                 stamps,
                 fence,
-                fenced: std::cell::Cell::new(0),
+                // (fence values 1 and 2: the two setup copies)
+                fenced: std::cell::Cell::new(2),
             })
         }
     }
