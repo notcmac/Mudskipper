@@ -195,6 +195,33 @@ pub fn switch(name: &'static str) -> bool {
     asked && amd()
 }
 
+/// Whether the translator's switch `name`, set to `value` (`None`: unset), is on on a host that is
+/// AMD's (`amd`) and RDNA 3 (`rdna3`) or not, decided as the translator decides it
+/// (`cmac_shader::emit::amd_speed`: its words, its every-card and RDNA 3 defaults). Pure.
+pub fn translator_on_for(name: &str, value: Option<&str>, rdna3: bool, amd: bool) -> bool {
+    on_for(cmac_shader::emit::amd_speed::asked_value_for(name, value, rdna3), amd)
+}
+
+/// 2026-12-27 (review of the next plan's risk-1). A translator switch at the host's start, decided
+/// with the translator's own rule ([`translator_on_for`] on the host the translator was told), not
+/// this crate's table: a translator default (`CMAC_AMD_HALF_ALU_FMA`, an RDNA 3 area-2 default) is
+/// then on here exactly where it is on in the translator, so its note is registered and its line
+/// and meta `speed.<name>` said. Says so when set or asked by default; nothing otherwise.
+pub fn translator_switch(name: &'static str) -> bool {
+    use cmac_shader::emit::amd_speed as tr;
+    debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
+    let value = std::env::var(name).ok();
+    let (rdna3, amd) = (tr::host_rdna3(), tr::host_amd());
+    let asked = tr::asked_value_for(name, value.as_deref(), rdna3);
+    let on = translator_on_for(name, value.as_deref(), rdna3, amd);
+    if value.is_some() || asked {
+        let by = if value.is_some() { "set" } else { "on by the translator's AMD defaults (=0 turns it off)" };
+        tracing::info!(asked, amd, rdna3, on, "{name}: the AMD speed plan's translator switch, {by} (AMD cards only)");
+        crate::blackbox::note_speed_switch(name, on);
+    }
+    on
+}
+
 /// Whether `code` is one of the speed plan's lanes' (`reserved_events::SPEED_PLAN`).
 pub fn plan_code(code: u16) -> bool {
     mudskipper_blackbox::schema::reserved_events::speed_plan_lane(code).is_some()

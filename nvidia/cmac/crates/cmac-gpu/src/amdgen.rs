@@ -77,6 +77,19 @@ pub(crate) fn host_pre_rdna4(ids: Option<(u32, u32)>) -> bool {
     ids.is_some_and(|(vendor, device)| vendor == 0x1002 && pre_rdna4(generation(device)))
 }
 
+/// The next plan's risk-1 (2026-12-27): whether the card is an RDNA 3 card (RX 7000: Navi 31, 32,
+/// 33, by device id), where an area-2 translator default goes on
+/// (`cmac_shader::emit::amd_speed::AMD_DEFAULT_ON_RDNA3`). Every other generation, and an id the
+/// table does not know, keeps stock until it is compiled clean there.
+pub(crate) fn rdna3(generation: Option<AmdGen>) -> bool {
+    generation == Some(AmdGen::Rdna3)
+}
+
+/// [`rdna3`] for an adapter's (vendor, device) ids: false for every card not AMD's (0x1002).
+pub(crate) fn host_rdna3(ids: Option<(u32, u32)>) -> bool {
+    ids.is_some_and(|(vendor, device)| vendor == 0x1002 && rdna3(generation(device)))
+}
+
 /// Whether the driver is older than those the RX 7000 and RX 9000 reports came with: such a
 /// card whose driver offers no byte offset views (every driver of 2026-11 offers them on these
 /// cards; the 26.3.1 of larp-amd issue 80 does not).
@@ -159,6 +172,27 @@ mod tests {
         assert_eq!(by(0x1002, 0x744c, Some(true)), (true, W::Switch));
         assert_eq!(by(0x1002, 0x7550, Some(false)), (false, W::Switch));
         assert_eq!(by(0x10de, 0x2684, Some(true)), (true, W::Switch));
+    }
+
+    /// risk-1 (2026-12-27): RDNA 3 by device id alone; every other generation, unknown ids and
+    /// every card not AMD's are not.
+    #[test]
+    fn rdna3_by_device_id_and_amd_only() {
+        // RX 7900 XTX (Navi 31), RX 7800 XT (Navi 32), RX 7600 (Navi 33).
+        for device in [0x744c, 0x747e, 0x7480] {
+            assert!(host_rdna3(Some((0x1002, device))), "{device:#x}");
+        }
+        // RX 5700 XT, RX 6800 XT, RX 9070 XT, an integrated GPU, an unknown id.
+        for device in [0x731f, 0x73bf, 0x7550, 0x15bf, 0x0000] {
+            assert!(!host_rdna3(Some((0x1002, device))), "{device:#x}");
+        }
+        // NVIDIA, even with an id that would read as RDNA 3 on AMD; no adapter.
+        assert!(!host_rdna3(Some((0x10de, 0x744c))));
+        assert!(!host_rdna3(None));
+        assert!(rdna3(Some(AmdGen::Rdna3)));
+        for g in [None, Some(AmdGen::Rdna1), Some(AmdGen::Rdna2), Some(AmdGen::Rdna4)] {
+            assert!(!rdna3(g), "{g:?}");
+        }
     }
 
     #[test]

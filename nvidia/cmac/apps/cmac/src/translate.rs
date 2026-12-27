@@ -511,16 +511,29 @@ fn say_form(f: &Form) -> Result<()> {
     let a = f.facts;
     println!(
         "host form    {} (as its host device tells the translator in play): waves of {} lanes, AMD passes {:#x}, \
-         before RDNA 4 {}, RX 6000 workarounds {}, view heap null slot {}, learning parts {:#x}",
+         before RDNA 4 {}, RDNA 3 {}, RX 6000 workarounds {}, view heap null slot {}, learning parts {:#x}",
         f.amd.words(),
         a.max_wave,
         cmac_shader::emit::shader_opt(),
         a.pre_rdna4,
+        a.rdna3,
         a.rdna2,
         a.view_null_slot,
         cmac_gpu::new_work::bits()
     );
+    // 2026-12-27 (review of the next plan's scale-2): the overhaul's gate, setting and armed list,
+    // as a run's start line says them, and a line per armed program keyed (its note).
+    let start = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now();
+    println!("host form    {}", start.text());
+    if !start.armed.is_empty() {
+        emit::amd_speed::overhaul::set_note(say_overhaul_keyed);
+    }
     Ok(())
+}
+
+/// `--host`'s line per armed program keyed by the overhaul (the run's log line's words).
+fn say_overhaul_keyed(n: &emit::amd_speed::overhaul::OverhaulNote) {
+    println!("overhaul     {}", cmac_gpu::amd_speed::translator_tune::overhaul_text(n));
 }
 
 /// `--host`'s closing lines: what was saved, the wave-vote fold's counts while armed, and the f16
@@ -535,6 +548,14 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             t.saved[1],
             t.saved[2],
             dir.display()
+        );
+    }
+    let armed = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now().armed;
+    if !armed.is_empty() {
+        println!(
+            "overhaul     {} armed programs, {} keys made with the overhaul (CMAC_AMD_OVERHAUL)",
+            armed.len(),
+            emit::amd_speed::overhaul::keyed()
         );
     }
     if emit::vote_fold_armed() {

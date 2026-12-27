@@ -5695,6 +5695,10 @@ fn create() -> windows::core::Result<Host> {
         // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
         // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.
         cmac_shader::emit::set_host_amd_pre_rdna4(crate::amdgen::host_pre_rdna4(ids));
+        // 2026-12-27 (the next plan's risk-1). An AMD RDNA 3 card (its device id): the area-2
+        // translator defaults go on there alone. Said with the vendor, before any translation is
+        // keyed; false on every card not AMD's.
+        cmac_shader::emit::amd_speed::set_host_rdna3(crate::amdgen::host_rdna3(ids));
         // 2026-12-23. The self-tuning shaders (`CMAC_TUNE`, `crate::tune`): the saved choices read, the last end
         // judged, the run's mode fixed and its siblings planned, before any pipeline is made. With the tuning off (every
         // card until its gate) nothing is read or written.

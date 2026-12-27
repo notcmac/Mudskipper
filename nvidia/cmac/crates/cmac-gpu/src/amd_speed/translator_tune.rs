@@ -31,7 +31,8 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 pub fn start(is_amd: bool) {
     wave_count::start(is_amd);
     half_fma_start(is_amd);
-    if !start_plan(is_amd, crate::amd_speed::switch(tt::HOIST_BOUND)) {
+    overhaul_start(is_amd);
+    if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
     }
     tt::set_note(hoist_note);
@@ -80,14 +81,15 @@ pub const EVENT_HALF_FMA: u16 = 724;
 
 use cmac_shader::emit::amd_speed::translator_tune::half_fma as hf;
 
-/// p05-a5 at the host's start: on an AMD card with the switch set, the translator's note is
-/// registered and the switch said. Nothing on another card or with the switch unset.
+/// p05-a5 at the host's start: on an AMD card with the switch on (set, or the translator's AMD
+/// default since 2026-12-27, `crate::amd_speed::translator_switch`), the translator's note is
+/// registered and the switch said. Nothing on another card or with the switch off.
 fn half_fma_start(is_amd: bool) {
-    if !start_plan(is_amd, crate::amd_speed::switch(hf::SWITCH)) {
+    if !start_plan(is_amd, crate::amd_speed::translator_switch(hf::SWITCH)) {
         return;
     }
     hf::set_note(half_fma_note);
-    tracing::info!(switch = hf::SWITCH, "half fma: armed for 59b1 (native v_fma_f16, rounded once as the console; not today's bits: a user picture call before any default)");
+    tracing::info!(switch = hf::SWITCH, "half fma: armed for 59b1 (native v_fma_f16, rounded once as the console)");
     mudskipper_blackbox::set_meta("amd.half_alu_fma", "armed, not yet lowered");
 }
 
@@ -132,6 +134,87 @@ fn half_fma_note(n: &hf::FmaNote) {
     }
 }
 
+use cmac_shader::emit::amd_speed::overhaul as oh;
+
+/// The next plan's scale-2 and risk-1 at the host's start (2026-12-27): on an AMD card, one log
+/// line and the meta `amd.overhaul` say the generation gate and the overhaul's armed list, and the
+/// translator's note is registered (a line per armed program keyed). No event code of its own in
+/// this round. Nothing on another card (the NVIDIA log is as it was).
+fn overhaul_start(is_amd: bool) {
+    if !is_amd {
+        return;
+    }
+    oh::set_note(overhaul_note);
+    let start = OverhaulStart::now();
+    let text = start.text();
+    tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul", &text);
+}
+
+/// The overhaul's facts at the start (typed; its words are [`Self::text`]): the generation gate,
+/// the setting read, the armed programs and the words of the switch that were not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverhaulStart {
+    /// An RDNA 3 card: area-2 defaults may go on.
+    pub rdna3: bool,
+    pub setting: oh::Setting,
+    pub armed: Vec<u64>,
+    pub unread: Vec<String>,
+}
+
+impl OverhaulStart {
+    /// The facts of `setting` (and its `unread` words) on a host that is AMD's (`amd`) and RDNA 3
+    /// (`rdna3`) or not (pure).
+    pub fn of(setting: oh::Setting, unread: Vec<String>, amd: bool, rdna3: bool) -> Self {
+        let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
+        Self { rdna3, setting, armed, unread }
+    }
+
+    /// This process's facts (the translator's host and the environment's setting); also the
+    /// offline `cmac translate --host amd-*` line.
+    pub fn now() -> Self {
+        use cmac_shader::emit::amd_speed as tr;
+        let (setting, unread) = oh::setting();
+        Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3())
+    }
+
+    /// The line's words.
+    pub fn text(&self) -> String {
+        let gate = if self.rdna3 { "RDNA 3: area-2 defaults may go on" } else { "not RDNA 3: area-2 defaults stay stock" };
+        let list = if self.armed.is_empty() {
+            "none".to_owned()
+        } else {
+            self.armed.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(", ")
+        };
+        let setting = match self.setting {
+            oh::Setting::Unset => "unset",
+            oh::Setting::Off => "off",
+            oh::Setting::Default => "on (the default list)",
+            oh::Setting::Programs(_) => "programs named",
+        };
+        let mut text = format!("translator overhaul: {gate}; {setting}, armed {} ({list})", self.armed.len());
+        if !self.unread.is_empty() {
+            text.push_str(&format!("; unread words in {}: {}", oh::SWITCH, self.unread.join(" ")));
+        }
+        text
+    }
+}
+
+/// The note's words (pure).
+pub fn overhaul_text(n: &oh::OverhaulNote) -> String {
+    format!(
+        "translator overhaul: program {:016x} keyed with its own overhaul key, transforms {}, keys made so far {}",
+        n.program, n.transforms, n.keyed
+    )
+}
+
+/// The translator's note (`oh::set_note`): a log line and the meta.
+fn overhaul_note(n: &oh::OverhaulNote) {
+    let text = overhaul_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul_keyed", &text);
+}
+
 /// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p02-g2 is
 /// judged per program on 39f0's own row). With the switch on, the line says whether 39f0 was
 /// read through the first lane ("no" when armed but never lowered with it).
@@ -174,6 +257,49 @@ mod tests {
         let a = tt::HoistNote { kind: tt::HoistKind::Armed, ..n };
         assert!(hoist_text(&a).contains("39f0e9aeb156a61c"));
         assert_eq!((tt::HoistKind::Armed.code(), tt::HoistKind::Wrapped.code()), (0, 1));
+    }
+
+    /// scale-2 / risk-1: the start's facts, typed (no log text is read; review finding 7).
+    #[test]
+    fn the_overhaul_start_names_the_gate_and_the_armed_programs() {
+        const A: u64 = 0x39f0_e9ae_b156_a61c;
+        let named = oh::Setting::Programs(vec![A, 1]);
+        let none = OverhaulStart::of(oh::Setting::Unset, vec![], true, false);
+        assert_eq!((none.rdna3, none.armed.as_slice()), (false, &[][..]));
+        let two = OverhaulStart::of(named.clone(), vec!["nope".to_owned()], true, true);
+        assert_eq!((two.rdna3, two.armed.as_slice(), two.unread.as_slice()), (true, &[A, 1][..], &["nope".to_owned()][..]));
+        // NVIDIA / another card: nothing armed, whatever is set.
+        assert!(OverhaulStart::of(named, vec![], false, false).armed.is_empty());
+        // Unset on RDNA 3: the default list, empty today on any card.
+        assert_eq!(OverhaulStart::of(oh::Setting::Unset, vec![], true, true).armed, oh::DEFAULT_ARMED);
+        assert!(oh::DEFAULT_ARMED.is_empty());
+    }
+
+    /// Review finding 2: the host decides a translator switch as the translator does, so a
+    /// translator default is on here exactly where it is on there (59b1's half fma was on in the
+    /// translator on every AMD card while this crate's table said off), and never off AMD.
+    #[test]
+    fn a_translator_switch_is_decided_as_the_translator_decides_it() {
+        use cmac_shader::emit::amd_speed as tr;
+        let names: Vec<&str> = tr::AMD_DEFAULT_ON
+            .iter()
+            .chain(tr::AMD_DEFAULT_ON_RDNA3)
+            .chain(tr::KEYED_SWITCHES)
+            .chain(tr::UNKEYED_SWITCHES)
+            .copied()
+            .collect();
+        for name in names {
+            for rdna3 in [false, true] {
+                assert_eq!(crate::amd_speed::translator_on_for(name, None, rdna3, true), tr::default_asked(name, rdna3), "{name} unset, rdna3 {rdna3}");
+                assert!(!crate::amd_speed::translator_on_for(name, None, rdna3, false), "{name}: never off AMD");
+                assert!(!crate::amd_speed::translator_on_for(name, Some("0"), rdna3, true), "{name}: an off word wins");
+                assert!(crate::amd_speed::translator_on_for(name, Some("1"), rdna3, true), "{name}: an on word");
+                assert!(!crate::amd_speed::translator_on_for(name, Some("1"), rdna3, false), "{name}: an on word, not AMD");
+            }
+        }
+        // The case the review found: unset on AMD, 59b1's half fma is on (its note is registered).
+        assert!(crate::amd_speed::translator_on_for(hf::SWITCH, None, false, true));
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&hf::SWITCH), "not in the card table: the translator's own");
     }
 
     #[test]

@@ -977,6 +977,12 @@ fn rules_digest_with_scoped(
     // own digest alone; nothing for any other program, `translator_tune::half_fma::feed`.)
     any |= super::amd_speed::translator_tune::half_fma::feed(h, &mut f);
     // cmac-key:new-work-end
+    // cmac-key:new-work-begin overhaul
+    // (2026-12-27, the next plan's scale-2, `CMAC_AMD_OVERHAUL`: a program on the armed list, on an
+    // AMD host, has the overhaul's key (`amd_speed::overhaul::overhaul_key_for`) in its own digest
+    // alone; nothing for any other program, and nothing is armed by default.)
+    any |= super::amd_speed::overhaul::feed(h, &mut f);
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
