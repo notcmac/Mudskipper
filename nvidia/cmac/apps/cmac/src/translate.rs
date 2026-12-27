@@ -1355,3 +1355,20 @@ pub(crate) fn half_alu_line(n: &cmac_shader::emit::HalfAluNote) {
         n.sites.kept_text()
     );
 }
+
+/// 2026-12-27 (the next plan's nvref-5 and uniform-3). The offline translate's lowering
+/// diagnostics: the ablation switches (`CMAC_DIAG_NO_*`, read in a diagnostics build only) are
+/// read from here on and said once, and each K6 program's strike tally is printed as lowered.
+pub(crate) fn lowering_diag_start() {
+    use cmac_shader::emit::amd_speed::lower_diag;
+    lower_diag::set_offline();
+    lower_diag::set_note(lowering_diag_line);
+    if let Some(line) = lower_diag::ablation_line(lower_diag::taken()) {
+        println!("{line}");
+    }
+}
+
+/// One K6 program's strike tally (the translator's note, `lower_diag::set_note`).
+fn lowering_diag_line(_program: u64, _tally: &cmac_shader::emit::amd_speed::lower_diag::StrikeTally, line: &str) {
+    println!("{line}");
+}

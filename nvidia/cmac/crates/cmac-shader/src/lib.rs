@@ -315,8 +315,18 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
         // programs it arms with this file's code itself.)
         include_str!("emit/amd_speed/overhaul.rs"),
+        // (2026-12-27, the next plan's nvref-5 and uniform-3: the lowering diagnostics, offline
+        // only and in no key; their hooks lie in `diag` regions.)
+        include_str!("emit/amd_speed/lower_diag.rs"),
     ]
 }
+
+/// 2026-12-27 (the next plan's nvref-5 and uniform-3). The tag of the new-work regions that hold
+/// the lowering diagnostics' hooks (`emit::amd_speed::lower_diag`): no part's and not the
+/// overhaul's, so no digest at all takes their lines. Their switches (`CMAC_DIAG_NO_*`) are read
+/// only by a diagnostics build's offline translate (`cmac translate --host`), never in play, so a
+/// translation they change is never kept under a key.
+pub const NEW_WORK_DIAG: &str = "diag";
 
 /// 2026-12-27 (the next plan's scale-2). The tag of the new-work regions that hold the translator
 /// overhaul's hooks (`emit::amd_speed::overhaul`): no part's, so no part digest and no stock,
@@ -914,6 +924,38 @@ mod new_work_tests {
         // A sibling line (not new work) does move the sibling code.
         let sibling = before.replacen(END, &format!("let amd = 1;\n{END}"), 1);
         assert_ne!(sibling_digest([before.as_str()].into_iter()), sibling_digest([sibling.as_str()].into_iter()));
+    }
+
+    /// 2026-12-27 (the next plan's nvref-5 / uniform-3): a `diag` region's lines are in no digest:
+    /// not the stock code, the sibling code, a feature's, a part's, nor the overhaul's.
+    #[test]
+    fn diag_lines_are_in_no_digest() {
+        let before = format!("fn f() -> u32 {{\n    1\n}}\n{BEGIN}fn hook() {{ local_body::go(); wide::go(); full_res::go(); }}\n{END}");
+        let after = with_new_work(&before, NEW_WORK_DIAG, "if diag_off(Feature::LoopCaps) { local_body::go(); }");
+        assert_ne!(before, after);
+        assert_eq!(code_of(&before), code_of(&after));
+        assert_eq!(stock_of(&before), stock_of(&after));
+        assert_eq!(sibling_digest([before.as_str()].into_iter()), sibling_digest([after.as_str()].into_iter()));
+        for feature in Feature::ALL {
+            let own = feature.files();
+            assert_eq!(
+                feature_digest(feature, [before.as_str()].into_iter(), own.into_iter()),
+                feature_digest(feature, [after.as_str()].into_iter(), own.into_iter()),
+                "{feature:?}"
+            );
+        }
+        for part in NewWorkPart::ALL {
+            assert_ne!(part.tag(), NEW_WORK_DIAG, "{part:?}");
+            let digest = |s: &str| new_work_digest(part, [s].into_iter(), std::iter::empty());
+            assert_eq!(digest(&before), digest(&after), "{part:?}");
+        }
+        assert_ne!(NEW_WORK_DIAG, NEW_WORK_OVERHAUL);
+        assert_ne!(NEW_WORK_DIAG, NEW_WORK_KEYS);
+        let none: [&str; 0] = [];
+        assert_eq!(
+            overhaul_digest([before.as_str()].into_iter(), none.into_iter()),
+            overhaul_digest([after.as_str()].into_iter(), none.into_iter())
+        );
     }
 
     #[test]

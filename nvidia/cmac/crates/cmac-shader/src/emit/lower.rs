@@ -6558,6 +6558,13 @@ impl<'a> Lower<'a> {
         });
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1, a diagnostics build with K6 on the program: its sites' strike
+        // tally starts empty for this lowering.)
+        super::amd_speed::lower_diag::begin_program(cfg!(feature = "diagnostics") && scalar_takes);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (vodka f9586a2, as at v0.5.2: see `has_class_check`, 2026-12-10)
         let has_class_check = insts().any(|i| {
             matches!(
@@ -7363,6 +7370,13 @@ impl<'a> Lower<'a> {
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
             let header = p.blocks[b].preds.iter().any(|&q| back(q))
                 && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin diag
+            // (2026-12-27, nvref-5 / pipe-1, `CMAC_DIAG_NO_LOOP_CAPS`: no loop counter; a diagnostics
+            // build's offline translate only, never run.)
+            let header = header && !super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::LoopCaps);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             if header {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
@@ -7600,6 +7614,12 @@ impl<'a> Lower<'a> {
         if let Some(counts) = self.scalar_reads {
             super::scalar_reads::survey(super::by_hash::current_hash(), counts);
         }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1: the program's strike tally, told.)
+        super::amd_speed::lower_diag::end_program(super::by_hash::current_hash());
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         let dxil = {
@@ -10445,6 +10465,15 @@ impl<'a> Lower<'a> {
         if self.unguarded {
             return Ok(None);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_EXEC_GUARDS`: a diagnostics build's offline translate
+        // only, not exact, never run.)
+        if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::ExecGuards) {
+            return Ok(None);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let g = match self.x.st.guards[b][i] {
             None => None,
             Some(g) => Some(self.boolean(g, self.cur)?),
@@ -13498,6 +13527,30 @@ impl<'a> Lower<'a> {
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1 + mem-4 step 1, a diagnostics build: the first rule `alike`
+        // struck each computed-address K6 site's values by; changes nothing.)
+        if super::amd_speed::lower_diag::counting() && self.scalar_reads.is_some() && !matches!(addr, V::Const(_)) {
+            let at = self.cur_ir;
+            let dynamic = match &src {
+                Source::Built { address, .. } => address.dynamic,
+                _ => None,
+            };
+            let soffset_value = match *soffset {
+                Operand::Scalar { code: NULL, .. } | Operand::Const(_) | Operand::Literal(_) => Some(None),
+                Operand::Scalar { code, .. } => inst.read(Reg::S(code)).map(Some),
+                _ => None,
+            };
+            let why = match (&self.scalar_alike, soffset_value) {
+                (Some(a), Some(so)) => so.into_iter().chain(dynamic).find_map(|v| a.strike_of(v, at)),
+                (None, _) => Some(super::amd_speed::lower_diag::Strike::Other),
+                (_, None) => Some(super::amd_speed::lower_diag::Strike::Other),
+            };
+            super::amd_speed::lower_diag::site(why);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if matches!(src, Source::Built { address, .. } if address.param == CODE) {
             // A descriptor built around a table in the code.
             for k in 0..count {
@@ -14015,6 +14068,12 @@ impl<'a> Lower<'a> {
                 let writes = |i: &Inst| i.writes.iter().any(|w| w.1 == value && matches!(w.0, Reg::V(_)));
                 self.x.p.blocks[b].insts.iter().any(writes)
             });
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin diag
+            // (2026-12-27, nvref-5, `CMAC_DIAG_NO_FIRST_LANE`: the per-lane term as is; offline only.)
+            let per_lane = per_lane && !super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::FirstLane);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             if per_lane {
                 self.s.flags |= flags::WAVE_OPS;
                 let i32t = self.s.t.i32;
@@ -14312,6 +14371,12 @@ impl<'a> Lower<'a> {
         props: (u32, u32),
         bounded: bool,
     ) -> V {
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: no `VIEW_LIMIT` clamp; offline only.)
+        let bounded = bounded || super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if sampler || !bounded {
             return self.s.heap_handle(block, index, sampler, nonuniform, props);
         }
@@ -15773,6 +15838,12 @@ impl<'a> Lower<'a> {
             }
             RootType::ResourceHeap => match super::shader::view_title_limit() {
                 0 => index,
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin diag
+                // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: no title-limit clamp; offline only.)
+                _ if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) => index,
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 limit => {
                     // (`dx.op.binary` UMin, as `Shader::heap_handle` clamps)
                     let end = self.s.m.i32(limit);
