@@ -195,9 +195,13 @@ mod tests {
         ] {
             let (mut m, wrapped, _, _) = wrap_module();
             let before = op(&m, wrapped);
-            oh::test_keyed(keyed, transforms, || {
-                let _h = crate::emit::by_hash::enter_hash(P);
-                run_scoped(&mut m);
+            // The setting pinned off: a key that does not match falls back to the live arming,
+            // which must not read this process's environment.
+            oh::test_setting(oh::Setting::Off, || {
+                oh::test_keyed(keyed, transforms, || {
+                    let _h = crate::emit::by_hash::enter_hash(P);
+                    run_scoped(&mut m);
+                })
             });
             let changed = format!("{:?}", op(&m, wrapped)) != format!("{before:?}");
             assert_eq!(u32::from(changed), want, "keyed {keyed:016x}, {transforms:?}");
