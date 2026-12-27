@@ -67,8 +67,16 @@ pub(in crate::launcher) fn before_flights(
     Some(drain(cmac, c, game, home, dir, window))
 }
 
+/// The pipelines folder the passes write for `c`: the cache folder Play's env holds (a typed
+/// `CMAC_CACHE_DIR`, else `home\cmac\cache`; [`super::learning::cache_folder`]) and its
+/// `pipelines`. Until 2026-12-27 it was always `home\cmac\cache`, so with a cache typed the
+/// line counted a folder the passes never wrote. Pure.
+fn counted(c: &Choices, home: &Path) -> std::path::PathBuf {
+    super::learning::cache_folder(c, home).0.join("pipelines")
+}
+
 fn drain(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, dir: &Path, window: HWND) -> Result<String> {
-    let pipelines = cmac.own(home).join("cache").join("pipelines");
+    let pipelines = counted(c, home);
     let before = super::blob_count(&pipelines);
     let began = Instant::now();
     let log = dir.join(FILE);
@@ -142,5 +150,14 @@ mod tests {
             "blob writer: drained before the flights (CMAC_AMD_BENCH_DRAIN): the writer's queue written and acknowledged; blobs on disk 10 -> 90, 2.5 s"
         );
         assert!(line(Drained { code: 7, ..d }).contains("called off (code 7)"));
+    }
+
+    #[test]
+    fn the_blobs_are_counted_where_the_passes_write() {
+        let home = Path::new("C:\\home");
+        let c = Choices::default();
+        assert_eq!(counted(&c, home), home.join("cmac").join("cache").join("pipelines"), "nothing typed: today's");
+        let typed = Choices { extra: "CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\stagec\\cc-dr-1".to_owned(), ..Choices::default() };
+        assert_eq!(counted(&typed, home), Path::new("D:\\stagec\\cc-dr-1").join("pipelines"));
     }
 }
