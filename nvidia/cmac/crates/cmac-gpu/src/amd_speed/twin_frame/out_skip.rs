@@ -17,7 +17,17 @@
 //! qualifies ([`qualify`]: the whole texture, one plane and no stencil, a twin a shader can reach,
 //! outside the alias pool, at least 1920x1080). A slot learns first ([`LEARN`] copies out in a row
 //! with only unordered access inside windows and only the window's own barrier entries, copied as
-//! today); any other use or entry in that time rejects it for the run. Armed, the copy out is left
+//! today); any other use or entry in that time rejects it for the run. Rejected and tripped slots
+//! go on a done list that takes no room: tripped ones stay while their texture lives (a trip may be
+//! inexact, so a texture trips at most once), rejected ones at most [`DONE_MOST`], the oldest
+//! dropped first ([`trim`]; learning again copies as today: exact). A learning slot with no pure
+//! copy out for [`IDLE`] frames is let go, and a full room gives the smallest learning slot up to a
+//! bigger texture ([`room`]): a learning slot copies as today, so both are exact (2026-12-27, after
+//! C5's 4 slots made at the load sat learning and the 3840x2160 copy out got no slot). An armed
+//! slot is never let go: it is owed after its first skip, and only a reader point can give the
+//! copy late; 4 armed textures gone quiet but alive would hold the room (not seen yet; the line's
+//! per-slot part shows it). The TWINOUT line
+//! says each slot and the window's rejects and trips by cause ([`Why`]). Armed, the copy out is left
 //! out ([`at_out`]): the depth texture then lags the twin ("owed"). Every point a reader can show
 //! up at looks for an owed slot first and records the copy late, ahead of the reader, with the
 //! depth texture taken from the layout it is in to the copy's and back ([`Late`]):
@@ -39,7 +49,7 @@
 //! open ("raced"). Both must read 0 in the flights.
 //!
 //! Counted ([`window`]): the line `twin copy out skipped N ...` (tag TWINOUT, with the switch alone,
-//! not W0-only) and the black box's [`EVENT`] every 5 s window with a slot or a copy out not taken.
+//! not W0-only) and the black box's [`EVENT`] every 5 s window with any count ([`worth_saying`]).
 //! Off (unset, or any other card, NVIDIA's included) no slot is ever made, [`LIVE`] stays 0, and
 //! every hook returns at one relaxed load with nothing: no lock, no allocation, no count, no log.
 //! The recorded commands are today's; no shader, translation or cache key is touched.
@@ -61,8 +71,25 @@ static SKIP: super::super::Switch = super::super::Switch::new(SWITCH);
 /// pack16(learning << 8 | armed, tripped << 8 | rejected, raced, the window's frames).
 pub(crate) const EVENT: u16 = 927;
 
-/// Slots at most (tripped and rejected ones keep theirs, so a texture is not learned again).
+/// The black box's `amd.twin_out_slots` (739, the registry's spare, 2026-12-27), with [`EVENT`]:
+/// why the slots did not arm ([`slot_words`]).
+pub(crate) const SLOTS_EVENT: u16 = 739;
+
+/// Active slots (learning or armed) at most. Tripped and rejected ones are kept apart, on the done
+/// list ([`DONE_MOST`]), so a texture is not learned again, and they take no room (2026-12-27: in
+/// the C5 flights 4 slots made at the load held the room for good, and the 3840x2160 copy out got
+/// "no slot" every frame).
 pub(crate) const MOST: usize = 4;
+
+/// Rejected slots kept at most; past it the oldest goes (its texture may be learned again: a
+/// learning slot copies as today, so that is exact). Tripped slots are never dropped here: a trip
+/// can be inexact, so a texture trips at most once a run; they go only with their texture.
+pub(crate) const DONE_MOST: usize = 16;
+
+/// Frames a learning slot may go with no pure copy out before it is let go (it copies as today, so
+/// letting go is exact; the texture is given a slot again at its next copy out) [estimate: 2 s at
+/// 60 fps; C5's 4 slots made at the load saw none for minutes].
+pub(crate) const IDLE: u64 = 120;
 
 /// Copies out in a row a slot sees with nothing but the window's own uses before it skips
 /// [estimate: a second at 60 fps].
@@ -134,6 +161,9 @@ pub(crate) enum Ev {
     Keep,
     /// Any other entry; `discard`: from UNDEFINED (the title drops the contents).
     Other { discard: bool },
+    /// A copy out's own entry with no `twin_out` behind it before the next event: stepped exactly
+    /// as `Other { discard: false }`, told apart for [`Why`] only.
+    Orphan,
     /// A use through `HostList::uses`; `uav`: unordered access alone.
     Use { uav: bool },
     /// `twin_in`: the copy into the twin behind an entry into unordered access.
@@ -218,6 +248,152 @@ fn trip(s: State) -> (State, Act, bool) {
     (tripped, Act::Late, s.window && s.discarded)
 }
 
+/// Why a slot was rejected (learning) or tripped (armed): the event that did it, in the order of
+/// the counts ([`Counts::rejects`], [`Counts::trips`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// A copy out of the whole twin with no window open.
+    OutNoWindow,
+    /// A copy out with no entry seen for it on its list, or of a range, or of another twin.
+    OutUnseen,
+    /// p04-a1 left the pair out with no window open.
+    ElsewhereNoWindow,
+    /// An entry into unordered access while a window is open.
+    SecondOpen,
+    /// An entry from unordered access to unordered access with no window open.
+    KeepNoWindow,
+    /// A use through unordered access with no window open.
+    UavNoWindow,
+    /// A use that is not unordered access alone (a read, a copy, a depth bind).
+    Read,
+    /// Any other title entry, a range, or a copy in of a range or another twin.
+    Entry,
+    /// A copy out's own entry with no copy out behind it.
+    Orphan,
+    /// An entry from or into UNDEFINED (the title drops the contents).
+    Discard,
+}
+
+impl Why {
+    pub(crate) const ALL: [Why; 10] = [
+        Why::OutNoWindow,
+        Why::OutUnseen,
+        Why::ElsewhereNoWindow,
+        Why::SecondOpen,
+        Why::KeepNoWindow,
+        Why::UavNoWindow,
+        Why::Read,
+        Why::Entry,
+        Why::Orphan,
+        Why::Discard,
+    ];
+
+    /// For the TWINOUT line.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Why::OutNoWindow => "out with no window",
+            Why::OutUnseen => "out unseen",
+            Why::ElsewhereNoWindow => "pair left out with no window",
+            Why::SecondOpen => "second open",
+            Why::KeepNoWindow => "keep with no window",
+            Why::UavNoWindow => "unordered access with no window",
+            Why::Read => "a read",
+            Why::Entry => "an entry",
+            Why::Orphan => "out's entry with no out",
+            Why::Discard => "a discard",
+        }
+    }
+}
+
+/// Why `ev` on a slot in state `s` ends its learning or trips it: the cause [`step`] acted on. Only
+/// asked where `step` moved the slot to `Rejected` or `Tripped`. Pure.
+pub(crate) fn why(s: State, ev: Ev) -> Why {
+    match ev {
+        Ev::Out if !s.window => Why::OutNoWindow,
+        Ev::Out | Ev::OutUnseen => Why::OutUnseen,
+        Ev::OutElsewhere => Why::ElsewhereNoWindow,
+        Ev::Open { .. } => Why::SecondOpen,
+        Ev::Keep => Why::KeepNoWindow,
+        Ev::Use { uav: true } => Why::UavNoWindow,
+        Ev::Use { uav: false } => Why::Read,
+        Ev::Other { discard: false } | Ev::In => Why::Entry,
+        Ev::Orphan => Why::Orphan,
+        Ev::Other { discard: true } => Why::Discard,
+    }
+}
+
+/// Where a texture that qualifies goes when the active slots are full or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// Below [`MOST`] active slots: a new slot.
+    Free,
+    /// Full; the learning slot at this index of all the slots (the smallest, smaller than the new
+    /// texture; the first of equals) is let go for it (a learning slot copies as today: exact).
+    Give(usize),
+    /// Full of armed slots or of learning ones at least as big.
+    Full,
+}
+
+/// The room decision for a texture of `pixels`, from every slot's mode and pixels in order (done
+/// slots take no room and are never given up; armed ones are never given up). No allocation. Pure.
+pub(crate) fn room(slots: impl IntoIterator<Item = (Mode, u64)>, pixels: u64) -> Room {
+    let mut active = 0;
+    let mut smallest: Option<(u64, usize)> = None;
+    for (i, (mode, p)) in slots.into_iter().enumerate() {
+        match mode {
+            Mode::Learning(_) => {
+                active += 1;
+                if smallest.is_none_or(|(s, _)| p < s) {
+                    smallest = Some((p, i));
+                }
+            }
+            Mode::Armed => active += 1,
+            Mode::Tripped | Mode::Rejected => {}
+        }
+    }
+    if active < MOST {
+        return Room::Free;
+    }
+    match smallest {
+        Some((p, i)) if p < pixels => Room::Give(i),
+        _ => Room::Full,
+    }
+}
+
+/// Which slots the done-list trim keeps, from every slot's mode in order (the order they were
+/// made): past [`DONE_MOST`] rejected slots the oldest rejected ones go; active and tripped slots
+/// always stay (a tripped texture is never learned again while it lives). Pure.
+pub(crate) fn trim(modes: &[Mode]) -> Vec<bool> {
+    let rejected = modes.iter().filter(|m| **m == Mode::Rejected).count();
+    let mut over = rejected.saturating_sub(DONE_MOST);
+    modes
+        .iter()
+        .map(|m| {
+            if over > 0 && *m == Mode::Rejected {
+                over -= 1;
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// Whether a step from mode `was` to `now` restarts a slot's idle clock ([`let_go`]): a pure copy
+/// out while learning, or arming. Pure.
+pub(crate) const fn since_moves(was: Mode, now: Mode) -> bool {
+    match (was, now) {
+        (Mode::Learning(n), Mode::Learning(m)) => m > n,
+        (Mode::Learning(_), Mode::Armed) => true,
+        _ => false,
+    }
+}
+
+/// Whether a learning slot whose last pure copy out (or making) was at frame `since` is let go at
+/// frame `now`. Armed, tripped and rejected slots never are here. Pure.
+pub(crate) const fn let_go(mode: Mode, since: u64, now: u64) -> bool {
+    matches!(mode, Mode::Learning(_)) && now.saturating_sub(since) > IDLE
+}
+
 /// A title barrier entry on a slot's depth texture, from its title layouts and whether it names
 /// the whole texture: the event, or `None` for the copy out's own entry (seen at `twin_out`). Pure.
 pub(crate) fn classify(layout: [u32; 2], whole: bool) -> Option<Ev> {
@@ -294,11 +470,21 @@ struct Slot {
     /// The list of the last entry, and whether it is still open.
     last_list: usize,
     last_open: bool,
+    /// The depth texture's width and height (for the line, and the room's [`room`]).
+    size: (u64, u32),
+    /// The frame ([`FRAME_NO`]) of the slot's making or its last pure copy out ([`let_go`]).
+    since: u64,
+    /// Why it was rejected or tripped.
+    why: Option<Why>,
 }
 
 impl Slot {
     fn active(&self) -> bool {
         matches!(self.state.mode, Mode::Learning(_) | Mode::Armed)
+    }
+
+    fn pixels(&self) -> u64 {
+        self.size.0 * u64::from(self.size.1)
     }
 
     fn is(&self, depth: &Arc<HostTexture>) -> bool {
@@ -331,6 +517,16 @@ static WIDENED: AtomicU64 = AtomicU64::new(0);
 static UNDEFINED: AtomicU64 = AtomicU64::new(0);
 static NOT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Frames since the switch came on, never reset (the learning slots' idle clock).
+static FRAME_NO: AtomicU64 = AtomicU64::new(0);
+/// The window's rejects and trips by [`Why`].
+static REJECTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static TRIPS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+/// Learning slots let go idle ([`let_go`]), given up to a bigger texture ([`Room::Give`]), and done
+/// slots dropped past [`DONE_MOST`].
+static LET_GO: AtomicU64 = AtomicU64::new(0);
+static GIVEN: AtomicU64 = AtomicU64::new(0);
+static DONE_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 fn slots() -> std::sync::MutexGuard<'static, Vec<Slot>> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -407,8 +603,25 @@ pub(crate) fn widened() {
 /// raced, and the inexact ones.
 fn stepped(slot: &mut Slot, list: usize, ev: Ev) -> Act {
     let was = slot.state.mode;
+    let before = slot.state;
     let (state, act, inexact) = step(slot.state, ev);
     slot.state = state;
+    if since_moves(was, state.mode) {
+        slot.since = FRAME_NO.load(Relaxed);
+    }
+    match (was, state.mode) {
+        (Mode::Learning(_), Mode::Rejected) => {
+            let cause = why(before, ev);
+            slot.why = Some(cause);
+            REJECTS[cause as usize].fetch_add(1, Relaxed);
+        }
+        (Mode::Armed, Mode::Tripped) => {
+            let cause = why(before, ev);
+            slot.why = Some(cause);
+            TRIPS[cause as usize].fetch_add(1, Relaxed);
+        }
+        _ => {}
+    }
     if was == Mode::Armed && state.mode == Mode::Tripped {
         let raced = slot.last_open && slot.last_list != list && !matches!(ev, Ev::Out | Ev::OutUnseen | Ev::OutElsewhere);
         RACED.fetch_add(u64::from(raced), Relaxed);
@@ -476,17 +689,26 @@ fn out_slow(list: usize, depth: &Arc<HostTexture>, twin: &Arc<Twin>, sub: [u32; 
     } else {
         (0, 0)
     };
-    let fit = qualify(
-        whole,
-        twin.through.is_some() || twin.has_plane(),
-        crate::twingate::idle(twin),
-        depth.pooled(),
-        size,
-        slots.len() < MOST,
-    );
+    // (The cheap checks first; the room is last in `qualify`'s order, so asking it only past them
+    // counts the same.)
+    let plane = twin.through.is_some() || twin.has_plane();
+    let mut fit = qualify(whole, plane, crate::twingate::idle(twin), depth.pooled(), size, true);
+    // (The room counts the active slots alone; done ones are kept apart. A learning slot of a
+    // smaller texture is given up for a bigger one: it copies as today, so that is exact.)
+    let mut space = Room::Free;
+    if fit.is_ok() {
+        space = room(slots.iter().map(|s| (s.state.mode, s.pixels())), size.0 * u64::from(size.1));
+        if space == Room::Full {
+            fit = Err(NotTaken::Room);
+        }
+    }
     if let Err(why) = fit {
         NOT[why as usize].fetch_add(1, Relaxed);
         return false;
+    }
+    if let Room::Give(at) = space {
+        slots.remove(at);
+        GIVEN.fetch_add(1, Relaxed);
     }
     slots.push(Slot {
         key,
@@ -497,6 +719,9 @@ fn out_slow(list: usize, depth: &Arc<HostTexture>, twin: &Arc<Twin>, sub: [u32; 
         pending: None,
         last_list: list,
         last_open: true,
+        size,
+        since: FRAME_NO.load(Relaxed),
+        why: None,
     });
     mirror(&slots);
     false
@@ -564,7 +789,7 @@ pub(crate) fn entry(list: usize, depth: &Arc<HostTexture>, layout: [u32; 2], bef
         }
         Some(ev) => {
             // (A copy out's entry with no `twin_out` behind it: the slot does not know the bytes.)
-            let ev = if slot.pending.take().is_some() { Ev::Other { discard: false } } else { ev };
+            let ev = if slot.pending.take().is_some() { Ev::Orphan } else { ev };
             let act = stepped(slot, list, ev);
             late_of(slot, act, depth, before)
         }
@@ -592,7 +817,7 @@ pub(crate) fn at_use(list: usize, copy: &Arc<HostTexture>, wanted: u32) -> Optio
 fn use_slow(list: usize, copy: &Arc<HostTexture>, wanted: u32) -> Option<Late> {
     let mut slots = slots();
     let slot = slots.iter_mut().find(|s| s.is(copy))?;
-    let ev = if slot.pending.take().is_some() { Ev::Other { discard: false } } else { Ev::Use { uav: wanted == UNORDERED_ACCESS } };
+    let ev = if slot.pending.take().is_some() { Ev::Orphan } else { Ev::Use { uav: wanted == UNORDERED_ACCESS } };
     let act = stepped(slot, list, ev);
     let before = slot.cur;
     let late = late_of(slot, act, copy, before);
@@ -616,19 +841,37 @@ pub(crate) fn at_close(list: usize) {
 }
 
 /// A title present (through `rt_post_frame`): counted while the switch is on; slots of freed
-/// textures go, tripped and rejected ones too (so a texture made after a resolution change finds
-/// room), whether or not a slot is active.
+/// textures go, learning slots idle past [`IDLE`] frames are let go (exact: they copy as today),
+/// and the rejected slots are kept to [`DONE_MOST`] (oldest first, [`trim`]; tripped ones stay
+/// while their texture lives), whether or not a slot is active.
 pub(crate) fn frame() {
     if !on() {
         return;
     }
     FRAMES.fetch_add(1, Relaxed);
+    let now = FRAME_NO.fetch_add(1, Relaxed) + 1;
     let mut slots = slots();
     if slots.is_empty() {
         return;
     }
     let before = slots.len();
-    slots.retain(|s| s.depth.strong_count() > 0);
+    slots.retain(|s| {
+        if s.depth.strong_count() == 0 {
+            return false;
+        }
+        let idle = let_go(s.state.mode, s.since, now);
+        LET_GO.fetch_add(u64::from(idle), Relaxed);
+        !idle
+    });
+    // (The oldest first: the slots are in the order they were made. The modes are gathered only
+    // past the limit.)
+    if slots.iter().filter(|s| s.state.mode == Mode::Rejected).count() > DONE_MOST {
+        let modes: Vec<Mode> = slots.iter().map(|s| s.state.mode).collect();
+        let mut keep = trim(&modes).into_iter();
+        let had = slots.len();
+        slots.retain(|_| keep.next().unwrap_or(true));
+        DONE_DROPPED.fetch_add((had - slots.len()) as u64, Relaxed);
+    }
     if slots.len() != before {
         mirror(&slots);
     }
@@ -654,10 +897,66 @@ pub(crate) struct Counts {
     /// Not taken: range, stencil/plane, idle, pooled, small, no slot ([`NotTaken`]'s order).
     pub not: [u64; 6],
     pub frames: u64,
+    /// The window's rejects and trips by cause ([`Why::ALL`]'s order).
+    pub rejects: [u64; 10],
+    pub trips: [u64; 10],
+    /// Learning slots let go idle, given up to a bigger texture; done slots dropped.
+    pub let_go: u64,
+    pub given: u64,
+    pub done_dropped: u64,
+    /// Done slots now (tripped or rejected).
+    pub done: u64,
+    /// Of the learning slots now: the most pure copies out in a row, the most frames idle.
+    pub learnt_most: u64,
+    pub idle_most: u64,
 }
 
-/// The line (tag TWINOUT).
-pub(crate) fn line(c: &Counts) -> String {
+/// One slot as the line says it: its size, mode, cause and frames since its last pure copy out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Said {
+    pub size: (u64, u32),
+    pub mode: Mode,
+    pub why: Option<Why>,
+    pub idle: u64,
+}
+
+/// A slot's part of the line: `3840x2160 learning 12/60 idle 3`, `2224x1248 rejected (a read)`.
+fn said(s: &Said) -> String {
+    let (w, h) = s.size;
+    let cause = s.why.map_or("?", Why::name);
+    match s.mode {
+        Mode::Learning(n) => format!("{w}x{h} learning {n}/{LEARN} idle {}", s.idle),
+        Mode::Armed => format!("{w}x{h} armed"),
+        Mode::Tripped => format!("{w}x{h} tripped ({cause})"),
+        Mode::Rejected => format!("{w}x{h} rejected ({cause})"),
+    }
+}
+
+/// The by-cause counts with any, for the line: `a read 3, out unseen 1`, or `none`.
+fn by_cause(n: &[u64; 10]) -> String {
+    let parts: Vec<String> = Why::ALL.iter().zip(n).filter(|&(_, &n)| n != 0).map(|(w, n)| format!("{} {n}", w.name())).collect();
+    if parts.is_empty() { "none".into() } else { parts.join(", ") }
+}
+
+/// The line (tag TWINOUT): the counts, then why the slots did not arm, and each slot.
+pub(crate) fn line(c: &Counts, slots: &[Said]) -> String {
+    let each: Vec<String> = slots.iter().map(said).collect();
+    format!(
+        "{}; rejects by cause: {}; trips by cause: {}; learning let go idle {}, given to a bigger texture {}; done \
+         slots {}, dropped {}; per slot: {}",
+        counts_line(c),
+        by_cause(&c.rejects),
+        by_cause(&c.trips),
+        c.let_go,
+        c.given,
+        c.done,
+        c.done_dropped,
+        if each.is_empty() { "none".into() } else { each.join(", ") },
+    )
+}
+
+/// The counts part of the line, as before 2026-12-27.
+fn counts_line(c: &Counts) -> String {
     let f = c.frames.max(1) as f64;
     let [learning, armed, tripped, rejected] = c.slots;
     let [range, plane, idle, pooled, small, room] = c.not;
@@ -708,8 +1007,33 @@ pub(crate) fn aux(c: &Counts) -> u16 {
     ((c.widened.min(0xFF) << 8) | c.undefined.min(0xFF)) as u16
 }
 
-/// Every second (through `rt_post_window`): every 5 s with a slot or a copy out not taken, the
-/// line and the event. Off it returns at once.
+/// [`SLOTS_EVENT`]'s words: rejects by cause 0-3, 4-7, (8, 9, let go idle, given), (trips, done
+/// dropped, most learnt, most idle), each 16 bits saturated.
+pub(crate) fn slot_words(c: &Counts) -> [u64; 4] {
+    use crate::cutdiag::pack16;
+    let r = c.rejects;
+    [
+        pack16([r[0], r[1], r[2], r[3]]),
+        pack16([r[4], r[5], r[6], r[7]]),
+        pack16([r[8], r[9], c.let_go, c.given]),
+        pack16([c.trips.iter().sum(), c.done_dropped, c.learnt_most, c.idle_most]),
+    ]
+}
+
+/// [`SLOTS_EVENT`]'s `aux`: the done slots now, at most 0xFF.
+pub(crate) fn slot_aux(c: &Counts) -> u16 {
+    c.done.min(0xFF) as u16
+}
+
+/// Whether a window's counts are said: any count but the frames is not 0 (a slot now, a copy out
+/// not taken, or a slot rejected, tripped, let go or dropped in the window, even when no slot is
+/// left; the counts were taken already, so a window not said loses them). Pure.
+pub(crate) fn worth_saying(c: &Counts) -> bool {
+    *c != Counts { frames: c.frames, ..Counts::default() }
+}
+
+/// Every second (through `rt_post_window`): every 5 s with any count ([`worth_saying`]), the line
+/// and the event. Off it returns at once.
 pub(crate) fn window() {
     if !on() {
         return;
@@ -724,15 +1048,25 @@ pub(crate) fn window() {
         }
     }
     let mut states = [0u64; 4];
-    for slot in slots().iter() {
-        let at = match slot.state.mode {
-            Mode::Learning(_) => 0,
-            Mode::Armed => 1,
-            Mode::Tripped => 2,
-            Mode::Rejected => 3,
-        };
-        states[at] += 1;
-    }
+    let now = FRAME_NO.load(Relaxed);
+    let (mut learnt_most, mut idle_most) = (0u64, 0u64);
+    let said: Vec<Said> = slots()
+        .iter()
+        .map(|slot| {
+            let at = match slot.state.mode {
+                Mode::Learning(n) => {
+                    learnt_most = learnt_most.max(u64::from(n));
+                    idle_most = idle_most.max(now.saturating_sub(slot.since));
+                    0
+                }
+                Mode::Armed => 1,
+                Mode::Tripped => 2,
+                Mode::Rejected => 3,
+            };
+            states[at] += 1;
+            Said { size: slot.size, mode: slot.state.mode, why: slot.why, idle: now.saturating_sub(slot.since) }
+        })
+        .collect();
     let c = Counts {
         skipped: SKIPPED.swap(0, Relaxed),
         armed_outs: ARMED_OUTS.swap(0, Relaxed),
@@ -747,13 +1081,22 @@ pub(crate) fn window() {
         slots: states,
         not: NOT.each_ref().map(|n| n.swap(0, Relaxed)),
         frames: FRAMES.swap(0, Relaxed),
+        rejects: REJECTS.each_ref().map(|n| n.swap(0, Relaxed)),
+        trips: TRIPS.each_ref().map(|n| n.swap(0, Relaxed)),
+        let_go: LET_GO.swap(0, Relaxed),
+        given: GIVEN.swap(0, Relaxed),
+        done_dropped: DONE_DROPPED.swap(0, Relaxed),
+        done: states[2] + states[3],
+        learnt_most,
+        idle_most,
     };
-    if states == [0; 4] && c.not == [0; 6] {
+    if !worth_saying(&c) {
         return;
     }
-    crate::overlay::record::logged("TWINOUT", line(&c));
+    crate::overlay::record::logged("TWINOUT", line(&c, &said));
     if mudskipper_blackbox::running() {
         super::super::event(EVENT, aux(&c), words(&c));
+        super::super::event(SLOTS_EVENT, slot_aux(&c), slot_words(&c));
     }
 }
 
@@ -979,8 +1322,9 @@ mod tests {
             slots: [0, 1, 0, 1],
             not: [0, 900, 0, 0, 3, 0],
             frames: 300,
+            ..Counts::default()
         };
-        let l = line(&c);
+        let l = line(&c, &[]);
         assert!(l.starts_with("twin copy out skipped 300 (p04-s3, CMAC_AMD_TWIN_OUT_SKIP) over 300 frames (1.00 a frame)"), "{l}");
         assert!(l.contains("slots learning 0, armed 1, tripped 0, rejected 1"), "{l}");
         assert!(l.contains("not taken: range 0, stencil/plane 900, pooled 0, idle 0, small 3, no slot 0"), "{l}");
@@ -995,5 +1339,172 @@ mod tests {
         assert!(super::super::super::plan_code(EVENT));
         // `NotTaken`'s order is the counts' order.
         assert_eq!([NotTaken::Range, NotTaken::Plane, NotTaken::Idle, NotTaken::Pooled, NotTaken::Small, NotTaken::Room].map(|n| n as usize), [0, 1, 2, 3, 4, 5]);
+    }
+
+    /// Each reject and trip of [`step`] names the event that did it ([`why`]); `Orphan` steps as
+    /// `Other { discard: false }` did before it (2026-12-27).
+    #[test]
+    fn every_reject_and_trip_has_its_cause() {
+        let half = run(State::made(), &FRAME).0;
+        let open = run(half, &[Ev::Open { discard: false }]).0;
+        let cases: [(State, Ev, Why); 10] = [
+            (half, Ev::Out, Why::OutNoWindow),
+            (half, Ev::OutUnseen, Why::OutUnseen),
+            (open, Ev::OutUnseen, Why::OutUnseen),
+            (half, Ev::OutElsewhere, Why::ElsewhereNoWindow),
+            (open, Ev::Open { discard: true }, Why::SecondOpen),
+            (half, Ev::Keep, Why::KeepNoWindow),
+            (half, Ev::Use { uav: true }, Why::UavNoWindow),
+            (open, Ev::Use { uav: false }, Why::Read),
+            (open, Ev::Orphan, Why::Orphan),
+            (half, Ev::Other { discard: true }, Why::Discard),
+        ];
+        for (s, ev, cause) in cases {
+            let (next, _, _) = step(s, ev);
+            assert_eq!(next.mode, Mode::Rejected, "{ev:?}");
+            assert_eq!(why(s, ev), cause, "{ev:?}");
+        }
+        assert_eq!(why(half, Ev::Other { discard: false }), Why::Entry);
+        // Orphan is Other { discard: false } in every mode.
+        let owed = run(armed(), &FRAME).0;
+        for s in [half, open, armed(), owed, run(owed, &[Ev::Open { discard: false }]).0] {
+            assert_eq!(step(s, Ev::Orphan), step(s, Ev::Other { discard: false }), "{s:?}");
+        }
+        // A trip: a read of an owed depth texture.
+        let (s, act, _) = step(owed, Ev::Use { uav: false });
+        assert_eq!((s.mode, act, why(owed, Ev::Use { uav: false })), (Mode::Tripped, Act::Late, Why::Read));
+        // `Why::ALL` is the counts' order.
+        assert!(Why::ALL.iter().enumerate().all(|(i, w)| *w as usize == i));
+    }
+
+    /// The room counts active slots only; when full, the smallest learning slot smaller than the
+    /// new texture is given up; armed slots never are (2026-12-27: the 3840x2160 copy out found no
+    /// room behind 4 slots made at the load).
+    #[test]
+    fn a_bigger_texture_takes_a_smaller_learning_slot_and_never_an_armed_one() {
+        let k4 = 3840 * 2160;
+        let small = 1920 * 1080;
+        let l = |p| (Mode::Learning(5), p);
+        let armed = (Mode::Armed, k4);
+        assert_eq!(room([], k4), Room::Free);
+        assert_eq!(room([l(small); MOST - 1], k4), Room::Free);
+        assert_eq!(room([l(k4), l(small), l(2224 * 1248), l(small)], k4), Room::Give(1), "the first smallest");
+        assert_eq!(room([l(k4); MOST], k4), Room::Full, "never for one as big");
+        assert_eq!(room([armed; MOST], k4), Room::Full, "armed slots stay");
+        assert_eq!(room([armed, armed, armed, l(small)], k4), Room::Give(3));
+        assert_eq!(room([armed, armed, armed, l(small)], small), Room::Full);
+        // Done slots take no room and are never given up; the index is the slot's among all.
+        let tripped = (Mode::Tripped, 1);
+        let rejected = (Mode::Rejected, 1);
+        assert_eq!(room([tripped, rejected, l(k4), l(k4), l(k4)], k4), Room::Free, "3 active");
+        assert_eq!(
+            room([tripped, armed, rejected, l(k4), rejected, l(small), armed], k4),
+            Room::Give(5),
+            "the slot index past the done ones"
+        );
+        assert_eq!(room([rejected, armed, armed, armed, armed], k4), Room::Full, "a done slot is never given up");
+    }
+
+    /// The trim drops only the oldest rejected slots past [`DONE_MOST`]; a tripped slot (a trip
+    /// may be inexact) and active ones always stay (review of a07d5e79, finding 1).
+    #[test]
+    fn the_trim_drops_the_oldest_rejected_slots_and_never_a_tripped_one() {
+        let r = Mode::Rejected;
+        let t = Mode::Tripped;
+        assert!(trim(&[r; DONE_MOST]).iter().all(|k| *k), "at the limit all stay");
+        assert!(trim(&[t; DONE_MOST * 3]).iter().all(|k| *k), "tripped slots are never dropped");
+        let mut modes = vec![t, Mode::Learning(2), r, Mode::Armed, r];
+        modes.extend([r; DONE_MOST]);
+        modes.push(t);
+        let keep = trim(&modes);
+        assert_eq!(keep.iter().filter(|k| !**k).count(), 2);
+        assert_eq!(&keep[..6], &[true, true, false, true, false, true], "the two oldest rejected go");
+        assert!(keep[6..].iter().all(|k| *k));
+        for (m, k) in modes.iter().zip(&keep) {
+            if *m != r {
+                assert!(*k, "{m:?} stays");
+            }
+        }
+        assert_eq!(modes.iter().zip(&keep).filter(|(m, k)| **m == r && **k).count(), DONE_MOST);
+    }
+
+    /// The idle clock restarts only on a pure copy out while learning or on arming.
+    #[test]
+    fn the_idle_clock_restarts_only_on_progress_or_arming() {
+        assert!(since_moves(Mode::Learning(3), Mode::Learning(4)));
+        assert!(since_moves(Mode::Learning(LEARN - 1), Mode::Armed));
+        assert!(!since_moves(Mode::Learning(3), Mode::Learning(3)), "a window opened or written");
+        assert!(!since_moves(Mode::Learning(3), Mode::Rejected));
+        assert!(!since_moves(Mode::Armed, Mode::Armed));
+        assert!(!since_moves(Mode::Armed, Mode::Tripped));
+        assert!(!since_moves(Mode::Rejected, Mode::Rejected));
+        // In the step: a window's open and write do not move it, the copy out does.
+        let (s, act, _) = step(State::made(), Ev::Open { discard: true });
+        assert!(!since_moves(State::made().mode, s.mode) && act == Act::None);
+        let (s2, _, _) = step(s, Ev::Use { uav: true });
+        assert!(!since_moves(s.mode, s2.mode));
+        let (s3, _, _) = step(s2, Ev::Out);
+        assert!(since_moves(s2.mode, s3.mode));
+    }
+
+    /// A window is said whenever any count but the frames is not 0, also when its slots were
+    /// rejected or tripped and then freed (review of a07d5e79, finding 4).
+    #[test]
+    fn a_window_with_any_count_is_said() {
+        assert!(!worth_saying(&Counts::default()));
+        assert!(!worth_saying(&Counts { frames: 300, ..Counts::default() }));
+        let mut rejects = [0u64; 10];
+        rejects[Why::Read as usize] = 1;
+        assert!(worth_saying(&Counts { frames: 300, rejects, ..Counts::default() }));
+        let mut trips = [0u64; 10];
+        trips[Why::Entry as usize] = 1;
+        assert!(worth_saying(&Counts { trips, ..Counts::default() }));
+        assert!(worth_saying(&Counts { done_dropped: 1, ..Counts::default() }));
+        assert!(worth_saying(&Counts { inexact: 1, ..Counts::default() }));
+        assert!(worth_saying(&Counts { slots: [0, 1, 0, 0], ..Counts::default() }));
+        assert!(worth_saying(&Counts { not: [0, 0, 0, 0, 0, 1], ..Counts::default() }));
+    }
+
+    /// A learning slot with no pure copy out for more than [`IDLE`] frames is let go; armed slots
+    /// (which may owe a copy) and done ones never are.
+    #[test]
+    fn only_an_idle_learning_slot_is_let_go() {
+        assert!(!let_go(Mode::Learning(3), 10, 10 + IDLE));
+        assert!(let_go(Mode::Learning(3), 10, 11 + IDLE));
+        assert!(let_go(Mode::Learning(0), 0, u64::MAX));
+        assert!(!let_go(Mode::Learning(0), 50, 10), "a clock behind the slot is not idle");
+        for mode in [Mode::Armed, Mode::Tripped, Mode::Rejected] {
+            assert!(!let_go(mode, 0, u64::MAX), "{mode:?}");
+        }
+        // A learning slot never owes: letting it go leaves the depth texture as today.
+        let mut s = State::made();
+        for _ in 0..LEARN - 1 {
+            s = run(s, &FRAME).0;
+            assert!(!s.owed && matches!(s.mode, Mode::Learning(_)));
+        }
+        assert!(DONE_MOST >= MOST);
+    }
+
+    #[test]
+    fn the_slot_event_words_say_the_causes() {
+        let mut rejects = [0u64; 10];
+        rejects[Why::Read as usize] = 3;
+        rejects[Why::Orphan as usize] = 2;
+        rejects[Why::Discard as usize] = 70_000;
+        let mut trips = [0u64; 10];
+        trips[Why::Entry as usize] = 4;
+        trips[Why::Read as usize] = 1;
+        let c = Counts { rejects, trips, let_go: 5, given: 1, done_dropped: 2, done: 300, learnt_most: 59, idle_most: 7, ..Counts::default() };
+        let w = slot_words(&c);
+        assert_eq!(w[0], crate::cutdiag::pack16([0, 0, 0, 0]));
+        assert_eq!(w[1], crate::cutdiag::pack16([0, 0, 3, 0]));
+        assert_eq!(w[2], crate::cutdiag::pack16([2, 0xFFFF, 5, 1]));
+        assert_eq!(w[3], crate::cutdiag::pack16([5, 2, 59, 7]));
+        assert_eq!(slot_aux(&c), 0xFF);
+        assert!(super::super::super::plan_code(SLOTS_EVENT));
+        assert_ne!(SLOTS_EVENT, EVENT);
+        // Every cause has a name of its own.
+        let names: std::collections::HashSet<&str> = Why::ALL.iter().map(|w| w.name()).collect();
+        assert_eq!(names.len(), Why::ALL.len());
     }
 }
