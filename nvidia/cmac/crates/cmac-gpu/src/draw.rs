@@ -11069,11 +11069,15 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (2026-12-26, p12-g2, `CMAC_AMD_W0_COUNTERS` on an AMD card: one group of ours counts
-            // the title's records that run no group. Off, and on any other card, nothing.)
-            let counted = kind == DISPATCH
+            // the title's records that run no group. Off, and on any other card, nothing.
+            // 2026-12-27, gaps-3: the indirect draws' records that draw nothing too, by kind and
+            // phase; the draw's graphics pipeline is bound again below, as the cleared pipeline
+            // says.)
+            let counted = matches!(kind, DISPATCH | DRAW | INDEXED | MESH)
                 && crate::amd_speed::w0::on()
                 && crate::indirect::empty_count(
                     list,
+                    kind,
                     (&args.buffer, offset),
                     (stride, max),
                     counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
