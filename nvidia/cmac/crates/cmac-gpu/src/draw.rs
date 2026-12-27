@@ -4533,6 +4533,9 @@ pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 mod inline_bind;
 // 2026-12-23: the self-tuning shaders' exactness check, its outputs and halves (B3; `crate::tune::check`).
 mod check;
+/// np-n1risk risk-8: every pass injected into a title list, and what it restores (tests).
+#[cfg(test)]
+mod injected;
 pub(crate) use check::CheckAsk;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
@@ -4729,6 +4732,17 @@ impl State {
             set();
             self.host_roots[usize::from(compute)] = root;
             self.sent.begin(compute);
+        }
+    }
+
+    /// The bind's heap rule: when the title's heaps are not the list's, `set` sets them, and both
+    /// root signatures are forgotten (a heap change drops them and their arguments). (np-n1risk
+    /// risk-8: named so `injected`'s tests run the same rule.)
+    fn bind_heaps_if_changed(&mut self, set: impl FnOnce(&[usize; 2])) {
+        if self.host_heaps != self.heaps {
+            set(&self.heaps);
+            self.host_heaps = self.heaps;
+            self.host_roots = [0; 2];
         }
     }
 
@@ -5502,6 +5516,16 @@ impl State {
         }
     }
 
+    /// A pass of ours recorded inside the dispatch's preparing (the indirect clamp, its check,
+    /// p12-g2's count) set its own compute root signature and pipeline: the bind that follows
+    /// sets the title's again, and with the signature every compute root argument
+    /// (`Sent::begin`). The clamp run stays: it is what the shared clamp is. (np-n1risk risk-8:
+    /// named so `injected`'s tests run the same code.)
+    fn own_compute_set(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+    }
+
     /// Work of the layer's recorded on the host list set its own compute root signature and
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
@@ -5538,17 +5562,7 @@ impl State {
     }
 
     fn set_again(&mut self, list: &HostList) {
-        self.clamp_run = None;
-        self.host_pipeline = 0;
-        self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
-        self.input_vertex = None;
-        self.input_index = None;
-        self.host_vertex.list = None;
-        // (The title's scissor rectangles are set below.)
-        self.quad_hidden = false;
-        // (p08-s4: the host list has other targets or none, so the set below is always made.)
-        self.same_targets.forget();
+        self.forget_binds();
         if self.targets_set {
             self.targets_viewed(list);
         } else {
@@ -5577,6 +5591,24 @@ impl State {
         if let Some([min, max]) = self.depth_bounds {
             crate::draw::depth_bounds(list, min, max);
         }
+    }
+
+    /// [`Self::set_again`]'s first half: nothing the host list has set is known any more, so the
+    /// next bind sets the heaps, both root signatures (and with them every root argument) and the
+    /// pipeline, and the next draw its vertex and index buffers. (np-n1risk risk-8: named so
+    /// `injected`'s tests run the same code.)
+    fn forget_binds(&mut self) {
+        self.clamp_run = None;
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.host_heaps = [0; 2];
+        self.input_vertex = None;
+        self.input_index = None;
+        self.host_vertex.list = None;
+        // (The title's scissor rectangles are set below.)
+        self.quad_hidden = false;
+        // (p08-s4: the host list has other targets or none, so the set below is always made.)
+        self.same_targets.forget();
     }
 
     /// The user-data value of a root argument, as translated shaders read
@@ -6197,6 +6229,16 @@ impl State {
     /// 2026-12-15: when alternating direct and indirect tile draws the two
     /// PSOs share roots. Always cache and retain the one actually submitted.
     fn bind_variant(&mut self, list: &HostList, p: &HostPipeline, compute: bool, tile: bool) -> bool {
+        // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the program whose shader writes the bind notes,
+        // for the read-back writers' tally; off, one load.)
+        let _readback = crate::amd_speed::readback::on().then(|| {
+            let program = if compute {
+                p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+            } else {
+                check::pixel_program(p)
+            };
+            crate::amd_speed::readback::binding(program)
+        });
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out
@@ -6254,10 +6296,10 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetHeaps);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
-        if self.host_heaps != self.heaps {
+        self.bind_heaps_if_changed(|title_heaps| {
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut n = 0usize;
-            for &h in &self.heaps {
+            for &h in title_heaps {
                 if h != 0
                     && let Some(host_heap) = crate::descriptor::heap(h as This).host()
                 {
@@ -6270,9 +6312,7 @@ impl State {
             }
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
-            self.host_heaps = self.heaps;
-            self.host_roots = [0; 2];
-        }
+        });
         drop(timed);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetRoot);
         let root = p.root.as_raw() as usize;
@@ -11081,8 +11121,7 @@ impl State {
                 );
             // (A clamp, a check or a count bound its own compute pipeline and root.)
             if !unclamped || checked || counted {
-                self.host_pipeline = 0;
-                self.host_roots[1] = 0;
+                self.own_compute_set();
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.

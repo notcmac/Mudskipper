@@ -221,8 +221,8 @@ impl Rig {
 
     fn outs(&self) -> Vec<Out> {
         vec![
-            Out::Buffer { buffer: self.buffer.clone(), offset: 0, len: u64::from(THREADS) * 4, root: true },
-            Out::Texture { texture: self.texture.clone(), subs: smallvec::smallvec![1], layout: LAYOUT_UNORDERED_ACCESS },
+            Out::Buffer { buffer: self.buffer.clone(), offset: 0, len: u64::from(THREADS) * 4, root: true, readback: false },
+            Out::Texture { texture: self.texture.clone(), subs: smallvec::smallvec![1], layout: LAYOUT_UNORDERED_ACCESS, readback: false },
         ]
     }
 
@@ -536,9 +536,9 @@ impl DrawRig {
     }
 
     fn outs(&self) -> Vec<Out> {
-        let mut outs = vec![Out::Buffer { buffer: self.uav.clone(), offset: 0, len: u64::from(PX_SIDE * PX_SIDE) * 4, root: true }];
+        let mut outs = vec![Out::Buffer { buffer: self.uav.clone(), offset: 0, len: u64::from(PX_SIDE * PX_SIDE) * 4, root: true, readback: false }];
         for t in &self.targets {
-            outs.push(Out::Texture { texture: t.clone(), subs: smallvec::smallvec![0], layout: LAYOUT_RENDER_TARGET });
+            outs.push(Out::Texture { texture: t.clone(), subs: smallvec::smallvec![0], layout: LAYOUT_RENDER_TARGET, readback: false });
         }
         outs
     }

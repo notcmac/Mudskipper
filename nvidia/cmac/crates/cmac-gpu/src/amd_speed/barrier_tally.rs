@@ -46,6 +46,8 @@ pub mod close_fail;
 pub mod shards;
 pub mod terminal_keep;
 pub mod twin_batch;
+/// np-n1risk: which sync bits kept a twin global COMMON (counts only).
+pub mod twin_blocked;
 pub mod twin_narrow;
 
 use super::w0::{self, Counter};

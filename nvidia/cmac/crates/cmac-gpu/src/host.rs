@@ -3980,6 +3980,16 @@ pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
 }
 
+/// Whether the failure being reported is a lost card (the device removed), set by [`end_run`]
+/// before it calls the report (risk-3: `crate::amd_speed::soak` tells a lost card from any other
+/// host failure).
+static CARD_REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host GPU failure being reported is a lost card ([`CARD_REMOVED`]).
+pub(crate) fn card_removed() -> bool {
+    CARD_REMOVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the runtime prints with the diagnostics report, after the GPU side's
 /// lines (`cmac-hle`: the storage module's counts, the settings
 /// manager's update), in the order they were added.
@@ -4273,6 +4283,9 @@ fn fail_with(code: windows::core::HRESULT, text: String, runs: Option<&[&HostLis
 /// Says `text` with the debug layer's first error and ends the process ([`fail`]); `removed`: the
 /// card is lost.
 fn end_run(host: Option<&Host>, mut text: String, removed: bool) -> ! {
+    if removed {
+        CARD_REMOVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(host) = host {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
@@ -5533,6 +5546,11 @@ fn create() -> windows::core::Result<Host> {
             if let Some(cause) = cause {
                 tracing::warn!("D3D12 debug layer: not available (CMAC_D3D12_DEBUG): {}", cause.advice());
             }
+            // (risk-7: what the layer did, for a validation flight's verdict; a store.)
+            crate::amd_speed::validate::note_layer(match (code, cause) {
+                (None, _) => crate::amd_speed::validate::Layer::On,
+                (Some(_), c) => crate::amd_speed::validate::Layer::NotAvailable(c.map(crate::debuglayer::Missing::word)),
+            });
             if mudskipper_blackbox::running() {
                 mudskipper_blackbox::set_meta(
                     "d3d12.debug_layer",
@@ -5561,6 +5579,8 @@ fn create() -> windows::core::Result<Host> {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
                     d1.SetEnableGPUBasedValidation(true);
                     tracing::info!("D3D12 debug layer: GPU-based validation on (CMAC_D3D12_GBV)");
+                    // (risk-7: for a validation flight's verdict; a store.)
+                    crate::amd_speed::validate::note_gbv(true);
                 } else {
                     tracing::warn!(
                         "D3D12 debug layer: GPU-based validation not available (CMAC_D3D12_GBV)"
@@ -5638,6 +5658,11 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        // (risk-7: a layer with no info queue has no message read, so it is no layer for a
+        // validation flight's verdict; a store.)
+        if debug {
+            crate::amd_speed::validate::note_queue(messages.is_some());
+        }
         // With Streamline's frame generation the direct queue is made through
         // its device proxy (the native queue behind it is ours to submit on).
         let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
@@ -17805,6 +17830,14 @@ impl Host {
                     };
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
+                        // (risk-3, `CMAC_AMD_SOAK` (AMD): with no marker texts (`hw`), the stopped
+                        // list's pipelines are the nearest names of what it ran; off, as before.)
+                        if markers.is_empty()
+                            && crate::amd_speed::soak::on()
+                            && let Some(r) = run
+                        {
+                            text.push_str(&format!(", the stopped list's pipelines {:?}", r.pipeline_names()));
+                        }
                     } else if let Some(r) = run {
                         let pipelines = r.pipeline_names();
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
@@ -17839,6 +17872,10 @@ impl Host {
                     let text = String::from_utf8_lossy(text);
                     let text = text.trim_end_matches('\0');
                     tracing::warn!(id = m.ID.0, severity = m.Severity.0, "D3D12 debug layer: {text}");
+                    // (risk-7, `CMAC_AMD_VALIDATE` (AMD): counted by severity for the items' verdicts.)
+                    if crate::amd_speed::validate::on() {
+                        crate::amd_speed::validate::message(m.Severity.0, m.ID.0);
+                    }
                     if m.Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 && first_error.is_none() {
                         first_error = Some(text.to_owned());
                     }

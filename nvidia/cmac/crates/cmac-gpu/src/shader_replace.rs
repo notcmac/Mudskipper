@@ -986,6 +986,14 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     if zero { file.zero.as_deref() } else { Some(file) }
 }
 
+/// A replacement was handed out for use (`apply`, `without_translation`; never a lookup): risk-3,
+/// `CMAC_AMD_SOAK` (AMD), the last one for a lost card's note. Off, one load.
+fn handed_out(hash: &str, stage: &str) {
+    if crate::amd_speed::soak::on() {
+        crate::amd_speed::soak::replacement(hash, stage);
+    }
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the
 /// compute replacements vodka wrote itself (no translation's decompile), which this tree takes on its
 /// view_heap_layout.hlsli. Seven run `[WaveSize(32)]` groups sized for one NVIDIA wave and all eight
@@ -4424,6 +4432,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     // (nor are the translation's meetings its)
     host.lds_meetings = [0; 2];
     REPLACED.fetch_add(1, Relaxed);
+    handed_out(hash, stage);
     if file.heap {
         let mut heap = HEAP.lock().unwrap_or_else(|e| e.into_inner());
         let hash = ReplacementHash::parse(hash).expect("entry validated the replacement hash");
@@ -4582,6 +4591,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
     }
     host.user_data.sort_by_key(|u| u.index);
     WITHOUT.fetch_add(1, Relaxed);
+    handed_out(hash, stage);
     tracing::debug!(
         hash,
         stage,

@@ -1313,7 +1313,11 @@ impl Read {
                     narrowed += 1;
                     continue;
                 }
-                skipped += u32::from(self.narrow && is_twin && crate::amd_speed::barrier_tally::twin_narrow::outside(g.sync));
+                if self.narrow && is_twin && crate::amd_speed::barrier_tally::twin_narrow::outside(g.sync) {
+                    skipped += 1;
+                    // (np-n1risk: the pattern that blocked it, before the access becomes COMMON.)
+                    crate::amd_speed::barrier_tally::twin_blocked::global(g.sync, g.access);
+                }
                 g.access = [ACCESS_COMMON, ACCESS_COMMON];
                 self.any_access += 1;
                 twin += u32::from(self.count && is_twin);
@@ -1434,6 +1438,11 @@ impl Read {
             // The twin has its own transitions around the generated copy. A
             // global barrier cannot express a depth-to-colour layout change.
             let at_global = self.kept.len();
+            // (np-n1risk, `CMAC_AMD_TWIN_GLOBAL_NARROW` (AMD) only: an entry whose sync is outside the
+            // allow list, counted by pattern with its layouts.)
+            if self.narrow && crate::amd_speed::barrier_tally::twin_narrow::outside(r.sync) {
+                crate::amd_speed::barrier_tally::twin_blocked::entry(r.sync, r.access, r.layout);
+            }
             self.take(Global { sync: r.sync, access: r.access });
             if (self.count || self.narrow) && self.kept.len() > at_global {
                 self.kept_twin[at_global] = true;

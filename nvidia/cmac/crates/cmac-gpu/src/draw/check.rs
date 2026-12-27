@@ -158,12 +158,15 @@ impl State {
         let mut ranges: Vec<Range> = Vec::new();
         let mut buffers: Vec<(usize, ID3D12Resource)> = Vec::new();
         let mut outs: SmallVec<[Out; MOST_OUTS]> = SmallVec::new();
+        // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): which outputs the title's CPU reads; off, none.)
+        let readbacks = crate::amd_speed::readback::on();
         // A range of a buffer's host copy, by its host resource.
         let mut add = |shadow: &crate::shadow::Shadow, start: u64, len: u64, root: bool| {
+            let readback = readbacks && shadow.is_readback();
             // SAFETY: a live buffer.
             let size = unsafe { shadow.buffer.GetDesc() }.Width;
             let key = shadow.buffer.as_raw() as usize;
-            ranges.push(Range { key, start, end: start.saturating_add(len).min(size), size, root });
+            ranges.push(Range { key, start, end: start.saturating_add(len).min(size), size, root, readback });
             if !buffers.iter().any(|(k, _)| *k == key) {
                 buffers.push((key, shadow.buffer.clone()));
             }
@@ -211,7 +214,8 @@ impl State {
                             if !crate::barriers::holds(layout, crate::barriers::ACCESS_UNORDERED_ACCESS) || layouts.any(|l| l != Some(layout)) {
                                 return Err(Unchecked::Layout);
                             }
-                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
+                            let readback = readbacks && crate::copyback::buffers::kept_for(*r);
+                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout, readback });
                         }
                         View::Unordered(..) | View::Placed(true, ..) => {
                             if let View::Placed(true, resource, _) = &view
@@ -254,7 +258,7 @@ impl State {
         }
         for r in record::joined(ranges) {
             let Some((_, buffer)) = buffers.iter().find(|(k, _)| *k == r.key) else { continue };
-            outs.push(Out::Buffer { buffer: buffer.clone(), offset: r.start, len: r.end - r.start, root: r.root });
+            outs.push(Out::Buffer { buffer: buffer.clone(), offset: r.start, len: r.end - r.start, root: r.root, readback: r.readback });
         }
         Ok(outs)
     }
@@ -275,6 +279,10 @@ impl State {
     ) -> Option<Begun> {
         let refuse = |why: Unchecked| {
             tc::refused(why);
+            // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the refusal by program; off, one load.)
+            if crate::amd_speed::readback::on() {
+                crate::amd_speed::readback::refused(ask.program, why.words());
+            }
             None
         };
         if variant_root.as_raw() != p.root.as_raw() {
@@ -368,7 +376,9 @@ impl State {
             if !target_layout_ok(layout) || layouts.any(|l| l != Some(layout)) {
                 return Err(DrawRefusedWhy::Check(Unchecked::Layout));
             }
-            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
+            // (A render target the CPU reads back, risk-2: off, false.)
+            let readback = crate::amd_speed::readback::on() && crate::copyback::buffers::kept_for(record.resource as usize);
+            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout, readback });
         }
         Ok(outs)
     }
@@ -510,6 +520,12 @@ impl State {
         }
         moved += BEGUN_MOVED.with(std::cell::Cell::take);
         let buffers = outs.iter().enumerate().filter(|(_, o)| o.is_buffer()).fold(0u8, |m, (i, _)| m | 1 << i);
+        let readback = crate::amd_speed::readback::mask(outs.iter().map(Out::is_readback));
+        // (risk-2: a texture the CPU reads among the outputs makes the program a read-back writer;
+        // the one place a texture write is seen (`readback`'s limit). Off: `readback` is 0.)
+        if readback & !buffers != 0 {
+            crate::amd_speed::readback::wrote_texture(ask.program);
+        }
         tc::begun(
             tc::Pending {
                 seq,
@@ -523,6 +539,7 @@ impl State {
                 indirect: draw == Some(true),
                 plan,
                 buffers,
+                readback,
                 fence: None,
             },
             moved,

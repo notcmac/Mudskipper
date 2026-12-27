@@ -469,10 +469,15 @@ fn call(what: &'static str, name: &str) -> Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        CALLS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|c| (c.0, c.3) != (self.0, self.1));
+        let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        // (risk-3, `CMAC_AMD_SOAK` (AMD): the last creation that ended, for a lost card's note; off,
+        // one load.)
+        if crate::amd_speed::soak::on()
+            && let Some(c) = calls.iter().find(|c| (c.0, c.3) == (self.0, self.1))
+        {
+            crate::amd_speed::soak::made(c.1, &c.2);
+        }
+        calls.retain(|c| (c.0, c.3) != (self.0, self.1));
     }
 }
 

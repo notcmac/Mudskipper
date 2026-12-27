@@ -59,14 +59,21 @@ pub(crate) enum Out {
     /// `len` bytes of `buffer` from `offset` (a title buffer's host copy). `root`: reached through a
     /// root view (bound to the end of the title's buffer), else through a table entry: event 878
     /// splits `TooBig` by it.
-    Buffer { buffer: ID3D12Resource, offset: u64, len: u64, root: bool },
+    /// `readback`: the title's CPU reads it (risk-2; false unless `CMAC_AMD_READBACK_WRITERS`).
+    Buffer { buffer: ID3D12Resource, offset: u64, len: u64, root: bool, readback: bool },
     /// Subresources `subs` of a host texture, in enhanced-barrier layout `layout` now.
-    Texture { texture: ID3D12Resource, subs: SmallVec<[u32; 4]>, layout: u32 },
+    /// `readback` as for a buffer.
+    Texture { texture: ID3D12Resource, subs: SmallVec<[u32; 4]>, layout: u32, readback: bool },
 }
 
 impl Out {
     pub(crate) fn is_buffer(&self) -> bool {
         matches!(self, Out::Buffer { .. })
+    }
+
+    /// Whether the title's CPU reads it (risk-2).
+    pub(crate) fn is_readback(&self) -> bool {
+        matches!(self, Out::Buffer { readback: true, .. } | Out::Texture { readback: true, .. })
     }
 }
 
@@ -78,6 +85,8 @@ pub(crate) struct Range {
     pub(crate) end: u64,
     pub(crate) size: u64,
     pub(crate) root: bool,
+    /// Of a readback object's copy (risk-2): joined ranges keep it.
+    pub(crate) readback: bool,
 }
 
 /// Buffer ranges widened to [`BUFFER_ALIGN`] bounds (never past the buffer's end) and joined
@@ -94,6 +103,7 @@ pub(crate) fn joined(mut ranges: Vec<Range>) -> Vec<Range> {
             Some(last) if last.key == r.key && r.start <= last.end => {
                 last.end = last.end.max(r.end);
                 last.root |= r.root;
+                last.readback |= r.readback;
             }
             _ => out.push(r),
         }
@@ -564,7 +574,7 @@ impl Shadow<'_> {
         let mut there = Vec::new();
         let mut back = Vec::new();
         for out in self.outs {
-            if let Out::Texture { texture, subs, layout } = out {
+            if let Out::Texture { texture, subs, layout, .. } = out {
                 if barriers::holds(*layout, access) {
                     continue;
                 }
@@ -796,7 +806,7 @@ mod tests {
     use super::*;
 
     fn r(key: usize, start: u64, end: u64, size: u64, root: bool) -> Range {
-        Range { key, start, end, size, root }
+        Range { key, start, end, size, root, readback: false }
     }
 
     /// Design-b3 §11, test 5: widened to 256, joined where they meet, never split.
