@@ -816,7 +816,8 @@ pub mod reserved_events {
     /// 714 pieces-host, 715-719 and 737 mips, 738 shader-replace's p05-s3 twin, 939 the frame heap
     /// start-up guard (2026-12-26), 739 twin-frame p04-s3's slots (2026-12-27), 758 mips' kept
     /// ceiling live by the card's room (np-keptlive, 2026-12-27), 759 the host lists that did not
-    /// close (np-narrow, 2026-12-27); 933-938 are still free.
+    /// close (np-narrow, 2026-12-27), 933 and 938 the next plan's translator overhaul (np-n1harness,
+    /// scale-7, 2026-12-27); 934-937 are still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -5410,6 +5411,20 @@ event_kinds! {
     /// rewrite (bit 11: its writer and a stripe held); the size asked in bytes,
     /// µs waited, `pack_u32x2(thread id, frame)`, the caller's offset in the title (0 not found).
     FrameheapUninitWait = 939, "amd.frameheap_uninit_wait", ["size", "us_waited", "thread_frame", "caller"];
+    /// Speed plan registry spare 938 for the next plan's translator overhaul (scale-7/scale-8,
+    /// `CMAC_AMD_OVERHAUL`, AMD only, nothing armed by default): once at the host's start when the
+    /// overhaul arms a program. `aux` the rollout rung (bits 0-3: 1 one program named, 2 a list
+    /// named (rungs 2-3), 4 the AMD default table), bit 4 an RDNA 3 card; the programs armed, the
+    /// list's digest (the first 8 bytes of BLAKE3 over the sorted hashes, little-endian), the first
+    /// program armed, the words of the switch not read.
+    AmdOverhaulArmed = 938, "amd.overhaul_armed", ["programs", "list_digest", "first", "unread"];
+    /// Speed plan registry spare 933 for the next plan's translator overhaul (scale-7): the driver
+    /// refused a pipeline made with an armed program's overhauled form, and the program was sent
+    /// back to stock for the rest of the run (its next translation stock, under the stock key).
+    /// One per program: `aux` where it was refused (1 root signature, 2 compute pipeline, 3 mesh
+    /// pipeline, 4 graphics pipeline); the program, the programs fallen back so far, the programs
+    /// armed at the start, the HRESULT (0 none known).
+    AmdOverhaulFallback = 933, "amd.overhaul_fallback", ["program", "fallen_back", "armed", "hresult"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -5618,7 +5633,7 @@ mod tests {
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
             assert!(!k.fields()[0].is_empty(), "{k:?}");
         }
-        for code in [714, 715, 716, 717, 718, 719, 737, 738, 739, 758, 759, 939] {
+        for code in [714, 715, 716, 717, 718, 719, 737, 738, 739, 758, 759, 933, 938, 939] {
             assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
             assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
         }
@@ -5630,7 +5645,12 @@ mod tests {
         assert_eq!(EventKind::MipsKeptLive.name(), "amd.kept_mips_live");
         assert_eq!(EventKind::from_code(759), Some(EventKind::ListsNotClosed));
         assert_eq!(EventKind::ListsNotClosed.name(), "lists_not_closed");
-        for code in [933, 938] {
+        // (933 and 938: the next plan's translator overhaul, np-n1harness, 2026-12-27.)
+        assert_eq!(EventKind::from_code(933), Some(EventKind::AmdOverhaulFallback));
+        assert_eq!(EventKind::AmdOverhaulFallback.name(), "amd.overhaul_fallback");
+        assert_eq!(EventKind::from_code(938), Some(EventKind::AmdOverhaulArmed));
+        assert_eq!(EventKind::AmdOverhaulArmed.name(), "amd.overhaul_armed");
+        for code in [934, 935, 936, 937] {
             assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
         }
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));

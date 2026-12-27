@@ -209,6 +209,12 @@ enum Command {
         /// row per program, and `cmac load-compare` judges a pass's report against the base's.
         #[arg(long, value_name = "FILE")]
         load_report: Option<PathBuf>,
+        /// With `--pipelines`: a row to FILE as each host pipeline starts and ends (2026-12-27, the
+        /// next plan's scale-5, the driver compile sweep): `start`, then `made` or `refused` with
+        /// the milliseconds and the error, flushed at once, so a hang leaves its program as a start
+        /// with no end.
+        #[arg(long, value_name = "FILE", requires = "pipelines")]
+        pipeline_report: Option<PathBuf>,
     },
     /// Judge an overhaul pass's load report against the base's (2026-12-27, the next plan's
     /// lows-4): translate wall time at most 1.1x, the base's top-10 ISA programs' RGA compile
@@ -492,6 +498,7 @@ fn main() -> Result<()> {
             host,
             save,
             load_report,
+            pipeline_report,
         } => {
             // (lows-4, 2026-12-27: the translate wall time from the command's start, host facts and
             // the replacement folder's reading included, as a load would have them)
@@ -523,6 +530,9 @@ fn main() -> Result<()> {
             // (2026-12-27 review: the options that change the translate time, for load-compare)
             let flags = load_report::flags_words(host.map(|h| h.offline().words()), save.is_some(), pipelines, validate, list);
             let form = host.zip(amd).map(|(h, facts)| translate::Form { host: h.offline(), facts, save });
+            if let Some(path) = &pipeline_report {
+                translate::pipeline_report(path)?;
+            }
             let made = translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get), form)?;
             load_report::after_translate(started.elapsed(), made.containers, made.workers, &flags, load_report.as_deref())
         }
@@ -1056,6 +1066,15 @@ fn translate_takes_a_load_report_and_load_compare_takes_two() {
         _ => panic!("not load-compare"),
     }
     assert!(Cli::try_parse_from(["cmac", "load-compare", "a.tsv"]).is_err());
+    // (2026-12-27, scale-5: `--pipeline-report` needs `--pipelines`.)
+    match Cli::try_parse_from(["cmac", "translate", "--pipelines", "--pipeline-report", "p.tsv"]).map(|c| c.command) {
+        Ok(Command::Translate { pipeline_report, pipelines, .. }) => assert_eq!((pipeline_report, pipelines), (Some(PathBuf::from("p.tsv")), true)),
+        _ => panic!("not translate"),
+    }
+    assert_eq!(
+        Cli::try_parse_from(["cmac", "translate", "--pipeline-report", "p.tsv"]).err().map(|e| e.kind()),
+        Some(clap::error::ErrorKind::MissingRequiredArgument)
+    );
 }
 
 /// Paths given on the command line, or the game directory (`CMAC_GAME_DIR`).

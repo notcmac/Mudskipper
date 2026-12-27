@@ -177,6 +177,8 @@ struct Checks<'a> {
     host: Option<&'a (Host, emit::HostShader)>,
     /// `--save`'s folder (with `--host`; 2026-12-25).
     save: Option<&'a Path>,
+    /// The container being translated, by the hash a run's log names it (`--pipeline-report`'s rows).
+    hash: String,
 }
 
 /// `cmac translate --host amd-*` (2026-12-25, the cut plan's X4a) or `--host nvidia`
@@ -417,6 +419,7 @@ pub fn run(
                         .flatten(),
                     host: device.or(own.as_ref()),
                     save,
+                    hash: String::new(),
                 };
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     translate(job, entry.path(), &seen, &mut t, &mut checks);
@@ -762,6 +765,7 @@ fn translate(
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
     let _zone = cmac_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
+    checks.hash.clone_from(&hash);
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
@@ -1085,12 +1089,20 @@ fn check(
     }
     // (A borrowed device now: vodka 9ce1d88, PR #153; 2026-12-10.)
     if let Some((h, stub_ps)) = checks.host {
+        // (2026-12-27, the next plan's scale-5: a row before the driver compiles, so a hang names
+        // its program, and a row after, with the time and the outcome.)
+        let stage = format!("{:?}", shader.stage);
+        report_pipeline(&PipelineRow::Start { hash: &checks.hash, stage: &stage });
+        let started = std::time::Instant::now();
         let made = match shader.stage {
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
             _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
         };
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let error = made.as_ref().err().map(ToString::to_string);
+        report_pipeline(&PipelineRow::End { hash: &checks.hash, stage: &stage, ms, error: error.as_deref() });
         match made {
             Ok(()) => {
                 *counter(t, shader.stage, 3) += 1;
@@ -1138,6 +1150,67 @@ fn check(
             t.fail(format!("validator: {first}"), label);
         }
     }
+}
+
+/// `--pipeline-report FILE` (2026-12-27, the next plan's scale-5, the driver compile sweep G6):
+/// one tab-separated row as each host pipeline starts and one as it ends, flushed at once, so a
+/// driver that hangs or ends the process leaves the program it was compiling as a start with no
+/// end. The file starts with [`PIPELINE_REPORT_HEAD`]. Asked before [`run`].
+static PIPELINE_REPORT: std::sync::OnceLock<Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
+/// The pipeline report's first line.
+pub const PIPELINE_REPORT_HEAD: &str = "# cmac pipeline report 1: start|made|refused, hash, stage, ms, error";
+
+/// Opens `--pipeline-report`'s file (written anew) for this run's rows.
+pub fn pipeline_report(path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    writeln!(file, "{PIPELINE_REPORT_HEAD}")?;
+    let _ = PIPELINE_REPORT.set(Mutex::new(file));
+    Ok(())
+}
+
+/// A row of the pipeline report.
+#[derive(Debug, PartialEq)]
+enum PipelineRow<'a> {
+    Start { hash: &'a str, stage: &'a str },
+    End { hash: &'a str, stage: &'a str, ms: f64, error: Option<&'a str> },
+}
+
+impl PipelineRow<'_> {
+    /// The row's line (pure): tabs and line ends in an error become spaces.
+    fn line(&self) -> String {
+        match self {
+            Self::Start { hash, stage } => format!("start\t{hash}\t{stage}"),
+            Self::End { hash, stage, ms, error: None } => format!("made\t{hash}\t{stage}\t{ms:.1}"),
+            Self::End { hash, stage, ms, error: Some(e) } => {
+                let e: String = e.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                format!("refused\t{hash}\t{stage}\t{ms:.1}\t{}", e.trim())
+            }
+        }
+    }
+}
+
+/// Writes `row` to the pipeline report, if one was asked for, and flushes it.
+fn report_pipeline(row: &PipelineRow) {
+    use std::io::Write;
+    if let Some(file) = PIPELINE_REPORT.get() {
+        let mut file = lock(file);
+        let _ = writeln!(file, "{}", row.line());
+        let _ = file.flush();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pipeline_rows_line_names_the_program_and_its_outcome() {
+    let start = PipelineRow::Start { hash: "39f0e9aeb156a61c", stage: "Cs" };
+    assert_eq!(start.line(), "start\t39f0e9aeb156a61c\tCs");
+    let made = PipelineRow::End { hash: "39f0e9aeb156a61c", stage: "Cs", ms: 70012.04, error: None };
+    assert_eq!(made.line(), "made\t39f0e9aeb156a61c\tCs\t70012.0");
+    let refused = PipelineRow::End { hash: "5ad3a82b1c3cc63a", stage: "Ps", ms: 3.0, error: Some("0x80070057\tbad\r\nargs ") };
+    let line = refused.line();
+    assert_eq!(line.split('\t').collect::<Vec<_>>(), ["refused", "5ad3a82b1c3cc63a", "Ps", "3.0", "0x80070057 bad  args"]);
 }
 
 /// Emission counts of `stage`'s kind: 0 programs, 1 emitted, 2 validated,

@@ -10,7 +10,10 @@
 //!   (`amd.core_meter_verdict`; info: it measures, it changes nothing);
 //! - the start-up guard's waits for a title frame heap not set up yet (`amd.frameheap_uninit_wait`,
 //!   spare 939, AMD only): info when every wait was served, a warning when one went to the title's
-//!   own path (no room, or not set up within 2 s).
+//!   own path (no room, or not set up within 2 s);
+//! - the next plan's translator overhaul (`amd.overhaul_armed` 938, `amd.overhaul_fallback` 933,
+//!   2026-12-27): info with the rung and the programs armed, a warning naming each program the
+//!   driver refused and that fell back to stock.
 //!
 //! Nothing recorded (every switch off, any other card): no verdict.
 
@@ -156,6 +159,8 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         v.key = "speed:speed_plan:frameheap_wait".into();
         out.push(v);
     }
+    // The next plan's translator overhaul (spares 938 and 933, scale-7/scale-8).
+    out.extend(overhaul(view));
     // sc-everything-14: the core meter's verdict.
     if let Some(e) = view.events_of(EventKind::RegistryCoreMeterVerdict).last() {
         let mut v = Verdict::new(
@@ -173,6 +178,49 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         out.push(v);
     }
     out
+}
+
+/// The overhaul's report line and detector (the next plan's scale-7, 2026-12-27): info "overhaul:
+/// rung R, armed N, fell back F" from `amd.overhaul_armed` (938); a warning when a program fell
+/// back to stock after a driver refusal (`amd.overhaul_fallback`, 933), naming the programs, so
+/// the run is marked and the program leaves the rollout list.
+fn overhaul(view: &View<'_>) -> Vec<Verdict> {
+    let armed = view.events_of(EventKind::AmdOverhaulArmed).last();
+    let fell: Vec<&EventRec> = view.events_of(EventKind::AmdOverhaulFallback).collect();
+    let Some(edge) = armed.or_else(|| fell.first().copied()) else { return Vec::new() };
+    let last = fell.last().copied().unwrap_or(edge);
+    let rung = armed.map_or(0, |a| a.aux & 0xf);
+    let programs = armed.map_or_else(|| fell.first().map_or(0, |e| e.p[2]), |a| a.p[0]);
+    let site = |aux: u16| match aux & 0x7 {
+        1 => "root signature",
+        2 => "compute pipeline",
+        3 => "mesh pipeline",
+        4 => "graphics pipeline",
+        _ => "pipeline",
+    };
+    let severity = if fell.is_empty() { Severity::Info } else { Severity::Warning };
+    let mut v = Verdict::new(
+        severity,
+        format!("overhaul: rung {rung}, armed {programs}, fell back {}", fell.len()),
+    );
+    v.what = if fell.is_empty() {
+        format!("{programs} programs armed by CMAC_AMD_OVERHAUL; no pipeline refused")
+    } else {
+        let named: Vec<String> = fell.iter().take(8).map(|e| format!("{:016x} ({})", e.p[0], site(e.aux))).collect();
+        format!("the driver refused pipelines of {} armed programs, sent back to stock: {}", fell.len(), named.join(", "))
+    };
+    v.cause = "the next plan's translator overhaul (CMAC_AMD_OVERHAUL, AMD only): an armed program runs its \
+               overhauled translation; a refused one runs stock for the rest of the run"
+        .into();
+    v.confidence = 1.0;
+    v.frames = (u64::from(edge.frame), u64::from(last.frame));
+    v.us = (edge.us, last.us);
+    v.events = armed.into_iter().chain(fell.iter().copied()).map(|e| e.id).take(9).collect();
+    if !fell.is_empty() {
+        v.next.push("take the programs that fell back off the rollout list; G6 (translate --pipelines) on them".into());
+    }
+    v.key = if fell.is_empty() { "speed:speed_plan:overhaul" } else { "speed:speed_plan:overhaul_fallback" }.into();
+    vec![v]
 }
 
 #[cfg(test)]
@@ -274,5 +322,28 @@ mod tests {
         let w = v.iter().find(|v| v.key == "speed:speed_plan:frameheap_wait").unwrap();
         assert_eq!(w.severity, Severity::Info);
         assert!(w.what.contains("1 set up and served by the title"), "{}", w.what);
+    }
+
+    /// Scale-7: the overhaul's line is info while nothing fell back, a warning naming each
+    /// program that did; nothing armed and nothing refused says nothing.
+    #[test]
+    fn the_overhaul_line_warns_on_a_fallback() {
+        assert!(overhaul(&View { frames: &[], events: &[], history: &[], source: Source::None, online: false }).is_empty());
+        let armed = [rec(1, EventKind::AmdOverhaulArmed, 2 | 1 << 4, [3, 0xabc, 0x39f0_e9ae_b156_a61c, 0])];
+        let v = run(&armed);
+        let o = v.iter().find(|v| v.key == "speed:speed_plan:overhaul").expect("the overhaul's line");
+        assert_eq!((o.severity, o.events.as_slice(), o.next.len()), (Severity::Info, &[1][..], 0));
+        let fell = [
+            armed[0],
+            rec(2, EventKind::AmdOverhaulFallback, 2, [0x39f0_e9ae_b156_a61c, 1, 3, 0x8007_0057]),
+            rec(3, EventKind::AmdOverhaulFallback, 4, [0x59b1_ba49_4f18_c894, 2, 3, 0]),
+        ];
+        let v = run(&fell);
+        assert!(v.iter().all(|v| v.key != "speed:speed_plan:overhaul"));
+        let w = v.iter().find(|v| v.key == "speed:speed_plan:overhaul_fallback").expect("the warning");
+        assert_eq!((w.severity, w.events.as_slice(), w.frames, w.next.len()), (Severity::Warning, &[1, 2, 3][..], (1, 3), 1));
+        // A fallback without the start's event (the black box started later) still warns.
+        let w = run(&fell[1..]).into_iter().find(|v| v.key == "speed:speed_plan:overhaul_fallback").expect("still warned");
+        assert_eq!((w.severity, w.events.as_slice()), (Severity::Warning, &[2, 3][..]));
     }
 }

@@ -1,7 +1,7 @@
 //! 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 pipeline/host.rs
 //! (GPL-3.0-or-later). A mesh above the hardware output limit needs the
 //! specific pixel consumer. Keep both variants private to this creation.
-use super::{Arc, D3D12_SHADER_VISIBILITY, Shader, Translated, stage_translation};
+use super::{Arc, D3D12_SHADER_VISIBILITY, Shader, Translated};
 use cmac_shader::emit;
 
 pub(super) struct Pair {
@@ -23,7 +23,9 @@ pub(super) fn pair(
     stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
     cached: &[u8],
     pixel: Option<&[u8]>,
-    fallback: bool,
+    // (Each stage's translation as the pipeline is laid out for it, its form taken once: the
+    // next plan's scale-7 review fix, 2026-12-27; was each read again with `fallback`.)
+    chosen: &[&Translated],
 ) -> Option<Pair> {
     let &(mesh, _, false) = stages.first()? else { return None };
     // 2026-12-16. Check the already resident output layout *before* opening
@@ -31,7 +33,7 @@ pub(super) fn pair(
     if !matches!(emit::mesh_within_limit(cached), Ok(false)) {
         return None;
     }
-    let ms = stage_translation(mesh, false, fallback)?;
+    let ms = *chosen.first()?;
     if ms.replaced || stages.len() != 1 + usize::from(pixel.is_some()) {
         return None;
     }
@@ -41,7 +43,7 @@ pub(super) fn pair(
             .ok_or("mesh did not link")?;
         let mesh = compatible(linked, ms)?;
         let pixel = if let Some(&(shader, _, quad)) = stages.get(1) {
-            let ps = stage_translation(shader, quad, fallback).ok_or("missing pixel translation")?;
+            let ps = *chosen.get(1).ok_or("missing pixel translation")?;
             if ps.replaced {
                 return Err("keeping replacement pixel shader".into());
             }

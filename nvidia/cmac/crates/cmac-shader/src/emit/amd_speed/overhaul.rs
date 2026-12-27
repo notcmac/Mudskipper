@@ -26,8 +26,17 @@
 //! that with nothing armed no key moves, on either maker.
 //!
 //! Black box: the first key of each armed program is told to `cmac-gpu` ([`set_note`],
-//! [`OverhaulNote`]), which logs "translator overhaul: ..." and keeps the meta `amd.overhaul`
-//! (no event code of its own in this round).
+//! [`OverhaulNote`]), which logs "translator overhaul: ..." and keeps the meta `amd.overhaul`.
+//!
+//! 2026-12-27 (the next plan's scale-7 and scale-8, wave N1):
+//! - The rollout rungs (`PLAN.md` 4c, [`Rung`]): rung 1 one program named, rungs 2-3 a list named
+//!   (in the value, or in a file the value names as `@<path>`: hashes separated as in the value or
+//!   by line ends, `#` starts a comment), rung 4 the AMD default table ([`DEFAULT_ARMED`], RDNA 3
+//!   alone unless asked). `cmac-gpu` says the rung in its start line, the meta and event 938.
+//! - The fallback ([`fall_back`]): a program the driver refused a pipeline for is disarmed for
+//!   the rest of the process, so its next translation is stock, under the stock key
+//!   (`cmac-gpu`'s `amd_speed::overhaul_fallback`, event 933). [`listed`] still says the setting
+//!   named it.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -68,19 +77,87 @@ fn hash_of(word: &str) -> Option<u64> {
 }
 
 /// [`SWITCH`]'s value (`None`: unset) as a [`Setting`], and the words it could not read (pure).
-/// A value with no program hash and an unread word arms nothing.
+/// A value with no program hash and an unread word arms nothing. Words are separated by commas,
+/// semicolons, spaces, tabs or line ends; `#` starts a comment to the end of its line.
 pub fn parse(value: Option<&str>) -> (Setting, Vec<String>) {
     let Some(value) = value else { return (Setting::Unset, Vec::new()) };
     if !super::value_on(Some(value)) {
         return (Setting::Off, Vec::new());
     }
-    let words: Vec<&str> = value.split([',', ';', ' ', '\t']).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = value
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .flat_map(|line| line.split([',', ';', ' ', '\t', '\r']))
+        .filter(|w| !w.is_empty())
+        .collect();
     let programs: Vec<u64> = words.iter().filter_map(|w| hash_of(w)).collect();
     let unread: Vec<String> = words.iter().filter(|w| hash_of(w).is_none()).map(|w| (*w).to_owned()).collect();
     match (programs.is_empty(), unread.as_slice()) {
         (false, _) => (Setting::Programs(programs), unread),
         (true, [one]) if ON_WORDS.contains(&one.to_ascii_lowercase().as_str()) => (Setting::Default, Vec::new()),
         (true, _) => (Setting::Off, unread),
+    }
+}
+
+/// [`parse`], where a value `@<path>` names a file of the list (scale-8's rungs 2-3, a list too
+/// long for the environment): `read` gives the file's text. A file that cannot be read, or that
+/// names no program, arms nothing; one not read says so as an unread word.
+pub fn parse_with(value: Option<&str>, read: impl FnOnce(&str) -> Result<String, String>) -> (Setting, Vec<String>) {
+    let Some(path) = value.map(str::trim).and_then(|v| v.strip_prefix('@')) else { return parse(value) };
+    match read(path) {
+        Ok(text) => match parse(Some(&text)) {
+            // (An empty or all-comment file, or an on word in it: nothing armed, never the default list.)
+            (Setting::Programs(list), unread) => (Setting::Programs(list), unread),
+            (_, unread) => (Setting::Off, unread),
+        },
+        Err(why) => (Setting::Off, vec![format!("@{path} (not read: {why})")]),
+    }
+}
+
+/// The rollout rung a setting stands at on a host (`PLAN.md` 4c; scale-8), from the programs it
+/// arms there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rung {
+    /// Nothing armed: stock everywhere.
+    None,
+    /// Rung 1: one program named by hand.
+    One,
+    /// Rungs 2-3: a list named by hand (the hot programs past G3-G7, or every program of C past
+    /// G3-G6; the list's own file says which).
+    List,
+    /// Rung 4: the AMD default table ([`DEFAULT_ARMED`]).
+    Table,
+}
+
+impl Rung {
+    /// The rung of `setting` on a host that is AMD's (`amd`) and RDNA 3 (`rdna3`) or not (pure).
+    pub fn of(setting: &Setting, amd: bool, rdna3: bool) -> Self {
+        match (setting, armed_list(setting, amd, rdna3).len()) {
+            (_, 0) => Self::None,
+            (Setting::Programs(_), 1) => Self::One,
+            (Setting::Programs(_), _) => Self::List,
+            (Setting::Unset | Setting::Default | Setting::Off, _) => Self::Table,
+        }
+    }
+
+    /// The number in the start line, the meta and event 938's aux: 0, 1, 2 (rungs 2-3) or 4.
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::One => 1,
+            Self::List => 2,
+            Self::Table => 4,
+        }
+    }
+
+    /// Its words.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::None => "no rung (nothing armed)",
+            Self::One => "rung 1 (one program named)",
+            Self::List => "rungs 2-3 (a list named)",
+            Self::Table => "rung 4 (the AMD default table)",
+        }
     }
 }
 
@@ -155,11 +232,14 @@ pub(crate) fn test_setting<R>(setting: Setting, f: impl FnOnce() -> R) -> R {
 /// [`SWITCH`] as this process's environment sets it (read once) and the words it could not read.
 pub fn setting() -> &'static (Setting, Vec<String>) {
     static READ: OnceLock<(Setting, Vec<String>)> = OnceLock::new();
-    READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref()))
+    READ.get_or_init(|| {
+        parse_with(std::env::var(SWITCH).ok().as_deref(), |path| std::fs::read_to_string(path).map_err(|e| e.to_string()))
+    })
 }
 
-/// Whether `hash` is armed in this process: the setting, the host's maker and generation.
-pub fn armed(hash: u64) -> bool {
+/// Whether the setting names `hash` in this process (the setting, the host's maker and
+/// generation), whether or not it fell back since ([`fall_back`]).
+pub fn listed(hash: u64) -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_SETTING.with_borrow(|s| s.as_ref().map(|s| armed_for(s, super::host_amd(), super::host_rdna3(), hash))) {
         return on;
@@ -167,9 +247,53 @@ pub fn armed(hash: u64) -> bool {
     armed_for(&setting().0, super::host_amd(), super::host_rdna3(), hash)
 }
 
+/// Whether `hash` is armed in this process: [`listed`] and not fallen back ([`fall_back`]).
+pub fn armed(hash: u64) -> bool {
+    listed(hash) && !fell_back(hash)
+}
+
 /// The programs armed in this process (for the host's log line).
 pub fn armed_now() -> Vec<u64> {
     armed_list(&setting().0, super::host_amd(), super::host_rdna3()).to_vec()
+}
+
+/// The rung this process stands at (scale-8: the host's start line, meta and event 938).
+pub fn rung_now() -> Rung {
+    Rung::of(&setting().0, super::host_amd(), super::host_rdna3())
+}
+
+// ---- the fallback (scale-7) ----
+
+/// The programs the driver refused a pipeline for while armed: disarmed for good in this process.
+static FELL_BACK: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Whether [`FELL_BACK`] holds any (one load for the pipelines' every stage while none did).
+static ANY_FELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Scale-7 (2026-12-27): disarms `hash` for the rest of the process, so its next translation is
+/// stock under the stock key (`cmac-gpu` asks after the driver refused a pipeline made with the
+/// overhaul's form). True the first time for a [`listed`] program; false for one not listed (no
+/// overhaul to leave) or already fallen back.
+pub fn fall_back(hash: u64) -> bool {
+    if hash == 0 || !listed(hash) {
+        return false;
+    }
+    let mut gone = FELL_BACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if gone.contains(&hash) {
+        return false;
+    }
+    gone.push(hash);
+    ANY_FELL.store(true, Relaxed);
+    true
+}
+
+/// Whether `hash` fell back ([`fall_back`]) in this process.
+pub fn fell_back(hash: u64) -> bool {
+    hash != 0 && ANY_FELL.load(Relaxed) && FELL_BACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&hash)
+}
+
+/// The programs fallen back so far, in their order.
+pub fn fallen_back() -> Vec<u64> {
+    FELL_BACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 /// The overhaul's part of `hash`'s key in this process: `Some` only for an armed program.
@@ -344,6 +468,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Scale-8: a list from a file (`@<path>`), with line ends and comments; a file not read or
+    /// with no program arms nothing (never the default list).
+    #[test]
+    fn a_list_file_arms_its_programs_and_a_bad_one_nothing() {
+        let file = "# rung 2: hot programs past G3-G7\n39f0e9aeb156a61c\r\n0x59b1ba494f18c894 # 59b1\n\n";
+        assert_eq!(parse_with(Some("@list.txt"), |p| Ok(if p == "list.txt" { file.to_owned() } else { String::new() })), (Setting::Programs(vec![A, B]), vec![]));
+        assert_eq!(parse_with(Some(" @x "), |_| Ok("on\n".to_owned())).0, Setting::Off, "an on word in a file is no default list");
+        assert_eq!(parse_with(Some("@x"), |_| Ok("# nothing\n".to_owned())), (Setting::Off, vec![]));
+        let (setting, unread) = parse_with(Some("@gone.txt"), |_| Err("missing".to_owned()));
+        assert_eq!((setting, unread.len()), (Setting::Off, 1));
+        // Without `@`, the value itself (the reader is not asked).
+        assert_eq!(parse_with(Some("39f0e9aeb156a61c"), |_| panic!("no file")), (Setting::Programs(vec![A]), vec![]));
+        assert_eq!(parse_with(None, |_| panic!("no file")).0, Setting::Unset);
+        // Line ends and comments in the value too.
+        assert_eq!(parse(Some("39f0e9aeb156a61c\n59b1ba494f18c894 # two")), (Setting::Programs(vec![A, B]), vec![]));
+    }
+
+    /// Scale-8: the rung of each setting, by the programs it arms on the host.
+    #[test]
+    fn the_rung_follows_what_is_armed() {
+        let one = Setting::Programs(vec![A]);
+        let two = Setting::Programs(vec![A, B]);
+        assert_eq!(Rung::of(&one, true, false), Rung::One);
+        assert_eq!(Rung::of(&two, true, true), Rung::List);
+        assert_eq!(Rung::of(&two, false, true), Rung::None, "never off AMD");
+        for s in [Setting::Unset, Setting::Off, Setting::Default] {
+            // The default table is empty today: no rung 4 anywhere.
+            assert_eq!(Rung::of(&s, true, true), Rung::None, "{s:?}");
+        }
+        assert_eq!([Rung::None, Rung::One, Rung::List, Rung::Table].map(Rung::code), [0, 1, 2, 4]);
+    }
+
+    /// Scale-7: a fallen-back program is disarmed for good (stock key), the first call alone says
+    /// so, and a program not listed has nothing to fall back from.
+    #[test]
+    fn a_fallen_back_program_is_disarmed_and_keyed_as_stock() {
+        const C: u64 = 0x0fa1_1bac_0000_0001;
+        const D: u64 = 0x0fa1_1bac_0000_0002;
+        super::super::test_host(true, || {
+            super::super::test_rdna3(true, || {
+                test_setting(Setting::Programs(vec![C]), || {
+                    assert!(listed(C) && armed(C) && overhaul_key_for(C).is_some());
+                    assert!(!fall_back(D), "not listed: nothing to leave");
+                    assert!(fall_back(C));
+                    assert!(!fall_back(C), "once");
+                    assert!(listed(C) && fell_back(C) && !armed(C));
+                    assert_eq!(overhaul_key_for(C), None, "the stock key again");
+                    assert!(fallen_back().contains(&C) && !fallen_back().contains(&D));
+                });
+            })
+        });
+        super::super::test_host(false, || test_setting(Setting::Programs(vec![D]), || assert!(!fall_back(D), "NVIDIA: nothing armed")));
     }
 
     #[test]

@@ -3327,6 +3327,8 @@ pub(crate) fn log_removal_context() {
     tracing::error!("device removal: {}", removal_context());
     // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the cmac tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
     crate::tdr::note_removal();
+    // (2026-12-27, the next plan's scale-7: the overhaul's armed programs, named when any are.)
+    crate::amd_speed::overhaul_fallback::note_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
