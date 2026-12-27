@@ -6533,7 +6533,7 @@ impl State {
                 [0; PROMOTED_ROWS_WORDS]
             } else {
                 let _timed = promoted::times::part(promoted::times::CONSTANTS);
-                self.bind_promoted(list, compute, &stage.promoted_cbvs)
+                self.bind_promoted(list, compute, &stage.promoted_cbvs, &stage.shader.hash)
             };
             // 2026-12-22. Its tables whose lists it reads as root constant views, where LMB's
             // translator made the stage so (`CMAC_SHADER_TRANSLATOR=lmb081`): each at the list just

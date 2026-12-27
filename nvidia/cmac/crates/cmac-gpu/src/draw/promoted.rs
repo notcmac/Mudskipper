@@ -495,6 +495,15 @@ const RAW_PADDED_CARD: usize = 9;
 /// owner left. A share that grows with the session is the long-play fault's cause.
 const RAW_PAST_SET: usize = 10;
 
+/// 2026-12-27 (the review of the next plan's dk-2). A raw root view whose bytes could not be had
+/// ([`RAW_MISSED`]): it reads zeros where the unpromoted read reads the bytes through the list, so it
+/// is counted for `CMAC_AMD_ROOT_VIEWS` (nothing unless armed; the short ones are counted where they
+/// are found short). Returns `RAW_MISSED`.
+fn raw_missed(end: u64) -> usize {
+    crate::blackbox::root_views_past(0, 0, end as u32, 0);
+    RAW_MISSED
+}
+
 /// Adds a state's counts of such binds to the run's, and says the run's each time the binds
 /// pass a doubling from 2^16 on.
 fn tell_raws(counts: [u64; RAW_COUNTS]) {
@@ -999,6 +1008,15 @@ impl State {
         true
     }
 
+    /// 2026-12-27 (the review of dk-2). Whether the list the stage reads at this bind for the table
+    /// at root parameter `slot` names entry `entry`'s bytes by their place in the heap
+    /// (`cmac_shader::emit::BYTES_IN_HEAP`).
+    fn listed_by_place(&self, compute: bool, slot: u8, entry: u32) -> bool {
+        self.listed_words(compute, slot)
+            .and_then(|l| l.get(entry as usize))
+            .is_some_and(|&w| w & cmac_shader::emit::BYTES_IN_HEAP != 0)
+    }
+
     /// The words of the list the stage reads at this bind for the table at root parameter
     /// `slot`: the table's standing list, or the stage's own copy of it.
     fn listed_words(&self, compute: bool, slot: u8) -> Option<&[u32]> {
@@ -1051,10 +1069,12 @@ impl State {
         // what was.
         for run in tables.chunks(TABLE_VIEWS_AT_ONCE) {
             let mut words = [None::<u32>; TABLE_VIEWS_AT_ONCE];
+            // (2026-12-27, the review of dk-2: whether the view's table has a list at this bind.)
+            let mut placed = [true; TABLE_VIEWS_AT_ONCE];
             {
                 let mut at_hand = [(0u8, None::<&[u32]>); TABLE_LISTS_AT_HAND];
                 let mut held = 0;
-                for (&(slot, entry, ..), word) in run.iter().zip(&mut words) {
+                for ((&(slot, entry, ..), word), placed) in run.iter().zip(&mut words).zip(&mut placed) {
                     let listed = match at_hand[..held].iter().find(|l| l.0 == slot) {
                         Some(l) => l.1,
                         None => {
@@ -1066,18 +1086,21 @@ impl State {
                             listed
                         }
                     };
+                    *placed = listed.is_some();
                     *word = listed.and_then(|l| l.get(entry as usize)).copied();
                 }
             }
-            for (&(slot, entry, param, shift), word) in run.iter().zip(words) {
+            for ((&(slot, entry, param, shift), word), placed) in run.iter().zip(words).zip(placed) {
                 let mut view = match word {
                     Some(word) if word & cmac_shader::emit::BYTES_IN_HEAP == 0 => word & PACKED_SLOT_MASK,
                     _ => {
                         // 2026-12-27 (the next plan's dk-2): bytes named by their place in the heap,
-                        // which the list reads and the null view does not: counted for
-                        // `CMAC_AMD_ROOT_VIEWS` (an entry past its table reads the null view both ways).
-                        if word.is_some() {
-                            crate::blackbox::root_views_past(slot, entry, 0, 0);
+                        // which the list reads and the null view does not, and (the review of dk-2)
+                        // a table with no list at this bind, whose unpromoted read is not shown to be
+                        // the null view: counted for `CMAC_AMD_ROOT_VIEWS` (an entry past its placed
+                        // table reads the null view both ways).
+                        if let Some(why) = crate::blackbox::table_view_inexact(word, placed) {
+                            crate::blackbox::root_views_past(slot, entry, 0, why);
                         }
                         once!(slot, entry, "promoted bindings: a table view's list has no slot for it, it reads the null view");
                         counts[2] += 1;
@@ -1168,7 +1191,15 @@ impl State {
         for (&(slot, entry, param, end, place), &record) in srvs.iter().zip(records) {
             self.promoted_kept.raw_counts[RAW_ALL] += 1;
             let at = match viewed(record) {
-                None => Err(RAW_NULL),
+                None => {
+                    // 2026-12-27 (the review of dk-2): no view, where the list names bytes by their
+                    // place in the heap, which the unpromoted read reads: counted for
+                    // `CMAC_AMD_ROOT_VIEWS` (a record of nothing reads zeros both ways).
+                    if crate::blackbox::root_views_counting() && self.listed_by_place(compute, slot, entry) {
+                        crate::blackbox::root_views_past(slot, entry, end, 0);
+                    }
+                    Err(RAW_NULL)
+                }
                 Some(view) => self.promoted_srv(list, &view, u64::from(end)),
             };
             let gpu = match at {
@@ -1268,11 +1299,11 @@ impl State {
             return Ok(gpu);
         }
         let Some((copy, at, _)) = crate::descriptor::host::buffer_copy(view) else {
-            return Err(RAW_MISSED);
+            return Err(raw_missed(end));
         };
         let copy: &std::sync::Arc<crate::shadow::Shadow> = &copy;
         if at != address || copy.offset_in(address).is_none() {
-            return Err(RAW_MISSED);
+            return Err(raw_missed(end));
         }
         // 2026-12-22. The view, or its host copy, ends before the code's reads: its own bytes,
         // then zeros, as the title's view reads them. (Bound in its host copy, the code read on
@@ -1288,7 +1319,7 @@ impl State {
         let gpu = copy.gpu(address);
         // (The shift is in units of 4 bytes.)
         if gpu & 3 != 0 {
-            return Err(RAW_MISSED);
+            return Err(raw_missed(end));
         }
         copy.refresh(list, address, need, Ask::sized(Who::TableSrv, need));
         if !copy.uploaded() {
@@ -1386,6 +1417,7 @@ impl State {
         list: &HostList,
         compute: bool,
         promoted: &[(u8, u32, u32, u8, u32)],
+        program: &str,
     ) -> [u32; PROMOTED_ROWS_WORDS] {
         self.promoted_kept.scope(list);
         // (2026-12-22: the records first, then a replay, as in [`State::bind_promoted_srvs`].)
@@ -1394,7 +1426,7 @@ impl State {
         self.promoted_records(Some(list.id()), compute, promoted.iter().map(|p| (p.0, p.1)), &mut records);
         let words = match self.replay_cbvs(list, compute, promoted, &records) {
             Some(words) => words,
-            None => self.bind_cbvs_named(list, compute, promoted, &records),
+            None => self.bind_cbvs_named(list, compute, promoted, &records, program),
         };
         self.replay.records = records;
         words
@@ -1407,6 +1439,7 @@ impl State {
         compute: bool,
         promoted: &[CbvUse],
         records: &[Named],
+        program: &str,
     ) -> [u32; PROMOTED_ROWS_WORDS] {
         let mut words = [0u32; PROMOTED_ROWS_WORDS];
         let counts = |kept: &Kept| [0, 1, 2].map(|k| kept.counts[k]);
@@ -1423,8 +1456,13 @@ impl State {
                 Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
                     Some(need) => {
                         // 2026-12-25 (cut plan X6): counted for `CMAC_AMD_PROMOTE_CBVS`, whose
-                        // exactness holds only while no such bind happens.
-                        crate::blackbox::amd_promote_past(slot, entry, end, size);
+                        // exactness holds only while no such bind happens; (2026-12-27, the review
+                        // of dk-2) for `CMAC_AMD_ROOT_VIEWS` where dk-2 names the stage's program.
+                        if crate::blackbox::root_views_owns(compute, program) {
+                            crate::blackbox::root_views_past(slot, entry, end, size);
+                        } else {
+                            crate::blackbox::amd_promote_past(slot, entry, end, size);
+                        }
                         self.padded_cbv(list, address, size, need)
                     }
                     None => self.promoted_cbv(list, address, size, number != 0xFF),

@@ -40,7 +40,9 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
     let mut v = Verdict::new(
         if risky { Severity::Warning } else { Severity::Info },
         format!(
-            "promoted constant views (X6): {} programs promoted, {} left as they were, {} binds past a view",
+            "promoted constant views ({}): {} programs promoted, {} left as they were, {} binds past a view",
+            // (2026-12-27, the review of dk-2: a run with dk-2's binds past a view says so up front.)
+            if dk2_past != 0 { "X6 + dk-2" } else { "X6" },
             promoted.len(),
             left.len(),
             x6_past + dk2_past
@@ -72,9 +74,13 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
     v.frames = (u64::from(first.frame), u64::from(last.frame));
     v.us = (first.us, last.us);
     if risky {
-        v.next.push("drop the program from CMAC_AMD_PROMOTE_CBVS, or compare the pair's pictures before trusting it".into());
+        // (2026-12-27, the review of dk-2: dk-2's advice first where its binds went past a view, and
+        // X6's only where X6's did.)
         if dk2_past != 0 {
             v.next.push("drop the program from CMAC_AMD_ROOT_VIEWS (or turn it off), or compare the pair's pictures".into());
+        }
+        if x6_past != 0 || dk2_past == 0 {
+            v.next.push("drop the program from CMAC_AMD_PROMOTE_CBVS, or compare the pair's pictures before trusting it".into());
         }
     }
     v.key = if risky { "picture:amd_promote_cbvs".into() } else { "speed:amd_promote_cbvs".into() };
@@ -117,6 +123,9 @@ mod tests {
         let v = view(&e);
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("3 binds past a view"), "{}", v[0].title);
+        assert!(v[0].title.starts_with("promoted constant views (X6):"), "{}", v[0].title);
+        assert_eq!(v[0].next.len(), 1);
+        assert!(v[0].next[0].contains("CMAC_AMD_PROMOTE_CBVS"));
         assert!(v[0].what.contains("read to byte 3412 of a view of 3072 bytes"), "{}", v[0].what);
         assert_eq!(v[0].key, "picture:amd_promote_cbvs");
     }
@@ -133,6 +142,22 @@ mod tests {
         assert!(v[0].title.contains("5 binds past a view"), "{}", v[0].title);
         assert!(v[0].what.contains("2 were views in the root signature"), "{}", v[0].what);
         assert!(v[0].next.iter().any(|n| n.contains("CMAC_AMD_ROOT_VIEWS")));
+        assert!(v[0].title.contains("(X6 + dk-2)"), "{}", v[0].title);
+    }
+
+    #[test]
+    fn only_dk2s_binds_past_a_view_lead_with_dk2_and_spare_x6() {
+        let e = [
+            rec(1, AMD_PROMOTE_TOLD, [0x8bbc_bda6_008e_aa37, (1 << 32) | 12, 101, 3412 << 32]),
+            rec(2, AMD_PROMOTE_PAST, [1, 4, 0, (64 << 32) | 16]),
+        ];
+        let v = view(&e);
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.starts_with("promoted constant views (X6 + dk-2):"), "{}", v[0].title);
+        assert!(v[0].title.contains("4 binds past a view"), "{}", v[0].title);
+        assert_eq!(v[0].next.len(), 1);
+        assert!(v[0].next[0].contains("CMAC_AMD_ROOT_VIEWS"));
+        assert!(!v[0].next[0].contains("CMAC_AMD_PROMOTE_CBVS"));
     }
 
     #[test]

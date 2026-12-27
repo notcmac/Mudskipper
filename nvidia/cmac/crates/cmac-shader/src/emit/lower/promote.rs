@@ -1657,19 +1657,24 @@ fn dk2_planned(second: &Lowered, taken: &[rv::Cand]) -> Vec<(Dk2Kind, u8, u8, u3
 /// planner's places, once more. The second form stands only if it binds a planned view, stays at or
 /// under [`AMD_ROOT_CAP`] and reads no promoted constant view at a computed offset (X6's checks);
 /// past the cap the room is cut and it is planned again (three tries); else the first. `None`: not
-/// taken.
+/// taken, or (2026-12-27, the review of dk-2) left as it was in a program X6 takes too: X6's guarded
+/// lowering ([`amd_guarded`]) then runs as without dk-2, with its own note and black-box line.
 fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
     let stage = parts.native.stage;
     let hash = super::super::by_hash::current_hash();
     if GUARDED.get() || AMD_PLAN.get().is_some() || dk2_on() || !dk2_takes(stage, hash) {
         return None;
     }
+    let x6 = amd_takes(stage, hash);
     // (X6's plan marks the lowering as an AMD promotion's: no rows, its root views planner aside.)
     let none = AmdPlan { room: 0, banned: [(0, 0); AMD_BANNED_MOST], banned_len: 0 };
-    Some(crate::scope::with_cell(&GUARDED, true, || {
+    crate::scope::with_cell(&GUARDED, true, || {
         crate::scope::with_cell(&AMD_PLAN, Some(none), || {
             let (first, found) = dk2_with(Dk2::Measure(Vec::new()), parts);
-            let first = first?;
+            let first = match first {
+                Ok(first) => first,
+                Err(e) => return Some(Err(e)),
+            };
             let found = match found {
                 Some(Dk2::Measure(found)) => found,
                 _ => Vec::new(),
@@ -1693,7 +1698,7 @@ fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
             let left = |mut note: rv::Note, why: &'static str, first: Lowered| {
                 note.left = why;
                 rv::tell(note);
-                Ok(first)
+                dk2_left_form(x6, first)
             };
             if cands.is_empty() {
                 return left(note, "no view to plan", first);
@@ -1701,7 +1706,7 @@ fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
             let mut room = AMD_ROOT_CAP.saturating_sub(fixed);
             let mut cands = cands;
             // (dk-2 extends X6: in a program X6 takes, X6's own constant views come first.)
-            if amd_takes(stage, hash) {
+            if x6 {
                 rv::pin_x6(&mut cands, room);
             }
             // (A raw view's shifts dword opens a row of user data where the rows held are full.)
@@ -1721,7 +1726,10 @@ fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
                         return left(note, "the promoted form did not lower", first);
                     }
                 };
-                let dwords = declared_dwords(&second);
+                let dwords = match DK2_TEST_OVER.get() {
+                    0 => declared_dwords(&second),
+                    over => AMD_ROOT_CAP + over,
+                };
                 if dwords > AMD_ROOT_CAP {
                     room = room.saturating_sub((dwords - AMD_ROOT_CAP).max(1));
                     continue;
@@ -1739,11 +1747,38 @@ fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
                 note.planned = planned;
                 note.dwords = dwords;
                 rv::tell(note);
-                return Ok(second);
+                return Some(Ok(second));
             }
             left(note, "past the root cap", first)
         })
-    }))
+    })
+}
+
+/// What dk-2 answers where it leaves a program as it was (pure): in a program X6 takes too, `None`,
+/// so X6's guarded lowering runs as it does without dk-2 (its promotion and its note kept); else the
+/// form with nothing promoted.
+fn dk2_left_form(x6: bool, first: Lowered) -> Option<Result<Lowered, ShaderError>> {
+    if x6 { None } else { Some(Ok(first)) }
+}
+
+thread_local! {
+    /// Tests only (0 elsewhere): where not 0, each dk-2 second lowering counts that many DWORDs past the
+    /// cap, to drive the three tries.
+    static DK2_TEST_OVER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: `f` with each dk-2 second lowering counted `over` DWORDs past the cap (0: as it is).
+#[cfg(test)]
+pub(in crate::emit) fn with_dk2_over<R>(over: u32, f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&DK2_TEST_OVER, over, f)
+}
+
+/// Tests: X6's note for `program`, if told: the views it promoted (table root parameter, entry) and
+/// why it was left as it was ("" where it was not).
+#[cfg(test)]
+pub(in crate::emit) fn x6_note_for_tests(program: u64) -> Option<(Vec<(u8, u32)>, &'static str)> {
+    let said = AMD_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    said.as_ref()?.get(&program).map(|n| (n.views.iter().map(|v| (v.1, v.2)).collect(), n.left))
 }
 
 impl Lower<'_> {

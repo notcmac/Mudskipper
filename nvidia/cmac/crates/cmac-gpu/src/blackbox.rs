@@ -873,7 +873,11 @@ static ROOT_VIEWS_PAST: AtomicU64 = AtomicU64::new(0);
 
 /// A bind of a raw root view shorter than the stage's fixed reads (bound with zeros after its
 /// bytes), or of a table view whose entry names bytes by their place in the heap (bound to the
-/// null view), while `CMAC_AMD_ROOT_VIEWS` is armed: counted, warned once, and an
+/// null view), while `CMAC_AMD_ROOT_VIEWS` is armed; and (2026-12-27, the review of dk-2) a raw
+/// root view whose bytes could not be had or whose record has no view where the list names bytes
+/// by their place (zeros), a table view whose table has no list at the bind (the null view;
+/// `size` [`TABLE_NO_LIST`]), and a dk-2 program's constant view past its bytes: counted, warned
+/// once, and an
 /// `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`, its past-view form: first word 1) for the
 /// first and each 1,024th, and the meta `shader.amd_root_views.past_view`. Nothing unless armed.
 pub(crate) fn root_views_past(slot: u8, entry: u32, end: u32, size: u32) {
@@ -897,6 +901,66 @@ pub(crate) fn root_views_past(slot: u8, entry: u32, end: u32, size: u32) {
         }
         bb::set_meta("shader.amd_root_views.past_view", &n.to_string());
     }
+}
+
+/// 2026-12-27 (the review of dk-2). Whether binds past a view are counted for `CMAC_AMD_ROOT_VIEWS`
+/// (armed): the bind paths ask before a look of their own.
+pub(crate) fn root_views_counting() -> bool {
+    cmac_shader::emit::amd_speed::root_views::armed()
+}
+
+/// [`root_views_past`]'s `size` for a table view bound to the null view whose entry the list names
+/// by its place in the heap.
+pub(crate) const TABLE_BY_PLACE: u32 = 0;
+/// [`root_views_past`]'s `size` for a table view bound to the null view whose table has no list at
+/// the bind.
+pub(crate) const TABLE_NO_LIST: u32 = 1;
+
+/// Whether a table view bound to the null view (`draw::promoted`: `word`, the list's word for its
+/// entry; `placed`, whether its table has a list at the bind) may read other than the unpromoted
+/// read: bytes named by their place ([`TABLE_BY_PLACE`]) or no list ([`TABLE_NO_LIST`]); `None` for
+/// an entry past its placed table, which reads the null view both ways. Pure.
+pub(crate) fn table_view_inexact(word: Option<u32>, placed: bool) -> Option<u32> {
+    match (word, placed) {
+        (Some(_), _) => Some(TABLE_BY_PLACE),
+        (None, false) => Some(TABLE_NO_LIST),
+        (None, true) => None,
+    }
+}
+
+/// 2026-12-27 (the review of dk-2). Whether a promoted constant view's bind past its bytes is
+/// dk-2's (`CMAC_AMD_ROOT_VIEWS`) rather than X6's: dk-2 armed and naming the stage's program
+/// (`program`, its hash in hex), a compute stage, as `cmac_shader`'s `dk2_takes` asks. Asked only
+/// on a bind past a view.
+pub(crate) fn root_views_owns(compute: bool, program: &str) -> bool {
+    root_views_owns_with(&cmac_shader::emit::amd_speed::root_views::setting(), root_views_counting(), compute, program)
+}
+
+/// [`root_views_owns`] with the setting and whether it is armed given. Pure.
+fn root_views_owns_with(setting: &cmac_shader::emit::amd_speed::root_views::Setting, armed: bool, compute: bool, program: &str) -> bool {
+    armed && compute && u64::from_str_radix(program, 16).is_ok_and(|hash| setting.names(hash))
+}
+
+#[cfg(test)]
+#[test]
+fn a_past_bind_is_dk2s_only_for_a_compute_program_it_names_armed() {
+    use cmac_shader::emit::amd_speed::root_views::Setting;
+    let named = Setting::Programs(vec![0x5a51]);
+    assert!(root_views_owns_with(&named, true, true, "0000000000005a51"));
+    assert!(!root_views_owns_with(&named, false, true, "0000000000005a51"), "not armed");
+    assert!(!root_views_owns_with(&named, true, false, "0000000000005a51"), "not a compute stage");
+    assert!(!root_views_owns_with(&named, true, true, "0000000000005a52"), "another program");
+    assert!(!root_views_owns_with(&named, true, true, "not hex"));
+    assert!(root_views_owns_with(&Setting::Auto, true, true, "0000000000000001"));
+    assert!(!root_views_owns_with(&Setting::Off, true, true, "0000000000005a51"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_null_table_view_is_inexact_by_place_or_with_no_list() {
+    assert_eq!(table_view_inexact(Some(cmac_shader::emit::BYTES_IN_HEAP | 3), true), Some(TABLE_BY_PLACE));
+    assert_eq!(table_view_inexact(None, false), Some(TABLE_NO_LIST));
+    assert_eq!(table_view_inexact(None, true), None, "an entry past its placed table reads the null view both ways");
 }
 
 #[cfg(test)]

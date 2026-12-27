@@ -653,7 +653,10 @@ pub(super) mod gpu {
                 let on = build(Setting::Programs(vec![P]), true);
                 let user = on.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
                 let lists = u32::from(on.root_srvs.contains(&super::super::shader::SLOT_TABLES));
-                let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &[]) + lists;
+                let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &on.root_uavs)
+                    + lists
+                    + on.root_uavs.len() as u32
+                    + super::super::lower::promote::table_view_dwords(&on.promoted);
                 assert!(dwords <= AMD_ROOT_CAP, "{at}: {dwords} root DWORDs");
                 let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
                 if computed {
@@ -670,19 +673,119 @@ pub(super) mod gpu {
                         assert_eq!(note.planned[0].0, rv::Kind::Cbv);
                     }
                     _ => {
-                        if on.promoted.srvs.is_empty() {
-                            assert_eq!(on, unasked, "{at}: spilled, as it was");
-                            assert!(note.planned.is_empty() && note.spilled >= 1, "{at}: {note:?}");
-                        } else {
-                            assert_eq!(on.promoted.srvs[0].0, PROMOTED_SRV_BASE, "{at}");
-                            assert_ne!(on.dxil, unasked.dxil, "{at}");
-                            assert_eq!(note.planned[0].0, rv::Kind::Raw);
-                        }
+                        // (Room for it: the raw view must be promoted, at the first register.)
+                        assert!(note.fixed + 2 <= AMD_ROOT_CAP, "{at}: {note:?}");
+                        assert_eq!(on.promoted.srvs.len(), 1, "{at}: {note:?}");
+                        assert_eq!((on.promoted.srvs[0].0, on.promoted.srvs[0].1, on.promoted.srvs[0].2), (PROMOTED_SRV_BASE, 1, 1), "{at}");
+                        assert_ne!(on.dxil, unasked.dxil, "{at}");
+                        assert_eq!(note.planned.len(), 1, "{at}");
+                        assert_eq!(note.planned[0].0, rv::Kind::Raw);
+                        assert_eq!(note.spilled, 0, "{at}");
                     }
                 }
                 assert!(note.dwords <= AMD_ROOT_CAP, "{at}: {note:?}");
             }
         }
+    }
+
+    // 2026-12-27 (the review of dk-2). A texture loaded at a fixed place of a table and sampled, in a
+    // program dk-2 takes on an AMD host: the planner binds it as a root table of one view (`t0` of the
+    // promoted tables' space, its table's root parameter 1, entry 1, a 2D texture), the only view
+    // planned, at or under the cap; with the switch off, naming another program, or on another
+    // maker's host, the translation is the one without it, byte for byte.
+    #[test]
+    fn the_root_views_planner_binds_a_table_texture_as_a_table_of_one_view() {
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, table_view_dwords};
+        const P: u64 = 0xd2d2_0000_0000_0a02;
+
+        // s_load_dwordx8 s[12:19] from table slot 1, entry 1; an immediate clamp sampler with point
+        // filters in s[20:23]; image_sample_lz v0 at (v1, v2) (as the table texture test above).
+        let mut body = vec![0x3D << 26 | 0x03 << 18 | 12 << 6 | 4 >> 1, 125 << 25 | 32];
+        for (reg, word) in [(20, 0x92), (21, 2 << 20), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body.extend([0x3C << 26 | 0x27 << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+        let build = |setting: Setting, amd: bool| {
+            let _hash = super::super::by_hash::enter_hash(P);
+            test_host(amd, || {
+                rv::test_setting(setting, || {
+                    build_cs_full(&body, false, [1, 1, 1], false, false, Some((8, ResourceType::Srv)), (|_| {}, |_| {}))
+                })
+            })
+        };
+        let unasked = build(Setting::Off, true);
+        assert!(unasked.promoted.is_empty());
+        assert!(unasked.slot_views.contains(&(1, 1)), "{:?}", unasked.slot_views);
+        assert_eq!(build(Setting::Programs(vec![P + 1]), true), unasked, "another program's list changes nothing");
+        assert_eq!(build(Setting::Auto, false), unasked, "another maker's host changes nothing");
+        let on = build(Setting::Programs(vec![P]), true);
+        assert_eq!(on.promoted.table_srvs, [(0, 1, 1, 2)]);
+        assert!(on.promoted.cbvs.is_empty() && on.promoted.srvs.is_empty() && on.promoted.table_uavs.is_empty());
+        assert_ne!(on.dxil, unasked.dxil);
+        assert!(!on.slot_views.contains(&(1, 1)), "{:?}", on.slot_views);
+        let user = on.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+        let lists = u32::from(on.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+        let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &on.root_uavs)
+            + lists
+            + on.root_uavs.len() as u32
+            + table_view_dwords(&on.promoted);
+        assert!(dwords <= AMD_ROOT_CAP, "{dwords} root DWORDs");
+        let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+        assert_eq!(note.planned.len(), 1, "{note:?}");
+        assert_eq!((note.planned[0].0, note.planned[0].2, note.planned[0].3), (rv::Kind::Table, 1, 1));
+        assert_eq!(note.dwords, dwords, "{note:?}");
+        assert_eq!(note.left, "");
+    }
+
+    // 2026-12-27 (the review of dk-2). A second lowering that comes out past the cap (forced:
+    // `with_dk2_over`, a DWORD past it at every try) has its room cut and is planned again, until no
+    // view fits (this program has room for one try before that): it is left as it was; in a program X6
+    // takes too, X6's guarded lowering then runs as without dk-2: X6's promotion, byte for byte, and
+    // X6's own note.
+    #[test]
+    fn a_program_past_the_root_cap_falls_back_and_keeps_x6s_form() {
+        use super::super::PROMOTED_CBV_BASE;
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote, with_dk2_over, x6_note_for_tests};
+        const P: u64 = 0xd2d2_0000_0000_0a03;
+
+        let mut body = s_load_dwordx4(12, 4).to_vec();
+        body[1] |= 32; // table slot 1, entry 1
+        body.extend([0xf424_0406, (125 << 25) | 8]);
+        body.push(vop1(0x001, 0, sgpr(17)));
+        let build = |setting: Setting, x6: bool, over: u32| {
+            let _hash = super::super::by_hash::enter_hash(P);
+            test_host(true, || {
+                with_amd_promote(x6, || {
+                    with_dk2_over(over, || {
+                        rv::test_setting(setting, || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {}))
+                    })
+                })
+            })
+        };
+        let unasked = build(Setting::Off, false, 0);
+        assert!(unasked.promoted.is_empty());
+        // dk-2 alone, past the cap at every try: as it was.
+        let past = build(Setting::Programs(vec![P]), false, 1);
+        assert_eq!(past, unasked, "past the cap: the form without the switch");
+        let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+        assert!(note.fixed + 2 <= AMD_ROOT_CAP, "the first try had room: {note:?}");
+        assert_eq!(note.left, "no view fits under the root cap", "the room was cut after the try past the cap");
+        assert!(note.planned.is_empty(), "{note:?}");
+        // Not past it: promoted.
+        assert_eq!(build(Setting::Programs(vec![P]), false, 0).promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+        // X6 takes it too: dk-2's fallback is X6's form, with X6's note.
+        let x6 = build(Setting::Off, true, 0);
+        assert_eq!(x6.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+        let both = build(Setting::Programs(vec![P]), true, 1);
+        assert_eq!(both, x6, "dk-2 left it: X6's promotion stands");
+        let (views, left) = x6_note_for_tests(P).expect("X6 told of the program");
+        assert_eq!(views, [(1, 1)]);
+        assert_eq!(left, "");
     }
 
     /// dk-2's lines in `promote.rs` leave X6's code digest as it was before them (pinned at
