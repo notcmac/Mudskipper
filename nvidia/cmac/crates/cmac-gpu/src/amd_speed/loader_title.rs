@@ -475,9 +475,10 @@ mod tests {
         assert_eq!(tls_plan_for(true, true, false), (false, false), "never on another card");
         assert_eq!(tls_plan_for(false, true, true), (true, false), "the counters time it only");
         assert_eq!(tls_plan_for(true, false, true), (true, true), "the switch times it too");
-        // Unset in the test process: the old way on any card.
+        // Unset in the test process: the old way on another card; on an AMD card the AMD defaults
+        // table asks for it (2026-12-27), so the plan is made in parallel and timed.
         crate::amd_speed::test_card(false, || assert_eq!(tls_plan(), (false, false)));
-        crate::amd_speed::test_card(true, || assert_eq!(tls_plan(), (false, false)));
+        crate::amd_speed::test_card(true, || assert_eq!(tls_plan(), (true, true)));
     }
 
     #[test]

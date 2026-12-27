@@ -1502,15 +1502,21 @@ fn amd_lean_for(amd: bool, value: impl FnOnce() -> Option<String>) -> Result<Vec
     if !amd { Ok(Vec::new()) } else { amd_lean_asked(value().as_deref()) }
 }
 
+/// What `CMAC_AMD_LEAN_REPLACE` names when unset on an AMD card (the speed plan's Stage C
+/// AMD defaults, 2026-12-27): 6f22's register-lean build, a card-time win in C3 and C4 with the
+/// same pictures (`research/speed-plan/exec/c4-result.md`). `CMAC_AMD_LEAN_REPLACE=0` turns it off;
+/// on any other card the switch is not read and nothing is replaced.
+const AMD_LEAN_DEFAULT: &str = "6f225b641c5b0708";
+
 static LEAN: OnceLock<Vec<String>> = OnceLock::new();
 
 /// The programs whose register-lean build is taken in this run: on an AMD card those
-/// `CMAC_AMD_LEAN_REPLACE` names; none on any other card, where the switch is not read, and none by
-/// default (off unless named). Read once, said once in the log.
+/// `CMAC_AMD_LEAN_REPLACE` names ([`AMD_LEAN_DEFAULT`] when unset); none on any other card, where
+/// the switch is not read. Read once, said once in the log.
 fn amd_lean() -> &'static [String] {
     LEAN.get_or_init(|| {
         let amd = crate::hwinfo::amd_card();
-        match amd_lean_for(amd, || std::env::var("CMAC_AMD_LEAN_REPLACE").ok()) {
+        match amd_lean_for(amd, || Some(std::env::var("CMAC_AMD_LEAN_REPLACE").unwrap_or_else(|_| AMD_LEAN_DEFAULT.to_owned()))) {
             Ok(list) => {
                 if amd {
                     tracing::info!(
@@ -1643,6 +1649,15 @@ fn take_amd_lean(dir: &Path, files: &mut HashMap<(String, &'static str), File>, 
 // 2026-12-25. The register-lean builds: off by default and off any card but AMD (where the switch
 // is not read), so every NVIDIA run's identity and folder identity are what they were; by hash.
 #[cfg(test)]
+/// Unset on an AMD card the default names 6f22, one of the lean builds there are (2026-12-27).
+#[test]
+fn amd_lean_default_is_6f22_and_a_lean_build() {
+    assert!(AMD_LEAN.contains(&AMD_LEAN_DEFAULT));
+    assert_eq!(amd_lean_for(true, || Some(AMD_LEAN_DEFAULT.to_owned())), Ok(vec![AMD_LEAN_DEFAULT.to_owned()]));
+    assert_eq!(amd_lean_for(true, || Some("0".to_owned())), Ok(Vec::new()), "=0 turns it off");
+    assert_eq!(amd_lean_for(false, || panic!("not read off AMD")), Ok(Vec::new()));
+}
+
 #[test]
 fn amd_lean_is_off_by_default_amd_only_and_by_hash() {
     assert_eq!(amd_lean_for(false, || panic!("not read off AMD")), Ok(Vec::new()));

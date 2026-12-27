@@ -74,15 +74,42 @@ pub const fn on_for(asked: bool, amd: bool) -> bool {
     asked && amd
 }
 
+/// The AMD defaults table (the speed plan's Stage C, 2026-12-27): switches whose C4 final check
+/// passed, asked for when the environment leaves them unset. Still on only on an AMD card
+/// ([`on_for`]): on any other card these stay off, so NVIDIA's path is as it was. Set to an off
+/// word (`CMAC_AMD_X=0`) any of them is off again. Results: `research/speed-plan/exec/c4-result.md`.
+pub const AMD_DEFAULT_ON: &[&str] = &[
+    // The loader's thread-local plan made in parallel: start-up 1760 -> 347 ms (C2-L, C4).
+    "CMAC_AMD_TLS_PLAN_PARALLEL",
+    // Tiled pieces sent first: FLUSH_TILES splits down on every track (C2-W, C4, clean s2 pair).
+    "CMAC_AMD_TILES_FIRST",
+    // The kept mip textures' 4096 MiB ceiling, only on a card of 19 GiB or more (the user's call,
+    // 2026-12-27; `mips::kept_default`): smaller cards keep the ceiling they had.
+    "CMAC_AMD_KEPT_MIPS_DEFAULT",
+];
+
+/// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word
+/// (`cmac_core::switch::on_unless_off`), any other is on only when set to an on word
+/// (`cmac_core::switch::on`).
+pub fn asked_for(name: &str) -> bool {
+    if AMD_DEFAULT_ON.contains(&name) { cmac_core::switch::on_unless_off(name) } else { cmac_core::switch::on(name) }
+}
+
 /// Reads `name` from the environment once: set to an on word (`cmac_core::switch::on`'s words;
-/// `CMAC_AMD_X=1`, `on`, `true`, `yes`). Says so once in the log and as the black box's meta
-/// `speed.<name>` when set; an unset switch says nothing, so the off path's log is as it was.
+/// `CMAC_AMD_X=1`, `on`, `true`, `yes`), or unset and in [`AMD_DEFAULT_ON`]. Says so once in the
+/// log and as the black box's meta `speed.<name>` when set or taken by default; any other unset
+/// switch says nothing, so the off path's log is as it was.
 fn read_asked(name: &str) -> bool {
     debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
-    let asked = cmac_core::switch::on(name);
-    if std::env::var_os(name).is_some() {
+    let set = std::env::var_os(name).is_some();
+    let asked = asked_for(name);
+    if set {
         let amd = amd();
-        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch (AMD cards only, off by default)");
+        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch (AMD cards only)");
+        crate::blackbox::note_speed_switch(name, on_for(asked, amd));
+    } else if asked {
+        let amd = amd();
+        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch, on by the AMD defaults table (AMD cards only; =0 turns it off)");
         crate::blackbox::note_speed_switch(name, on_for(asked, amd));
     }
     asked

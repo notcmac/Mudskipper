@@ -87,3 +87,19 @@ fn every_lane_code_is_the_plans() {
     }
     assert!(!plan_code(405), "worst frames is the black box's own");
 }
+
+/// The AMD defaults table (Stage C, 2026-12-27): each name is the plan's, unset it is asked for, and
+/// it is still on only on an AMD card, so another card's path is as it was.
+#[test]
+fn the_amd_defaults_are_on_only_on_an_amd_card() {
+    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT"]);
+    for name in AMD_DEFAULT_ON {
+        assert!(name.starts_with(PREFIX), "{name}");
+        assert!(std::env::var_os(name).is_none(), "{name}: never set in tests");
+        assert!(asked_for(name), "{name}: unset, the table asks for it");
+        assert!(on_for(asked_for(name), true), "{name}: on on an AMD card");
+        assert!(!on_for(asked_for(name), false), "{name}: never on another card");
+    }
+    // A switch not in the table is still off unset.
+    assert!(!asked_for("CMAC_AMD_REGISTRY_TEST_NEVER_SET"));
+}

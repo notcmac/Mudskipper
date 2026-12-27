@@ -7,7 +7,8 @@
 //! it again (p17-a1 counts those: "dropped for the ceiling then asked for again"). The speed plan
 //! flies `CMAC_KEPT_MIPS_MB=4096` (p17-a2); this is that value as a default, behind its own switch.
 //!
-//! `CMAC_AMD_KEPT_MIPS_DEFAULT` (off by default): on an AMD card (0x1002) whose own memory is at
+//! `CMAC_AMD_KEPT_MIPS_DEFAULT` (on by default on an AMD card since 2026-12-27, the AMD defaults
+//! table `amd_speed::AMD_DEFAULT_ON`; `=0` turns it off): on an AMD card (0x1002) whose own memory is at
 //! least [`LEAST_CARD`], with the ceiling on and no `CMAC_KEPT_MIPS_MB` given, the ceiling is
 //! [`DEFAULT_MB`] MiB. The card's budget still trims the store as before (`Store::trim`'s loop),
 //! so this only lets the store hold more where the card has room; the memory a card has is not
@@ -23,7 +24,7 @@ use std::sync::OnceLock;
 
 use super::super::Switch;
 
-/// The switch (AMD cards only, off by default).
+/// The switch (AMD cards only; on by default there, the AMD defaults table).
 pub(crate) static SWITCH: Switch = Switch::new("CMAC_AMD_KEPT_MIPS_DEFAULT");
 
 /// The ceiling in MiB this default sets: the value p17-a2 flies (`CMAC_KEPT_MIPS_MB=4096`).
@@ -142,10 +143,11 @@ mod tests {
                 }
             }
         }
-        // The switch is never set in tests: no ceiling is given on either card, nothing is fixed.
+        // The switch is never set in tests: unset it is in the AMD defaults table, so on an AMD card
+        // only (2026-12-27); before the host device is made no ceiling is given, nothing is fixed.
         for amd in [false, true] {
             test_card(amd, || {
-                assert!(!SWITCH.on());
+                assert_eq!(SWITCH.on(), amd);
                 assert_eq!(cap(true), None);
                 assert_eq!(cap(false), None);
             });
