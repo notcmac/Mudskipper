@@ -5003,11 +5003,12 @@ event_kinds! {
     LoaderConsoleTraps = 757, "console_traps", ["extrq_imm_reg", "insertq_reg_imm", "other", "thunks_refused"];
     /// Speed plan registry spare 758 for mips np-keptlive (`CMAC_AMD_KEPT_MIPS_LIVE`, AMD only, with
     /// `CMAC_AMD_KEPT_MIPS_DEFAULT`'s ceiling chosen), at each flip of the kept store's ceiling:
-    /// `aux` 1 to the old ceiling (the free budget under the margin), 2 to the default's 4096 MiB
-    /// (margin + hysteresis or more free); the free budget (target less used less reserve) in MB,
-    /// the ceiling chosen in bytes, the looks since the last flip, the flips so far. The meta
-    /// `amd.kept_mips_live` holds the margin, hysteresis and hold.
-    MipsKeptLive = 758, "amd.kept_mips_live", ["free_mb", "ceiling_bytes", "looks_held", "flips"];
+    /// `aux` 1 to the old ceiling (the room under the margin), 2 to the default's 4096 MiB
+    /// (margin + hysteresis or more room); `pack_u32x2(free budget MB, heap holes MB)` (the free
+    /// budget is the target less used less reserve; the room is the two summed), the ceiling chosen
+    /// in bytes, the ms since the last flip (or the first look), the flips so far. The meta
+    /// `amd.kept_mips_live` holds the margin, hysteresis and hold, or why it is set but inactive.
+    MipsKeptLive = 758, "amd.kept_mips_live", ["free_mb_holes_mb", "ceiling_bytes", "ms_held", "flips"];
     /// Speed plan pieces-host sc-barriers-08 (W0 counters): a hitch frame's prep places sweep split
     /// into sub-steps. `aux` the sub-steps with time; `pack_u32x2(frame µs, the sweep's µs)`,
     /// `(sub-steps' µs, once-a-second bodies)`; the two heaviest as `pack_u32x2(step, µs)` (step

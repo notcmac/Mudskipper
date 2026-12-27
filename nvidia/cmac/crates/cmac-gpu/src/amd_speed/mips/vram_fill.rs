@@ -3,14 +3,19 @@
 //!
 //! `CMAC_AMD_TEST_VRAM_FILL_MB=<MiB>` (a TEST switch: off by default, AMD cards only, never for
 //! play): right after the host device is made, one committed buffer of that size is made on the
-//! default heap (the card's own memory) and held to the end of the process, so a flight can
+//! default heap (the card's own memory) and held (to the end of the process, unless let go as below), so a flight can
 //! squeeze the room Windows' budget leaves and watch the kept ceiling flip. Nothing reads or
 //! writes it; it only takes memory. Where the card refuses one buffer that large, it is made of
 //! 1 GiB pieces instead (said in the log). Unset, `0`, not a number, or on any other card nothing
-//! is made and nothing is said.
+//! is made and nothing is said (on another card neither switch is read).
 //!
-//! Black box: the meta `amd.test_vram_fill` (asked, made, pieces, the error if refused) and the
-//! log line `test vram fill: ...`. (The lane's one code, 758, is the flips'; this is a meta.)
+//! `CMAC_AMD_TEST_VRAM_FILL_SECS=<s>` (with it; 2026-12-27 review): the fill is let go that many
+//! seconds after it is made, so the same flight can see the room come back and the ceiling flip
+//! back to the default's (`ToDefault`). Unset, `0` or not a number: held to the end.
+//!
+//! Black box: the meta `amd.test_vram_fill` (asked, made, pieces, how long held, the error if
+//! refused), the meta `amd.test_vram_fill_release` when it is let go, and the log lines
+//! `test vram fill: ...`. (The lane's one code, 758, is the flips'; this is a meta.)
 
 use std::sync::Mutex;
 
@@ -23,6 +28,12 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
 /// The switch's name (a size, not an on word).
 pub(crate) const NAME: &str = "CMAC_AMD_TEST_VRAM_FILL_MB";
+
+/// The release switch's name: seconds after the fill is made, it is let go (unset: held to the end).
+pub(crate) const RELEASE_NAME: &str = "CMAC_AMD_TEST_VRAM_FILL_SECS";
+
+/// The longest hold the release switch takes, in seconds (a day).
+pub(crate) const MOST_SECS: u64 = 24 * 60 * 60;
 
 /// The most it fills, in MiB (64 GiB): a typo does not ask for an exabyte.
 pub(crate) const MOST_MB: u64 = 64 << 10;
@@ -54,7 +65,11 @@ pub(crate) fn pieces(bytes: u64) -> Vec<u64> {
 
 /// After the host device is made (`crate::host::host`): fills as asked, on an AMD card only.
 pub(crate) fn start(device: &ID3D12Device, amd: bool) {
+    if !amd {
+        return;
+    }
     let Some(bytes) = fill_bytes(std::env::var(NAME).ok().as_deref(), amd) else { return };
+    let release = release_secs(std::env::var(RELEASE_NAME).ok().as_deref());
     let (made, count, error) = match make(device, bytes) {
         Ok(b) => {
             HELD.lock().unwrap_or_else(|e| e.into_inner()).push(b);
@@ -76,12 +91,40 @@ pub(crate) fn start(device: &ID3D12Device, amd: bool) {
         }
     };
     let text = format!(
-        "test vram fill: {} MiB asked, {} MiB made in {count} committed default-heap buffer(s), held to the end ({NAME}, a test switch){error}",
+        "test vram fill: {} MiB asked, {} MiB made in {count} committed default-heap buffer(s), {} ({NAME}, a test switch){error}",
         bytes >> 20,
-        made >> 20
+        made >> 20,
+        held_for(release)
     );
     tracing::warn!("{text}");
     mudskipper_blackbox::set_meta("amd.test_vram_fill", &text);
+    if let Some(secs) = release {
+        let spawned = std::thread::Builder::new().name("cmac-test-vram-fill".into()).spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let let_go: Vec<ID3D12Resource> = std::mem::take(&mut *HELD.lock().unwrap_or_else(|e| e.into_inner()));
+            let n = let_go.len();
+            drop(let_go);
+            let text = format!("test vram fill: {} MiB let go after {secs} s, {n} buffer(s) ({RELEASE_NAME}, a test switch)", made >> 20);
+            tracing::warn!("{text}");
+            mudskipper_blackbox::set_meta("amd.test_vram_fill_release", &text);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("test vram fill: the release thread was refused ({e}); held to the end");
+        }
+    }
+}
+
+/// The meta's words for how long the fill is held.
+fn held_for(release: Option<u64>) -> String {
+    match release {
+        Some(secs) => format!("held for {secs} s"),
+        None => "held to the end".into(),
+    }
+}
+
+/// The seconds to hold the fill, pure: `value` the release switch's text. `None`: to the end.
+pub(crate) fn release_secs(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse::<u64>().ok().filter(|&s| s > 0).map(|s| s.min(MOST_SECS))
 }
 
 /// One committed buffer of `bytes` on the default heap.
@@ -121,6 +164,18 @@ mod tests {
             assert_eq!(fill_bytes(v, false), None, "another card: {v:?}");
         }
         assert_eq!(fill_bytes(Some("999999999"), true), Some(MOST_MB << 20), "held to the most");
+    }
+
+    #[test]
+    fn the_release_is_a_number_of_seconds() {
+        assert_eq!(release_secs(Some("90")), Some(90));
+        assert_eq!(release_secs(Some(" 5 ")), Some(5));
+        for v in [None, Some("0"), Some(""), Some("soon"), Some("-3"), Some("1.5")] {
+            assert_eq!(release_secs(v), None, "{v:?}");
+        }
+        assert_eq!(release_secs(Some("99999999")), Some(MOST_SECS), "held to the most");
+        assert_eq!(held_for(None), "held to the end");
+        assert_eq!(held_for(Some(60)), "held for 60 s");
     }
 
     #[test]

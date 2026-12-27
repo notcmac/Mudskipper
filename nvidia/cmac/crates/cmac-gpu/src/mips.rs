@@ -2293,14 +2293,26 @@ impl Store {
         // The speed plan's p17-a4: on an AMD card of 20 GB or more, with CMAC_AMD_KEPT_MIPS_DEFAULT,
         // a larger ceiling where CMAC_KEPT_MIPS_MB is not set (off: `None`, the ceiling as before).
         // np-keptlive: with CMAC_AMD_KEPT_MIPS_LIVE (AMD only) that ceiling gives way to the old one
-        // while the free budget is short (`amd_speed::mips::kept_live`; off: as given).
-        let cap = kept_cap().or_else(|| {
-            crate::amd_speed::mips::kept_live::ceiling(
+        // while the room (the free budget and the heaps' holes) is short (`amd_speed::mips::kept_live`;
+        // off: as given). Where CMAC_KEPT_MIPS_MB wins it only says, once, that it is not acting.
+        let cap = match kept_cap() {
+            Some(asked) => {
+                crate::amd_speed::mips::kept_live::note_idle(true);
+                Some(asked)
+            }
+            None => crate::amd_speed::mips::kept_live::ceiling(
                 crate::amd_speed::mips::kept_default::cap(ceiling_asked()),
-                || target.saturating_sub(f.used).saturating_sub(f.reserve()),
+                || crate::amd_speed::mips::kept_live::Room {
+                    free: target.saturating_sub(f.used).saturating_sub(f.reserve()),
+                    holes: free_block_bytes(
+                        credits_holes(crate::host::host().map_or(0, |h| h.adapter_memory())),
+                        crate::texheap::bytes,
+                    )
+                    .unwrap_or(0),
+                },
                 || kept_limit(target, None, ceiling_asked()),
-            )
-        });
+            ),
+        };
         self.limit = kept_limit(target, cap, ceiling_asked());
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
