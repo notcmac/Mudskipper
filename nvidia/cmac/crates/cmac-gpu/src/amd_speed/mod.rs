@@ -23,6 +23,7 @@ pub mod loader_title;
 pub mod memory_shadow;
 pub mod mips;
 pub mod pieces_host;
+pub mod readback;
 pub mod registry;
 pub mod shader_replace;
 pub mod soak;
@@ -48,6 +49,7 @@ pub fn risk_start() {
 pub fn risk_stop() {
     soak::before_bb_stop();
     validate::before_bb_stop();
+    readback::say();
 }
 
 /// The prefix every switch of the plan takes: an AMD card's own.

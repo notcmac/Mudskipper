@@ -6218,6 +6218,16 @@ impl State {
     /// 2026-12-15: when alternating direct and indirect tile draws the two
     /// PSOs share roots. Always cache and retain the one actually submitted.
     fn bind_variant(&mut self, list: &HostList, p: &HostPipeline, compute: bool, tile: bool) -> bool {
+        // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the program whose shader writes the bind notes,
+        // for the read-back writers' tally; off, one load.)
+        let _readback = crate::amd_speed::readback::on().then(|| {
+            let program = if compute {
+                p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+            } else {
+                check::pixel_program(p)
+            };
+            crate::amd_speed::readback::binding(program)
+        });
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out

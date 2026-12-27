@@ -2772,6 +2772,12 @@ impl Shadow {
     }
 
     /// Bytes from a title address to the buffer's end.
+    /// Whether this is a readback object's copy (`crate::copyback`): the title's CPU reads what
+    /// shaders write to it (risk-2, `crate::amd_speed::readback`).
+    pub(crate) fn is_readback(&self) -> bool {
+        self.readback.is_some()
+    }
+
     pub(crate) fn left(&self, address: u64) -> u64 {
         (self.start + self.len).saturating_sub(address)
     }
@@ -3421,6 +3427,10 @@ impl Shadow {
             list.hold_copy(self);
             if self.readback.is_some() {
                 list.note_readback(self, address as usize, len as usize);
+                // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the bound program is a read-back writer.)
+                if crate::amd_speed::readback::on() {
+                    crate::amd_speed::readback::wrote();
+                }
             }
             #[cfg(feature = "diagnostics")]
             crate::regions::unbacked(address as usize, len as usize);

@@ -556,6 +556,8 @@ pub(crate) struct Pending {
     /// Where its outputs lie, for the first difference's place; which are buffers.
     pub(crate) plan: record::Plan,
     pub(crate) buffers: u8,
+    /// Which are read back by the title's CPU (risk-2, `crate::amd_speed::readback`; 0 while off).
+    pub(crate) readback: u8,
     /// The signal its list's queue was told to make behind it ([`signalled`]); `None` until the
     /// list is sent. Its ring slots are read only once the card reached it: D3D12 promises
     /// neither the order nor the wholeness of a copy's writes before its fence.
@@ -608,6 +610,14 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
             let got = s.as_ref().filter(|_| landed).and_then(|s| record::results(&s.ring, p.check, p.seq, p.plan.outs));
             // (p05-s3: the twin's window line names the first differing output; one compare a
             // check that came back, nothing more without the twin.)
+            // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): whether a read-back output was compared and
+            // differed; off, one load.)
+            if let Some(results) = &got
+                && crate::amd_speed::readback::on()
+            {
+                let differed = crate::amd_speed::readback::readback_differed(p.readback, results.iter().map(|r| r.differing != 0));
+                crate::amd_speed::readback::checked(p.program, p.readback, differed);
+            }
             if let Some(results) = &got
                 && p.program == crate::amd_speed::shader_replace::p05s3_twin::PROGRAM
             {
@@ -816,6 +826,8 @@ fn minute(_frame: u64) {
     }
     if now.saturating_sub(last) >= COST_EVENT_GAP_US && LAST_878.compare_exchange(last, now.max(1), Relaxed, Relaxed).is_ok() {
         cost_event();
+        // (risk-2: the read-back lines and metas with the cost event; off, one load.)
+        crate::amd_speed::readback::say();
     }
 }
 
