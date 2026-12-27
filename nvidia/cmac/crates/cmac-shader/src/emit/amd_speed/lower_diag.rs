@@ -149,6 +149,36 @@ pub fn off(feature: Feature) -> bool {
     }
 }
 
+/// cfg-3 gate 3 (2026-12-27): the console loop headers whose cap a value of
+/// `CMAC_DIAG_NO_LOOP_CAPS` names (`b:12,40`: those blocks alone); `None`: every header (any other
+/// on word). Pure.
+pub fn cap_blocks(value: Option<&str>) -> Option<Vec<usize>> {
+    let list = value?.trim().strip_prefix("b:")?;
+    Some(list.split([',', ' ', ';']).filter_map(|w| w.trim().parse().ok()).collect())
+}
+
+/// Whether the cap of the loop at console block `block` is taken out of this translation
+/// ([`Feature::LoopCaps`] taken out, and [`cap_blocks`] names the block or names none). In a
+/// diagnostics build's offline translate, each capped header is told on stderr (the program, the
+/// block, taken out or kept), so the sweep can name the blocks. False in play, always.
+pub fn cap_taken_out(program: u64, block: usize) -> bool {
+    if !off(Feature::LoopCaps) {
+        return false;
+    }
+    #[cfg(test)]
+    let blocks: Option<Vec<usize>> = None;
+    #[cfg(not(test))]
+    let blocks = {
+        static READ: OnceLock<Option<Vec<usize>>> = OnceLock::new();
+        READ.get_or_init(|| cap_blocks(std::env::var(Feature::LoopCaps.switch()).ok().as_deref())).clone()
+    };
+    let out = blocks.as_ref().is_none_or(|b| b.contains(&block));
+    if cfg!(feature = "diagnostics") && OFFLINE.load(Relaxed) {
+        eprintln!("loop cap ablation: program {program:016x} header block {block}: {}", if out { "taken out" } else { "kept" });
+    }
+    out
+}
+
 /// The offline run's line about the ablation, `None` with nothing taken out.
 pub fn ablation_line(taken: &[Feature]) -> Option<String> {
     (!taken.is_empty()).then(|| {
@@ -337,6 +367,19 @@ pub fn tallies() -> Vec<(u64, StrikeTally)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cfg-3 gate 3: a `b:` list names the headers alone; any other on word names every header;
+    /// with the feature not taken out no cap is.
+    #[test]
+    fn a_block_list_names_the_caps_taken_out() {
+        assert_eq!(cap_blocks(Some("b:12,40")), Some(vec![12, 40]));
+        assert_eq!(cap_blocks(Some(" b:7 ")), Some(vec![7]));
+        assert_eq!(cap_blocks(Some("b:")), Some(vec![]));
+        assert_eq!(cap_blocks(Some("1")), None);
+        assert_eq!(cap_blocks(None), None);
+        assert!(!cap_taken_out(1, 12), "not taken out: every cap stays");
+        with_off(&[Feature::LoopCaps], || assert!(cap_taken_out(1, 12), "no list: every cap"));
+    }
 
     #[test]
     fn the_switches_are_read_only_offline_in_a_diagnostics_build() {

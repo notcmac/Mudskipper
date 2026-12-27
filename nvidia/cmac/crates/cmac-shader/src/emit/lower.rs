@@ -7374,7 +7374,10 @@ impl<'a> Lower<'a> {
             // cmac-key:new-work-begin diag
             // (2026-12-27, nvref-5 / pipe-1, `CMAC_DIAG_NO_LOOP_CAPS`: no loop counter; a diagnostics
             // build's offline translate only, never run.)
-            let header = header && !super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::LoopCaps);
+            // (2026-12-27, cfg-3 gate 3: `CMAC_DIAG_NO_LOOP_CAPS=b:<blocks>` takes out only the caps of
+            // those console loop headers, and each header's cap is told, so one loop's cap can be
+            // measured alone.)
+            let header = header && !super::amd_speed::lower_diag::cap_taken_out(super::by_hash::current_hash(), b);
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             if header {
