@@ -51,9 +51,22 @@ pub fn value_on(value: Option<&str>) -> bool {
     crate::later_value_on(value)
 }
 
+/// The plan's switches that are on when unset (still only on an AMD host, and any value set, an off
+/// word too, wins): `CMAC_AMD_HALF_ALU_FMA`, 59b1's native 16-bit fma, since 2026-12-27 (59b1
+/// 0.229 -> 0.174 ms, the pictures the same as two bases and passed by the user, the next plan's C6).
+pub const AMD_DEFAULT_ON: &[&str] = &["CMAC_AMD_HALF_ALU_FMA"];
+
+/// Whether `name`, set to `value` (`None`: unset), is asked for (pure).
+pub fn asked_value(name: &str, value: Option<&str>) -> bool {
+    match value {
+        None => AMD_DEFAULT_ON.contains(&name),
+        set => value_on(set),
+    }
+}
+
 fn read_asked(name: &str) -> bool {
     debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
-    value_on(std::env::var(name).ok().as_deref())
+    asked_value(name, std::env::var(name).ok().as_deref())
 }
 
 /// A switch of the plan as a `static`: the environment read once, the host asked each call (an
@@ -117,6 +130,16 @@ mod tests {
             assert!(!value_on(Some(off)), "{off:?}");
         }
         assert!(value_on(Some("1")));
+    }
+
+    #[test]
+    fn the_amd_defaults_are_asked_when_unset_and_an_off_word_wins() {
+        assert!(asked_value("CMAC_AMD_HALF_ALU_FMA", None));
+        assert!(!asked_value("CMAC_AMD_HALF_ALU_FMA", Some("0")));
+        assert!(asked_value("CMAC_AMD_HALF_ALU_FMA", Some("1")));
+        assert!(!asked_value("CMAC_AMD_SOMETHING_ELSE", None));
+        // Still an AMD host only.
+        assert!(!on_for(asked_value("CMAC_AMD_HALF_ALU_FMA", None), false));
     }
 
     #[test]

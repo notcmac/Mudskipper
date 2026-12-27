@@ -244,17 +244,24 @@ pub fn block_mask_text(mask: u64) -> String {
         .join(", ")
 }
 
+/// The value [`block_order_mask`] reads (pure): the one set, else on an AMD card the on word (the
+/// default list, an AMD default since 2026-12-27: pictures the same as two bases and waits 1020 /
+/// 2718 -> 204 on s3, the next plan's C6), else `None` (every block waits, nothing said).
+pub fn block_order_raw(set: Option<String>, amd: bool) -> Option<String> {
+    set.or_else(|| amd.then(|| "1".to_owned()))
+}
+
 /// The light split's block-order mask, read once by the caller where the split's block order is
 /// armed (`subrender::schedule`, only when its parts wait): [`BLOCK_ORDER_BLOCKS`]'s blocks on an
 /// AMD card, else [`BLOCK_ORDER_ALL`]. When the switch is set it logs `amd.block_order_mask`, sets
 /// the black-box meta `speed.CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS` and records event 973. Unset:
 /// returns [`BLOCK_ORDER_ALL`] and does nothing else.
 pub fn block_order_mask() -> u64 {
-    let Some(raw) = std::env::var_os(BLOCK_ORDER_BLOCKS) else {
+    let amd = super::amd();
+    let Some(raw) = block_order_raw(std::env::var_os(BLOCK_ORDER_BLOCKS).map(|r| r.to_string_lossy().into_owned()), amd)
+    else {
         return BLOCK_ORDER_ALL;
     };
-    let raw = raw.to_string_lossy();
-    let amd = super::amd();
     let Some((mask, aux, asked)) = block_order_mask_plan(Some(&raw), amd) else {
         return BLOCK_ORDER_ALL;
     };
@@ -435,10 +442,14 @@ mod tests {
         for raw in ["0", "off", "no", "", "40", "zz", "01,x"] {
             assert_eq!(block_order_mask_plan(Some(raw), true), Some((BLOCK_ORDER_ALL, 0, 0)), "{raw:?}");
         }
-        // The switch is unset in the tests: every block on both cards.
+        // The switch is unset in the tests: every block on another card, the default list on AMD's.
         assert!(std::env::var_os(BLOCK_ORDER_BLOCKS).is_none());
         assert_eq!(super::super::test_card(false, block_order_mask), BLOCK_ORDER_ALL);
-        assert_eq!(super::super::test_card(true, block_order_mask), BLOCK_ORDER_ALL);
+        assert_eq!(super::super::test_card(true, block_order_mask), BLOCK_ORDER_DEFAULT_MASK);
+        assert_eq!(block_order_raw(None, false), None);
+        assert_eq!(block_order_raw(None, true).as_deref(), Some("1"));
+        assert_eq!(block_order_raw(Some("0".into()), true).as_deref(), Some("0"), "=0 turns it off");
+        assert_eq!(block_order_mask_plan(block_order_raw(Some("0".into()), true).as_deref(), true), Some((BLOCK_ORDER_ALL, 0, 0)));
         assert_eq!(block_mask_text(BLOCK_ORDER_DEFAULT_MASK), "0x01, 0x2b, 0x2f");
         assert_eq!(block_mask_text(BLOCK_ORDER_ALL), "all");
         assert_eq!(
