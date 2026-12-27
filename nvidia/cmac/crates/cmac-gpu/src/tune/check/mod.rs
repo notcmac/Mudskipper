@@ -467,6 +467,9 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
 /// D3D12 lists hold no references, so freeing earlier would let the card copy into freed memory.
 pub(crate) fn close() {
     disarm();
+    // (2026-12-27, C10 RB4: a session shorter than the tuning's minute printed no read-back tally, and
+    // a Benchmark flight never reaches the black box's stop; say it once here too. Off: nothing.)
+    crate::amd_speed::readback::say();
     CLOSING.store(true, Relaxed);
     if !release_if_done() {
         // (Event 878 now too, as before the wait: the release may come after the run's last poll.)
