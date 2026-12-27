@@ -546,7 +546,8 @@ pub fn raybin_9d1d_for(amd: bool, scan: bool, asked: impl FnOnce() -> bool) -> b
 }
 
 /// Whether this run takes 9d1d's light form: `CMAC_AMD_RAYBIN_9D1D` with `CMAC_AMD_RAYBIN_SCAN` on
-/// an AMD card. Off by default. Read once, so the folder's identity and the files agree.
+/// an AMD card. On by default on an AMD card since 2026-12-27 (the AMD defaults table; `=0` turns it
+/// off). Read once, so the folder's identity and the files agree.
 pub fn raybin_9d1d() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| raybin_9d1d_for(super::amd(), raybin_scan(), || super::switch(RAYBIN_9D1D)))
@@ -887,18 +888,17 @@ mod raybin_tests {
         .unwrap()
     }
 
-    // onewave-4: AMD only, only with 2809's scan on, off unless asked; never read off AMD.
+    // onewave-4: AMD only, only with 2809's scan on; never read off AMD. On by default on an AMD card
+    // since 2026-12-27 (C10 + the final check's pictures, the user's look).
     #[test]
     fn raybin_9d1d_needs_the_scan_and_its_own_switch() {
         assert!(!raybin_9d1d_for(false, true, || panic!("not read off AMD")));
         assert!(!raybin_9d1d_for(true, false, || panic!("not read without the scan")));
         assert!(!raybin_9d1d_for(true, true, || false));
         assert!(raybin_9d1d_for(true, true, || true));
-        assert!(!super::super::AMD_DEFAULT_ON.contains(&RAYBIN_9D1D), "nothing new on by default");
+        assert!(super::super::AMD_DEFAULT_ON.contains(&RAYBIN_9D1D), "on by default on an AMD card");
         super::super::test_card(false, || assert!(!super::super::switch(RAYBIN_9D1D)));
-        if std::env::var_os(RAYBIN_9D1D).is_none() {
-            assert!(!raybin_9d1d());
-        }
+        super::super::test_card(true, || assert!(super::super::switch(RAYBIN_9D1D)));
         assert_ne!(RAYBIN_9D1D_PROGRAM, RAYBIN_PROGRAM);
         assert!(raybin_9d1d_line(RayBin::Taken, true).ends_with("(onewave-4; amd-raybin, both heaps)"));
         assert!(raybin_9d1d_line(RayBin::Refused, false).contains("not used (Refused)"));

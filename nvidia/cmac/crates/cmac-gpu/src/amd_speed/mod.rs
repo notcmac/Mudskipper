@@ -110,6 +110,10 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // 2809's parallel ray-bin scan, exact (the same values at the same indices): 0.044 -> 0.009 ms a
     // frame on 4 flights, pictures the same between two bases (the next plan's C6, 2026-12-27).
     "CMAC_AMD_RAYBIN_SCAN",
+    // 9d1d's light one-wave form after the scan (onewave-4): 0.0015-0.0047 ms a frame lower on three
+    // tracks, 100 of 107 full-track windows lower, pictures the same against an off/off control
+    // (the next plan's C10, 2026-12-27; looked at by the user before it joined).
+    "CMAC_AMD_RAYBIN_9D1D",
     // Duplicate descriptor mirrors skipped in batches: finish_send 70.7 us per 1000 frees against an
     // off range of 86.5-105 (C2-W, C4, C6).
     "CMAC_AMD_SLOT_BATCH",

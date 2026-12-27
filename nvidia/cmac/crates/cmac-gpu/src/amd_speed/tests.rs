@@ -92,7 +92,7 @@ fn every_lane_code_is_the_plans() {
 /// it is still on only on an AMD card, so another card's path is as it was.
 #[test]
 fn the_amd_defaults_are_on_only_on_an_amd_card() {
-    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE"]);
+    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_RAYBIN_9D1D", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE"]);
     for name in AMD_DEFAULT_ON {
         assert!(name.starts_with(PREFIX), "{name}");
         assert!(std::env::var_os(name).is_none(), "{name}: never set in tests");

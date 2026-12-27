@@ -1988,14 +1988,15 @@ fn amd_raybin_is_off_by_default_and_takes_both_heaps_or_nothing() {
 // scan); its choice takes both heaps' builds or none, under its own name, and leaves 2809's alone.
 #[cfg(test)]
 #[test]
-fn amd_raybin_9d1d_is_off_by_default_and_takes_both_heaps_or_nothing() {
+fn amd_raybin_9d1d_is_off_in_tests_and_takes_both_heaps_or_nothing() {
     use crate::amd_speed::shader_replace::{RAYBIN_9D1D, RAYBIN_9D1D_PROGRAM, RAYBIN_PROGRAM, RayBin, raybin_9d1d};
     let root = std::env::temp_dir().join(format!("cmac-raybin-9d1d-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
     let mut files = HashMap::new();
     let mut refused = 0;
-    if std::env::var_os(RAYBIN_9D1D).is_none() {
+    // Unit tests run on no AMD card, so the default (AMD only, since 2026-12-27) stays off here.
+    if std::env::var_os(RAYBIN_9D1D).is_none() && !crate::amd_speed::amd() {
         assert!(!raybin_9d1d());
         take_amd_raybin_9d1d(&root, &mut files, &mut refused);
         assert!(files.is_empty() && refused == 0);

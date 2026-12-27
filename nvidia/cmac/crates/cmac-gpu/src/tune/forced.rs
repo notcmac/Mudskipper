@@ -106,6 +106,9 @@ fd46520032208bed=0x60400000
 e622b718b6d9b057=r905
 a53a7977fe762268=0x9400008
 71883e40620a567a=0x9400008
+17af15c4015cb4b6=0x400008
+cabb87599722e59a=0x400000
+660814153af43185=0x400000
 ";
 
 /// 2026-12-27 (the next plan's gain5-1a, N2 area 5). `CMAC_AMD_SERIAL_PLACE` (an AMD card only, off
@@ -496,7 +499,8 @@ mod tests {
 
     /// 2026-12-27 (gain5-1a): its three entries are exact place words, taken after the AMD default
     /// within [`MOST`]; a program already forced keeps its first entry; past [`MOST`] the last
-    /// (6608) goes first; the switch is AMD only and not on by default.
+    /// (6608) goes first; the switch is AMD only and not on by default. Since 2026-12-27 cabb and 6608 are
+    /// in the AMD default themselves, so the switch adds ba8d alone to it.
     #[test]
     fn serial_place_adds_its_entries_after_the_default() {
         use cmac_shader::emit::TunePlace;
@@ -508,13 +512,16 @@ mod tests {
             let k = AmdKnobs::from_word(e.knobs).unwrap();
             assert_eq!(k.passes.place, Some(TunePlace::OneDword), "{:016x}", e.program);
             assert_eq!(e.chain, 0);
-            assert!(of(e.program, &of_value_with_default(None).0).is_none(), "{:016x} is not in the default", e.program);
+        }
+        assert!(of(extra[0].program, &of_value_with_default(None).0).is_none(), "ba8d is not in the default");
+        for e in &extra[1..] {
+            assert_eq!(of(e.program, &of_value_with_default(None).0).map(|d| d.knobs), Some(e.knobs), "{:016x} is in the default with the same word", e.program);
         }
         let (f, refused) = with_extra(of_value_with_default(None), SERIAL_PLACE_ENTRIES);
-        assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(f.len(), default_lines() + 3);
+        assert_eq!(refused.len(), 2, "cabb and 6608 are the default's: {refused:?}");
+        assert_eq!(f.len(), default_lines() + 1);
         assert!(f.len() <= MOST);
-        assert_eq!(&f[default_lines()..], &extra[..]);
+        assert_eq!(&f[default_lines()..], &extra[..1]);
         // A program already forced keeps its own word.
         let (f, refused) = with_extra(parse("ba8d7e9186d13c60=0xc00000"), SERIAL_PLACE_ENTRIES);
         assert_eq!(f.len(), 3);
@@ -544,7 +551,8 @@ mod tests {
         let base = of_value_with_default(None);
         let n = base.0.len();
         let (out, _) = with_extra(base, SERIAL_PLACE_ENTRIES);
-        assert_eq!(added_programs(n, &out), vec![0xba8d_7e91_86d1_3c60, 0xcabb_8759_9722_e59a, 0x6608_1415_3af4_3185]);
+        // cabb and 6608 are in the AMD default since 2026-12-27, so only ba8d is the switch's.
+        assert_eq!(added_programs(n, &out), vec![0xba8d_7e91_86d1_3c60]);
         // One already in the base list stays the base list's.
         let (out, _) = with_extra(parse("ba8d7e9186d13c60=0xc00000"), SERIAL_PLACE_ENTRIES);
         assert_eq!(added_programs(1, &out), vec![0xcabb_8759_9722_e59a, 0x6608_1415_3af4_3185]);
