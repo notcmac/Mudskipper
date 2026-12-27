@@ -9,14 +9,17 @@
 //!   an off word arms nothing; unset, the default list is armed on an RDNA 3 card alone (risk-1,
 //!   [`super::host_rdna3`]). An AMD host only, always ([`super::host_amd`]): on any other card
 //!   nothing is armed, whatever is set, and no key moves.
-//! - [`overhaul_key_for`]: the overhaul's part of an armed program's key (its tag, this file's
-//!   code, the program and its transforms, [`transforms_for`]); `None` for every program not
+//! - [`overhaul_key_for`]: the overhaul's part of an armed program's key (its tag, the overhaul's
+//!   code, [`crate::overhaul_code`]: [`FILES`] and every `overhaul` region in the translator's
+//!   sources, so a transform's hook edited re-keys the armed programs; the program and its
+//!   transforms, [`transforms_for`]); `None` for every program not
 //!   armed. Fed into that program's own rules digest alone ([`feed`], from
 //!   `by_hash::rules_digest_with_scoped`, in a `new-work-begin overhaul` region, which no stock,
 //!   sibling, feature or part digest takes).
 //! - The transforms: none yet ([`TRANSFORMS`] is empty, [`DEFAULT_ARMED`] is empty). A later
 //!   build adds its transform's name to a program's row here and its lowering hook in its own
-//!   `overhaul` region; the name and this file's code then re-key the armed programs alone.
+//!   `overhaul` region (a file of its own goes in [`FILES`]); the name and that code then re-key
+//!   the armed programs alone.
 //!
 //! This file is in no translation's key itself (`crate::amd_speed_sources`): an edit to it moves
 //! only the keys of armed programs, through [`overhaul_key_for`]. `tests/overhaul_stock.rs` pins
@@ -105,15 +108,25 @@ pub fn transforms_for(hash: u64) -> &'static [&'static str] {
     TRANSFORMS.iter().find(|(h, _)| *h == hash).map_or(&[], |(_, t)| t)
 }
 
-/// The overhaul's part of `hash`'s key with the program armed (`armed`) or not (pure): its tag,
-/// this file's code, the program and its transforms; `None` when not armed.
+/// The overhaul's own files, hashed whole into its code ([`crate::overhaul_code`]): this one, and
+/// each transform's own file when a later build adds one.
+pub const FILES: &[&str] = &[include_str!("overhaul.rs")];
+
+/// The overhaul's part of `hash`'s key with the program armed (`armed`) or not: its tag, the
+/// overhaul's code ([`crate::overhaul_code`]: [`FILES`] and every `overhaul` region's hook in the
+/// translator's sources), the program and its transforms; `None` when not armed.
 pub fn key_for(armed: bool, hash: u64) -> Option<[u8; 32]> {
+    key_with(armed, hash, crate::overhaul_code())
+}
+
+/// [`key_for`] with `code` as the overhaul's code (pure).
+pub fn key_with(armed: bool, hash: u64, code: &[u8; 32]) -> Option<[u8; 32]> {
     if !armed {
         return None;
     }
     let mut h = blake3::Hasher::new();
     h.update(&TAG.to_le_bytes());
-    h.update(blake3::hash(crate::baseline_code_of(include_str!("overhaul.rs")).as_bytes()).as_bytes());
+    h.update(code);
     h.update(&hash.to_le_bytes());
     let transforms = transforms_for(hash);
     h.update(&(transforms.len() as u64).to_le_bytes());
@@ -219,8 +232,9 @@ pub(in crate::emit) fn key_case() -> super::key_test::Case {
         programs: PROGRAMS,
         feed,
         with: |amd, asked, f| {
-            let setting = if asked { Setting::Programs(PROGRAMS.to_vec()) } else { Setting::Unset };
-            // (RDNA 3 either way: unset, the default list is empty, so nothing is armed)
+            // Not asked: an off word (unset and an on word alone arm the default list, tested on
+            // their own in this file's tests, so this case holds once programs are armed by default).
+            let setting = if asked { Setting::Programs(PROGRAMS.to_vec()) } else { Setting::Off };
             super::test_host(amd, || super::test_rdna3(true, || test_setting(setting, || f())))
         },
         source: include_str!("overhaul.rs"),
@@ -291,6 +305,44 @@ mod tests {
                     test_setting(Setting::Unset, || assert_eq!(overhaul_key_for(A), None, "unset: nothing armed today"));
                 })
             });
+        }
+    }
+
+    /// Review finding 1: the key takes the overhaul's code, so a transform's edit re-keys an armed
+    /// program; and the real code is the digest of [`FILES`] and the overhaul regions.
+    #[test]
+    fn the_key_moves_with_the_overhauls_code() {
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        assert_ne!(key_with(true, A, &one), key_with(true, A, &two));
+        assert_eq!(key_with(false, A, &one), None);
+        assert_eq!(key_for(true, A), key_with(true, A, crate::overhaul_code()));
+        assert!(FILES.iter().any(|f| f.contains("pub const SWITCH: &str = \"CMAC_AMD_OVERHAUL\";")));
+    }
+
+    /// Review finding 5: unset (RDNA 3 and not) and an on word alone, through the process path,
+    /// arm exactly the default list on an AMD host and nothing on another.
+    #[test]
+    fn unset_and_an_on_word_arm_the_default_list_alone() {
+        let probe: Vec<u64> = DEFAULT_ARMED.iter().copied().chain([A, B]).collect();
+        for amd in [false, true] {
+            for rdna3 in [false, true] {
+                for (setting, list) in [
+                    (Setting::Unset, if rdna3 { DEFAULT_ARMED } else { &[][..] }),
+                    (Setting::Default, DEFAULT_ARMED),
+                    (Setting::Off, &[][..]),
+                ] {
+                    super::super::test_host(amd, || {
+                        super::super::test_rdna3(rdna3, || {
+                            test_setting(setting.clone(), || {
+                                for &p in &probe {
+                                    let want = amd && list.contains(&p);
+                                    assert_eq!(overhaul_key_for(p).is_some(), want, "{setting:?} amd {amd} rdna3 {rdna3} {p:016x}");
+                                }
+                            })
+                        })
+                    });
+                }
+            }
         }
     }
 

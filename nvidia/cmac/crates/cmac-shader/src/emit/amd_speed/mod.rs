@@ -25,6 +25,19 @@ thread_local! {
     static TEST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// A test's host generation, RDNA 3 or not (else [`set_host_rdna3`]'s).
     static TEST_RDNA3: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's RDNA 3 defaults table (else [`AMD_DEFAULT_ON_RDNA3`]).
+    static TEST_RDNA3_TABLE: std::cell::Cell<Option<&'static [&'static str]>> = const { std::cell::Cell::new(None) };
+}
+
+/// For tests: runs `f` with `table` as the RDNA 3 defaults table, on this thread, so the real
+/// switch path ([`Switch`], [`switch`]) is tested with an area-2 default while the real table is
+/// empty.
+#[cfg(test)]
+pub(crate) fn test_rdna3_table<R>(table: &'static [&'static str], f: impl FnOnce() -> R) -> R {
+    let was = TEST_RDNA3_TABLE.replace(Some(table));
+    let r = f();
+    TEST_RDNA3_TABLE.set(was);
+    r
 }
 
 /// For tests: runs `f` as on an RDNA 3 card (`rdna3`) or not, on this thread.
@@ -101,7 +114,16 @@ pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[];
 /// Whether `name` is asked for when unset, on a card that is RDNA 3 (`rdna3`) or not (pure):
 /// [`AMD_DEFAULT_ON`] on every AMD card, [`AMD_DEFAULT_ON_RDNA3`] on RDNA 3 alone.
 pub fn default_asked(name: &str, rdna3: bool) -> bool {
-    default_in(name, rdna3, AMD_DEFAULT_ON, AMD_DEFAULT_ON_RDNA3)
+    default_in(name, rdna3, AMD_DEFAULT_ON, rdna3_table())
+}
+
+/// [`AMD_DEFAULT_ON_RDNA3`] (a test's own table on its thread).
+fn rdna3_table() -> &'static [&'static str] {
+    #[cfg(test)]
+    if let Some(table) = TEST_RDNA3_TABLE.get() {
+        return table;
+    }
+    AMD_DEFAULT_ON_RDNA3
 }
 
 /// [`default_asked`] over the tables `every` (every AMD card) and `rdna3_only` (pure).
@@ -186,7 +208,7 @@ pub fn switch(name: &'static str) -> bool {
 
 /// The next plan's risk-5 (2026-12-27): the translator switches of these lanes that change a
 /// translation. Each keys the programs it takes in their own rules digest alone, and has a case
-/// of the shared key test ([`key_test`], listed in `KEY_CASES`) that its own key test runs.
+/// of the shared key test ([`key_test`], listed in `KEY_CASES`) that the registry's test runs.
 pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::HOIST_BOUND,
     translator_tune::half_fma::SWITCH,
@@ -208,14 +230,28 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
     overhaul::key_case,
 ];
 
-/// The keyed switches whose case is held and run here, not in their own file: 59b1's native half
-/// fma (`CMAC_AMD_HALF_ALU_FMA`) is on by default on AMD and its key takes the code of
-/// `tt_half_fma.rs`, so an edit there would move 59b1's key on every AMD card.
-#[cfg(test)]
-const CASES_HELD_HERE: &[&str] = &[translator_tune::half_fma::SWITCH];
+/// The translator's other `CMAC_AMD_*` switches (2026-12-27, review of risk-5): they change a
+/// translation but are keyed by another rule than a per-program feed of this registry, so they have
+/// no case of the shared key test; each with the rule that keys it [read in code]. Names, not the
+/// constants: their modules are private to keyed files whose lines this registry must not move.
+pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
+    ("CMAC_AMD_HALF_ALU", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_alu.rs)"),
+    ("CMAC_AMD_HALF_VALUE", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_value.rs)"),
+    ("CMAC_AMD_GUARD_SELECTS", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs)"),
+    ("CMAC_AMD_GATHER_HOIST", "new-work part Tune (`new_work_code`, emit/new_work/gather_hoist.rs)"),
+    ("CMAC_AMD_ONE_EXIT", "new-work part Tune (`new_work_code`, emit/new_work/one_exit.rs)"),
+    ("CMAC_AMD_SCALAR_READS", "new-work part Tune (`new_work_code`, emit/new_work/scalar_reads.rs)"),
+    ("CMAC_AMD_DEAD_LDS", "new-work part Tune (`new_work_code`, emit/new_work/dead_lds.rs)"),
+    ("CMAC_AMD_MESH_ONE_SITE", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
+    ("CMAC_AMD_MESH_ONE_SITE_VGPRS", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
+    ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),
+    ("CMAC_AMD_PROMOTE_CBVS", "per program in its rules digest (`emit::lower::promote::amd_feed`, emit/lower/promote.rs)"),
+    ("CMAC_AMD_SPLIT_JOINS", "in `SWITCHES` (every key takes its value), emit/lower.rs"),
+];
 
-/// 59b1's case (held here, [`CASES_HELD_HERE`]): the switch asked with the native half form
-/// taking 59b1.
+/// 59b1's case (held here, not in `tt_half_fma.rs`: 59b1's native half fma is on by default on
+/// AMD and its key takes that file's code, so an edit there would move 59b1's key on every AMD
+/// card): the switch asked with the native half form taking 59b1.
 #[cfg(test)]
 fn half_fma_key_case() -> key_test::Case {
     use translator_tune::half_fma as hf;
@@ -362,36 +398,122 @@ mod tests {
         }
     }
 
-    /// 59b1's case of the shared key test (its own file's key test stays as it was, see
-    /// [`CASES_HELD_HERE`]).
+    /// risk-1 through the real switch path (review finding 3): an area-2 default in the RDNA 3
+    /// table is on, unset, through [`Switch`] and [`switch`] on an AMD RDNA 3 host alone; never on
+    /// another generation or another maker.
+    #[test]
+    fn an_area2_default_goes_on_through_the_switch_on_rdna3_alone() {
+        const X: &str = "CMAC_AMD_AREA2_SWITCH_PATH_TEST_NEVER_SET";
+        static S: Switch = Switch::new(X);
+        assert!(std::env::var_os(X).is_none());
+        for amd in [false, true] {
+            for rdna3 in [false, true] {
+                let at = format!("amd {amd}, rdna3 {rdna3}");
+                test_host(amd, || {
+                    test_rdna3(rdna3, || {
+                        test_rdna3_table(&[X], || {
+                            assert_eq!(S.asked(), rdna3, "{at}: asked");
+                            assert_eq!(S.on(), amd && rdna3, "{at}: Switch");
+                            assert_eq!(Switch::new(X).on(), amd && rdna3, "{at}: a new Switch");
+                            assert_eq!(switch(X), amd && rdna3, "{at}: switch");
+                        });
+                        // The real (empty) table: off everywhere.
+                        assert!(!S.on() && !switch(X), "{at}: not in the real table");
+                    })
+                });
+            }
+        }
+    }
+
+    /// 59b1's case of the shared key test (held here, not in `tt_half_fma.rs`).
     #[test]
     fn the_key_moves_only_for_59b1_with_the_switch_on_an_amd_host() {
         key_test::check(&half_fma_key_case());
     }
 
-    /// risk-5: every translator switch of these lanes is in the registry, keyed or not, and every
-    /// keyed one has a case of the shared key test that its own key test runs.
+    /// The `"CMAC_AMD_*"` string literals of `source`'s code, any visibility, outside its test
+    /// modules (a `#[cfg(test)]` `mod` up to its closing brace) and whole-line comments.
+    fn amd_literals(source: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut cfg_test = false;
+        let mut skip_to: Option<String> = None;
+        for line in source.lines() {
+            if let Some(end) = &skip_to {
+                if line.trim_end() == end {
+                    skip_to = None;
+                }
+                continue;
+            }
+            let t = line.trim();
+            if cfg_test && t.starts_with("mod ") && t.ends_with('{') {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                skip_to = Some(format!("{indent}}}"));
+                cfg_test = false;
+                continue;
+            }
+            cfg_test = t == "#[cfg(test)]";
+            if t.starts_with("//") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find("\"CMAC_AMD_") {
+                let tail = &rest[at + 1..];
+                let len = tail.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(tail.len());
+                if tail[len..].starts_with('"') && len > PREFIX.len() {
+                    found.push(tail[..len].to_owned());
+                }
+                rest = &tail[len..];
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_literal_scan_finds_any_visibility_and_skips_tests_and_comments() {
+        let src = "pub const A: &str = \"CMAC_AMD_A\";\nconst B: &str = \"CMAC_AMD_B\";\nfn f() { Switch::new(\"CMAC_AMD_C\"); }\n\
+                   // \"CMAC_AMD_COMMENT\"\nconst P: &str = \"CMAC_AMD_\";\n#[cfg(test)]\nmod tests {\n    const T: &str = \"CMAC_AMD_T\";\n}\n\
+                   const D: &str = \"CMAC_AMD_D\";\n";
+        assert_eq!(amd_literals(src), ["CMAC_AMD_A", "CMAC_AMD_B", "CMAC_AMD_C", "CMAC_AMD_D"]);
+    }
+
+    /// risk-5 (widened by review finding 4): every `CMAC_AMD_*` switch of the translator (every
+    /// source list, any visibility, a literal passed straight to a reader too) is in the registry:
+    /// keyed by a per-program feed (with a case of the shared key test, run here), changing no
+    /// translation, or keyed by another rule ([`KEYED_ELSEWHERE`], named outside this file).
     #[test]
     fn every_translator_switch_is_registered_and_each_keyed_one_has_a_key_case() {
+        let lists = [
+            crate::sources(),
+            crate::scoped_sources(),
+            crate::later_sources(),
+            crate::sibling_sources(),
+            crate::amd_sources(),
+            crate::amd_speed_sources(),
+            crate::new_work_sources(),
+        ];
+        let this = include_str!("mod.rs").replace("\r\n", "\n");
         let mut found: Vec<String> = Vec::new();
-        for source in crate::amd_speed_sources() {
-            for line in source.lines() {
-                let t = line.trim();
-                if t.starts_with("pub const ") && t.contains(": &str = \"CMAC_AMD_") {
-                    let name = t.split('"').nth(1).unwrap();
-                    if name != PREFIX {
-                        found.push(name.to_owned());
-                    }
-                }
+        let mut outside_this: Vec<String> = Vec::new();
+        for source in lists.iter().flat_map(|l| l.iter()) {
+            let names = amd_literals(source);
+            if source.replace("\r\n", "\n") != this {
+                outside_this.extend(names.iter().cloned());
             }
+            found.extend(names);
         }
         found.sort();
         found.dedup();
-        let mut registered: Vec<String> = KEYED_SWITCHES.iter().chain(UNKEYED_SWITCHES).map(|s| (*s).to_owned()).collect();
+        let elsewhere: Vec<&str> = KEYED_ELSEWHERE.iter().map(|e| e.0).collect();
+        let mut registered: Vec<String> =
+            KEYED_SWITCHES.iter().chain(UNKEYED_SWITCHES).chain(&elsewhere).map(|s| (*s).to_owned()).collect();
         registered.sort();
         registered.dedup();
-        assert_eq!(registered.len(), KEYED_SWITCHES.len() + UNKEYED_SWITCHES.len(), "keyed and unkeyed share none");
-        assert_eq!(found, registered, "each lane's switch in KEYED_SWITCHES or UNKEYED_SWITCHES");
+        assert_eq!(registered.len(), KEYED_SWITCHES.len() + UNKEYED_SWITCHES.len() + elsewhere.len(), "the three lists share none");
+        assert_eq!(found, registered, "each translator switch in KEYED_SWITCHES, UNKEYED_SWITCHES or KEYED_ELSEWHERE");
+        for (name, rule) in KEYED_ELSEWHERE {
+            assert!(outside_this.iter().any(|n| n == name), "{name}: read outside the registry");
+            assert!(!rule.is_empty(), "{name}: the rule that keys it");
+        }
         let cases: Vec<key_test::Case> = KEY_CASES.iter().map(|c| c()).collect();
         let mut named: Vec<&str> = cases.iter().map(|c| c.switch).collect();
         named.sort();
@@ -401,10 +523,10 @@ mod tests {
         let lf = |s: &str| s.replace("\r\n", "\n");
         for c in &cases {
             assert!(!c.programs.is_empty(), "{}", c.switch);
-            let runs = c.source.contains("key_test::check(&key_case())") || CASES_HELD_HERE.contains(&c.switch);
-            assert!(runs, "{}: its key test runs the shared check", c.switch);
             assert!(crate::amd_speed_sources().iter().any(|s| lf(s) == lf(c.source)), "{}: a lane file", c.switch);
             assert!(lf(c.source).contains(&format!("= \"{}\";", c.switch)), "{}: the file that holds it", c.switch);
+            // Every case runs here, whatever its own file's tests do.
+            key_test::check(c);
         }
     }
 }

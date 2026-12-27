@@ -322,6 +322,40 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
 /// overhaul's hooks (`emit::amd_speed::overhaul`): no part's, so no part digest and no stock,
 /// sibling or feature digest takes their lines; the overhaul keys the programs it arms itself.
 pub const NEW_WORK_OVERHAUL: &str = "overhaul";
+
+/// 2026-12-27 (review of the next plan's scale-2). The digest of the overhaul's code, which an
+/// armed program's key takes (`emit::amd_speed::overhaul::key_for`): every code line in a
+/// [`NEW_WORK_OVERHAUL`] region of every translator source list (the transforms' lowering hooks,
+/// which no other digest takes), and every code line of the overhaul's own files
+/// (`emit::amd_speed::overhaul::FILES`). An edit to a transform re-keys the armed programs alone.
+pub fn overhaul_code() -> &'static [u8; 32] {
+    static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let keyed = new_work_keyed().chain(amd_speed_sources().iter().copied()).chain(new_work_sources().iter().copied());
+        overhaul_digest(keyed, emit::amd_speed::overhaul::FILES.iter().copied())
+    })
+}
+
+/// [`overhaul_code`] with `keyed` as the sources whose overhaul regions it takes and `own` as the
+/// overhaul's own files (pure).
+pub fn overhaul_digest<'a>(keyed: impl Iterator<Item = &'a str>, own: impl Iterator<Item = &'a str>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac overhaul 1");
+    for source in keyed {
+        let code: String = marked_lines(source)
+            .filter(|l| l.new_work == Some(Some(NEW_WORK_OVERHAUL)) && is_code(l.text))
+            .flat_map(|l| [l.text.trim_end(), "\n"])
+            .collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    for source in own {
+        let code: String = source.lines().filter(|l| is_code(l)).flat_map(|l| [l.trim_end(), "\n"]).collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
 // cmac-key:new-work-end
 
 // cmac-key:sibling-end
@@ -928,6 +962,45 @@ mod new_work_tests {
         assert_eq!(new_work_begin("// cmac-key:new-work-beginx"), None);
         assert_eq!(new_work_begin("// cmac-key:sibling-begin"), None);
         assert_eq!(new_work_sources().len(), NEW_WORK_FILES.len());
+    }
+
+    /// Review of scale-2 (2026-12-27): a line in an overhaul region moves the overhaul's digest
+    /// alone: not the stock code, the text without siblings, the sibling code, any part's digest
+    /// or any feature's; an edit inside the region moves it again. The overhaul's own files too.
+    #[test]
+    fn an_overhaul_region_moves_the_overhaul_digest_alone() {
+        let base = format!("fn f() -> u32 {{\n    1\n}}\n{BEGIN}fn hook() {{ local_body::go(); wide::go(); full_res::go(); }}\n{END}");
+        let one = with_new_work(&base, NEW_WORK_OVERHAUL, "let pressure = transform::run(1);");
+        let two = with_new_work(&base, NEW_WORK_OVERHAUL, "let pressure = transform::run(2);");
+        let oh = |s: &str| overhaul_digest([s].into_iter(), std::iter::empty());
+        assert_ne!(oh(&base), oh(&one), "a hook added");
+        assert_ne!(oh(&one), oh(&two), "a hook edited");
+        assert_ne!(
+            overhaul_digest([one.as_str()].into_iter(), ["fn a() {}\n"].into_iter()),
+            overhaul_digest([one.as_str()].into_iter(), ["fn b() {}\n"].into_iter()),
+            "its own file"
+        );
+        for s in [&one, &two] {
+            assert_eq!(code_of(&base), code_of(s));
+            assert_eq!(stock_of(&base), stock_of(s));
+            assert_eq!(sibling_digest([base.as_str()].into_iter()), sibling_digest([s.as_str()].into_iter()));
+            for part in NewWorkPart::ALL {
+                assert_ne!(part.tag(), NEW_WORK_OVERHAUL);
+                let d = |x: &str| new_work_digest(part, [x].into_iter(), std::iter::empty());
+                assert_eq!(d(&base), d(s), "{part:?}");
+            }
+            for feature in Feature::ALL {
+                let own = feature.files();
+                assert_eq!(
+                    feature_digest(feature, [base.as_str()].into_iter(), own.into_iter()),
+                    feature_digest(feature, [s.as_str()].into_iter(), own.into_iter()),
+                    "{feature:?}"
+                );
+            }
+        }
+        // A part's own tagged line is not the overhaul's.
+        let tune = with_new_work(&base, NewWorkPart::Tune.tag(), "let tune = 1;");
+        assert_eq!(oh(&base), oh(&tune));
     }
 
     /// Review waves 0-2 [keys]: the keys' own lines (tag [`NEW_WORK_KEYS`]) are no part's, and
