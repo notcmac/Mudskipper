@@ -794,6 +794,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if crate::amd_speed::shader_replace::raybin_scan() {
         hash.update(b"amd-raybin-v1");
     }
+    // (2026-12-26, p05-s3: and 39f0's hand program, an AMD card with CMAC_AMD_39F0_HAND; likewise
+    // only then.)
+    if crate::amd_speed::shader_replace::hand_39f0() {
+        hash.update(b"amd-39f0-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -901,6 +906,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_HEAP_6D7F_DIR, AMD_HEAP_6D7F_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::heap_merge_6d7f()))
     // 2026-12-26 (p09-g1-a). 2809's parallel ray-bin scan, likewise only where it is read.
     .chain([AMD_RAYBIN_DIR, AMD_RAYBIN_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::raybin_scan()))
+    // 2026-12-26 (p05-s3). 39f0's hand program, likewise only where it is read.
+    .chain([AMD_39F0_DIR, AMD_39F0_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::hand_39f0()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -1952,6 +1959,162 @@ fn amd_raybin_builds_load_and_stay_out_of_the_own_set() {
     assert!(file.wide.is_some() && !file.native_16bit);
 }
 
+/// 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c (the big ray
+/// program), which has no replacement in the folder itself: its source is `shaders/amd-39f0/`
+/// (not `shaders/replace/`), built only into these two folders (`apps/cmac/build.rs`), so no other
+/// card and no run without the switch has it.
+const AMD_39F0_DIR: &str = "amd-39f0";
+const AMD_39F0_WIDE_DIR: &str = "amd-39f0/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_39F0_HAND` ([`crate::amd_speed::shader_replace::hand_39f0`]):
+/// 39f0's build from [`AMD_39F0_DIR`], with its wide heap's from [`AMD_39F0_WIDE_DIR`], becomes the
+/// program's replacement (both or neither: one without its wide build would hold the run to the
+/// narrow heap). A replacement already in the folder for it stays, and nothing is taken while a
+/// translator route for 39f0 is on (one change at a time; such a route can also change the
+/// interface the build is checked against). Off: nothing is read, logged or recorded.
+fn take_amd_39f0(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{Hand39f0, hand_39f0, hand_39f0_translator_route, note_hand_39f0};
+    if !hand_39f0() {
+        return;
+    }
+    if let Some(route) = hand_39f0_translator_route() {
+        note_hand_39f0(Hand39f0::TranslatorRoute, false, Some(route));
+        return;
+    }
+    let (why, wide) = hand_39f0_choice(dir, files, refused);
+    note_hand_39f0(why, wide, None);
+}
+
+/// The work of [`take_amd_39f0`], whatever the switch and the routes: what became of the build,
+/// and whether its wide heap's was taken with it.
+fn hand_39f0_choice(
+    dir: &Path,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> (crate::amd_speed::shader_replace::Hand39f0, bool) {
+    use crate::amd_speed::shader_replace::{HAND_39F0_PROGRAM, Hand39f0};
+    let key = (HAND_39F0_PROGRAM.to_owned(), "compute");
+    if files.contains_key(&key) {
+        return (Hand39f0::HasReplacement, false);
+    }
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    let (narrow, wide) = (dir.join(AMD_39F0_DIR).join(&name), dir.join(AMD_39F0_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return (Hand39f0::NoBuild, false);
+    }
+    let mut file = match load(&narrow) {
+        Ok((loaded, file)) if loaded == key => file,
+        Ok(_) => return (Hand39f0::Refused, false),
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %narrow.display(), "AMD 39f0 hand program refused: {why}");
+            return (Hand39f0::Refused, false);
+        }
+    };
+    let Some(wide) = load_variant(&wide, &file, "AMD 39f0 hand wide", refused) else {
+        return (Hand39f0::Refused, false);
+    };
+    file.wide = Some(Box::new(wide));
+    files.insert(key, file);
+    (Hand39f0::Taken, true)
+}
+
+// 2026-12-26 (p05-s3). Off (the default, and on every card that is not AMD's) nothing is taken and
+// the folder's identity reads no 39f0 folder, so the files and a warm manifest stay as they were;
+// the choice takes both heaps' builds or none, and leaves a replacement already in the folder.
+#[cfg(test)]
+#[test]
+fn amd_39f0_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{HAND_39F0, HAND_39F0_PROGRAM, Hand39f0, hand_39f0, hand_39f0_for};
+    assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
+    let root = std::env::temp_dir().join(format!("cmac-hand-39f0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_39F0_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    if std::env::var_os(HAND_39F0).is_none() {
+        assert!(!hand_39f0());
+        take_amd_39f0(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::NoBuild, false));
+    // One heap's build alone: not taken.
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_39F0_DIR).join(&name), b"no").unwrap();
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::NoBuild, false));
+    // Both, but not containers: refused, nothing taken.
+    std::fs::write(root.join(AMD_39F0_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    // A replacement already in the folder for it stays, untouched, and nothing more is read.
+    let own = File {
+        path: PathBuf::from("own.dxil"),
+        bytes: vec![7],
+        digest_set: false,
+        bindings: Vec::new(),
+        native_16bit: false,
+        views: Vec::new(),
+        heap: false,
+        interface: None,
+        wide: None,
+        gi: None,
+        od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
+        promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
+    };
+    files.insert((HAND_39F0_PROGRAM.to_owned(), "compute"), own);
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::HasReplacement, false));
+    assert_eq!(files[&(HAND_39F0_PROGRAM.to_owned(), "compute")].bytes, [7u8]);
+    assert_eq!(refused, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-26 (p05-s3). With the switch unset the folder's identity reads no 39f0 folder (its files
+// change nothing), and on a card that is not AMD's the switch is not read at all.
+#[cfg(test)]
+#[test]
+fn amd_39f0_off_leaves_the_identity_alone() {
+    use crate::amd_speed::shader_replace::{HAND_39F0, HAND_39F0_PROGRAM, hand_39f0, hand_39f0_for};
+    assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
+    if std::env::var_os(HAND_39F0).is_none() {
+        assert!(!hand_39f0());
+        let root = std::env::temp_dir().join(format!("cmac-hand-39f0-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let before = folder_identity(&root);
+        std::fs::create_dir_all(root.join(AMD_39F0_WIDE_DIR)).unwrap();
+        let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+        std::fs::write(root.join(AMD_39F0_DIR).join(&name), b"x").unwrap();
+        std::fs::write(root.join(AMD_39F0_WIDE_DIR).join(&name), b"y").unwrap();
+        assert_eq!(folder_identity(&root), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+// 2026-12-26 (p05-s3). The app build's outputs: the 39f0 builds load, with the wide heap's, with no
+// native 16-bit use, and the folder's own set has no 39f0 (so every card without the switch runs
+// the translation).
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_39f0_builds_load_and_stay_out_of_the_own_set() {
+    use crate::amd_speed::shader_replace::{HAND_39F0_PROGRAM, Hand39f0};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    assert!(!root.join(&name).exists() && !root.join("heap-2097152").join(&name).exists());
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::Taken, true));
+    assert_eq!(refused, 0);
+    let file = &files[&(HAND_39F0_PROGRAM.to_owned(), "compute")];
+    assert!(file.wide.is_some() && !file.native_16bit);
+}
+
 // 2026-12-25. The register-step build: on an AMD card only, with the switch, never read off AMD;
 // the source keeps the step behind its define (so the program's own builds are what they were).
 #[cfg(test)]
@@ -2341,6 +2504,156 @@ fn no_graphics_replacement_of_the_source_folder_but_the_kept_one_runs_on_an_nvid
     assert_eq!(list.matches('"').count(), 2 * KEPT_ON_NVIDIA.len(), "a build for one that is not kept");
 }
 
+// ---------------------------------------------------------------------------------------------
+// 2026-12-26 (the AMD speed plan's p05-s3 twin, `crate::amd_speed::shader_replace::p05s3_twin`,
+// `CMAC_AMD_P05S3_TWIN`, AMD only, off by default). The hand build of 39f0 for the twin check
+// alone: read from the folder's p05-s3 own-source folders (the same two the play switch
+// `CMAC_AMD_39F0_HAND` reads), never put in the replacements' set, so nothing here changes which
+// code any program runs, the folder's identity or a warm manifest. Off it is never called.
+// ---------------------------------------------------------------------------------------------
+
+/// The hand build's folders, under the replacements' folder: the 1,000,000-slot heap's and the
+/// 2,097,152-slot heap's (both or neither, as every own-source AMD build).
+const P05S3_TWIN_DIR: &str = "amd-39f0";
+const P05S3_TWIN_WIDE_DIR: &str = "amd-39f0/heap-2097152";
+
+/// The hand build the twin runs, for the heap in use.
+pub(crate) struct TwinForm {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) path: PathBuf,
+    /// The 2,097,152-slot heap's build.
+    pub(crate) wide: bool,
+    /// Its unordered views were held against the translation's own `PSV0` (else against the host
+    /// interface alone, which the translation's views make: [`declared`]).
+    pub(crate) psv_checked: bool,
+}
+
+/// Why the twin has no hand build to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TwinRefusal {
+    /// Not both heaps' files.
+    NoBuild,
+    /// A file that does not load, or binds what the translation does not (the reason).
+    Refused(String),
+}
+
+/// The p05-s3 twin's hand build of program `hash` (a compute program), checked against the plain
+/// translation's host interface `host` and its code `translation`: both heaps' files present and
+/// loading ([`load`]: a container, no root signature of its own), the one of the heap in use, runnable
+/// on the device (native 16-bit), every binding declared by `host` (the twin cannot change the root
+/// signature: no `SLOT_SHIFTS` is added as [`apply`] would), and its unordered views a subset of the
+/// translation's (u-twin §2 fix 3 (b)).
+pub(crate) fn p05s3_twin_form(hash: &str, host: &HostShader, translation: &[u8]) -> Result<TwinForm, TwinRefusal> {
+    let dir = folder().map_err(TwinRefusal::Refused)?;
+    let wide_heap = cmac_shader::emit::view_heap_limit() == (1 << 21) - 1;
+    twin_form_in(&dir, hash, host, translation, wide_heap, crate::host::native_16bit_ops())
+}
+
+/// [`p05s3_twin_form`] in folder `dir`, the heap (`wide_heap`) and the device's native 16-bit
+/// answer (`device_16bit`) given.
+fn twin_form_in(
+    dir: &Path,
+    hash: &str,
+    host: &HostShader,
+    translation: &[u8],
+    wide_heap: bool,
+    device_16bit: Option<bool>,
+) -> Result<TwinForm, TwinRefusal> {
+    let refuse = |why: String| Err(TwinRefusal::Refused(why));
+    let name = format!("{hash}.compute.dxil");
+    let (narrow, wide) = (dir.join(P05S3_TWIN_DIR).join(&name), dir.join(P05S3_TWIN_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return Err(TwinRefusal::NoBuild);
+    }
+    let file = match load(&narrow) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", narrow.display())),
+        Err(why) => return refuse(format!("{}: {why}", narrow.display())),
+    };
+    let wide_file = match load(&wide) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", wide.display())),
+        Err(why) => return refuse(format!("{}: {why}", wide.display())),
+    };
+    let file = if wide_heap { wide_file } else { file };
+    if let Some(why) = device_refusal(file.native_16bit, device_16bit) {
+        return refuse(why.to_owned());
+    }
+    let undeclared = file.bindings.iter().find(|&b| {
+        let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
+        unbounded || (b.lower..=b.upper).any(|r| !declared(host, b, r))
+    });
+    if let Some(b) = undeclared {
+        return refuse(format!("it binds {b}, which the translation does not declare (it declares: {})", interface(host)));
+    }
+    // (A translation's container with no readable `PSV0` leaves the host interface's check alone.)
+    let translated = Container::parse(translation).ok().and_then(|c| bindings(&c).ok());
+    if let Some(t) = &translated
+        && !uav_subset(&file.bindings, t)
+    {
+        return refuse("its unordered views are not a subset of the translation's (PSV0)".to_owned());
+    }
+    Ok(TwinForm { bytes: file.bytes, path: file.path, wide: wide_heap, psv_checked: translated.is_some() })
+}
+
+/// Whether every unordered-access register `hand` binds (PSV0 kinds 6-9) is one `translation`
+/// binds as unordered access too, in the same space.
+fn uav_subset(hand: &[Binding], translation: &[Binding]) -> bool {
+    let uav = |b: &Binding| (6..=9).contains(&b.kind);
+    hand.iter().filter(|b| uav(b)).all(|b| {
+        b.upper >= b.lower
+            && b.upper - b.lower < 256
+            && (b.lower..=b.upper).all(|r| translation.iter().any(|t| uav(t) && t.space == b.space && (t.lower..=t.upper).contains(&r)))
+    })
+}
+
+// p05-s3: the twin's hand build takes both heaps' files or none, refuses what does not load, and
+// holds its unordered views to the translation's.
+#[cfg(test)]
+#[test]
+fn p05s3_twin_takes_both_heaps_or_nothing_and_only_the_translation_s_views() {
+    let host = HostShader {
+        stage: HwStage::Cs,
+        dxil: Vec::new(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_indexed_views: Vec::new(),
+        half_views: Vec::new(),
+        half_accesses: 0,
+        lds_meetings: [0; 2],
+        constant_reads: Vec::new(),
+        slot_views: Vec::new(),
+        promoted: Default::default(),
+    };
+    let hash = "39f0e9aeb156a61c";
+    let root = std::env::temp_dir().join(format!("cmac-p05s3-twin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(P05S3_TWIN_WIDE_DIR)).unwrap();
+    let form = |wide| twin_form_in(&root, hash, &host, &[], wide, None).map(|f| f.wide);
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // One heap's build alone: none.
+    let name = format!("{hash}.compute.dxil");
+    std::fs::write(root.join(P05S3_TWIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // Both, not containers: refused, with the file named.
+    std::fs::write(root.join(P05S3_TWIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert!(matches!(form(true), Err(TwinRefusal::Refused(why)) if why.contains(&name)));
+    let _ = std::fs::remove_dir_all(&root);
+    // The views: a subset of the translation's unordered views in the same space, or refused.
+    let b = |kind, space, lower, upper| Binding { kind, space, lower, upper, structure: false };
+    let translation = [b(7, 1, 3, 3), b(7, 1, 10, 12), b(4, 1, 252, 252)];
+    assert!(uav_subset(&[], &translation));
+    assert!(uav_subset(&[b(7, 1, 3, 3), b(6, 1, 11, 12), b(4, 1, 252, 252), b(2, 0, 0, 0)], &translation));
+    assert!(!uav_subset(&[b(7, 1, 4, 4)], &translation), "a view the translation has not");
+    assert!(!uav_subset(&[b(7, 0, 3, 3)], &translation), "another space");
+    assert!(!uav_subset(&[b(7, 1, 252, 252)], &translation), "an SRV's register");
+    assert!(!uav_subset(&[b(7, 1, 0, u32::MAX)], &translation), "unbounded");
+}
+
 fn pick_heap_variant(file: &File) -> Option<&File> {
     if cmac_shader::emit::view_heap_limit() == (1 << 21) - 1 {
         return file.wide.as_deref();
@@ -2656,6 +2969,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_heap_6d7f(dir, &mut files, &mut refused);
     // 2026-12-26 (p09-g1-a). On an AMD card with CMAC_AMD_RAYBIN_SCAN, 2809's parallel scan ([`AMD_RAYBIN_DIR`]).
     take_amd_raybin(dir, &mut files, &mut refused);
+    // 2026-12-26 (p05-s3). On an AMD card with CMAC_AMD_39F0_HAND, 39f0's hand program ([`AMD_39F0_DIR`]).
+    take_amd_39f0(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

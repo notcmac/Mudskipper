@@ -435,6 +435,9 @@ impl Pending {
                 // without a plan. 2026-12-23. Its graphics arm, `CMAC_TUNE_DRAWS`, takes the pipeline's
                 // shaders and state, as inline_v2's above: the learning plan's §5b B2g.)
                 crate::tune::siblings::made(p, self.key, &self.shaders, self.graphics.as_ref(), &DRAW_MAKER);
+                // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: 39f0's hand build made beside its
+                // translation for the twin check, never bound for play; one load without it, on every card.)
+                crate::amd_speed::shader_replace::p05s3_twin::made(p);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {

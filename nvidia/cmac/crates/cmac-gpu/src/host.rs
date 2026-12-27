@@ -22442,6 +22442,9 @@ impl Meter {
         // The self-tuning (`CMAC_TUNE`, 2026-12-23): the duel's frame, the checks in flight read back. Two loads with
         // nothing running (every run with the tuning off).
         crate::tune::siblings::frame(interval);
+        // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's checks read back, its window line.
+        // One load without it, on every card.)
+        crate::amd_speed::shader_replace::p05s3_twin::frame();
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinreaders::frame();

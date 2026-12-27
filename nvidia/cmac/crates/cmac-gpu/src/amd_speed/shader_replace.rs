@@ -13,6 +13,10 @@ pub fn card_rows(frames: f64, _rows: &mut Vec<super::CardRow>) {
 /// and the title's PIX markers as ANSI, for AMD's GPU profiler (profiling only, off by default).
 pub mod rgp_marks;
 
+/// p05-s3 (2026-12-26): `CMAC_AMD_P05S3_TWIN`, the bit-for-bit twin of 39f0's hand build against
+/// its translation on live inputs (B3's shadow check reused; diagnostic only, off by default).
+pub mod p05s3_twin;
+
 /// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
 /// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
 #[cfg(test)]
@@ -799,5 +803,257 @@ mod raybin_tests {
             *c = (j as u32 * 37) % 300;
         }
         check(&Input { counts, active: 100, stride: 3, counter: 5, group: 1 });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// p05-s3 (research/speed-plan/p05-s3/FINAL-DESIGN.md): `CMAC_AMD_39F0_HAND`, a hand-written program
+// for 39f0e9aeb156a61c (the big ray program), which has no replacement in `shaders/replace`. Its
+// source (`shaders/amd-39f0/39f0e9aeb156a61c.compute.hlsl` and its `.hlsli` parts) is built only
+// into `target/shader-replace/amd-39f0/` and its `heap-2097152/` (`apps/cmac/build.rs`), which
+// `crate::shader_replace::take_amd_39f0` reads only on an AMD card with the switch on. It keeps every
+// float, DXIL and wave operation of the translation in the same data order; what changes is the
+// shape: the two occupancy trees become one test of the 8 corners, the lane-clear loop three stores,
+// the group's count is read again after the main loop instead of carried, views are made at their
+// use, and only the table words and root constants (never a data view) are read again at their use.
+// Off by default; never read on another card, so an NVIDIA run's files and identity are as before.
+// One change at a time: it stands aside while a translator route for the same program is on.
+// ---------------------------------------------------------------------------------------------
+
+/// The switch (an on word: `1`, `on`, `true`, `yes`).
+pub const HAND_39F0: &str = "CMAC_AMD_39F0_HAND";
+
+/// The program it replaces (lower-case hash, as the replacements' folder names it).
+pub const HAND_39F0_PROGRAM: &str = "39f0e9aeb156a61c";
+
+/// RGA gfx1100 on the shipped build (both heaps): (VGPRs, scratch bytes), for the log line and
+/// event 778's p3. From the p05-s3 RGA gate (RGA 2.15.1 on the frozen source after the FMad
+/// unmark step and the NaN-exact compares, 2026-12-27): 96 VGPRs, 0 bytes of scratch, 96 SGPRs,
+/// 8,530 instructions. `hand_39f0_rga_is_the_gate_s_pass`
+/// fails on (0, 0) or on numbers outside the gate.
+pub const HAND_39F0_RGA: (u32, u32) = (96, 0);
+
+/// The translation's, on the same gate (2026-12-26 base run): 256 VGPRs, 3,344 bytes of scratch.
+pub const HAND_39F0_TRANSLATION_RGA: (u32, u32) = (256, 3344);
+
+/// Black-box code: the switch read on an AMD card with it set (once, when the replacement folder
+/// is read). aux = [`Hand39f0::code`]; p0 = the program's hash; p1 = taken (0/1); p2 = its wide
+/// heap's build taken too (0/1); p3 = `pack_u32x2(VGPRs, scratch bytes)`, [`HAND_39F0_RGA`].
+pub const EV_HAND_39F0: u16 = 778;
+
+/// The translator routes for 39f0 it stands aside for, by switch: p02-g2's first-lane loop bound,
+/// and the name the plan gives p02-g1's copy removal (not built in this tree; when it is, its own
+/// constant takes this place). p02-a4 has no switch yet; it joins this list when it has one. The
+/// vote fold (`CMAC_VOTE_FOLD`, not a `CMAC_AMD_` switch) is asked by program, in
+/// [`hand_39f0_translator_route`].
+pub const HAND_39F0_ROUTES: [&str; 2] =
+    [cmac_shader::emit::amd_speed::translator_tune::HOIST_BOUND, "CMAC_AMD_39F0_NO_COPY"];
+
+/// What became of the build (event 778's aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand39f0 {
+    /// The build (both heaps) is the program's replacement now.
+    Taken,
+    /// No build in `amd-39f0/`, or none in its `heap-2097152/` (one without its wide build would
+    /// hold the whole run to the 1,000,000-slot heap, so it is not taken).
+    NoBuild,
+    /// The build does not load (named or made wrong; the log says why).
+    Refused,
+    /// The folder already has a replacement for the program: it stays.
+    HasReplacement,
+    /// A translator route for 39f0 is on: the translation (with that route) runs, one change at a
+    /// time.
+    TranslatorRoute,
+}
+
+impl Hand39f0 {
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Taken => 1,
+            Self::NoBuild => 2,
+            Self::Refused => 3,
+            Self::HasReplacement => 4,
+            Self::TranslatorRoute => 5,
+        }
+    }
+}
+
+/// Whether the hand program is wanted, the card and the switch given; the switch is read only on
+/// an AMD card (pure, for the tests).
+pub fn hand_39f0_for(amd: bool, asked: impl FnOnce() -> bool) -> bool {
+    amd && asked()
+}
+
+/// Whether this run takes 39f0's hand program: `CMAC_AMD_39F0_HAND` on an AMD card. Off by
+/// default; on any other card the variable is not read. Read once, so the folder's identity and
+/// the files agree.
+pub fn hand_39f0() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| hand_39f0_for(super::amd(), || super::switch(HAND_39F0)))
+}
+
+/// The first translator route for 39f0 that is on, the switches and the vote fold given: one of
+/// [`HAND_39F0_ROUTES`] by `on`, else the vote fold's switch name if it takes the program (pure,
+/// for the tests).
+pub fn hand_39f0_route_for(
+    on: impl Fn(&'static str) -> bool,
+    vote_fold: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    HAND_39F0_ROUTES
+        .into_iter()
+        .find(|name| on(name))
+        .or_else(|| vote_fold().then_some(cmac_shader::emit::VOTE_FOLD_SWITCH))
+}
+
+/// [`hand_39f0_route_for`] for this run. Called only once [`hand_39f0`] is on (an AMD card), so no
+/// other card reads these switches here.
+pub fn hand_39f0_translator_route() -> Option<&'static str> {
+    hand_39f0_route_for(super::switch, || cmac_shader::emit::vote_fold_switch().takes(hash_word(HAND_39F0_PROGRAM)))
+}
+
+/// The log line the plan row names (`amd.replacement.39f0` + "39f0 replacement: on, VGPR v, scratch
+/// s B").
+pub fn hand_39f0_line(why: Hand39f0, wide: bool) -> String {
+    let (v, s) = HAND_39F0_RGA;
+    match why {
+        Hand39f0::Taken => format!(
+            "39f0 replacement: on, VGPR {v}, scratch {s} B (RGA gfx1100; amd-39f0{})",
+            if wide { ", both heaps" } else { "" }
+        ),
+        why => format!("39f0 replacement: asked, not used ({why:?}); the translation runs"),
+    }
+}
+
+/// Says what became of the build: once in the log, as the black box's meta
+/// `amd.replacement.39f0` (its own key, so the other items' lines stay) and as event 778. `route`
+/// names the translator route it stood aside for ([`Hand39f0::TranslatorRoute`]). Called by
+/// `crate::shader_replace` only when [`hand_39f0`] is on.
+pub fn note_hand_39f0(why: Hand39f0, wide: bool, route: Option<&str>) {
+    let line = match route {
+        Some(route) => format!("{} (stands aside for {route})", hand_39f0_line(why, wide)),
+        None => hand_39f0_line(why, wide),
+    };
+    if why == Hand39f0::Taken {
+        tracing::info!(program = HAND_39F0_PROGRAM, wide, "{line} ({HAND_39F0}, AMD only; the translation's operations in the same data order)");
+    } else {
+        tracing::warn!(program = HAND_39F0_PROGRAM, ?why, "{line} ({HAND_39F0}, AMD only)");
+    }
+    mudskipper_blackbox::set_meta("amd.replacement.39f0", &line);
+    let (v, s) = HAND_39F0_RGA;
+    super::event(
+        EV_HAND_39F0,
+        why.code(),
+        [
+            hash_word(HAND_39F0_PROGRAM),
+            u64::from(why == Hand39f0::Taken),
+            u64::from(wide),
+            mudskipper_blackbox::payload::pack_u32x2(u64::from(v), u64::from(s)),
+        ],
+    );
+}
+
+#[cfg(test)]
+mod hand_39f0_tests {
+    use super::*;
+
+    /// The hand program's source: its main file and its `.hlsli` parts, each file's text in name
+    /// order, joined.
+    fn source() -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/amd-39f0");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "hlsl" || x == "hlsli"))
+            .collect();
+        paths.sort();
+        assert!(paths.iter().any(|p| p.file_name().is_some_and(|n| n == "39f0e9aeb156a61c.compute.hlsl")));
+        paths.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn hand_39f0_is_amd_only_and_off_by_default() {
+        // Another card: never on, and the variable is not even read.
+        assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
+        assert!(!hand_39f0_for(true, || false));
+        assert!(hand_39f0_for(true, || true));
+        super::super::test_card(false, || assert!(!super::super::switch(HAND_39F0)));
+        if std::env::var_os(HAND_39F0).is_none() {
+            assert!(!hand_39f0());
+        }
+        assert!(HAND_39F0.starts_with(super::super::PREFIX));
+        assert!(super::super::plan_code(EV_HAND_39F0) && (772..=779).contains(&EV_HAND_39F0));
+        let codes = [Hand39f0::Taken, Hand39f0::NoBuild, Hand39f0::Refused, Hand39f0::HasReplacement, Hand39f0::TranslatorRoute]
+            .map(Hand39f0::code);
+        assert_eq!(codes, [1, 2, 3, 4, 5]);
+        // Its own code, not one of the lane's earlier items'.
+        assert!(![EV_RT_REPLACE_ONLY, EV_RT_REPLACE_TAKEN, EV_HEAP_MERGE_6D7F, 775, 776, EV_RAYBIN_SCAN].contains(&EV_HAND_39F0));
+        assert_eq!(hash_word(HAND_39F0_PROGRAM), cmac_shader::emit::amd_speed::translator_tune::BOUND_PROGRAM);
+    }
+
+    #[test]
+    fn hand_39f0_stands_aside_for_a_translator_route() {
+        assert_eq!(hand_39f0_route_for(|_| false, || false), None);
+        assert_eq!(
+            hand_39f0_route_for(|n| n == "CMAC_AMD_39F0_HOIST_BOUND", || true),
+            Some("CMAC_AMD_39F0_HOIST_BOUND")
+        );
+        assert_eq!(hand_39f0_route_for(|n| n == "CMAC_AMD_39F0_NO_COPY", || false), Some("CMAC_AMD_39F0_NO_COPY"));
+        assert_eq!(hand_39f0_route_for(|_| false, || true), Some("CMAC_VOTE_FOLD"));
+        for name in HAND_39F0_ROUTES {
+            assert!(name.starts_with(super::super::PREFIX) && name.contains("39F0"), "{name}");
+        }
+        // The vote fold is asked for this program by its hash: a list without it leaves it alone.
+        assert!(!cmac_shader::emit::parse_vote_fold(Some("0873f80dd84a3c5c")).takes(hash_word(HAND_39F0_PROGRAM)));
+        assert!(cmac_shader::emit::parse_vote_fold(Some(HAND_39F0_PROGRAM)).takes(hash_word(HAND_39F0_PROGRAM)));
+    }
+
+    #[test]
+    fn hand_39f0_line_is_the_plan_s() {
+        let (v, s) = HAND_39F0_RGA;
+        assert_eq!(
+            hand_39f0_line(Hand39f0::Taken, true),
+            format!("39f0 replacement: on, VGPR {v}, scratch {s} B (RGA gfx1100; amd-39f0, both heaps)")
+        );
+        assert!(hand_39f0_line(Hand39f0::NoBuild, false).starts_with("39f0 replacement: asked, not used (NoBuild)"));
+        assert!(hand_39f0_line(Hand39f0::TranslatorRoute, false).ends_with("; the translation runs"));
+    }
+
+    // The gate the build passed (FINAL-DESIGN section 5, step 3): at most 192 VGPRs and at most
+    // 1,000 bytes of scratch, both below the translation's. Fails while the constant is unset.
+    #[test]
+    fn hand_39f0_rga_is_the_gate_s_pass() {
+        let (v, s) = HAND_39F0_RGA;
+        let (v0, s0) = HAND_39F0_TRANSLATION_RGA;
+        assert_ne!(v, 0, "HAND_39F0_RGA is not set from the RGA gate yet");
+        assert_eq!((v <= 192, v < v0), (true, true), "{v} VGPRs");
+        assert_eq!((s <= 1000, s < s0), (true, true), "{s} B scratch");
+    }
+
+    // The source keeps the translation's interface and group and its guards, and its code (line
+    // comments left out) has nothing the loader refuses or AMD's compiler faults on, and no
+    // built-in half conversion (the translation's rounding is a bit routine). Spaces are left out,
+    // so the layout is the writer's.
+    #[test]
+    fn hand_39f0_source_keeps_the_translation_s_interface_and_guards() {
+        let code: String = source().lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        let text: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for needle in [
+            "#include\"../replace/view_heap_layout.hlsli\"",
+            "register(b0,space0)",
+            "uint4ud[2];",
+            "ByteAddressBuffertable_lists:register(t252,space1)",
+            "groupshareduintlds[128];",
+            "[WaveSize(32)]",
+            "[numthreads(32,1,1)]",
+            "4096",
+            "WaveReadLaneFirst(",
+            "voidmain(",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        for banned in ["[RootSignature", "[noinline]", "f32tof16("] {
+            assert!(!text.contains(banned), "{banned}");
+        }
     }
 }

@@ -23,7 +23,9 @@
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads;
 //! `-Qstrip_debug` defensively ensures no debug container section is emitted
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
-//! outputs byte-for-byte identical).
+//! outputs byte-for-byte identical). The AMD 39f0 hand program's outputs then
+//! have dxc's precise mark taken off their FMads, and only theirs
+//! (`build_support/fmad_unmark.rs`).
 //!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
@@ -74,6 +76,9 @@ mod dxc_path;
 // 2026-12-22: the native ray tracing triangles' second form of six replacements.
 #[path = "build_support/native_triangles.rs"]
 mod native_triangles;
+// 2026-12-26 (speed plan p05-s3): the AMD 39f0 hand program's FMads without dxc's precise mark.
+#[path = "build_support/fmad_unmark.rs"]
+mod fmad_unmark;
 use shader_sources::source_files;
 
 fn main() {
@@ -933,6 +938,26 @@ fn replacements() {
             }
         }
     }
+    // 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c, which has no
+    // replacement in `shaders/replace` (`shaders/amd-39f0`, its `.hlsli` parts beside it, which
+    // `shader_inputs` counts as includes): compiled as 2809's, for both heaps, no define, into
+    // `amd-39f0/` and its `heap-2097152/`, never into the folder itself, which only an AMD card with
+    // `CMAC_AMD_39F0_HAND` reads (`cmac-gpu` `shader_replace`). Every other output and the folder's
+    // own set stay what they were.
+    let hand_39f0_out = out.join(shader_sources::AMD_39F0_DIR);
+    let hand_39f0_src = shaders.join(shader_sources::AMD_39F0_DIR).join(format!("{}.hlsl", shader_sources::AMD_39F0));
+    if !hand_39f0_src.is_file() {
+        failed.push(format!("{}: missing (the AMD 39f0 hand program's source)", hand_39f0_src.display()));
+    } else {
+        let from = modified(&hand_39f0_src);
+        for (dir, size) in [(hand_39f0_out.clone(), 1_000_000), (hand_39f0_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((hand_39f0_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
+        }
+    }
     // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
     // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
     // more from its source with the driver's answer in place of our copy (`build_support/
@@ -1004,6 +1029,24 @@ fn replacements() {
         let mut compile_failed = compile_failed.into_inner().unwrap();
         compile_failed.sort_by_key(|(index, _)| *index);
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
+    }
+    // 2026-12-26 (speed plan p05-s3). The hand program makes its float locals `precise` so that dxc
+    // adds no fast-math flags, and dxc then marks each FMad that feeds them with `!dx.precise`, which
+    // AMD's compiler lowers as a multiply and an add (two roundings) where the translation's unmarked
+    // FMads become one fused multiply-add (one rounding). So both outputs have that mark taken off
+    // their FMads, and off nothing else, with the container's sizes and hashes written again
+    // (`build_support/fmad_unmark.rs`). Run on every build, not only after a compile, so that an
+    // output compiled before this step is put right too; an output with no marked FMad is not written.
+    println!("cargo:rerun-if-changed=build_support/fmad_unmark.rs");
+    if hand_39f0_src.is_file() {
+        for dir in [hand_39f0_out.clone(), hand_39f0_out.join("heap-2097152")] {
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if to.is_file()
+                && let Err(e) = fmad_unmark::unmark_file(&to)
+            {
+                failed.push(e);
+            }
+        }
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

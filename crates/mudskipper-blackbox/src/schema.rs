@@ -813,8 +813,8 @@ pub mod reserved_events {
     /// and the registry names them in [`super::EventKind`] at the end (named at
     /// the hook pass, 2026-12-26: every code a lane used, 704-978). The
     /// registry's spares are given out on request: 712-713 the registry's own,
-    /// 714 pieces-host, 715-719 and 737 mips, 939 the frame heap start-up guard
-    /// (2026-12-26); 738-739, 758-759 and 933-938 are still free.
+    /// 714 pieces-host, 715-719 and 737 mips, 738 shader-replace's p05-s3 twin, 939 the frame heap
+    /// start-up guard (2026-12-26); 739, 758-759 and 933-938 are still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -4930,6 +4930,15 @@ event_kinds! {
     /// `pack_u32x2(watch passes, entries looked at)`, the watch's level tests, `pack_u32x2(watch µs,
     /// slowest pass µs)`, `pack_u32x2(read tests, 64 KiB blocks asked)`.
     MipsFilledWatch = 737, "amd.filled_watch", ["passes_entries", "probes", "us_slowest", "reads_blocks"];
+    /// Speed plan registry spare 738 for shader-replace p05-s3 (`CMAC_AMD_P05S3_TWIN`, diagnostic,
+    /// AMD only): the twin of 39f0's hand build against its translation on live inputs, at each
+    /// step and every 10 s while it runs. `aux` bits 0-1 the phase (0 not running, 1 the original
+    /// against itself, 2 the hand build against the original, 3 ended), bits 2-5 why (the GPU
+    /// crate's `p05s3_twin::Why`), bit 6 the wide heap's build, bit 7 its views held against the
+    /// translation's `PSV0`; the program; `pack_u32x2(compares equal, compares differing)` of the
+    /// phase; `pack_u32x2(first differing output + 1, its differing words)`; `pack_u32x2(its first
+    /// differing word, low 32 bits; the XOR of its differing bits)`. The note: lost and refused.
+    AmdP05s3Twin = 738, "amd.p05s3.twin", ["program", "same_differ", "out_words", "first_xor"];
     /// Speed plan cache-async sc-barriers-16 (`CMAC_AMD_SAVE_UNLOCKED`): one shader-catalog append.
     /// `aux` 1 the unlocked save, 0 today's locked save timed (W0 counters); shaders written, µs the
     /// locks were held, µs of `sync_data` (0 on the locked save), bytes written.
@@ -5050,6 +5059,10 @@ event_kinds! {
     /// set): `aux` the outcome code; the program's hash; taken (0/1); its wide heap's build taken too
     /// (0/1); `pack_u32x2(groups, threads)`.
     AmdRaybinScan = 777, "amd_raybin_scan", ["program", "taken", "wide", "groups_threads"];
+    /// Speed plan shader-replace p05-s3 (once, when the replacement folder is read with the switch
+    /// set): `aux` the outcome code (5: it stood aside for a translator route); the program's hash;
+    /// taken (0/1); its wide heap's build taken too (0/1); `pack_u32x2(VGPRs, scratch bytes)` from RGA.
+    AmdHand39f0 = 778, "amd_hand_39f0", ["program", "taken", "wide", "vgpr_scratch"];
     /// Speed plan twin-frame p09-s6 step 1 (W0 counters), one a report window: `aux` 0;
     /// `pack_u16x4(textures counted, the cap, big ones counted, slots kept for them)`, textures turned
     /// away, of them big, the window's frames.
@@ -5556,8 +5569,9 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (at least 128: the
-    /// lanes' 120, the 7 spares given to mips and pieces-host, sc-gpu-15's 929 and 939 the frame heap guard).
+    /// range, names its first word, and every code a lane records has a name (at least 130: the
+    /// lanes' 120, the 7 spares given to mips and pieces-host, sc-gpu-15's 929, shader-replace's 778
+    /// (p05-s3), 738 its twin and 939 the frame heap guard).
     /// Counted, not a constant (2026-12-26): branches that each add a kind would all edit one
     /// constant the same way and merge silently to a wrong count.
     #[test]
@@ -5567,17 +5581,19 @@ mod tests {
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
         let in_ranges = EventKind::ALL.iter().filter(|k| speed_plan_lane(**k as u16).is_some()).count();
         assert_eq!(named.len(), in_ranges, "every kind in a speed plan range is named as the speed plan's");
-        assert!(named.len() >= 128, "{} speed plan kinds: one was lost", named.len());
+        assert!(named.len() >= 130, "{} speed plan kinds: one was lost", named.len());
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
             assert!(!k.fields()[0].is_empty(), "{k:?}");
         }
-        for code in [714, 715, 716, 717, 718, 719, 737, 939] {
+        for code in [714, 715, 716, 717, 718, 719, 737, 738, 939] {
             assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
             assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
         }
-        for code in [738, 739, 758, 759, 933, 938] {
+        assert_eq!(EventKind::from_code(738), Some(EventKind::AmdP05s3Twin));
+        assert_eq!(EventKind::AmdP05s3Twin.name(), "amd.p05s3.twin");
+        for code in [739, 758, 759, 933, 938] {
             assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
         }
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));

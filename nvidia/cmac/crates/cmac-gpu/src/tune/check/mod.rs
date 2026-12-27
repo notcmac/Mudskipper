@@ -174,6 +174,25 @@ pub(crate) fn arm(pso: usize, every: u64) -> bool {
     true
 }
 
+/// Whether the p05-s3 twin may arm (2026-12-26, `crate::amd_speed::shader_replace::p05s3_twin`):
+/// its switch on (`CMAC_AMD_P05S3_TWIN`, an AMD card's), the tuning's machinery off (the twin
+/// stands aside: one gate, one armed pipeline), and a pipeline.
+pub(crate) const fn may_arm_twin(twin_on: bool, tuning_on: bool, pso: usize) -> bool {
+    twin_on && !tuning_on && pso != 0
+}
+
+/// [`arm`] for the p05-s3 twin, its own path (not through `CMAC_TUNE`, held on AMD cards): check
+/// pipeline `pso` one dispatch every `every` frames. Refused, and nothing changes, unless
+/// [`may_arm_twin`]. Off (every card without the switch) it is never called.
+pub(crate) fn arm_twin(pso: usize, every: u64) -> bool {
+    if !may_arm_twin(crate::amd_speed::shader_replace::p05s3_twin::on(), crate::tune::on(), pso) {
+        return false;
+    }
+    *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every);
+    ARMED.store(pso, Relaxed);
+    true
+}
+
 /// Nothing is checked any more (the session ended, the program's checks are done).
 pub(crate) fn disarm() {
     ARMED.store(0, Relaxed);
@@ -306,6 +325,9 @@ pub(crate) struct Tally {
     /// A pixel program's checks (draws), and whether one was of an indirect draw (event 867).
     pub(crate) draw: bool,
     pub(crate) indirect: bool,
+    /// A replacement variant's checks (the p05-s3 twin's hand build; event 867 bit 7). False for
+    /// every tuning variant (v1 makes no replacement variant).
+    pub(crate) replacement: bool,
 }
 
 impl Tally {
@@ -584,6 +606,13 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         pending.retain(|p| {
             let landed = readable(p.fence, crate::host::QueueFence::is_complete);
             let got = s.as_ref().filter(|_| landed).and_then(|s| record::results(&s.ring, p.check, p.seq, p.plan.outs));
+            // (p05-s3: the twin's window line names the first differing output; one compare a
+            // check that came back, nothing more without the twin.)
+            if let Some(results) = &got
+                && p.program == crate::amd_speed::shader_replace::p05s3_twin::PROGRAM
+            {
+                crate::amd_speed::shader_replace::p05s3_twin::results(p.twin, results);
+            }
             if got.is_none()
                 && !landed
                 && let Some(f) = p.fence
@@ -632,6 +661,7 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         t.lds_atomics |= p.twin && p.lds_atomics;
         t.draw |= p.draw;
         t.indirect |= p.indirect;
+        t.replacement |= !p.twin && crate::tune::VariantId::unpack(p.variant).replacement != 0;
         let before = t.standing();
         t.record(outcome, scene);
         let now = t.standing();
@@ -712,6 +742,7 @@ pub(crate) fn check_event(program: u64, t: &Tally, nvidia: bool, covered: u32, s
         nvidia,
         draw: t.draw,
         indirect: t.indirect,
+        replacement: t.replacement,
         program,
         matched: u64::from(t.matched),
         differed: u64::from(t.differed),
@@ -737,9 +768,10 @@ pub(crate) fn check_event(program: u64, t: &Tally, nvidia: bool, covered: u32, s
     }
     let (aux, p) = e.event();
     let note = format!(
-        "{}{}{}; first difference {}",
+        "{}{}{}{}; first difference {}",
         if t.draw { if t.indirect { "draws (indirect); " } else { "draws; " } } else { "" },
         if t.twin { "twin; " } else { "" },
+        if t.replacement { "replacement; " } else { "" },
         match t.standing() {
             Standing::Unchecked(u) => u.words(),
             s => standing_words(s),
@@ -837,9 +869,34 @@ pub(crate) fn cost_event() {
     bb::event_raw(TuningCheckCost::KIND as u16, aux, bb::StrId::NONE, p, Some(&others.join(", ")));
 }
 
+/// The checks refused before anything was recorded, by [`Unchecked::code`], so far in the run
+/// (p05-s3: the twin's window line names them).
+pub(crate) fn refusals() -> [u64; 16] {
+    std::array::from_fn(|i| REFUSED[i].load(Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// p05-s3 (u-twin §2 fix 4): the twin arms by its own switch, never with the tuning on (one
+    /// gate), never a null pipeline; the tuning's own rule is unchanged.
+    #[test]
+    fn the_twin_arms_only_by_its_switch_and_stands_aside_for_the_tuning() {
+        assert!(may_arm_twin(true, false, 0x1234));
+        assert!(!may_arm_twin(false, false, 0x1234), "switch off");
+        assert!(!may_arm_twin(true, true, 0x1234), "the tuning owns the gate");
+        assert!(!may_arm_twin(true, false, 0));
+        assert!(may_arm(true, 0x1234) && !may_arm(false, 0x1234));
+        // Off (the default, and every card that is not AMD's) the twin's arm refuses.
+        if !crate::amd_speed::shader_replace::p05s3_twin::on() {
+            assert!(!arm_twin(0x1234, 10));
+            assert_ne!(ARMED.load(Relaxed), 0x1234);
+        }
+        // A replacement variant's tally says so; a tuning variant's and the twin's do not.
+        assert!(!Tally::variant(0).replacement && !Tally::twin(true).replacement);
+        assert_eq!(refusals().len(), 16);
+    }
 
     /// Design-b3 §11, test 1: nothing armed is false for any pipeline, with no lock taken.
     #[test]

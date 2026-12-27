@@ -170,3 +170,15 @@ pub(crate) const AMD_RAYBIN_DIR: &str = "amd-raybin";
 
 /// The program built into [`AMD_RAYBIN_DIR`].
 pub(crate) const AMD_RAYBIN: &str = "2809db6c31de483d.compute";
+
+/// The folder of the AMD-only hand program for 39f0e9aeb156a61c (2026-12-26, speed plan p05-s3:
+/// `CMAC_AMD_39F0_HAND`): its source and its includes in `shaders/amd-39f0/` (not
+/// `shaders/replace/`, so the folder's own set never has it), built for both heaps into
+/// `target/shader-replace/amd-39f0/` and its `heap-2097152/`, read only on an AMD card with the
+/// switch on (`cmac-gpu` `shader_replace`). The big ray program, hand-written to keep every float,
+/// DXIL and wave operation of its translation in the same data order, with the occupancy tests
+/// folded into one, the lane-clear loop as three stores and views made at their use.
+pub(crate) const AMD_39F0_DIR: &str = "amd-39f0";
+
+/// The program built into [`AMD_39F0_DIR`].
+pub(crate) const AMD_39F0: &str = "39f0e9aeb156a61c.compute";

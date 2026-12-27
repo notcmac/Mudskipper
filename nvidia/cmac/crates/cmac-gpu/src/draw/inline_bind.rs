@@ -42,6 +42,16 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
     {
         return Picked { p: t.bind.unwrap_or(today), hooks: today, ticket: t.ticket, check: t.check };
     }
+    // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's shadow check of 39f0 around the stock
+    // pipeline's own dispatch, which runs as today; only where the stock pipeline is what runs today, so the bind is
+    // the plain translation's. One load more without it, on every card.)
+    if !beer
+        && crate::amd_speed::shader_replace::p05s3_twin::ready()
+        && std::ptr::eq(today, p)
+        && let Some(check) = crate::amd_speed::shader_replace::p05s3_twin::pick(p)
+    {
+        return Picked { p: today, hooks: today, ticket: None, check: Some(check) };
+    }
     Picked { p: today, hooks: today, ticket: None, check: None }
 }
 
