@@ -86,6 +86,9 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // The kept mip textures' 4096 MiB ceiling, only on a card of 19 GiB or more (the user's call,
     // 2026-12-27; `mips::kept_default`): smaller cards keep the ceiling they had.
     "CMAC_AMD_KEPT_MIPS_DEFAULT",
+    // Forced siblings on indirect dispatches, so a53a's and 71883e's words in `tune::forced`'s AMD
+    // default run: -0.077 and -0.018 ms (C2-T, C3, C4; pictures looked at by the user).
+    "CMAC_AMD_INDIRECT_SIBLINGS",
 ];
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word

@@ -55,6 +55,12 @@
 //! the stock knobs. Back to their earlier words: 60aa, 1cd9, 48e7 (first lane) and 11bb (place one
 //! dword; PO-K8's atomic merge was slower on both tracks). Out: a53a, 71883e, 982f and a3d1 (no
 //! change on either track) and 915e (wave-uniform reads slower on both).
+//!
+//! **2026-12-27 (the speed plan's Stage C).** a53a and 71883e are back with the word `0x9400008`
+//! (place one dword, wave-uniform reads, split joins per lane), taken on their indirect dispatches
+//! through `CMAC_AMD_INDIRECT_SIBLINGS` (now an AMD default too): a53a 0.200 -> 0.122 ms and
+//! 71883e 0.080 -> 0.062 ms a frame in C2-T, C3 and C4, pictures the same and looked at by the user
+//! (`research/speed-plan/exec/c4-result.md`).
 
 use super::VariantId;
 
@@ -98,6 +104,8 @@ fd46520032208bed=0x60400000
 15c34c906ac8b908=0xc00000
 8bbcbda6008eaa37=0x8400000
 e622b718b6d9b057=r905
+a53a7977fe762268=0x9400008
+71883e40620a567a=0x9400008
 ";
 
 /// The words a forced sibling's note carries when it is the AMD default's (the black box's

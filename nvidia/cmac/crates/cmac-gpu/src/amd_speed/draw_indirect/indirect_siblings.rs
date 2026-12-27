@@ -1,5 +1,5 @@
 //! p02-s1 (= p03-s2 = p12-s2, 2026-12-26): indirect dispatches take their program's forced
-//! sibling, on an AMD card, behind `CMAC_AMD_INDIRECT_SIBLINGS` (off by default).
+//! sibling, on an AMD card, behind `CMAC_AMD_INDIRECT_SIBLINGS` (an AMD default since 2026-12-27).
 //!
 //! The defect [read in code, gate-indirect]: a direct dispatch picks through
 //! `draw::inline_bind::pick_dispatch`, which asks `tune::siblings::pick`, so a forced sibling
@@ -240,11 +240,12 @@ mod tests {
 
     #[test]
     fn off_another_card_the_indirect_path_is_unchanged() {
-        // NVIDIA (any other card) and the unset switch: the switch reads off, so `pick_indirect`
-        // returns today's pipeline (nothing bound in its place, nothing asked of the tuning).
+        // NVIDIA (any other card): the switch reads off, so `pick_indirect` returns today's
+        // pipeline (nothing bound in its place, nothing asked of the tuning). Unset on an AMD card it
+        // is on: the AMD defaults table (2026-12-27).
         for amd in [false, true] {
             super::super::super::test_card(amd, || {
-                assert!(!SWITCH.on(), "CMAC_AMD_INDIRECT_SIBLINGS is never set in tests");
+                assert_eq!(SWITCH.on(), amd, "CMAC_AMD_INDIRECT_SIBLINGS is never set in tests");
                 assert!(!super::super::super::w0::on(), "CMAC_AMD_W0_COUNTERS is never set in tests");
             });
         }
