@@ -568,8 +568,9 @@ fn the_build_writes_39f0_s_builds_outside_the_own_set() {
 // 2026-12-27 (p05-s3 bit 29 fix). The cell search reads its three start words by role (bx, by, bz:
 // x, y, z), so each attempt must store them by role. The retry route stored them in the translation's
 // text order (z, x, y): on the card one rec0 word differed by bit 29 in 1 of 60 twin compares. Both
-// attempts are checked here: the position operand of the mad behind each step_w slot.
-fn start_word_axes(place: &str, function: &str, out: &str) -> Vec<String> {
+// attempts are checked here: all three operands (scale, position, offset) of the mad behind each
+// step_w slot, so a store with the right position but another axis's scale or offset also fails.
+fn start_word_axes(place: &str, function: &str, out: &str) -> Vec<[String; 3]> {
     let start = place.find(function).expect("function in p05s3_place.hlsli");
     let body = &place[start..];
     let body = &body[..body.find("\n}").expect("function end")];
@@ -579,7 +580,7 @@ fn start_word_axes(place: &str, function: &str, out: &str) -> Vec<String> {
         let Some((name, expr)) = rest.split_once(" = mad(") else { continue };
         let args: Vec<&str> = expr.trim_end_matches(");").split(',').map(str::trim).collect();
         assert_eq!(args.len(), 3, "{line}");
-        mads.insert(name.to_string(), args[1].to_string());
+        mads.insert(name.to_string(), [args[0].to_string(), args[1].to_string(), args[2].to_string()]);
     }
     (0..3)
         .map(|slot| {
@@ -596,6 +597,13 @@ fn both_39f0_attempts_store_the_cell_search_start_by_role() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let place = std::fs::read_to_string(root.join("shaders").join(shader_sources::AMD_39F0_DIR).join("p05s3_place.hlsli"))
         .unwrap();
-    assert_eq!(start_word_axes(&place, "First PlaceFirst(", "a"), ["posX", "posY", "posZ"]);
-    assert_eq!(start_word_axes(&place, "Retry PlaceRetry(", "m"), ["px", "py", "pz"]);
+    let want = |slots: [[&str; 3]; 3]| slots.map(|s| s.map(String::from)).to_vec();
+    assert_eq!(
+        start_word_axes(&place, "First PlaceFirst(", "a"),
+        want([["sScale", "posX", "sOffX"], ["sScale", "posY", "sOffY"], ["sScaleZ", "posZ", "sOffZ"]])
+    );
+    assert_eq!(
+        start_word_axes(&place, "Retry PlaceRetry(", "m"),
+        want([["a.a42", "px", "a.a43"], ["a.a42", "py", "a.a45"], ["a.a47", "pz", "a.a48"]])
+    );
 }
