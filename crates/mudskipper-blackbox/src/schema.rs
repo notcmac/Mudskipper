@@ -814,7 +814,8 @@ pub mod reserved_events {
     /// the hook pass, 2026-12-26: every code a lane used, 704-978). The
     /// registry's spares are given out on request: 712-713 the registry's own,
     /// 714 pieces-host, 715-719 and 737 mips, 738 shader-replace's p05-s3 twin, 939 the frame heap
-    /// start-up guard (2026-12-26); 739, 758-759 and 933-938 are still free.
+    /// start-up guard (2026-12-26), 739 twin-frame p04-s3's slots (2026-12-27); 758-759 and 933-938
+    /// are still free.
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -4939,6 +4940,17 @@ event_kinds! {
     /// phase; `pack_u32x2(first differing output + 1, its differing words)`; `pack_u32x2(its first
     /// differing word, low 32 bits; the XOR of its differing bits)`. The note: lost and refused.
     AmdP05s3Twin = 738, "amd.p05s3.twin", ["program", "same_differ", "out_words", "first_xor"];
+    /// Speed plan registry spare 739 for twin-frame p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`), with the
+    /// TWINOUT line (one a 5 s window with a slot or a copy out not taken): why the slots did not
+    /// arm. `aux` slots on the done list (rejected or tripped, kept off the room), at most 0xFF;
+    /// `pack_u16x4` of the window's rejects by cause 0-3, by cause 4-7 (the GPU crate's
+    /// `out_skip::Why`: a copy out with no window, a copy out unseen, the pair left out with no
+    /// window, a second open, a keep with no window, unordered access with no window, a read, an
+    /// entry, a copy out's entry with no copy out, a discard); `pack_u16x4(rejects by cause 8, by
+    /// cause 9, learning slots let go idle, learning slots given up to a bigger texture)`;
+    /// `pack_u16x4(trips, done slots dropped, the most pure copies out of a learning slot, its most
+    /// idle frames)`.
+    TwinOutSlots = 739, "amd.twin_out_slots", ["rejects_0_3", "rejects_4_7", "rejects_8_9_idle_given", "trips_dropped_learnt_idle"];
     /// Speed plan cache-async sc-barriers-16 (`CMAC_AMD_SAVE_UNLOCKED`): one shader-catalog append.
     /// `aux` 1 the unlocked save, 0 today's locked save timed (W0 counters); shaders written, µs the
     /// locks were held, µs of `sync_data` (0 on the locked save), bytes written.
@@ -5569,9 +5581,9 @@ mod tests {
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
-    /// range, names its first word, and every code a lane records has a name (at least 130: the
+    /// range, names its first word, and every code a lane records has a name (at least 131: the
     /// lanes' 120, the 7 spares given to mips and pieces-host, sc-gpu-15's 929, shader-replace's 778
-    /// (p05-s3), 738 its twin and 939 the frame heap guard).
+    /// (p05-s3), 738 its twin, 939 the frame heap guard and 739 p04-s3's slots).
     /// Counted, not a constant (2026-12-26): branches that each add a kind would all edit one
     /// constant the same way and merge silently to a wrong count.
     #[test]
@@ -5581,19 +5593,21 @@ mod tests {
             EventKind::ALL.iter().copied().filter(|k| k.help().starts_with(" Speed plan ")).collect();
         let in_ranges = EventKind::ALL.iter().filter(|k| speed_plan_lane(**k as u16).is_some()).count();
         assert_eq!(named.len(), in_ranges, "every kind in a speed plan range is named as the speed plan's");
-        assert!(named.len() >= 130, "{} speed plan kinds: one was lost", named.len());
+        assert!(named.len() >= 131, "{} speed plan kinds: one was lost", named.len());
         for k in &named {
             let code = *k as u16;
             assert!(speed_plan_lane(code).is_some(), "{k:?} ({code}) outside the speed plan ranges");
             assert!(!k.fields()[0].is_empty(), "{k:?}");
         }
-        for code in [714, 715, 716, 717, 718, 719, 737, 738, 939] {
+        for code in [714, 715, 716, 717, 718, 719, 737, 738, 739, 939] {
             assert_eq!(speed_plan_lane(code), Some("speed plan: registry (spare)"), "{code}");
             assert!(EventKind::from_code(code).is_some(), "spare {code} given out and named");
         }
         assert_eq!(EventKind::from_code(738), Some(EventKind::AmdP05s3Twin));
         assert_eq!(EventKind::AmdP05s3Twin.name(), "amd.p05s3.twin");
-        for code in [739, 758, 759, 933, 938] {
+        assert_eq!(EventKind::from_code(739), Some(EventKind::TwinOutSlots));
+        assert_eq!(EventKind::TwinOutSlots.name(), "amd.twin_out_slots");
+        for code in [758, 759, 933, 938] {
             assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
         }
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));
