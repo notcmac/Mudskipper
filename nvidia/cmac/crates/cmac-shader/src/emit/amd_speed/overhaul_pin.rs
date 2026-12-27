@@ -5,7 +5,7 @@
 //! [`crate::overhaul_code`]) and keys every armed program, so a helper that changes no translation
 //! would move those keys. This file is in [`crate::amd_speed_sources`] (no key).
 
-use super::overhaul::{key_with, DEFAULT_ARMED};
+use super::overhaul::{key_of, transforms_for, DEFAULT_ARMED};
 
 /// What moves the AMD keys a player's card takes by default: the default list ([`DEFAULT_ARMED`]),
 /// each listed program's transforms and the overhaul's code; `None` while nothing is armed by
@@ -26,8 +26,8 @@ pub fn default_move_with(armed: &[u64], code: &[u8; 32]) -> Option<[u8; 32]> {
     let mut h = blake3::Hasher::new();
     h.update(b"cmac overhaul default move 1");
     for p in sorted {
-        // (each program's own key: its transforms and the code)
-        h.update(&key_with(true, p, code).expect("armed").to_vec());
+        // (each program's own key: its table transforms and the code; a hand transform is never a default)
+        h.update(&key_of(p, code, transforms_for(p)).expect("armed").to_vec());
     }
     Some(*h.finalize().as_bytes())
 }

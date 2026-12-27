@@ -147,6 +147,7 @@ fn overhaul_start(is_amd: bool) {
         return;
     }
     oh::set_note(overhaul_note);
+    oh::set_transform_note(transform_note);
     let start = OverhaulStart::now();
     let text = start.text();
     tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), rung = start.rung.code(), "{text}");
@@ -165,6 +166,8 @@ pub struct OverhaulStart {
     pub unread: Vec<String>,
     /// The rollout rung (scale-8, `PLAN.md` 4c).
     pub rung: oh::Rung,
+    /// The hand transforms switched on (wave N2, `oh::HAND`): they run in the armed programs alone.
+    pub hand: Vec<&'static str>,
 }
 
 impl OverhaulStart {
@@ -173,7 +176,7 @@ impl OverhaulStart {
     pub fn of(setting: oh::Setting, unread: Vec<String>, amd: bool, rdna3: bool) -> Self {
         let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
         let rung = oh::Rung::of(&setting, amd, rdna3);
-        Self { rdna3, setting, armed, unread, rung }
+        Self { rdna3, setting, armed, unread, rung, hand: Vec::new() }
     }
 
     /// This process's facts (the translator's host and the environment's setting); also the
@@ -181,7 +184,7 @@ impl OverhaulStart {
     pub fn now() -> Self {
         use cmac_shader::emit::amd_speed as tr;
         let (setting, unread) = oh::setting();
-        Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3())
+        Self { hand: oh::hand_on(), ..Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3()) }
     }
 
     /// The line's words.
@@ -202,6 +205,9 @@ impl OverhaulStart {
         if !self.unread.is_empty() {
             text.push_str(&format!("; unread words in {}: {}", oh::SWITCH, self.unread.join(" ")));
         }
+        if !self.hand.is_empty() {
+            text.push_str(&format!("; transforms on (armed programs alone): {}", self.hand.join(", ")));
+        }
         text
     }
 }
@@ -212,6 +218,23 @@ pub fn overhaul_text(n: &oh::OverhaulNote) -> String {
         "translator overhaul: program {:016x} keyed with its own overhaul key, transforms {}, keys made so far {}",
         n.program, n.transforms, n.keyed
     )
+}
+
+/// A transform run's words (pure): the program, the transform, the sites rewritten and left, and
+/// the process's totals.
+pub fn transform_text(n: &oh::TransformNote, totals: (u64, u64)) -> String {
+    format!(
+        "translator overhaul: program {:016x} transform {}: {} sites rewritten, {} left; {} runs, {} sites so far",
+        n.program, n.transform, n.sites, n.left, totals.0, totals.1
+    )
+}
+
+/// The translator's transform note (`oh::set_transform_note`): a log line and the meta
+/// `amd.overhaul_transform` (wave N2; no new event: the speed plan's spares are used).
+fn transform_note(n: &oh::TransformNote) {
+    let text = transform_text(n, oh::transform_totals());
+    tracing::info!(program = format!("{:016x}", n.program), transform = n.transform, sites = n.sites, "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul_transform", &text);
 }
 
 /// The translator's note (`oh::set_note`): a log line and the meta.
@@ -282,6 +305,19 @@ mod tests {
         // Unset on RDNA 3: the default list, empty today on any card.
         assert_eq!(OverhaulStart::of(oh::Setting::Unset, vec![], true, true).armed, oh::DEFAULT_ARMED);
         assert!(oh::DEFAULT_ARMED.is_empty());
+        // Wave N2: `of` says no hand transform; the hand list is typed beside it.
+        assert!(two.hand.is_empty());
+        let with = OverhaulStart { hand: vec![oh::SCALAR_WRAP], ..two };
+        assert_eq!(with.hand, [oh::SCALAR_WRAP]);
+    }
+
+    /// Wave N2: a transform run's note carries the program, the transform and its sites.
+    #[test]
+    fn a_transform_note_is_typed() {
+        let n = oh::TransformNote { program: 0x17af_15c4_015c_b4b6, transform: oh::SCALAR_WRAP, sites: 4, left: 1 };
+        assert_eq!((n.sites, n.left, n.transform), (4, 1, "scalar_wrap"));
+        assert!(!transform_text(&n, (1, 4)).is_empty());
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::SCALAR_WRAP && *switch == "CMAC_AMD_SCALAR_WRAP"));
     }
 
     /// Review finding 2: the host decides a translator switch as the translator does, so a

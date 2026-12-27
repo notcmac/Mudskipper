@@ -51,6 +51,132 @@ pub const DEFAULT_ARMED: &[u64] = &[];
 /// Each program's transforms, by name, in the order they run: empty until the N2/N3 builds.
 pub const TRANSFORMS: &[(u64, &[&str])] = &[];
 
+/// The next plan's emul-2 (a) (wave N2, 2026-12-27): the view-shift wrap test as a compare,
+/// `off >u ~shift` in place of `(off + shift) <u shift` (`overhaul_xlate`). The same truth for
+/// every pair of 32-bit values, so the translation computes the same; the card keeps it on the
+/// scalar unit (n0\emul-2.md).
+pub const SCALAR_WRAP: &str = "scalar_wrap";
+
+/// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
+/// off unless set: one taken only in an armed program ([`armed`]), whose key names it
+/// ([`transforms_now`]), so a program not armed keeps its key and its translation.
+pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP")];
+
+/// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
+static HAND_SWITCHES: [super::Switch; 1] = [super::Switch::new(HAND[0].1)];
+
+#[cfg(test)]
+thread_local! {
+    /// A test's hand transforms switched on, on this thread (else the environment's).
+    static TEST_HAND: std::cell::RefCell<Option<Vec<&'static str>>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// The program [`feed`] last made a key for on this thread, and the transforms that key named
+    /// (none: not armed then). Where the translation being made is that program, a transform runs
+    /// only if this names it ([`takes`]), so a stock key never holds a transformed translation.
+    static KEYED_HERE: std::cell::RefCell<(u64, Vec<&'static str>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// For tests: runs `f` with the hand transforms `on` switched on (the others off), on this thread.
+#[cfg(test)]
+pub(crate) fn test_hand<R>(on: &[&'static str], f: impl FnOnce() -> R) -> R {
+    let was = TEST_HAND.replace(Some(on.to_vec()));
+    let r = f();
+    TEST_HAND.replace(was);
+    r
+}
+
+/// The hand transforms switched on in this process (by name, [`HAND`]'s order). The switch's own
+/// rule: an on word AND an AMD host.
+pub fn hand_on() -> Vec<&'static str> {
+    #[cfg(test)]
+    if let Some(on) = TEST_HAND.with_borrow(|t| t.clone()) {
+        return HAND.iter().map(|h| h.0).filter(|n| on.contains(n) && super::host_amd()).collect();
+    }
+    HAND.iter().zip(&HAND_SWITCHES).filter(|(_, s)| s.on()).map(|(h, _)| h.0).collect()
+}
+
+/// `table` (the program's row of [`TRANSFORMS`]) and then `hand` (the hand transforms on), each
+/// name once (pure).
+pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'static str> {
+    let mut all: Vec<&'static str> = table.to_vec();
+    for h in hand {
+        if !all.contains(h) {
+            all.push(h);
+        }
+    }
+    all
+}
+
+/// The transforms of `hash` in this process: its row of [`TRANSFORMS`], then the hand transforms
+/// switched on. They take effect only in an armed program.
+pub fn transforms_now(hash: u64) -> Vec<&'static str> {
+    transforms_with(transforms_for(hash), &hand_on())
+}
+
+/// Whether the translation being made on this thread (`by_hash::current_hash`) takes `name`.
+/// Where a key was made for it on this thread (a cached translation: the key is made just before),
+/// what that key named ([`KEYED_HERE`]); where none was (no cache, the offline translate: no key
+/// holds the result), the program armed now with `name` among its transforms.
+pub fn takes(name: &str) -> bool {
+    let hash = crate::emit::by_hash::current_hash();
+    if hash == 0 {
+        return false;
+    }
+    KEYED_HERE.with_borrow(|(h, t)| if *h == hash { t.contains(&name) } else { armed(hash) && transforms_now(hash).contains(&name) })
+}
+
+/// For tests: runs `f` as if [`feed`] had keyed `hash` with `transforms` on this thread, inside
+/// `hash`'s translation.
+#[cfg(test)]
+pub(crate) fn test_keyed<R>(hash: u64, transforms: &[&'static str], f: impl FnOnce() -> R) -> R {
+    let was = KEYED_HERE.replace((hash, transforms.to_vec()));
+    let r = {
+        let _h = crate::emit::by_hash::enter_hash(hash);
+        f()
+    };
+    KEYED_HERE.replace(was);
+    r
+}
+
+// ---- the transforms' black box (told to `cmac-gpu`) ----
+
+/// A transform that ran in a program's translation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransformNote {
+    pub program: u64,
+    pub transform: &'static str,
+    /// The sites it rewrote in this translation.
+    pub sites: u32,
+    /// The sites it found and left (a form it does not rewrite).
+    pub left: u32,
+}
+
+static TRANSFORM_NOTE: OnceLock<fn(&TransformNote)> = OnceLock::new();
+/// Translations a hand transform ran in, and the sites it rewrote, in this process.
+static TRANSFORM_RUNS: AtomicU64 = AtomicU64::new(0);
+static TRANSFORM_SITES: AtomicU64 = AtomicU64::new(0);
+
+/// Who is told of each transform run (`cmac-gpu`: the log and the meta). Once.
+pub fn set_transform_note(note: fn(&TransformNote)) {
+    let _ = TRANSFORM_NOTE.set(note);
+}
+
+/// Tells of a transform run (the transforms call it).
+pub fn told(n: &TransformNote) {
+    TRANSFORM_RUNS.fetch_add(1, Relaxed);
+    TRANSFORM_SITES.fetch_add(u64::from(n.sites), Relaxed);
+    if let Some(note) = TRANSFORM_NOTE.get() {
+        note(n);
+    }
+}
+
+/// (Translations a hand transform ran in, sites rewritten) so far in this process.
+pub fn transform_totals() -> (u64, u64) {
+    (TRANSFORM_RUNS.load(Relaxed), TRANSFORM_SITES.load(Relaxed))
+}
+
 /// The rules digest's tag of an armed program ("AMDOVH" 1).
 const TAG: u64 = 0x414d_444f_5648_0001;
 
@@ -187,7 +313,7 @@ pub fn transforms_for(hash: u64) -> &'static [&'static str] {
 
 /// The overhaul's own files, hashed whole into its code ([`crate::overhaul_code`]): this one, and
 /// each transform's own file when a later build adds one.
-pub const FILES: &[&str] = &[include_str!("overhaul.rs")];
+pub const FILES: &[&str] = &[include_str!("overhaul.rs"), include_str!("overhaul_xlate.rs")];
 
 /// The overhaul's part of `hash`'s key with the program armed (`armed`) or not: its tag, the
 /// overhaul's code ([`crate::overhaul_code`]: [`FILES`] and every `overhaul` region's hook in the
@@ -196,16 +322,21 @@ pub fn key_for(armed: bool, hash: u64) -> Option<[u8; 32]> {
     key_with(armed, hash, crate::overhaul_code())
 }
 
-/// [`key_for`] with `code` as the overhaul's code (pure).
+/// [`key_for`] with `code` as the overhaul's code; the transforms are [`transforms_now`]'s.
 pub fn key_with(armed: bool, hash: u64, code: &[u8; 32]) -> Option<[u8; 32]> {
     if !armed {
         return None;
     }
+    key_of(hash, code, &transforms_now(hash))
+}
+
+/// An armed program's key with `code` as the overhaul's code and `transforms` as its transforms
+/// (pure). With no hand transform on, the key of [`TRANSFORMS`]'s row, as before.
+pub fn key_of(hash: u64, code: &[u8; 32], transforms: &[&str]) -> Option<[u8; 32]> {
     let mut h = blake3::Hasher::new();
     h.update(&TAG.to_le_bytes());
     h.update(code);
     h.update(&hash.to_le_bytes());
-    let transforms = transforms_for(hash);
     h.update(&(transforms.len() as u64).to_le_bytes());
     for t in transforms {
         h.update(&(t.len() as u64).to_le_bytes());
@@ -304,13 +435,17 @@ pub fn overhaul_key_for(hash: u64) -> Option<[u8; 32]> {
 /// The rules digest of `hash` (`by_hash::rules_for`): the tag and [`overhaul_key_for`] for an
 /// armed program; nothing (the digest as it was) for every other.
 pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bool {
-    let Some(key) = overhaul_key_for(hash) else { return false };
+    let Some(key) = overhaul_key_for(hash) else {
+        KEYED_HERE.replace((hash, Vec::new()));
+        return false;
+    };
+    KEYED_HERE.replace((hash, transforms_now(hash)));
     f.u64(TAG);
     f.bytes(&key);
     let first = KEYED_PROGRAMS.lock().map(|mut seen| if seen.contains(&hash) { false } else { seen.push(hash); true }).unwrap_or(false);
     let keyed = KEYED.fetch_add(1, Relaxed) + 1;
     if first {
-        tell(&OverhaulNote { program: hash, transforms: transforms_for(hash).len(), keyed });
+        tell(&OverhaulNote { program: hash, transforms: transforms_now(hash).len(), keyed });
     }
     true
 }
@@ -527,5 +662,67 @@ mod tests {
     #[test]
     fn the_key_moves_only_for_armed_programs_on_an_amd_host() {
         super::super::key_test::check(&key_case());
+    }
+
+    /// Wave N2: a hand transform is on only switched on and on an AMD host; it joins an armed
+    /// program's transforms (once), moves that program's key alone, and is named in the key a
+    /// translation is made under ([`takes`]).
+    #[test]
+    fn a_hand_transform_keys_and_takes_the_armed_programs_alone() {
+        assert_eq!(HAND.len(), HAND_SWITCHES.len());
+        assert!(HAND.iter().all(|(_, s)| s.starts_with(super::super::PREFIX)));
+        assert_eq!(transforms_with(&["a"], &["b", "a"]), ["a", "b"]);
+        // Off unless switched on, and never off AMD.
+        super::super::test_host(true, || {
+            assert!(test_hand(&[], hand_on).is_empty());
+            assert_eq!(test_hand(&[SCALAR_WRAP], hand_on), [SCALAR_WRAP]);
+        });
+        super::super::test_host(false, || assert!(test_hand(&[SCALAR_WRAP], hand_on).is_empty()));
+        // The key: an armed program's moves with the transform on, a program not armed has none.
+        super::super::test_host(true, || {
+            test_setting(Setting::Programs(vec![A]), || {
+                let plain = test_hand(&[], || overhaul_key_for(A)).expect("armed");
+                let wrap = test_hand(&[SCALAR_WRAP], || overhaul_key_for(A)).expect("armed");
+                assert_ne!(plain, wrap, "the transform is in the key");
+                assert_eq!(plain, key_of(A, crate::overhaul_code(), &[]).unwrap(), "no hand transform: the key as before");
+                assert_eq!(test_hand(&[SCALAR_WRAP], || overhaul_key_for(B)), None, "not armed: no key, no transform");
+                // feed says what the translation takes.
+                test_hand(&[SCALAR_WRAP], || {
+                    let _h = crate::emit::by_hash::enter_hash(A);
+                    feed(A, &mut crate::emit::by_hash::Feed::for_tests());
+                    assert!(takes(SCALAR_WRAP));
+                    {
+                        let _b = crate::emit::by_hash::enter_hash(B);
+                        feed(B, &mut crate::emit::by_hash::Feed::for_tests());
+                        assert!(!takes(SCALAR_WRAP), "B's key: not armed");
+                    }
+                    // No key made for A on this thread since (the last was B's): no cache holds
+                    // the result, so the live state decides.
+                    assert!(takes(SCALAR_WRAP));
+                });
+                // A key made without it wins over the switch turned on after.
+                {
+                    let _h = crate::emit::by_hash::enter_hash(A);
+                    test_hand(&[], || feed(A, &mut crate::emit::by_hash::Feed::for_tests()));
+                    assert!(!test_hand(&[SCALAR_WRAP], || takes(SCALAR_WRAP)), "keyed without it");
+                }
+            })
+        });
+        // The pin of the default move takes the table's transforms alone.
+        assert!(super::super::overhaul_pin::default_move_with(&[A], &[3; 32]).is_some());
+        assert_eq!(
+            test_hand(&[SCALAR_WRAP], || super::super::overhaul_pin::default_move_with(&[A], &[3; 32])),
+            test_hand(&[], || super::super::overhaul_pin::default_move_with(&[A], &[3; 32])),
+            "a hand transform is never a default"
+        );
+    }
+
+    /// The transforms' black box: a run is counted, with its sites.
+    #[test]
+    fn a_transform_run_is_counted() {
+        let (runs, sites) = transform_totals();
+        told(&TransformNote { program: A, transform: SCALAR_WRAP, sites: 3, left: 0 });
+        let (r, s) = transform_totals();
+        assert!(r > runs && s >= sites + 3);
     }
 }
