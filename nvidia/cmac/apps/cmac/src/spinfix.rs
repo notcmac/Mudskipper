@@ -184,17 +184,33 @@ static FRAMEHEAP_WAITED_US: AtomicU64 = AtomicU64::new(0);
 static FRAMEHEAP_WAIT_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 /// The black box's meta with the guard's count (`armed, waits N, ...`).
 const FRAMEHEAP_WAIT_META: &str = "amd.frameheap_wait";
+/// Held while a wait adds to the counters and writes the meta, and while the minute line reads them
+/// and writes it, so the meta always ends with the newest count (two waits at once, or a wait and the
+/// minute line, cannot leave an older count last). Cold path: only waits and the minute line take it.
+static FRAMEHEAP_WAIT_COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The guard's count as text (`armed, waits N, ...`). Pure.
+fn frameheap_wait_text(waits: u64, waited_us: u64, timeouts: u64) -> String {
+    format!("armed, waits {waits}, waited {:.1} ms, at the cap {timeouts}", waited_us as f64 / 1000.0)
+}
+
+/// One wait added to the run's count: (waits, time waited in µs, waits at the cap) before it, the
+/// wait's time and its outcome, to the count after it. The counts saturate; only a wait that reached
+/// the cap counts as one at the cap. Pure.
+fn frameheap_wait_tally(prev: (u64, u64, u64), us: u64, outcome: WaitOutcome) -> (u64, u64, u64) {
+    let (waits, waited_us, timeouts) = prev;
+    (
+        waits.saturating_add(1),
+        waited_us.saturating_add(us),
+        timeouts.saturating_add(u64::from(outcome == WaitOutcome::TimedOut)),
+    )
+}
 
 /// The guard's summary (the minute line, the run's end line and the meta): `None` unless it is
 /// `armed` on a card known to be AMD's (`amd`), so another card or the switch off says nothing new.
 /// Pure.
 fn frameheap_wait_summary(armed: bool, amd: Option<bool>, waits: u64, waited_us: u64, timeouts: u64) -> Option<String> {
-    (armed && amd == Some(true)).then(|| {
-        format!(
-            "armed, waits {waits}, waited {:.1} ms, at the cap {timeouts}",
-            waited_us as f64 / 1000.0
-        )
-    })
+    (armed && amd == Some(true)).then(|| frameheap_wait_text(waits, waited_us, timeouts))
 }
 
 /// [`frameheap_wait_summary`] from this run's counters.
@@ -211,8 +227,12 @@ fn frameheap_wait_summary_now() -> Option<String> {
 /// The minute line (`cmac_gpu::also_each_minute`, registered with the guard armed): the summary,
 /// also kept as the meta [`FRAMEHEAP_WAIT_META`]; nothing on another card.
 fn frameheap_wait_minute() -> Option<String> {
-    let text = frameheap_wait_summary_now()?;
-    cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
+    let text = {
+        let _count = FRAMEHEAP_WAIT_COUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let text = frameheap_wait_summary_now()?;
+        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
+        text
+    };
     Some(format!("frameheap_uninit_wait: {text} ({FRAMEHEAP_WAIT_OPT}=0 leaves the wait out)"))
 }
 
@@ -832,19 +852,27 @@ fn frameheap_wait_said(
     outcome: WaitOutcome,
     in_gate: bool,
 ) {
-    let n = FRAMEHEAP_WAITS.fetch_add(1, Ordering::Relaxed) + 1;
     // SAFETY: no arguments.
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     let frame = cmac_hle::frames_begun();
     let caller = frameheap_title_caller();
     let us = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
-    let total_us = FRAMEHEAP_WAITED_US.fetch_add(us, Ordering::Relaxed).saturating_add(us);
-    let capped = u64::from(outcome == WaitOutcome::TimedOut);
-    let timeouts = FRAMEHEAP_WAIT_TIMEOUTS.fetch_add(capped, Ordering::Relaxed) + capped;
-    // (Here the card is AMD's: the wait asked it. The meta's count is current whatever ends the run.)
-    if let Some(text) = frameheap_wait_summary(true, Some(true), n, total_us, timeouts) {
-        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
-    }
+    // The count and the meta under one lock, so the meta ends with the newest count whatever ends
+    // the run. (Here the card is AMD's and the guard armed: the wait asked the card.)
+    let n = {
+        let _count = FRAMEHEAP_WAIT_COUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = (
+            FRAMEHEAP_WAITS.load(Ordering::Relaxed),
+            FRAMEHEAP_WAITED_US.load(Ordering::Relaxed),
+            FRAMEHEAP_WAIT_TIMEOUTS.load(Ordering::Relaxed),
+        );
+        let (n, total_us, timeouts) = frameheap_wait_tally(prev, us, outcome);
+        FRAMEHEAP_WAITS.store(n, Ordering::Relaxed);
+        FRAMEHEAP_WAITED_US.store(total_us, Ordering::Relaxed);
+        FRAMEHEAP_WAIT_TIMEOUTS.store(timeouts, Ordering::Relaxed);
+        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &frameheap_wait_text(n, total_us, timeouts));
+        n
+    };
     cmac_gpu::amd_speed::event(
         FRAMEHEAP_WAIT_CODE,
         frameheap_wait_aux(outcome, reverse, heap, in_gate),
@@ -1202,6 +1230,22 @@ mod tests {
             frameheap_wait_summary(true, Some(true), 4, 2_501_300, 1).as_deref(),
             Some("armed, waits 4, waited 2501.3 ms, at the cap 1")
         );
+    }
+
+    /// 2026-12-27 (review of item 8): one wait adds one wait and its time; only a wait at the cap
+    /// adds one at the cap; the counts saturate.
+    #[test]
+    fn frameheap_wait_tally_counts_each_wait() {
+        assert_eq!(frameheap_wait_tally((0, 0, 0), 1500, WaitOutcome::Served), (1, 1500, 0));
+        assert_eq!(frameheap_wait_tally((1, 1500, 0), 2_000_000, WaitOutcome::TimedOut), (2, 2_001_500, 1));
+        assert_eq!(frameheap_wait_tally((2, 10, 1), 5, WaitOutcome::NoRoom), (3, 15, 1));
+        assert_eq!(frameheap_wait_tally((3, 15, 1), 0, WaitOutcome::TitleServes), (4, 15, 1));
+        assert_eq!(
+            frameheap_wait_tally((u64::MAX, u64::MAX - 1, u64::MAX), u64::MAX, WaitOutcome::TimedOut),
+            (u64::MAX, u64::MAX, u64::MAX),
+            "saturates"
+        );
+        assert_eq!(frameheap_wait_text(4, 2_501_300, 1), "armed, waits 4, waited 2501.3 ms, at the cap 1");
     }
 
     #[test]
