@@ -171,6 +171,11 @@ pub(crate) const AMD_RAYBIN_DIR: &str = "amd-raybin";
 /// The program built into [`AMD_RAYBIN_DIR`].
 pub(crate) const AMD_RAYBIN: &str = "2809db6c31de483d.compute";
 
+/// 2026-12-27 (the next plan's onewave-4, `CMAC_AMD_RAYBIN_9D1D` under `CMAC_AMD_RAYBIN_SCAN`): the
+/// second program built into [`AMD_RAYBIN_DIR`], 9d1d228b02e56a96 (the second
+/// CS_GenerateRayBinOffsets) in the light one-wave form: the same values at the same indices.
+pub(crate) const AMD_RAYBIN_9D1D: &str = "9d1d228b02e56a96.compute";
+
 /// The folder of the AMD-only hand program for 39f0e9aeb156a61c (2026-12-26, speed plan p05-s3:
 /// `CMAC_AMD_39F0_HAND`): its source and its includes in `shaders/amd-39f0/` (not
 /// `shaders/replace/`, so the folder's own set never has it), built for both heaps into

@@ -941,15 +941,19 @@ fn replacements() {
     // into `amd-raybin/` and its `heap-2097152/`, never into the folder itself, which only an AMD
     // card with `CMAC_AMD_RAYBIN_SCAN` reads (`cmac-gpu` `shader_replace`). Every other output and the
     // folder's own set stay what they were.
+    // (2026-12-27, the next plan's onewave-4: 9d1d's light one-wave form beside it, read only with
+    // `CMAC_AMD_RAYBIN_9D1D` as well.)
     let raybin_out = out.join(shader_sources::AMD_RAYBIN_DIR);
-    let raybin_src = shaders.join(shader_sources::AMD_RAYBIN_DIR).join(format!("{}.hlsl", shader_sources::AMD_RAYBIN));
-    if !raybin_src.is_file() {
-        failed.push(format!("{}: missing (the AMD ray-bin replacement's source)", raybin_src.display()));
-    } else {
+    for program in [shader_sources::AMD_RAYBIN, shader_sources::AMD_RAYBIN_9D1D] {
+        let raybin_src = shaders.join(shader_sources::AMD_RAYBIN_DIR).join(format!("{program}.hlsl"));
+        if !raybin_src.is_file() {
+            failed.push(format!("{}: missing (an AMD ray-bin replacement's source)", raybin_src.display()));
+            continue;
+        }
         let from = modified(&raybin_src);
         for (dir, size) in [(raybin_out.clone(), 1_000_000), (raybin_out.join("heap-2097152"), 2_097_152)] {
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-            let to = dir.join(format!("{}.dxil", shader_sources::AMD_RAYBIN));
+            let to = dir.join(format!("{program}.dxil"));
             if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 jobs.push((raybin_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
             }

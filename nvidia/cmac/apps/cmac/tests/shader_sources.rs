@@ -527,10 +527,16 @@ fn the_build_writes_6d7f_s_heap_merge_builds_beside_its_own() {
 // (`shader_sources::AMD_RAYBIN_DIR`) for both heaps, and the folder's own set has no 2809 at all:
 // its source is not in `shaders/replace`, so every card without `CMAC_AMD_RAYBIN_SCAN` runs the
 // translation as before.
+// (2026-12-27, onewave-4: and 9d1d's light one-wave builds beside them, likewise.)
 #[test]
 fn the_build_writes_2809_s_ray_bin_builds_outside_the_own_set() {
+    for name in [shader_sources::AMD_RAYBIN, shader_sources::AMD_RAYBIN_9D1D] {
+        ray_bin_builds_outside_the_own_set(name);
+    }
+}
+
+fn ray_bin_builds_outside_the_own_set(name: &str) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let name = shader_sources::AMD_RAYBIN;
     assert!(!root.join("shaders/replace").join(format!("{name}.hlsl")).exists());
     assert!(root.join("shaders").join(shader_sources::AMD_RAYBIN_DIR).join(format!("{name}.hlsl")).is_file());
     let out = root.join("target/shader-replace");
