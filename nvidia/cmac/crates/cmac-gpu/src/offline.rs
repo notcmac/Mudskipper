@@ -379,6 +379,7 @@ mod tests {
         ("CMAC_AMD_MESH_ONE_SITE", "all"),
         ("CMAC_AMD_ONE_EXIT", "all"),
         ("CMAC_AMD_PROMOTE_CBVS", "all"),
+        ("CMAC_AMD_ROOT_VIEWS", "auto"),
         ("CMAC_AMD_RAYBIN_SCAN", "1"),
         ("CMAC_AMD_RAYBIN_9D1D", "1"),
         ("CMAC_AMD_SERIAL_PLACE", "1"),
@@ -498,6 +499,7 @@ mod tests {
                 ("half alu", matches!(emit::half_alu_state(), Ok(true))),
                 ("mesh one site", emit::mesh_one_site_armed()),
                 ("promote cbvs", emit::amd_promote_armed()),
+                ("root views", emit::amd_speed::root_views::armed()),
             ];
             let armed: Vec<&str> = armed.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
             assert!(armed.is_empty(), "armed in NVIDIA's form: {armed:?}");

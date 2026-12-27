@@ -1073,6 +1073,12 @@ impl State {
                 let mut view = match word {
                     Some(word) if word & cmac_shader::emit::BYTES_IN_HEAP == 0 => word & PACKED_SLOT_MASK,
                     _ => {
+                        // 2026-12-27 (the next plan's dk-2): bytes named by their place in the heap,
+                        // which the list reads and the null view does not: counted for
+                        // `CMAC_AMD_ROOT_VIEWS` (an entry past its table reads the null view both ways).
+                        if word.is_some() {
+                            crate::blackbox::root_views_past(slot, entry, 0, 0);
+                        }
                         once!(slot, entry, "promoted bindings: a table view's list has no slot for it, it reads the null view");
                         counts[2] += 1;
                         null
@@ -1274,6 +1280,9 @@ impl State {
         // the view read zeros, its own bytes too.)
         let have = len.min(copy.left(address));
         if have < end {
+            // 2026-12-27 (the next plan's dk-2): counted for `CMAC_AMD_ROOT_VIEWS`, whose exactness
+            // holds only while no such bind happens.
+            crate::blackbox::root_views_past(0, 0, end as u32, have as u32);
             return self.short_srv(list, copy, address, have, end, if len < end { RAW_PAST } else { RAW_SHORT });
         }
         let gpu = copy.gpu(address);

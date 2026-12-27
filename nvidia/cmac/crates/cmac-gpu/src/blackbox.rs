@@ -833,6 +833,84 @@ fn the_amd_promote_meta_names_its_programs() {
     assert!(amd_promote_text(&[7], false).starts_with("off: CMAC_PROMOTE_BINDINGS is on"));
 }
 
+// ---- the translator's views in the root signature by program (AMD, 2026-12-27, the next plan's dk-2) ----
+
+/// The host is made: on an AMD card the translator's views in the root signature
+/// (`CMAC_AMD_ROOT_VIEWS`, `cmac_shader::emit::amd_speed::root_views`) may be armed; each program it
+/// takes is logged with its root views planned and spilled ([`root_views`]). The meta
+/// `shader.amd_root_views` says whether it is armed and for which programs (an AMD card only).
+pub(crate) fn root_views_start(is_amd: bool) {
+    use cmac_shader::emit::amd_speed::root_views as rv;
+    rv::set_note(root_views);
+    if !is_amd {
+        return;
+    }
+    let what = rv::text(&rv::setting(), true, cmac_shader::emit::promote_bindings_switch());
+    tracing::info!(armed = rv::armed(), switch = rv::SWITCH, cap = cmac_shader::emit::AMD_ROOT_CAP, "translator: views in the root signature by program: {what}");
+    bb::set_meta("shader.amd_root_views", &what);
+}
+
+/// One program the planner took (`root_views::Note`): a log line, and the meta
+/// `shader.amd_root_views.planned` with the totals so far (programs planned, views planned, places
+/// spilled). No event of its own (the spare codes are used up).
+fn root_views(n: &cmac_shader::emit::amd_speed::root_views::Note) {
+    use cmac_shader::emit::amd_speed::root_views as rv;
+    let program = format!("{:016x}", n.program);
+    tracing::info!(program, planned = n.planned.len(), spilled = n.spilled, dwords = n.dwords, "translator amd root views: {}", n.line());
+    if bb::running() {
+        let (programs, views, spilled) = rv::totals(&rv::notes());
+        bb::set_meta("shader.amd_root_views.planned", &root_views_totals_text(programs, views, spilled));
+    }
+}
+
+/// The totals meta's words (pure).
+fn root_views_totals_text(programs: u32, views: u32, spilled: u32) -> String {
+    format!("programs {programs}, root views planned {views}, spilled {spilled}")
+}
+
+/// The meta's count of binds past a view of the root views by program.
+static ROOT_VIEWS_PAST: AtomicU64 = AtomicU64::new(0);
+
+/// A bind of a raw root view shorter than the stage's fixed reads (bound with zeros after its
+/// bytes), or of a table view whose entry names bytes by their place in the heap (bound to the
+/// null view), while `CMAC_AMD_ROOT_VIEWS` is armed: counted, warned once, and an
+/// `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`, its past-view form: first word 1) for the
+/// first and each 1,024th, and the meta `shader.amd_root_views.past_view`. Nothing unless armed.
+pub(crate) fn root_views_past(slot: u8, entry: u32, end: u32, size: u32) {
+    if !cmac_shader::emit::amd_speed::root_views::armed() {
+        return;
+    }
+    let n = ROOT_VIEWS_PAST.fetch_add(1, Relaxed) + 1;
+    if n == 1 {
+        tracing::warn!(
+            slot,
+            entry,
+            end,
+            size,
+            "views in the root signature (CMAC_AMD_ROOT_VIEWS): a view bound past its bytes or a table entry with no slot; they read zeros where the switch off reads other bytes: pictures may differ"
+        );
+    }
+    if n == 1 || n.is_multiple_of(1024) {
+        if bb::running() {
+            let p = [1, n, (u64::from(slot) << 32) | u64::from(entry), (u64::from(end) << 32) | u64::from(size)];
+            bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_PAST, bb::StrId::NONE, p);
+        }
+        bb::set_meta("shader.amd_root_views.past_view", &n.to_string());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_root_views_totals_meta_says_planned_and_spilled() {
+    assert_eq!(root_views_totals_text(2, 3, 5), "programs 2, root views planned 3, spilled 5");
+    // Off unless armed: a past bind counts nothing on a process without the switch.
+    if std::env::var_os(cmac_shader::emit::amd_speed::root_views::SWITCH).is_none() {
+        let before = ROOT_VIEWS_PAST.load(Relaxed);
+        root_views_past(1, 2, 64, 16);
+        assert_eq!(ROOT_VIEWS_PAST.load(Relaxed), before);
+    }
+}
+
 // ---- the translator's value form of an f16 narrowing (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card the translator's value form (`CMAC_AMD_HALF_VALUE`,

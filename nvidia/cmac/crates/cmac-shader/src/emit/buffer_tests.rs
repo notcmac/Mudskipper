@@ -620,6 +620,81 @@ pub(super) mod gpu {
         }
     }
 
+    // 2026-12-27 (the next plan's dk-2, `amd_speed::root_views`, `lower::promote::dk2_guarded`). A
+    // program it takes on an AMD host: a constant view read only at a fixed offset is promoted as X6
+    // promotes it (the same code, byte for byte); a raw buffer read only at fixed offsets becomes a
+    // raw root view where the cap leaves room, else it is spilled; a view read at a computed offset
+    // is left as it was; the root signature stays at or under the cap; and with the switch off, or
+    // on another maker's host, the translation is the one without it, byte for byte.
+    #[test]
+    fn the_root_views_planner_promotes_under_the_cap_and_changes_nothing_off() {
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote};
+        use super::super::{PROMOTED_CBV_BASE, PROMOTED_SRV_BASE};
+        const P: u64 = 0xd2d2_0000_0000_0a01;
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        for kind in [ResourceType::Cbv, ResourceType::Srv] {
+            for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+                let mut body = descriptor.to_vec();
+                body.extend([0xf424_0406, offset]);
+                body.push(vop1(0x001, 0, sgpr(17)));
+                let build = |setting: Setting, amd: bool| {
+                    let _hash = super::super::by_hash::enter_hash(P);
+                    test_host(amd, || rv::test_setting(setting, || build_cs_with_table_entry(&body, false, Some((8, kind)), |_| {})))
+                };
+                let at = format!("{kind:?} computed {computed}");
+                let unasked = build(Setting::Off, true);
+                assert!(unasked.promoted.is_empty(), "{at}");
+                assert_eq!(build(Setting::Programs(vec![P + 1]), true), unasked, "{at}: another program's list changes nothing");
+                assert_eq!(build(Setting::Auto, false), unasked, "{at}: another maker's host changes nothing");
+                let on = build(Setting::Programs(vec![P]), true);
+                let user = on.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+                let lists = u32::from(on.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+                let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &[]) + lists;
+                assert!(dwords <= AMD_ROOT_CAP, "{at}: {dwords} root DWORDs");
+                let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+                if computed {
+                    assert_eq!(on, unasked, "{at}: a view read at a computed offset is left as it was");
+                    assert!(note.planned.is_empty(), "{at}");
+                    continue;
+                }
+                match kind {
+                    ResourceType::Cbv => {
+                        assert_eq!(on.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)], "{at}");
+                        let x6 = with_amd_promote(true, || build(Setting::Off, true));
+                        assert_eq!(on.dxil, x6.dxil, "{at}: the same code as X6's");
+                        assert_eq!(note.planned.len(), 1);
+                        assert_eq!(note.planned[0].0, rv::Kind::Cbv);
+                    }
+                    _ => {
+                        if on.promoted.srvs.is_empty() {
+                            assert_eq!(on, unasked, "{at}: spilled, as it was");
+                            assert!(note.planned.is_empty() && note.spilled >= 1, "{at}: {note:?}");
+                        } else {
+                            assert_eq!(on.promoted.srvs[0].0, PROMOTED_SRV_BASE, "{at}");
+                            assert_ne!(on.dxil, unasked.dxil, "{at}");
+                            assert_eq!(note.planned[0].0, rv::Kind::Raw);
+                        }
+                    }
+                }
+                assert!(note.dwords <= AMD_ROOT_CAP, "{at}: {note:?}");
+            }
+        }
+    }
+
+    /// dk-2's lines in `promote.rs` leave X6's code digest as it was before them (pinned at
+    /// 53bb8232, the branch's base), so X6's programs keep their keys.
+    #[test]
+    fn the_root_views_lines_leave_x6s_code_digest_as_it_was() {
+        let hex: String = super::super::lower::promote::x6_code_for_tests().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, X6_CODE_AT_BASE);
+    }
+
+    const X6_CODE_AT_BASE: &str = "4a5bafdcb47f0b86003b4f9af6551c83bf50c04e3f28258145e70a0edb725fbe";
+
     // cmac-key:sibling-begin
     // cmac-key:new-work-begin tune
     // 2026-12-25 (cut plan P11-K6, `CMAC_AMD_SCALAR_READS`, `emit/new_work/scalar_reads.rs`). A

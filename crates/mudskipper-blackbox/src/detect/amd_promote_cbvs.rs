@@ -4,6 +4,10 @@
 //! view shorter than the program's reads at fixed offsets. Such a bind reads zeros past the
 //! view's bytes where the switch off reads the bytes behind them: the pair is then not proven
 //! picture-identical, and the verdict says so.
+//!
+//! 2026-12-27 (the next plan's dk-2, `CMAC_AMD_ROOT_VIEWS`): its binds past a view come as the same
+//! past-view events with first word 1 (X6's have 0); each switch's count is its own highest, and the
+//! two are added.
 
 use super::{Severity, Verdict, View};
 use crate::schema::{AMD_PROMOTE_PAST, AMD_PROMOTE_TOLD, EventKind, EventRec, StrId};
@@ -29,6 +33,9 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
             format!("{:016x} ({why})", e.p[0])
         })
         .collect();
+    // (2026-12-27, dk-2: each switch's own count, first word 0 X6's, 1 dk-2's.)
+    let most = |from: u64| past.iter().filter(|e| e.p[0] == from).map(|e| e.p[1]).max().unwrap_or(0);
+    let (x6_past, dk2_past) = (most(0), most(1));
     let risky = !past.is_empty();
     let mut v = Verdict::new(
         if risky { Severity::Warning } else { Severity::Info },
@@ -36,7 +43,7 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
             "promoted constant views (X6): {} programs promoted, {} left as they were, {} binds past a view",
             promoted.len(),
             left.len(),
-            past.iter().map(|e| e.p[1]).max().unwrap_or(0)
+            x6_past + dk2_past
         ),
     );
     v.what = format!(
@@ -49,8 +56,11 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
             e.p[2] & 0xffff_ffff,
             e.p[3] >> 32,
             e.p[3] & 0xffff_ffff
-        ))
+        )),
     );
+    if dk2_past != 0 {
+        v.what.push_str(&format!(" Of them, {dk2_past} were views in the root signature (dk-2, CMAC_AMD_ROOT_VIEWS)."));
+    }
     v.cause = if risky {
         "a promoted view was shorter than the program's fixed reads: those reads gave zeros where the switch off gives \
          the bytes behind the view, so this run's pictures may differ from an off run's"
@@ -63,6 +73,9 @@ pub fn amd_promote_cbvs(view: &View<'_>) -> Vec<Verdict> {
     v.us = (first.us, last.us);
     if risky {
         v.next.push("drop the program from CMAC_AMD_PROMOTE_CBVS, or compare the pair's pictures before trusting it".into());
+        if dk2_past != 0 {
+            v.next.push("drop the program from CMAC_AMD_ROOT_VIEWS (or turn it off), or compare the pair's pictures".into());
+        }
     }
     v.key = if risky { "picture:amd_promote_cbvs".into() } else { "speed:amd_promote_cbvs".into() };
     vec![v]
@@ -106,6 +119,20 @@ mod tests {
         assert!(v[0].title.contains("3 binds past a view"), "{}", v[0].title);
         assert!(v[0].what.contains("read to byte 3412 of a view of 3072 bytes"), "{}", v[0].what);
         assert_eq!(v[0].key, "picture:amd_promote_cbvs");
+    }
+
+    #[test]
+    fn the_root_views_binds_past_a_view_are_counted_apart_and_added() {
+        let e = [
+            rec(1, AMD_PROMOTE_PAST, [0, 3, 101, (3412 << 32) | 3072]),
+            rec(2, AMD_PROMOTE_PAST, [1, 1, 0, (64 << 32) | 16]),
+            rec(3, AMD_PROMOTE_PAST, [1, 2, 0, (64 << 32) | 16]),
+        ];
+        let v = view(&e);
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("5 binds past a view"), "{}", v[0].title);
+        assert!(v[0].what.contains("2 were views in the root signature"), "{}", v[0].what);
+        assert!(v[0].next.iter().any(|n| n.contains("CMAC_AMD_ROOT_VIEWS")));
     }
 
     #[test]

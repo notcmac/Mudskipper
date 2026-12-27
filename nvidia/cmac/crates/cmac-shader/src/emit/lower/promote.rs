@@ -438,6 +438,12 @@ fn overshoot(stage: HwStage, l: &Lowered) -> Option<u32> {
 /// off, the guard off, or a call of the guard's own).
 pub(super) fn guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
     // cmac-key:sibling-begin
+    // cmac-dk2-begin
+    // 2026-12-27 (the next plan's dk-2, `emit/amd_speed/root_views.rs`): before X6, which it extends.
+    if let Some(done) = dk2_guarded(parts) {
+        return Some(done);
+    }
+    // cmac-dk2-end
     // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`, an AMD host by program).
     if let Some(done) = amd_guarded(parts) {
         return Some(done);
@@ -536,6 +542,12 @@ impl<'a> Lower<'a> {
     /// Whether this stage's constant views are promoted at all.
     fn cbv_promotion_on(&self) -> bool {
         // cmac-key:sibling-begin
+        // cmac-dk2-begin
+        // 2026-12-27 (dk-2): a program it takes, inside its own guard.
+        if dk2_on() {
+            return true;
+        }
+        // cmac-dk2-end
         // 2026-12-25 (X6): a program `CMAC_AMD_PROMOTE_CBVS` takes, inside its own guard.
         if AMD_PLAN.get().is_some() && amd_takes(self.x.native.stage, super::super::by_hash::current_hash()) {
             return true;
@@ -604,6 +616,12 @@ impl<'a> Lower<'a> {
             return BTreeMap::new();
         }
         // cmac-key:sibling-begin
+        // cmac-dk2-begin
+        // 2026-12-27 (dk-2): its joint planner's constant views.
+        if let Some(taken) = self.dk2_plan(Dk2Kind::Cbv) {
+            return taken.iter().enumerate().map(|(n, c)| (c.place, PROMOTED_CBV_BASE + n as u8)).collect();
+        }
+        // cmac-dk2-end
         // 2026-12-25 (X6): its own planner, under the AMD root cap.
         if let Some(plan) = AMD_PLAN.get() {
             return self.plan_amd_cbvs(plan);
@@ -654,6 +672,14 @@ impl<'a> Lower<'a> {
     /// @frizzynero's Whiskey v0.1.1. Not its raw buffers: a raw view of a table here may be
     /// bytes the list names by their place in the heap's view, with no view of their own.
     pub(super) fn plan_promoted_tables(&self) -> BTreeMap<(u8, u32), (u8, u8)> {
+        // cmac-key:sibling-begin
+        // cmac-dk2-begin
+        // 2026-12-27 (dk-2): its joint planner's views read by register.
+        if let Some(taken) = self.dk2_plan(Dk2Kind::Table) {
+            return taken.iter().enumerate().map(|(n, c)| (c.place, (n as u8, c.extra as u8))).collect();
+        }
+        // cmac-dk2-end
+        // cmac-key:sibling-end
         if !self.table_promotion_on() {
             return BTreeMap::new();
         }
@@ -716,6 +742,14 @@ impl<'a> Lower<'a> {
     /// can be read by register (up to that planner's most): a raw root view takes two DWORDs
     /// and never the one a table view would have had, with the bundle or without.
     pub(super) fn plan_promoted_srvs(&self) -> BTreeMap<(u8, u32), (u8, u32)> {
+        // cmac-key:sibling-begin
+        // cmac-dk2-begin
+        // 2026-12-27 (dk-2): its joint planner's raw root views.
+        if let Some(taken) = self.dk2_plan(Dk2Kind::Raw) {
+            return taken.iter().enumerate().map(|(n, c)| (c.place, (PROMOTED_SRV_BASE + n as u8, c.extra))).collect();
+        }
+        // cmac-dk2-end
+        // cmac-key:sibling-end
         if !promote_root_srvs_enabled() || !self.cbv_promotion_on() {
             return BTreeMap::new();
         }
@@ -1403,8 +1437,22 @@ fn amd_code() -> &'static [u8; 32] {
     CODE.get_or_init(|| {
         let mut hash = blake3::Hasher::new();
         hash.update(b"cmac x6 promoted cbvs 1");
+        // cmac-dk2-begin
+        // 2026-12-27 (dk-2): its lines are dk-2's key, not X6's, so X6's programs keep theirs.
+        let mut dk2 = false;
+        // cmac-dk2-end
         for line in include_str!("promote.rs").lines() {
             let t = line.trim();
+            // cmac-dk2-begin
+            if t == DK2_MARKS[0] {
+                dk2 = true;
+            } else if t == DK2_MARKS[1] {
+                dk2 = false;
+            }
+            if dk2 {
+                continue;
+            }
+            // cmac-dk2-end
             if !t.is_empty() && !t.starts_with("//") {
                 hash.update(line.trim_end().as_bytes());
                 hash.update(b"\n");
@@ -1538,6 +1586,220 @@ impl Lower<'_> {
         ranked.into_iter().enumerate().map(|(n, (place, _))| (place, PROMOTED_CBV_BASE + n as u8)).collect()
     }
 }
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-dk2-begin
+// ---- 2026-12-27. The next plan's dk-2: views in the root signature, an AMD host's own switch by
+// program or `auto` (`emit/amd_speed/root_views.rs`, which says what it does, why it is exact and
+// how it is keyed). Here its lowering: X6's guard (`amd_guarded`) widened to the three kinds of
+// promoted views under the same root cap, with one joint planner (`root_views::plan`). ----
+//
+// The lines between a `// cmac-dk2-begin` line and a `// cmac-dk2-end` line are dk-2's: X6's code
+// digest (`amd_code`) leaves them out, and dk-2's own (`root_views::code`) takes them.
+
+/// The lines around dk-2's code in this file.
+const DK2_MARKS: [&str; 2] = ["// cmac-dk2-begin", "// cmac-dk2-end"];
+
+use super::super::amd_speed::root_views::{self as rv, Kind as Dk2Kind};
+
+/// A dk-2 lowering under way: the first (nothing promoted, the candidates found) or the second (these
+/// places taken).
+#[derive(Clone, Debug)]
+enum Dk2 {
+    Measure(Vec<rv::Cand>),
+    Take(Vec<rv::Cand>),
+}
+
+thread_local! {
+    /// The dk-2 lowering under way on this thread, if any.
+    static DK2: std::cell::RefCell<Option<Dk2>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether a dk-2 lowering is under way on this thread.
+fn dk2_on() -> bool {
+    DK2.with_borrow(|d| d.is_some())
+}
+
+/// Whether dk-2 takes the program `hash` of `stage`: armed (`root_views::armed`), named (or `auto`),
+/// a compute stage, not one of those that keep their unpromoted form, and no form forced on this
+/// thread ([`with_promotion`]). The key ([`rv::feed_staged`]) and the lowering ask the same.
+pub(in crate::emit) fn dk2_takes(stage: HwStage, hash: u64) -> bool {
+    stage == HwStage::Cs
+        && FORCED.get().is_none()
+        && rv::armed()
+        && rv::setting().names(hash)
+        && !UNPROMOTED.contains(&hash)
+        && !super::gi_owns_spare_words(stage, hash)
+}
+
+/// [`super::lower`] of `parts` with `mode` as the dk-2 lowering under way; the mode it ended with.
+fn dk2_with(mode: Dk2, parts: &Parts) -> (Result<Lowered, ShaderError>, Option<Dk2>) {
+    let was = DK2.replace(Some(mode));
+    let out = super::lower(parts);
+    let mode = DK2.replace(was);
+    (out, mode)
+}
+
+/// The views of `second` as the note names them: kind, register, table root parameter, entry, and
+/// the weight the planner gave the place.
+fn dk2_planned(second: &Lowered, taken: &[rv::Cand]) -> Vec<(Dk2Kind, u8, u8, u32, u64)> {
+    let weight = |kind: Dk2Kind, place: (u8, u32)| taken.iter().find(|c| c.kind == kind && c.place == place).map_or(0, |c| c.weight);
+    let p = &second.promoted;
+    let mut out: Vec<(Dk2Kind, u8, u8, u32, u64)> = Vec::new();
+    out.extend(p.cbvs.iter().map(|&(reg, slot, entry)| (Dk2Kind::Cbv, reg, slot, entry, weight(Dk2Kind::Cbv, (slot, entry)))));
+    out.extend(p.srvs.iter().map(|&(reg, slot, entry, _)| (Dk2Kind::Raw, reg, slot, entry, weight(Dk2Kind::Raw, (slot, entry)))));
+    out.extend(p.table_srvs.iter().map(|&(reg, slot, entry, _)| (Dk2Kind::Table, reg, slot, entry, weight(Dk2Kind::Table, (slot, entry)))));
+    out
+}
+
+/// [`super::lower`] of a program dk-2 takes: once with nothing promoted (the translation without the
+/// switch), which measures its DWORDs and finds the candidates with their weights; then, with the
+/// planner's places, once more. The second form stands only if it binds a planned view, stays at or
+/// under [`AMD_ROOT_CAP`] and reads no promoted constant view at a computed offset (X6's checks);
+/// past the cap the room is cut and it is planned again (three tries); else the first. `None`: not
+/// taken.
+fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
+    let stage = parts.native.stage;
+    let hash = super::super::by_hash::current_hash();
+    if GUARDED.get() || AMD_PLAN.get().is_some() || dk2_on() || !dk2_takes(stage, hash) {
+        return None;
+    }
+    // (X6's plan marks the lowering as an AMD promotion's: no rows, its root views planner aside.)
+    let none = AmdPlan { room: 0, banned: [(0, 0); AMD_BANNED_MOST], banned_len: 0 };
+    Some(crate::scope::with_cell(&GUARDED, true, || {
+        crate::scope::with_cell(&AMD_PLAN, Some(none), || {
+            let (first, found) = dk2_with(Dk2::Measure(Vec::new()), parts);
+            let first = first?;
+            let found = match found {
+                Some(Dk2::Measure(found)) => found,
+                _ => Vec::new(),
+            };
+            let fixed = declared_dwords(&first);
+            // X6's rule: a constant view read at a computed offset anywhere is never a candidate.
+            let computed: Vec<(u8, u32)> =
+                first.constant_reads.iter().filter(|r| r.3 != 0 && r.1 % 8 == 0).map(|r| (r.0, r.1 / 8)).collect();
+            let odd = first.constant_reads.iter().any(|r| r.3 != 0 && r.1 % 8 != 0);
+            let cands: Vec<rv::Cand> =
+                found.into_iter().filter(|c| c.kind != Dk2Kind::Cbv || (!odd && !computed.contains(&c.place))).collect();
+            let mut note = rv::Note {
+                program: hash,
+                fixed,
+                dwords: fixed,
+                planned: Vec::new(),
+                spilled: cands.len() as u32,
+                computed: computed.len() as u32,
+                left: "",
+            };
+            let left = |mut note: rv::Note, why: &'static str, first: Lowered| {
+                note.left = why;
+                rv::tell(note);
+                Ok(first)
+            };
+            if cands.is_empty() {
+                return left(note, "no view to plan", first);
+            }
+            let mut room = AMD_ROOT_CAP.saturating_sub(fixed);
+            // (A raw view's shifts dword opens a row of user data where the rows held are full.)
+            let user = first.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
+            let shift_row = if user % 4 == 0 { 4 } else { 0 };
+            for _ in 0..3 {
+                let plan = rv::plan(&cands, room, shift_row);
+                note.spilled = plan.spilled.len() as u32;
+                if plan.taken.is_empty() {
+                    let why = if room == 0 { "no room under the root cap" } else { "no view fits under the root cap" };
+                    return left(note, why, first);
+                }
+                let second = match dk2_with(Dk2::Take(plan.taken.clone()), parts).0 {
+                    Ok(second) => second,
+                    Err(_) => {
+                        super::take_needs();
+                        return left(note, "the promoted form did not lower", first);
+                    }
+                };
+                let dwords = declared_dwords(&second);
+                if dwords > AMD_ROOT_CAP {
+                    room = room.saturating_sub((dwords - AMD_ROOT_CAP).max(1));
+                    continue;
+                }
+                let read = |slot: u8, entry: u32| second.constant_reads.iter().find(|r| (r.0, r.1) == (slot, entry * 8)).copied();
+                if second.promoted.cbvs.iter().any(|&(_, slot, entry)| read(slot, entry).is_none_or(|r| r.3 != 0)) {
+                    return left(note, "a promoted view read at a computed offset", first);
+                }
+                let planned = dk2_planned(&second, &plan.taken);
+                if planned.is_empty() {
+                    return left(note, "no planned view was read", first);
+                }
+                // (A place taken whose view the code came not to read is left in the heap too.)
+                note.spilled += (plan.taken.len() - planned.len()) as u32;
+                note.planned = planned;
+                note.dwords = dwords;
+                rv::tell(note);
+                return Ok(second);
+            }
+            left(note, "past the root cap", first)
+        })
+    }))
+}
+
+impl Lower<'_> {
+    /// The dk-2 places of `kind` for this lowering's planner: `None` where no dk-2 lowering is under
+    /// way; none in the first (which finds the candidates, at the constant views' planner, the first
+    /// to run); the planner's places of `kind` in the second, by place.
+    fn dk2_plan(&self, kind: Dk2Kind) -> Option<Vec<rv::Cand>> {
+        let measuring = DK2.with_borrow(|d| match d {
+            None => None,
+            Some(Dk2::Measure(_)) => Some(true),
+            Some(Dk2::Take(_)) => Some(false),
+        })?;
+        if measuring {
+            if kind == Dk2Kind::Cbv {
+                let found = self.dk2_candidates();
+                DK2.with_borrow_mut(|d| *d = Some(Dk2::Measure(found)));
+            }
+            return Some(Vec::new());
+        }
+        DK2.with_borrow(|d| match d {
+            Some(Dk2::Take(taken)) => Some(taken.iter().filter(|c| c.kind == kind).copied().collect()),
+            _ => Some(Vec::new()),
+        })
+    }
+
+    /// The places the three planners would take ([`Self::cbv_candidates`], [`Self::srv_candidates`],
+    /// [`Self::table_view_candidates`], each with its own rules), each weighed by its uses, a use
+    /// `8^depth` for the loops around its block ([`rv::loop_depths`], [`rv::use_weight`]).
+    fn dk2_candidates(&self) -> Vec<rv::Cand> {
+        let blocks = &self.x.p.blocks;
+        let succ: Vec<Vec<usize>> = blocks.iter().map(|b| b.exit.successors().into_iter().collect()).collect();
+        let depths = rv::loop_depths(&succ);
+        let mut weights: HashMap<(u8, u32), u64> = HashMap::new();
+        for (&((b, _), _), &src) in self.descriptors.iter() {
+            if let Some((slot, dword)) = self.table_place(src)
+                && dword % 8 == 0
+            {
+                *weights.entry((slot, dword / 8)).or_insert(0) += rv::use_weight(depths.get(b).copied().unwrap_or(0));
+            }
+        }
+        let weigh = |place: (u8, u32), count: u64| weights.get(&place).copied().unwrap_or(0).max(count);
+        let mut out = Vec::new();
+        for (place, count) in self.cbv_candidates() {
+            out.push(rv::Cand { kind: Dk2Kind::Cbv, place, weight: weigh(place, count), dwords: 2, extra: 0 });
+        }
+        for (place, (count, end)) in self.srv_candidates() {
+            out.push(rv::Cand { kind: Dk2Kind::Raw, place, weight: weigh(place, count), dwords: 2, extra: end });
+        }
+        for (place, (count, shape)) in self.table_view_candidates() {
+            out.push(rv::Cand { kind: Dk2Kind::Table, place, weight: weigh(place, count), dwords: 1, extra: u32::from(shape) });
+        }
+        out
+    }
+}
+
+/// For the tests: X6's code digest (`amd_code`), which dk-2's lines leave as it was.
+#[cfg(test)]
+pub(in crate::emit) fn x6_code_for_tests() -> [u8; 32] {
+    *amd_code()
+}
+// cmac-dk2-end
 // cmac-key:sibling-end
 
 #[cfg(test)]
