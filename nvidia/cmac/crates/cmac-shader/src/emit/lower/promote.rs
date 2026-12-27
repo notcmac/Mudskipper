@@ -1699,6 +1699,11 @@ fn dk2_guarded(parts: &Parts) -> Option<Result<Lowered, ShaderError>> {
                 return left(note, "no view to plan", first);
             }
             let mut room = AMD_ROOT_CAP.saturating_sub(fixed);
+            let mut cands = cands;
+            // (dk-2 extends X6: in a program X6 takes, X6's own constant views come first.)
+            if amd_takes(stage, hash) {
+                rv::pin_x6(&mut cands, room);
+            }
             // (A raw view's shifts dword opens a row of user data where the rows held are full.)
             let user = first.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
             let shift_row = if user % 4 == 0 { 4 } else { 0 };
@@ -1782,13 +1787,13 @@ impl Lower<'_> {
         let weigh = |place: (u8, u32), count: u64| weights.get(&place).copied().unwrap_or(0).max(count);
         let mut out = Vec::new();
         for (place, count) in self.cbv_candidates() {
-            out.push(rv::Cand { kind: Dk2Kind::Cbv, place, weight: weigh(place, count), dwords: 2, extra: 0 });
+            out.push(rv::Cand { kind: Dk2Kind::Cbv, place, weight: weigh(place, count), dwords: 2, extra: 0, uses: count, pinned: false });
         }
         for (place, (count, end)) in self.srv_candidates() {
-            out.push(rv::Cand { kind: Dk2Kind::Raw, place, weight: weigh(place, count), dwords: 2, extra: end });
+            out.push(rv::Cand { kind: Dk2Kind::Raw, place, weight: weigh(place, count), dwords: 2, extra: end, uses: count, pinned: false });
         }
         for (place, (count, shape)) in self.table_view_candidates() {
-            out.push(rv::Cand { kind: Dk2Kind::Table, place, weight: weigh(place, count), dwords: 1, extra: u32::from(shape) });
+            out.push(rv::Cand { kind: Dk2Kind::Table, place, weight: weigh(place, count), dwords: 1, extra: u32::from(shape), uses: count, pinned: false });
         }
         out
     }

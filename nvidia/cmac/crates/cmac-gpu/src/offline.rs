@@ -179,6 +179,9 @@ pub fn translate_as(host: OfflineHost, view_limit: Option<u32>) -> HostFacts {
     cmac_shader::emit::set_host_nvidia(f.nvidia);
     cmac_shader::emit::set_ps_keep_waterfall_default(f.keep_waterfall);
     crate::descriptor::translate_as_host(f.view_null_slot);
+    // (2026-12-27, the next plan's dk-2: the root views planned and spilled per program in the
+    // offline log too, as in play; nothing unless `CMAC_AMD_ROOT_VIEWS` is set on an AMD form.)
+    crate::blackbox::root_views_start(amd);
     f
 }
 

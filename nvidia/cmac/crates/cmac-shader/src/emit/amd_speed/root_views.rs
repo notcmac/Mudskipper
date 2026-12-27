@@ -179,6 +179,22 @@ pub struct Cand {
     pub dwords: u32,
     /// A raw view's end of reads, a table view's DXIL shape; 0 for a constant view.
     pub extra: u32,
+    /// Its uses, counted plainly (X6's ranking).
+    pub uses: u64,
+    /// Taken before any other while it fits: X6's own choice where X6 takes the program, so dk-2
+    /// extends X6 and never drops a constant view X6 promotes.
+    pub pinned: bool,
+}
+
+/// Marks as pinned the constant views X6's planner takes (`lower::promote::plan_amd_cbvs`): the most
+/// used first (ties: the lower place), as many as `room` DWORDs hold at 2 each. Pure.
+pub fn pin_x6(cands: &mut [Cand], room: u32) {
+    let mut cbvs: Vec<(u64, (u8, u32))> = cands.iter().filter(|c| c.kind == Kind::Cbv).map(|c| (c.uses, c.place)).collect();
+    cbvs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    cbvs.truncate((room / 2) as usize);
+    for c in cands.iter_mut() {
+        c.pinned = c.kind == Kind::Cbv && cbvs.iter().any(|x| x.1 == c.place);
+    }
 }
 
 /// The weight of one use inside `depth` loops: `8^min(depth, DEPTH_MOST)`. Pure.
@@ -205,7 +221,7 @@ pub struct Plan {
     pub spilled: Vec<Cand>,
 }
 
-/// The planner (pure): the heaviest place per DWORD first (ties: the heavier, then the lower kind and
+/// The planner (pure): the pinned places first ([`pin_x6`]), then the heaviest place per DWORD (ties: the heavier, then the lower kind and
 /// place), each taken while `room` DWORDs are left; a raw view's shift row (`shift_row`) is counted
 /// with the first raw view taken. Places named twice keep their first (heaviest) entry. Every place
 /// not taken is spilled. Deterministic for the same candidates in any order.
@@ -214,8 +230,9 @@ pub fn plan(cands: &[Cand], room: u32, shift_row: u32) -> Plan {
     // (weight per DWORD, compared exactly as a cross product; a raw view counted at 2)
     ranked.sort_by(|a, b| {
         let (da, db) = (u128::from(dwords_of(a.kind, false, 0)), u128::from(dwords_of(b.kind, false, 0)));
-        (u128::from(b.weight) * da)
-            .cmp(&(u128::from(a.weight) * db))
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| (u128::from(b.weight) * da).cmp(&(u128::from(a.weight) * db)))
             .then_with(|| b.weight.cmp(&a.weight))
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| a.place.cmp(&b.place))
@@ -508,7 +525,27 @@ mod tests {
     }
 
     fn cand(kind: Kind, place: (u8, u32), weight: u64) -> Cand {
-        Cand { kind, place, weight, dwords: dwords_of(kind, false, 0), extra: 0 }
+        Cand { kind, place, weight, dwords: dwords_of(kind, false, 0), extra: 0, uses: weight, pinned: false }
+    }
+
+    #[test]
+    fn x6s_constant_view_is_kept_before_heavier_tables() {
+        // 982f-like: X6 promotes its constant view (used 3 times); two table views weigh more a
+        // DWORD. With X6's pin the constant view stays and one table view fills the DWORD left.
+        let mut cands = [
+            Cand { uses: 3, ..cand(Kind::Cbv, (1, 0), 3) },
+            Cand { uses: 1, ..cand(Kind::Cbv, (1, 1), 1) },
+            cand(Kind::Table, (1, 9), 16),
+            cand(Kind::Table, (1, 11), 19),
+        ];
+        assert_eq!(plan(&cands, 3, 4).taken.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Table, Kind::Table], "unpinned");
+        pin_x6(&mut cands, 3);
+        assert_eq!(cands.iter().filter(|c| c.pinned).map(|c| c.place).collect::<Vec<_>>(), [(1, 0)]);
+        let p = plan(&cands, 3, 4);
+        assert_eq!(p.taken.iter().map(|c| (c.kind, c.place)).collect::<Vec<_>>(), [(Kind::Cbv, (1, 0)), (Kind::Table, (1, 11))]);
+        // No room for X6's view: nothing pinned.
+        pin_x6(&mut cands, 1);
+        assert!(cands.iter().all(|c| !c.pinned));
     }
 
     #[test]
