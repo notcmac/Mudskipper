@@ -84,7 +84,8 @@ pub const SHARED_BOUNDS: &str = "shared_bounds";
 pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 2] = [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1)];
+static HAND_SWITCHES: [super::Switch; 3] =
+    [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1), super::Switch::new(HAND[2].1)];
 
 #[cfg(test)]
 thread_local! {
