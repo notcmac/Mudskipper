@@ -2141,12 +2141,15 @@ pub(crate) fn d3d12_debug_on() -> bool {
 
 /// np-narrow (2026-12-27): the black box's meta `d3d12.debug_layer` at device creation: `off`
 /// (not asked), `on`, or `not available <HRESULT>` (`failed`: the code the interface call answered,
-/// 0 for no interface; 0x887A002D is the layer file missing beside `D3D12Core.dll`). Pure.
-fn debug_layer_meta(asked: bool, failed: Option<i32>) -> String {
-    match (asked, failed) {
-        (false, _) => "off".to_owned(),
-        (true, None) => "on".to_owned(),
-        (true, Some(code)) => format!("not available {:#010x}", code as u32),
+/// 0 for no interface; 0x887A002D is a missing SDK component: `DXGIDebug.dll` of Windows'
+/// "Graphics Tools", or the layer file beside `D3D12Core.dll`). np-r3fix (2026-12-27): `cause`
+/// (`crate::debuglayer::Missing::word`) is appended where it is known. Pure.
+fn debug_layer_meta(asked: bool, failed: Option<i32>, cause: Option<&str>) -> String {
+    match (asked, failed, cause) {
+        (false, _, _) => "off".to_owned(),
+        (true, None, _) => "on".to_owned(),
+        (true, Some(code), None) => format!("not available {:#010x}", code as u32),
+        (true, Some(code), Some(cause)) => format!("not available {:#010x} {cause}", code as u32),
     }
 }
 
@@ -2154,10 +2157,19 @@ fn debug_layer_meta(asked: bool, failed: Option<i32>) -> String {
 mod debug_layer_meta_tests {
     #[test]
     fn the_meta_names_what_the_layer_did() {
-        assert_eq!(super::debug_layer_meta(false, Some(1)), "off");
-        assert_eq!(super::debug_layer_meta(true, None), "on");
-        assert_eq!(super::debug_layer_meta(true, Some(0x887A_002Du32 as i32)), "not available 0x887a002d");
-        assert_eq!(super::debug_layer_meta(true, Some(0)), "not available 0x00000000");
+        assert_eq!(super::debug_layer_meta(false, Some(1), Some("x")), "off");
+        assert_eq!(super::debug_layer_meta(true, None, None), "on");
+        assert_eq!(super::debug_layer_meta(true, Some(0x887A_002Du32 as i32), None), "not available 0x887a002d");
+        assert_eq!(super::debug_layer_meta(true, Some(0), None), "not available 0x00000000");
+    }
+
+    #[test]
+    fn the_meta_carries_a_known_cause() {
+        let word = crate::debuglayer::Missing::GraphicsTools.word();
+        assert_eq!(
+            super::debug_layer_meta(true, Some(crate::debuglayer::SDK_COMPONENT_MISSING), Some(word)),
+            "not available 0x887a002d graphics-tools-missing"
+        );
     }
 }
 
@@ -5492,17 +5504,35 @@ fn create() -> windows::core::Result<Host> {
         // (np-narrow, 2026-12-27: the black box's meta `d3d12.debug_layer`, so a verdict that needs
         // the layer reads whether it came on from the report; any card, a meta entry only.)
         if !debug && mudskipper_blackbox::running() {
-            mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(false, None));
+            mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(false, None, None));
         }
         if debug {
+            // np-r3fix (2026-12-27): what the loader is asked for and what is on disk, read
+            // before the call; the cause of a failure and the paths used, after it.
+            let seen = crate::debuglayer::look();
             let mut layer: Option<ID3D12Debug> = None;
             let got = D3D12GetDebugInterface(&mut layer);
+            let code = match &got {
+                Ok(()) => (layer.is_none()).then_some(0),
+                Err(e) => Some(e.code().0),
+            };
+            let cause = code.and_then(|c| crate::debuglayer::missing(c, seen.dxgidebug, seen.layers_file));
+            tracing::info!(
+                "D3D12 debug layer: paths (CMAC_D3D12_DEBUG): {}",
+                crate::debuglayer::paths_text(
+                    &seen,
+                    crate::debuglayer::module_path(c"D3D12Core.dll").as_deref(),
+                    crate::debuglayer::module_path(c"d3d12SDKLayers.dll").as_deref(),
+                )
+            );
+            if let Some(cause) = cause {
+                tracing::warn!("D3D12 debug layer: not available (CMAC_D3D12_DEBUG): {}", cause.advice());
+            }
             if mudskipper_blackbox::running() {
-                let code = match &got {
-                    Ok(()) => (layer.is_none()).then_some(0),
-                    Err(e) => Some(e.code().0),
-                };
-                mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(true, code));
+                mudskipper_blackbox::set_meta(
+                    "d3d12.debug_layer",
+                    &debug_layer_meta(true, code, cause.map(crate::debuglayer::Missing::word)),
+                );
             }
             match got {
                 Ok(()) => match &layer {

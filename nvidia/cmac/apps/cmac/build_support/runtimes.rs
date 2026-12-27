@@ -45,7 +45,8 @@ pub(crate) const RUNTIMES: [Runtime; 2] = [
 /// 2026-12-27 (np-narrow). The Agility SDK's debug layer of the same package
 /// (`D3D12\d3d12SDKLayers.dll`): without it beside `D3D12Core.dll`,
 /// `D3D12GetDebugInterface` fails (0x887A002D) and `CMAC_D3D12_DEBUG` gets
-/// no layer. Placed only for a test build (`CMAC_RUNTIME_DEBUG_LAYER=1`) and
+/// no layer (nor without `DXGIDebug.dll`, which only Windows' optional feature "Graphics
+/// Tools" installs: np-r3fix, 2026-12-27). Placed only for a test build (`CMAC_RUNTIME_DEBUG_LAYER=1`) and
 /// packed only with `MUD_CMAC_PACK_DEBUG_LAYER=1`: releases carry it not. Its
 /// hash was taken once from the package whose `D3D12Core.dll` matches the
 /// pinned hash above (2026-12-27).

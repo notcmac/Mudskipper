@@ -19,6 +19,10 @@
 //! the layer only with `MUD_CMAC_PACK_DEBUG_LAYER=1`. Nothing here reads it:
 //! the loader opens it only when `CMAC_D3D12_DEBUG` asks for the layer
 //! (`cmac_gpu` `host`), so a test build without that switch runs as a release.
+//!
+//! np-r3fix (2026-12-27, measured): the 1.620 runtime also needs `DXGIDebug.dll`, which only
+//! Windows' optional feature "Graphics Tools" installs; without it `D3D12GetDebugInterface` fails
+//! 0x887A002D with the layer file in place (`cmac_gpu` `debuglayer` names the cause and paths).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
