@@ -75,6 +75,8 @@ mod achievements;
 mod page_achievements;
 // The Benchmark page (2026-12-22, after vodka v0.9.0).
 mod page_benchmark;
+// The Marketplace page (2026-12-28).
+mod page_market;
 /// The window's frame: the top bar, the left panel, the bottom bar and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
@@ -121,6 +123,8 @@ const EXTRA: i32 = 101;
 const TARGET: i32 = 102;
 /// The Settings page's search (2026-12-18, `settings::keys`).
 const SEARCH: i32 = 103;
+/// The Marketplace's search (2026-12-28, `page_market::typed`).
+const MARKET_SEARCH: i32 = 104;
 
 // The window, 1260 x 760 layout units since 2026-12-11 (the user: (words left out)
 //; 1160 x
@@ -223,6 +227,8 @@ enum Page {
     /// Dedicated save and native extension pages in the 1.6 trial.
     Saves,
     Mods,
+    /// Mods from the player's own sources (2026-12-28, `page_market.rs`).
+    Market,
     /// The game's achievements (2026-12-22, `page_achievements.rs`).
     Achievements,
     /// Measuring the game, and comparing (2026-12-22, `page_benchmark.rs`).
@@ -248,11 +254,22 @@ enum Page {
 impl Page {
     /// The tabs along the top, in their order. Q and E and Ctrl+Tab go
     /// through these. (Components and Console went from here on 2026-12-11.)
-    const TABS: [Page; 7] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Settings];
+    const TABS: [Page; 8] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Market, Page::Achievements, Page::Benchmark, Page::Settings];
     /// Every page (for the tests and pictures).
     #[cfg(test)]
-    const ALL: [Page; 10] =
-        [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Runtimes, Page::Settings, Page::Console, Page::Info];
+    const ALL: [Page; 11] = [
+        Page::Home,
+        Page::Checks,
+        Page::Saves,
+        Page::Mods,
+        Page::Market,
+        Page::Achievements,
+        Page::Benchmark,
+        Page::Runtimes,
+        Page::Settings,
+        Page::Console,
+        Page::Info,
+    ];
 
     /// The tab before this one, round the end. (Info and the Console are no
     /// tabs: the window asks for the last tab open before them, [`Trail::tab`].)
@@ -272,6 +289,7 @@ impl Page {
             Page::Home => "launcher.nav.home",
             Page::Saves => "launcher.heading.saves",
             Page::Mods => "launcher.hub.mods",
+            Page::Market => "launcher.nav.market",
             Page::Achievements => "launcher.nav.achievements",
             Page::Benchmark => "launcher.nav.benchmark",
             Page::Checks => "launcher.nav.checks",
@@ -588,7 +606,7 @@ struct State {
     /// Where the three text boxes stand in this paint, by their place in
     /// [`EDITS`]; `None` where one is not to be seen. Filled while the
     /// Settings page is drawn, read after the paint ([`place_edits`]).
-    edits: std::cell::Cell<[Option<Rect>; 4]>,
+    edits: std::cell::Cell<[Option<Rect>; EDITS.len()]>,
     status: String,
     cache: CacheHealth,
     progress: Option<Progress>,
@@ -626,9 +644,11 @@ struct CompileUi {
     first: bool,
 }
 
-/// The three text boxes' numbers, in the order of [`State::edits`]: the
-/// game's place, the launch overrides, the target frame rate.
-const EDITS: [i32; 4] = [EXE, EXTRA, TARGET, SEARCH];
+/// The text boxes' numbers, in the order of [`State::edits`]: the game's
+/// place, the launch overrides, the target frame rate, the two searches.
+const EDITS: [i32; 5] = [EXE, EXTRA, TARGET, SEARCH, MARKET_SEARCH];
+/// No text box anywhere ([`State::edits`]).
+const NO_EDITS: [Option<Rect>; EDITS.len()] = [None; EDITS.len()];
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static DPI: AtomicU32 = AtomicU32::new(96);
@@ -1975,7 +1995,7 @@ fn draw(ui: &mut Ui, s: &State) {
 /// `draw` less what stands behind the pages, which the window keeps drawn
 /// from one frame to the next ([`render`], 2026-12-11).
 fn draw_over(ui: &mut Ui, s: &State) {
-    s.edits.set([None; 4]);
+    s.edits.set(NO_EDITS);
     // The first setup stands in the window's place (2026-12-22, `setup`).
     if setup::open() {
         setup::draw(ui, s);
@@ -2004,6 +2024,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     match s.page {
         Page::Home => page_home::draw(ui, area, &s.choices),
         Page::Saves | Page::Mods => library::draw(ui, area, s),
+        Page::Market => page_market::draw(ui, area, s),
         Page::Achievements => page_achievements::draw(ui, area),
         Page::Benchmark => page_benchmark::draw(ui, area, &s.choices),
         Page::Checks => page_checks::draw(ui, area, &s.choices),
@@ -2022,7 +2043,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // The text boxes are real controls over the painting, which neither
     // slide nor fade: they come once the page is in place.
     if shown < 1.0 {
-        s.edits.set([None; 4]);
+        s.edits.set(NO_EDITS);
     }
     shell::top_bar(ui, s, side);
     // (The handle first: the panel covers its inner end, 2026-12-12.)
@@ -2055,7 +2076,7 @@ fn over_all(ui: &mut Ui, s: &State) {
     // A box over everything while it is open (2026-12-22, `ask`; it covers
     // what is under it itself, and fades as it goes).
     if ask::modal() {
-        s.edits.set([None; 4]);
+        s.edits.set(NO_EDITS);
     }
     ask::draw(ui, s.progress.as_ref());
     controls::ring(ui);
@@ -2066,7 +2087,7 @@ fn over_all(ui: &mut Ui, s: &State) {
     let dark = 1.0 - ui.anim(open_key(), 1.0, OPEN_FADE_MS);
     ui.sheet([0, 0, lw(), lh()], 0x000000, dark);
     if dark > 0.004 {
-        s.edits.set([None; 4]);
+        s.edits.set(NO_EDITS);
     }
 }
 
@@ -2542,7 +2563,7 @@ fn again(window: HWND) {
 /// sliding in, the question over the window). They follow their rows when
 /// the page scrolls (2026-12-10, the launcher rework).
 fn place_edits(window: HWND) {
-    static PLACED: Mutex<[Option<Rect>; 4]> = Mutex::new([None; 4]);
+    static PLACED: Mutex<[Option<Rect>; EDITS.len()]> = Mutex::new(NO_EDITS);
     // (Placed again when the scale or the drawing's place changes: the
     // window filled the screen or came back, 2026-12-11.)
     static AT: Mutex<(u32, i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0, 0));
@@ -2555,7 +2576,7 @@ fn place_edits(window: HWND) {
         let scale = (DPI.load(Ordering::Relaxed), ox, oy, lw(), lh());
         if *at != scale {
             *at = scale;
-            *placed = [None; 4];
+            *placed = NO_EDITS;
             for id in EDITS {
                 // SAFETY: child controls of our window.
                 unsafe { ShowWindow(GetDlgItem(window, id), SW_HIDE) };
@@ -2610,6 +2631,7 @@ fn go_back(window: HWND) {
     }
     let Some(page) = with(|s| s.page) else { return };
     let inside = match page {
+        Page::Market => page_market::back(),
         Page::Achievements => page_achievements::back(),
         Page::Benchmark => page_benchmark::back(),
         _ => false,
@@ -2647,6 +2669,9 @@ fn show_page(window: HWND, page: Page, kept: bool) {
     // 2026-12-17. Scan saves and extensions on entry, never from paint.
     if matches!(page, Page::Saves | Page::Mods | Page::Home) {
         library::refresh(&chosen(window));
+    }
+    if page == Page::Market {
+        page_market::opened(window);
     }
     if page == Page::Achievements {
         achievements::look(window);
@@ -2695,6 +2720,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             match page {
                 Page::Home => page_home::click(window, id, &c),
                 Page::Saves | Page::Mods => {}
+                Page::Market => page_market::click(window, id),
                 Page::Achievements => page_achievements::click(id),
                 Page::Benchmark => page_benchmark::click(window, id, &c),
                 Page::Checks => page_checks::click(window, id, &c),
@@ -4259,7 +4285,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let taken = kit::inside(page_area(), x, y)
                 && match page {
                     Page::Home => page_home::wheel(by),
-                    Page::Saves | Page::Mods | Page::Achievements | Page::Benchmark => false,
+                    Page::Saves | Page::Mods | Page::Market | Page::Achievements | Page::Benchmark => false,
                     Page::Checks => page_checks::wheel(by),
                     Page::Runtimes => page_checks::wheel(by),
                     Page::Info => page_info::wheel(by),
@@ -4313,6 +4339,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 EXTRA => s.choices.extra = typed.trim().to_owned(),
                 TARGET => s.choices.target_fps = typed.trim().to_owned(),
                 SEARCH => settings::typed(&typed),
+                MARKET_SEARCH => page_market::typed(&typed),
                 _ => {}
             });
             again(window);
@@ -4369,6 +4396,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 },
                 Page::Info | Page::Console => go_back(window),
                 Page::Runtimes => switch_page(window, Page::Checks),
+                Page::Market if page_market::back() => again(window),
                 Page::Achievements if page_achievements::back() => again(window),
                 Page::Benchmark if page_benchmark::back() => again(window),
                 _ => switch_page(window, Page::Home),
@@ -4520,6 +4548,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             hub::fix_result(window);
             // (The earlier versions the player asked for, 2026-12-22.)
             earlier_listed(window);
+            // (What the Marketplace has to say, 2026-12-28.)
+            page_market::landed(window);
             again(window);
             // (A preset whose own settings changed, 2026-12-26: asked once.)
             profiles::renew(window);
@@ -4633,6 +4663,7 @@ fn edit_hint(id: i32) -> &'static str {
         EXE => t("launcher.browse.hint"),
         EXTRA => "MUD_NAME=value; MUD_OTHER=value",
         SEARCH => t("look.sheet.find"),
+        MARKET_SEARCH => t("launcher.market.search"),
         _ => t("launcher.target.hint"),
     }
 }
@@ -4713,7 +4744,7 @@ pub(super) fn run() -> Result<()> {
         #[cfg(test)]
         sample: None,
         tab: Tab::Start,
-        edits: std::cell::Cell::new([None; 4]),
+        edits: std::cell::Cell::new(NO_EDITS),
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
         progress: None,
@@ -5404,7 +5435,7 @@ mod tests {
             trail: Trail::default(),
             sample: Some(Sample { checks: good, runtimes: good, rows: [Some(super::super::runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 5070 Ti", vram: "16" }),
             tab: Tab::Upscaling,
-            edits: std::cell::Cell::new([None; 4]),
+            edits: std::cell::Cell::new(NO_EDITS),
             status: t("launcher.status.ready").into(),
             cache: CacheHealth::Checking,
             progress: None,
@@ -5707,7 +5738,7 @@ mod tests {
             trail: Trail::default(),
             sample: sample_of(c, good, good, green),
             tab: Tab::Upscaling,
-            edits: std::cell::Cell::new([None; 4]),
+            edits: std::cell::Cell::new(NO_EDITS),
             // (In the display language, as the window starts with it: the
             // English word showed beside the bar's line in the German
             // pictures, 2026-12-10.)
@@ -5814,6 +5845,14 @@ mod tests {
                 assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Page(_))), "{prefix} achievements {n}");
             }
             page_achievements::sample(0);
+            // The Marketplace (2026-12-28): empty, the list, one opened, the
+            // installed, the updates, the sources.
+            for n in 0..=5 {
+                page_market::sample(n);
+                let tables = shot(&format!("{prefix}-market-{n}"), &state_of(c, Page::Market));
+                assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Page(_))), "{prefix} market {n}");
+            }
+            page_market::sample(0);
 
             // The left panel slid out, as at the start (2026-12-12): the page
             // has the whole width, the handle stands at the left edge, and
@@ -6175,12 +6214,12 @@ mod tests {
         // No text box shows on another page, or under a box that asks.
         let home = state_of(&sample, Page::Home);
         shot("amd-home", &home);
-        assert_eq!(home.edits.get(), [None; 4]);
+        assert_eq!(home.edits.get(), NO_EDITS);
         let asked = State { tab: Tab::Launcher, ..state_of(&sample, Page::Settings) };
         ask::open_for_test(Some(hub::restart_box()), None, false, "");
         let tables = shot("state-ask-over-settings", &asked);
         ask::open_for_test(None, None, false, "");
-        assert_eq!(asked.edits.get(), [None; 4]);
+        assert_eq!(asked.edits.get(), NO_EDITS);
         assert!(tables.regions().iter().all(|r| matches!(r.hit, Hit::Own(Own::Answer(_) | Own::Thumb(_)))), "under the box nothing answers the mouse");
         // The Info page open from Settings: its button is marked, no tab is.
         let info = State { trail: Trail { behind: vec![Page::Home, Page::Settings], ahead: Vec::new() }, ..state_of(&nv_sample, Page::Info) };

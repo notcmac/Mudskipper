@@ -881,8 +881,10 @@ fn unpack(zip: &mut (impl Read + Seek), to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The most files a mod's ZIP may hold.
+/// The most files a mod's ZIP may hold, and the most bytes (2026-12-28: a mod
+/// with models and pictures is larger than a component).
 const MAX_ZIP_FILES: usize = 4_000;
+const MAX_MOD: u64 = 1 << 30;
 
 /// Every file of the ZIP at `path` with its bytes, for the Mods page
 /// (2026-12-24, `super::window::library`): each read whole and compared with
@@ -891,13 +893,13 @@ const MAX_ZIP_FILES: usize = 4_000;
 /// whether they are safe to write is the caller's to ask.
 pub(super) fn read_zip(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let mut zip = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut left = MAX_UNPACKED;
+    let mut left = MAX_MOD;
     let mut files = Vec::new();
     for entry in zip_entries(&mut zip)?.iter().filter(|e| !e.name.ends_with('/')) {
         ensure!(!entry.locked, "{} is locked with a password", entry.name);
         ensure!(files.len() < MAX_ZIP_FILES, "the archive holds more files than are allowed");
         left = left.checked_sub(entry.size).context("the archive unpacks to more than is allowed")?;
-        let bytes = if entry.size == 0 { Vec::new() } else { zip_read(&mut zip, entry, MAX_UNPACKED)? };
+        let bytes = if entry.size == 0 { Vec::new() } else { zip_read(&mut zip, entry, MAX_MOD)? };
         ensure!(bytes.len() as u64 == entry.size && crate::ziplogs::crc32(&bytes) == entry.crc, "{} is damaged in the archive", entry.name);
         files.push((entry.name.clone(), bytes));
     }
@@ -1078,14 +1080,14 @@ impl Drop for Sha256 {
     }
 }
 
-fn sha256_of(bytes: &[u8]) -> Result<String> {
+pub(super) fn sha256_of(bytes: &[u8]) -> Result<String> {
     let mut sha = Sha256::new()?;
     sha.update(bytes)?;
     sha.finish()
 }
 
 /// SHA-256 of what `source` gives, refused past `limit` bytes (vodka's).
-fn sha256_read(mut source: impl Read, limit: u64) -> Result<String> {
+pub(super) fn sha256_read(mut source: impl Read, limit: u64) -> Result<String> {
     let mut sha = Sha256::new()?;
     let mut buffer = vec![0u8; 1 << 20];
     let mut total = 0u64;
@@ -1123,15 +1125,37 @@ impl Drop for Handle {
 
 /// GET `url` over HTTPS, giving `each` the bytes as they come with the whole
 /// length where said; at most `limit` bytes. Redirects followed (HTTPS to
-/// HTTPS) and where they end checked too.
+/// HTTPS), each only where it leads to one of the sources too.
 fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<()> {
+    web_get(url, limit, &allowed, each)
+}
+
+/// The most redirects followed for one address.
+const HOPS: usize = 8;
+
+/// [`http_get`] for the addresses `rule` lets through (2026-12-28, the
+/// Marketplace asks the sites the player names). Every address on the way is
+/// asked of `rule` before anything is sent to it.
+pub(super) fn web_get(url: &str, limit: u64, rule: &dyn Fn(&str) -> bool, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<()> {
+    let mut at = url.to_owned();
+    for _ in 0..HOPS {
+        ensure!(rule(&at), "not an address the launcher asks: {at}");
+        match one_get(&at, limit, each)? {
+            None => return Ok(()),
+            Some(to) => at = super::market::join(&at, &to).with_context(|| format!("the download was sent elsewhere: {to}"))?,
+        }
+    }
+    bail!("{url} was sent on too many times")
+}
+
+/// One request; where it is answered with another address, that.
+fn one_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<Option<String>> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Networking::WinHttp::*;
     let error = || {
         // SAFETY: no arguments.
         unsafe { GetLastError() }
     };
-    ensure!(allowed(url), "not one of the sources' addresses: {url}");
     let rest = url.strip_prefix("https://").context("not HTTPS")?;
     let (host, path) = rest.find('/').map_or((rest, "/"), |at| (&rest[..at], &rest[at..]));
     let wide = super::wide;
@@ -1149,20 +1173,26 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     // SAFETY: our connection and NUL-terminated texts.
     let request = Handle(unsafe { WinHttpOpenRequest(connect.0, verb.as_ptr(), object.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE) });
     ensure!(!request.0.is_null(), "{host} could not be asked (Windows error {})", error());
+    // (WinHTTP follows no redirect by itself: `web_get` asks its rule first.)
+    let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: our request; the value is ours and of the size said.
+    let held = unsafe { WinHttpSetOption(request.0, WINHTTP_OPTION_REDIRECT_POLICY, (&raw const never).cast(), 4) };
+    ensure!(held != 0, "{host} could not be asked (Windows error {})", error());
     // SAFETY: our request; no extra headers or body.
     let sent = unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0 && WinHttpReceiveResponse(request.0, std::ptr::null_mut()) != 0 };
     ensure!(sent, "{host} could not be reached (Windows error {})", error());
-    let mut buffer = vec![0u16; 4096];
-    let mut size = (buffer.len() * 2) as u32;
-    // SAFETY: our request; the buffer and its size in bytes are ours.
-    if unsafe { WinHttpQueryOption(request.0, WINHTTP_OPTION_URL, buffer.as_mut_ptr().cast(), &mut size) } != 0 {
-        let ended = String::from_utf16_lossy(&buffer[..(size as usize / 2).min(buffer.len())]).trim_end_matches('\0').to_owned();
-        ensure!(allowed(&ended), "the download was sent elsewhere: {ended}");
-    }
     let mut status = 0u32;
     let mut size = 4u32;
     // SAFETY: our request; the value and its size are ours.
     unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&raw mut status).cast(), &mut size, std::ptr::null_mut()) };
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let mut buffer = vec![0u16; 8192];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: our request; the buffer and its size in bytes are ours.
+        let said = unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, std::ptr::null(), buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut()) } != 0;
+        ensure!(said, "{host} answered HTTP {status} without an address");
+        return Ok(Some(String::from_utf16_lossy(&buffer[..(size as usize / 2).min(buffer.len())]).trim_end_matches('\0').to_owned()));
+    }
     // (451 is what GitHub answers for a project it was made to block, 404 and 410 for one
     // that is gone: trying again does not help, and nothing on this PC is at fault.)
     ensure!(!matches!(status, 404 | 410 | 451), "{host} no longer has this file (HTTP {status}); everything else works without it");
@@ -1192,7 +1222,7 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     if let Some(length) = length {
         ensure!(total == length, "the download was cut short ({total} of {length} bytes)");
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Opens the components folder in Explorer (made first).
@@ -1285,6 +1315,29 @@ pub(super) mod samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The components' own way to their files, with real ones: one sent on to
+    /// another host, and one that is not there (2026-12-28). Run it by hand:
+    /// `cargo test -p mudskipper over_the_net -- --ignored`.
+    #[test]
+    #[ignore = "asks the network"]
+    fn a_component_is_fetched_over_the_net() {
+        let get = |url: &str, limit: u64| {
+            let (mut bytes, mut whole) = (Vec::new(), None);
+            http_get(url, limit, &mut |chunk, all| {
+                bytes.extend_from_slice(chunk);
+                whole = all;
+                Ok(())
+            })
+            .map(|()| (bytes, whole))
+        };
+        let zip = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip";
+        let (bytes, whole) = get(zip, 64 << 20).unwrap();
+        assert!(bytes.starts_with(b"PK") && whole.is_none_or(|all| all == bytes.len() as u64), "{} of {whole:?}", bytes.len());
+        assert!(get(zip, 1000).is_err(), "more than was allowed");
+        assert!(get("https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/not-there.zip", 1 << 20).is_err());
+        assert!(get("https://example.com/", 1 << 20).is_err(), "no source of the components");
+    }
 
     /// A stored zip of `files` (method 0), as PKWARE's note has it.
     fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {

@@ -39,6 +39,7 @@ use std::time::SystemTime;
 
 mod vise_swap;
 mod zipped;
+pub(in crate::launcher) use zipped::shop;
 
 include!("../../vise_pins.rs");
 

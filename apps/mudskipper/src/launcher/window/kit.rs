@@ -202,6 +202,8 @@ pub(super) enum Icon {
     Picture,
     Gauge,
     Person,
+    /// The Marketplace (2026-12-28).
+    Bag,
 }
 
 impl Icon {
@@ -260,6 +262,8 @@ impl Icon {
             Icon::Picture => "\u{e8b9}",
             Icon::Gauge => "\u{ec4a}",
             Icon::Person => "\u{e77b}",
+            // ("Shop", in both fonts as well.)
+            Icon::Bag => "\u{e719}",
             Icon::Stopwatch => "\u{e916}",
         }
     }

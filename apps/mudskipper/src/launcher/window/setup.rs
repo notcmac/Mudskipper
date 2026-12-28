@@ -110,7 +110,8 @@ impl Step {
 // The setup's clickable places. From [`BASE`] on, so that a click is never a
 // page's own (`clicked`); what is under it is Ready Check's
 // (`page_checks::click`), whose rows two of the steps show.
-pub(super) const BASE: u32 = 1000;
+/// (Above every page's own: a Marketplace card has a number each, 2026-12-28.)
+pub(super) const BASE: u32 = 1_000_000;
 const NEXT: u32 = BASE;
 const BACK: u32 = BASE + 1;
 const CLOSE: u32 = BASE + 2;

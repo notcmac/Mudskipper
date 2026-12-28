@@ -662,4 +662,4 @@ pub(super) fn sample(n: u32) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -30,6 +30,8 @@ mod doctor;
 /// launcher rework).
 mod health;
 mod cmac;
+/// The Marketplace: mods from the sources the player adds (2026-12-28).
+mod market;
 // What this PC kept under the NVIDIA engine's old name, moved to the CMAC Engine's once (2026-12-12).
 mod legacy;
 /// The card memory plan: what the game should take on this PC (2026-12-06).

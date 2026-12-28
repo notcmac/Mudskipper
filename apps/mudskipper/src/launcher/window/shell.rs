@@ -52,6 +52,21 @@ pub(super) fn backdrop(ui: &mut Ui) {
     c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
 }
 
+/// The tabs that are their picture alone so that all of them fit `room`: as
+/// few as it takes, those used least first (2026-12-28, the eighth tab).
+pub(super) fn small_tabs(width_of: impl Fn(Page) -> i32, room: i32) -> Vec<Page> {
+    let mut left: i32 = Page::TABS.into_iter().map(&width_of).sum();
+    let mut small = Vec::new();
+    for page in [Page::Benchmark, Page::Achievements, Page::Saves] {
+        if left <= room {
+            break;
+        }
+        left -= width_of(page) - SMALL_TAB_W;
+        small.push(page);
+    }
+    small
+}
+
 /// A page's picture on its tab.
 pub(super) fn icon_of(page: Page) -> Icon {
     match page {
@@ -59,6 +74,7 @@ pub(super) fn icon_of(page: Page) -> Icon {
         // 2026-12-17. Direct links for both libraries.
         Page::Saves => Icon::Folder,
         Page::Mods => Icon::Layers,
+        Page::Market => Icon::Bag,
         Page::Achievements => Icon::Star,
         Page::Benchmark => Icon::Stopwatch,
         // (A checklist since 2026-12-11, the user asking for new icons
@@ -133,14 +149,12 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     // there was room); an equal share each, names cut, only where they do
     // not (a long language on a small layout).
     let room = width - 3 * 46 - 12 - x;
-    let whole: i32 = Page::TABS
-        .into_iter()
-        .map(|page| 38 + ui.c.text_width(t(page.name()), 14, 600) + 14 + if badge_of(page, checks, runtimes).0 > 0 { 30 } else { 0 } + 8)
-        .sum();
-    // Where they do not all fit, the Benchmark tab is its picture alone and
-    // the others keep their names (2026-12-22, the seventh tab).
-    let small = |page: Page| page == Page::Benchmark && whole > room;
-    let whole = whole - if whole > room { ui.c.text_width(t(Page::Benchmark.name()), 14, 600) + 60 - SMALL_TAB_W } else { 0 };
+    let width_of = |page: Page| 38 + ui.c.text_width(t(page.name()), 14, 600) + 14 + if badge_of(page, checks, runtimes).0 > 0 { 30 } else { 0 } + 8;
+    // Where they do not all fit, some are their picture alone and the others
+    // keep their names (2026-12-22, the seventh tab).
+    let smaller = small_tabs(width_of, room);
+    let whole: i32 = Page::TABS.into_iter().map(|page| if smaller.contains(&page) { SMALL_TAB_W } else { width_of(page) }).sum();
+    let small = |page: Page| smaller.contains(&page);
     for (n, page) in Page::TABS.into_iter().enumerate() {
         let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
