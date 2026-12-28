@@ -693,20 +693,91 @@ fn nav(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, open: Option<Tab>, view: View
     ui.switch([x + w - SWITCH_W - 4, every[1] + (H - SWITCH_H) / 2, SWITCH_W, SWITCH_H], view == View::All, true, own(Action::Advanced));
 }
 
-/// The Quick setup (2026-12-25): the five presets and nothing else (2026-12-26, the owner: (words left out)
-///); every setting stands on its own page. Under them only
-/// what there is to do: a changed preset put back or its changes kept, and Undo; and the video
-/// memory where the settings ask for more than there is. Returns its height.
+/// The settings everyone has a use for, whatever the PC, in the order the Quick setup has them
+/// (2026-12-28; one the card has not is left out).
+const QUICK: [Id; 12] = [
+    Id::Row(What::Output),
+    Id::Row(What::Borderless),
+    Id::Row(What::Cap),
+    Id::Row(What::Fsr),
+    Id::Row(What::FramegenLevel),
+    Id::Key("CMAC_VSYNC"),
+    Id::Row(What::RayTracing),
+    Id::Key("CMAC_TEXTURE_DETAIL"),
+    Id::Ini("directional_shadow_quality"),
+    Id::Key("CMAC_MOTION_BLUR"),
+    Id::Key("CMAC_DEPTH_OF_FIELD"),
+    Id::Row(What::PerfOverlay),
+];
+/// A quick setting's name over its control, and the room under it.
+const QUICK_NAME_H: i32 = 22;
+const QUICK_H: i32 = QUICK_NAME_H + CHOICE_H + 14;
+
+/// The quick settings (2026-12-28, the owner: (words left out)
+///): three
+/// beside each other, each its name and under it its values, side by side where they fit (off on
+/// the left, on on the right), else one between two arrows. The same settings as on their own
+/// pages. Returns their height.
+fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
+    const ACROSS: usize = 3;
+    const BETWEEN: i32 = 16;
+    let c = &s.choices;
+    let there = entries_in(View::All, c);
+    let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
+    let cell = (w - (ACROSS as i32 - 1) * BETWEEN) / ACROSS as i32;
+    for (n, &id) in mine.iter().enumerate() {
+        let (cx, cy) = (x + (n % ACROSS) as i32 * (cell + BETWEEN), y + (n / ACROSS) as i32 * QUICK_H);
+        if !ui.visible(cy, QUICK_H) {
+            continue;
+        }
+        let on = can_change(s, id, enabled);
+        let (all, chosen) = catalog::options(id, c);
+        let labels: Vec<&str> = all.iter().map(String::as_str).collect();
+        ui.c.text(catalog::label(id), [cx + 2, cy, cell - 2, QUICK_NAME_H], 13, 600, if on { INK } else { FAINT }, LINE);
+        let place = [cx, cy + QUICK_NAME_H, cell, CHOICE_H];
+        let pick = |n: usize| match id {
+            Id::Row(what) if is_switch(id) => Hit::Own(Own::Toggle(what)),
+            Id::Row(what) => Hit::Own(Own::Pick(what, n as u8)),
+            _ => Hit::Own(own(Action::Choose(id, n as u16))),
+        };
+        if ui.segmented_w(&labels) <= cell {
+            ui.segmented(place, &labels, chosen, on && labels.len() > 1, pick);
+            continue;
+        }
+        let count = all.len().max(1);
+        let (back, fwd) = match id {
+            Id::Row(what) if !is_switch(id) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),
+            _ => (pick((chosen + count - 1) % count), pick((chosen + 1) % count)),
+        };
+        // (What stands in brackets after a name goes where the whole does not fit between the arrows.)
+        let whole = all.get(chosen).map_or("", String::as_str);
+        let fits = ui.c.text_width(whole, 13, 600) <= cell - 2 * CHOICE_H - 12;
+        let said = if fits { whole } else { whole.split(['(', '\u{ff08}']).next().unwrap_or(whole).trim_end() };
+        ui.stepper(place, said, on, back, fwd);
+        if on {
+            ui.hit([place[0] + CHOICE_H, place[1], place[2] - 2 * CHOICE_H, place[3]], fwd);
+        }
+    }
+    mine.len().div_ceil(ACROSS) as i32 * QUICK_H
+}
+
+/// The Quick setup (2026-12-25): the five presets, and under them the settings everyone uses
+/// ([`quick`], 2026-12-28; the presets alone from 2026-12-26). Every setting stands on its own page
+/// too. Between the two only what there is to do: a changed preset put back or its changes kept,
+/// and Undo; at the end the video memory where the settings ask for more than there is. Returns
+/// its height.
 fn start(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
     let c = &s.choices;
     let mut at = y;
     ui.c.text(t("launcher.settings.start.lead"), [x, at, w, 24], 17, 700, INK, LINE);
-    at += 24 + 14;
-    at += profiles::cards(ui, c, [x, at, w], enabled) + 14;
+    at += 24 + 10;
+    at += profiles::cards(ui, c, [x, at, w], enabled) + 10;
     if ui.visible(at, profiles::TOOLS_H) {
         profiles::tools(ui, c, [x, at, w], enabled);
     }
     at += profiles::TOOLS_H;
+    at += ui.section(x, at, w, t("launcher.settings.quick"));
+    at += quick(ui, s, [x, at, w], enabled);
     if card_mb(s).is_some_and(|card| !super::super::memory::plan(c, card, 0).fits) {
         at += 14;
         memory_bar(ui, s, [x + 12, at, w - 24]);
@@ -1369,6 +1440,22 @@ mod tests {
         for c in [&nvidia, &amd, &other] {
             // (The opening's two switches went with it, 2026-12-28.)
             assert!(rows(Tab::Launcher, c).is_empty());
+        }
+    }
+
+    /// The Quick setup's settings are there on every card, each a choice of two or more with its
+    /// value among them (2026-12-28, the owner: (words left out)
+    ///); a press of a value is that setting's own.
+    #[test]
+    fn the_quick_settings_are_everyones() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            let there = entries_in(View::All, &c);
+            for id in QUICK {
+                assert!(there.iter().any(|e| e.id == id), "{maker:?}: {id:?} is not there");
+                let (all, chosen) = catalog::options(id, &c);
+                assert!(all.len() >= 2 && chosen < all.len(), "{maker:?}: {id:?} has {} values, {chosen} chosen", all.len());
+            }
         }
     }
 

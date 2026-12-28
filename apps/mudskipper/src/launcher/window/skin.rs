@@ -423,6 +423,25 @@ mod tests {
         set(0);
     }
 
+    /// A colour on its way to another (a button under the mouse) is between the skin's own two
+    /// all along, never between Dusk's.
+    #[test]
+    fn a_fading_colour_stays_the_skins() {
+        for n in 0..ALL.len() {
+            set(n);
+            for (from, to) in [(kit::ROSE, kit::ROSE_HOT), (kit::ROSE_BRIGHT, kit::ROSE_HOT), (kit::ORANGE, kit::ORANGE_HOT), (kit::SUBTEXT, kit::INK), (kit::DIM, kit::ROSE)] {
+                let (a, b) = (parts(rgb(from)), parts(rgb(to)));
+                for step in 0..=20 {
+                    let now = parts(rgb(kit::mix(0xff00_0000 | from, 0xff00_0000 | to, step as f32 / 20.0)));
+                    for part in 0..3 {
+                        assert!((a[part].min(b[part])..=a[part].max(b[part])).contains(&now[part]), "{} {from:06x} {step}: {now:?} between {a:?} and {b:?}", ALL[n].id);
+                    }
+                }
+            }
+        }
+        set(0);
+    }
+
     #[test]
     fn the_kept_choice_is_read_back() {
         assert_eq!(of_text("mangrove\n"), 4);

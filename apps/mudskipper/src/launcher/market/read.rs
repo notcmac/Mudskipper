@@ -348,8 +348,26 @@ fn releases(owner: &str, name: &str, all: &Json) -> Listing {
     Listing { name: name.to_owned(), mods: mods.into_iter().collect(), next: None }
 }
 
-/// A WordPress site's posts.
+/// How many entries of a WordPress are asked for at a time, and where a site that keeps its mods
+/// apart from its posts has them.
+const AT_A_TIME: usize = 50;
+const OWN_LIST: &str = "/wp/v2/mods?";
+
+/// The list `which` (`posts`, `mods`) of the WordPress at `url`.
+fn wordpress(url: &str, which: &str) -> String {
+    format!("{}/wp/v2/{which}?per_page={AT_A_TIME}&_embed=1", url.trim_end_matches('/'))
+}
+
+/// Where the list at `address` goes on after `came` entries.
+fn next_page(address: &str, came: usize) -> Option<String> {
+    let (base, page) = address.rsplit_once("&page=").and_then(|(base, n)| Some((base, n.parse::<u32>().ok()?))).unwrap_or((address, 1));
+    (came == AT_A_TIME && base.contains(&format!("per_page={AT_A_TIME}&"))).then(|| format!("{base}&page={}", page + 1))
+}
+
+/// A WordPress site's posts, or its mods where they are a list of their own.
 fn posts(address: &str, all: &Json) -> Listing {
+    // (There the file is on the mod's page; what its words lead to may be what it needs.)
+    let own = address.contains(OWN_LIST);
     let shown = |p: &Json, key: &str| p.get(key).and_then(|v| v.get("rendered")).and_then(Json::text).unwrap_or("").to_owned();
     let mods = all.items().iter().take(MOST).filter_map(|p| {
         let title = short(&page::plain(&shown(p, "title")), 120);
@@ -358,9 +376,12 @@ fn posts(address: &str, all: &Json) -> Listing {
             return None;
         }
         let within = p.get("_embedded");
-        let picture = within.and_then(|e| e.get("wp:featuredmedia")).map(Json::items).unwrap_or_default().first().map(|m| word(m, "source_url"));
+        // (The size made for a list, where the site has one.)
+        let sized = |m: &Json, size: &str| m.get("media_details")?.get("sizes")?.get(size).map(|s| word(s, "source_url")).filter(|url| !url.is_empty());
+        let picture = within.and_then(|e| e.get("wp:featuredmedia")).map(Json::items).unwrap_or_default().first();
+        let picture = picture.map(|m| sized(m, "medium_large").or_else(|| sized(m, "medium")).unwrap_or_else(|| word(m, "source_url")));
         let body = shown(p, "content");
-        let file = page::files(&link, &body).into_iter().next();
+        let file = if own { None } else { page::files(&link, &body).into_iter().next() };
         let about = shown(p, "excerpt");
         Some(Listed {
             id: link.clone(),
@@ -376,7 +397,7 @@ fn posts(address: &str, all: &Json) -> Listing {
             ..Listed::default()
         })
     });
-    Listing { mods: mods.collect(), ..Listing::default() }
+    Listing { mods: mods.collect(), next: next_page(address, all.items().len()), ..Listing::default() }
 }
 
 /// An RSS or Atom feed.
@@ -419,13 +440,30 @@ pub(in crate::launcher) fn open(address: &str, get: &dyn Fn(&str) -> Result<Vec<
     if let Some((owner, name)) = repository(address) {
         return Ok(releases(owner, name, &json::parse(&text(&format!("https://api.github.com/repos/{owner}/{name}/releases?per_page=20"))?)?));
     }
-    let said = text(address)?;
+    let said = match text(address) {
+        // (A WordPress says so where a list ended with a full page.)
+        Err(e) if address.contains("&page=") && e.to_string().contains("HTTP 400") => return Ok(Listing::default()),
+        said => said?,
+    };
     let mut listing = read(address, &said)?;
+    // A page may name its catalog, its WordPress or its feed.
+    let others = if said.trim_start().starts_with('<') { page::elsewhere(address, &said) } else { Vec::new() };
+    // (Mods kept as a list of their own: all of them, where a front page shows a few.)
+    for (url, _) in others.iter().filter(|(_, kind)| *kind == page::Kind::WordPress) {
+        let from = wordpress(url, "mods");
+        match text(&from).and_then(|t| read(&from, &t)) {
+            Ok(found) if !found.mods.is_empty() => {
+                listing = Listing { name: listing.name, ..found };
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!(error = %format!("{e:#}"), "no list of mods of its own"),
+        }
+    }
     if listing.mods.is_empty() {
-        // A page may name its catalog, its WordPress or its feed.
-        for (url, kind) in page::elsewhere(address, &said) {
+        for (url, kind) in others {
             let from = match kind {
-                page::Kind::WordPress => format!("{}/wp/v2/posts?per_page=50&_embed=1", url.trim_end_matches('/')),
+                page::Kind::WordPress => wordpress(&url, "posts"),
                 _ => url,
             };
             if let Ok(found) = text(&from).and_then(|t| read(&from, &t))
@@ -623,5 +661,37 @@ mod tests {
         let l = open("https://example.com/", &get).unwrap();
         assert_eq!((l.name.as_str(), l.mods.len()), ("Example catalog", 2));
         assert!(open("https://example.com/other", &get).is_err() && open("http://example.com/", &get).is_err());
+    }
+
+    #[test]
+    fn a_sites_own_list_of_mods_comes_before_its_front_page_and_goes_on() {
+        let entry = |n: usize| {
+            format!(
+                r#"{{"link":"https://example.com/en/mod-{n}/","title":{{"rendered":"Mod {n}"}},"modified":"2026-12-28T18:35:12",
+                "content":{{"rendered":"Needs <a href=\"https://example.com/loader.zip\">this</a>"}},"_embedded":{{"wp:featuredmedia":[{{
+                "source_url":"https://example.com/large.webp","media_details":{{"sizes":{{"medium":{{"source_url":"https://example.com/small.webp"}}}}}}}}]}}}}"#
+            )
+        };
+        let first = format!("[{}]", (0..50).map(entry).collect::<Vec<_>>().join(","));
+        let list = "https://example.com/en/wp-json/wp/v2/mods?per_page=50&_embed=1";
+        let get = |url: &str| -> Result<Vec<u8>> {
+            Ok(match url {
+                "https://example.com/en/" => {
+                    let boxes: String = (0..4).map(|n| format!("<div><a href='/en/new-{n}/'><img src='/{n}.jpg'><h3>New {n}</h3></a></div>")).collect();
+                    format!("<html><title>Example</title><link rel='https://api.w.org/' href='https://example.com/en/wp-json/'><body>{boxes}</body></html>").into_bytes()
+                }
+                u if u == list => first.clone().into_bytes(),
+                u if u == format!("{list}&page=2") => format!("[{}]", entry(50)).into_bytes(),
+                u if u == format!("{list}&page=3") => bail!("example.com: HTTP 400"),
+                other => bail!("not there: {other}"),
+            })
+        };
+        let l = open("https://example.com/en/", &get).unwrap();
+        assert_eq!((l.name.as_str(), l.mods.len(), l.mods[0].picture.as_deref()), ("Example", 50, Some("https://example.com/small.webp")));
+        // What a mod needs is not the mod: its own page has the file.
+        assert_eq!((l.mods[0].file.as_deref(), l.mods[0].page.as_deref()), (None, Some("https://example.com/en/mod-0/")));
+        let more = open(l.next.as_deref().unwrap(), &get).unwrap();
+        assert_eq!((more.mods.len(), more.next), (1, None));
+        assert!(open(&format!("{list}&page=3"), &get).unwrap().mods.is_empty(), "the end, not a fault");
     }
 }

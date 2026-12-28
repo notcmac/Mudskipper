@@ -470,9 +470,20 @@ pub(super) fn ease_back(t: f32) -> f32 {
     1.0 + (BACK + 1.0) * u * u * u + BACK * u * u
 }
 
-/// The colour `t` of the way from `a` to `b` (0xAARRGGBB, each part by itself).
+/// The colour `t` of the way from `a` to `b` (0xAARRGGBB, each part by itself), both in the skin
+/// in use (`skin::paint`): the canvas knows Dusk's colours by their values, and one between two
+/// of them is none. (2026-12-28, the owner: a button (words left out)
+///.) At either end it is that colour as given, which
+/// the canvas paints.
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
+    let (a, b) = (super::skin::paint(a), super::skin::paint(b));
     let part = |shift: u32| {
         let (from, to) = ((a >> shift & 0xff) as f32, (b >> shift & 0xff) as f32);
         ((from + (to - from) * t).round() as u32 & 0xff) << shift
@@ -1093,6 +1104,19 @@ impl<'a> Ui<'a> {
         }
         self.slow();
         self.wave(PULSE_MS)
+    }
+
+    /// A light round what stands in `at`, a button that is the thing to press now (2026-12-28,
+    /// "Report a problem" after a crash): it comes and goes as long as [`Ui::pulse`] does, and
+    /// stays lit after that.
+    pub(super) fn call_out(&mut self, at: Rect) {
+        let [x, y, w, h] = at;
+        let much = 1.0 - self.pulse();
+        for (out, alpha) in [(6, 0.16), (4, 0.30)] {
+            self.c.stroke_round_argb([x - out, y - out, w + 2 * out, h + 2 * out], BUTTON_RADIUS + out, 2.0, with_alpha(AMBER, alpha * much));
+        }
+        self.c.round_argb(at, BUTTON_RADIUS, with_alpha(AMBER, 0.22 * much));
+        self.c.stroke_round_argb([x - 2, y - 2, w + 4, h + 4], BUTTON_RADIUS + 2, 2.0, with_alpha(AMBER, 0.35 + 0.65 * much));
     }
 
     /// A wave from 0.0 to 1.0 and back every `period` milliseconds, by the

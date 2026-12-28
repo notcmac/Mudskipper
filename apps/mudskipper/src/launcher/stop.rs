@@ -437,7 +437,8 @@ fn until_it_ends(
 const LAYER_CLASS: &str = "cmac";
 /// What the CMAC Engine names every window of the title's (cmac-hle
 /// `lifecycle.rs`, `icon`), and the window the picture is shown in, with its
-/// figures after a bar (cmac-gpu `host.rs`).
+/// figures after a bar (cmac-gpu `host.rs`); with the native parts more of the
+/// engine's name comes between (2026-12-28, cmac-gpu `engine_name`).
 const NAME: &str = "Mudskipper \u{00d7} CMAC";
 
 /// How surely a window of the game's process is the one the game is shown in,
@@ -465,7 +466,7 @@ fn rank(class: &str, text: &str, ex_style: u32, size: (i32, i32)) -> Option<Rank
         return Some(Rank::Layer);
     }
     if let Some(rest) = text.strip_prefix(NAME) {
-        return Some(if rest.starts_with(" |") { Rank::Shown } else { Rank::Named });
+        return Some(if rest.contains(" | ") { Rank::Shown } else { Rank::Named });
     }
     // The engine's own rule for a window that could be a game's.
     let mods = ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) != 0;
@@ -579,6 +580,9 @@ mod tests {
         assert_eq!(rank("cmac", "Mudskipper \u{00d7} CMAC", 0, big), Some(Rank::Layer));
         assert_eq!(rank("AnyClass", "Mudskipper \u{00d7} CMAC | 71 fps 14.1 ms/frame 6100 draws/frame", 0, big), Some(Rank::Shown));
         assert_eq!(rank("AnyClass", "Mudskipper \u{00d7} CMAC", 0, big), Some(Rank::Named));
+        let native = format!("Mudskipper \u{00d7} {}", crate::launcher::cmac::native::NAME);
+        assert_eq!(rank("AnyClass", &format!("{native} | 71 fps 14.1 ms/frame 6100 draws/frame"), 0, big), Some(Rank::Shown));
+        assert_eq!(rank("AnyClass", &native, 0, big), Some(Rank::Named));
         assert_eq!(rank("AnyClass", "the title's own words", 0, big), Some(Rank::Plausible));
         // A small window of the title's is the title's all the same.
         assert_eq!(rank("AnyClass", "Mudskipper \u{00d7} CMAC", 0, (1, 1)), Some(Rank::Named));
@@ -597,9 +601,12 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("nvidia").join("cmac").join("crates");
         let host = std::fs::read_to_string(source.join("cmac-gpu").join("src").join("host.rs")).unwrap();
         assert!(host.contains(&format!("const CLASS: PCWSTR = w!(\"{LAYER_CLASS}\");")));
-        assert!(host.contains("format!(\"Mudskipper \\u{00d7} CMAC | {fps:.0} fps"));
+        assert!(host.contains("format!(\"Mudskipper \\u{00d7} {} | {fps:.0} fps"));
         let lifecycle = std::fs::read_to_string(source.join("cmac-hle").join("src").join("modules").join("lifecycle.rs")).unwrap();
-        assert!(lifecycle.contains("\"Mudskipper \\u{00d7} CMAC\\0\""));
+        assert!(lifecycle.contains("format!(\"Mudskipper \\u{00d7} {}\\0\", cmac_gpu::engine_name())"));
+        let names = std::fs::read_to_string(source.join("cmac-gpu").join("src").join("nativefill.rs")).unwrap();
+        let named = names.split("pub fn engine_name()").nth(1).and_then(|rest| rest.split('}').next().map(str::to_owned)).unwrap();
+        assert!(named.contains(&format!("\"{}\"", crate::launcher::cmac::native::NAME)) && names.contains("\"CMAC\""), "{named}");
     }
 
     /// A process without a window that runs for a minute.

@@ -271,9 +271,13 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
         for (n, (b, id)) in all.into_iter().enumerate() {
             ui.button([x + n as i32 * (each + 8), y, each, BUTTON_H], b, id);
         }
+        super::lit_after_a_crash(ui, [x + 5 * (each + 8), y, each, BUTTON_H]);
         return;
     }
     ui.button([x, y, ui.button_w(&follow), BUTTON_H], &follow, AUTO_SCROLL);
+    // (Lit after a crash, 2026-12-28.)
+    let report_w = ui.button_w(&report);
+    super::lit_after_a_crash(ui, [x + w - report_w, y, report_w, BUTTON_H]);
     let mut right = x + w;
     for (b, id) in [(&report, BUG_REPORT), (&logs, OPEN_LOGS), (&short, COPY_REPORT), (&clear, CLEAR), (&copy, COPY)] {
         right = ui.button_right(right, y, b, id);

@@ -2976,6 +2976,29 @@ fn hide(window: HWND) {
 /// Whether the game is being played (its process started, not yet ended).
 static PLAYING: AtomicBool = AtomicBool::new(false);
 
+/// The last run crashed and nothing was done about it yet: "Report a problem"
+/// is lit until it is pressed or the game is started again (2026-12-28, the
+/// owner: (words left out)
+///; [`lit_after_a_crash`]).
+static CRASHED: AtomicBool = AtomicBool::new(false);
+/// A run has just ended, and how it went is still being read from its output.
+static ENDED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// The game crashed: the Console, with what it said last, and the way to
+/// report it lit.
+fn crashed(window: HWND) {
+    CRASHED.store(true, Ordering::Release);
+    switch_page(window, Page::Console);
+}
+
+/// "Report a problem" in `at`, lit after a crash: a light round it that comes
+/// and goes for half a minute and then stays. Nothing otherwise.
+fn lit_after_a_crash(ui: &mut kit::Ui, at: kit::Rect) {
+    if CRASHED.load(Ordering::Acquire) {
+        ui.call_out(at);
+    }
+}
+
 /// The game has started: the launcher stays open and says so (2026-12-07,
 /// the user's word: (words left out)). It was hidden
 /// until the game ended and then shown again; now it closes with the game
@@ -2988,6 +3011,8 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 ///; `super::music`).
 pub(super) fn playing(window: HWND, pid: u32) {
     PLAYING.store(true, Ordering::Release);
+    CRASHED.store(false, Ordering::Release);
+    ENDED_NOW.store(false, Ordering::Release);
     // 2026-12-17. Opt in only. A worker posts the request on the UI thread.
     if profiles::MINIMISE.load(Ordering::Acquire) {
         // SAFETY: this is the launcher's own top-level window.
@@ -3531,6 +3556,8 @@ fn bug_report(window: HWND) {
             super::reportsend::again(words).then(|| t("launcher.problem.same").to_owned())
         }
     };
+    // (Pressed: it need not be pointed at any more, 2026-12-28.)
+    CRASHED.store(false, Ordering::Release);
     let Some(story) = ask::ask_text(window, problem_box(sends), "", &wrong) else { return };
     let story = super::reportsend::clean(&story);
     *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
@@ -4285,6 +4312,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             refresh_cache(window);
             // (The run just played is Home's last session now, 2026-12-18.)
             if play {
+                ENDED_NOW.store(true, Ordering::Release);
                 session::look(window);
                 // (And what it recorded of the achievements, 2026-12-22.)
                 achievements::look(window);
@@ -4313,7 +4341,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     // its last lines and what went wrong in red under them
                     // (2026-12-10, the shell's joins).
                     if play {
-                        switch_page(window, Page::Console);
+                        crashed(window);
                     }
                     // What went wrong, in plain words with its fix, where the run's output says.
                     if !(play && explain_failure(window, code)) {
@@ -4358,6 +4386,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             earlier_listed(window);
             // (What the Marketplace has to say, 2026-12-28.)
             page_market::landed(window);
+            // (The run just over ended with a freeze or a crash, whatever its exit code said,
+            // 2026-12-28: `session::look` read it from what the run said.)
+            if w == 1 && ENDED_NOW.swap(false, Ordering::AcqRel) && !CRASHED.load(Ordering::Acquire) && !PLAYING.load(Ordering::Acquire) {
+                crashed(window);
+            }
             again(window);
             // (A preset whose own settings changed, 2026-12-26: asked once.)
             profiles::renew(window);
@@ -5792,7 +5825,8 @@ mod tests {
                         kit::scroll_to(settings::ROWS, 0);
                     }
                 }
-                // The Quick setup: every preset, and nothing else to set (2026-12-26).
+                // The Quick setup: every preset, and under them the quick settings alone (2026-12-28), with
+                // no star and no word on what they do: no setting's line of its own page.
                 for panel in [false, true] {
                     settings::look_as("", false, None);
                     let name = format!("{prefix}-settings-start-{n}{}", if panel { "-narrow" } else { "" });
@@ -5805,8 +5839,9 @@ mod tests {
                     kit::scroll_to(settings::ROWS, 100_000);
                     picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                     controls_lie_clear(&tables, &name);
-                    for gone in [What::Output, What::Fsr, What::FramegenLevel, What::RayTracing] {
-                        assert!(!row_of(&tables, gone), "{name}: {gone:?}");
+                    for quick in [What::Output, What::Fsr, What::FramegenLevel, What::RayTracing] {
+                        let sets = |r: &kit::Region| matches!(r.hit, Hit::Own(Own::Pick(what, _) | Own::Step(what, _)) if what == quick);
+                        assert!(tables.regions().iter().any(sets), "{name}: {quick:?}");
                     }
                     kit::scroll_to(settings::ROWS, 0);
                 }

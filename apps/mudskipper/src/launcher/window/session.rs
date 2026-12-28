@@ -94,8 +94,9 @@ pub(super) fn look(window: HWND) {
         recap::note(&home, text.as_ref().map(|(text, _)| text.as_str()), found.as_ref());
         *PEAK.lock().unwrap_or_else(|e| e.into_inner()) = text.as_ref().and_then(|(text, _)| peak_of(text));
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        // (And whether it ended with a freeze or a crash, 2026-12-28: `super::crashed`.)
         // SAFETY: a message to our window (gone: not delivered).
-        unsafe { PostMessageW(target as HWND, super::REFRESH, 0, 0) };
+        unsafe { PostMessageW(target as HWND, super::REFRESH, usize::from(recap::ended_badly()), 0) };
     });
 }
 

@@ -3,8 +3,8 @@
 //! taken out again. The page is `window::page_market`; what a source says is
 //! read by [`read`]; where a mod goes is `window::library::shop`'s to say.
 //!
-//! The launcher comes without a source: it lists what the player names. How it
-//! asks:
+//! It comes with the sources it was built with ([`built_in`]; none unless the
+//! build names some), and lists what the player names beside them. How it asks:
 //!
 //! - HTTPS only, and only named hosts of the open web ([`web`]); every redirect
 //!   is asked the same.
@@ -189,8 +189,32 @@ fn sources_of(text: &str) -> Vec<Source> {
     found
 }
 
+/// The first line of a list that has had the sources this program comes with: one of them the
+/// player took out stays out.
+const GIVEN: &str = "# given 1";
+
+/// The sources this program was built with, in `MUD_MARKET_SOURCES`: `address|name`, more of them
+/// behind a `;`. Named at build time and not here: this file is public, and an address may name
+/// what is not to be named in it.
+fn built_in(named: Option<&str>) -> Vec<Source> {
+    sources_of(&named.unwrap_or_default().replace(';', "\n").replace('|', "\t"))
+}
+
+/// The list as it was kept, with `given` in front where it never had them.
+fn with_given(kept: &str, given: Vec<Source>) -> (Vec<Source>, bool) {
+    let mut sources = sources_of(kept);
+    if given.is_empty() || kept.lines().next().is_some_and(|l| l.trim() == GIVEN) {
+        return (sources, false);
+    }
+    let new: Vec<Source> = given.into_iter().filter(|g| sources.iter().all(|s| s.address != g.address)).collect();
+    sources.splice(0..0, new);
+    sources.truncate(MOST_SOURCES);
+    (sources, true)
+}
+
 fn sources_text(sources: &[Source]) -> String {
-    sources.iter().map(|s| format!("{}\t{}\n", s.address, part(&s.name))).collect()
+    let lines: String = sources.iter().map(|s| format!("{}\t{}\n", s.address, part(&s.name))).collect();
+    format!("{GIVEN}\n{lines}")
 }
 
 fn kept_of(text: &str) -> Vec<Kept> {
@@ -276,9 +300,13 @@ pub(super) fn opened(tell: &Tell) {
         && let Some(home) = home()
     {
         let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap_or_default();
-        m.sources = sources_of(&read(SOURCES));
+        let (sources, new) = with_given(&read(SOURCES), built_in(option_env!("MUD_MARKET_SOURCES")));
+        m.sources = sources;
         m.kept = kept_of(&read(KEPT));
         m.loaded = true;
+        if new {
+            m.save();
+        }
         let _ = std::fs::remove_dir_all(home.join("market").join("coming"));
     }
     // (Taken out on the Mods page, or by hand: not ours any more.)
@@ -637,6 +665,7 @@ fn file_name(url: &str) -> String {
 fn carry_out(run: &Run, listed: &Listed, from: Option<Lead>, old: Option<&Kept>) -> Result<Option<shop::Put>> {
     let dir = coming(run.number)?;
     let done = (|| {
+        let mut at = listed.page.clone();
         let lead = match from.or_else(|| listed.file.clone().map(|url| Lead { url, sha256: listed.sha256.clone() })) {
             Some(lead) => Some(lead),
             None if !listed.files.is_empty() => {
@@ -649,14 +678,17 @@ fn carry_out(run: &Run, listed: &Listed, from: Option<Lead>, old: Option<&Kept>)
                     run.at(Step::Choose(leads))?;
                     return Ok(None);
                 }
-                Found::Nothing => None,
+                Found::Behind(page) => {
+                    at = Some(page);
+                    None
+                }
             },
         };
         let loaded = lead.map(|lead| load(run, &lead, &dir)).transpose()?.flatten();
         let file = match loaded {
             Some(file) => file,
             // Its site gives files to a browser alone.
-            None => from_browser(run, listed)?,
+            None => from_browser(run, listed, at)?,
         };
         run.at(Step::Placing)?;
         let files = open(run, &file, &dir)?;
@@ -671,16 +703,25 @@ fn carry_out(run: &Run, listed: &Listed, from: Option<Lead>, old: Option<&Kept>)
 enum Found {
     One(Lead),
     Several(Vec<Lead>),
-    Nothing,
+    /// For a browser alone: the page that has it.
+    Behind(String),
 }
 
 fn find_file(listed: &Listed) -> Result<Found> {
     let Some(url) = &listed.page else { bail!("{}", t("launcher.market.no_file")) };
-    // (A page that does not answer the launcher may answer a browser.)
-    let Ok(said) = polite(url) else { return Ok(Found::Nothing) };
-    let mut files = page::files(url, &String::from_utf8_lossy(&said));
+    // (A page that does not answer the launcher, or is not for programs, may answer a browser.)
+    let Ok(said) = polite(url) else { return Ok(Found::Behind(url.clone())) };
+    let said = String::from_utf8_lossy(&said).into_owned();
+    let (url, said) = match page::way_in(url, &said) {
+        None => (url.clone(), said),
+        Some(way) => match polite(&way) {
+            Ok(said) => (way, String::from_utf8_lossy(&said).into_owned()),
+            Err(_) => return Ok(Found::Behind(way)),
+        },
+    };
+    let mut files = page::files(&url, &said);
     Ok(match files.len() {
-        0 => Found::Nothing,
+        0 => Found::Behind(url),
         1 => Found::One(files.remove(0)),
         _ => {
             files.truncate(12);
@@ -778,10 +819,10 @@ fn unpack(run: &Run, from: &Path, to: &Path) -> Result<()> {
 /// How long a file is waited for.
 const PATIENCE: Duration = Duration::from_secs(20 * 60);
 
-/// Opens the mod's page in the browser and gives the file once it is in the
-/// Downloads folder.
-fn from_browser(run: &Run, listed: &Listed) -> Result<PathBuf> {
-    let Some(page) = &listed.page else { bail!("{}", t("launcher.market.no_file")) };
+/// Opens the page `at` (the mod's, or the one its file is behind) in the
+/// browser and gives the file once it is in the Downloads folder.
+fn from_browser(run: &Run, listed: &Listed, at: Option<String>) -> Result<PathBuf> {
+    let Some(page) = &at else { bail!("{}", t("launcher.market.no_file")) };
     let downloads = downloads().with_context(|| t("launcher.market.no_downloads"))?;
     let since = SystemTime::now();
     run.at(Step::Waiting)?;
@@ -910,6 +951,16 @@ mod tests {
         assert_eq!(sources_of(&sources_text(&sources)), sources);
         // No address of the player's own network, and none twice.
         assert_eq!(sources_of("https://192.168.0.1/\tx\nhttps://example.com/a\nhttps://example.com/a\tagain\n").len(), 1);
+        // The sources of the build: there at the first start and beside those of an older list,
+        // once; one the player took out stays out. A build that names none changes nothing.
+        let given = || built_in(Some("https://example.com/mods/|Some mods;https://192.168.0.1/|x"));
+        assert_eq!(given(), [Source { address: "https://example.com/mods/".into(), name: "Some mods".into() }]);
+        assert_eq!(with_given("", given()), (given(), true));
+        let (both, new) = with_given("https://example.com/a\tMine\n", given());
+        assert!(new && both.len() == 2 && both[0] == given()[0]);
+        assert_eq!(with_given(&sources_text(&both), given()), (both, false));
+        assert_eq!(with_given(&sources_text(&[]), given()), (Vec::new(), false));
+        assert_eq!(with_given("", built_in(None)), (Vec::new(), false));
         let kept = vec![Kept {
             key: ("https://example.com/list.json".into(), "camp".into()),
             title: "Beach Camp".into(),
@@ -966,6 +1017,41 @@ mod tests {
     /// The whole way with a real source, into a folder of its own: added, a
     /// file chosen, installed, kept, taken out again. (A plain library stands
     /// for the mod.) Run it by hand, in a process of its own:
+    /// The sources this build comes with answer the launcher, and an install there ends at a file
+    /// or at a page for the browser.
+    #[test]
+    #[ignore = "asks the network"]
+    fn the_built_in_sources_answer_over_the_net() {
+        for source in built_in(option_env!("MUD_MARKET_SOURCES")) {
+            let asked = |url: &str| {
+                let said = polite(url);
+                eprintln!("asked {}: {}", path_of(url), said.as_ref().map_or_else(|e| format!("{e:#}"), |b| format!("{} KiB", b.len() >> 10)));
+                said
+            };
+            let l = read::open(&source.address, &asked).unwrap();
+            let with = |has: &dyn Fn(&Listed) -> bool| l.mods.iter().filter(|m| has(m)).count();
+            eprintln!(
+                "{}: {} mods, {} with a picture, {} with an author, {} with a day, {} with words, more: {}",
+                source.name,
+                l.mods.len(),
+                with(&|m| m.picture.is_some()),
+                with(&|m| !m.author.is_empty()),
+                with(&|m| !m.updated.is_empty()),
+                with(&|m| !m.about.is_empty()),
+                l.next.is_some()
+            );
+            assert!(l.mods.len() >= 10 && with(&|m| m.page.is_some()) == l.mods.len());
+            let way = match find_file(&l.mods[0]).unwrap() {
+                Found::One(_) => "a file".to_owned(),
+                Found::Several(files) => format!("{} files", files.len()),
+                Found::Behind(page) => format!("the browser, at the page {}", if Some(&page) == l.mods[0].page.as_ref() { "of the mod" } else { "the file is behind" }),
+            };
+            let page = l.mods[0].page.as_deref().and_then(|p| asked(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let under = page::way_in(l.mods[0].page.as_deref().unwrap_or_default(), &page).map(|w| path_of(&w).to_owned());
+            eprintln!("the first is installed by {way}; its download page: {under:?}");
+        }
+    }
+
     /// `cargo test -p mudskipper over_the_net -- --ignored`.
     #[test]
     #[ignore = "asks the network, and changes the folders of the whole test process"]

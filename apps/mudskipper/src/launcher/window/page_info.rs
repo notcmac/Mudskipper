@@ -33,10 +33,10 @@ const GITHUB: u32 = 2;
 
 /// The keys in the game (2026-12-18, the launcher revamp: the built-in F11
 /// mod menu is gone; the VISE menu, which both engines load, opens with
-/// Insert): the keys and what they do (a catalog key). From cmac's
-/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
-/// Mudskipper's own hotkeys, and VISE's README (Insert). Every key works on
-/// both engines.
+/// Insert): the keys and what they do (a catalog key). Each looked up again on
+/// 2026-12-28 (the owner: (words left out)): cmac's
+/// `gameinput` (F1, F10, F3, F9, F2, F4, F5, F7, F11), `gameinput/mouse.rs`
+/// (F6, F8, `[` and `]`), and VISE's own keys (Insert).
 const KEYS: [(&str, &str); 11] = [
     ("F1 / F10", "launcher.info.key.menu"),
     ("F2", "launcher.info.key.record"),
@@ -45,10 +45,20 @@ const KEYS: [(&str, &str); 11] = [
     ("F5", "launcher.info.key.specs"),
     ("F6", "launcher.info.key.mouse"),
     ("F7", "launcher.info.key.first_person"),
-    ("View + R3", "launcher.info.key.first_person_pad"),
     ("F8", "launcher.info.key.car_camera"),
     ("F11", "launcher.info.key.full_screen"),
+    ("[ / ]", "launcher.info.key.mouse_speed"),
     ("Insert", "launcher.info.key.vise"),
+];
+
+/// The same on a controller (2026-12-28, the owner: (words left out)
+///; it stood among the keyboard's keys): what it does, then the buttons on an Xbox
+/// controller and on a PlayStation one, `{}` being the d-pad's left in the player's language. From
+/// `gameinput` (the menu's two ways, first person) and VISE's first choice of buttons.
+const PAD_KEYS: [(&str, &str, &str); 3] = [
+    ("launcher.info.key.menu", "View + Menu / LB + RB + View", "Create + Options / L1 + R1 + Create"),
+    ("launcher.info.key.first_person", "View + R3", "Create + R3"),
+    ("launcher.info.key.vise", "RB + {}", "R1 + {}"),
 ];
 
 /// The gap between two cards, a card's margin inside, the height of its
@@ -281,8 +291,44 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
         }
         at += row_h;
     }
-    let _ = inner;
-    at + 8 - y
+    at + pad_keys(ui, paint, [x + PAD, at + 10, inner]) + 10 + 8 - y
+}
+
+/// The controller's buttons under the keys: a line each, in two columns, Xbox and PlayStation.
+/// Returns their height.
+fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    const HEAD_H: i32 = 34;
+    const ROW_H: i32 = CAP_H + 12;
+    const BETWEEN: i32 = 28;
+    let h = HEAD_H + PAD_KEYS.len() as i32 * ROW_H;
+    if !paint || !ui.visible(y, h) {
+        return h;
+    }
+    let left = t("launcher.info.pad.left");
+    let rows = PAD_KEYS.map(|(what, xbox, playstation)| (t(what), xbox.replace("{}", left), playstation.replace("{}", left)));
+    let heading = t("launcher.info.heading.controller");
+    let mut widest = [ui.c.text_width(heading, 15, 600) + 32, 0];
+    for (what, xbox, _) in &rows {
+        widest[0] = widest[0].max(ui.c.text_width(what, 14, 600));
+        widest[1] = widest[1].max(caps_width(ui, xbox));
+    }
+    let xbox_x = x + widest[0] + BETWEEN;
+    let other_x = xbox_x + widest[1] + BETWEEN;
+    ui.hairline(x, y - 4, w);
+    ui.icon(Icon::Game, [x, y + 4, 22, 24], 15, ROSE);
+    line(ui, heading, [x + 32, y + 4, widest[0] - 32 + 2, 24], Style { size: 15, ..MAIN }, 0);
+    for (name, at) in [("Xbox", xbox_x), ("PlayStation", other_x)] {
+        ui.c.text(name, [at, y + 4, 120, 24], 12, 600, DIM, LINE);
+    }
+    for (n, (what, xbox, playstation)) in rows.iter().enumerate() {
+        let top = y + HEAD_H + n as i32 * ROW_H;
+        line(ui, what, [x, top, widest[0] + 2, CAP_H], MAIN, 0);
+        caps(ui, xbox, xbox_x, top, true);
+        caps(ui, playstation, other_x, top, true);
+        #[cfg(test)]
+        tests::fits(playstation, other_x - x + caps_width(ui, playstation), w);
+    }
+    h
 }
 
 /// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day, the user: (words left out)
@@ -730,6 +776,14 @@ mod tests {
         // key (2026-12-18), and F11 is the full screen's (2026-12-27).
         assert!(KEYS.contains(&("F11", "launcher.info.key.full_screen")));
         assert!(KEYS.iter().any(|(names, what)| *names == "Insert" && *what == "launcher.info.key.vise"));
+        // The brackets are two keys, and what a controller does stands with the controller's
+        // buttons alone (2026-12-28), first person among it.
+        assert_eq!("[ / ]".split(" / ").collect::<Vec<_>>(), ["[", "]"]);
+        assert!(KEYS.iter().all(|(names, _)| !names.contains("View") && !names.contains("R3")));
+        assert!(PAD_KEYS.contains(&("launcher.info.key.first_person", "View + R3", "Create + R3")));
+        for (what, xbox, playstation) in PAD_KEYS {
+            assert!(i18n::english(what).is_some() && xbox != playstation, "{what}");
+        }
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
         }

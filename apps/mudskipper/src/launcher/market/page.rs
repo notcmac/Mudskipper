@@ -345,6 +345,14 @@ pub(super) fn elsewhere(address: &str, html: &str) -> Vec<(String, Kind)> {
             Some((url, kind))
         })
         .collect();
+    // (A WordPress that does not name its lists is known by where its files lie: they are asked for under the
+    // page, which may be the site in one of its languages, and at the site's own front.)
+    if !found.iter().any(|(_, kind)| *kind == Kind::WordPress) && ["/wp-content/", "/wp-includes/"].iter().any(|place| html.contains(place)) {
+        let page = address.split(['?', '#']).next().unwrap_or(address).trim_end_matches('/');
+        let mut at = vec![format!("{page}/wp-json/"), format!("https://{}/wp-json/", host_of(address))];
+        at.dedup();
+        found.extend(at.into_iter().map(|url| (url, Kind::WordPress)));
+    }
     found.sort_by_key(|(_, kind)| *kind);
     found.truncate(4);
     found
@@ -378,6 +386,16 @@ pub(super) fn files(address: &str, html: &str) -> Vec<Lead> {
         }
     }
     found
+}
+
+/// The download page a mod's page at `address` has under itself, where it has one: the mod's file
+/// is behind it, and what else the page leads to is not the mod.
+pub(super) fn way_in(address: &str, html: &str) -> Option<String> {
+    const WORDS: [&str; 8] = ["download", "downloads", "telechargement", "descarga", "herunterladen", "pobieranie", "indirme", "files"];
+    let under = format!("{}/", address.split(['?', '#']).next()?.trim_end_matches('/'));
+    let tree = Tree::of(html);
+    let all = tree.named(&["a"]).into_iter().filter_map(|n| join(address, tree.attr(n, "href")?));
+    all.filter(|url| !is_file(url)).find(|url| url.strip_prefix(&under).is_some_and(|rest| WORDS.contains(&rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase().as_str())))
 }
 
 /// The address of the picture `n`: pictures that come late name it elsewhere.
@@ -574,6 +592,24 @@ mod tests {
         // Two files and one sum: it is not said whose it is.
         let two = format!("<a href='a.zip'>1</a><a href='b.zip'>2</a> {sum}");
         assert!(files("https://example.com/m", &two).iter().all(|f| f.sha256.is_none()));
+    }
+
+    #[test]
+    fn a_wordpress_is_known_by_its_files_too() {
+        let at = |address: &str, html: &str| elsewhere(address, html).into_iter().filter(|f| f.1 == Kind::WordPress).map(|f| f.0).collect::<Vec<_>>();
+        let html = "<img src='https://example.com/wp-content/uploads/a.jpg'>";
+        assert_eq!(at("https://example.com/en/?a=1", html), ["https://example.com/en/wp-json/", "https://example.com/wp-json/"]);
+        assert_eq!(at("https://example.com/", html), ["https://example.com/wp-json/"]);
+        assert!(at("https://example.com/", "<img src='/content/a.jpg'>").is_empty());
+    }
+
+    #[test]
+    fn a_mods_own_download_page_is_found() {
+        let html = "<a href='/download/'>all</a><a href='/en/loader/'>needs</a><a href='https://example.com/other.zip'>x</a>\
+            <a href='/en/lamps/comments/'>said</a><a href='/en/lamps/download/17/#now'>Download</a>";
+        let way = way_in("https://example.com/en/lamps/", html).unwrap();
+        assert!(way.starts_with("https://example.com/en/lamps/download/17/"), "{way}");
+        assert_eq!(way_in("https://example.com/en/loader/", html), None);
     }
 
     #[test]

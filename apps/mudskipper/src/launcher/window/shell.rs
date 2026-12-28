@@ -320,7 +320,9 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
 
     // (2026-12-26, the user: a report that is (words left out): one click from
     // every page.)
-    ui.button([x, foot - 42, w, 36], &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
+    let problem = [x, foot - 42, w, 36];
+    ui.button(problem, &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
+    super::lit_after_a_crash(ui, problem);
     // The foot, from the top down: Discord, GitHub, then Info, small as the
     // bottom bar's chips, beside the version (2026-12-11, the user: (words left out)
     //;

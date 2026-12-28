@@ -310,7 +310,7 @@ fn pc(ui: &mut Ui, s: &State, [x, y, w, h]: Rect) {
     let cells = [
         ("launcher.row.graphics_card", card.map_or_else(none, |c| (c, kit::INK))),
         ("launcher.setup.pc.driver", version.map_or_else(|| ("\u{2013}".to_owned(), kit::DIM), |v| (v, driver_ink))),
-        ("launcher.ready.engine", (t("launcher.engine.cmac").to_owned(), kit::ROSE)),
+        ("launcher.ready.engine", (super::super::engine_tag(&s.choices).to_owned(), kit::ROSE)),
         ("launcher.row.processor", or_dash(processor)),
         ("launcher.row.memory", or_dash(memory)),
         ("launcher.row.screen", or_dash(screen)),
