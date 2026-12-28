@@ -36,9 +36,9 @@ fn parse_like(value: &str) -> Option<u64> {
     value.trim().parse::<u64>().ok().filter(|mb| (2048..=1 << 20).contains(mb)).map(|mb| mb << 20)
 }
 
-/// What Windows gives a program of a card of `card` bytes: all but a tenth
-/// (512 MiB at most) and a twentieth (256 MiB at most), as GetJinxedSis (Jinx
-/// 4b1b305) read it in Windows' graphics kernel.
+/// What Windows gives a program of a card of `card` bytes: all but a tenth (512 MiB at
+/// most) and a twentieth (256 MiB at most), as another port read it in Windows' graphics
+/// kernel.
 fn like_budget(card: u64) -> u64 {
     card - (card / 10).min(512 << 20) - (card / 20).min(256 << 20)
 }
@@ -90,7 +90,6 @@ mod like_tests {
         for no in ["", "0", "1024", "8 GB", "-1"] {
             assert_eq!(parse_like(no), None, "{no:?}");
         }
-        // (An RTX 4050 of 6 GB: 5,152 MB of 5,920 measured by Jinx's author.)
         assert_eq!(like_budget(5_920 << 20) >> 20, 5_152);
         assert_eq!(like_budget(8 << 30) >> 20, 7_424);
         assert_eq!(like_budget(4 << 30) >> 20, 3_481);
@@ -325,10 +324,6 @@ pub fn detect() -> Hardware {
 /// Whether this run's card is AMD's: the host device's adapter once it is made, else the card [`detect`] finds
 /// first (the order the host device takes them in), read once. As the host's own check, an adapter that calls
 /// itself NVIDIA is not AMD's whatever its vendor number.
-///
-/// Added 2026-12-11 for the vodka v0.5.3 to v0.5.5 ports (round 3): the speed and behaviour changes taken from
-/// vodka start on for an NVIDIA card and off for an AMD one ([`on_unless_amd`]), as upstream's AMD release does
-/// not have them.
 pub fn amd_card() -> bool {
     // (Only a host already made: asking would make the device, too early for what is read before it.)
     if let Some(host) = crate::host::host_if_initialized() {
@@ -378,9 +373,7 @@ fn made_for_fsr4(name: &str) -> bool {
 }
 
 /// A switch that is on by default except on an AMD card ([`amd_card`]): `0`, `off`, `false` or `no` turn it
-/// off, any other value turns it on, unset (or blank) leaves the card's default. Added 2026-12-11 for the
-/// vodka round-3 ports (`CMAC_MOUSE_RAW_THREAD`, `CMAC_TURN_LIMIT`'s patch, `CMAC_ALIAS_OVERLAP_LIMIT`,
-/// `CMAC_COMPILE_RAM_GUARD`); each says so once in the log.
+/// off, any other value turns it on, unset (or blank) leaves the card's default.
 pub fn on_unless_amd(var: &str) -> bool {
     let value = std::env::var(var).ok();
     let on = switch_on_unless_amd(value.as_deref(), amd_card);
@@ -400,7 +393,8 @@ pub(crate) fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bo
 #[cfg(test)]
 #[test]
 fn a_switch_on_unless_amd_follows_its_value_then_the_card() {
-    // 2026-12-11, vodka round 3: unset is on for NVIDIA, off for AMD; a value wins on either.
+    // 2026-12-11, another port round 3: unset is on for NVIDIA, off for AMD; a value wins on
+    // either.
     assert!(switch_on_unless_amd(None, || false));
     assert!(!switch_on_unless_amd(None, || true));
     assert!(!switch_on_unless_amd(Some("  "), || true));

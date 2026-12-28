@@ -66,7 +66,7 @@ use Group::{Newest, Picture, Speed, Streaming};
 /// Varied weather is an option of the settings file: its
 /// default follows the picture group by itself, `crate::weather::varied`.)
 pub const TABLE: &[(Group, &str, &str)] = &[
-    // ---- Speed. From LARP More Better v0.8.1 (`title_opt.rs`, `spinfix.rs`, `joinwake.rs`).
+    // ---- Speed.
     (Speed, "CMAC_PSO_CACHE", "0"),
     (Speed, "CMAC_CAS_TO_LOCK_ADD", "0"),
     (Speed, "CMAC_DIV4_PATCH", "0"),
@@ -79,14 +79,12 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_WIDE_SMALL", "0"),
     (Speed, "CMAC_DSP_SILENCE_SKIP", "0"),
     (Speed, "CMAC_THREAD_ROLES", "0"),
-    // From vodka v0.9.0: what is let go and made, on threads of its own and with short locks.
     (Speed, "CMAC_RELEASE_LATER", "0"),
     (Speed, "CMAC_HEAP_SHORT_LOCKS", "0"),
     (Speed, "CMAC_READBACK_COMMON", "0"),
     (Speed, "CMAC_CARD_PRELUDE", "0"),
     (Speed, "CMAC_LAYOUT_JOIN", "0"),
     (Speed, "CMAC_ALIAS_FEWEST_APART", "0"),
-    // From vodka v0.9.0: the frame's clock, its presents and Reflex.
     (Speed, "CMAC_FRAME_PACING", "0"),
     (Speed, "CMAC_FRAME_CLOCK_KEEP", "0"),
     (Speed, "CMAC_FLIP_REBASE", "0"),
@@ -94,13 +92,11 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_REFLEX_SIM_END", "0"),
     (Speed, "CMAC_TICK_PACE", "0"),
     (Speed, "CMAC_SL_SWAP_CHAIN", "always"),
-    // From tequila v0.6.0: the card's clocks stay up behind menus.
     (Speed, "CMAC_CARD_AWAKE", "0"),
     (Speed, "CMAC_SL_REARM", "0"),
     (Speed, "CMAC_SL_REFLEX_SLEEP", "1"),
     (Speed, "CMAC_PRESENT_MAX_INFLIGHT", "0"),
     (Speed, "CMAC_SWAP_BUFFERS", "2"),
-    // From vodka v0.9.0: the translation of the draw lists and the copies of title memory.
     (Speed, "CMAC_THIN_SCHEDULER", "cmac"),
     (Speed, "CMAC_SUBRENDER_DEFER_WAKE", "0"),
     (Speed, "CMAC_UNLOCK_COPY_OFFLOCK", "0"),
@@ -110,7 +106,6 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_GEOMETRY_HEAPS", "0"),
     (Speed, "CMAC_PIECES_READ_IN_PLACE", "0"),
     (Speed, "CMAC_GEOMETRY_FULLEST_FIRST", "0"),
-    // From LARP More Better v0.8.1: the occlusion test, what is made ahead, thread-local reads.
     (Speed, "CMAC_OCCLUSION_AVX512", "0"),
     (Speed, "CMAC_COPY_SLABS", "0"),
     (Speed, "CMAC_ONE_MAKER", "0"),
@@ -121,7 +116,6 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     // 2026-12-23. An AMD card's wave votes on conditions alike in every lane, folded (part of the
     // shaders' key while on; never on NVIDIA, `cmac_shader::emit::vote_fold`).
     (Speed, "CMAC_VOTE_FOLD", "0"),
-    // From vodka v0.9.0: the process and its audio threads.
     (Speed, "CMAC_DISABLE_ECOQOS", "0"),
     (Speed, "CMAC_AUDIO_CORES", "all"),
     // ---- Picture.
@@ -141,7 +135,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Picture, "CMAC_OUTPUT_SIZES", "0"),
     // Streamline's frame generation without its picture without the interface.
     (Picture, "CMAC_SL_HUDLESS", "0"),
-    // DLSS and Ray Reconstruction, from vodka v0.9.0.
+    // DLSS and Ray Reconstruction
     (Picture, "CMAC_DLSS_PRESET_AUTO", "0"),
     (Picture, "CMAC_RR_PREWARM_SR", "0"),
     (Picture, "CMAC_DLSS_KEEP_SR", "1"),
@@ -150,7 +144,6 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Picture, "CMAC_RR_FREE_GUIDES", "0"),
     (Picture, "CMAC_SHARPEN_TRIM", "0"),
     (Picture, "CMAC_SHARPEN_DIRECT", "0"),
-    // Frame Warp by depth, and More Better's own warp where NVIDIA's cannot run.
     (Picture, "CMAC_FRAME_WARP_PARALLAX", "0"),
     (Picture, "CMAC_FRAME_WARP_BACKEND", "ngx"),
     // (These two are part of the shaders' key: the preparation makes 37 programs again.)
@@ -182,7 +175,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_PHASE_AWARE_SPIN", "0"),
     (Newest, "CMAC_SYSDEP_QUEUE_WAKE", "0"),
     (Newest, "CMAC_LOCK_SHARD", "0"),
-    // vodka v0.9.0's draw path.
+    // Draw path.
     (Newest, "CMAC_TRANSIENT_KEEP_ON_STREAM", "0"),
     (Newest, "CMAC_CARRY_STREAM_ISOLATE", "0"),
     (Newest, "CMAC_STAND_PREFETCH", "0"),
@@ -196,12 +189,12 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_PROMOTED_CONTENT_REPLAY", "0"),
     (Newest, "CMAC_STAGE_QUICK_META", "0"),
     (Newest, "CMAC_PIPELINE_FLAGS", "0"),
-    // Several title lists of one submission in one host list, vodka v0.9.0's carriers.
+    // Several title lists of one submission in one host list, the carriers.
     (Newest, "CMAC_CARRIERS", "0"),
     // Ours: binds that write no memory the other recording threads write.
     (Newest, "CMAC_LEAN_BINDS", "0"),
     (Newest, "CMAC_TABLES_AT_FILL", "0"),
-    // LARP More Better v0.8.1's small savings in a draw.
+    // Small savings in a draw.
     (Newest, "CMAC_HELD_LATELY_64", "0"),
     (Newest, "CMAC_DRAW_BORROW_FED", "0"),
     (Newest, "CMAC_CONSTANTS_ONCE", "0"),
@@ -248,7 +241,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_SPLIT_REFLECTIONS", "0"),
     (Newest, "CMAC_REFLEX_PAIRED_MARKS", "0"),
     (Newest, "CMAC_PRESENT_QUEUE", "0"),
-    // What vodka v0.9.0 and LARP More Better have off and this build turned on last (2026-12-22).
+    // What other ports have off and this build turned on last.
     (Newest, "CMAC_THIN_ADAPTIVE_SHED", "0"),
     (Newest, "CMAC_QUEUE_COALESCE", "0"),
     (Newest, "CMAC_PRELUDE_UPLOADS", "0"),

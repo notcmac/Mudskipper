@@ -3,10 +3,7 @@
 //! Nothing is changed: host queue `crate::queues::COMPUTE` stays a direct
 //! queue, and the counts are said with the periodic lines.
 //!
-//! Why only a count (2026-12-10). vodka (skuza-oss/vodka, GPL-3.0-or-later,
-//! fb9c548, on by default since 6d08b4d) makes that queue a compute queue
-//! and rewrites every barrier recorded on a compute list by value. That is
-//! not legal D3D12, so it is not ported as it is:
+//! That is not legal D3D12, so it is not ported as it is:
 //!
 //! - It rewrites layouts whatever layout the texture is in. D3D12 wants
 //!   `LayoutBefore` to be the texture's layout. A graphics-only layout
@@ -40,9 +37,8 @@ use std::sync::{Mutex, OnceLock};
 /// The title's list kind for a compute list (`D3D12_COMMAND_LIST_TYPE_COMPUTE`).
 const COMPUTE_KIND: u32 = 2;
 
-/// What `CMAC_ASYNC_COMPUTE` asks for: `(report, asked for more)`. Only
-/// `report` does anything in this build; `1`, `on` and `true` (vodka's
-/// values for the queue itself) are said once and left off.
+/// What `CMAC_ASYNC_COMPUTE` asks for: `(report, asked for more)`. Only `report` does
+/// anything in this build; `1`, `on` and `true` are said once and left off.
 fn asked(value: Option<&str>) -> (bool, bool) {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("report") => (true, false),
@@ -290,15 +286,14 @@ mod tests {
             assert_eq!(asked(off), (false, false), "{off:?}");
         }
         assert_eq!(asked(Some(" Report ")), (true, false));
-        // vodka's values for the queue itself: said, and left off.
+        // Values for the queue itself: said, and left off.
         for more in ["1", "on", "true", "yes"] {
             assert_eq!(asked(Some(more)), (false, true), "{more:?}");
         }
     }
 
-    /// The layouts by D3D12's own numbers: the direct queue's are 18 to 23
-    /// and the compute queue's 24 to 29 (vodka fb9c548 took 16 to 21 and
-    /// added 8).
+    /// The layouts by D3D12's own numbers: the direct queue's are 18 to 23 and the
+    /// compute queue's 24 to 29.
     #[test]
     fn layouts_are_sorted_by_the_runtimes_numbers() {
         let fits = [

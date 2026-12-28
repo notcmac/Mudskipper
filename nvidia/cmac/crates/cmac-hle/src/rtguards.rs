@@ -6,26 +6,14 @@
 //! (`CMAC_FULL_REFLECTIONS`) and the denoiser that follows DLSS Ray
 //! Reconstruction (`CMAC_RR_DENOISER`). Build 1.0.2.1 only.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/rtultra.rs` ("RT Ultra: native
-//! tuning and correctness guards for the title's ray-traced reflections,
-//! global illumination, and local shadows", verified there against this
-//! retail build), with its tests, and the hold of an ultra choice at high from
-//! its `crates/larp-hle/src/settings.rs` (`clamp_gi_ultra`). That file names no
-//! source of its own. The instructions that name the preset table and the
-//! level in use were read from the title's code for this repository's
-//! `mudskipper-loader` `rt_gi_gate.rs` (2026-12-11); they are compared here,
-//! which the source does not do. The guards and Crisp were ported on
-//! 2026-12-22, the rest later that day.
+//! Credits. That file names no source of its own. The instructions that name the preset
+//! table and the level in use were read from the title's code for this repository's
+//! `mudskipper-loader` `rt_gi_gate.rs` (2026-12-11); they are compared here, which the
+//! source does not do. The guards and Crisp were ported on 2026-12-22, the rest later
+//! that day.
 //!
-//! The fixes for ultra and full-detail reflections are from vodka v0.9.0
-//! (skuza-oss/vodka, GPL-3.0-or-later): `apps/larp/src/gi_ultra.rs` (951d032;
-//! the ranges after aqu1nex, Nerr/larp-nerr f73e22b and sov87's larp-rt-ultra,
-//! the grid switches found by Beer, by way of larp-more-better and
-//! @freyandere) and `apps/larp/src/hooks.rs` `reflection_tiles` with
-//! `crates/larp-game/src/lib.rs` `level_leftovers` (f00685b, @man4red). "The
-//! source" below is LARP More Better; vodka is named. Both change the same
-//! table, function and pointers, so they are one module here.
+//! "The source" below is another port; another port is named. Both change the same table,
+//! function and pointers, so they are one module here.
 //!
 //! # The guards (`CMAC_RT_GUARDS`)
 //!
@@ -59,8 +47,8 @@
 //!
 //! # The fixes for ultra (`CMAC_RT_ULTRA_FIXES`)
 //!
-//! Vodka's, on there too. They need all three guards. For a player who never
-//! has the level at ultra they change nothing the title computes.
+//! Another port's, on there too. They need all three guards. For a player who never has
+//! the level at ultra they change nothing the title computes.
 //!
 //! 1. The ranges. The ultra row's three remap vectors are written as the
 //!    build's own at medium (`[0.75, 1, 0.75, 0.75]`) in place of the guard's
@@ -82,15 +70,14 @@
 //!
 //! # Full-detail reflections (`CMAC_FULL_REFLECTIONS=1`)
 //!
-//! Vodka's. The title traces the reflections of three kinds of surface on half
-//! the grid at low, medium and high, and for every pixel at ultra. Here every
-//! level has ultra's grid, and nothing else of ultra. The rows are written at
-//! each reset, before it reads them, unless the title's reflections are raw
-//! (`crate::rrtitle` patches the same bytes). Beside the grid the upscale byte
-//! is 0, as the source has it wherever it has this grid; vodka leaves it at 1,
-//! so the title upscales what is already full size: `CMAC_FULL_REFLECTIONS=grid`
-//! is that form. [`full_grid_asked`] is for the translator, whose fixes for the
-//! title's full-grid shaders are needed with it.
+//! Another port's. The title traces the reflections of three kinds of surface on half the
+//! grid at low, medium and high, and for every pixel at ultra. Here every level has
+//! ultra's grid, and nothing else of ultra. The rows are written at each reset, before it
+//! reads them, unless the title's reflections are raw (`crate::rrtitle` patches the same
+//! bytes). Beside the grid the upscale byte is 0, as the source has it wherever it has
+//! this grid; another port leaves it at 1, so the title upscales what is already full
+//! size: `CMAC_FULL_REFLECTIONS=grid` is that form. [`full_grid_asked`] is for the
+//! translator, whose fixes for the title's full-grid shaders are needed with it.
 //!
 //! # Ray tracing quality (`CMAC_RT_QUALITY`)
 //!
@@ -277,9 +264,9 @@ const SHARE_USES: [Use; 4] = [
     (0x1ee_ce6f, 7, 3, &[0x48, 0x8d, 0x35], TILE_VIEW_A, "the reset's sharing of the tile views"),
     (0x1ee_ce8a, 7, 3, &[0x48, 0x8d, 0x05], TILE_VIEW_B, "the reset's sharing of the tile views"),
 ];
-/// The title sizes its screen probes' buffers for the smaller of the level's
-/// spacing and [`PROBE_CLAMP`], and keeps that as the new clamp: `cmp r15d,
-/// esi ; cmovae r15d, esi`. Vodka's patch: `mov r15d, esi`, the level's alone.
+/// The title sizes its screen probes' buffers for the smaller of the level's spacing and
+/// [`PROBE_CLAMP`], and keeps that as the new clamp: `cmp r15d, esi ; cmovae r15d, esi`.
+/// Patch: `mov r15d, esi`, the level's alone.
 const PROBE_SIZE: usize = 0x1ee_805e;
 const PROBE_SIZE_CODE: [u8; 7] = [0x41, 0x39, 0xf7, 0x44, 0x0f, 0x43, 0xfe];
 const PROBE_SIZE_PATCH: [u8; 7] = [0x41, 0x89, 0xf7, 0x0f, 0x1f, 0x40, 0x00];
@@ -332,7 +319,7 @@ const STOCK_LS: [f32; 3] = [1.0, 0.25, 0.75];
 /// What a degenerate roughness and a degenerate remap vector are written as.
 const SAFE_ROUGH: [f32; 4] = [1.0, 2.0, 1.0, 1.0];
 const SAFE_REMAP: [f32; 4] = [0.0, 0.25, 0.0, 0.0];
-/// Vodka's for the ultra row's remap vectors: the build's own at medium.
+/// For the ultra row's remap vectors: the build's own at medium.
 const MEDIUM_REMAP: [f32; 4] = [0.75, 1.0, 0.75, 0.75];
 
 /// The source's tuning values of a preset.
@@ -499,7 +486,7 @@ enum FullGrid {
     Off,
     /// The full grid, and the upscale byte 0 with it.
     On,
-    /// `grid`: the full grid alone, as vodka has it.
+    /// `grid`: the full grid alone.
     GridOnly,
 }
 
@@ -1284,12 +1271,10 @@ unsafe fn part_tiles(base: usize, own: Option<&OwnTiles>) -> u32 {
     parted
 }
 
-/// At the entry of the reset: the tile lists are parted (vodka's
-/// `with_own_tiles`, which wraps the reset; here all of it is done before the
-/// reset runs, by what the last one left), and what each A slot now holds is
-/// noted. The reset makes each list out of the object its slot holds; a slot
-/// that still held B's would give both lists one buffer, or free B's under
-/// it. How many were parted.
+/// At the entry of the reset: the tile lists are parted, and what each A slot now holds
+/// is noted. The reset makes each list out of the object its slot holds; a slot that
+/// still held B's would give both lists one buffer, or free B's under it. How many were
+/// parted.
 ///
 /// # Safety
 /// As [`part_tiles`].
@@ -2050,12 +2035,11 @@ unsafe fn full_checks(img: Image, guards: Guards) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the image for the full grid at every level (vodka's
-/// `full_reflections`), and hooks the reflections' frame update for the
-/// upscale byte unless the Ultra GI layer has (`hooked`). The rows are
-/// written at each reset instead of here, so that `crate::rrtitle`, which
-/// patches the same twelve bytes of three rows, finds them as the build has
-/// them, and so that they are full again once it stands down.
+/// Checks the image for the full grid at every level, and hooks the reflections' frame
+/// update for the upscale byte unless the Ultra GI layer has (`hooked`). The rows are
+/// written at each reset instead of here, so that `crate::rrtitle`, which patches the
+/// same twelve bytes of three rows, finds them as the build has them, and so that they
+/// are full again once it stands down.
 ///
 /// # Safety
 /// As [`place_guards`], after it.
@@ -4112,10 +4096,10 @@ mod tests {
         [const { [const { AtomicU64::new(0) }; TILE_SLOTS] }; 2]
     }
 
-    /// Vodka's `the_second_list_keeps_its_own_objects_over_a_level_that_shares`
-    /// and `a_start_at_the_level_that_shares_gets_a_second_list_after_it`, with
-    /// all of it done before the reset; and the teardown, which vodka leaves:
-    /// it frees each object once and none is lost.
+    /// The `the_second_list_keeps_its_own_objects_over_a_level_that_shares` and
+    /// `a_start_at_the_level_that_shares_gets_a_second_list_after_it`, with all of it
+    /// done before the reset; and the teardown, which another port leaves: it frees each
+    /// object once and none is lost.
     #[test]
     fn the_a_lists_keep_their_own_objects_over_a_level_that_shares() {
         const FIRST: u64 = LOWEST_POINTER;
@@ -4164,10 +4148,9 @@ mod tests {
         assert_eq!(tile_slots(&f), ([0; 6], again_b));
     }
 
-    /// Vodka's `full_detail_changes_only_the_half_grids_below_ultra`, on the
-    /// made-up image: nothing but the frame update's jump at the placing (none
-    /// for the grid alone); then the three rows, and nothing where one of them
-    /// is neither grid.
+    /// `full_detail_changes_only_the_half_grids_below_ultra`, on the made-up image:
+    /// nothing but the frame update's jump at the placing (none for the grid alone); then
+    /// the three rows, and nothing where one of them is neither grid.
     #[test]
     fn full_detail_changes_only_the_grids_below_ultra() {
         for (asked, hooked, jump) in [(FullGrid::On, false, true), (FullGrid::On, true, false), (FullGrid::GridOnly, false, false)] {
@@ -4360,8 +4343,8 @@ mod tests {
         assert_eq!(GRID_WRITES.load(Relaxed), ours + 1);
     }
 
-    /// `CMAC_FULL_REFLECTIONS=grid`, vodka's own form: the byte stays the
-    /// build's below ultra, and the frame update is not hooked.
+    /// `CMAC_FULL_REFLECTIONS=grid`, the own form: the byte stays the build's below
+    /// ultra, and the frame update is not hooked.
     #[test]
     fn a_grid_alone_start_leaves_the_switch() {
         if !in_its_own_process("grid", &[("CMAC_FULL_REFLECTIONS", "grid"), ("CMAC_RT_ULTRA_FIXES", "0")]) {

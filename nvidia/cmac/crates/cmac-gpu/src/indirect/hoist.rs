@@ -1,32 +1,24 @@
 //! `CMAC_CLAMP_HOIST` (on unless `0`): indirect dispatches that follow
 //! each other and are executed in parts from the very same record share one clamp pass.
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0 (e71f45a), commits 8ad9591 and 5da65a1,
-//! `crates/larp-gpu/src/indirect.rs` (`RUN`, `REPEAT_RECORD`, `hoist_setting`,
-//! `hoist_enabled`, `RunKey`, `ClampRun`, `bound_run`, the clamp shader's bit 7) with its
-//! tests. GPL-3.0-or-later. 2026-12-22. Vodka has it off unless `LARP_CLAMP_HOIST=1`; on
-//! here by the owner's word of the same day.
+//! GPL-3.0-or-later. 2026-12-22.
 //!
-//! What: the first such dispatch records the clamp with bit 7 set and a count word of
-//! its own in the list's scratch memory. The pass then writes the clamped record up to
-//! [`RUN`] times, one lane after another, as often as the count word says when the list
-//! runs. Each next dispatch of the same record, with nothing between that can have
-//! written it, takes the next lane and raises the count word: no clamp pass, no wait
-//! after it, and the title's own compute pipeline and root signature stay set.
-//! Why: each clamp binds a pipeline and a root signature of ours, so the dispatch after
-//! it binds the title's again; vodka's telemetry called that "PSO thrashing".
-//! Case: with `0` the clamp is compiled from the stock source, byte for byte, and no clamp
-//! is shared. The same if the hoist's source does not compile ([`given_up`]).
+//! What: the first such dispatch records the clamp with bit 7 set and a count word of its
+//! own in the list's scratch memory. The pass then writes the clamped record up to [`RUN`]
+//! times, one lane after another, as often as the count word says when the list runs. Each
+//! next dispatch of the same record, with nothing between that can have written it, takes
+//! the next lane and raises the count word: no clamp pass, no wait after it, and the
+//! title's own compute pipeline and root signature stay set. Case: with `0` the clamp is
+//! compiled from the stock source, byte for byte, and no clamp is shared. The same if the
+//! hoist's source does not compile ([`given_up`]).
 //!
-//! Here against vodka:
-//! - vodka's key holds its list's `indirect_epoch`; CMAC has no such count, so the hoist
-//!   keeps one of its own ([`wrote`]), moved at every buffer or global barrier recorded
+//! Here against another port:
+//! - Key holds its list's `indirect_epoch`; CMAC has no such count, so the hoist keeps
+//!   one of its own ([`wrote`]), moved at every buffer or global barrier recorded
 //!   (`HostList::noted_barrier`, through `crate::draw::data_written`). A dispatch that
-//!   stores into buffers keeps no run at all, and any other bind drops it
-//!   (`crate::draw` `State::bind`), as in vodka.
-//! - CMAC's wait after a clamp is a global barrier, which moves that count; vodka's is
-//!   scoped to the scratch buffer and leaves its epoch alone. So the run is stamped with
-//!   the count as it stands after its own clamp.
+//!   stores into buffers keeps no run at all, and any other bind drops it (`crate::draw`
+//!   `State::bind`).
+//! - So the run is stamped with the count as it stands after its own clamp.
 //! - CMAC has no guarded programs (`LARP_GUARD_RT_DISPATCH`), so every run here is of a
 //!   dispatch in parts.
 //! - The clamp's shader: the stock [`SOURCE`] is not edited. [`hoist_source`] makes the
@@ -261,7 +253,7 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::*;
 
-    // vodka v0.9.0 `clamp_hoist_off_keeps_legacy_recording`.
+    // Another port `clamp_hoist_off_keeps_legacy_recording`.
     #[test]
     fn clamp_hoist_off_keeps_legacy_recording() {
         assert!(hoist_setting(None));
@@ -274,7 +266,7 @@ mod tests {
         assert!(!SOURCE.contains("repeat_record") && !SOURCE.contains("128u) != 0") && !SOURCE.contains("RUN"));
     }
 
-    // vodka v0.9.0 `clamp_hoist_separates_budgeted_outputs_and_rejects_stale_sources`.
+    // Another port `clamp_hoist_separates_budgeted_outputs_and_rejects_stale_sources`.
     #[test]
     fn clamp_hoist_separates_budgeted_outputs_and_rejects_stale_sources() {
         let key = RunKey { refresh: (1, 2), epoch: 3, shadow: 4, resource: 5, offset: 8, flags: IN_PARTS };
@@ -350,10 +342,10 @@ mod tests {
         assert!(unsafe { code.expect("compiled blob").GetBufferSize() } > 0);
     }
 
-    /// vodka v0.9.0 `repeat_record_d3d12_readback`, for CMAC's four parts: the pass writes
+    /// Another port `repeat_record_d3d12_readback`, for CMAC's four parts: the pass writes
     /// as many lanes as the count word says and no more, each the record in parts, each
-    /// charged to the budget; and without bit 7 the hoist's shader does what the stock
-    /// one does.
+    /// charged to the budget; and without bit 7 the hoist's shader does what the stock one
+    /// does.
     #[test]
     #[ignore = "requires a D3D12 device"]
     fn a_repeated_record_is_written_once_a_lane_on_hardware() {

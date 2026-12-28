@@ -1,9 +1,7 @@
 //! What the views bound to a tile list's indirect dispatch say of the list's capacity
 //! (`CMAC_INDIRECT_ADAPTIVE_SPLIT`, on unless `0`; `crate::indirect::adaptive`).
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0 (e71f45a), commit ffcd228,
-//! `crates/larp-gpu/src/draw.rs` (`split_extent`, `split_texture`, `split_buffer`,
-//! `State::split_groups`) with its two tests. GPL-3.0-or-later. 2026-12-22.
+//! GPL-3.0-or-later. 2026-12-22.
 //!
 //! Nothing here is called with the switch off. With it on, the title's own descriptor
 //! records are read (never a host slot, never the card): a record that is not exactly
@@ -91,7 +89,7 @@ fn split_buffer(view: &View, kind: ResourceType, stride: u32) -> Option<u64> {
 }
 
 /// The width and height of the two-dimensional texture the view at `handle` names, if its host copy is made (asked
-/// without making it). (Darner's, 2026-12-25.)
+/// without making it).
 fn image_size(handle: u64) -> Option<(u64, u32)> {
     let view = crate::descriptor::view(handle)?;
     let (View::Shader(r, _) | View::Unordered(r, ..)) = crate::descriptor::host::placed_texture(&view).unwrap_or(view)
@@ -158,7 +156,7 @@ impl State {
 
     /// Whether the images a program works on are small enough now that its record cannot pass what the host runs in
     /// one dimension. They are looked up in the bound tables at every dispatch, so a change of the render size counts
-    /// from the first dispatch that uses the new images. (Darner's `bounded_by_size`, 2026-12-25.)
+    /// from the first dispatch that uses the new images.
     fn whole_by_size(&self, sized: crate::indirect::BySize) -> bool {
         let [Root::Table(scene), Root::Table(own), ..] = self.roots_ref(true).as_slice() else { return false };
         sized.whole(image_size(scene + crate::indirect::SCENE_DEPTH), image_size(own + sized.image))
@@ -186,7 +184,7 @@ fn parts_when(in_parts: bool, enabled: bool, read: impl FnOnce() -> u32) -> u32 
 
 #[cfg(test)]
 mod tests {
-    //! vodka v0.9.0's two tests of the same names (`draw.rs`).
+    //! Two tests of the same names (`draw.rs`).
     use super::*;
 
     #[test]

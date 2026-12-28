@@ -1,8 +1,8 @@
 //! The pop-up of an unlocked achievement (2026-12-22): its badge pops up at the bottom right, a
 //! plate rolls out from behind it with the name and the score, a light passes over the badge, and
 //! after some seconds it rolls up again. One at a time; what comes meanwhile waits its turn, and
-//! all wait while the F1 menu is open. How long it stays (4.5 s) is LARP More Better v0.8.1's
-//! figure; its shape, motion and painting are Mudskipper's own.
+//! all wait while the F1 menu is open. How long it stays (4.5 s) is the figure; its shape, motion
+//! and painting are Mudskipper's own.
 //!
 //! Painted by a thread of its own, sixty pictures a second at the most while it moves and none
 //! while it stands; a present takes the picture that is ready

@@ -136,9 +136,8 @@ struct List {
     /// (`cut` / `end_at_write`) preserve the event stack on the replacement host
     /// list and excess `EndEvent`s consume overflowed `BeginEvent`s first.
     open_events: std::sync::Mutex<OpenEvents>,
-    /// With `CMAC_DEFER_LISTS=1`, of a title's list: its calls written
-    /// down ([`thin`]); it has no host list then. (From larpcity/larp #3863,
-    /// Jonas G. Morsch, as in vodka a6ec222; 2026-12-10.)
+    /// With `CMAC_DEFER_LISTS=1`, of a title's list: its calls written down ([`thin`]);
+    /// it has no host list then.
     thin: thin::Front,
 }
 
@@ -179,10 +178,9 @@ fn with_state_raw(
     mark_used: bool,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
-    // A title list written down: the list of ours, its stream translated so
-    // far. The host list and the state below are both that list's, never the
-    // title's own (which has neither). From larpcity/larp #3863 (Jonas G.
-    // Morsch), vodka a6ec222 (2026-12-10).
+    // A title list written down: the list of ours, its stream translated so far. The host
+    // list and the state below are both that list's, never the title's own (which has
+    // neither).
     let this = thin::for_external(this);
     if this.is_null() {
         return;
@@ -249,8 +247,6 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 
 /// The host list behind a title list, if there is a host GPU.
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
-    // (A title list written down: the list of ours, `CMAC_DEFER_LISTS`;
-    // larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
     let this = thin::for_external(this);
     if this.is_null() {
         return None;
@@ -277,10 +273,9 @@ pub(crate) fn closed_hosts<'a>(this: This) -> impl Iterator<Item = &'a crate::ho
     list.into_iter().flat_map(|l| l.earlier.iter().map(|p| &p.host).chain(l.host.as_ref()))
 }
 
-/// Whether submission of this title list orders the whole batch behind
-/// earlier work on the other host queue: such a list stays in the first
-/// group of a submission sent in groups (`crate::host::sendprep`; from vodka,
-/// skuza-oss/vodka, GPL-3.0-or-later, 64253c8, ported 2026-12-10).
+/// Whether submission of this title list orders the whole batch behind earlier work on
+/// the other host queue: such a list stays in the first group of a submission sent in
+/// groups.
 pub(crate) fn has_setup_sync(this: This) -> bool {
     // SAFETY: the submitter passes a closed title list or null.
     !this.is_null() && unsafe { &*this.cast::<List>() }.syncs.load(std::sync::atomic::Ordering::Relaxed) != 0
@@ -293,8 +288,8 @@ pub(crate) fn with_recording<R>(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,
 ) -> Option<R> {
-    // A title list written down (its table is not one of the two below): the list of ours
-    // (`CMAC_DEFER_LISTS`; larpcity/larp #3863, as in vodka a6ec222; 2026-12-10).
+    // A title list written down (its table is not one of the two below): the list of
+    // ours.
     let this = if this.is_null() { this } else { thin::for_external(this) };
     if this.is_null() {
         return None;
@@ -369,9 +364,8 @@ const INDIRECT_HOT_MIN: u64 = 64 << 10;
 static IDLE_INDIRECT_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The most bytes of larger indirect-argument buffers idle lists keep:
-/// `CMAC_IDLE_INDIRECT_CAP_MB`, else 16 MiB on a tight card and 32 MiB on
-/// others (0: no cap). From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-/// f226c2b (idle bind and indirect trims).
+/// `CMAC_IDLE_INDIRECT_CAP_MB`, else 16 MiB on a tight card and 32 MiB on others (0: no
+/// cap).
 fn idle_indirect_cap() -> u64 {
     static MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     MB.get_or_init(|| std::env::var("CMAC_IDLE_INDIRECT_CAP_MB").ok()?.trim().parse().ok())
@@ -1057,9 +1051,8 @@ fn new_list(
         return E_INVALIDARG;
     }
     tracing::debug!(kind, "command lists: made");
-    // With `CMAC_DEFER_LISTS` on, the title's list only writes its calls down
-    // and has no host list; without it, a list is made as before. (From
-    // larpcity/larp #3863, Jonas G. Morsch, as in vodka a6ec222; 2026-12-10.)
+    // With `CMAC_DEFER_LISTS` on, the title's list only writes its calls down and has no
+    // host list; without it, a list is made as before.
     if thin::on() {
         let mut list = boxed(kind, pipeline, Made::Front);
         list.thin.begin(kind, pipeline);
@@ -1168,7 +1161,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         return E_INVALIDARG;
     }
     cmac_tracy::title_thread_name("title: records lists");
-    // `CMAC_OPT_RECORD_PRIORITY` (opt-in): the thread raised to HIGHEST (larpcity/larp #3751, 2026-12-12).
+    // `CMAC_OPT_RECORD_PRIORITY` (opt-in): the thread raised to HIGHEST.
     recording_priority();
     let _zone = cmac_tracy::zone!("list: reset");
     crate::dlssfg::discard_recording(this);
@@ -1202,9 +1195,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     S_OK
 }
 
-// From larpcity/larp's open pull request #3751 (Psy4Jok3r, branch `record-thread-priority`,
-// GPL-3.0-or-later), ported 2026-12-12 for the CMAC Engine. Opt-in there and here; the mode is read in this
-// file (the source reads it in `crate::perf_flags`) so that the port touches one file fewer.
+// Opt-in there and here; the mode is read in this file (the source reads it in `crate::perf_flags`) so that
+// the port touches one file fewer.
 
 /// The title's recording threads (`CMAC_OPT_RECORD_PRIORITY`, opt-in): a
 /// thread that resets one of the title's lists, below
@@ -1331,7 +1323,7 @@ fn record_priority_mode(value: Option<&str>) -> u8 {
     }
 }
 
-/// The source's test of the mode (larpcity/larp #3751, Psy4Jok3r, GPL-3.0-or-later; 2026-12-12).
+/// The source's test of the mode.
 #[cfg(test)]
 #[test]
 fn record_priority_is_opt_in() {
@@ -1645,7 +1637,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
         if std::sync::Arc::ptr_eq(&from, &to) {
             // One buffer: through one of the list's own.
             use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE};
-            // Placed in a pooled heap with `CMAC_COPY_STAGING_PLACED` (larpcity/larp #5404, 2026-12-12).
+            // Placed in a pooled heap with `CMAC_COPY_STAGING_PLACED`.
             let Some(through) = transient_copy_buffer(host, len) else {
                 crate::regions::refused(crate::regions::Refused::Copy, dst as usize, n);
                 // (The wait before may stand for the one after an earlier copy: `crate::barriers::wait`.)
@@ -1762,8 +1754,7 @@ const COPY_FOOTPRINT: u32 = 1;
 
 /// 2026-12-21. The title's bytes behind a copy into a hair colour table, for a list whose
 /// calls are written down and translated later: read where the title makes the call, as it may
-/// reuse the buffer before the translation. None for every other copy (vodka 2d2073b,
-/// skuza-oss/vodka, GPL-3.0-or-later).
+/// reuse the buffer before the translation. None for every other copy.
 pub(super) fn snapshot_hair_footprint(dst: &CopyLocation, src: &CopyLocation) -> Option<Vec<u8>> {
     if src.kind != COPY_FOOTPRINT
         || !crate::hairtables::read_at_recording(dst.kind == COPY_FOOTPRINT, dst.resource as usize)
@@ -1978,7 +1969,7 @@ fn owned_footprint_source(
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
     }
-    // Placed in a pooled heap with `CMAC_COPY_STAGING_PLACED` (larpcity/larp #5404, 2026-12-12).
+    // Placed in a pooled heap with `CMAC_COPY_STAGING_PLACED`.
     let Some(through) = transient_copy_buffer(host, bytes) else {
         crate::regions::refused(crate::regions::Refused::Copy, data as usize, bytes as usize);
         return None;
@@ -2000,8 +1991,7 @@ fn owned_footprint_source(
 /// A transient card buffer for `CopyBufferRegion` staging: with [`copy_staging_placed`], placed in one of
 /// the layer's pooled heaps of the card's memory when it fits (`crate::heaps::buffer`, given back when the
 /// buffer goes), else, or with the switch off, a committed one as before (`Host::uav_buffer`). Either
-/// starts in the common state. From larpcity/larp's open pull request #5404 (snakeed, opened on GitHub and
-/// copied to the forge as `github-pr/5404`, GPL-3.0-or-later), ported 2026-12-12 for the CMAC Engine.
+/// starts in the common state.
 fn transient_copy_buffer(
     host: &crate::host::Host,
     size: u64,
@@ -2023,8 +2013,7 @@ fn transient_copy_buffer(
 
 /// `CMAC_COPY_STAGING_PLACED` (off; `1` or `on`: [`transient_copy_buffer`] places its buffers in pooled
 /// heaps instead of making a committed buffer for every such copy). Off because the pull request is not
-/// merged upstream. The copies are the same either way. Not tied to a card maker. (larpcity/larp #5404,
-/// 2026-12-12; the pull request's other half, `CMAC_FILES_BUFFERED`, is not ported: see the notes.)
+/// merged upstream. The copies are the same either way. Not tied to a card maker.
 fn copy_staging_placed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -2178,7 +2167,6 @@ pub(crate) fn read_back_for_test(
     read_back(list, of(dst, to), x, y, z, of(src, from), region.as_ref().map_or(std::ptr::null(), std::ptr::from_ref))
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
 /// What a copy of flattened `subresource` of a title-managed texture needs
 /// from the barriers, by the subresource's current host layout (`None` where
 /// the lookup found no such subresource).
@@ -2320,8 +2308,6 @@ extern "system" fn resolve(
         crate::texture::host_written(dst);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
-        // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): the region resolve through the list7 cast
-        // once (2026-12-12, round 8).
         // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList1) and live textures; the region is inside both.
         unsafe {
             let (a, b) = (to.GetDesc(), from.GetDesc());
@@ -2811,13 +2797,11 @@ mod state {
         crate::writers::view(false, slot, address, false);
         with_state(this, |_, s| s.set_view(false, slot, address, 0));
     }
-    /// The size the engine's setter stored for a root view bound now on
-    /// this thread (`crate::rootsize::bound`; 0: none, and always 0 on a
-    /// build without the hooks): it goes with the view to the draws that
-    /// use it. Diagnostics: the bind is counted, and with
-    /// `CMAC_WRITERS=1` its binder noted, apart if the hooks are in and
-    /// gave no size. (Seen by [`super::thin`], which takes the size on the
-    /// title's thread at the call: larpcity/larp #3863; 2026-12-10.)
+    /// The size the engine's setter stored for a root view bound now on this thread
+    /// (`crate::rootsize::bound`; 0: none, and always 0 on a build without the hooks): it
+    /// goes with the view to the draws that use it. Diagnostics: the bind is counted, and
+    /// with `CMAC_WRITERS=1` its binder noted, apart if the hooks are in and gave no
+    /// size.
     pub(super) fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
         let size = crate::rootsize::bound(compute, uav, slot, address);
         #[cfg(feature = "diagnostics")]
@@ -3090,7 +3074,6 @@ pub(crate) struct ValueWait {
 }
 
 impl ValueWait {
-    // From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06: a wait made for the queue tests (2026-12-12, round 8).
     #[cfg(test)]
     pub(crate) fn for_test(address: u64, comparison: u32, reference: u64, mask: Option<u32>) -> Self {
         Self { address, comparison, reference, mask }
@@ -3583,9 +3566,7 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 /// titles add.
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
-/// Of lists whose calls are written down ([`thin`]). This table and what
-/// follows down to [`submitted_as`] are from larpcity/larp #3863 (Jonas G.
-/// Morsch, happyrain01), as in vodka a6ec222 (2026-12-10).
+/// Of lists whose calls are written down ([`thin`]).
 static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
@@ -3641,9 +3622,8 @@ pub(crate) fn is_deferred_front(this: This) -> bool {
     thin::is_front(this)
 }
 
-/// [`thin_submitted`]; `send` is given the lists before the first memory wait
-/// as soon as they are translated, once at most
-/// (`crate::queue`'s early group; vodka v0.9.0, 2026-12-22).
+/// [`thin_submitted`]; `send` is given the lists before the first memory wait as soon as
+/// they are translated, once at most.
 pub(crate) fn thin_submitted_prefix(
     lists: &[This],
     graphics: bool,
@@ -3658,8 +3638,7 @@ pub(crate) use thin::inline_compile;
 #[allow(unused_imports)]
 pub(crate) use thin::DetileQueued;
 
-/// [`thin_submitted_prefix`] for a thread of ours to wait for: none if it cannot
-/// (`crate::queue`'s `Ahead`; vodka v0.9.0, 2026-12-22).
+/// [`thin_submitted_prefix`] for a thread of ours to wait for: none if it cannot.
 pub(crate) fn thin_defer(lists: &[This], graphics: bool) -> Option<Box<dyn crate::queue::Translation>> {
     thin::defer(lists, graphics)
 }
@@ -3669,9 +3648,9 @@ pub(crate) fn thin_prefix_flush() -> bool {
     thin::prefix_flush()
 }
 
-/// Whether vodka v0.9.0's rules are in force for the threads that translate
-/// and for who waits for them (`CMAC_THIN_SCHEDULER`; `cmac`: ours of
-/// 2026-12-20, as test build 2 had them).
+/// Whether another port's rules are in force for the threads that translate and for who
+/// waits for them (`CMAC_THIN_SCHEDULER`; `cmac`: ours of 2026-12-20, as test build 2 had
+/// them).
 pub(crate) fn thin_vodka_rules() -> bool {
     thin::vodka_rules()
 }
@@ -4055,7 +4034,6 @@ mod spare_state_tests {
     }
 }
 
-// Upstream LarpCity #4011's tests (f93a07e9, taken 2026-12-10), beside this tree's spare-state ones.
 #[cfg(test)]
 mod legacy_barrier_tests {
     use super::{Barrier, LegacyBarrierHost, This, resolve_legacy_barrier};

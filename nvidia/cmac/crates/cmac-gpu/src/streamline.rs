@@ -3,11 +3,6 @@
 //! the third-party MFG Unlocker's place and whether it is resident (loaded
 //! by `apps/cmac` `mods.rs` before the device); and the DLSS INT8 runtime
 //! for RTX 20 and 30 cards, loaded before NGX or Streamline start.
-//!
-//! From vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later,
-//! `crates/larp-gpu/src/streamline.rs`: `load_mfg_unlocker`,
-//! `mfg_unlocker_loaded`, `load_dlss_int8` and their helpers), 2026-12-19;
-//! vodka's `LARP_*` switches are cmac's `CMAC_*` here.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -33,12 +28,8 @@ struct Guid(u32, u16, u16, [u8; 8]);
 /// The MFG Unlocker and the DLSS INT8 runtime's own frame generation both sit
 /// on Streamline and always get it in a run of the game.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 e64bf0c,
-/// `crates/larp-gpu/src/streamline.rs` `preload_requested` and
-/// `skip_for_fg_off`, which vodka adapted from larp-more-better v0.8.0
-/// (b72e757d06, GPL-3.0-or-later). There the skip is the default; here it is
-/// asked for, because this tree's F1 row turns frame generation on without a
-/// restart.
+/// There the skip is the default; here it is asked for, because this tree's F1 row turns
+/// frame generation on without a restart.
 pub(crate) fn start_skipped() -> Option<&'static str> {
     let value = |name: &str| std::env::var(name).ok();
     let skipped = skip_start(
@@ -104,8 +95,7 @@ pub fn note_mfg_unlocker_loaded() {
     MFG_UNLOCKER_LOADED.store(true, Relaxed);
 }
 
-/// Raw residency, independent of the generated-frame multiplier policy
-/// (vodka's `mfg_unlocker_resident`).
+/// Raw residency, independent of the generated-frame multiplier policy.
 pub(crate) fn mfg_unlocker_resident() -> bool {
     MFG_UNLOCKER_LOADED.load(Relaxed)
 }
@@ -113,9 +103,8 @@ pub(crate) fn mfg_unlocker_resident() -> bool {
 /// The DLSS INT8 DLL was loaded with its frame generation part.
 static DLSS_INT8_FG_LOADED: AtomicBool = AtomicBool::new(false);
 
-/// Whether an unlocker (the MFG Unlocker or DLSS INT8's frame generation)
-/// makes DLSS-G run here; false for the card's own (vodka v0.9.0, 2026-12-22,
-/// for Reflex's sleep: `crate::reflex`).
+/// Whether an unlocker (the MFG Unlocker or DLSS INT8's frame generation) makes DLSS-G
+/// run here; false for the card's own.
 pub(crate) fn dlss_fg_unlocker_active() -> bool {
     mfg_unlocker_resident() || DLSS_INT8_FG_LOADED.load(Relaxed)
 }
@@ -124,11 +113,10 @@ fn unlocker_multiplier(resident: bool, most: Option<&str>) -> bool {
     resident && most.map(str::trim) != Some("1")
 }
 
-/// Whether the MFG Unlocker is loaded: it changes the generated-frame count
-/// inside DLSS-G, while Streamline still reports the card's own most (one on
-/// RTX 20/30/40), so `crate::slfg` does not hold to that most. A count
-/// DLSS-G refuses is still stepped down. `CMAC_MFG_STREAMLINE_MOST=1` holds
-/// to Streamline's most anyway (vodka #198).
+/// Whether the MFG Unlocker is loaded: it changes the generated-frame count inside
+/// DLSS-G, while Streamline still reports the card's own most (one on RTX 20/30/40), so
+/// `crate::slfg` does not hold to that most. A count DLSS-G refuses is still stepped
+/// down. `CMAC_MFG_STREAMLINE_MOST=1` holds to Streamline's most anyway.
 pub(crate) fn mfg_unlocker_loaded() -> bool {
     unlocker_multiplier(mfg_unlocker_resident(), std::env::var("CMAC_MFG_STREAMLINE_MOST").ok().as_deref())
 }
@@ -159,10 +147,9 @@ pub fn mfg_unlocker_path() -> Option<PathBuf> {
     folders.into_iter().flat_map(|dir| MFG_NAMES.map(|name| dir.join(name))).find(|p| p.is_file())
 }
 
-/// Why the MFG Unlocker is not loaded this run, if it is not to be: it
-/// works with Streamline's frame generation (vodka loads it only with
-/// Streamline there), and not beside the DLSS INT8 runtime's own frame
-/// generation, which hooks NGX too (the two crash together; vodka).
+/// Why the MFG Unlocker is not loaded this run, if it is not to be: it works with
+/// Streamline's frame generation, and not beside the DLSS INT8 runtime's own frame
+/// generation, which hooks NGX too.
 pub fn mfg_unlocker_refused() -> Option<&'static str> {
     if dlss_int8_takes_frame_generation() {
         Some("DLSS INT8 provides frame generation (the two crash together; CMAC_DLSS_INT8_FG)")
@@ -175,8 +162,8 @@ pub fn mfg_unlocker_refused() -> Option<&'static str> {
 
 // ---- DLSS INT8 ----------------------------------------------------------
 
-/// The INT8 runtime's model and precision for each `CMAC_DLSS_INT8` value
-/// (vodka's `dlss_int8_modes`): `None` off, `Err` a value it does not know.
+/// The INT8 runtime's model and precision for each `CMAC_DLSS_INT8` value: `None` off,
+/// `Err` a value it does not know.
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {
     let modes = match value.trim().to_ascii_lowercase().as_str() {
         "" | "off" | "0" => return Ok(None),
@@ -191,12 +178,10 @@ fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, 
     Ok(Some(modes))
 }
 
-/// The INT8 package's own DLSS frame generation for RTX 20/30
-/// (`[General] Enabled=1`), in place of the MFG Unlocker. The two both hook
-/// NGX and cannot share a process (vodka: sl.common's NGX init fails,
-/// Streamline unloads its plugins and a stale callback crashes the first
-/// DLSS call). So when both are asked for, the package does frame generation
-/// and the Unlocker is not loaded. `CMAC_DLSS_INT8_FG=1`/`0` overrides that.
+/// The INT8 package's own DLSS frame generation for RTX 20/30 (`[General] Enabled=1`), in
+/// place of the MFG Unlocker. The two both hook NGX and cannot share a process. So when
+/// both are asked for, the package does frame generation and the Unlocker is not loaded.
+/// `CMAC_DLSS_INT8_FG=1`/`0` overrides that.
 fn dlss_int8_fg() -> bool {
     int8_fg_for(std::env::var("CMAC_DLSS_INT8_FG").ok().as_deref(), std::env::var("CMAC_MFG_UNLOCKER").ok().as_deref())
 }
@@ -437,7 +422,6 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 mod tests {
     use super::*;
 
-    /// vodka's #198: the unlocker lifts Streamline's most unless told not to.
     #[test]
     fn the_unlocker_lifts_streamlines_most_unless_held() {
         assert!(unlocker_multiplier(true, None));
@@ -446,7 +430,7 @@ mod tests {
         assert!(!unlocker_multiplier(false, None));
     }
 
-    /// vodka's INT8 modes by the launcher's words, and off.
+    /// INT8 modes by the launcher's words, and off.
     #[test]
     fn int8_modes_are_vodkas() {
         assert_eq!(dlss_int8_modes("off"), Ok(None));

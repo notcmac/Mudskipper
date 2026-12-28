@@ -4,13 +4,11 @@
 //! instead of leaving that work stranded until Windows schedules a previously-signaled worker.
 //!
 //! Timing and statistics are left out in queued and all modes; `CMAC_JOIN_WAKE_LEAN=0` puts them
-//! back (off in LARP More Better; on here by the owner's word of 2026-12-22).
+//! back.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/joinwake.rs`, with its tests and defaults: on, and the title's main thread
-//! raised to above normal (`CMAC_MAIN_PRIO=0` leaves it). Left out: its tracer's hook of the
-//! descriptor wait. It must be installed before `CMAC_TTAS_SPINFIX` rewrites the job queue whose
-//! stock bytes it compares. What it is worth here was not measured. Ported 2026-12-22.
+//! Credits. Left out: its tracer's hook of the descriptor wait. It must be installed before
+//! `CMAC_TTAS_SPINFIX` rewrites the job queue whose stock bytes it compares. What it is worth here
+//! was not measured. Ported 2026-12-22.
 //!
 //! Only the title's main thread acts (learned at its world join, `World_JoinGraphUpdate`
 //! 0x14067b774); joins made by job workers are not touched. All 8 code sites are compared

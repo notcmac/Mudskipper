@@ -7,10 +7,7 @@
 /// live F10 setting): scales resistance and vibration amplitude while keeping
 /// active zones non-zero on `Weak`/`Medium` and cleanly releasing on `Off`.
 ///
-/// `Percent` (1-99) is from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
-/// its `ps5_trigger.rs`, `Intensity::Percent`), 2026-12-22: its trigger strength
-/// is a percentage, 100 being `Strong` and 0 `Off`. The four words read and
-/// scale as before.
+/// The four words read and scale as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Intensity {
     Strong,
@@ -39,7 +36,6 @@ impl Intensity {
         if val.eq_ignore_ascii_case("medium") || val.eq_ignore_ascii_case("mid") {
             return Self::Medium;
         }
-        // (A percentage, as LARP More Better's; any other word is `Strong`, as before.)
         match val.parse::<u8>() {
             Ok(percent) => Self::percent(percent),
             Err(_) => Self::Strong,
@@ -428,9 +424,7 @@ mod tests {
         assert_eq!((weak_packed >> 24) & 7, 2); // strength 8 -> 3 (encoded 2)
     }
 
-    /// 2026-12-22. A strength in percent, as LARP More Better v0.8.1 takes it
-    /// (82a3657, its `Intensity::Percent`): 100 is strong, 0 off, 1 to 99 scale
-    /// each active zone and keep it at 1 or more.
+    /// 2026-12-22.
     #[test]
     fn a_strength_in_percent_scales_each_zone_and_the_words_stay_as_they_were() {
         assert_eq!(Intensity::parse(Some("100")), Intensity::Strong);

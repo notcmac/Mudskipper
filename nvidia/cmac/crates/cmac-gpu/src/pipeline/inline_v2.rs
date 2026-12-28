@@ -6,19 +6,12 @@
 //! has the views' heap slots among its user data (root constants) and makes its handles from the heap with them: a
 //! bind writes some words where it set tables and copied views.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit e71f45ab581e2a6e4562e3dd4413ee72a29add5b,
-//! `crates/larp-gpu/src/pipeline/inline_v2.rs` (`LARP_INLINE_COMPUTE_V2`) and the version 2 part of `InlinePlan` in its
-//! `pipeline/host.rs`: which views move and to which words, what is left alone, the validation. The editor of the
-//! finished code is `inline_v2/dxil.rs`, unchanged. Ported 2026-12-22, vodka's graphics half
-//! (`LARP_INLINE_GRAPHICS_BIND`) in `inline_v2/pairs.rs`, and its version 1 (`LARP_INLINE_COMPUTE_BIND`) in
-//! `inline_v1.rs`: with that one on (`CMAC_INLINE_COMPUTE_BIND=1`) a program's sibling is version 1's form where it can
-//! be made, this one's where not.
+//! The editor of the finished code is `inline_v2/dxil.rs`, unchanged.
 //!
-//! What is CMAC's own: in vodka the inline form takes the place of the program's translation. Here it is a sibling, a
-//! second [`HostPipeline`] beside the stock one (as `super::raw`'s), so the stock translation, its cache entry, its
-//! pipeline and its blob are what they are without the switch. Siblings are made on threads of their own while the
-//! pipelines of the start are made, and none after the fence before the world ([`close_preparation`]), which does not
-//! wait for them: a program without one runs its stock pipeline.
+//! Here it is a sibling, a second [`HostPipeline`] beside the stock one (as `super::raw`'s), so the stock
+//! translation, its cache entry, its pipeline and its blob are what they are without the switch. Siblings are made on
+//! threads of their own while the pipelines of the start are made, and none after the fence before the world
+//! ([`close_preparation`]), which does not wait for them: a program without one runs its stock pipeline.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,7 +33,7 @@ pub(crate) use pairs::{pairs_ready, sibling_of_pair};
 /// A moved view's user-data word: this, or [`UAV`], plus the view's shape.
 const SRV: u32 = 0x500;
 const UAV: u32 = 0x600;
-/// The most views a program has inline (vodka's `VIEW_INPUTS`).
+/// The most views a program has inline.
 pub(super) const VIEWS_MOST: usize = 32;
 
 /// Whether a `CMAC_INLINE_COMPUTE_V2` value leaves the inline forms on: none, and every one but `0`, `off`, `false`
@@ -157,7 +150,6 @@ impl Census {
 /// The programs left as they are, by what their record and their name say.
 fn exclude(hash: &str, stage: &str, t: &Translated) -> Result<(), Reason> {
     let s = &t.host;
-    // (More Better's translator lays its stages out in its own way, crate::lmb081: it keeps its pipelines.)
     if t.lmb.is_some() {
         return Err(Reason::Special);
     }
@@ -180,7 +172,7 @@ fn exclude(hash: &str, stage: &str, t: &Translated) -> Result<(), Reason> {
                     || t == emit::USER_QUAD_MASK
                     || t == emit::USER_TABLE_WORD)
     };
-    // A graphics stage that writes anything but its targets keeps its form (vodka's rule).
+    // A graphics stage that writes anything but its targets keeps its form.
     let writes = t.stores || t.stores_by_address || t.stores_images || !s.root_uavs.is_empty() || !s.promoted.table_uavs.is_empty();
     if crate::shader_replace::stage_name(s.stage) != Some(stage)
         || !compute && writes
@@ -201,8 +193,8 @@ fn exclude(hash: &str, stage: &str, t: &Translated) -> Result<(), Reason> {
 
 type Binding = (u8, u8, u32, u8);
 
-/// The promoted table views with a table each, and those that share one (vodka's `table_srv_split`). This tree's own
-/// translator marks its shared ones in their shape, which [`valid_shape`] does not take.
+/// The promoted table views with a table each, and those that share one. This tree's own translator marks its shared
+/// ones in their shape, which [`valid_shape`] does not take.
 fn split<'a>(s: &'a HostShader, more: Option<&More>) -> (&'a [Binding], &'a [Binding]) {
     let views = s.promoted.table_srvs.as_slice();
     let shared = more.map_or(0, |m| usize::from(m.bundle)).min(views.len());
@@ -826,7 +818,6 @@ pub(crate) fn sibling_of(p: &HostPipeline) -> Option<&'static HostPipeline> {
     })
 }
 
-// From vodka v0.9.0's own tests of this file, on this tree's record.
 #[cfg(test)]
 mod tests {
     use super::*;

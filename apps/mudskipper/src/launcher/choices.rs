@@ -176,10 +176,10 @@ const LOW_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=1,lo
 /// 2026-12-05 one from before that crash; put back at the 2026-12-06 evening
 /// merge, with `scripts/play.ps1`'s `-HighGraphics`.)
 const HIGH_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=2,localShadowQuality=2,hairQuality=3,mirrorQuality=3,tessellation=3,textureQuality=2,decalQuality=3,particleLightingQuality=3,waterLightingQuality=3,waterSimulationQuality=3")];
-/// The game's graphics presets: saved name, label, and its levels (the
-/// console's own: none set). The last five are LARP More Better's
-/// (2026-12-22, `mudskipper_menu::lmb_presets`): cmac's alone, so they have no
-/// levels for Mudskipper's engine, and more than levels ([`super::more_better`]).
+/// The game's graphics presets: saved name, label, and its levels (the console's own:
+/// none set). The last five are another port's (2026-12-22,
+/// `mudskipper_menu::lmb_presets`): cmac's alone, so they have no levels for Mudskipper's
+/// engine, and more than levels ([`super::more_better`]).
 pub(super) const GRAPHICS: [(&str, &str, Set); 9] = [
     ("low", "Low", LOW_GRAPHICS),
     ("medium", "Medium", MEDIUM_GRAPHICS),
@@ -217,17 +217,11 @@ fn graphics_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
 /// default.
 pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "High"), ("ultra", "Ultra")];
 
-/// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card
-/// (`nv_neural`; 2026-12-19, ported from vodka 0.7.7): off, or on with the
-/// model at this part of each side. F1's `neural_rendering` and
+/// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card: off, or on with
+/// the model at this part of each side. F1's `neural_rendering` and
 /// `neural_rendering_scale` rows by the same words.
 pub(super) const NEURAL: [(&str, &str); 5] = [("off", "Off"), ("100%", "On, full size"), ("75%", "On, 75%"), ("50%", "On, 50%"), ("25%", "On, 25%")];
 
-/// One of DLSS 5's eight live controls beside [`NEURAL`] (2026-12-22, the
-/// add-ons plan; from vodka, skuza-oss/vodka, GPL-3.0-or-later, 10616aa):
-/// its key in the launcher's file, F1's row it is handed to, and that row's
-/// values by F1's own words (`cmac-game` `settings.rs`), the default first
-/// as vodka's launcher has them.
 pub(super) struct NeuralRow {
     pub own: &'static str,
     pub menu: &'static str,
@@ -257,10 +251,9 @@ pub(super) const XESS_FG: [(&str, &str); 4] = [("0", "Off"), ("2", "2x"), ("3", 
 /// row by the same words.
 pub(super) const FG_BACKEND: [(&str, &str); 2] = [("ngx", "CMAC"), ("streamline", "Streamline")];
 
-/// DLSS INT8 acceleration on an RTX 20 or 30 card (`nv_dlss_int8`;
-/// 2026-12-19, ported from vodka 0.7.7's `dlssInt8`): off, or the model and
-/// the precision the INT8 runtime runs DLSS with. F1's `dlss_int8` start row
-/// and `CMAC_DLSS_INT8` by the same words.
+/// DLSS INT8 acceleration on an RTX 20 or 30 card: off, or the model and the precision
+/// the INT8 runtime runs DLSS with. F1's `dlss_int8` start row and `CMAC_DLSS_INT8` by
+/// the same words.
 pub(super) const INT8: [(&str, &str); 7] = [
     ("off", "Off"),
     ("auto-precision", "Auto, precision"),
@@ -307,9 +300,8 @@ pub(super) struct Choices {
     /// NVIDIA DLSS in place of FSR's upscaling (`MUD_DLSS`), on an NVIDIA
     /// RTX card only; FSR 3.1 stays where DLSS cannot (its files missing).
     pub dlss: bool,
-    /// Intel XeSS upscaling in place of DLSS or FSR where cmac plays
-    /// (`nv_xess_sr`, `CMAC_UPSCALER=xess`; vodka 0.8.1's XeSS upscaler,
-    /// 2026-12-19), with the XeSS component from Ready Check.
+    /// Intel XeSS upscaling in place of DLSS or FSR where cmac plays, with the XeSS
+    /// component from Ready Check.
     pub xess_sr: bool,
     /// The maker of the PC's card ([`Maker::of_this_pc`]; not saved): which
     /// upscalers are offered.
@@ -437,9 +429,8 @@ pub(super) struct Choices {
     pub perf_overlay: usize,
     /// `NAME=value` settings with `;` between them, over all others.
     pub extra: String,
-    /// What the rows held before one of LARP More Better's presets was chosen,
-    /// and before its one-click Beer RR ([`super::more_better`]); empty: none
-    /// kept. 2026-12-22.
+    /// What the rows held before one of the presets was chosen, and before its one-click
+    /// Beer RR ([`super::more_better`]); empty: none kept. 2026-12-22.
     pub before_preset: String,
     pub before_beer: String,
     /// The launcher's preset in use for this start (2026-12-24): its name in files (`potato`,
@@ -456,11 +447,10 @@ pub(super) struct Choices {
 /// is) and the shown name. 2026-12-08.
 pub(super) const REFLEX: [(&str, &str); 3] = [("off", "Off"), ("on", "On"), ("boost", "On + Boost")];
 
-/// Cmac's performance panel at the start: the saved word, cmac's own word
-/// (`perf_overlay` in its menu file) and the shown name. 2026-12-08.
-/// AMD Anti-Lag 2's levels where cmac plays on an AMD card: cmac's own
-/// word for `antilag2` in its settings file (as upstream LarpCity's AMD releases
-/// write it) and the shown name. 2026-12-10.
+/// Cmac's performance panel at the start: the saved word, cmac's own word (`perf_overlay`
+/// in its menu file) and the shown name. 2026-12-08. AMD Anti-Lag 2's levels where cmac
+/// plays on an AMD card: cmac's own word for `antilag2` in its settings file and the
+/// shown name. 2026-12-10.
 pub(super) const ANTILAG: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
 pub(super) const PERF_OVERLAY: [(&str, &str, &str); 4] =
@@ -712,17 +702,12 @@ pub(super) const CAPS: [(&str, &str); 7] = [
 /// No frame cap: cmac's default (every card but AMD's), 2026-12-06.
 pub(super) const UNCAPPED: &str = "0.000";
 
-/// The game's paid extras a player can say they own: the choice's key in the
-/// launcher's file and the store's id (vodka's `owned` list in
-/// `process/environment.rs`, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-21).
-/// The Ultimate Edition, then the Vice City Pack.
+/// The game's paid extras a player can say they own: the choice's key in the launcher's
+/// file and the store's id. The Ultimate Edition, then the Vice City Pack.
 pub(super) const OWNED: [(&str, &str); 2] = [("owned_ultimate", "9PN4LLBR8RCH"), ("owned_vice_city", "9PLVSSH8849X")];
 
 /// The CMAC profile's typed settings: the launcher's default Extra settings and the CMAC
-/// preset's (`window::profiles`). From 2026-12-20 the owner's of that evening, with ten of
-/// the game's levels below the console's for the frame rate; since 2026-12-23 the picture of
-/// LARP More Better's presets (the owner: (words left out)
-///):
+/// preset's (`window::profiles`).
 /// - Ray Reconstruction with Crisp ray tracing, and by them raw reflections (on by
 ///   themselves, `CMAC_RR_RAW`): traced at full size and held at Ultra by the engine;
 /// - long shadows, as both of its presets with Ray Reconstruction have them;
@@ -854,9 +839,7 @@ impl Default for Choices {
             // Reflex on, as the launcher always set it on an RTX card; the
             // performance panel off at the start (2026-12-08).
             reflex: 1,
-            // AMD Anti-Lag 2 on, as Mudskipper's engine has had it since
-            // 2026-12-06 (LarpCity's AMD releases start it off; the row drives
-            // both engines, 2026-12-10).
+            // AMD Anti-Lag 2 on, as Mudskipper's engine has had it since 2026-12-06.
             antilag: true,
             perf_overlay: 0,
             series_s: false,
@@ -943,11 +926,8 @@ impl Choices {
         let cap = UNCAPPED.into();
         // Ultra Quality only where cmac plays ([`profiles_for`], 2026-12-07).
         let fsr = if c.fsr >= profiles_for(&c) { 0 } else { c.fsr };
-        // The game's own graphics levels where cmac plays (2026-12-10, the
-        // user: (words left out); LarpCity sets
-        // no preset, and the day's audit found Medium's smaller sun shadows
-        // among what made ours look worse). Mudskipper's default is the same
-        // since 2026-12-12; a level chosen there stands.
+        // The game's own graphics levels where cmac plays. Mudskipper's default is the
+        // same since 2026-12-12; a level chosen there stands.
         let graphics = CONSOLE_GRAPHICS;
         Choices { cap, fsr, graphics, ..c }
     }
@@ -1114,8 +1094,6 @@ impl Choices {
         let (own, menu) = (lines(own), lines(menu));
         // (The tests read against the plain defaults, whatever PC runs them.)
         let mut c = if cfg!(test) { Choices::default() } else { Choices::for_this_pc() };
-        // (Neither 1 nor 0, 2026-12-22: a damaged or hand-made line, so the
-        // default stands; it was read as off. vodka v0.9.0's 67ab19f.)
         let on = |key: &str, unset: bool| match own.get(key).map(String::as_str) {
             Some("1") => true,
             Some("0") => false,
@@ -1350,8 +1328,8 @@ impl Choices {
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
             ("extra", self.extra.as_str()),
-            // What was there before a preset or the one click of LARP More
-            // Better's (2026-12-22, `more_better`).
+            // What was there before a preset or the one click of another port's
+            // (2026-12-22, `more_better`).
             ("before_preset", self.before_preset.as_str()),
             ("before_beer", self.before_beer.as_str()),
             // The defaults this file was saved under (2026-12-10).
@@ -1390,10 +1368,8 @@ impl Choices {
         rt_parts_nearest(&self.rt_parts)
     }
 
-    /// The frames shown for each of the game's as the engine that plays takes
-    /// them: 2 to 6 (5x and 6x as LARP More Better v0.8.1 offers them,
-    /// 2026-12-22; the engine holds what is generated to what the card and
-    /// its driver give).
+    /// The frames shown for each of the game's as the engine that plays takes them: 2 to
+    /// 6.
     pub(super) fn framegen_times_in_effect(&self) -> u8 {
         self.framegen_times.clamp(2, self.framegen_times_most())
     }
@@ -1556,12 +1532,10 @@ impl Choices {
     /// its 4K, the screen's ([`output_on`]). As chosen on an AMD card or any
     /// other.
     pub(super) fn output_in_effect(&self) -> usize {
-        // Auto with Ultrawide on, where cmac plays, on a screen wider than
-        // 16:9: no size is handed over, so the edits size the picture to the
-        // screen itself (3440x1440, 3840x1600, 5120x2160 ...). Before, the
-        // screen's height chose 1080p or 1440p below and an ultrawide screen
-        // played at 2560x1440. (vodka 0.8.1's fix of the same clamp,
-        // skuza-oss/vodka, GPL-3.0-or-later.)
+        // Auto with Ultrawide on, where cmac plays, on a screen wider than 16:9: no size
+        // is handed over, so the edits size the picture to the screen itself (3440x1440,
+        // 3840x1600, 5120x2160 ...). Before, the screen's height chose 1080p or 1440p
+        // below and an ultrawide screen played at 2560x1440.
         if self.output == 0 && self.ultrawide_asked() && screen().is_some_and(|(w, h, _)| native_wide(w, h)) {
             return 0;
         }
@@ -2034,8 +2008,8 @@ mod tests {
         assert_eq!(ids([true, true]).as_deref(), Some("9PN4LLBR8RCH,9PLVSSH8849X"));
     }
 
-    /// 2026-12-22 (vodka v0.9.0, 67ab19f): a saved value that is none of a
-    /// setting's gives that setting its default, and no other one.
+    /// 2026-12-22: a saved value that is none of a setting's gives that setting its
+    /// default, and no other one.
     #[test]
     fn a_saved_value_that_is_none_is_the_default_alone() {
         let d = Choices::default();
@@ -2111,8 +2085,7 @@ mod tests {
             antilag: true,
             perf_overlay: 1,
             extra: "MUD_A=1; MUD_B=2=3".into(),
-            // What was there before a preset or the one click of LARP More Better's
-            // (2026-12-22).
+            // What was there before a preset or the one click of another port's.
             before_preset: "fsr:3|CMAC_RT_QUALITY:crisp".into(),
             before_beer: "fsr:2|ray_tracing:1".into(),
             preset: "",

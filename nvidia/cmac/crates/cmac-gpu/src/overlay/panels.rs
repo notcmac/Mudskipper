@@ -63,7 +63,7 @@ fn corner_of(value: &str) -> u8 {
         "top-right" | "right" => 1,
         "bottom-left" => 2,
         "bottom-right" => 3,
-        // The middle of the top (2026-12-22, a place of LARP More Better v0.8.1's HUD).
+        // The middle of the top.
         "top" | "top-centre" | "top-center" => 4,
         _ => 0,
     }

@@ -73,11 +73,8 @@ impl<T> Home<T> {
 /// Reset allocators currently held across all threads' [`Home`] pools.
 static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Every thread's [`Home`] pool, for [`relieve`]. From larpcity/larp's open pull request #5124
-/// (liam-mcelhaney122, `pr/host-oom-retry`, GPL-3.0-or-later), adapted 2026-12-12: the pull request
-/// empties one global free list, which this tree (upstream #5573's thread-affine pools) no longer has, so
-/// the pools are listed here when made and emptied through this list. Taken before a pool's own lock,
-/// never while one is held.
+/// Every thread's [`Home`] pool, for [`relieve`]. Taken before a pool's own lock, never while one is
+/// held.
 static HOMES: Mutex<Vec<Weak<Home<Arc<Pooled>>>>> = Mutex::new(Vec::new());
 
 /// One allocator and what it is used for.
@@ -90,14 +87,12 @@ struct Pooled {
     born: std::time::Instant,
 }
 
-/// Unless `CMAC_ALLOCATOR_TRIM=0`: how long an allocator lives before it is
-/// let go at its next reset instead of kept (`CMAC_ALLOCATOR_TRIM_S`, 30 s by
-/// default, 5 to 3600). A reset keeps an allocator's high-water memory; one
-/// made again starts small. SmokinDoinkV1's allocator trim (plan C12,
-/// 2026-12-07), the twin of Mudskipper's `MUD_ALLOCATOR_TRIM`. On by
-/// default since 2026-12-22 (Mudskipper's is since 2026-12-13, and LARP More
-/// Better's allocator rules are); the times on the owner's card are not
-/// measured.
+/// Unless `CMAC_ALLOCATOR_TRIM=0`: how long an allocator lives before it is let go at its
+/// next reset instead of kept (`CMAC_ALLOCATOR_TRIM_S`, 30 s by default, 5 to 3600). A
+/// reset keeps an allocator's high-water memory; one made again starts small.
+/// SmokinDoinkV1's allocator trim (plan C12, 2026-12-07), the twin of Mudskipper's
+/// `MUD_ALLOCATOR_TRIM`. On by default since 2026-12-22; the times on the owner's card
+/// are not measured.
 fn trim_after() -> Option<std::time::Duration> {
     static AGE: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *AGE.get_or_init(|| {
@@ -322,7 +317,6 @@ fn open_with<T>(
             match found {
                 Some(p) => Ok(p),
                 None => {
-                    // (A new pool is listed in `HOMES` for `relieve`, larpcity/larp #5124, 2026-12-12.)
                     let home = taken
                         .home
                         .get_or_insert_with(|| {
@@ -348,7 +342,7 @@ fn open_with<T>(
         })?;
     let lease = Lease { pooled, recording: AtomicBool::new(true) };
     COUNTS[LISTS].fetch_add(1, Relaxed);
-    // Tried again while the host is short of memory (larpcity/larp #5124, `CMAC_OOM_RETRY`, 2026-12-12).
+    // Tried again while the host is short of memory.
     let made = crate::host::again_on_oom(|| with(&lease.pooled.allocator))?;
     Ok((lease, made))
 }
@@ -379,8 +373,7 @@ fn take(kind: usize, taken: bool, home: Option<&Arc<Home<Arc<Pooled>>>>) -> wind
                 return Err(windows::core::Error::empty());
             };
             crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
-            // SAFETY: plain object creation. Tried again while the host is short of memory (larpcity/larp
-            // #5124, `CMAC_OOM_RETRY`, 2026-12-12).
+            // SAFETY: plain object creation. Tried again while the host is short of memory.
             let allocator: ID3D12CommandAllocator =
                 crate::host::again_on_oom(|| unsafe { host.device.CreateCommandAllocator(KINDS[kind]) })?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
@@ -420,8 +413,7 @@ pub(crate) fn create(kind: usize, device: &ID3D12Device) -> windows::core::Resul
 pub(crate) fn closed_list(kind: usize, device: &ID3D12Device) -> windows::core::Result<ID3D12GraphicsCommandList> {
     use windows::core::Interface;
     let device = device.cast::<ID3D12Device4>()?;
-    // SAFETY: plain object creation. Tried again while the host is short of memory (larpcity/larp #5124,
-    // `CMAC_OOM_RETRY`, 2026-12-12).
+    // SAFETY: plain object creation. Tried again while the host is short of memory.
     crate::host::again_on_oom(|| unsafe { device.CreateCommandList1(0, KINDS[kind], D3D12_COMMAND_LIST_FLAG_NONE) })
 }
 
@@ -432,9 +424,7 @@ pub(crate) fn closed_list(kind: usize, device: &ID3D12Device) -> windows::core::
 /// only here and never while another of this file's locks is held, so this
 /// may be called with any lock of the layer held.)
 ///
-/// From larpcity/larp's open pull request #5124 (liam-mcelhaney122, GPL-3.0-or-later), adapted
-/// 2026-12-12 to this tree's per-thread pools: every listed pool is emptied, where the pull request
-/// empties its one global list. They are dropped after the locks are let go.
+/// They are dropped after the locks are let go.
 pub(crate) fn relieve() -> usize {
     let homes: Vec<Arc<Home<Arc<Pooled>>>> = {
         let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());

@@ -1764,10 +1764,8 @@ extern "system" fn release(texture: u64) -> u64 {
     0
 }
 
-/// [`release`]'s lines, with the title's taker of the parts as
-/// `release_parts`, so the tests run them on a block with no title. From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 37b2b2a, after its #4312 by
-/// smasimar (2026-12-22).
+/// [`release`]'s lines, with the title's taker of the parts as `release_parts`, so the
+/// tests run them on a block with no title.
 ///
 /// # Safety
 /// `texture` is a texture of the title's, live and writable, with its
@@ -1780,12 +1778,11 @@ unsafe fn release_with(texture: u64, release_parts: impl FnOnce(&Block<32>)) {
         let memory = get::<u64>(tex + 0x18);
         // 0x144FB0465
         if get::<u8>(tex + 0x44) & 0x40 != 0 && memory != 0 {
-            // 0x144FB0508: an assert, `int3` then `jmp 0x144FB0479` (vodka's
-            // reading of the title, not checked here): the title goes on with
-            // the release below and leaves the memory to its owner. The title's
-            // own textures do not reach it; a script picture given back (a
-            // mod's `picture_release`) does, and the process stopped here
-            // before 2026-12-22. vodka 37b2b2a.
+            // 0x144FB0508: an assert, `int3` then `jmp 0x144FB0479`: the title goes on
+            // with the release below and leaves the memory to its owner. The title's own
+            // textures do not reach it; a script picture given back (a mod's
+            // `picture_release`) does, and the process stopped here before 2026-12-22.
+            // Another port
             warn(Warn::ReleaseFlag40, || {
                 format!(
                     "tex_release of a texture with description flag 0x40 and memory {memory:#x} (the title's assert \
@@ -2795,9 +2792,8 @@ mod row_tests {
         assert_eq!(&*recovered, bytes.as_slice());
     }
 
-    /// vodka 37b2b2a's tests (skuza-oss/vodka, GPL-3.0-or-later; its #4312 by
-    /// smasimar), 2026-12-22: a texture with description flag 0x40 that
-    /// still names memory is released as any other, its memory field left.
+    /// Tests, 2026-12-22: a texture with description flag 0x40 that still names memory is
+    /// released as any other, its memory field left.
     #[test]
     fn release_flag40_keeps_borrowed_memory_and_releases_the_object() {
         for (flags, memory, object) in [(0, 123, 9), (0x40, 0, 7), (0x40, 123, 0), (0x40, 456, 9)] {

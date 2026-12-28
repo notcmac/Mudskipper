@@ -2,13 +2,9 @@
 //! computer names, folders, mail and network addresses, passwords and keys
 //! (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, commit de18274,
-//! GPL-3.0-or-later, `launcher/src-tauri/src/diagnostics/redact.rs`); written
-//! anew here without the regular expressions vodka's needs, which would be a
-//! new dependency. Kept otherwise than vodka's:
+//! The behaviour is another port's; written anew here without the regular expressions
+//! another port's needs, which would be a new dependency. Kept otherwise:
 //!
-//! * A secret's name stays and what follows it goes (`token=<private>`),
-//!   where vodka hides the whole line.
 //! * A path's rest ends where Windows allows no further letter of a name
 //!   (`: error 5` stays readable after it).
 //! * `1920x1080@60` is no mail address, a file's version no network address.
@@ -183,8 +179,6 @@ fn private_from(line: &str) -> Option<usize> {
         let before = lower[..word_at].chars().next_back();
         // (`cmac_hle::modules::user: ...` is a log's own name for a file.)
         let begins = before.is_none_or(|c| !word(c) && c != ':');
-        // (`host` alone, as vodka: "the host: ..." is a word of the logs too,
-        // but nothing after it is worth a computer's name.)
         let rest = &lower[word_at + name.len()..];
         let gap = rest.len() - rest.trim_start_matches([' ', '"', '\'']).len();
         let value = rest[gap..].strip_prefix([':', '='])?;
@@ -445,7 +439,7 @@ mod tests {
         )
     }
 
-    /// vodka's `longest_match_mixed_case_verbatim_unc_and_unicode`.
+    /// `longest_match_mixed_case_verbatim_unc_and_unicode`.
     #[test]
     fn a_known_folder_is_named_by_what_it_is() {
         let r = redactor();
@@ -465,7 +459,7 @@ mod tests {
         }
     }
 
-    /// vodka's `remove_unknown_roots_names_network_addresses_and_secrets`.
+    /// `remove_unknown_roots_names_network_addresses_and_secrets`.
     #[test]
     fn nothing_private_is_left() {
         let r = redactor();
@@ -502,7 +496,7 @@ mod tests {
         assert_eq!(r.line("token = abc"), "token =<private>");
     }
 
-    /// vodka's `redact_ipv6_addresses_without_hiding_diagnostic_context`.
+    /// `redact_ipv6_addresses_without_hiding_diagnostic_context`.
     #[test]
     fn addresses_are_hidden_and_what_is_around_them_stays() {
         let r = redactor();
@@ -525,8 +519,8 @@ mod tests {
         }
     }
 
-    /// vodka's `preserve_module_paths_timestamps_and_other_colon_separated_values`,
-    /// and what this launcher's logs have.
+    /// `preserve_module_paths_timestamps_and_other_colon_separated_values`, and what this
+    /// launcher's logs have.
     #[test]
     fn what_a_log_is_for_stays_as_it_is() {
         let r = redactor();

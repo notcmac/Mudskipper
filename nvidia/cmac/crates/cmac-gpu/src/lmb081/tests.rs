@@ -21,7 +21,7 @@ fn a_list_of_programs_is_the_hashes_its_lines_begin_with() {
 }
 
 /// 2026-12-24. The engine's own list: each program once, in order, and none that this translator
-/// is never given beside vodka 0.7.7's.
+/// is never given beside another port's.
 #[test]
 fn the_engines_own_list_names_programs_that_stand_alone() {
     assert!(FASTER.is_sorted_by(|a, b| a < b), "sorted, each once");
@@ -264,8 +264,8 @@ fn an_entry_reads_back_whole_and_a_broken_one_is_no_entry() {
     host.samplers = carry(&bindings());
     let entry = encode(&host, By::Lmb);
     assert_eq!(decode(&entry), Some((host.clone(), By::Lmb)));
-    // Vodka's in its place, with that translator's own bindings behind it. (What the record has
-    // no place for is `crate::vodka077`'s, whose own test reads it back.)
+    // In its place, with that translator's own bindings behind it. (What the record has no
+    // place for is `crate::vodka077`'s, whose own test reads it back.)
     let mut fallback = sample();
     fallback.promoted.cbvs = vec![(64, 1, 4)];
     fallback.promoted.table_srvs = vec![(0, 1, 5, 2)];
@@ -279,7 +279,7 @@ fn an_entry_reads_back_whole_and_a_broken_one_is_no_entry() {
     assert_eq!(decode(b"LM81"), None);
     // One said to be LMB's that does not say what it binds would draw with nothing bound there.
     assert_eq!(decode(&encode(&sample(), By::Lmb)), None);
-    // And one of vodka's without that translator's part.
+    // And one of the without that translator's part.
     let made = encode(&fallback, By::Vodka);
     let read = decode(&made);
     assert!(read.is_none() || read == Some((fallback, By::Vodka)));

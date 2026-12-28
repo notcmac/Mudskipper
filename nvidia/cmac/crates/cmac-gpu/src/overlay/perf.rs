@@ -216,7 +216,7 @@ pub fn set_size(size: Size) {
 /// since, [`presented_more`], and the rate shown is measured.)
 pub(super) fn generation() -> (u32, &'static str, bool, bool) {
     // Intel's XeSS frame generation (`crate::xefg`): its swap chain presents the generated
-    // frames itself, as Streamline's does. (From larp-amd e1a7de8 and d4dbf22, 2026-12-10.)
+    // frames itself, as Streamline's does.
     if crate::xefg::presents() {
         let n = crate::xefg::status().map_or(0, |(_, shown)| shown);
         return if n > 1 { (n, "XeSS", false, true) } else { (0, "", false, true) };
@@ -252,15 +252,11 @@ pub(crate) fn shown_each() -> u32 {
     generation().0
 }
 
-/// The rate frames are shown at while frame generation makes some, from [`generation`]'s
-/// frames shown for each of the title's (`each`) and whether XeSS's swap chain
-/// presents them (`streamline`): there our presents count the title's frames only, so the
-/// title's rate (`title_fps`) times `each`; with ours, our presents count every frame shown, so
-/// their rate (`presents_fps`). `None` while none is generated. From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) c057e8c's `compute_shown_fg_fps` (v2.1.3-rc.1), 2026-12-11: the F1
-/// performance page and the recording's line gave the shown rate for our own frame generation
-/// only, so with DLSS-G through Streamline or XeSS's they showed none; the F9 panel had it
-/// already and is unchanged.
+/// The rate frames are shown at while frame generation makes some, from [`generation`]'s frames
+/// shown for each of the title's (`each`) and whether XeSS's swap chain presents them
+/// (`streamline`): there our presents count the title's frames only, so the title's rate
+/// (`title_fps`) times `each`; with ours, our presents count every frame shown, so their rate
+/// (`presents_fps`). `None` while none is generated.
 ///
 /// 2026-12-22: DLSS-G through Streamline is measured as ours is ([`presented_more`]; it was
 /// the title's rate times the last frame's count), and a measured rate under
@@ -280,8 +276,6 @@ pub(super) fn shown_fg_fps(title_fps: f64, presents_fps: Option<f64>, each: u32,
 /// DLSS-G can stand aside frame by frame (no inputs, no camera, a plain frame) while its count
 /// stays set, and the swap chain then shows the title's own frames alone. Real ratios are 2 or
 /// more; a second it paused for part of still shows its share.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2c10381's `FG_PAUSED_BELOW`, which adapted it
-/// from recompdev/tequila v0.3.0 (49973e7, GPL-3.0); ported 2026-12-22.
 pub(super) const FG_PAUSED_BELOW: f64 = 1.1;
 /// The log's "shown with frame generation" rate (lane gdfgfix, 2026-12-22): with our own generators'
 /// presents (MVFG, GDFG), what our presents counted since the last line, not the title's rate times the
@@ -364,8 +358,7 @@ pub(crate) fn presented() {
 /// Frames shown by a present beyond the one it was given: those Streamline's frame generation
 /// adds to it (`crate::slfg::after_present`), so that the count is of every frame shown there
 /// too and the rate shown is measured, not the title's rate times a count. One atomic add at a
-/// present DLSS-G generated for, none otherwise. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// 2c10381's `presented_more`, ported 2026-12-22.
+/// present DLSS-G generated for, none otherwise.
 pub(crate) fn presented_more(n: u64) {
     if n != 0 {
         PRESENTS.fetch_add(n, Ordering::Relaxed);
@@ -470,9 +463,6 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
     }
 }
 
-/// MiniXS c057e8c's `shown_fg_fps_covers_streamline_xess_and_dlssfg` (v2.1.3-rc.1), on this
-/// tree's [`generation`] counts (frames shown for each of the title's, ours one more than those
-/// generated), 2026-12-11.
 #[cfg(test)]
 #[test]
 fn shown_fg_fps_covers_streamline_xess_and_ours() {
@@ -877,9 +867,6 @@ mod sampler {
     // taken out on 2026-12-08, the user's word: the VRAM row alone, see Sampler::panel.)
 
     /// The rate of our presents over the last samples of their count.
-    /// (It was `shown_rate`, which gave it only while our own frame generation
-    /// generated; [`super::shown_fg_fps`] decides that now, MiniXS c057e8c,
-    /// 2026-12-11.)
     fn presents_rate(presents: &VecDeque<(Instant, u64)>) -> Option<f64> {
         match (presents.front(), presents.back()) {
             (Some(&(t0, c0)), Some(&(t1, c1))) if t1 > t0 => Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64()),
@@ -920,8 +907,8 @@ mod sampler {
             // (Upstream's `frame_lows` since the R5-3 merge, 2026-12-07.)
             let lows = self.record.lows();
             let fps = n as f32 * 1000.0 / sum;
-            // The rate shown with frame generation, Streamline's DLSS-G and XeSS's among it
-            // (MiniXS c057e8c, 2026-12-11; ours only before).
+            // The rate shown with frame generation, Streamline's DLSS-G and XeSS's among
+            // it.
             let (each, _, _, streamline) = super::generation();
             Some(Figures {
                 fps,

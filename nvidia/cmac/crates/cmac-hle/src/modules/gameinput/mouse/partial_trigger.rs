@@ -5,11 +5,8 @@
 //! throttle or a half-pull. With it held, D-pad Up / Down (the arrow keys)
 //! step the level by 0.1 instead of pressing the D-pad.
 //!
-//! Ported from larp-more-better v0.8.1 (GPL-3.0), `gameinput/mouse.rs`:
-//! `partial_trigger_level_from`, `stepped_partial_level`, `press_partially`,
-//! `pressure_steps`, `keyboard_pressure`. Its mouse-wheel step and its pad
-//! chord (`LARP_PAD_PARTIAL_TRIGGER`) are not taken: cmac's wheel already
-//! steps weapons, the scope and radial panels.
+//! Its mouse-wheel step and its pad chord (`LARP_PAD_PARTIAL_TRIGGER`) are not taken:
+//! cmac's wheel already steps weapons, the scope and radial panels.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};

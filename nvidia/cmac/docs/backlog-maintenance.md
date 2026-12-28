@@ -1,12 +1,12 @@
 # Maintaining the backlog issues (`#2714`, `#2704` and the PR catalog)
 
-There are three backlog issues on larpcity/larp:
+There are three backlog issues on another port:
 
 - **Issue 2714, "Backlog: open issues grouped into fixes (start here)".** It lists every open issue exactly once. Each issue is in a cluster under Fix next (with what to fix and where), under In flight (it has an open PR), under Waiting on reporter, or under Not bugs.
 - **Issue 2704, "Backlog: review the rebased PRs, then rebase the stale ones".** Section 1 lists the rebased `Supersedes` PRs, which need review first. Section 2 lists stale PRs that need a rebase, a redesign, or nothing because they're already on `main`.
 - **Issue 4765, "Backlog: open PRs grouped by area (check here before opening a PR)"**, with overflow in issue 4766, "PR catalog (part 2)". See [The PR catalog](#the-pr-catalog-issues-4765-and-4766) below.
 
-This page is the single set of rules for these issues. Their descriptions point here instead of restating the rules. The rules apply to people and to agents (Claude Code, Codex, Copilot, Cursor or any bot posting for someone), on top of [AGENTS.md](../AGENTS.md).
+This page is the single set of rules for these issues. Their descriptions point here instead of restating the rules. The rules apply to people and to agents (any bot posting for someone), on top of [AGENTS.md](../AGENTS.md).
 
 ## The PR catalog (issues 4765 and 4766)
 
@@ -27,7 +27,7 @@ Nobody edits either description except the backlog maintainers who apply the upd
 | Who | What to post |
 |---|---|
 | Anyone | A **claim**, or a one-line **list fix** |
-| larpcity maintainers and members, and agents they run | A **Backlog update** comment with any of the operations below |
+| Another port maintainers and members, and agents they run | A **Backlog update** comment with any of the operations below |
 
 ### Claims
 

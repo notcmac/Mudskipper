@@ -14,8 +14,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: the formats
-// [`typeless_family`] groups (2026-12-10).
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::host::{HostList, host};
@@ -80,12 +78,7 @@ unsafe impl Send for Through {}
 // SAFETY: as above.
 unsafe impl Sync for Through {}
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: whether
-/// [`alias`] copies texture to texture with one `CopyResource` where the
-/// two textures have the same shape and formats of one typeless family, in
-/// place of two copies through a buffer (`CMAC_ALIAS_DIRECT`, on unless
-/// `0`/`off`/`false`/`no`, as vodka). The texels are copied bit for bit
-/// either way (2026-12-10).
+/// The texels are copied bit for bit either way (2026-12-10).
 fn alias_direct() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -95,9 +88,6 @@ fn alias_direct() -> bool {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: the typeless
-/// family of `f` among the formats a copy may cast between (one family, one
-/// texel layout), `None` for one not listed (2026-12-10).
 fn typeless_family(f: DXGI_FORMAT) -> Option<u8> {
     match f {
         DXGI_FORMAT_R32G32B32A32_TYPELESS
@@ -164,11 +154,8 @@ fn typeless_family(f: DXGI_FORMAT) -> Option<u8> {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: whether one
-/// `CopyResource` copies `a` into `b`: one shape, sample count and layout,
-/// and one format or formats of one family. Ours: no depth texture on
-/// either side (those keep the copies through a buffer, whose rules for a
-/// depth texture are known to hold here) (2026-12-10).
+/// Ours: no depth texture on either side (those keep the copies through a buffer, whose
+/// rules for a depth texture are known to hold here) (2026-12-10).
 fn direct_copy_compatible(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
     a.Dimension == b.Dimension
         && a.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
@@ -183,10 +170,6 @@ fn direct_copy_compatible(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> b
         && (a.Format == b.Format || typeless_family(a.Format).is_some_and(|fa| typeless_family(b.Format) == Some(fa)))
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: how [`alias`]
-/// copies a placed view's texture: by one `CopyResource`, or through a
-/// buffer (2026-12-10).
-///
 /// 2026-12-11 (round 3 upstream sync): upstream #1998 (egemego, 5345a1c9)
 /// keeps with a cached layout the two descriptions it was made for and makes
 /// it again when the textures at that place change ([`through_fits`]). The
@@ -224,9 +207,7 @@ impl AliasPlan {
     }
 }
 
-/// The copy plans of [`alias`], by the placed view's texture. (From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: plans in place of buffers
-/// only, 2026-12-10.)
+/// The copy plans of [`alias`], by the placed view's texture.
 static THROUGH: Mutex<Option<HashMap<usize, Arc<AliasPlan>>>> = Mutex::new(None);
 
 /// Brings `placed`, the texture of a view the title placed in the memory
@@ -273,9 +254,6 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         match map.get(&(placed as usize)) {
             Some(plan) => plan.clone(),
             None => {
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548:
-                // one `CopyResource` where it copies the same bits
-                // (`CMAC_ALIAS_DIRECT`) (2026-12-10).
                 if alias_direct() && direct_copy_compatible(&of_from, &of_to) {
                     tracing::debug!(
                         view = ?placed,
@@ -364,8 +342,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     alias_copy(list, placed, source, from, to, &plan)
 }
 
-/// Whether [`alias_writes`] brackets the alias copies (`CMAC_ALIAS_BARRIERS`, on unless
-/// `0`/`off`; vodka 0.8.0 ships them on).
+/// Whether [`alias_writes`] brackets the alias copies.
 fn alias_barriers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -373,13 +350,11 @@ fn alias_barriers() -> bool {
     })
 }
 
-/// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, 613d1d9), adapted from
-/// recompdev/tequila 49973e7 (GPL-3.0), ka1qux/clancy-larp adae0edb and nerofrizzy 86cb4e1;
-/// 2026-12-19. Even the first alias copy can follow a shader read of the view's texture in
-/// another list of the same `ExecuteCommandLists` batch, and its write can stay in a cache the
-/// next shader read does not see (NVIDIA's and AMD's L2): blocks of stale texels, the
-/// "blocky" squares. Orders reads before the write (WAR) and publishes the write to later
-/// shader reads (RAW), all subresources, in the common layout, so the view's layout is as it was.
+/// Even the first alias copy can follow a shader read of the view's texture in another list of
+/// the same `ExecuteCommandLists` batch, and its write can stay in a cache the next shader read
+/// does not see (NVIDIA's and AMD's L2): blocks of stale texels, the "blocky" squares. Orders
+/// reads before the write (WAR) and publishes the write to later shader reads (RAW), all
+/// subresources, in the common layout, so the view's layout is as it was.
 fn alias_writes(mut record: impl FnMut(D3D12_TEXTURE_BARRIER), write: impl FnOnce()) {
     let barrier = |before, after, src, dst| D3D12_TEXTURE_BARRIER {
         SyncBefore: before,
@@ -422,9 +397,7 @@ fn alias_written(list: &HostList, to: &ID3D12Resource, write: impl FnOnce()) {
     alias_writes(record, write);
 }
 
-/// [`alias`]'s copy by `plan`, once there is one. (From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: split out of [`alias`] so
-/// the one-copy plan records its copy, 2026-12-10.)
+/// [`alias`]'s copy by `plan`, once there is one.
 fn alias_copy(
     list: &HostList,
     placed: This,
@@ -452,10 +425,6 @@ fn alias_copy(
         crate::rtstate::layer_use(from.as_raw() as usize, COPY_SOURCE);
         crate::rtstate::layer_use(to.as_raw() as usize, COPY_DEST);
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: one copy of
-    // the whole texture, in the same states the copies through the buffer
-    // need (the source readable by a copy, the view's texture in the
-    // common layout) (2026-12-10).
     let through = match plan {
         AliasPlan::Direct { .. } => {
             crate::formatviews::add(crate::formatviews::N::Copies, 1);
@@ -793,13 +762,11 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
     (there, of)
 }
 
-/// How many bytes of `[at, at + len)` are committed memory: all of a
-/// texture that is there, some of one streaming in (its smaller mips lie
-/// at the start of its memory, and their pages are mapped first), none of
-/// one not there. With neither the first nor the last page committed the
-/// answer is none without a look at the pages between (two queries).
-/// (Every build: `CMAC_FILLED_LEVELS`, `crate::texevents`; from vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10.)
+/// How many bytes of `[at, at + len)` are committed memory: all of a texture that is
+/// there, some of one streaming in (its smaller mips lie at the start of its memory, and
+/// their pages are mapped first), none of one not there. With neither the first nor the
+/// last page committed the answer is none without a look at the pages between (two
+/// queries).
 pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -943,7 +910,7 @@ mod alias_layout_tests {
 mod alias_barrier_tests {
     use super::*;
 
-    // vodka 0.8.0's test of the format-alias barriers (613d1d9).
+    // Test of the format-alias barriers.
     #[test]
     fn alias_writes_emit_war_and_raw_on_all_subresources_in_common() {
         use std::cell::Cell;

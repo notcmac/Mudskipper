@@ -212,7 +212,6 @@ mod tests {
         assert_eq!(t.poll(rest, true, 2_016_000), rest);
     }
 
-    // From larpcity/larp#3596 (mihalij).
     #[test]
     fn a_physical_pad_does_not_hide_a_queued_keyboard_release() {
         let neutral = PadState::default();
@@ -231,9 +230,7 @@ mod tests {
         taps.read(release);
     }
 
-    // From the review of larpcity/larp#3364 (byburak3525): a keyboard tap at
-    // 200 ms while a pad holds the same button until `pad_release_ms`, the
-    // title reading every 32 ms. No read may go up -> down once the pad let go.
+    // No read may go up -> down once the pad let go.
     #[test]
     fn a_keyboard_tap_inside_a_pad_hold_does_not_press_after_it() {
         for pad_release_ms in [400, 700, 1100] {

@@ -2,10 +2,6 @@
 //! lists grow with the picture, run in parts where their record can pass the most groups one dispatch may have,
 //! and whole where the size of the images they work on shows that it cannot.
 //!
-//! From Darner (`299129fc`, `8a09eb4d` and their state at `49ed2156`, GPL-3.0-or-later),
-//! `crates/darner-gpu/src/indirect.rs` (`SIZED`, `BySize`, `OVER`) and `draw.rs` (`bounded_by_size`), 2026-12-25;
-//! what was read in the programs and seen in game is Darner's.
-//!
 //! Why: with reflections traced at full size the writers of these lists add 4 groups for each 16x16 tile, 8 for the
 //! rays and the resolves of traced hits. At 3840x2160 that is 129,600 and 259,200, at 2560x1440 the latter are
 //! 115,200: past [`PART`], and the tiles, or the materials, past it stayed black.

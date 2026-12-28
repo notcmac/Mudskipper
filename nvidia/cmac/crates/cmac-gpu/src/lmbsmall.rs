@@ -1,9 +1,7 @@
-//! LARP More Better's small savings in the path of a draw and of a submission: how their switches
-//! are read.
+//! Small savings in the path of a draw and of a submission: how their switches are read.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later). Each saving stands in a file beside the code it changes, with
-//! what it remembers, what would make that wrong and where it is thrown away:
+//! Each saving stands in a file beside the code it changes, with what it remembers, what
+//! would make that wrong and where it is thrown away:
 //!
 //! | Switch | File |
 //! |---|---|

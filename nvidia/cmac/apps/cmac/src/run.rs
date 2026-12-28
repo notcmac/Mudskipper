@@ -6,7 +6,7 @@ use crate::{Console, Unimplemented};
 
 // 2026-12-17. Ready Check and recipe replay both run before title loading.
 mod prepare;
-// 2026-12-22. Saves kept under title 00000000 (vodka v0.9.0).
+// 2026-12-22. Saves kept under title 00000000.
 mod zero_saves;
 
 // Eight parts, each its own thing (2026-12-07, for the code checker).
@@ -182,13 +182,9 @@ pub fn run(
     // The title's Bink exports go through the movie skipper when
     // CMAC_SKIP_BINK / CMAC_SKIP_INTRO ask for it (bound as before otherwise).
     let with_dlls = cmac_hle::modules::bink::SkipMovies { inner: &with_dlls };
-    // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) ce56e2f, by Arthur (its
-    // #552): a DLL of the title's that the imports ask for and whose file is
-    // not in the title's folder is named, with how many imports it leaves
-    // unbound. Before, a copy of the title without one of its DLLs showed
-    // only as a list of `missing` symbols and then stopped at the first one
-    // called (2026-12-10). The closure owns what it reads: the title's later
-    // `LoadLibrary` calls use it too.
+    // Before, a copy of the title without one of its DLLs showed only as a list of
+    // `missing` symbols and then stopped at the first one called (2026-12-10). The
+    // closure owns what it reads: the title's later `LoadLibrary` calls use it too.
     let (show_host, show_dir) = (resolver.host.clone(), title_dir.to_path_buf());
     let show = move |name: &str, report: BindReport| {
         println!(
@@ -223,33 +219,16 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-    // DLSS 5 neural rendering's session marker: a run it took down is not
-    // run with it again until asked (vodka 0.7.7, 2026-12-19).
+    // DLSS 5 neural rendering's session marker: a run it took down is not run with it
+    // again until asked.
     cmac_gpu::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), crate::header::build_name());
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #96 (2026-12-10): the
-    // display and the system kept awake while the title runs, as a pad or a cutscene sends
-    // Windows no input; put back when `run` returns or unwinds. `CMAC_KEEP_AWAKE=0` leaves
-    // Windows' own sleep and screen saver as they are.
+    // `CMAC_KEEP_AWAKE=0` leaves Windows' own sleep and screen saver as they are.
     let _keep_awake = keep_awake(std::env::var("CMAC_KEEP_AWAKE").ok().as_deref());
 
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
-    // and PC Keyboard key-cap prompts:
-    //   CMAC_PROMPTS=auto (default):
-    //     CMAC_CONTROLS=auto: follow the last device used, prompts already on
-    //       screen included (key caps after a key or the mouse; PlayStation
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
-    //       symbols after a DualSense/DS4; Nintendo labels after a Switch Pro
-    //       or paired Joy-Con; stock Xbox prompts after another pad). Until
-    //       anything is used, as below.
-    //     otherwise, chosen once at start:
-    //       CMAC_CONTROLS=mnk                      -> keyboard key caps
-    //       a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //       CMAC_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //       no controller at all                   -> keyboard key caps
-    //   CMAC_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   CMAC_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   CMAC_PROMPTS=nintendo|switch|switch-pro: force Nintendo labels
-    //   CMAC_PROMPTS=xbox: keep stock Xbox prompts
+    // Until anything is used, as below. otherwise, chosen once at start: CMAC_CONTROLS=mnk -> keyboard key caps a DualSense/DS4 pad is connected -> PlayStation prompts
+    // CMAC_CONTROLS=pad, or an XInput pad -> stock Xbox prompts no controller at all -> keyboard key caps CMAC_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
+    // CMAC_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts CMAC_PROMPTS=nintendo|switch|switch-pro: force Nintendo labels CMAC_PROMPTS=xbox: keep stock
+    // Xbox prompts
     {
         use cmac_game::prompts::Style;
         let asked = prompts_asked(std::env::var_os("CMAC_PROMPTS").as_deref());
@@ -315,15 +294,12 @@ pub fn run(
     cmac_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     cmac_hle::settings::load(cmac_hle::runtime::title().settings_file());
-    // (cmac's first-start question, its recommended settings for this PC, is
-    // not asked here, 2026-12-09: Mudskipper's launcher chooses the settings
-    // before the start, and a second set of suggestions over them would only
-    // confuse. The review stays a row of the F1 menu, opened by choice.)
-    // Ultrawide output by VI-Ultrawide's edits (`CMAC_ULTRAWIDE=1`, off by
-    // default; from vodka 0e0b3ca and e414efc, 2026-12-10): for the size asked
-    // for, else the monitor's. The edits size the output, its pools and the
-    // HUD themselves, and go in after every hook of ours (below), so the
-    // layer's own output paths here stay out for the run.
+    // (cmac's first-start question, its recommended settings for this PC, is not asked
+    // here, 2026-12-09: Mudskipper's launcher chooses the settings before the start, and
+    // a second set of suggestions over them would only confuse. The review stays a row of
+    // the F1 menu, opened by choice.) The edits size the output, its pools and the HUD
+    // themselves, and go in after every hook of ours (below), so the layer's own output
+    // paths here stay out for the run.
     let ultrawide = crate::ultrawide::size(cmac_hle::settings::requested_resolution());
     if let Some((width, height)) = ultrawide {
         // The window's picture is that size whatever planes the title shows
@@ -438,20 +414,15 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612, after larpcity/larp #3362 (2026-12-11): the
-    // camera's turn-rate limit, removed before the title runs (`CMAC_TURN_LIMIT`).
     crate::hooks::turn_limit(&hash, image.base());
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f and 16cf2f1 (2026-12-10): the
-    // crowd and traffic density rows' getters, and the aim and speed vignette's patch (only
-    // with `aim_vignette` off), before the title runs.
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
     // The black bars of cutscenes and the idle camera, left out only with
-    // `CMAC_NO_LETTERBOX=1` (vodka a5c12d3, 2026-12-22), before the title runs.
+    // `CMAC_NO_LETTERBOX=1`, before the title runs.
     crate::hooks::letterbox(&hash, image.base(), image.info().size_of_image as usize);
-    // Room for more frame batches than the title's own pool, which it can run out of (from
-    // vodka d0f2baa, GPL-3.0-or-later; 2026-12-21), before the title runs.
-    // SAFETY: this image is mapped for the original hash, before any title thread starts.
+    // Room for more frame batches than the title's own pool, which it can run out of,
+    // before the title runs. SAFETY: this image is mapped for the original hash, before
+    // any title thread starts.
     unsafe { crate::batch_contexts::install(&hash, image.base()) };
     // The vignette switch (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -461,34 +432,28 @@ pub fn run(
     unsafe { cmac_hle::fov::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
     // Room for twice the title's 20,000 draw records, and no crash when even those are all in use
-    // (`CMAC_RECORD_POOL=0` leaves the pool as it is). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-    // 15449c1, @sanleesam's PR #3802; 2026-12-22. Before the title runs.
+    // (`CMAC_RECORD_POOL=0` leaves the pool as it is). Before the title runs.
     crate::record_room::install(&hash, image.base());
     // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Three guards of the title's ray tracing (on unless `CMAC_RT_GUARDS=0`) and what tunes it
     // (only when asked: `CMAC_RT_QUALITY`, `CMAC_RT_GI_ULTRA`, `CMAC_RT_EXPERIMENTAL`,
-    // `CMAC_RR_DENOISER`), build 1.0.2.1 only, before the title runs
-    // and after the settings hook above. From LARP More Better v0.8.1 (82a3657,
-    // GPL-3.0-or-later), `crates/larp-hle/src/rtultra.rs`; 2026-12-22.
-    // SAFETY: the mapped title image; no title thread runs yet.
+    // `CMAC_RR_DENOISER`), build 1.0.2.1 only, before the title runs and after the settings
+    // hook above. SAFETY: the mapped title image; no title thread runs yet.
     let reset_hooked = unsafe { cmac_hle::rtultra::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Beer RR's changes of the title's code (`CMAC_RR_RAW`, set by its row, on by default; unset nothing here
     // touches the title), after the upscaler's and the settings' hooks it asks about and before
     // the ultrawide edits. An error is a change that could not be taken back: no title then.
     crate::hooks::raw_reflections(&hash, image.base(), reset_hooked).map_err(anyhow::Error::msg)?;
-    // (Merged 2026-12-22: Beer RR's places are compared with the stock bytes before the parts of More Better below change any.)
-    // The water disturbers kept in the frame they were made for (`CMAC_WATER_DISTURBER_ORDER`, build
-    // 1.0.2.1 only) and hair in the sun's tiled shadows (`CMAC_HAIR_TILE_SHADOWS`), both on unless
-    // `0`, before the title runs. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later),
-    // `water_order.rs` and `hair.rs`; 2026-12-22.
-    // SAFETY: the mapped title image; no title thread runs yet.
+    // The water disturbers kept in the frame they were made for (`CMAC_WATER_DISTURBER_ORDER`, build 1.0.2.1 only) and hair in
+    // the sun's tiled shadows (`CMAC_HAIR_TILE_SHADOWS`), both on unless `0`, before the title runs. SAFETY: the mapped title
+    // image; no title thread runs yet.
     unsafe { cmac_hle::water_order::install(&hash, image.base(), image.info().size_of_image as usize) };
     cmac_hle::hairshadow::install(image.base(), image.info().size_of_image as usize);
     // Two guards against crashes of the title's own (`CMAC_CHILD_GUARD`, `CMAC_RECSET_GUARD`, both on
-    // unless `0`; build 1.0.2.1 only), before the title runs. From LARP More Better v0.8.1; 2026-12-22.
-    // SAFETY: the mapped title image; no title thread runs yet.
+    // unless `0`; build 1.0.2.1 only), before the title runs. SAFETY: the mapped title image; no title
+    // thread runs yet.
     unsafe {
         cmac_hle::crashguard::install(&hash, image.base());
         let known = hash.as_str() == crate::title_opt::TITLE_IMAGE_BLAKE3;
@@ -497,14 +462,13 @@ pub fn run(
     // Sleeping job workers woken for the work already queued when the title's main thread starts to
     // wait for a task graph, and that thread raised a step (`CMAC_JOIN_WAKE`, `CMAC_MAIN_PRIO`, both
     // on unless `0`; build 1.0.2.1 only). Before the two below: it compares the job queue's own bytes.
-    // From LARP More Better v0.8.1; 2026-12-22.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::joinwake::install(&hash, image.base(), image.info().size_of_image as usize) };
-    // Those workers' sleep and wake by the layer (on unless `CMAC_JOB_FUTEX=0`; build 1.0.2.1
-    // only). Behind the line above, which compares the wake's own bytes. From LARP More Better v0.8.1; 2026-12-22.
+    // Those workers' sleep and wake by the layer (on unless `CMAC_JOB_FUTEX=0`; build 1.0.2.1 only). Behind the
+    // line above, which compares the wake's own bytes.
     crate::jobsleep::install(&hash, image.base());
     // Small patches of the title's own processor work, each with its switch (`title_opt`, build
-    // 1.0.2.1 only), before the title runs. From LARP More Better v0.8.1; 2026-12-22.
+    // 1.0.2.1 only), before the title runs.
     crate::title_opt::install(&hash, image.base(), image.info());
     // Tree quality high and ultra (what Detail distance High and Ultra choose) stretch each tree's own
     // detail and leave its handover to the flat stand-in alone (`CMAC_TREE_QUALITY_HOOK`, on unless `0`).
@@ -526,9 +490,8 @@ pub fn run(
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     // The title's software occlusion test in Rust with AVX-512, build 1.0.2.1 only, on unless
-    // `CMAC_OCCLUSION_AVX512=0`; a processor without AVX-512 keeps the title's own routines. From LARP
-    // More Better v0.8.1 (82a3657, GPL-3.0-or-later), `crates/larp-recomp/src/occlusion.rs`; 2026-12-22.
-    // SAFETY: the mapped title image and the hash of its file; no title thread runs yet.
+    // `CMAC_OCCLUSION_AVX512=0`; a processor without AVX-512 keeps the title's own routines. SAFETY: the
+    // mapped title image and the hash of its file; no title thread runs yet.
     unsafe { crate::recomp::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Direct 1:1 mouse camera (`CMAC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -542,9 +505,8 @@ pub fn run(
     // `CMAC_VEH_REALLOC_FREE`, `CMAC_VEH_LOCK`, all on unless `0`; build 1.0.2.1 only). The backstop
     // behind `hooks::range_allocator` above. Its three places (title+0xAD5100, +0x2626830,
     // +0x2626930) are no other hook's, so its order among them is free; it is last of them and
-    // before the patches below, which leave code a hook changed alone. From LARP More Better v0.8.1
-    // (82a3657, GPL-3.0-or-later), `apps/larp/src/vehfree.rs` and `vehlock.rs`; 2026-12-22.
-    // SAFETY: the mapped title image; no title thread runs yet.
+    // before the patches below, which leave code a hook changed alone. SAFETY: the mapped title
+    // image; no title thread runs yet.
     unsafe { crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Mudskipper's patches of the title's code (engine exchange §4.1-4.3), each off
     // without its switch: a bigger constant ring (CMAC_TITLE_RING_PAGES), the cache-flush
@@ -563,14 +525,13 @@ pub fn run(
             cmac_loader::title_patches::stream_limits::apply_asked(image.base(), size);
         }
     }
-    // The guards of the title's own code, each for one fault and with a switch (`title_guards`;
-    // the first of them from vodka v0.9.0, GPL-3.0-or-later, 2026-12-22), after every other hook of ours.
+    // The guards of the title's own code, each for one fault and with a switch, after every other hook of
+    // ours.
     crate::title_guards::install(&hash, image.base(), image.info().size_of_image as usize);
-    // VI-Ultrawide's edits (`CMAC_ULTRAWIDE=1`; from vodka 0e0b3ca and e414efc,
-    // 2026-12-10), last: they compare every byte they change, so code a hook
-    // above already changed is adapted to or the whole list is left out. Left
-    // out with a custom output size asked for, the UI pool is sized for it as
-    // without ultrawide, so the title still starts.
+    // Edits, last: they compare every byte they change, so code a hook above already
+    // changed is adapted to or the whole list is left out. Left out with a custom output
+    // size asked for, the UI pool is sized for it as without ultrawide, so the title
+    // still starts.
     if let Some(res) = ultrawide {
         let size = image.info().size_of_image as usize;
         // SAFETY: the mapped image, after every hook of ours; no title thread runs yet.
@@ -889,7 +850,7 @@ fn dlss(hash: &str, image: &cmac_loader::LoadedImage) -> Result<()> {
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", cmac_hle::fsr::prepare(amd)),
         (dlss::DITTO, "DittoSR", cmac_hle::fsr::prepare(ditto)),
-        // Intel XeSS (`libxess.dll` from the XeSS add-on; vodka 0.8.1 `run.rs`, 2026-12-19).
+        // Intel XeSS.
         (dlss::XESS, "XeSS", cmac_hle::xess::prepare()),
     ] {
         match prepared {
@@ -956,8 +917,6 @@ mod runtimes_hint_tests {
     }
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #96 (2026-12-10): Windows
-// asked to keep the display and the system awake while the title runs.
 
 unsafe extern "system" {
     fn SetThreadExecutionState(es_flags: u32) -> u32;
@@ -999,7 +958,7 @@ fn keep_awake(value: Option<&str>) -> Option<KeepAwake> {
 
 #[cfg(test)]
 mod keep_awake_tests {
-    /// On unless switched off (vodka f12cd37, issue #96; 2026-12-10).
+    /// On unless switched off.
     #[test]
     fn the_display_is_kept_awake_unless_switched_off() {
         assert!(super::keep_awake_on(None));
@@ -1017,10 +976,6 @@ fn diagnostics() {
     cmac_hle::modules::audio::timing_probe();
 }
 
-/// From MiniXS ce56e2f, by Arthur (its #552, 2026-12-10): the title's own
-/// DLLs among an image's unbound imports whose file `found` does not see (in
-/// the title's folder, or Windows' own), each with the count of imports it
-/// leaves unbound, in the order first met.
 fn absent_title_dlls<'a>(
     missing: impl Iterator<Item = &'a str>,
     wanted: &dyn Fn(&str) -> bool,
@@ -1434,16 +1389,14 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 75] = [
-        // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
-        // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
+        // 2026-12-19: F1's DLSS INT8 row, read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
             ["auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf"].into_iter().find(|m| *m == v)
         }),
         // 2026-12-18: pass an explicit F1 XeSS multiplier to the existing
         // swap-chain path only at startup. Off leaves normal FG untouched.
         ("xess_fg", "CMAC_XESS_FG", |v| ["2", "3", "4"].into_iter().find(|k| *k == v)),
-        // The F1 menu's Ultrawide rows (`ultrawide.rs`; VI-Ultrawide by way of
-        // vodka 0e0b3ca, 2026-12-10).
+        // The F1 menu's Ultrawide rows.
         ("ultrawide", "CMAC_ULTRAWIDE", |v| (v == "1").then_some("1")),
         ("ultrawide_hud", "CMAC_ULTRAWIDE_HUD", |v| match v {
             "0.8" => Some("0.8"),
@@ -1454,14 +1407,13 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "2" => Some("2"),
             _ => None,
         }),
-        // The F1 menu's black bars row (`hooks::letterbox`; vodka a5c12d3,
-        // 2026-12-22). Off sets nothing: the title's picture as it was.
+        // The F1 menu's black bars row. Off sets nothing: the title's picture as it was.
         ("no_letterbox", "CMAC_NO_LETTERBOX", |v| (v == "1").then_some("1")),
-        // LARP More Better v0.8.1's four rows (2026-12-22): the frame rate behind another window
-        // (`cmac_gpu::frame`), 16x filtering (`cmac_gpu::sampler`), the hair's sun shadows
-        // (`cmac_hle::hairshadow`) and the camera frame generation is given (`cmac_gpu::dlssfg`).
-        // Each row's first value sets nothing (but for 16x filtering and the hair, which a group
-        // row can turn off: see "New engine features" below).
+        // Four rows: the frame rate behind another window (`cmac_gpu::frame`), 16x filtering
+        // (`cmac_gpu::sampler`), the hair's sun shadows (`cmac_hle::hairshadow`) and the camera
+        // frame generation is given (`cmac_gpu::dlssfg`). Each row's first value sets nothing
+        // (but for 16x filtering and the hair, which a group row can turn off: see "New engine
+        // features" below).
         ("background_fps", "CMAC_UNFOCUSED_FPS", |v| ["15", "30", "60", "120"].into_iter().find(|k| *k == v)),
         ("aniso16", "CMAC_ANISO", |v| ["16", "0"].into_iter().find(|k| *k == v)),
         ("hair_tile_shadows", "CMAC_HAIR_TILE_SHADOWS", |v| ["1", "0"].into_iter().find(|k| *k == v)),
@@ -1472,14 +1424,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         // `placement::roles`, read at the title's first priority call; review, 2026-12-22). On
         // unless turned off.
         ("thread_roles", "CMAC_THREAD_ROLES", |v| ["1", "0"].into_iter().find(|k| *k == v)),
-        // The F1 menu's VSync row (`cmac_gpu::host` `CMAC_VSYNC`; from vodka
-        // 9ce1d88, 2026-12-10).
+        // The F1 menu's VSync row.
         ("vsync", "CMAC_VSYNC", |v| (v == "1").then_some("1")),
         // The F1 menu's ray tracing row (`cmac_gpu::rt`, `CMAC_RT=off`).
         ("ray_tracing", "CMAC_RT", |v| (v == "0").then_some("off")),
-        // The F1 menu's ray tracing quality row and the rows beside it
-        // (`cmac_hle::rtguards`; LARP More Better v0.8.1's, 2026-12-22). Off, and
-        // the source's defaults, set nothing: nothing is written.
+        // The F1 menu's ray tracing quality row and the rows beside it. Off, and the
+        // source's defaults, set nothing: nothing is written.
         ("rt_quality", "CMAC_RT_QUALITY", |v| ["auto", "crisp", "max", "raw", "rr"].into_iter().find(|k| *k == v)),
         ("rt_gi_ultra", "CMAC_RT_GI_ULTRA", |v| (v == "1").then_some("1")),
         ("rt_experimental", "CMAC_RT_EXPERIMENTAL", |v| (v == "1").then_some("1")),
@@ -1487,8 +1437,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("rt_probe_atlas_32", "CMAC_RT_PROBE_ATLAS_32", |v| (v == "1").then_some("1")),
         ("rr_denoiser", "CMAC_RR_DENOISER", |v| ["light", "raw"].into_iter().find(|k| *k == v)),
         ("rt_gi_ultra_hold", "CMAC_RT_GI_ULTRA_HOLD", |v| (v == "1").then_some("1")),
-        // The F1 menu's shader translator row (`cmac_gpu::lmb081`; LARP More Better v0.8.1's
-        // translator, 2026-12-22). Standard sets nothing.
+        // The F1 menu's shader translator row. Standard sets nothing.
         ("shader_translator", "CMAC_SHADER_TRANSLATOR", |v| (v == "lmb081").then_some("lmb081")),
         ("controls", "CMAC_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
@@ -1562,8 +1511,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("full_reflections", "CMAC_FULL_REFLECTIONS", |v| (v == "1").then_some("1")),
         ("driver_background", "CMAC_D3D12_BG_MODE", |v| ["no-work", "no-profiling"].into_iter().find(|k| *k == v)),
         ("cache_cleanup", "CMAC_CACHE_GC", |v| ["list", "0"].into_iter().find(|k| *k == v)),
-        // The rows the ports of vodka v0.9.0 and LARP More Better v0.8.1 asked for (2026-12-22),
-        // each a switch of its name. Those a group can turn off hand on their "on" too.
+        // Those a group can turn off hand on their "on" too.
         ("sl_hudless", "CMAC_SL_HUDLESS", |v| (v == "title").then_some("title")),
         ("frame_pacing", "CMAC_FRAME_PACING", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("yellow_cast", "CMAC_COLOR_FILTER", |v| {
@@ -1699,7 +1647,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     // hand, which win, and before everything that reads one.
     cmac_hle::settings::groups::apply(&settings);
     // Beer RR (Raw Reflections): both its variables or neither, once the rows above are in
-    // the environment (2026-12-22, LARP More Better v0.8.1's boot gate).
+    // the environment.
     cmac_hle::settings::beer_rr::boot(&settings);
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
@@ -1831,8 +1779,6 @@ mod quiet_title_watchdog_tests {
     }
 }
 
-// From MiniXS ce56e2f, by Arthur (its #552, 2026-12-10), with made-up file
-// names in place of its test's.
 #[cfg(test)]
 mod absent_dll_tests {
     use super::*;

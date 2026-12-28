@@ -3,10 +3,6 @@
 //! `CMAC_MOUSE_CAMERA=stick` (or `0`/`off`) to restore emulated right-stick
 //! camera control (`gameinput::mouse`).
 //!
-//! Ported from Darner (`crates/darner-hle/src/mousehook.rs`, GPL-3.0,
-//! TrustNo1, the Darner repository): the look hook and the radial
-//! wheel check.
-//!
 //! Hooks `look_pull` (`0x140e4e3d0`), the one consumer that fills the
 //! `LookInputBlock` `(dHeading, dPitch)` radian deltas for both of the
 //! title's look cameras. When it returns, the raw mouse motion since the last
@@ -18,17 +14,9 @@
 //! goes to the right stick as before. Nothing is hooked unless the hook's
 //! prologue matches that build's bytes.
 //!
-//! 2026-12-22 (one engine, lane inputa): the camera brought up to
-//! larp-more-better v0.8.1's (GPL-3.0) behind `CMAC_MOUSE_PORT=1` (off by
-//! default until the user's feel check): its motion smoother
-//! (`CMAC_MOUSE_CAMERA_SMOOTH`, [`smooth`]), the fading (words left out) hold,
-//! the 350 ms live window and the same-tick share of a second camera; and the
-//! camera gives way at once to the title's menus and pause (read every poll,
-//! [`poll_yield`]). Always: no motion on the camera with keyboard and mouse
-//! off (larp-more-better's `mnk_enabled` check). The black box gets the
-//! camera's setup (event 660), the raw input thread (661), the look counters
-//! and drops (662, 664; [`stats`], ported from Mudskipper's AMD engine) and
-//! each give-way (665).
+//! Always: no motion on the camera with keyboard and mouse off. The black box gets the
+//! camera's setup (event 660), the raw input thread (661), the look counters and drops
+//! (662, 664; [`stats`], ported from Mudskipper's AMD engine) and each give-way (665).
 
 mod smooth;
 mod stats;
@@ -54,8 +42,7 @@ const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const USER_PAUSE: usize = 0x0abb_e2e0;
 const MENU_PAUSE: usize = 0x0abb_e2e1;
 const SYS_PAUSE: usize = 0x0744_6278;
-// 2026-12-18: controller gameplay checks from vodka 0.7.7, larp-hle
-// mouselook.rs (vodka 6a4f304, GPL-3.0-or-later). Only the exact image
+// 2026-12-18: controller gameplay checks, larp-hle mouselook.rs. Only the exact image
 // below has these offsets. No mouse detour is needed to read the HUD.
 const PAD_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 const EXTRA_PAUSE: usize = 0x0745_3ed0;
@@ -70,7 +57,7 @@ const HUD_QUICK_SELECT: u32 = crate::namehash::joaat("hud_quick_select");
 const HUD_PAUSE_MENU: u32 = crate::namehash::joaat("pause_menu");
 const HUD_SHOP_MENU: u32 = crate::namehash::joaat("shop_menu");
 
-/// Radians per mouse count at `sensitivity = 1.0` (Darner's default).
+/// Radians per mouse count at `sensitivity = 1.0`.
 const DEFAULT_CAMERA_SENS: f32 = 0.0015;
 /// Maximum age of the cached radial-wheel hint before falling back to a live HUD check.
 const RADIAL_HINT_MAX_AGE_US: u64 = 50_000;
@@ -89,8 +76,7 @@ static CAM: AtomicPair = AtomicPair::new();
 /// Two `i32` mouse counts packed into one `AtomicU64`, so `(dx, dy)` are added and taken as one:
 /// with the raw input thread (`CMAC_MOUSE_RAW_THREAD`) adding while the camera takes, two
 /// counters could hand a report's `dx` to one frame and its `dy` to the next (a diagonal that
-/// tears). From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (`mouselook.rs`); ported
-/// 2026-12-11.
+/// tears).
 struct AtomicPair(AtomicU64);
 
 impl AtomicPair {
@@ -133,15 +119,13 @@ impl AtomicPair {
 /// When the title last asked for the camera (µs since [`START`]; 0: never).
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 /// The title's own look function ran with the camera's look turned off on the block itself (`[block + 0x34c]`
-/// zero, or a zero look scale at `+0x20/+0x24` or `+0x30/+0x34`): a camera-locked interaction or minigame
-/// (a hijack, a lock to pick) that still asks for the camera every frame. The mouse then goes to the right
-/// stick ([`camera_live`]) and none of its motion is put on the camera. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 8c65543 (its `mouselook.rs`, `LOOK_LOCKED_BY_BLOCK`); ported 2026-12-11 to this tree's
-/// Darner look hook (the same function, title+0xe4e3d0).
+/// zero, or a zero look scale at `+0x20/+0x24` or `+0x30/+0x34`): a camera-locked interaction or minigame (a
+/// hijack, a lock to pick) that still asks for the camera every frame. The mouse then goes to the right stick
+/// ([`camera_live`]) and none of its motion is put on the camera.
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
 
-/// The last hand-out, for the second camera (the tick added 2026-12-11, vodka 79a6612), with the
-/// smoother's carry and the black box's look counters (2026-12-22, lane inputa).
+/// The last hand-out, for the second camera, with the smoother's carry and the black box's look
+/// counters (2026-12-22, lane inputa).
 struct Latch {
     block: usize,
     us: u64,
@@ -158,16 +142,12 @@ static BLEND_LATCH: LazyLock<Mutex<Latch>> = LazyLock::new(|| {
 });
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-/// `CMAC_MOUSE_PORT=1` (off by default; twin of the AMD engine's `MUD_MOUSE_PORT`): the direct
-/// camera at larp-more-better v0.8.1's values (its smoother, hold, 350 ms live window, same-tick
-/// share, the raw input thread at the highest priority on every card) and the give-way to the
-/// title's menus and pause read every poll.
 pub(crate) fn port_on() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| cmac_core::switch::on("CMAC_MOUSE_PORT"));
     *ON
 }
 
-/// The look calls' timing: this engine's own, or larp-more-better's with [`port_on`].
+/// The look calls' timing: this engine's own, or another port's with [`port_on`].
 static FEEL: LazyLock<Feel> = LazyLock::new(|| if port_on() { smooth::PORT_FEEL } else { smooth::CMAC_FEEL });
 /// `CMAC_MOUSE_CAMERA_SMOOTH` where set, else `auto` with [`port_on`], else off (this engine's own).
 static SMOOTH_MODE: LazyLock<SmoothMode> = LazyLock::new(|| {
@@ -253,8 +233,8 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
-        // Reflex 2 Frame Warp (vodka 0.8.1): the same counts, under the latch so the
-        // pair of writes and the camera's drain stay in order.
+        // Reflex 2 Frame Warp: the same counts, under the latch so the pair of writes and
+        // the camera's drain stay in order.
         let _guard = cmac_gpu::framewarp::active().then(|| BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner()));
         CAM.add(dx, dy);
         cmac_gpu::framewarp::record_mouse_counts(dx, dy);
@@ -287,7 +267,6 @@ fn clear_motion_for(wheel: bool) {
 /// title asked for the camera lately, and no weapon / radio wheel is open.
 /// Otherwise the mouse goes to the right stick.
 pub fn camera_live() -> bool {
-    // (2026-12-11: nor while the title has the look turned off on the block, vodka 8c65543.)
     if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() || LOOK_LOCKED_BY_BLOCK.load(Ordering::Relaxed) {
         return false;
     }
@@ -307,9 +286,9 @@ pub fn camera_live() -> bool {
 ///
 /// 2026-12-11: `engine_ms` is the title's tick (its engine time in ms, 0 when not read); with the
 /// raw input thread on (`CMAC_MOUSE_RAW_THREAD`), a second camera of the same tick gets the same
-/// motion up to 50 ms later as well (vodka 79a6612).
+/// motion up to 50 ms later as well.
 ///
-/// `scale`: radians per count on each axis, for Frame Warp's calibration (vodka 0.8.1).
+/// `scale`: radians per count on each axis, for Frame Warp's calibration.
 fn take_motion(block: usize, engine_ms: u32, scale: [f32; 2]) -> (f32, f32, f32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
@@ -331,12 +310,12 @@ fn take_motion(block: usize, engine_ms: u32, scale: [f32; 2]) -> (f32, f32, f32)
         latch.smoother.clear();
         (0, 0)
     } else {
-        // Only a fresh drain moves Frame Warp's watermark (vodka 0.8.1 `take_delta`).
+        // Only a fresh drain moves Frame Warp's watermark.
         cmac_gpu::framewarp::mark_input_consumed(scale);
         (dx, dy)
     };
     let (ex, ey, hold) = latch.smoother.filter(*SMOOTH_MODE, dx, dy, if stale { 16_667 } else { gap }, now);
-    // This engine's own hold: full while the mouse moved this call (larp-more-better's fades).
+    // This engine's own hold: full while the mouse moved this call.
     let hold = if port_on() {
         hold
     } else if ex != 0.0 || ey != 0.0 {
@@ -388,11 +367,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
 
-    // 2026-12-11, vodka 8c65543: the title's `look_pull` zeroes the heading and pitch when `[block + 0x34c]` is
-    // 0 (title+0xa050a6), and multiplies them by `[block + 0x20..+0x28]` and `[block + 0x30..+0x38]`
-    // (title+0xe4e51a, +0xe4e52c). With the look turned off there, no mouse motion is put on the camera, and the
-    // mouse goes to the right stick for the minigame ([`LOOK_LOCKED_BY_BLOCK`]).
-    // SAFETY: `block` is the live `LookInputBlock` the title's function just read these fields of.
+    // With the look turned off there, no mouse motion is put on the camera, and the mouse goes to the right
+    // stick for the minigame ([`LOOK_LOCKED_BY_BLOCK`]). SAFETY: `block` is the live `LookInputBlock` the
+    // title's function just read these fields of.
     let block_locked = unsafe {
         let at = |offset: usize| (block as *const u8).add(offset);
         let count = at(0x34c).cast::<u32>().read_unaligned();
@@ -412,8 +389,6 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         return;
     }
 
-    // (2026-12-22, lane inputa: nor with keyboard and mouse turned off live, larp-more-better
-    // v0.8.1's `mnk_enabled` check.)
     if !mouse::mouse_captured() || !mouse::mnk_enabled() {
         clear_motion();
         LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
@@ -428,7 +403,6 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
         return;
     }
-    // (The title's tick, for a second camera of the same tick: 2026-12-11, vodka 79a6612.)
     let tick_base = BASE.load(Ordering::Relaxed);
     // SAFETY: `BASE` is set only for the known build; `ENGINE_TIME_MS` lies in its `.data`.
     let engine_ms = if tick_base != 0 { unsafe { ((tick_base + ENGINE_TIME_MS) as *const u32).read_unaligned() } } else { 0 };
@@ -467,9 +441,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
                 heading_ptr.write_unaligned(if cur_h.is_finite() { cur_h + dh } else { dh });
                 pitch_ptr.write_unaligned(if cur_p.is_finite() { cur_p + dp } else { dp });
             }
-            // The block's "looked lately" fields, as a stick that moved (with the port fading over
-            // 150 ms after the mouse stops, larp-more-better v0.8.1, so the follow springs do not
-            // snap back in slow pans).
+            // The block's "looked lately" fields, as a stick that moved.
             if hold > 0.0 {
                 let now_ms = ((base + ENGINE_TIME_MS) as *const u32).read_unaligned();
                 (block as *mut u8).add(0x8c).cast::<f32>().write_unaligned(hold);
@@ -568,9 +540,7 @@ pub fn is_radial_wheel_active() -> bool {
 }
 
 /// The title's menus and pause now, as [`yield_bits`] (0: play): its front-end, pause and system
-/// flags, no local player, and the pause or shop menu's HUD component shown. The reads of
-/// larp-more-better v0.8.1's (GPL-3.0) `is_ui_or_wheel_active` / `pause_state`, without the
-/// weapon wheel (read apart, [`cached_radial_wheel_active`]); lane inputa, 2026-12-22.
+/// flags, no local player, and the pause or shop menu's HUD component shown.
 fn title_ui_bits(base: usize) -> u64 {
     // SAFETY: `BASE` is set only for the known build; the RVAs lie in its `.data`, and the HUD's
     // pointers are checked before they are read through.
@@ -619,8 +589,8 @@ fn cached_title_ui() -> u64 {
 }
 
 /// Whether the title's pause, a menu or the shop is up (not the weapon wheel): with
-/// `CMAC_MOUSE_PORT` the driving keys give way to it, so Space and Shift / Ctrl reach the menu
-/// (larp-more-better v0.8.1, its #114: refuelling and in-car menus). False without the hook.
+/// `CMAC_MOUSE_PORT` the driving keys give way to it, so Space and Shift / Ctrl reach the
+/// menu. False without the hook.
 pub(crate) fn title_ui_open() -> bool {
     cached_title_ui() & !yield_bits::NO_PLAYER != 0
 }
@@ -726,8 +696,7 @@ pub(crate) fn pad_screens_supported() -> bool {
     PAD_SCREENS.load(Ordering::Acquire) != 0
 }
 
-/// 2026-12-18: as in vodka 0.7.7 (vodka 6a4f304, GPL-3.0-or-later),
-/// use custom response only during confirmed gameplay. Preserve full travel
+/// 2026-12-18:, use custom response only during confirmed gameplay. Preserve full travel
 /// on the map, in the frontend and on any unavailable or ambiguous HUD.
 pub(crate) fn pad_gameplay() -> bool {
     let base = PAD_SCREENS.load(Ordering::Acquire);

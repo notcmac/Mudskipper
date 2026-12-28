@@ -75,10 +75,10 @@ use std::time::{Duration, Instant};
 
 use cmac_loader::callhook::{self, Regs};
 
-// 2026-12-18: CMAC and vodka v0.7.7 use the same dynamic weather entry.
-// One callback keeps the stuck-weather check separate from rain restoration.
+// 2026-12-18: CMAC and another port use the same dynamic weather entry. One callback
+// keeps the stuck-weather check separate from rain restoration.
 pub(crate) mod rain;
-// 2026-12-22: varied weather (LARP More Better's), on unless turned off; never beside this fix.
+// 2026-12-22: varied weather, on unless turned off; never beside this fix.
 pub mod varied;
 // 2026-12-22: the title's weather type names, for the log only.
 mod names;

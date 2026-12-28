@@ -1,9 +1,7 @@
 //! The fed heap's large upload buffers kept and used again.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/heapfeed/keep.rs`
-//! (`LARP_OPT_FEED_KEEP_UPLOAD`, on there). `CMAC_FEED_KEEP_UPLOAD` here, on unless
-//! `0`; off, every such buffer is made for its one copy and let go behind it, as before.
+//! `CMAC_FEED_KEEP_UPLOAD` here, on unless `0`; off, every such buffer is made for its one
+//! copy and let go behind it, as before.
 //!
 //! A piece of more than 4 MiB (`crate::staging`, `ARENA_PIECE_MOST`; the frame heap's flip is
 //! about 12 MiB) does not come from the 16 MiB arenas: it is an upload buffer of its own, made,
@@ -26,8 +24,7 @@
 //! The heap written in place in the card's memory needs no upload memory, and this then finds
 //! nothing to keep.
 //!
-//! Beside it, [`gap`]: More Better's wider join of small writes (`LARP_OPT_FEED_MERGE`, off
-//! there), which in this feed is a number.
+//! Beside it, [`gap`]: the wider join of small writes, which in this feed is a number.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -51,20 +48,20 @@ fn on() -> bool {
     crate::lmbsmall::on(&ON, "CMAC_FEED_KEEP_UPLOAD", "the fed heap's large upload buffers are kept and used again")
 }
 
-/// More Better's `GAP_MOST`: the bytes between two small writes that are copied with them.
+/// `GAP_MOST`: the bytes between two small writes that are copied with them.
 const WIDER_GAP: u64 = 4096;
 
 /// The gap between two small writes of the fed heap that makes them one copy, where
-/// `CMAC_HEAP_GAP` names none: `usual`, or [`WIDER_GAP`] with `CMAC_FEED_MERGE=1` (More Better's
-/// `LARP_OPT_FEED_MERGE`). Off unless asked for, as there: its author says the wider join can copy
-/// stale memory, which is a wrong picture.
+/// `CMAC_HEAP_GAP` names none: `usual`, or [`WIDER_GAP`] with `CMAC_FEED_MERGE=1`. Off unless
+/// asked for, as there: its author says the wider join can copy stale memory, which is a wrong
+/// picture.
 ///
-/// More Better joins a thread's announcement to its last one over a gap; this feed joins the
+/// Another port joins a thread's announcement to its last one over a gap; this feed joins the
 /// small writes of all threads over a gap when they go up (`super::coalesce_spans_into`), so the
-/// switch is the same join with More Better's width. What could be wrong with a joined gap is
-/// what More Better says of its own: the bytes in it were never announced and may be newer than
-/// the writes beside them. As with the usual gap, none is joined across the card's own memory,
-/// across a larger copy of the same submission, or before the card's own ranges are known.
+/// switch is the same join with the width. What could be wrong with a joined gap is what another
+/// port says of its own: the bytes in it were never announced and may be newer than the writes
+/// beside them. As with the usual gap, none is joined across the card's own memory, across a
+/// larger copy of the same submission, or before the card's own ranges are known.
 pub(super) fn gap(usual: u64) -> u64 {
     static ON: OnceLock<bool> = OnceLock::new();
     if crate::lmbsmall::asked(&ON, "CMAC_FEED_MERGE", "the fed heap's small writes up to 4 KiB apart are one copy") {

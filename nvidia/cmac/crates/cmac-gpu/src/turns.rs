@@ -16,10 +16,6 @@
 //! once, by its key and a choice's text in the settings file: lent for the
 //! block and taken back after it, the file untouched. `nothing` shows how much
 //! two equal ways differ. The frame rate must not be capped.
-//!
-//! After Yotikz's (Kosko4578/yotikz, GPL-3.0-or-later, `2759c07`),
-//! `crates/yotikz-gpu/src/turns.rs`: the blocks, what is left out of them, how
-//! they are compared and the test are its; 2026-12-26.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};

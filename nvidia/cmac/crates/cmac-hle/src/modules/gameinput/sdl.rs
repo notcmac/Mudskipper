@@ -35,7 +35,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
     A, B, DOWN, KeyState, LastInput, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
     RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
@@ -44,17 +43,11 @@ use super::{
 /// a snapshot is at most this much older than SDL's state when a poll
 /// reads it.
 const TICK: Duration = Duration::from_millis(1);
-/// Enumerate SDL devices separately from sampling open pads. A disconnected
-/// open pad forces a scan immediately; newly connected pads are discovered
-/// on the next scheduled scan (nominally within 8 ms). From larpcity/larp's
-/// open pull request #5349 (vsf16, branch `mcp/sdl-hotplug-scan-v2`,
-/// GPL-3.0-or-later), ported 2026-12-12 for the CMAC Engine behind
-/// `CMAC_SDL_PLUG_SCAN` (off, [plug_scan_spaced]): off, the pads are listed
-/// at every tick, as before.
+/// Enumerate SDL devices separately from sampling open pads. A disconnected open pad
+/// forces a scan immediately; newly connected pads are discovered on the next scheduled
+/// scan (nominally within 8 ms).
 const PLUG_SCAN: Duration = Duration::from_millis(8);
 
-/// Whether the tick at `now` lists SDL's pads again ([PLUG_SCAN]); the
-/// disconnect probe runs only when no scan is due. larpcity/larp #5349, 2026-12-12.
 fn plug_scan_due(last: Option<Instant>, now: Instant, disconnected: impl FnOnce() -> bool) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= PLUG_SCAN) || disconnected()
 }
@@ -62,7 +55,7 @@ fn plug_scan_due(last: Option<Instant>, now: Instant, disconnected: impl FnOnce(
 /// `CMAC_SDL_PLUG_SCAN` (off; `1` or `on`: SDL's pads are listed every [PLUG_SCAN], or at once when an
 /// open pad went, instead of at every 1 ms tick). Off because the pull request is a draft upstream; the
 /// open pads are read at every tick either way, only a newly plugged pad may be seen up to 8 ms later.
-/// Not tied to a card maker. (larpcity/larp #5349, 2026-12-12.)
+/// Not tied to a card maker.
 fn plug_scan_spaced() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -83,11 +76,9 @@ const START_WAIT: Duration = Duration::from_secs(10);
 const RUMBLE_HOLD_MS: u32 = 2000;
 const RUMBLE_RESEND: Duration = Duration::from_secs(1);
 
-/// `CMAC_IMPULSE_TRIGGERS` (on; `0` or `off`: the trigger levels are dropped, as
-/// before): the levels the title asks of an Xbox pad's trigger motors are set
-/// through `SDL_RumbleGamepadTriggers`. From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) c3edca5 (its #587), from CaullenOmdahl/Boxon #222; MiniXS
-/// has no switch (2026-12-10).
+/// `CMAC_IMPULSE_TRIGGERS` (on; `0` or `off`: the trigger levels are dropped, as before):
+/// the levels the title asks of an Xbox pad's trigger motors are set through
+/// `SDL_RumbleGamepadTriggers`.
 fn impulse_triggers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -142,10 +133,8 @@ const HINTS: [(&CStr, &CStr); 3] = [
 type Gamepad = *mut c_void;
 type Export = unsafe extern "system" fn() -> isize;
 
-/// The SDL functions used, with their signatures from SDL 3.4's headers;
-/// those after `; opt` may be missing (`None`), as in an older `SDL3.dll`.
-/// (The optional ones from MiniXS, Androtim/MiniXS, GPL-3.0-or-later,
-/// c3edca5, its #587; 2026-12-10.)
+/// The SDL functions used, with their signatures from SDL 3.4's headers; those after `;
+/// opt` may be missing (`None`), as in an older `SDL3.dll`.
 macro_rules! api {
     ($($field:ident: $name:literal => $ty:ty,)* ; opt $($opt_field:ident: $opt_name:literal => $opt_ty:ty,)*) => {
         struct Api {
@@ -195,7 +184,6 @@ api! {
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
     ; opt
-    // (MiniXS c3edca5, 2026-12-10.)
     rumble_gamepad_triggers: c"SDL_RumbleGamepadTriggers" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
 }
 
@@ -477,7 +465,7 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
-    /// When SDL's pads were last listed ([plug_scan_due]; larpcity/larp #5349, 2026-12-12).
+    /// When SDL's pads were last listed.
     last_plug_scan: Option<Instant>,
 }
 
@@ -517,8 +505,8 @@ impl Thread<'_> {
         pump();
         // SAFETY: SDL's call, on its thread.
         unsafe { (self.api.update_gamepads)() };
-        // With `CMAC_SDL_PLUG_SCAN` the pads are listed every 8 ms, or at once when an open one went
-        // (larpcity/larp #5349, 2026-12-12); off, at every tick as before.
+        // With `CMAC_SDL_PLUG_SCAN` the pads are listed every 8 ms, or at once when an open one
+        // went; off, at every tick as before.
         if plug_scan_spaced() {
             let now = Instant::now();
             let (pads, api) = (&self.pads, &self.api);
@@ -628,11 +616,10 @@ impl Thread<'_> {
         }
     }
 
-    /// Sends the speeds the title asked for, and again those held (a request
-    /// for an empty slot is dropped, as XInput's fails); all zeros stop. The
-    /// trigger motors' with `CMAC_IMPULSE_TRIGGERS` on, where this SDL has the
-    /// call ([`impulse_triggers`]; MiniXS c3edca5, 2026-12-10); a pad without
-    /// them refuses it, which is not said.
+    /// Sends the speeds the title asked for, and again those held (a request for an empty
+    /// slot is dropped, as XInput's fails); all zeros stop. The trigger motors' with
+    /// `CMAC_IMPULSE_TRIGGERS` on, where this SDL has the call; a pad without them
+    /// refuses it, which is not said.
     fn rumble(&mut self) {
         let triggers_on = impulse_triggers() && self.api.rumble_gamepad_triggers.is_some();
         let asked = std::mem::take(&mut *lock(&self.shared.rumble));
@@ -707,7 +694,7 @@ fn pump() {
 mod tests {
     use super::*;
 
-    // The source's tests of the spaced listing (larpcity/larp #5349, vsf16, GPL-3.0-or-later; 2026-12-12).
+    // The source's tests of the spaced listing.
     #[test]
     fn plug_scan_starts_immediately_then_waits_for_interval() {
         let start = Instant::now();
@@ -832,7 +819,6 @@ mod tests {
             close_gamepad: close, gamepad_connected: connected, get_gamepad_name: name,
             get_gamepad_type: gamepad_type, get_gamepad_button: button,
             get_gamepad_axis: axis, rumble_gamepad: rumble,
-            // (This tree's optional trigger rumble, vodka's, none here; 2026-12-11.)
             rumble_gamepad_triggers: None,
         };
         let shared = Shared { pads: Mutex::new([None; PADS]), rumble: Mutex::new([None; PADS]) };

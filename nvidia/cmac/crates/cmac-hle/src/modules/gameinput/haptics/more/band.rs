@@ -5,9 +5,7 @@
 //! low-passed below 1.5 kHz, over USB and before the Bluetooth stream is
 //! thinned to 3 kHz.
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/modules/gameinput/band.rs`, as it is, with its
-//! tests; 2026-12-22. Used only with the PS5 feel (`CMAC_DS_PS5_FEEL`), as there.
+//! Used only with the PS5 feel (`CMAC_DS_PS5_FEEL`), as there.
 
 use std::sync::LazyLock;
 

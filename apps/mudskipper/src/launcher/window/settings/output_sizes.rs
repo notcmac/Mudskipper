@@ -1,7 +1,5 @@
-//! Under Settings > Display > Output resolution, where cmac plays: every size
-//! it runs at, filtered by shape, and how the chosen one stands on this
-//! screen (vodka v0.9.0's sizes grouped by aspect ratio, skuza-oss/vodka,
-//! GPL-3.0-or-later; the picture of the bars is Mudskipper's own; 2026-12-22).
+//! Under Settings > Display > Output resolution, where cmac plays: every size it runs at,
+//! filtered by shape, and how the chosen one stands on this screen.
 
 use std::cell::Cell;
 

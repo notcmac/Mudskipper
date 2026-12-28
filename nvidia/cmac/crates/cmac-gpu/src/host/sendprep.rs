@@ -13,13 +13,6 @@
 //! `CMAC_SEND_AS_PREPARED_PARTS` allows two or three groups. The default three
 //! target a quarter, a quarter and a half of the batch's preparation weight.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later): 64253c8, its port of
-//! GIMZZY's send-as-prepared; 0208882 (the adaptive defaults by processor
-//! count: two groups and a weight of 512 at 12 logical processors or fewer,
-//! three and 256 above); 9ac7af7 (`quick_weight`, the small calls' early
-//! way out). Ported 2026-12-10, the file as vodka's but for [`execute`]'s
-//! start (this tree's sweep and submit guard, said there).
-//!
 //! With `CMAC_FOLD_SENDS` (`crate::foldsends`): each group is a submission
 //! of its own, so the layer's sends held while a group is prepared go as
 //! that group's first lists, as for any submission (2026-12-10).
@@ -481,11 +474,9 @@ struct Plan {
     summaries: Kept,
 }
 
-/// What planning uses again, kept by thread: the summaries' lists, the lists'
-/// set and the flights' writes were allocated for each large call. No list and
-/// no texture is held from one call to the next. (vodka v0.9.0 d0456a4,
-/// 2026-12-22; it reads the summaries in its diagnostics builds alone, here
-/// [`sent`] looks at them always: they come back when the call is over.)
+/// What planning uses again, kept by thread: the summaries' lists, the lists' set and the
+/// flights' writes were allocated for each large call. No list and no texture is held
+/// from one call to the next.
 #[derive(Default)]
 struct PlanScratch {
     seen: super::FastSet<This>,
@@ -629,7 +620,6 @@ fn plan_in(lists: &[This], threshold: u64, groups: usize, scratch: &mut PlanScra
         summary.run |= crate::list::has_setup_sync(list);
     }
     let bounds = cut_bounds_with(&sums[..n], groups, threshold);
-    // 2026-12-15: vodka v0.7.5 / CUWF #1048, GPL-3.0-or-later.
     // Ask only for a legal split and only after releasing all deferred locks.
     let readback = retain_whole(&bounds, textures.as_deref(), crate::copyback::buffers::pending_for);
     Plan { readback, bounds, hosts: counts, summaries: sums }
@@ -651,9 +641,8 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
         add(UNDER_WEIGHT, 1);
         return vec![0, n];
     }
-    // Rev 7, 2026-12-15: adapt vodka v0.7.5 (GPL-3.0-or-later). For two
-    // or three groups, remaining cuts give the shift to the next weight
-    // target. Reserve the bounds once and avoid allocating a target vector.
+    // For two or three groups, remaining cuts give the shift to the next weight target.
+    // Reserve the bounds once and avoid allocating a target vector.
     let mut remaining = groups - 1;
     let mut bounds = Vec::with_capacity(groups + 1);
     bounds.push(0);
@@ -809,8 +798,6 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
         }
         let n_lists = order.len();
         drop(host.execute_late_group(taken, order, queue, [0; 2], submitted));
-        // Upstream LarpCity's frame generation hook, with the lock let go
-        // (#5629; merged 2026-12-10).
         if queue == crate::queues::GRAPHICS {
             crate::dlssfg::graphics_submitted(host, n_lists);
         }
@@ -841,9 +828,6 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
         submitted = host.execute_late_group(taken, order, queue, [0; 2], submitted);
     }
     drop(submitted);
-    // Upstream LarpCity's frame generation hook, once for the whole call as an
-    // unsplit submission would, with the lock let go (#5629; merged
-    // 2026-12-10).
     if queue == crate::queues::GRAPHICS {
         crate::dlssfg::graphics_submitted(host, n_lists);
     }
@@ -1111,7 +1095,6 @@ mod tests {
         assert_eq!(plan(&[list, list]).bounds, [0, 2]);
     }
 
-    // vodka v0.9.0 d0456a4's, on ours.
     #[test]
     fn a_calls_summaries_come_back_empty_with_their_memory() {
         drop(Kept(vec![Summary {

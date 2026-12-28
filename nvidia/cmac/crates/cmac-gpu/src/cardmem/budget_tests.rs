@@ -1,10 +1,3 @@
-//! Tests of the one card memory budget (card-memory, 2026-12-22): what
-//! vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later; `crates/larp-gpu/src/cardmem.rs`,
-//! commits 7b6aca2, 2d9c4a5, 635b010, 5347af8, efeaa2a) and LARP More Better
-//! v0.8.1 (82a3657, GPL-3.0-or-later; `crates/larp-gpu/src/cardmem.rs`) brought,
-//! with the sources' own tests where they fit, and the decisions on the
-//! owner's card by the figures of the owner's play logs.
-
 use std::sync::OnceLock;
 
 use super::room::usable;
@@ -31,8 +24,8 @@ pub(super) fn card(used_mb: u64, budget_mb: u64) -> Figures {
     Figures { budget: budget_mb * MIB, system: budget_mb * MIB, used: used_mb * MIB }
 }
 
-// ---------------------------------------------------------------------------
-// Piece 1: a budget of zero is not known (vodka 7b6aca2; larp-more-better v0.8.1).
+// --------------------------------------------------------------------------- Piece 1: a
+// budget of zero is not known.
 
 #[test]
 fn a_budget_of_zero_is_not_known_and_a_real_one_is() {
@@ -45,8 +38,6 @@ fn a_budget_of_zero_is_not_known_and_a_real_one_is() {
     assert!(usable(None, false).is_none());
 }
 
-// After vodka 7b6aca2's `cached_tight_budget`: the answer kept for the run
-// waits for a budget that is one.
 #[test]
 fn the_first_real_budget_decides_for_the_run_not_a_zero_before_it() {
     let zero = Figures { budget: 0, system: 0, used: GIB };

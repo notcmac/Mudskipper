@@ -1,11 +1,6 @@
 //! Where every thread is: `CMAC_STACKS=<seconds>[,<seconds>...]` prints
 //! each thread's unwound stack as `module+rva` that many seconds after
 //! [`dump_stacks_on_schedule`], to find what a title waits on.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `crates/larp-loader/src/stacks.rs` (ee6a282, #4766), 2026-12-22: a thread
-//! stopped in the title's own code has its registers said too, and in the two
-//! table lookups that can run for ever the table's state ([`report_title`]).
 
 use std::ffi::c_void;
 use std::io::Write;

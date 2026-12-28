@@ -78,8 +78,7 @@ const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
-/// The same under memory pressure: half a second (vodka 0.8.1, skuza-oss/vodka,
-/// GPL-3.0-or-later, 7132b81 "0.5s over-budget sparse unmap").
+/// The same under memory pressure: half a second.
 const PRESSURE_IDLE_US: u64 = 500_000;
 
 fn idle_timeout_for(level: u32, over_budget: impl FnOnce() -> bool) -> u64 {
@@ -593,8 +592,6 @@ pub(crate) fn send(host: &crate::host::Host) {
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
     // Whether any mapping or unmapping is of the pieces' buffers, which the copy queue writes.
-    // (From larp-amd, iceboerg00/larp-amd, GPL-3.0-or-later, be97eb5 by larp-amd-fix;
-    // 2026-12-10, see `tiles_after_copies`.)
     let mut geometry_any = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
@@ -656,16 +653,12 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
-    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by larp-amd-fix
-    // (2026-12-10): the copy queue writes other chunks of the pieces' buffers while the graphics
-    // queue maps or unmaps theirs. D3D12's debug layer calls a mapping of a resource while
-    // another queue has writes to it in the air a race (message 1047; larp-amd issue 698 saw 41
-    // of them before a page fault on an RX 9070 XT; measured there over 8 minutes: 37 warnings
-    // before, 0 after, at the same frame rate). The graphics queue goes behind the copies sent
-    // so far first. The copy queue only waits for mappings signalled before this
-    // (`Host::copies_behind_tiles`), so neither waits for the other. Unmaps already went behind
-    // the copies here (upstream #2378, `Host::tiles_send`); this adds the new mappings, on every
-    // card. `CMAC_TILES_AFTER_COPIES=0` leaves it out.
+    // D3D12's debug layer calls a mapping of a resource while another queue has writes to it in
+    // the air a race. The graphics queue goes behind the copies sent so far first. The copy
+    // queue only waits for mappings signalled before this (`Host::copies_behind_tiles`), so
+    // neither waits for the other. Unmaps already went behind the copies here (upstream #2378,
+    // `Host::tiles_send`); this adds the new mappings, on every card.
+    // `CMAC_TILES_AFTER_COPIES=0` leaves it out.
     if geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
         host.tiles_behind_copies();
     }
@@ -686,8 +679,7 @@ pub(crate) fn send(host: &crate::host::Host) {
 }
 
 /// Whether the pieces' mappings go behind the copy queue's writes ([`send`]): on unless
-/// `CMAC_TILES_AFTER_COPIES=0`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5,
-/// with its default (2026-12-10).
+/// `CMAC_TILES_AFTER_COPIES=0`.
 fn tiles_after_copies() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| tiles_after_copies_for(std::env::var("CMAC_TILES_AFTER_COPIES").ok().as_deref()))
@@ -843,7 +835,7 @@ mod span_tests {
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
     }
 
-    /// `CMAC_TILES_AFTER_COPIES` (larp-amd be97eb5, 2026-12-10): on unless it is `0`.
+    /// `CMAC_TILES_AFTER_COPIES`: on unless it is `0`.
     #[test]
     fn tile_mappings_go_behind_the_copies_unless_told_not_to() {
         for on in [None, Some(""), Some("1"), Some("on"), Some("00")] {

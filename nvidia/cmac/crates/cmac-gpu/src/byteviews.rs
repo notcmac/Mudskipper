@@ -41,15 +41,12 @@ const OPTIONS22: D3D12_FEATURE = D3D12_FEATURE(65);
 /// `D3D12_SRV_DIMENSION_BUFFER_BYTE_OFFSET`.
 const BYTE_OFFSET: D3D12_SRV_DIMENSION = D3D12_SRV_DIMENSION(12);
 /// The last byte end a buffer view by element may have on Microsoft's runtime (the module
-/// notes: 0xFFFFFFC0 is taken, 0xFFFFFFF0 removes the device). 2026-12-11, from MiniXS
-/// (Androtim/MiniXS, GPL-3.0-or-later) 3112463 (#446, Androtim), itself from larp-amd
-/// (iceboerg00/larp-amd, GPL-3.0-or-later) 05e4140; upstream's AMD release has the same
-/// (larpcity/larp 59e84336).
+/// notes: 0xFFFFFFC0 is taken, 0xFFFFFFF0 removes the device).
 const LIMIT: u64 = 0xFFFF_FFC0;
 
 /// Where a buffer view by element of `num_elements` from `first_element`, `element` bytes each,
 /// ends, when that is past [`LIMIT`]; `None` inside it or for an element of no size.
-/// 2026-12-11, MiniXS 3112463's `element_view_end`.
+/// 2026-12-11, the `element_view_end`.
 fn element_view_end(first_element: u64, num_elements: u32, element: u64) -> Option<u64> {
     if element == 0 {
         return None;
@@ -59,7 +56,7 @@ fn element_view_end(first_element: u64, num_elements: u32, element: u64) -> Opti
 }
 
 /// `desc` as a null view may be made of it: the same format, stride and flags, one element from
-/// the first (a range the runtime takes with no resource). 2026-12-11, MiniXS 3112463's
+/// the first (a range the runtime takes with no resource). 2026-12-11, the
 /// `safe_null_buffer_desc`.
 fn safe_null_buffer_desc(desc: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     // SAFETY: the caller's view is a buffer's.
@@ -76,9 +73,7 @@ fn safe_null_buffer_desc(desc: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> D3D12_SHADER
     safe
 }
 
-/// Whether a view by element that ends past [`LIMIT`] is made null (`CMAC_BIG_VIEW_NULL`, on
-/// unless `0`/`off`/`false`/`no`; every card, as MiniXS and upstream's AMD release have it).
-/// 2026-12-11.
+/// Whether a view by element that ends past [`LIMIT`] is made null. 2026-12-11.
 fn big_view_null() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -159,13 +154,12 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
         .as_ref()
 }
 
-/// The buffer view `desc` (dimension BUFFER) of `buffer` into the slot `at`:
-/// by byte offset where the device has it, else by element. `element` is the
-/// bytes of one of its elements (4 for a raw view, the stride of a
-/// structured one, the format's size of a typed one). A view the runtime
-/// refuses by byte offset is made a null view of the same kind, said once:
-/// the slot reads zeros, never what it showed before ([`or_null`]). Whether the
-/// slot shows the view that was asked for (vodka v0.9.0 446fc38, 2026-12-22).
+/// The buffer view `desc` (dimension BUFFER) of `buffer` into the slot `at`: by byte
+/// offset where the device has it, else by element. `element` is the bytes of one of its
+/// elements (4 for a raw view, the stride of a structured one, the format's size of a
+/// typed one). A view the runtime refuses by byte offset is made a null view of the same
+/// kind, said once: the slot reads zeros, never what it showed before ([`or_null`]).
+/// Whether the slot shows the view that was asked for.
 pub(crate) fn srv(
     device: &ID3D12Device,
     buffer: &ID3D12Resource,
@@ -179,9 +173,7 @@ pub(crate) fn srv(
         // Microsoft's runtime does not take (the module notes); it removed the device or left a
         // view that faulted. It is made a null view instead, said once (`CMAC_BIG_VIEW_NULL`).
         // Not under Wine, where vkd3d-proton takes such a view, as upstream's AMD release
-        // (59e84336) has it. 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later)
-        // 3112463 (#446, Androtim), after larp-amd (iceboerg00/larp-amd) 05e4140.
-        // SAFETY: the caller's view is a buffer's.
+        // (59e84336) has it. SAFETY: the caller's view is a buffer's.
         let view = unsafe { desc.Anonymous.Buffer };
         if let Some(end) = element_view_end(view.FirstElement, view.NumElements, element)
             && big_view_null()
@@ -247,16 +239,12 @@ pub(crate) fn srv(
     taken
 }
 
-/// What the runtime answered for a view by byte offset: whether it made it.
-/// A view it refused leaves its slot showing what the slot showed before,
-/// which a slot used again took from another buffer: `null` writes a null
-/// view there instead, so the slot reads zeros, as the console answers a view
-/// of no bytes. Every caller is covered here: a single slot
-/// (`HostHeap::raw_at`) and a staged one, whose old content would also go
-/// into its CPU copy and stay as long as the view is kept. 2026-12-22, the
-/// fault of vodka (skuza-oss/vodka, GPL-3.0-or-later) 529f808, 6ac9aaa,
-/// 36c8b25 and 3edc3b2, which hand the answer to the callers and keep the
-/// slot out of their caches; here the slot is made null where it is refused.
+/// What the runtime answered for a view by byte offset: whether it made it. A view it
+/// refused leaves its slot showing what the slot showed before, which a slot used again
+/// took from another buffer: `null` writes a null view there instead, so the slot reads
+/// zeros, as the console answers a view of no bytes. Every caller is covered here: a
+/// single slot (`HostHeap::raw_at`) and a staged one, whose old content would also go
+/// into its CPU copy and stay as long as the view is kept.
 fn or_null(made: HRESULT, null: impl FnOnce()) -> bool {
     if made.is_err() {
         null();
@@ -264,7 +252,7 @@ fn or_null(made: HRESULT, null: impl FnOnce()) -> bool {
     made.is_ok()
 }
 
-/// MiniXS 3112463's tests (2026-12-11; Androtim/MiniXS, GPL-3.0-or-later).
+/// Tests.
 #[cfg(test)]
 mod tests {
     use super::*;

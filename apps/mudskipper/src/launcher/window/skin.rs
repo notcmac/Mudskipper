@@ -16,12 +16,9 @@
 //! The skin is the painting thread's own: the window's, and each test's,
 //! so the pictures of one skin are never painted in another's colours.
 //!
-//! An accent of the player's own (2026-12-22, Settings > Launcher > Your
-//! colour; vodka v0.9.0's own accent colour, skuza-oss/vodka,
-//! GPL-3.0-or-later, written anew over `comfort::colour` and
-//! `comfort::accent_on`): it takes the place of the skin's five accent
-//! colours, whatever the skin, made lighter only where it could not be read
-//! on that skin's grounds. Kept in `launcher-colour.txt`; none by default.
+//! An accent of the player's own: it takes the place of the skin's five accent colours,
+//! whatever the skin, made lighter only where it could not be read on that skin's
+//! grounds. Kept in `launcher-colour.txt`; none by default.
 
 use std::cell::Cell;
 
@@ -78,9 +75,6 @@ pub(super) struct Skin {
 }
 
 /// The seven, Dusk first (the launcher's look until now, and the default).
-/// Ember and Sunset since 2026-12-19, after two of vodka 0.8.0's six themes
-/// (its charcoal-and-orange and its warm plum, `launcher/src/theme.css`,
-/// skuza-oss/vodka, GPL-3.0-or-later), in our own names.
 pub(super) const ALL: [Skin; 7] = [
     Skin { id: "dusk", name: "launcher.skin.dusk", colours: DUSK },
     // Deep ocean night: navy with a sky-to-aqua accent.
@@ -143,8 +137,7 @@ pub(super) const ALL: [Skin; 7] = [
             0x26221f, 0x2a2522, 0x1d1916, 0x1e1a17, 0x141210, 0x070605, 0x050403, 0x080706, 0x433b35,
         ],
     },
-    // Sunset: warm plum night with a pink-to-peach accent (pinker since
-    // 2026-12-19, as vodka 0.8.0's Sunset: pink first, peach second).
+    // Sunset: warm plum night with a pink-to-peach accent.
     Skin {
         id: "sunset",
         name: "launcher.skin.sunset",

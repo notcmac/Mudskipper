@@ -1,21 +1,17 @@
-//! Parts of the record reads and writes from vodka (skuza-oss/vodka) v0.9.0, commit
-//! e71f45a, `crates/larp-gpu/src/descriptor.rs`, GPL-3.0-or-later. Ported 2026-12-22.
+//! Ported 2026-12-22.
 //!
-//! - `CMAC_DESCRIPTOR_COARSE_STRIPES` (vodka e0a93bd `stripe_shift` and `copy_view_runs`,
-//!   28f8fff `copy_stripe_runs`): the records in one 256 bytes of a heap (eight views,
-//!   sixteen samplers) share one counter of writes ([`super::Stripe`]), and a copy of
-//!   several counts once for each such group it crosses, not once a record.
-//! - `CMAC_DESC_READ_YIELD` (vodka 7a81222 `yield_on_retry`): a reader that keeps meeting a
-//!   write gives its processor away four times before it goes on spinning.
-//! - `CMAC_DESCRIPTOR_SINGLE_PASS` (vodka a597aec `read_records_single_pass`): the batched
-//!   reads check each record as it is read.
-//! - `CMAC_COPY_SIMPLE_FAST_WRITE` (vodka ed4d78b and fcdd0d9 `copy_range` and
-//!   `copy_with_header`): a copy looks its heap up once, not once a record, and a slot made
-//!   from the very record copied is passed over without the record being read back.
+//! - `CMAC_DESCRIPTOR_COARSE_STRIPES`: the records in one 256 bytes of a heap (eight
+//!   views, sixteen samplers) share one counter of writes ([`super::Stripe`]), and a copy
+//!   of several counts once for each such group it crosses, not once a record.
+//! - `CMAC_DESC_READ_YIELD`: a reader that keeps meeting a write gives its processor away
+//!   four times before it goes on spinning.
+//! - `CMAC_DESCRIPTOR_SINGLE_PASS`: the batched reads check each record as it is read.
+//! - `CMAC_COPY_SIMPLE_FAST_WRITE`: a copy looks its heap up once, not once a record, and a
+//!   slot made from the very record copied is passed over without the record being read
+//!   back.
 //!
-//! Each is on unless its switch is `0` (vodka 0.9.0 ships all but the single pass on; the
-//! owner's word of 2026-12-22 is all of them): with `0` every read, write and copy is what
-//! it was.
+//! Each is on unless its switch is `0`: with `0` every read, write and copy is what it
+//! was.
 //!
 //! None of these keeps an answer from one call to the next. What a reader may take is
 //! decided by the record's stripe alone: a record read while a write of its stripe is under
@@ -81,8 +77,8 @@ fn stripe_runs<const STEP: u64>(dst: u64, count: u32, back: bool) -> impl Iterat
     })
 }
 
-/// vodka's `copy_stripe_runs`: one count of a write for each group of records, held over
-/// the copies of that group and let go before the next ([`stripe_runs`]); the records are
+/// `copy_stripe_runs`: one count of a write for each group of records, held over the
+/// copies of that group and let go before the next ([`stripe_runs`]); the records are
 /// copied in the order a copy of the whole range would (`copy` gets each record's number).
 /// `copy` only copies bytes: it reads no record through its stripe and waits for nothing.
 /// It also gets the stripe's word before the group's write.
@@ -97,8 +93,7 @@ fn copy_stripe_runs<const STEP: u64>(dst: u64, count: u32, back: bool, mut copy:
     }
 }
 
-/// [`super::writing`], with the stripe's word as it was before this write (vodka's
-/// `begin_write`).
+/// [`super::writing`], with the stripe's word as it was before this write.
 #[inline]
 fn begin_write(handle: u64) -> (Writing, u64) {
     use std::sync::atomic::{Ordering, fence};
@@ -139,10 +134,10 @@ enum CopyTo<'a> {
     Each,
 }
 
-/// vodka's `copy_range`. The first heap in the list that meets the copy has to hold all of
-/// it: that is the heap [`super::shader_slot`] gives for each of its records, where heaps
-/// the title placed overlap too. A heap with no host heap yet is left to
-/// [`super::mirror`], which notes the slot for the heap's making.
+/// `copy_range`. The first heap in the list that meets the copy has to hold all of it:
+/// that is the heap [`super::shader_slot`] gives for each of its records, where heaps the
+/// title placed overlap too. A heap with no host heap yet is left to [`super::mirror`],
+/// which notes the slot for the heap's making.
 fn copy_to<'a>(dst: u64, count: u32, step: u64, kind: u32) -> CopyTo<'a> {
     use std::sync::atomic::Ordering::Acquire;
     let end = dst.saturating_add(u64::from(count) * step);
@@ -166,9 +161,9 @@ fn copy_to<'a>(dst: u64, count: u32, step: u64, kind: u32) -> CopyTo<'a> {
     }
 }
 
-/// vodka's `copy_with_header`: one view's or sampler's record copied, and the three words
-/// of its header as they were stored. The header is read before the rest is moved, so a
-/// source that overlaps its destination within one record is copied whole.
+/// `copy_with_header`: one view's or sampler's record copied, and the three words of its
+/// header as they were stored. The header is read before the rest is moved, so a source
+/// that overlaps its destination within one record is copied whole.
 #[inline]
 fn copy_with_header(dst: u64, src: u64, step: u64) -> [u32; 3] {
     debug_assert!(matches!(step, 16 | 32));
@@ -253,14 +248,14 @@ fn copy_and_mirror_as(count: u32, dst: u64, src: u64, step: u64, back: bool, kin
 
 
 /// The spins at which a reader gives its processor away: the 64th, 80th, 96th and 112th
-/// in a row without a whole read (vodka's `READ_RECORD_YIELD` to `READ_RECORD_SPINS`).
+/// in a row without a whole read.
 fn yield_spin(spins: u32) -> bool {
     (64..128).contains(&spins) && spins.is_multiple_of(16)
 }
 
-/// vodka's `yield_on_retry`: whether a reader at its `spins`-th spin in a row gives its
-/// processor away ([`yield_spin`]) and does not spin: four chances for a writer that lost
-/// its processor to run, before the reader goes on (or waits, `CMAC_DESCRIPTOR_PARK`). The
+/// `yield_on_retry`: whether a reader at its `spins`-th spin in a row gives its processor
+/// away ([`yield_spin`]) and does not spin: four chances for a writer that lost its
+/// processor to run, before the reader goes on (or waits, `CMAC_DESCRIPTOR_PARK`). The
 /// switch is read at the first such spin, not at a read that meets nothing.
 #[inline]
 pub(super) fn yield_on_retry(spins: u32) -> bool {
@@ -280,8 +275,8 @@ fn copy_fast_write() -> bool {
     *ON.get_or_init(|| asked("CMAC_COPY_SIMPLE_FAST_WRITE", "a copy of views looks its heap up once"))
 }
 
-/// vodka's `read_records_single_pass`: the record of each of `entries` (at `handle_of`; 0
-/// or too near the end of the address space: zeros) read and checked by itself
+/// `read_records_single_pass`: the record of each of `entries` (at `handle_of`; 0 or too
+/// near the end of the address space: zeros) read and checked by itself
 /// ([`super::read_striped`]), with no second walk over the batch. A handle met twice is
 /// read twice.
 #[inline]
@@ -310,10 +305,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use super::super::writing;
 
-    /// The run's choice, and what it means for [`stripe`]: with the coarse
-    /// stripes the records that start in one 256 bytes share a counter and the next 256
-    /// bytes have another; without, every 32-byte slot has its own. (vodka e0a93bd's
-    /// `heap_offsets_and_old_two_kib_aliases_use_independent_stripes`.)
+    /// The run's choice, and what it means for [`stripe`]: with the coarse stripes the
+    /// records that start in one 256 bytes share a counter and the next 256 bytes have
+    /// another; without, every 32-byte slot has its own.
     #[test]
     fn the_records_of_one_256_bytes_share_a_stripe_exactly_when_coarse() {
         let coarse = stripe_shift() == COARSE_STRIPE_SHIFT;
@@ -330,9 +324,6 @@ mod tests {
         assert!(std::ptr::eq(stripe(base), stripe(base + 16)));
     }
 
-    /// vodka e0a93bd's `coarse_runs_cover_each_slot_once_and_publish_one_completion_per_group`,
-    /// the runs themselves: every record once, in the order of the copy, and a run never
-    /// leaves the 256 bytes its first record starts in, whose start is the stripe's.
     #[test]
     fn the_runs_cover_each_record_once_in_copy_order_and_end_at_a_group_s_end() {
         fn check<const STEP: u64>() {
@@ -397,9 +388,9 @@ mod tests {
         }
     }
 
-    /// vodka's `copy_simple_preserves_overlap_pending_order_and_partial_placements`, the
-    /// bytes: a copy over itself, either way, short and long, by one count a record or a
-    /// group, with the headers kept or not, leaves what a move of the whole range leaves.
+    /// `copy_simple_preserves_overlap_pending_order_and_partial_placements`, the bytes: a
+    /// copy over itself, either way, short and long, by one count a record or a group,
+    /// with the headers kept or not, leaves what a move of the whole range leaves.
     #[test]
     fn a_copy_keeps_order_and_bytes_where_it_overlaps_itself() {
         for fast in [false, true] {
@@ -484,10 +475,8 @@ mod tests {
         }
     }
 
-    /// vodka e0a93bd's `coarse_neighbors_share_writer_counts_up_to_the_boundary`: a reader
-    /// of a record waits for a write under way of another record of its group (they share
-    /// the counter), and reads once the write is done. Without the coarse stripes the
-    /// neighbour's write is not its stripe's, and it reads at once.
+    /// Without the coarse stripes the neighbour's write is not its stripe's, and it reads
+    /// at once.
     #[test]
     fn a_reader_waits_for_a_write_of_its_group_and_not_for_the_next_group_s() {
         use std::time::Duration;
@@ -507,9 +496,6 @@ mod tests {
         });
     }
 
-    /// vodka e0a93bd's `coarse_copy_retries_torn_records_on_both_sides_of_a_boundary`: a
-    /// batched read that met a copy by groups half way through a record, on either side of
-    /// a group's end, takes no record half old and half new.
     #[test]
     fn a_copy_by_groups_is_seen_whole_on_both_sides_of_a_boundary() {
         use std::sync::Barrier;
@@ -560,14 +546,13 @@ mod tests {
         }
     }
 
-    /// vodka 7a81222's "four yields within the existing spin budget".
+    /// "four yields within the existing spin budget".
     #[test]
     fn the_read_yield_comes_four_times() {
         let at: Vec<u32> = (0..=super::super::READ_SPINS + 1).filter(|&s| yield_spin(s)).collect();
         assert_eq!(at, [64, 80, 96, 112]);
     }
 
-    /// vodka a597aec's `single_pass_retries_torn_payload_and_rereads_repeated_handles`.
     #[test]
     fn the_single_pass_reads_a_torn_record_again_and_a_repeated_handle_twice() {
         use std::sync::Barrier;

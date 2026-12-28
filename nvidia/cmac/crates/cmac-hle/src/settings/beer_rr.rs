@@ -1,6 +1,4 @@
-// Ported from LARP More Better v0.8.1 (commit 82a3657), crates/larp-hle/src/settings/boot.rs
-// (`beer_rr_env`, :432-445, and its test :668-726), GPL-3.0-or-later. "Beer RR (Raw
-// Reflections)" is by Beer, as credited by larp-more-better.
+// "Beer RR (Raw Reflections)" is by Beer, as credited.
 //! Beer RR's boot gate (2026-12-22).
 //!
 //! The row "Beer RR (Raw Reflections)" (`rr_raw`, `super::extra::STARTS`) is read
@@ -100,13 +98,12 @@ pub(super) fn idle(s: &super::State) -> bool {
             || super::menu::value(s, "ray_tracing").as_deref() == Some("0"))
 }
 
-/// Whether this start puts ray-traced reflections on the full grid, so that the
-/// four reflection programs need their full-resolution translations
-/// (`cmac_gpu::shader_cache::ask_full_res_reflections`, kept under keys of their
-/// own): Beer RR asked for, or More Better's Ultra GI (`CMAC_RT_GI_ULTRA`).
-/// Asked here because the game's run and the launcher's preparation passes both
-/// come by before any shader is looked up. With both off nothing is asked, and
-/// every translation is the stock one.
+/// Whether this start puts ray-traced reflections on the full grid, so that the four
+/// reflection programs need their full-resolution translations
+/// (`cmac_gpu::shader_cache::ask_full_res_reflections`, kept under keys of their own):
+/// Beer RR asked for, or the Ultra GI (`CMAC_RT_GI_ULTRA`). Asked here because the game's
+/// run and the launcher's preparation passes both come by before any shader is looked up.
+/// With both off nothing is asked, and every translation is the stock one.
 fn full_res_reflections(gate: Gate, raw: Option<&str>, gi_ultra: Option<&str>) -> bool {
     let word = |v: Option<&str>| v.unwrap_or_default().trim().to_ascii_lowercase();
     let beer = match gate {

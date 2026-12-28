@@ -1,12 +1,10 @@
 //! Cache packs: the player's own finished cache written to one file, and a pack the player put
 //! there read into the cache, checked whole first (2026-12-22).
 //!
-//! The file is `cmac_pipeline::packfile`'s, whose layout is ported from LARP More Better v0.8.1
-//! (larp-more-better/larp-more-better, commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-pipeline/src/packfile.rs`. More Better keeps its cache in such files; cmac keeps
-//! one file per entry and uses the layout only to carry a cache: to a new install, a second PC,
-//! or over a reinstall. Nothing is fetched and no pack is shipped: a pack is made here, from
-//! this player's cache, and read only where the player put it.
+//! Another port keeps its cache in such files; cmac keeps one file per entry and uses the layout
+//! only to carry a cache: to a new install, a second PC, or over a reinstall. Nothing is fetched
+//! and no pack is shipped: a pack is made here, from this player's cache, and read only where
+//! the player put it.
 //!
 //! Two switches, both off unless set, read once at the start:
 //! - `CMAC_CACHE_PACK_WRITE=<file>`: the cache is written to that file when the game ends

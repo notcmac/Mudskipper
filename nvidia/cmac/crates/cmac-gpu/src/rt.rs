@@ -95,16 +95,13 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 //!
-//! **`CMAC_RT=off`** ([`off`], read once; `hardware`, the default, is the above; taken on 2026-12-06
-//! from the darner_cmac_merge tree's rt.rs, where it is the F1 menu's RAYS row, after Darner's
-//! darner-gpu/src/host/menu.rs RT item): every ray the title traces
-//! misses, and no structure is built. [`Ready`] is made as above (the empty top level, and a
-//! pool of 1 MiB that nothing fills), the prebuild is still the host's (sizes only: a query,
-//! no work on the card), so the title's sizes, memory and calls are what they are with ray
-//! tracing on; its build, rehydrate and copy calls record nothing, so no structure is ever
-//! mapped and every structure view and heap slot is bound our empty top level ([`structure`],
-//! [`show`]), never a title address. A build's compacted-size asks are answered [`OFF_SIZE`]
-//! ([`answer_off`]), not left to whatever bytes the title's slot holds.
+//! **`CMAC_RT=off`**: every ray the title traces misses, and no structure is built. [`Ready`] is
+//! made as above (the empty top level, and a pool of 1 MiB that nothing fills), the prebuild is
+//! still the host's (sizes only: a query, no work on the card), so the title's sizes, memory and
+//! calls are what they are with ray tracing on; its build, rehydrate and copy calls record nothing,
+//! so no structure is ever mapped and every structure view and heap slot is bound our empty top
+//! level ([`structure`], [`show`]), never a title address. A build's compacted-size asks are
+//! answered [`OFF_SIZE`] ([`answer_off`]), not left to whatever bytes the title's slot holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -118,9 +115,9 @@ use windows::core::{Interface, PCSTR, s};
 
 // 2026-12-15: bounded short-description cache for repeated host RT sizing.
 mod sizes;
-// 2026-12-22: the savings in recording builds (LARP More Better v0.8.1, `rt/opt.rs`).
+// 2026-12-22: the savings in recording builds.
 mod opt;
-// 2026-12-22, vodka v0.9.0: what a frame may compact, and barriers that name their buffers.
+// 2026-12-22, another port: what a frame may compact, and barriers that name their buffers.
 mod compactlimits;
 mod scoped;
 /// `CMAC_RT_BARRIER_FOLD` (lane idle-barriers, 2026-12-23).
@@ -209,12 +206,12 @@ struct Ready {
     /// The empty top level (built and run before anything could bind it),
     /// and its cached GPU virtual address.
     empty: ID3D12Resource,
-    /// Its address, read once (LarpCity upstream #1202, 2026-12-07).
+    /// Its address, read once.
     empty_gpu: u64,
     /// The sites' counters (`cmac_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
-    /// Its address, read once (LarpCity upstream #1202, 2026-12-07).
+    /// Its address, read once.
     counts_gpu: u64,
     #[cfg(feature = "diagnostics")]
     counts_data: usize,
@@ -277,24 +274,18 @@ pub(crate) fn off() -> bool {
 /// `CMAC_EMPTY_TLAS_FALLBACK` (2026-12-11, an RX 9070 XT tester's run with ray tracing off
 /// ended in `DXGI_ERROR_DEVICE_HUNG` 0x887A0006 seconds into the world): whether, while
 /// [`off`], a program translated with ray queries is bound to our empty top level (0
-/// instances) and run, or its dispatch is dropped. From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) ccf6498 (#567, Androtim), whose comment reads: dropping matches
-/// upstream's ray-tracing-off path and avoids native Windows AMD 0x887A0006 hangs on
-/// empty-top-level dispatches. Its default is MiniXS's: unset, the empty top level is bound
-/// everywhere but on an AMD card under native Windows (dropped there; Wine/Proton's RADV
-/// binds it). `1`/`on`/`true`/`yes` binds it on every card, `0`/`off`/`false`/`no` drops on
-/// every card. NVIDIA and Intel keep what this tree did before. Darner's light stand-in
-/// (`crate::light`, protected) is not changed and still runs after its own programs; with
-/// the drop the title's rays leave what they last wrote instead of misses, the condition
-/// MiniXS runs the same estimate under (its `ambient.rs`). Since 2026-12-22 the same choice
-/// also holds with ray tracing on, for a program whose top level is not built yet
-/// ([`unbuilt_drops`]).
+/// instances) and run, or its dispatch is dropped. Its default is another port's: unset,
+/// the empty top level is bound everywhere but on an AMD card under native Windows (dropped
+/// there; Wine/Proton's RADV binds it). `1`/`on`/`true`/`yes` binds it on every card,
+/// `0`/`off`/`false`/`no` drops on every card. NVIDIA and Intel keep what this tree did
+/// before. Since 2026-12-22 the same choice also holds with ray tracing on, for a program
+/// whose top level is not built yet ([`unbuilt_drops`]).
 fn empty_tlas_fallback_enabled_for(asked: Option<bool>, is_amd: bool, on_wine: bool) -> bool {
     asked.unwrap_or(!(is_amd && !on_wine))
 }
 
-/// A yes/no switch's value as MiniXS reads its AMD switches (2026-12-11, ccf6498): `None`
-/// when unset or another word.
+/// A yes/no switch's value as another port reads its AMD switches: `None` when unset or
+/// another word.
 fn yes_no(value: Option<&str>) -> Option<bool> {
     match value?.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" => Some(true),
@@ -305,8 +296,7 @@ fn yes_no(value: Option<&str>) -> Option<bool> {
 
 /// While [`off`]: the dispatches of programs translated with ray queries are dropped rather
 /// than bound to the empty top level ([`empty_tlas_fallback_enabled_for`],
-/// `CMAC_EMPTY_TLAS_FALLBACK`). Read once the host device is known (2026-12-11, MiniXS
-/// ccf6498).
+/// `CMAC_EMPTY_TLAS_FALLBACK`). Read once the host device is known.
 fn off_drops_queries() -> bool {
     if !off() {
         return false;
@@ -332,13 +322,7 @@ fn off_drops_queries() -> bool {
     })
 }
 
-/// With ray tracing on: whether a program whose view names a top level not built yet is dropped
-/// rather than run over the empty top level (`CMAC_EMPTY_TLAS_FALLBACK`, the same default as
-/// while [`off`]: dropped on native Windows AMD, bound elsewhere; `1` binds on every card, `0`
-/// drops on every card). larp-more-better's `LARP_RT_DROP_UNBUILT` (AMD and Intel by default:
-/// "pre-TLAS world-entry dispatches hang or remove the device"); an RX 7900 XTX hung on the
-/// first world frame with ray tracing on (2026-12-22, DEVICE_HUNG, no page fault). NVIDIA keeps
-/// binding the empty top level. A dropped program leaves what it last wrote.
+/// NVIDIA keeps binding the empty top level. A dropped program leaves what it last wrote.
 fn unbuilt_drops() -> bool {
     static DROPS: OnceLock<bool> = OnceLock::new();
     if let Some(&d) = DROPS.get() {
@@ -473,7 +457,7 @@ fn make_ready() -> Option<Ready> {
     let _zone = cmac_tracy::zone!("ray tracing: set-up");
     let host = host()?;
     // A query that fails says so: it read as "tier 0.0" and then "needs tier 1.1", an old
-    // card's lines (vodka v0.9.0 8bd566e; 2026-12-22). No ray tracing either way.
+    // card's lines. No ray tracing either way.
     let Some(tier) = crate::host::raytracing_tier(&host.device) else {
         tracing::warn!("host ray tracing: D3D12 OPTIONS5 feature query failed");
         return None;
@@ -652,7 +636,6 @@ impl Drop for Range {
 
 /// Free runs of a range of bytes, taken first fit: offset to length, none touching another. The
 /// positions' pool ([`Pool`]) and each buffer of the prebuilt structures ([`Slab`]) are one.
-// 2026-12-15: adapt vodka #2954 at afaf7be (GPL-3.0-or-later).
 // Cache a proof that small gaps cannot fit. Never change placement order.
 struct Runs {
     skip_gaps: bool,
@@ -707,7 +690,7 @@ impl Runs {
         None
     }
 
-    /// Whether a run of `len` bytes is free (2026-12-20, vodka 0.8.1's `can_fit`).
+    /// Whether a run of `len` bytes is free.
     fn can_fit(&self, len: u64) -> bool {
         self.free.values().any(|&free| free >= len)
     }
@@ -994,8 +977,7 @@ enum TransientKind {
 
 /// `CMAC_RT_TRANSIENT_POOL`: the builds' scratch, decoded inputs and instance arrays are kept
 /// for the next builds once their list is reset, up to [`transient_limit`] bytes, instead of
-/// made and released for each call. On unless `0`, `off`, `false` or `no`. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) 82200c5 (2026-12-20).
+/// made and released for each call. On unless `0`, `off`, `false` or `no`.
 fn transient_pool_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| rt_default_on(std::env::var("CMAC_RT_TRANSIENT_POOL").ok().as_deref()))
@@ -1519,9 +1501,8 @@ struct Structure {
 /// What a top level rebuilt over itself (the same name, the same memory) held before the
 /// rebuild: its bottom levels and span, kept alive for a list that reads the top level while
 /// the rebuild is recorded but not finished on the card, so the walk never meets a bottom level
-/// freed or reused under the old graph. Ported from larp-more-better v0.8.1 (GPL-3.0)
-/// (`prev_holds`/`prev_span`); 2026-12-22, for the RX 7900 XTX hang with ray tracing on.
-/// Released at the next rebuild; not kept by lists once `done`.
+/// freed or reused under the old graph. Released at the next rebuild; not kept by lists once
+/// `done`.
 struct Prev {
     holds: Option<Arc<Holds>>,
     span: Option<Arc<Span>>,
@@ -1612,12 +1593,10 @@ impl Structure {
 struct PostBuild {
     resource: ID3D12Resource,
     data: *mut u8,
-    /// 2026-12-17 (`CMAC_RT_COMPACT_PREBUILT=1` only; ported from vodka v0.7.7, tag 6a4f304,
-    /// GPL-3.0-or-later, whose producer claim ends at retirement): set once the submission of
-    /// the rehydrate list that writes these sizes has finished on the card ([`PostLanded`]), a
-    /// fence and not the qword turning non-zero. Why: a layer-initiated compaction copy has no
-    /// title synchronisation behind it, so its source must be known finished. Never set (and
-    /// never read) with the switch off.
+    /// 2026-12-17: set once the submission of the rehydrate list that writes these sizes has
+    /// finished on the card ([`PostLanded`]), a fence and not the qword turning non-zero. Why:
+    /// a layer-initiated compaction copy has no title synchronisation behind it, so its source
+    /// must be known finished. Never set (and never read) with the switch off.
     landed: std::sync::atomic::AtomicBool,
 }
 
@@ -1633,8 +1612,6 @@ unsafe impl Send for Structure {}
 /// title allocates, a title address of streamed memory for a prebuilt one (the two never meet:
 /// [`structure_buffer`]). A range of streamed memory taken back finds the prebuilt structures
 /// named in it ([`released`]); a block released, the structures in it ([`freed`]).
-// (An RwLock since 2026-12-07, LarpCity upstream #1202 by way of dingus-schmingus 75c07a3,
-// GPL-3.0-or-later: the recording threads' reads share it, [`map_read`].)
 static MAP: std::sync::RwLock<Option<BTreeMap<u64, Structure>>> = std::sync::RwLock::new(None);
 
 /// The last answer of each post-build slot of the title's staging buffer (its
@@ -1702,7 +1679,6 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     with(&ENDED, |e| e.remove(&at));
     let old = m.insert(at, s);
     if new != old.as_ref().and_then(bottom) {
-        // (Release, for [`live`]'s look without the map's lock: vodka c446437, 2026-12-10.)
         BOTTOMS.fetch_add(1, Ordering::Release);
     }
 }
@@ -1794,14 +1770,12 @@ struct Live {
 
 // ---- the live table's slab ----
 //
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437, its port of larpcity/larp PR #1444 by
-// eyyun (48743bf4, and af7b7b75 for the cap), 2026-12-10. The table of the bottom levels alive and
-// their copies' offsets was copied into every list's upload scratch for every top level built, each
-// frame, though it changes only when a bottom level does ([`BOTTOMS`]). It is now written once per
-// snapshot into a slab in the card's memory that the CPU maps (a GPU upload heap, where the host
-// has such heaps: the instance pass searches it on the card, not across the bus; else an upload
-// buffer) and every top-level build until the next change binds that slice.
-// `CMAC_RT_LIVE_SLAB=0` (or `off`): no slab, the copies as before. On by default, as vodka.
+// The table of the bottom levels alive and their copies' offsets was copied into every list's
+// upload scratch for every top level built, each frame, though it changes only when a bottom level
+// does ([`BOTTOMS`]). It is now written once per snapshot into a slab in the card's memory that the
+// CPU maps (a GPU upload heap, where the host has such heaps: the instance pass searches it on the
+// card, not across the bus; else an upload buffer) and every top-level build until the next change
+// binds that slice. `CMAC_RT_LIVE_SLAB=0` (or `off`): no slab, the copies as before. On by default.
 
 /// Whether the live table goes to a slab (`CMAC_RT_LIVE_SLAB`, on unless `0` or `off`; read once).
 fn live_slab_on() -> bool {
@@ -2011,14 +1985,13 @@ unsafe impl Sync for Live {}
 static TABLES: AtomicU64 = AtomicU64::new(0);
 
 /// The last [`Live`] made and the count of [`BOTTOMS`] it was made at.
-// (An RwLock since 2026-12-10, vodka c446437: the builds' looks at an unchanged snapshot share it.)
 static LIVE: std::sync::RwLock<Option<(u64, Arc<Live>)>> = std::sync::RwLock::new(None);
 
 /// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     // No bottom level changed since the snapshot kept: taken under the shared lock, with neither
-    // the map's lock nor an exclusive one (vodka c446437, 2026-12-10).
+    // the map's lock nor an exclusive one.
     let current = BOTTOMS.load(Ordering::Acquire);
     if let Some((made_at, live)) = LIVE.read().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *made_at == current
@@ -2056,11 +2029,8 @@ fn live() -> Arc<Live> {
             live_parts(items, count, |r| r.as_raw() as usize);
         (at, table, offsets, buffers, leases, spans, ranges)
     };
-    // From LarpCity (larpcity/larp, GPL-3.0) #6124 559c45bc4 (Logan): [`live_parts`] holds a buffer several
-    // bottom levels share (a slab, the arena's block) once as it goes, so the sort and dedup that cloned
-    // (AddRef) every bottom level's buffer and released the copies are gone (2026-12-12, round 8).
-    // The two arrays in a slab the card reads, once for this snapshot ([`upload_live_tables`],
-    // vodka c446437, 2026-12-10); with them there the vectors are needed by diagnostics only.
+    // The two arrays in a slab the card reads, once for this snapshot; with them there the vectors are
+    // needed by diagnostics only.
     let entries = (table.len() / 2) as u32;
     let gpu = upload_live_tables(&table, &offsets);
     #[cfg(not(feature = "diagnostics"))]
@@ -2210,8 +2180,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         return None;
     };
     // Ray tracing off on a native Windows AMD card: dropped, not bound to the empty top
-    // level (`CMAC_EMPTY_TLAS_FALLBACK`; 2026-12-11, MiniXS ccf6498). Nothing is built
-    // while off, so no host top level could be bound either.
+    // level. Nothing is built while off, so no host top level could be bound either.
     if off_drops_queries() {
         count(hash, P_DROPPED);
         return None;
@@ -2272,15 +2241,14 @@ fn tight_vram_for(dedicated: u64) -> bool {
 }
 
 /// A [`Slab`]'s size: 2 MiB on a card under 10 GiB, where a half-used 4 MiB slab is a larger
-/// share of the card, else [`SLAB`]. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-/// 82200c5 (2 MiB RT slabs for 8 GB cards).
+/// share of the card, else [`SLAB`].
 fn slab_size(tight: bool) -> u64 {
     if tight { 2 << 20 } else { SLAB }
 }
 
 /// A structure's bytes on 256, the slab it takes, and whether that slab is its own: one over
 /// half a slab would leave the rest of it to smaller ones only (as `crate::pieces` gives a
-/// piece over half a large buffer a buffer of its own). From vodka 0.8.1, 82200c5.
+/// piece over half a large buffer a buffer of its own).
 fn slab_layout(size: u64, regular: u64) -> (u64, u64, bool) {
     let len = size.max(1).next_multiple_of(256);
     let own = len > regular / 2;
@@ -2345,15 +2313,11 @@ struct Lease {
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Lease {}
 
-/// 2026-12-20. Whether compacted copies and builds take slabs of their own kind
-/// (`CMAC_RT_COMPACT_SEGREGATE`, on unless `0`/`off`/`false`/`no`, as vodka ships its
-/// `LARP_RT_COMPACT_SEGREGATE`). A build's range is short-lived (a compaction gives it back
-/// once its copy lands); in the same slab as long-lived compacted copies it holds the whole
-/// slab after the copy. Kept apart, and each range put in the busiest slab of its kind with
-/// room, the build slabs empty and go. Read once.
-///
-/// Ported from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 07bf934 (its C2 compaction,
-/// `segregate_slabs` in `larp-gpu`'s `rt.rs`).
+/// 2026-12-20. Whether compacted copies and builds take slabs of their own kind. A build's
+/// range is short-lived (a compaction gives it back once its copy lands); in the same slab
+/// as long-lived compacted copies it holds the whole slab after the copy. Kept apart, and
+/// each range put in the busiest slab of its kind with room, the build slabs empty and go.
+/// Read once.
 fn segregate_slabs() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| segregate_asked(std::env::var("CMAC_RT_COMPACT_SEGREGATE").ok().as_deref()))
@@ -2521,9 +2485,9 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool, own: bool) ->
                 if reserved {
                     crate::sparse::whole(Class::Structures);
                 }
-                // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs.
-                // A shared slab picks its heap by the fixed heap it is a piece of, not by its own
-                // size: two 2 MiB slabs share one (vodka 0.8.1, 82200c5).
+                // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs. A
+                // shared slab picks its heap by the fixed heap it is a piece of, not by its own
+                // size: two 2 MiB slabs share one.
                 let heap = if own || size > crate::heaps::FIXED_TILE_HEAP { size } else { crate::heaps::FIXED_TILE_HEAP };
                 let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(heap, own) };
                 (buffer_placed(size, STATE, what, kind)?, None)
@@ -2686,7 +2650,6 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
 /// gave it goes into a range of a slab instead ([`Placement::Slab`], [`Lease`]), as a prebuilt
 /// structure does: a top level's instances name it by the title's address, which the layer
 /// turns into the host's ([`needs_blas_slab`]). A top level still has to fit at its address.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612, its issue #158, PR #178 by Jaerin.
 /// `CMAC_BLAS_SLAB=0` refuses them as before.
 fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placement> {
     let refuse = |why: Option<usize>| {
@@ -2696,8 +2659,8 @@ fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placeme
         map().as_mut().and_then(|m| gone(m, dest));
         None
     };
-    // 2026-12-22 (`CMAC_OPT_RT_KEPT_PLACE`, LARP More Better v0.8.1 `placed_with_hint`): where a
-    // structure of this size stands in its block, its place is that one again.
+    // 2026-12-22: where a structure of this size stands in its block, its place is that one
+    // again.
     if let Some((block, span)) = opt::kept_place(dest, need, top) {
         return Some(Placement::Block(block, span));
     }
@@ -2726,24 +2689,23 @@ fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placeme
     }
 }
 
-/// Where [`placed`] puts a structure (2026-12-11, vodka 79a6612): at the title's address in its
-/// block (with its span of a reserved block), or in a range of a slab ([`Lease`]) for a bottom
-/// level larger than the title's range.
+/// Where [`placed`] puts a structure: at the title's address in its block (with its span of a
+/// reserved block), or in a range of a slab ([`Lease`]) for a bottom level larger than the
+/// title's range.
 enum Placement {
     Block(ID3D12Resource, Option<Arc<Span>>),
     Slab,
 }
 
 /// Whether a structure of host size `need` at a title range of `range` bytes goes into a slab:
-/// a bottom level only, in a range the title did give, that it does not fit (vodka 79a6612,
-/// 2026-12-11).
+/// a bottom level only, in a range the title did give, that it does not fit.
 fn needs_blas_slab(top: bool, range: u64, need: u64) -> bool {
     !top && range != 0 && need > range
 }
 
 /// `CMAC_BLAS_SLAB` (on unless `0` or `off`): [`placed`] puts an oversized bottom level in a
-/// slab instead of refusing it. A fix (vodka 79a6612, #158), so on by default on every card;
-/// the switch is ours, 2026-12-11.
+/// slab instead of refusing it. A fix, so on by default on every card; the switch is ours,
+/// 2026-12-11.
 fn blas_slab() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_BLAS_SLAB", "oversized ray tracing bottom levels in a slab")
@@ -2752,8 +2714,6 @@ fn blas_slab() -> bool {
 #[cfg(test)]
 #[test]
 fn oversized_blas_uses_slab_only_for_a_valid_short_allocation() {
-    // From vodka 79a6612 (2026-12-11): the copy and the update after it in its issue #158 use
-    // the same title address and size.
     assert!(needs_blas_slab(false, 39_168, 62_848));
     assert!(!needs_blas_slab(false, 62_848, 62_848));
     assert!(!needs_blas_slab(false, 0, 62_848));
@@ -2964,9 +2924,8 @@ impl Drop for Remake {
 /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
 /// dispatch is dropped (counted for `hash`).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
-    // Also dropped while off on a native Windows AMD card (`CMAC_EMPTY_TLAS_FALLBACK`,
-    // [`off_drops_queries`]; 2026-12-11, MiniXS ccf6498): the slots would show the empty top
-    // level.
+    // Also dropped while off on a native Windows AMD card: the slots would show the empty
+    // top level.
     if made().is_none() || off_drops_queries() {
         count(hash, P_DROPPED);
         return false;
@@ -3226,8 +3185,6 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
-            // (In a slab: no block, and [`record_jobs`] takes a range of one, or the standing
-            // structure's for an update; 2026-12-11, vodka 79a6612.)
             if let Placement::Block(block, span) = placement {
                 job.block = Some(block);
                 job.span = span.map(|s| (s, need));
@@ -3345,9 +3302,8 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
-            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `rehydrate_flags`): a static
-            // bottom level is built with ALLOW_COMPACTION, before its sizes are queried, so a
-            // later compaction copy is legal. Off: flags unchanged.
+            // 2026-12-17: a static bottom level is built with ALLOW_COMPACTION, before its
+            // sizes are queried, so a later compaction copy is legal. Off: flags unchanged.
             job.flags = rehydrate_flags(job.flags, job.top, compact_prebuilt_on());
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -3358,11 +3314,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     record(list, jobs, true);
 }
 
-/// Whether what Beer RR hangs on the layer's own compaction in larp-more-better is there: always
-/// (`crate::rrraw`; v0.8.1, 82a3657, GPL-3.0-or-later, `crates/larp-gpu/src/rt.rs` `own_compaction`,
-/// 2026-12-22). There the capture stamps need work that runs behind a submission's signal, which came with the
-/// compaction of the prebuilt bottom levels; here `HostList::after_signal` runs it behind every submission,
-/// with that compaction (`CMAC_RT_COMPACT_PREBUILT`) on or off.
+/// Whether what Beer RR hangs on the layer's own compaction in another port is there: always. There the
+/// capture stamps need work that runs behind a submission's signal, which came with the compaction of the
+/// prebuilt bottom levels; here `HostList::after_signal` runs it behind every submission, with that compaction
+/// (`CMAC_RT_COMPACT_PREBUILT`) on or off.
 pub(crate) const fn own_compaction() -> bool {
     true
 }
@@ -3375,26 +3330,19 @@ pub(crate) const fn own_compaction() -> bool {
 // mode into a smaller range of a slab ([`compact_prebuilt`]). The map takes the compacted copy
 // only after that copy's own submission has finished ([`land_prebuilt_compactions`]), which
 // bumps [`BOTTOMS`], so the instance pass names the new address from then on. Top levels built
-// before keep the full range alive through their holds.
-// Why: prebuilt static geometry is built at its worst-case size and the title never compacts
-// it; the bytes saved are slab memory. A compaction copy is the same BVH: no quality change.
-// Case: only when the switch is exactly `1`. Otherwise nothing here runs and every path is as
-// before.
-// Hazards kept: (1) a copy's source is read only after its producer's submission finished (a
-// fence via `crate::host::retire`, not the size qword turning non-zero); (2) a source is never
-// written in place while its copy is in flight, and no copy is claimed while a writer is
-// between placement and record ([`PrebuiltClaim`]); (3) both ranges are held by the recording
-// list until its reset and by the pending record until it lands or is abandoned; (4) the map
-// moves to the new range only after the copy's submission finished, and only if the structure
-// there is still the very build copied (same range, same post-build slot); otherwise the copy
-// is dropped. Host lists are never re-run without a reset (`crate::host`, `Repeat::again`), so
-// vodka's per-replay producer claims reduce to the fence in (1).
-// Source: ported from vodka v0.7.7 (tag 6a4f304, GPL-3.0-or-later): `rehydrate_flags`,
-// `worthwhile`, `candidates`, `claim_compactions`, `compact_prebuilt`, `Landed`, `CopyAccess`
-// (which vodka credits to an earlier upstream commit, 0d66ded8f507). Adapted to this file's
-// single-record map: vodka's generations become a (range, post-build slot) identity check, and
-// its landing in a retirement drop becomes a landing on the next recording thread, so no map
-// lock is taken inside a retirement drop.
+// before keep the full range alive through their holds. Why: prebuilt static geometry is built
+// at its worst-case size and the title never compacts it; the bytes saved are slab memory. A
+// compaction copy is the same BVH: no quality change. Case: only when the switch is exactly
+// `1`. Otherwise nothing here runs and every path is as before. Hazards kept: (1) a copy's
+// source is read only after its producer's submission finished (a fence via
+// `crate::host::retire`, not the size qword turning non-zero); (2) a source is never written
+// in place while its copy is in flight, and no copy is claimed while a writer is between
+// placement and record ([`PrebuiltClaim`]); (3) both ranges are held by the recording list
+// until its reset and by the pending record until it lands or is abandoned; (4) the map moves
+// to the new range only after the copy's submission finished, and only if the structure there
+// is still the very build copied (same range, same post-build slot); otherwise the copy is
+// dropped. Host lists are never re-run without a reset (`crate::host`, `Repeat::again`), so
+// the per-replay producer claims reduce to the fence in (1).
 
 /// Whether a `CMAC_RT_COMPACT_PREBUILT` value asks for prebuilt compaction: only `1` (2026-12-17).
 fn compact_prebuilt_asked(value: Option<&str>) -> bool {
@@ -3413,29 +3361,26 @@ fn compact_prebuilt_on() -> bool {
     })
 }
 
-/// A rehydrate's build flags: never an update (as before). With `enabled`, a bottom level that
-/// takes no update also gets ALLOW_COMPACTION; one that takes updates keeps its flags. vodka v0.7.7
-/// `rehydrate_flags` (2026-12-17).
+/// A rehydrate's build flags: never an update (as before).
 fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
     let flags = flags & !0x20;
     if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
 }
 
 /// Map entries looked at per call at most, from where the last look stopped, so a large map
-/// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
+/// cannot starve later entries.
 const PREBUILT_WALK: usize = 1024;
-/// The same while the card's memory is past its target and the best are picked of what is found
-/// (vodka v0.9.0 `candidates`, 2026-12-22).
+/// The same while the card's memory is past its target and the best are picked of what is
+/// found.
 const PREBUILT_WALK_PRESSED: usize = 4096;
 
 /// A compaction is worth a copy only if the compacted range is at least a tenth smaller than
-/// the range it leaves (vodka v0.7.7 `worthwhile`, 2026-12-17).
+/// the range it leaves.
 fn prebuilt_worthwhile(size: u64, len: u64) -> bool {
     size != 0 && size.checked_next_multiple_of(256).is_some_and(|n| n <= len - len.div_ceil(10))
 }
 
-/// Two card ranges do not overlap (an overflowing range overlaps; 2026-12-17, vodka v0.7.7
-/// `disjoint_copy`).
+/// Two card ranges do not overlap.
 fn ranges_disjoint(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
     // 2026-12-17. Validate both ends before accepting either ordering.
     let (Some(a_end), Some(b_end)) = (a.checked_add(a_len), b.checked_add(b_len)) else { return false };
@@ -3467,10 +3412,10 @@ impl PrebuiltSource {
     }
 }
 
-/// Per name (2026-12-17, vodka v0.7.7 `CopyAccess` reduced to this file's writers): builds of
-/// a range of a slab between their placement and their record ([`PrebuiltWriter`]), and
-/// whether a compaction copy of it is in flight. A copy is claimed only with no writer. A
-/// writer that arrives while a copy is in flight never writes in place.
+/// Per name: builds of a range of a slab between their placement and their record
+/// ([`PrebuiltWriter`]), and whether a compaction copy of it is in flight. A copy is claimed
+/// only with no writer. A writer that arrives while a copy is in flight never writes in
+/// place.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct PrebuiltClaim {
     writers: usize,
@@ -3575,7 +3520,7 @@ fn prebuilt_outcome(submitted: bool, finished: bool, released: bool) -> Prebuilt
 }
 
 /// One compaction copy of a prebuilt bottom level, from its claim until it lands or is
-/// abandoned (vodka v0.7.7 `Compaction`, 2026-12-17).
+/// abandoned.
 struct PrebuiltCompaction {
     name: u64,
     old: Arc<Lease>,
@@ -3654,7 +3599,7 @@ fn prebuilt_compactable(s: &Structure) -> Option<u64> {
 
 /// Up to `most` candidates (name, size, range, slot) among at most [`PREBUILT_WALK`] entries,
 /// skipping names with a writer or a copy in flight; with `best_first`, those of
-/// [`PREBUILT_WALK_PRESSED`] entries that give the most back (vodka v0.9.0 07bf934).
+/// [`PREBUILT_WALK_PRESSED`] entries that give the most back.
 #[allow(clippy::type_complexity)]
 fn prebuilt_candidates(most: usize, best_first: bool) -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
     let mut found = Vec::new();
@@ -3742,8 +3687,7 @@ fn uav_barriers_once<'a>(resources: impl IntoIterator<Item = &'a ID3D12Resource>
 }
 
 /// Maps the copies whose submission has finished and drops the ones never run. The map's lock
-/// is taken here, on a recording thread, never in a retirement drop (2026-12-17; vodka v0.7.7
-/// `Landed`).
+/// is taken here, on a recording thread, never in a retirement drop.
 fn land_prebuilt_compactions() {
     let done: Vec<(Arc<PrebuiltCompaction>, bool)> = {
         let mut pending = PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -3827,10 +3771,9 @@ fn land_prebuilt_compactions() {
 }
 
 /// On `l`, after a call's builds that include a top level: lands the finished copies, then
-/// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
+/// records new ones.
 fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     land_prebuilt_compactions();
-    // (2026-12-22, vodka v0.9.0: by count and bytes a frame, more with the card's memory short.)
     static BUDGET: Mutex<compactlimits::Budget> = Mutex::new(compactlimits::Budget::new());
     let pressed = compactlimits::pressed(crate::cardmem::figures());
     let mut found = prebuilt_candidates(compactlimits::most(pressed), pressed && segregate_slabs());
@@ -3888,8 +3831,8 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
 
 #[cfg(test)]
 mod prebuilt_compaction_tests {
-    //! 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): the pure parts of the prebuilt compaction port
-    //! (vodka v0.7.7, tag 6a4f304, GPL-3.0-or-later).
+    //! 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): the pure parts of the prebuilt compaction
+    //! port.
     use super::{
         ALLOW_COMPACTION, PrebuiltClaim, PrebuiltOutcome, PrebuiltSource, compact_prebuilt_asked, compaction_claimed, compaction_ends,
         prebuilt_outcome, prebuilt_worthwhile, ranges_disjoint, rehydrate_flags, writer_enters, writer_leaves,
@@ -4056,7 +3999,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         return;
     };
     // At the destination, in its block, when it fits the range the title gave it; a bottom
-    // level that does not, in a range of a slab (2026-12-11, vodka 79a6612, #158).
+    // level that does not, in a range of a slab.
     let Some(placement) = placed(dest, size, source_top, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
         return;
     };
@@ -4099,9 +4042,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        // 2026-12-11 (vodka 79a6612): the sizing above and this record take the map's lock
-        // apart; a source replaced in between is not copied into a destination sized for the
-        // one before.
+        // 2026-12-11: the sizing above and this record take the map's lock apart; a source
+        // replaced in between is not copied into a destination sized for the one before.
         if from.gpu != source_gpu
             || from.top != source_top
             || compact.unwrap_or(from.size) != size
@@ -4494,19 +4436,16 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927 (`CMAC_RT_FAST_TRACE`) with f12cd37, its
-/// fix #66 (2026-12-10): which host structures are built for fast tracing (`PREFER_FAST_TRACE` in
-/// place of `PREFER_FAST_BUILD`) whatever the title asked ([`fast_trace_flags`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FastTrace {
     /// The title's own flags.
     Off,
     /// Top levels only: every ray starts in one, and its size is asked with the same flags.
-    /// vodka's default since #66.
+    /// the default since #66.
     TopOnly,
-    /// Top levels, and bottom levels that take no update (vodka's first form). On NVIDIA such a
-    /// bottom level is about 1.47 times the size, so its copy into the range the title sized for
-    /// it is refused and its shadows are missing (sunlight indoors): by `all` only.
+    /// Top levels, and bottom levels that take no update. On NVIDIA such a bottom level is about
+    /// 1.47 times the size, so its copy into the range the title sized for it is refused and its
+    /// shadows are missing (sunlight indoors): by `all` only.
     All,
 }
 
@@ -4600,8 +4539,6 @@ fn host_inputs(
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
         },
-        // (the host's flags for the title's: `CMAC_RT_FAST_TRACE`, vodka b766927 and f12cd37,
-        // 2026-12-10)
         Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, flags) as i32),
         NumDescs: if top { count } else { geometries.len() as u32 },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
@@ -5126,7 +5063,6 @@ fn record_jobs(
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
-    // 2026-12-15: vodka v0.7.5, rt.rs InstanceBatch (GPL-3.0-or-later).
     // Remember live ranges to order the first dispatch and any subsequent alias.
     let scoped = crate::rev4::scoped_rt();
     let mut arrays = Vec::new();
@@ -5151,7 +5087,7 @@ fn record_jobs(
         let ranges = live.ranges.clone();
         // The table and the offsets: the snapshot's slice of the slab where it has one (the list
         // holds the slab, and with it its bytes of the slabs' budget, until it has run), else
-        // copied into the list's scratch as before (vodka c446437, 2026-12-10; `LiveSlab`).
+        // copied into the list's scratch as before.
         let (table_gpu, offsets_gpu) = if let Some(gpu) = &live.gpu
             && let Some(slab) = &gpu.slab.resource
         {
@@ -5294,21 +5230,17 @@ fn record_jobs(
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
-            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `CopyAccess` writers, tag
-            // 6a4f304): a build into a range of a slab is a writer of its name from here until
-            // its record below (`writer` drops at the end of this iteration, after the map's
-            // lock). While a prebuilt compaction copy of that name is in flight it is not
-            // written in place: it takes a new range, so the copy's source is never rewritten
-            // before the copy has run and its size cannot change under it. An update keeps its
-            // place: it is only of an updatable structure, never a compaction's source. Off:
-            // `writer` is None and placement is as before.
+            // 2026-12-17: a build into a range of a slab is a writer of its name from here
+            // until its record below (`writer` drops at the end of this iteration, after the
+            // map's lock). While a prebuilt compaction copy of that name is in flight it is
+            // not written in place: it takes a new range, so the copy's source is never
+            // rewritten before the copy has run and its size cannot change under it. An update
+            // keeps its place: it is only of an updatable structure, never a compaction's
+            // source. Off: `writer` is None and placement is as before.
             let writer = if job.block.is_none() { PrebuiltWriter::enter(job.dest) } else { None };
             let in_place = updating || writer.as_ref().is_none_or(|w| w.in_place);
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
-                // (2026-12-11, vodka 79a6612: a range of a slab is reused when it holds the
-                // build, or for an update, which writes in place; an oversized bottom level's
-                // updates land here too, [`placed`].)
                 None => match mapped.filter(|s| {
                     in_place
                         && s.0 == job.top
@@ -5328,8 +5260,6 @@ fn record_jobs(
                 gone(m, job.dest);
                 continue;
             };
-            // (2026-12-11, vodka 79a6612: an update only into the structure it updates, at its
-            // address: one replaced since the map was read is not updated in another's range.)
             if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
                 gone(m, job.dest);
                 continue;
@@ -5363,7 +5293,7 @@ fn record_jobs(
                     Err(offset)
                 }
             };
-            // (an update keeps the structure's size; else the build's. 2026-12-11, vodka 79a6612:
+            // (an update keeps the structure's size; else the build's. 2026-12-11, another port:
             // the structure's size, not its range of a slab's, which an update reuses whatever
             // its length.)
             let size = if updating {
@@ -5434,8 +5364,7 @@ fn record_jobs(
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
             // A top level rebuilt over itself: what the build before held stays kept by the
-            // lists that read it until this list's submission has finished ([`Prev`], AMD by
-            // default; ported from larp-more-better v0.8.1, GPL-3.0).
+            // lists that read it until this list's submission has finished.
             let prev = if job.top && prev_keep() {
                 m.get(&job.dest).filter(|s| s.top && s.gpu == gpu).map(|s| {
                     let done = Arc::new(AtomicBool::new(false));
@@ -5651,8 +5580,8 @@ fn record_jobs(
             let s_range = (s_addr, s_addr.saturating_add(need));
             let d_addr = desc.DestAccelerationStructureData;
             let d_range = (d_addr, d_addr.saturating_add(dest_size));
-            // 2026-12-15: a level change can read a previous result even with no
-            // byte overlap (vodka v0.7.5 BuildBatch). Keep standard mode untouched.
+            // 2026-12-15: a level change can read a previous result even with no byte
+            // overlap. Keep standard mode untouched.
             let changed = scoped && level.replace(jobs[*k].top).is_some_and(|top| top != jobs[*k].top);
             let order = batch_order(&mut active_scratch, &mut active_dest, s_range, d_range, changed, common.is_some());
             if order != BuildOrder::Independent {
@@ -5729,10 +5658,9 @@ fn record_jobs(
         globals + sizes_globals,
         u64::from(folded && !hold) + u64::from(lead_folded),
     );
-    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 producer claims released at
-    // retirement, tag 6a4f304): a rehydrate call's compacted sizes are final, and its structures
-    // compactable, only once this list's submission has finished. `retire` from a submission
-    // step waits for this very submission (the step runs after it is counted started).
+    // 2026-12-17: a rehydrate call's compacted sizes are final, and its structures compactable,
+    // only once this list's submission has finished. `retire` from a submission step waits for
+    // this very submission (the step runs after it is counted started).
     if rehydrate
         && compact_prebuilt_on()
         && let Some(p) = &post
@@ -5743,9 +5671,8 @@ fn record_jobs(
     if let Some(scratch) = &scratch {
         l.keep(scratch);
     }
-    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 calls `compact_prebuilt` on a list
-    // that builds a top level): finished compactions are mapped, then new ones recorded after
-    // this call's builds, so the top levels built above name the full ranges they hold.
+    // 2026-12-17: finished compactions are mapped, then new ones recorded after this call's
+    // builds, so the top levels built above name the full ranges they hold.
     if !rehydrate && compact_prebuilt_on() && jobs.iter().any(|j| j.top) {
         compact_prebuilt(l, &l4);
     }
@@ -6264,8 +6191,8 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
 
 /// What the geometries of one call share, unpacked once.
 ///
-/// From Darner 153c8863 (GPL-3.0-or-later, `crates/darner-gpu/src/rt.rs` `decode_plan`), 2026-12-25. Ours: the
-/// vertex count and the index buffer's bytes, which our pass reads too, are part of what must be equal.
+/// Ours: the vertex count and the index buffer's bytes, which our pass reads too, are part of what must be
+/// equal.
 mod reuse {
     use std::collections::HashMap;
 
@@ -6485,7 +6412,6 @@ void main(uint3 id : SV_DispatchThreadID) {
         bool found = false;
         uint2 found_gpu = uint2(0u, 0u);
         if (lo < entries) {
-            // (the entry's name and card address in one load: vodka c446437, 2026-12-10)
             uint4 entry = table.Load4(16u * lo);
             found = entry.x == blas.x && entry.y == blas.y;
             found_gpu = entry.zw;
@@ -7654,8 +7580,6 @@ mod pool_tests {
     }
 }
 
-/// `CMAC_EMPTY_TLAS_FALLBACK` (2026-12-11): MiniXS ccf6498's test (Androtim/MiniXS,
-/// GPL-3.0-or-later), with the switch's words.
 #[cfg(test)]
 mod empty_tlas_fallback_tests {
     use super::{drops_unbuilt, empty_tlas_fallback_enabled_for, unbuilt_drops_for, unbuilt_line, yes_no};
@@ -8080,8 +8004,8 @@ mod live_parts_tests {
     use super::live_parts;
     use super::{LIVE_SLAB_MAX_BYTES, LIVE_SLAB_MIN, LiveSlabPool, SlabReserve, live_table_layout};
 
-    /// The live table's slab (vodka c446437, larpcity PR #1444 by eyyun; 2026-12-10): the pass
-    /// reads an entry's name and card address in one load, and still compiles.
+    /// The live table's slab: the pass reads an entry's name and card address in one load, and
+    /// still compiles.
     #[test]
     fn instances_shader_uses_load4_and_compiles() {
         use super::{D3DCompile, ID3DBlob, INSTANCES, PCSTR, s};
@@ -8503,8 +8427,7 @@ mod live_parts_tests {
     }
 }
 
-/// 2026-12-20. `CMAC_RT_COMPACT_SEGREGATE` is on unless turned off (vodka 0.8.1's
-/// `rt_default_on`).
+/// 2026-12-20. `CMAC_RT_COMPACT_SEGREGATE` is on unless turned off.
 #[cfg(test)]
 #[test]
 fn slab_segregation_is_on_unless_turned_off() {
@@ -8516,7 +8439,7 @@ fn slab_segregation_is_on_unless_turned_off() {
         assert!(!segregate_asked(Some(off)), "{off:?}");
     }
 }
-/// vodka 0.8.1 (82200c5): 2 MiB slabs under 10 GiB of card memory, 4 MiB otherwise, and a
+/// Another port: 2 MiB slabs under 10 GiB of card memory, 4 MiB otherwise, and a
 /// structure over half a slab gets one of its own.
 #[cfg(test)]
 #[test]

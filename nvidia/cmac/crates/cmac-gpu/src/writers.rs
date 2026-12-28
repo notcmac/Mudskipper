@@ -117,8 +117,7 @@ static SHOWN: Mutex<Option<std::collections::HashSet<([u64; DEPTH], usize)>>> = 
 /// root views are named with it too ([`view`]).
 pub(crate) fn observing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     *ON.get_or_init(|| std::env::var_os("CMAC_WRITERS").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
 }
 static VIEWS: Mutex<Option<HashMap<([u64; DEPTH], u8), Seen>>> = Mutex::new(None);

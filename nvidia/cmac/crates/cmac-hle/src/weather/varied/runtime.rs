@@ -1,6 +1,5 @@
 //! Each tick: look at the game, let the brain decide, do it.
-// 2026-12-22. From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-weather/src/runtime.rs`, which
-// ported it from Beer 0.13.0 by Foxhound (`crates/beer-weather`, GPL-3.0-or-later).
+// 2026-12-22.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

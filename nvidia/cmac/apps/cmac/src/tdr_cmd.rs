@@ -15,8 +15,6 @@
 //! - `cmac tdr --reset` deletes both values, back to Windows' defaults.
 //!
 //! Windows reads them at boot: a change takes effect after a restart.
-//!
-//! From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the cmac tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
 
 use cmac_gpu::tdr::{self, DEFAULT_DDI_DELAY};
 

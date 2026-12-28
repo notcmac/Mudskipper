@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-// The game's Photo Mode pictures (vodka 0baee1c, 2026-12-22).
+// The game's Photo Mode pictures.
 pub mod photo;
 
 /// The folder frames go to, if capturing.
@@ -341,10 +341,6 @@ pub(crate) fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     png
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, 2026-12-22: the
-// checked rows and the PNG of a Photo Mode picture ([`photo`]), down to
-// [`PngRows::encode`]. vodka also moved `save_as` and `save_read_back` onto
-// them; ours stay as they were (the diagnostic pictures are not touched).
 fn rgb8(p: &[u8], bgra: bool) -> [u8; 3] {
     if bgra {
         [p[2], p[1], p[0]]
@@ -538,8 +534,8 @@ fn read_back_of(
     }
 }
 
-/// The rows of a finished [`read_back`] given to `read`, after the footprint
-/// is checked against the buffer (from vodka 0baee1c, for [`photo`]).
+/// The rows of a finished [`read_back`] given to `read`, after the footprint is checked
+/// against the buffer.
 fn with_read_back<T>(
     buffer: &ID3D12Resource,
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,

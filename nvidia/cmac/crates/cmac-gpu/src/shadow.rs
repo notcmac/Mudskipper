@@ -33,14 +33,11 @@
 //!   had not received from bytes the card wrote.
 //!
 //! The table of title buffers' lock, and the lock of the uploads waiting
-//! ([`first_sends`]), protect what they hold; a host call that makes memory
-//! is made with no such lock held, since the frame's threads wait for
-//! them, and its result is stored under the lock with the entry looked up
-//! again ([`lookup`], [`owned_upload`], `crate::staging`). The bytes of a
-//! close go into their piece with no lock of these held either: the upload
-//! is queued first and a submission waits for the closes it takes
-//! ([`close_off_lock`], [`Writers`]; from vodka v0.9.0, skuza-oss/vodka,
-//! GPL-3.0-or-later, c54de2c, 2026-12-22).
+//! ([`first_sends`]), protect what they hold; a host call that makes memory is made with
+//! no such lock held, since the frame's threads wait for them, and its result is stored
+//! under the lock with the entry looked up again ([`lookup`], [`owned_upload`],
+//! `crate::staging`). The bytes of a close go into their piece with no lock of these held
+//! either: the upload is queued first and a submission waits for the closes it takes.
 //!
 //! shortcut: only the ranges draws are known to read are brought up to
 //! date (vertex and index buffer views, constant buffers in tables, root
@@ -56,15 +53,12 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, MiniXS #482 (Androtim/MiniXS e7a8ae4), from
-// CaullenOmdahl/Boxon (2026-12-10): the chunk marks a refresh passes over cold memory by
-// (`CMAC_COLD_SKIP`), kept by the striped write watch's journals (`CMAC_WATCH_STRIPED=1`).
 pub(crate) mod cold_skip;
-// The card's copies the trimmer by age lets go (LARP More Better v0.8.1, 2026-12-22).
+// The card's copies the trimmer by age lets go.
 pub(crate) mod trim;
-/// Buffer objects written in place on the card (`CMAC_OBJECT_DIRECT`; vodka v0.9.0, 2026-12-22).
+/// Buffer objects written in place on the card.
 pub(crate) mod objdirect;
-/// Closes that send nothing because nothing changed (`CMAC_UNLOCK_SKIP_UNCHANGED`; vodka v0.9.0, 2026-12-22).
+/// Closes that send nothing because nothing changed.
 mod unchanged;
 /// Closes that send only what changed (`CMAC_OBJECT_SAME`; ours, 2026-12-25).
 mod closesame;
@@ -87,16 +81,15 @@ pub(crate) struct Shadow {
     /// Per page of title memory from `start`'s on: the write-watch asking
     /// after which it was last copied (0: never).
     copied: Mutex<Vec<u64>>,
-    /// With the striped write watch (`CMAC_WATCH_STRIPED=1`; vodka 7bb2154, MiniXS #482,
-    /// 2026-12-10), per 2 MiB chunk (`cold_skip::CHUNK_PAGES`) from `start`: the journal
-    /// mark seen when a walk last left every page of the chunk fresh. Empty until then.
+    /// With the striped write watch, per 2 MiB chunk (`cold_skip::CHUNK_PAGES`) from
+    /// `start`: the journal mark seen when a walk last left every page of the chunk
+    /// fresh. Empty until then.
     verified: Mutex<Vec<u64>>,
     /// With the striped write watch: spans `(from, to)` a refresh left clean, each with
     /// whether it is guarded view memory, the asking it was left at, and the hash of its
     /// blocks' epochs then (`crate::watch::region_epoch`), for a refresh that finds
     /// nothing moved to pass over the span without walking `copied`.
-    // 2026-12-20. Hashed without SipHash: nothing walks it in hash order (vodka 0.8.1,
-    // skuza-oss/vodka, GPL-3.0-or-later, b867175, Finesse9x's skuza-oss/vodka#4270).
+    // 2026-12-20. Hashed without SipHash: nothing walks it in hash order.
     clean_spans: Mutex<crate::host::FastMap<(usize, usize), (bool, u64, u64)>>,
     /// Whether the memory is write-watched: unknown, yes, no; with the striped write
     /// watch also 3, guarded view memory ([`WATCHED_GUARDED`]).
@@ -175,10 +168,9 @@ pub(crate) struct Shadow {
     /// `len` to the buffer's 64 KiB) have gone out with an upload
     /// ([`OwnedSend::tail`]), the first one.
     tail_zeroed: AtomicBool,
-    /// Of an uploaded copy or a taken buffer's: held by a close from the cut
-    /// of its upload until its bytes are in the piece, so that closes of one
-    /// copy read one after the other ([`close_off_lock`]; vodka v0.9.0,
-    /// skuza-oss/vodka, GPL-3.0-or-later, c54de2c, 2026-12-22).
+    /// Of an uploaded copy or a taken buffer's: held by a close from the cut of its
+    /// upload until its bytes are in the piece, so that closes of one copy read one after
+    /// the other.
     closing: Mutex<()>,
     /// Of an uploaded copy in card memory the CPU maps: written in place
     /// ([`objdirect`]).
@@ -200,21 +192,17 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
-    /// Of a small mirrored copy whose buffer is a ready piece of the standing
-    /// slabs of PC memory (`crate::copyslab`, `CMAC_COPY_SLABS`): the piece,
-    /// which goes back to the slabs when the copy is dropped (LARP More
-    /// Better v0.8.1, GPL-3.0-or-later, 82a3657, its `slab`; 2026-12-22).
+    /// Of a small mirrored copy whose buffer is a ready piece of the standing slabs of PC
+    /// memory (`crate::copyslab`, `CMAC_COPY_SLABS`): the piece, which goes back to the
+    /// slabs when the copy is dropped.
     copy_slab: Option<crate::copyslab::Slab>,
     /// The GPU address of `buffer`'s start: `gpu` but for a copy that is
     /// a slice of a packed slab (`crate::directslab`), which begins further in.
     buffer_gpu: u64,
-    /// Of a copy that is a slice of a packed slab: the slice's bytes and its
-    /// hold (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5;
-    /// `CMAC_FED_DIRECT`, 2026-12-20).
+    /// Of a copy that is a slice of a packed slab: the slice's bytes and its hold.
     direct_slab: Option<(u64, Arc<crate::directslab::DirectLease>)>,
     /// Whether it fell back to the PC's memory for want of room on the card, and when it was
-    /// last bound read-only: for the placement mover (`crate::cardmem::placeline`, vodka
-    /// 64253c8, 2026-12-10).
+    /// last bound read-only: for the placement mover.
     pub(crate) place: crate::cardmem::placeline::Mark,
 }
 
@@ -355,7 +343,6 @@ fn card_memory() -> u64 {
 /// The most bytes of copies on a card of `card` bytes of its own memory, if that is a small one: 256 MB up to
 /// 6.5 GB, 512 MB up to 8.5 GB. At 1 GB the copies took some 780 MB for good while the world was first loaded,
 /// which such a card has no room for beside the textures and the geometry; the others stay in the PC's memory.
-/// From Darner 5353ce58 (GPL-3.0-or-later), 2026-12-25.
 fn small_card_most(card: u64) -> Option<u64> {
     match card >> 20 {
         0 => None,
@@ -439,11 +426,10 @@ static CARD_ANY_DIRTY: AtomicBool = AtomicBool::new(false);
 static CARD_ACTIVE_SENT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// Reusable list ([`Scratch`]) for `crate::watch::writes_into` so refreshes
-    /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check;
-    /// taken out of its place, not borrowed there, so a use inside another
-    /// finds it empty and works on its own (vodka 0.8.1, skuza-oss/vodka,
-    /// GPL-3.0-or-later, b867175; 2026-12-20, from a `RefCell`).
+    /// Reusable list ([`Scratch`]) for `crate::watch::writes_into` so refreshes do not
+    /// allocate/free a fresh `Vec<(usize, u64)>` on every range check; taken out of its
+    /// place, not borrowed there, so a use inside another finds it empty and works on its
+    /// own.
     static WATCH_SCRATCH: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
     /// Reusable lists ([`Scratch`]) for the writes a refresh's asking finds
     /// and for its chunk marks (`CMAC_COLD_SKIP`).
@@ -454,10 +440,7 @@ thread_local! {
 /// Pages of an asking with their last writes, or marks of 2 MiB chunks.
 type Noted = Vec<(usize, u64)>;
 
-/// Whether refreshes reuse this thread's lists for the writes and marks an
-/// asking finds (`CMAC_REFRESH_SCRATCH`, on unless `0`): vodka 0.8.0,
-/// skuza-oss/vodka#4270 by @Finesse9x. Off: a fresh list each asking, as
-/// before.
+/// Off: a fresh list each asking, as before.
 fn refresh_scratch() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -468,11 +451,10 @@ fn refresh_scratch() -> bool {
     })
 }
 
-/// One of this thread's reusable lists, empty when taken (vodka 0.8.0,
-/// skuza-oss/vodka#4270). It is taken out of its place and not borrowed
-/// there: a use inside another use finds the place empty and works on a list
-/// of its own. It goes back emptied, on an unwind too, and without its memory
-/// past `crate::host::KEEP_BYTES`, so one large range is not held for good.
+/// One of this thread's reusable lists, empty when taken. It is taken out of its place
+/// and not borrowed there: a use inside another use finds the place empty and works on a
+/// list of its own. It goes back emptied, on an unwind too, and without its memory past
+/// `crate::host::KEEP_BYTES`, so one large range is not held for good.
 struct Scratch {
     list: Noted,
     home: Option<&'static std::thread::LocalKey<std::cell::Cell<Noted>>>,
@@ -543,10 +525,9 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 ///
-/// `spilled` is set where only the card's room refused it (the layer's
-/// budget or [`CARD_MOST`]): the copy the caller then makes in the PC's
-/// memory is one the placement mover may move later
-/// (`crate::cardmem::placeline`, vodka 64253c8, 2026-12-10).
+/// `spilled` is set where only the card's room refused it (the layer's budget or
+/// [`CARD_MOST`]): the copy the caller then makes in the PC's memory is one the placement
+/// mover may move later.
 fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     let (least, most) = card_limits();
     if size < least || size >= 1 << 30 {
@@ -556,13 +537,8 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
-    // Below the host RAM floor (Kelvaroq 0091/0099, ported) a new card
-    // copy is not made either: the copy stays on the host. Uploads that
-    // return host memory are never gated on this.
-    // From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 3c3cf77 and df6c087, adapted (2026-12-12, round 8):
-    // with `CMAC_CARD_ROOM_SPLIT` (off by default) the floor is not asked here, as the copy's
-    // buffer in the PC's memory is made either way (`crate::host::card_room_split`); a refusal
-    // is said, a minute apart at most (`crate::host::ram_floor_refused`).
+    // Below the host RAM floor a new card copy is not made either: the copy stays on the host.
+    // Uploads that return host memory are never gated on this.
     if !crate::host::card_room_split() && !crate::host::host_ram_ok() {
         crate::host::ram_floor_refused();
         return None;
@@ -1267,13 +1243,10 @@ fn give_back(v: Vec<u8>) {
 
 const NOT_WATCHED: u8 = 2;
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, by skuza, as MiniXS has it (Androtim/MiniXS e7a8ae4, its
-// #482, by Androtim, from CaullenOmdahl/Boxon 19db553), ported 2026-12-10: the refresh of a copy under the striped
-// write watch (`CMAC_WATCH_STRIPED=1`). Which pages are stale is worked out first (`plan_stale_spans`,
-// `plan_stale_piece_spans`), then copied: whole 64 KiB pages as before, or only the 4 KiB pages the kernel reported
-// where it can be told that nothing else of the page changed since the copy took it (`CMAC_DIRTY_4K`), passing over
-// 2 MiB chunks no write was noted in since they were last walked (`CMAC_COLD_SKIP`). With the watch as it was,
-// none of this runs.
+// Which pages are stale is worked out first (`plan_stale_spans`, `plan_stale_piece_spans`), then copied: whole 64
+// KiB pages as before, or only the 4 KiB pages the kernel reported where it can be told that nothing else of the
+// page changed since the copy took it (`CMAC_DIRTY_4K`), passing over 2 MiB chunks no write was noted in since they
+// were last walked (`CMAC_COLD_SKIP`). With the watch as it was, none of this runs.
 
 /// `Shadow::watched`: view memory, known to be guarded (the kernel's write watch is not asked about it).
 const WATCHED_GUARDED: u8 = 3;
@@ -1723,11 +1696,10 @@ fn workers() -> &'static Workers {
     workers
 }
 
-/// Runs `jobs` (about `work` in all) on the kept threads and on this one, and
-/// returns when all of them are done. The jobs copy and compare memory; they do
-/// not panic. With `CMAC_WIDE_SMALL` (on unless `0`), work too small to be worth
-/// a wake runs here, and larger work wakes as many helpers as it has shares
-/// ([`wide_small`]; from LARP More Better v0.8.1, GPL-3.0-or-later, 2026-12-22).
+/// Runs `jobs` (about `work` in all) on the kept threads and on this one, and returns
+/// when all of them are done. The jobs copy and compare memory; they do not panic. With
+/// `CMAC_WIDE_SMALL` (on unless `0`), work too small to be worth a wake runs here, and
+/// larger work wakes as many helpers as it has shares.
 fn wide(work: Work, jobs: Vec<Job>) {
     wide_with(wide_small::on(), work, jobs);
 }
@@ -2050,7 +2022,6 @@ static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// where the card does the search ([`CARD_LEAST`]); a
 /// window outside buffers cannot as the code stands.
 pub(crate) fn back_line(frames: f64) {
-    // (The striped write watch's cold-skip counts, with the diagnostics; vodka 7bb2154, 2026-12-10.)
     #[cfg(feature = "diagnostics")]
     cold_skip_log(frames);
     #[cfg(feature = "diagnostics")]
@@ -2486,14 +2457,10 @@ pub(crate) fn let_go_idle() {
     let_go_idle_from(&LOOSE, &CARDED, idle_window_test, retire_idle);
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6291 389ef4206: the sweep's test of a window, made once outside the
-// table's lock (its memory queries no longer run under it), and the sweep itself generic so it can be tested
-// (2026-12-12, round 8). This tree's waits kept: the shortest after the host refused memory (open pull request
-// #5124, `CMAC_OOM_RETRY`) and under the commit valve's floor.
+// This tree's waits kept: the shortest after the host refused memory (open pull request #5124,
+// `CMAC_OOM_RETRY`) and under the commit valve's floor.
 fn idle_window_test() -> impl Fn(&Shadow) -> bool {
     const IDLE_FRAMES: u64 = 4;
-    // From larpcity/larp's open pull request #5124 (2026-12-12): the shortest wait for a moment after the
-    // host refused memory (`crate::host::relieve`, `CMAC_OOM_RETRY`).
     let idle_ms = idle_wait_ms(crate::host::relieving(), || {
         crate::host::ram_idle_ms(crate::host::available_physical_ram())
     });
@@ -2577,8 +2544,6 @@ pub(crate) fn watched_snapshot() -> Vec<(usize, usize, u64)> {
     out
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6291 389ef4206: the windows a sweep lets go are retired in batches of
-// up to 16 MiB, one reaper entry a batch rather than one a window (2026-12-12, round 8).
 fn retire_idle(gone: Vec<Arc<Shadow>>) {
     let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
     crate::host::trail(|| {
@@ -2835,7 +2800,6 @@ impl Shadow {
     /// use of it while a write lock on it is open (a lock may open between
     /// two uses).
     pub(crate) fn used_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
-        // (the placement mover's mark of a recent read-only binding: vodka 64253c8, 2026-12-10)
         self.place.asked(ask.who());
         self.used_again();
         if let Some(object) = &self.uploaded
@@ -2872,7 +2836,6 @@ impl Shadow {
         let _zone = cmac_tracy::zone_fine!("mirror: refresh asked");
         // (`CMAC_THIN_HITCH_MS`, a measurement: this part of a slow call, 2026-12-18.)
         let _timed = crate::thinhitch::part(crate::thinhitch::Part::Refresh);
-        // (the placement mover's mark: vodka 64253c8, 2026-12-10)
         self.place.asked(ask.who());
         // The layer's card buffer: only held.
         if self.owned {
@@ -2955,7 +2918,6 @@ impl Shadow {
     /// the list is reset.
     pub(crate) fn refresh_exact(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = cmac_tracy::zone_fine!("mirror: exact refresh asked");
-        // (the placement mover's mark: vodka 64253c8, 2026-12-10)
         self.place.asked(ask.who());
         if self.owned {
             self.owned_use(list, address, len, ask);
@@ -3095,8 +3057,8 @@ impl Shadow {
                 crate::poolheap::Where::Placed(heap, offset) => {
                     host()?.owned_title_buffer(size, Some((heap, *offset))).filter(|buffer| crate::poolheap::hold(buffer, heap))
                 }
-                // In tiles (`CMAC_ALIAS_TILED`, from vodka 0.7.7): reserved,
-                // its tiles mapped ahead of the next submission's lists.
+                // In tiles: reserved, its tiles mapped ahead of the next submission's
+                // lists.
                 crate::poolheap::Where::Tiled(heap, tiles) => {
                     host()?.owned_title_buffer_reserved(size).filter(|buffer| crate::poolheap::map(buffer, heap, tiles))
                 }
@@ -3108,10 +3070,8 @@ impl Shadow {
         });
         let taken = !window && crate::regions::in_taken(start as usize, len as usize);
         let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
-        // A small copy of a taken buffer, not of the alias pool's nor read
-        // back (whose ranges are taken from 0): a slice of a packed slab
-        // (`crate::directslab`, `CMAC_FED_DIRECT`; vodka 0.8.1,
-        // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        // A small copy of a taken buffer, not of the alias pool's nor read back (whose
+        // ranges are taken from 0): a slice of a packed slab.
         let direct = if pooled.is_none()
             && taken
             && len <= crate::directslab::MAX_PAYLOAD
@@ -3182,8 +3142,6 @@ impl Shadow {
     }
 
     #[cfg(test)]
-    // From LarpCity (larpcity/larp, GPL-3.0) #6200 7b84ad193: a filled window for the early heap feed's tests
-    // (2026-12-12, round 8).
     pub(crate) fn test_fed(bytes: &'static [u8]) -> Arc<Shadow> {
         Arc::new(Self::fed_copy(bytes.as_ptr() as u64, bytes.len() as u64).unwrap())
     }
@@ -3333,9 +3291,8 @@ impl Shadow {
     /// before: they are made zeroed and a place in them is used once.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, zeroed: bool) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
-        // A small one, not of the alias pool nor read back: a slice of a
-        // packed slab, made zeroed (`crate::directslab`, `CMAC_FED_DIRECT`;
-        // vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        // A small one, not of the alias pool nor read back: a slice of a packed slab,
+        // made zeroed.
         if len <= crate::directslab::MAX_PAYLOAD
             && crate::regions::pool_range_of(object.start).is_none()
             && let Some(slice) = crate::directslab::alloc(
@@ -3479,7 +3436,6 @@ impl Shadow {
     }
 
     fn written_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
-        // (a copy shaders write is never moved by the placement mover: vodka 64253c8, 2026-12-10)
         self.place.wrote();
         // The fed heap: what shaders write stays in its card buffer, and
         // nothing comes back (the title's CPU reads none of it). The list
@@ -4171,7 +4127,7 @@ impl Shadow {
                     let mut written = Scratch::take(&WATCH_SCRATCH);
                     let now = crate::watch::writes_into(first, last, &mut written)?;
                     // With the striped write watch a copy known as guarded view memory (3) keeps
-                    // that mark (vodka 7bb2154, 2026-12-10); as before without it.
+                    // that mark; as before without it.
                     if crate::watch::striped_on() {
                         let _ = self.watched.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
                     } else {
@@ -4185,7 +4141,7 @@ impl Shadow {
                         crate::askwhy::asked(first, last, us);
                     }
                     // With the striped write watch: only the 4 KiB pages the kernel reported, where
-                    // that can be told (`CMAC_DIRTY_4K`; vodka 7bb2154, 2026-12-10).
+                    // that can be told.
                     let copied = if crate::watch::striped_on() {
                         let subs = if written.is_empty() { Vec::new() } else { crate::watch::subpages(first, last) };
                         self.copy_stale_pieces_planned(&group, span, now, &written, &subs)
@@ -4270,7 +4226,7 @@ impl Shadow {
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
-        // The striped write watch's refresh (`CMAC_WATCH_STRIPED=1`; vodka 7bb2154, 2026-12-10).
+        // The striped write watch's refresh.
         if crate::watch::striped_on() {
             return self.update_free_striped(from, to);
         }
@@ -4358,10 +4314,7 @@ impl Shadow {
         bytes
     }
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, by skuza, as MiniXS has them (Androtim/MiniXS
-    // e7a8ae4, its #482, by Androtim, from CaullenOmdahl/Boxon 19db553), ported 2026-12-10: the three functions
-    // above as the striped write watch's refresh runs them (`CMAC_WATCH_STRIPED=1`). The ones above stay as they
-    // were for the watch as it was.
+    // The ones above stay as they were for the watch as it was.
 
     /// [`Shadow::update_free`] under the striped write watch. A span a refresh left clean is passed over
     /// while nothing moved in it (`clean_spans`; no lock of the watch's taken for view memory published
@@ -4399,7 +4352,7 @@ impl Shadow {
             }
 
             let skip = cold_skip();
-            // Reused lists (vodka 0.8.0, skuza-oss/vodka#4270; `CMAC_REFRESH_SCRATCH`).
+            // Reused lists.
             let mut written = Scratch::take(&REFRESH_WRITES);
             let mut marks = Scratch::take(&REFRESH_MARKS);
             #[cfg(feature = "diagnostics")]
@@ -5039,10 +4992,7 @@ impl Found {
 
 /// Answers a thread keeps at a time.
 const KEPT: usize = 4;
-/// The same unless `CMAC_LOCK_SHARD=0`: fewer asks go to the table and its lock. From LARP More Better
-/// v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/shadow.rs` (`KEPT_SHARDED`; on
-/// there too). Of that switch only this part is here: its lock per block of the global table,
-/// `apps/cmac` `hooks.rs` has already, by vodka's gate. 2026-12-22.
+/// The same unless `CMAC_LOCK_SHARD=0`: fewer asks go to the table and its lock. 2026-12-22.
 const KEPT_SHARDED: usize = 32;
 
 /// How many answers a thread keeps, read once.
@@ -5317,9 +5267,8 @@ pub(crate) fn taken_written(start: u64) -> Option<bool> {
 /// its copy ahead of the next submission, or when the copy is made if it is
 /// not yet. True if it went up now.
 pub(crate) fn readback_written(start: u64) -> bool {
-    // Its copy made, as at most closes: found with the table left as it is,
-    // as [`taken_written`] does (vodka v0.9.0, skuza-oss/vodka,
-    // GPL-3.0-or-later, 2026-12-22).
+    // Its copy made, as at most closes: found with the table left as it is, as
+    // [`taken_written`] does.
     let made = buffers()
         .range((start, 0)..=(start, usize::MAX))
         .map(|(_, e)| e)
@@ -5444,9 +5393,6 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
 /// later count in the other parity until the next take, which begins only
 /// when this one has returned (the submission lock): by then every writer
 /// of this parity has left.
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
-/// `shadow.rs`, 2026-12-22.
 struct Writers {
     writing: [AtomicUsize; 2],
     /// Takes past the spin and yield phases, blocked on a count.
@@ -5566,11 +5512,9 @@ impl Writers {
     }
 }
 
-/// `CMAC_UNLOCK_COPY_OFFLOCK` (on unless `0`; vodka's
-/// `LARP_UNLOCK_COPY_OFFLOCK`): a close copies its bytes into its piece of
-/// upload memory with [`OWNED_SENDS`] let go ([`owned_upload`]). Off, the
-/// cut, the read and the queueing are one section of the lock, as before.
-/// Read once, said once.
+/// `CMAC_UNLOCK_COPY_OFFLOCK`: a close copies its bytes into its piece of upload memory
+/// with [`OWNED_SENDS`] let go ([`owned_upload`]). Off, the cut, the read and the
+/// queueing are one section of the lock, as before. Read once, said once.
 fn copy_off_lock() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -5585,8 +5529,7 @@ fn copy_off_lock() -> bool {
 }
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
-    // Packed slabs' slices whose wait is over, and empty slabs (vodka 0.8.1,
-    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+    // Packed slabs' slices whose wait is over, and empty slabs.
     crate::directslab::reclaim();
     let released = match OWNED_SENDS.try_lock() {
         Ok(mut sends) => sends.staging.trim(finished, now),
@@ -5594,7 +5537,6 @@ pub(crate) fn trim_uploads(finished: u64, now: u64) {
     };
     if !released.is_empty() {
         tracing::debug!(arenas = released.len(), "buffer objects: released idle upload arenas");
-        // (By the release thread: vodka v0.9.0, 48490e3, `shadow.rs`; 2026-12-22.)
         crate::releases::release_each(released, |_| crate::staging::ARENA);
     }
 }
@@ -5743,18 +5685,14 @@ fn may_read_off_lock(why: Upload, spans: bool, readback: bool) -> bool {
 /// thread closes objects too (`Host::submit`: one a list uses under a write
 /// lock still open), before its take and never inside it.
 ///
-/// It is let go while upload memory is made (ours; vodka holds it): the
-/// host's call may wait, and nothing of this close is queued yet. A close
-/// of the same copy that goes ahead meanwhile has read and queued before
-/// this one cuts, and this one's bytes are read after that.
+/// It is let go while upload memory is made: the host's call may wait, and nothing of
+/// this close is queued yet. A close of the same copy that goes ahead meanwhile has read
+/// and queued before this one cuts, and this one's bytes are read after that.
 ///
 /// (A write of the title's into the object while a close of it reads still
 /// lands in that close's upload in part, as it always could: the read was
 /// never atomic against the title's own writes. The close that follows the
 /// write sends all of it.)
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
-/// `shadow.rs`, 2026-12-22.
 fn close_off_lock(shadow: &Arc<Shadow>, why: Upload) {
     let mut made: Option<crate::staging::Made> = None;
     // (Asked once a close, also where upload memory is made in between.)
@@ -6356,8 +6294,6 @@ pub(crate) fn unregister(resource: usize, start: u64) {
     );
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): for a replaced alias pool's slots
-// (2026-12-12, round 8).
 /// Whether `buffer` is the copy of a title buffer that holds `address`. Makes
 /// none.
 pub(crate) fn copies(address: u64, buffer: &ID3D12Resource) -> bool {
@@ -6398,8 +6334,7 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
 /// [`find`] for a copy made ahead of its first draw (`crate::bufahead`'s worker): any
 /// registered buffer's or piece's copy, made if it is not yet; but no window outside buffers
 /// is opened where it would begin in the first 64 KiB or lie over memory the card owns or a
-/// taken buffer, and an ask that finds nothing is not counted or said as a draw's is. (LARP
-/// More Better v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22.)
+/// taken buffer, and an ask that finds nothing is not counted or said as a draw's is.
 #[track_caller]
 pub(crate) fn find_ahead(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let copy = found_inner(address, len, LooseAsk::Ahead).map(Found::shared);
@@ -6450,8 +6385,7 @@ pub(crate) fn let_go_ahead(copy: Arc<Shadow>) -> crate::bufahead::LetGo {
 }
 
 /// Who asks [`found_inner`]: a draw (or anything that needs the copy now), or the worker that
-/// makes copies ahead. (More Better's third, `HeapPick`, is its heap picker's, which this tree
-/// does not have.)
+/// makes copies ahead.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LooseAsk {
     Draw,
@@ -6505,11 +6439,10 @@ fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     lookup(address, len, end, loose_ask).map(Found::Shared)
 }
 
-/// [`find`] for work of the layer's own that must not open a window outside
-/// buffers over memory the GPU owns, nor one that begins in the null page
-/// ([`NULL_PAGE`]): `None` there. (Beer RR, `crate::rrraw`; after `find_ahead`
-/// of larp-more-better v0.8.1, commit 82a3657, GPL-3.0-or-later, 2026-12-22. Merged the same day:
-/// [`find_ahead`] is the copy worker's own, which also drops the asking thread's kept answers.)
+/// ([`find`] for work of the layer's own that must not open a window outside buffers over memory
+/// the GPU owns, nor one that begins in the null page ([`NULL_PAGE`]): `None` there. Merged the
+/// same day: [`find_ahead`] is the copy worker's own, which also drops the asking thread's kept
+/// answers.)
 #[track_caller]
 pub(crate) fn find_not_taken(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;
@@ -6526,9 +6459,7 @@ pub(crate) fn find_not_taken(address: u64, len: u64) -> Option<Arc<Shadow>> {
     find(address, len)
 }
 
-/// The copy of title memory `[address, address + len)` that is there already:
-/// makes none. (Beer RR, `crate::rrraw`; after `peek_existing` of
-/// larp-more-better v0.8.1, commit 82a3657, GPL-3.0-or-later, 2026-12-22.)
+/// The copy of title memory `[address, address + len)` that is there already: makes none.
 pub(crate) fn peek_existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;
     if crate::pieces::holds(address, len) {
@@ -7019,9 +6950,8 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
             (key, Seen::of(entry), plan)
         };
         let bytes = seen.end - key.0;
-        // `CMAC_ONE_MAKER` (`crate::copyslab`; LARP More Better v0.8.1, GPL-3.0-or-later,
-        // 82a3657; 2026-12-22): one thread makes a buffer's new copy; another that asks for
-        // the same one meanwhile waits for it and asks again, where it made a second copy and
+        // `CMAC_ONE_MAKER`: one thread makes a buffer's new copy; another that asks for the
+        // same one meanwhile waits for it and asks again, where it made a second copy and
         // threw it away (`lost`). `Plan::Fed` has a lock of its own (`fed_for`). The table is
         // let go above, and the turn is given back when this try ends.
         let _maker = if matches!(plan, Plan::Fed(..)) {
@@ -7034,8 +6964,6 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
             }
         };
         // Made with no lock held.
-        // (Said to the worker that makes copies ahead, which counts what it made itself apart
-        // from what it found made: `crate::bufahead`, More Better 82a3657.)
         crate::bufahead::creating();
         let mut copy = match plan {
             Plan::Uploaded(object) => Arc::new(Shadow::uploaded_copy(object, false)?),
@@ -7140,8 +7068,6 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
             if let Some(old) = old {
                 crate::host::retire(old);
             }
-            // (one that fell back to the PC's memory for room: the placement mover's list,
-            // vodka 64253c8, 2026-12-10; the table is unlocked above)
             crate::cardmem::placeline::note(&copy);
             trim::made(key.0);
             note_small(&copy);
@@ -7205,17 +7131,15 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
 ///
-/// With `card_only` (the placement mover's, `crate::cardmem::placeline`,
-/// vodka 64253c8, 2026-12-10) only a copy with a side on the card is made:
-/// `None` where the card refuses it, and the caller keeps the copy it has.
+/// With `card_only` only a copy with a side on the card is made: `None` where the card
+/// refuses it, and the caller keeps the copy it has.
 fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
     // A small one, which gets no side on the card (`card_for` refuses a size under
     // `card_least`): a ready piece of the standing slabs of PC memory, zeroed as a committed
     // buffer is, where the recording thread made a committed buffer here in the middle of a
-    // frame (`crate::copyslab`, `CMAC_COPY_SLABS`; LARP More Better v0.8.1, GPL-3.0-or-later,
-    // 82a3657; 2026-12-22). None ready: committed, as before.
+    // frame. None ready: committed, as before.
     if !card_only
         && size < card_least()
         && let Some(slab) = crate::copyslab::take(size)
@@ -7274,8 +7198,7 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 }
 
 /// [`mirrored`]'s copy over a ready piece of the standing slabs (`crate::copyslab`): counted as
-/// any small copy in the PC's memory, the piece held until the copy's drop. (LARP More Better
-/// v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22.)
+/// any small copy in the PC's memory, the piece held until the copy's drop.
 fn slab_copy(start: u64, len: u64, slab: crate::copyslab::Slab) -> Shadow {
     let buffer = slab.resource().clone();
     let data = slab.data();
@@ -7300,11 +7223,10 @@ fn missed<M: std::ops::Deref<Target = Buffers>>(
     len: u64,
     loose_ask: LooseAsk,
 ) -> Option<Arc<Shadow>> {
-    // The miss count (`crate::bufobj`): an ask in the two heaps that
-    // finds no registered object, and whether it begins inside a
-    // registered buffer and ends beyond it.
-    // (Not for the worker that makes copies ahead, here and below: its asks are no draw's.
-    // `crate::bufahead`, More Better 82a3657; 2026-12-22.)
+    // The miss count (`crate::bufobj`): an ask in the two heaps that finds no registered
+    // object, and whether it begins inside a registered buffer and ends beyond it. (Not
+    // for the worker that makes copies ahead, here and below: its asks are no draw's.
+    // `crate::bufahead`, another port; 2026-12-22.)
     #[cfg(feature = "diagnostics")]
     let crossing = (loose_ask != LooseAsk::Ahead && crate::bufobj::counts_miss(address as usize)).then(|| {
         map.range(..=(address, usize::MAX)).rev().take(64).any(|(k, e)| k.0 <= address && e.end > address)
@@ -7323,7 +7245,7 @@ fn missed<M: std::ops::Deref<Target = Buffers>>(
     }
     // Ahead of a draw no window is opened that a draw's ask would be refused or reported
     // for: one that would begin in the first 64 KiB, or lie over memory the card owns or a
-    // taken buffer (More Better's `missed_finish`). The draw, if it comes, asks itself.
+    // taken buffer. The draw, if it comes, asks itself.
     if loose_ask == LooseAsk::Ahead {
         let (start, win_len) = window_of(address, end, WINDOW);
         if start < NULL_PAGE
@@ -7406,13 +7328,12 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool, ahead: bool) -> Option<Arc<Shadow>> {
     // With copies made ahead (`CMAC_BUFFER_AHEAD=1`, the default; `crate::bufahead`) a
-    // window's buffer is made with `LOOSE` let go, as More Better makes it (LARP More Better
-    // v0.8.1, GPL-3.0-or-later, 82a3657, its #100; 2026-12-22): the lock is held for the two
-    // looks at the table only, so neither the worker that makes copies ahead nor a recording
-    // thread holds up every other thread's ask for a window through a host call of 4 MiB.
-    // Two threads may then make the same window at once: the second finds the first's stored
-    // and drops its own ([`loose_store`]). With `0` or `report` the lock is held from here to
-    // the end, as before.
+    // window's buffer is made with `LOOSE` let go, as another port makes it: the lock is held
+    // for the two looks at the table only, so neither the worker that makes copies ahead nor
+    // a recording thread holds up every other thread's ask for a window through a host call
+    // of 4 MiB. Two threads may then make the same window at once: the second finds the
+    // first's stored and drops its own ([`loose_store`]). With `0` or `report` the lock is
+    // held from here to the end, as before.
     let held = (!crate::bufahead::making()).then(|| LOOSE.lock().unwrap_or_else(|e| e.into_inner()));
     let (start, len) = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
@@ -7567,8 +7488,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, ahead: bool) -> Option<Arc<S
 /// lock let go; no submission named it, and its drop takes back what its making counted
 /// (`impl Drop for Shadow`). `carded`: it has a side on the card, and goes on the list the
 /// card's sends walk before another thread can find it. `note`: the ask is noted on the
-/// answer under the lock, with the handing out (`let_go_idle`). (LARP More Better v0.8.1,
-/// GPL-3.0-or-later, 82a3657; 2026-12-22.)
+/// answer under the lock, with the handing out (`let_go_idle`).
 fn loose_store(
     held: Option<std::sync::MutexGuard<'static, BTreeMap<(u64, u64), Arc<Shadow>>>>,
     start: u64,
@@ -7599,18 +7519,17 @@ fn loose_store(
     winner
 }
 
-/// The placement mover's swap (`crate::cardmem::placeline`; from vodka, skuza-oss/vodka,
-/// GPL-3.0-or-later, 64253c8, GIMZZY's placeline; 2026-12-10): `copy`, a mirrored title buffer's
-/// copy that fell back to the PC's memory, is replaced in the table by a new copy of the same
-/// range with a side on the card (`bytes`: its size there). The replacement is made before the
-/// table is touched; new bindings find it and bring it up to date as any new copy, and lists
-/// already recorded keep the copy they bound, which stays a copy of the same memory until they
-/// let it go. False where the card refuses the new copy, or the table no longer names `copy`
-/// (or it was not bound in `frame` or the one before): nothing is changed then.
+/// The placement mover's swap: `copy`, a mirrored title buffer's copy that fell back to the PC's
+/// memory, is replaced in the table by a new copy of the same range with a side on the card
+/// (`bytes`: its size there). The replacement is made before the table is touched; new bindings
+/// find it and bring it up to date as any new copy, and lists already recorded keep the copy
+/// they bound, which stays a copy of the same memory until they let it go. False where the card
+/// refuses the new copy, or the table no longer names `copy` (or it was not bound in `frame` or
+/// the one before): nothing is changed then.
 ///
-/// Windows outside buffers are not moved here (vodka moves them too): this tree's windows have
-/// a third placement (a card copy, `card_window_for`) and their own use notes, so they keep the
-/// place they were made with.
+/// Windows outside buffers are not moved here: this tree's windows have a third placement (a
+/// card copy, `card_window_for`) and their own use notes, so they keep the place they were made
+/// with.
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     if copy.window || copy.owned || copy.fed || copy.uploaded.is_some() || copy.card.is_some() {
         return false;
@@ -7676,11 +7595,9 @@ pub(crate) fn near(va: u64) -> String {
     text
 }
 
-/// How long a window has to have been idle before [`let_go_idle`] lets it
-/// go: the shortest wait when the host refused memory a moment ago
-/// (`crate::host::relieve`), whatever the PC's free memory says (`by_ram`,
-/// not asked then). From larpcity/larp's open pull request #5124 (liam-mcelhaney122, GPL-3.0-or-later),
-/// 2026-12-12; never under relief with `CMAC_OOM_RETRY=0` (`crate::host::relieve` is not called then).
+/// How long a window has to have been idle before [`let_go_idle`] lets it go: the shortest wait when
+/// the host refused memory a moment ago (`crate::host::relieve`), whatever the PC's free memory says
+/// (`by_ram`, not asked then).
 fn idle_wait_ms(relieving: bool, by_ram: impl FnOnce() -> u64) -> u64 {
     if relieving { 2_000 } else { by_ram() }
 }
@@ -7742,7 +7659,6 @@ mod tests {
     /// Skipped without a D3D12 device.
     #[test]
     fn an_uploaded_copy_is_placed_and_committed_only_past_the_largest_piece() {
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5997 (540346c1, vanya890): Kind::Card pool tests serialised across heaps and shadow (2026-12-11, round 5 upstream sync).
         let _card_pool = crate::heaps::CARD_POOL_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -7783,7 +7699,7 @@ mod tests {
         assert!(committed && none.is_none(), "past the largest piece the copy is the committed one");
     }
 
-    // The source's test (larpcity/larp #5124, 2026-12-12).
+    // The source's test.
     #[test]
     fn relief_takes_the_shortest_idle_wait_and_does_not_ask_for_free_memory() {
         assert_eq!(idle_wait_ms(true, || panic!("free memory is not asked for under relief")), 2_000);
@@ -8180,11 +8096,8 @@ mod window_reach_tests {
         assert!(untake(taken as usize));
     }
 
-    /// The worker that makes copies ahead opens no window over a taken buffer: no copy, and
-    /// nothing stored. (The first half of LARP More Better v0.8.1 82a3657's
-    /// `find_ahead_skips_loose_window_touching_taken_while_find_still_reports`; its second half
-    /// asks as a draw does, which in this tree goes on to make the window's buffer on the host,
-    /// and its count of reports is shared with tests that run beside this one. 2026-12-22.)
+    /// (The worker that makes copies ahead opens no window over a taken buffer: no copy, and
+    /// nothing stored. 2026-12-22.)
     #[test]
     fn find_ahead_opens_no_window_over_a_taken_buffer() {
         const BASE: u64 = 0x7e00_0200_0000;
@@ -8635,7 +8548,6 @@ mod carded_tests {
         len: u64,
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #6291 389ef4206: the generic sweep's tests (2026-12-12, round 8).
     #[test]
     fn let_go_idle_empty_skips_memory_queries_and_retirement() {
         let loose = Mutex::new(BTreeMap::<_, Arc<MockCard>>::new());
@@ -8773,8 +8685,7 @@ mod carded_tests {
     }
 }
 
-// Vodka's tests (skuza-oss/vodka 7bb2154; the same as MiniXS's, Androtim/MiniXS e7a8ae4) of the stale-page plans the
-// striped write watch's refresh copies by (2026-12-10).
+// Tests of the stale-page plans the striped write watch's refresh copies by.
 #[cfg(test)]
 mod striped_plan_tests {
     use super::cold_skip;
@@ -9033,9 +8944,8 @@ mod scratch_tests {
         static HOME: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
     }
 
-    /// vodka 0.8.0 (skuza-oss/vodka#4270): a use inside a use gets a list of
-    /// its own, a list goes back empty with its memory kept, and one grown
-    /// past `KEEP_BYTES` goes back without it.
+    /// Another port: a use inside a use gets a list of its own, a list goes back empty
+    /// with its memory kept, and one grown past `KEEP_BYTES` goes back without it.
     #[test]
     fn scratch_lists_nest_and_go_back_empty() {
         if !refresh_scratch() {
@@ -9066,9 +8976,6 @@ mod scratch_tests {
 
 /// The closes' uploads ([`owned_upload`]): the writers a take waits for
 /// ([`Writers`]), on plain memory, and the path itself on a D3D12 device.
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
-/// `shadow.rs`, 2026-12-22.
 #[cfg(test)]
 mod small_card_tests {
     use super::small_card_most;

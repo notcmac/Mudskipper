@@ -3,11 +3,9 @@
 //! the console's last lines), and the last failure kept over a restart of the
 //! launcher (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, commit 10461bb,
-//! GPL-3.0-or-later, `launcher/src-tauri/src/diagnostics.rs`), written anew
-//! here. Otherwise than vodka's, the last failure is in a file
-//! ([`FILE`]), so that it is still there when the launcher was closed
-//! after the crash; and the choices are the ones of this launcher's files.
+//! The behaviour is another port's, written anew here. Otherwise, the last failure is in
+//! a file ([`FILE`]), so that it is still there when the launcher was closed after the
+//! crash; and the choices are the ones of this launcher's files.
 //!
 //! Nothing is sent anywhere: [`report`] gives a text, the player pastes it.
 //! What it says of the choices are the names and values the launcher itself

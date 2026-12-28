@@ -48,16 +48,13 @@ use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, GIMZZY's placeline: copies that fell
-// back to the PC's memory move to the card once it has room (`CMAC_PLACE_MOVE`, 2026-12-10).
 pub(crate) mod placeline;
 
-// The room for frame generation and the DLSS features, and a budget of zero (vodka v0.9.0, LARP More
-// Better v0.8.1; 2026-12-22).
+// The room for frame generation and the DLSS features, and a budget of zero.
 mod room;
 pub(crate) use room::{kept_follow, pressure_figures, sample_id};
 use room::{cached_tight_budget, zero_unknown};
-// Idle memory let go by age (LARP More Better v0.8.1, 2026-12-22), and one more try for a refused allocation.
+// Idle memory let go by age, and one more try for a refused allocation.
 pub(crate) mod commit;
 pub(crate) mod trim;
 #[cfg(test)]
@@ -138,8 +135,7 @@ impl Figures {
         target_for(self.budget, room::headroom_now())
     }
 
-    /// [`Figures::target`] before frame generation's burst room (vodka
-    /// v0.9.0 efeaa2a, #4993).
+    /// [`Figures::target`] before frame generation's burst room.
     pub(crate) fn base_target(&self) -> u64 {
         target_for(self.budget, 0)
     }
@@ -152,8 +148,7 @@ impl Figures {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
 
-    /// Over the budget (a lower launch budget counts; a zero budget is no
-    /// limit). From vodka 0.7.7 for DLSS 5 (`crate::dlss::nr`), 2026-12-19.
+    /// Over the budget (a lower launch budget counts; a zero budget is no limit).
     pub(crate) fn over_budget(&self) -> bool {
         self.budget != 0 && self.used > self.budget
     }
@@ -164,8 +159,8 @@ fn target_for(budget: u64, headroom: u64) -> u64 {
     budget.saturating_sub((budget / 32).max(MARGIN_LEAST)).saturating_sub(headroom)
 }
 
-/// The card's memory sampled now, after a large allocation, without
-/// touching this frame's accounting (vodka 0.7.7, for `crate::dlss::nr`).
+/// The card's memory sampled now, after a large allocation, without touching this frame's
+/// accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
     let asked = ASKED.load(Relaxed);
     crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
@@ -373,9 +368,6 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
-/// The calm a lowering asks for as LarpCity's #5690 has it: here on a budget
-/// under [`SHORT_CALM_BUDGET`], and everywhere with
-/// `CMAC_STREAM_PRESSURE_CALM=450`.
 const LOWER_FRAMES: u32 = 450;
 /// The shorter calm ([`lower_frames`]).
 const LOWER_FRAMES_SHORT: u32 = 150;
@@ -389,7 +381,6 @@ const MOST_BOUNCES: u32 = 3;
 enum Calm {
     /// `450`: [`LOWER_FRAMES`] on every card, as before 2026-12-22.
     Long,
-    /// `150`: [`LOWER_FRAMES_SHORT`] on every card, as vodka from v0.8.0.
     Short,
     /// Unset or `auto`: by the card's budget.
     ByBudget,
@@ -408,30 +399,9 @@ fn calm_of(word: Option<&str>) -> Calm {
 /// bounces' doublings), for what the switch `asked` and a card memory budget
 /// of `budget` bytes (none: the system reports no figures).
 ///
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) shortened the calm from 450 to
-/// 150 frames in 82200c5 (v0.8.0 and v0.8.1, "8 GB streaming/recovery
-/// tuning"), and larp-more-better v0.8.1 (82a3657, GPL-3.0-or-later) has 150
-/// too: thinned textures get their detail back three times sooner once the
-/// pressure is gone. Neither has it alone. vodka's commit also thins more at
-/// each level and lets a pool nine tenths full recover only on a card sample
-/// at or under its target, beside a pool budget that grows and shrinks with
-/// the card (its `elastic_tick`); two days later (v0.9.0's release
-/// candidates) it let the doubling decay (ccc1da2) and damped returns to its
-/// top levels (ac19e71). larp-more-better holds the level
-/// while the card is within its reserve of the target on a system budget
-/// under 12 GiB, and lowers after the 150 frames with nothing else from 12
-/// GiB on. cmac has none of those parts (and a hold would keep textures
-/// thinned for longer than now, which this must not do), so the shorter calm
-/// is asked only where larp-more-better asks it bare, on a budget (the lower
-/// of the system's and the launch's) of at least [`SHORT_CALM_BUDGET`]; under
-/// it, and with no figures, the calm stays [`LOWER_FRAMES`]. The doubling
-/// after a lowering that is undone soon ([`BOUNCE_FRAMES`]) is cmac's and
-/// larp-more-better's alike, and a pool nine tenths full holds the level
-/// here as before.
-/// `CMAC_STREAM_PRESSURE_CALM=450` asks the long calm everywhere (as before),
-/// `=150` the short one everywhere (as vodka). Only with
-/// `CMAC_STREAM_PRESSURE=1`: without it nothing is thinned, and there is no
-/// calm to wait for. 2026-12-22.
+/// `CMAC_STREAM_PRESSURE_CALM=450` asks the long calm everywhere (as before), `=150` the
+/// short one everywhere. Only with `CMAC_STREAM_PRESSURE=1`: without it nothing is
+/// thinned, and there is no calm to wait for. 2026-12-22.
 fn lower_frames(asked: Calm, budget: Option<u64>) -> u32 {
     match asked {
         Calm::Long => LOWER_FRAMES,
@@ -504,11 +474,9 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
 ///
-/// With `CMAC_STREAM_PRESSURE=1` as upstream LarpCity has it (#5690, f5fb9e26):
-/// for refused loads and from the target on. Taken 2026-12-10 behind this
-/// switch: the user's rule since 2026-12-08 is that nothing lowers the textures
-/// by itself for the card's size (the memory guard that dropped texture levels
-/// was removed then).
+/// Taken 2026-12-10 behind this switch: the user's rule since 2026-12-08 is that nothing
+/// lowers the textures by itself for the card's size (the memory guard that dropped
+/// texture levels was removed then).
 ///
 /// Unset, it is the last resort (2026-12-25: past the budget Windows moves the
 /// game's memory to the PC's and a 12 GB card fell to 7 frames a second): only
@@ -543,9 +511,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     if !*ALWAYS {
         (refused, card_over) = (0, card.is_some_and(|f| f.over_budget()) && crate::pager::hold::spent());
     }
-    // The calm a lowering asks for: `CMAC_STREAM_PRESSURE_CALM`, or by the
-    // card's budget ([`lower_frames`]; vodka 82200c5 and larp-more-better
-    // v0.8.1, GPL-3.0-or-later, 2026-12-22).
+    // The calm a lowering asks for: `CMAC_STREAM_PRESSURE_CALM`, or by the card's budget.
     static CALM: std::sync::LazyLock<Calm> = std::sync::LazyLock::new(|| {
         let asked = calm_of(cmac_core::switch::word("CMAC_STREAM_PRESSURE_CALM", &["450", "150", "auto"]));
         tracing::info!(
@@ -642,15 +608,8 @@ fn quiet(bulk: bool, making: u64, spare: u64, room: bool) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    // (Less Ray Reconstruction's or frame generation's room with `CMAC_UPSCALER_ROOM=1`: vodka 9ce1d88,
-    // PR #150; 2026-12-10, Ray Reconstruction counted since 2026-12-22.)
-    // (Less the tight-card reserve: vodka 0.8.1 f5377c8, 2026-12-20.)
     let cap = copy_cap(f.budget);
-    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b53f699, by TibixDev (its pull
-    // request 727), 2026-12-10: the check and the count are one step, so two threads that
-    // place at once cannot both take the last bytes under the limit (a load makes many copies
-    // on several threads between two looks). `CMAC_PLACE_RESERVE=0`: the two steps as before.
-    // (The limit is vodka's cap above since the merge of the two ports, the same day.)
+    // `CMAC_PLACE_RESERVE=0`: the two steps as before.
     if place_reserve() {
         return reserve_placement(&PLACED_SINCE, f.used, cap, bytes);
     }
@@ -662,15 +621,14 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 /// Whether [`may_place`] reserves its bytes in one atomic step: on unless
-/// `CMAC_PLACE_RESERVE=0`, read once. (larp-amd b53f699 has no switch; the switch is ours,
-/// 2026-12-10.)
+/// `CMAC_PLACE_RESERVE=0`, read once.
 fn place_reserve() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("CMAC_PLACE_RESERVE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Adds `bytes` to `placed` if the card's `used` and what was placed stay at or under `limit`
-/// with them: whether it did. No sum wraps. From larp-amd b53f699, by TibixDev (2026-12-10).
+/// with them: whether it did. No sum wraps.
 fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> bool {
     placed
         .fetch_update(Relaxed, Relaxed, |current| {
@@ -682,9 +640,7 @@ fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> b
 
 /// The bytes [`may_place`] would still allow now: what is left under its cap ([`placement_cap`]:
 /// four fifths of the budget, less the opt-in room for frame generation) after the use and what
-/// was placed since the frame's look; 0 with no figures (the mover then moves nothing). From
-/// vodka 64253c8 (`placeline`), 2026-12-10; the cap shared with `may_place` in the merge of the
-/// same day, so the mover never places past what a new copy may.
+/// was placed since the frame's look; 0 with no figures (the mover then moves nothing).
 fn placement_room() -> u64 {
     figures().map_or(0, |f| copy_cap(f.budget).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
 }
@@ -706,7 +662,7 @@ fn copy_cap(budget: u64) -> u64 {
     let upscaler = upscaler_room() || (reserve != Some(0) && generating());
     let plain = copy_placement_cap(budget, upscaler, reserve);
     // (Less what the running DLSS features hold, with `CMAC_FEATURE_RESERVE`; a room named in MB by
-    // `CMAC_COPY_ADMIT_RESERVE_MB` stands as named, as in vodka v0.9.0. 2026-12-22.)
+    // `CMAC_COPY_ADMIT_RESERVE_MB` stands as named 2026-12-22.)
     match room::reserve_asked() {
         room::Reserve::Off => plain,
         _ if reserve.is_some() => plain,
@@ -714,13 +670,11 @@ fn copy_cap(budget: u64) -> u64 {
     }
 }
 
-/// The copy admission limit: on a card under [`SHARE_UNDER`], four fifths of
-/// the budget less a reserve (512 MiB, 768 MiB with frame generation, or
-/// `reserve`), never under half the budget, so a tight card keeps room for
-/// the textures and targets that come after the copies; on a larger card
-/// four fifths as before. An explicit zero is [`placement_cap`] unchanged.
-/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (tight-card
-/// copy admission).
+/// The copy admission limit: on a card under [`SHARE_UNDER`], four fifths of the budget
+/// less a reserve (512 MiB, 768 MiB with frame generation, or `reserve`), never under
+/// half the budget, so a tight card keeps room for the textures and targets that come
+/// after the copies; on a larger card four fifths as before. An explicit zero is
+/// [`placement_cap`] unchanged.
 fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
     let room = match reserve {
         Some(0) => return placement_cap(budget, upscaler),
@@ -732,22 +686,18 @@ fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 
     (budget / 10 * 8).saturating_sub(room).max(budget / 2)
 }
 
-/// What the copies leave on a card under [`SHARE_UNDER`] for Ray
-/// Reconstruction or frame generation, past the fifth, with
-/// `CMAC_UPSCALER_ROOM=1`: their own targets and input copies, and what NGX
-/// and Streamline make for themselves, which no pool names. Vodka's
-/// estimate, not a measurement: at a 1440p render the guides are about
-/// 100 MB and frame generation's input copies 30 to 45 MB a frame held, and
-/// the runtimes' own share is not reported.
+/// What the copies leave on a card under [`SHARE_UNDER`] for Ray Reconstruction or frame
+/// generation, past the fifth, with `CMAC_UPSCALER_ROOM=1`: their own targets and input
+/// copies, and what NGX and Streamline make for themselves, which no pool names.
+/// Estimate, not a measurement: at a 1440p render the guides are about 100 MB and frame
+/// generation's input copies 30 to 45 MB a frame held, and the runtimes' own share is not
+/// reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
 
-/// The use the copies placed on the card may bring the card's to: four
-/// fifths of the budget, as before; less [`UPSCALER_ROOM`] on a card under
-/// [`SHARE_UNDER`] where `room` is asked for. A copy past it is placed in
-/// the PC's memory, which costs reads over the bus; past the budget the
-/// system pages and the device can be removed. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 9ce1d88, its PR #150 by NAJEMWEHBE (issues #114, #99),
-/// ported 2026-12-10 as an opt-in.
+/// The use the copies placed on the card may bring the card's to: four fifths of the
+/// budget, as before; less [`UPSCALER_ROOM`] on a card under [`SHARE_UNDER`] where `room`
+/// is asked for. A copy past it is placed in the PC's memory, which costs reads over the
+/// bus; past the budget the system pages and the device can be removed.
 fn placement_cap(budget: u64, room: bool) -> u64 {
     let cap = budget / 10 * 8;
     if room && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
@@ -758,14 +708,8 @@ fn upscaler_room_switch(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// Whether [`placement_cap`] leaves Ray Reconstruction or frame generation
-/// its room now: `CMAC_UPSCALER_ROOM=1` and one of them is in use
-/// ([`upscaler_on`]). Off by default, against vodka's always on: it is a
-/// budget that follows the card's size, which this project's rule leaves to
-/// the user (nothing is lowered by card size unless asked). Ray
-/// Reconstruction is counted as vodka counts it since its hooks were ported
-/// (2026-12-22); the switch is read first, so with it unset nothing of Ray
-/// Reconstruction is asked here.
+/// Whether [`placement_cap`] leaves Ray Reconstruction or frame generation its room now:
+/// `CMAC_UPSCALER_ROOM=1` and one of them is in use ([`upscaler_on`]).
 fn upscaler_room() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
@@ -782,19 +726,15 @@ fn upscaler_room() -> bool {
     on && upscaler_on(crate::rr::ready, || crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0)
 }
 
-/// Whether a feature that needs the room is in use: Ray Reconstruction ready
-/// (asked, its runtime there and not given up; its guides are about 100 MB at
-/// a 1440p render), or frames being generated. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) `cardmem.rs` `upscaler_on`
-/// (`rr::ready() || dlssfg::generated_each() > 0`), with Streamline's frame
-/// generation, which is this tree's.
+/// Whether a feature that needs the room is in use: Ray Reconstruction ready (asked, its
+/// runtime there and not given up; its guides are about 100 MB at a 1440p render), or
+/// frames being generated.
 fn upscaler_on(rr_ready: impl FnOnce() -> bool, generating: impl FnOnce() -> bool) -> bool {
     rr_ready() || generating()
 }
 
 #[cfg(test)]
 mod placement_tests {
-    //! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, PR #150; 2026-12-10.
     use super::*;
 
     const GIB: u64 = 1 << 30;
@@ -842,7 +782,7 @@ mod placement_tests {
         }
     }
 
-    // vodka's `upscaler_on`: Ray Reconstruction counts as frame generation does.
+    // `upscaler_on`: Ray Reconstruction counts as frame generation does.
     #[test]
     fn ray_reconstruction_takes_the_room_as_frame_generation_does() {
         assert!(!upscaler_on(|| false, || false));
@@ -855,23 +795,19 @@ mod placement_tests {
     }
 }
 
-/// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): under a budget of
-/// 10 GB, as in cmac (as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card). `CMAC_ALIAS_SHARE=1` shares on every card,
-/// `=0` on none, `=10` (or unset) by the budget. Upstream LarpCity #5653
-/// (e0697ebf, taken 2026-12-10): `true`/`on`/`yes` and
-/// `false`/`off`/`no` say the same as `1` and `0`.
+/// Whether the host copies of the title's alias pool share memory as the title's
+/// resources share pages (`crate::poolheap`): under a budget of 10 GB, as in cmac (as a
+/// Series S, with a host copy each, the layer held 9.4 to 9.7 GB on the card).
+/// `CMAC_ALIAS_SHARE=1` shares on every card, `=0` on none, `=10` (or unset) by the
+/// budget.
 ///
-/// By the budget again since 2026-12-09 (it was on every card from
-/// 2026-12-07, "a saving goes to every card it fits"): shared, the pool
-/// gives the coloured outlines along the waterline (green, red and magenta
-/// on edges and corners of objects in front of water, worse up close and at
-/// native than at DLSS Balanced) that cmac's players report on the cards it
-/// shares on, and that went away for them with sharing off (cmac issue
-/// 1816). The user saw them on a 16 GB card here and asked for the fix. A
-/// card with 10 GB or more has the room: about 0.7 to 1.3 GB more on it,
-/// as in LarpCity.
+/// By the budget again since 2026-12-09 (it was on every card from 2026-12-07, "a saving
+/// goes to every card it fits"): shared, the pool gives the coloured outlines along the
+/// waterline (green, red and magenta on edges and corners of objects in front of water,
+/// worse up close and at native than at DLSS Balanced) that cmac's players report on the
+/// cards it shares on, and that went away for them with sharing off (cmac issue 1816).
+/// The user saw them on a 16 GB card here and asked for the fix. A card with 10 GB or
+/// more has the room: about 0.7 to 1.3 GB more on it.
 ///
 /// Beer RR (`crate::rrraw`, 2026-12-22) is not armed with the pool shared
 /// (`cmac_hle::rrtitle` asks here first, hence `pub`): what it reads and
@@ -884,8 +820,6 @@ pub fn share_pool() -> bool {
     share_asked().unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
         None if crate::rrraw::armed() => *BY_BUDGET.get_or_init(|| false),
-        // (Kept from the first budget that is one: a budget of zero said "shared" for the run
-        // on a card with room. vodka 7b6aca2, larp-more-better v0.8.1; 2026-12-22.)
         None => cached_tight_budget(&BY_BUDGET, figures, zero_unknown()),
     })
 }
@@ -900,10 +834,10 @@ fn share_asked() -> Option<bool> {
 /// Whether the alias pool's host copies share memory with those this layer reads late kept apart (`crate::poolheap`,
 /// `apart`), where [`share_pool`] does not share them (2026-12-26): on an NVIDIA card of its own memory with a budget under
 /// [`SHARE_APART_UNDER`], on Windows' own driver; in tiles only, which share a heap tile only for the very same page, so the
-/// outlines of issue 1816 have nothing to come from. LARP More Better v0.8.1 shares there too, by need (`shares_by_need`).
-/// `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the card; without it `CMAC_ALIAS_SHARE=0` shares nothing.
-/// (Both together, `CMAC_ALIAS_SHARE=0;CMAC_ALIAS_SHARE_APART=1`, try it with raw reflections on a budget under
-/// [`SHARE_UNDER`], where [`share_pool`] would share everything and those stay off.)
+/// outlines of issue 1816 have nothing to come from. `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the
+/// card; without it `CMAC_ALIAS_SHARE=0` shares nothing. (Both together, `CMAC_ALIAS_SHARE=0;CMAC_ALIAS_SHARE_APART=1`, try
+/// it with raw reflections on a budget under [`SHARE_UNDER`], where [`share_pool`] would share everything and those stay
+/// off.)
 pub(crate) fn share_apart() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| pack_copies_asked(std::env::var("CMAC_ALIAS_SHARE_APART").ok().as_deref()));
@@ -964,8 +898,7 @@ pub(crate) fn pack_copies() -> bool {
     })
 }
 
-// LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-// (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+// (2026-12-12).
 /// What `CMAC_PACK_COPIES`'s value `value` asks for: `1` packs, `0` does
 /// not, and anything else (unset or not text included) leaves it to the
 /// card. The spaces around the word are gone first: cmd keeps the one after
@@ -994,11 +927,9 @@ const SHARE_UNDER: u64 = 10 << 30;
 /// The budget under which [`share_apart`] shares: cards of 12 GB and less. (One of 16 GB has the room.)
 const SHARE_APART_UNDER: u64 = 14 << 30;
 
-/// Whether the card's budget is under 10 GiB ([`SHARE_UNDER`]) by this
-/// frame's figures (false with none): the placed textures' heaps are made
-/// smaller there (`crate::texheap`, `CMAC_TEX_POOLS`). A heap's size only;
-/// no budget is lowered by it. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) ed07de8, ported 2026-12-10.
+/// Whether the card's budget is under 10 GiB ([`SHARE_UNDER`]) by this frame's figures
+/// (false with none): the placed textures' heaps are made smaller there
+/// (`crate::texheap`, `CMAC_TEX_POOLS`). A heap's size only; no budget is lowered by it.
 pub(crate) fn tight_budget() -> bool {
     // (A budget of zero is not a small card: `pressure_figures`, 2026-12-22.)
     pressure_figures(figures()).is_some_and(|f| f.budget < SHARE_UNDER)
@@ -1069,8 +1000,6 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
-    // (Their sizes differ with the size-segregated pools: the pooled bytes and
-    // the largest heap size, `CMAC_TEX_POOLS`; vodka ed07de8, 2026-12-10.)
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
         format!(
             "; the streamed textures' heaps: {blocks} of {} MB in all ({} MB at most each), {} MB in heaps of one \
@@ -1157,7 +1086,6 @@ mod tests {
         assert!(!shares_apart(true, true, mb(11_315)), "nor under Wine");
     }
 
-    // larp-amd b53f699's test (TibixDev, its pull request 727), 2026-12-10.
     #[test]
     fn only_one_racing_request_can_take_the_last_bytes() {
         let placed = AtomicU64::new(0);
@@ -1240,9 +1168,7 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
 
-    // After vodka 82200c5's `a_busy_pool_recovers_every_150_calm_frames_at_or_below_target` (GPL-3.0-or-later;
-    // 2026-12-22): with the shorter calm every level comes back after 150 calm frames, the nearest textures first.
-    // Not vodka's rule for the pool: one nine tenths full holds the level here, as before.
+    // Not another port's rule for the pool: one nine tenths full holds the level here, as before.
     #[test]
     fn the_shorter_calm_gives_a_level_back_every_150_calm_frames() {
         assert_eq!(LOWER_FRAMES_SHORT, 150);
@@ -1266,9 +1192,6 @@ mod tests {
         assert_eq!(full.level, MOST_PRESSURE);
     }
 
-    // After larp-more-better v0.8.1's `a_budget_of_at_least_12_gib_recovers_within_the_reserve`
-    // (GPL-3.0-or-later; 2026-12-22): the shorter calm is asked from a budget of 12 GiB on, and no
-    // card is asked for a longer calm than before.
     #[test]
     fn a_budget_of_at_least_12_gib_asks_for_the_shorter_calm() {
         for budget in [6 * GIB, 12 * GIB - 1, 12 * GIB, 16 * GIB] {

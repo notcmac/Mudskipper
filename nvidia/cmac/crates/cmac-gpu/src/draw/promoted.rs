@@ -8,14 +8,8 @@
 //! where it lies when it is on 256 bytes with the view's room, and is copied into the list's
 //! scratch memory when it is not.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its promoted constant views
-//! (`promoted_cbv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's Whiskey v0.1.1.
-//!
 //! 2026-12-18. A list keeps where each range of bytes was bound ([`Kept`]): a later view of
 //! the same bytes in the list is pointed there with nothing asked and nothing copied again.
-//! After vodka's cache of a list's constant views by address (`cbv_gpu_cache` and
-//! `prepare_cbv_cache` there, with what its 0.7.3, 0.7.4 and 0.7.6 settled: an answer read
-//! on the card is never kept, and none outlives work that may write buffers on the card).
 
 use super::replay::{CbvUse, Named, SrvUse};
 use super::{Arg, Constants, PACKED_SLOT_MASK, Root, Source, State, entries_in, table_constants};
@@ -135,9 +129,8 @@ fn keep_past_changes() -> bool {
 /// shaders write of it stays in that buffer (`Shadow::writes_stay`), and the card reads the
 /// bytes there at its draw, in the list's order, whatever was written before. All that a
 /// look-up again does is ask the list to hold the copy, which the list does until it is reset.
-/// The answers copied into the list's scratch memory are dropped as before (vodka revalidates
-/// those behind its `LARP_CBV_SCRATCH_REUSE`, also off by default; not taken). No translation
-/// and no key changes with it.
+/// The answers copied into the list's scratch memory are dropped as before. No translation and
+/// no key changes with it.
 fn keep_past_writes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -264,9 +257,9 @@ fn meets(range: (u64, u32), changes: &[(u64, u64)]) -> bool {
 /// The answers stand while the list is the same one with its refreshes not emptied (a title
 /// copy runs between: `HostList::refresh_key`), no change of the host copies was told
 /// (`crate::descriptor::stage::seq`) and the frame is the same, as [`super::Memo`] and the
-/// recorded input buffers stand; and, as vodka's do, no further than a bind that may write
-/// buffers on the card (a dispatch, a stage that stores), so that no answer is older than
-/// the last such write. Emptied also when the list's tables are done or its state cleared.
+/// recorded input buffers stand; and, no further than a bind that may write buffers on the
+/// card (a dispatch, a stage that stores), so that no answer is older than the last such
+/// write. Emptied also when the list's tables are done or its state cleared.
 ///
 /// The counts are the state's own until they are told (no counter shared between the
 /// recording threads is touched at a bind).
@@ -558,11 +551,6 @@ const TABLE_LISTS_AT_HAND: usize = 4;
 /// beside every staged, single and null slot, for the copies to read
 /// (`nvidia/cmac-port-notes.md`). With the switch unset nothing here runs: no stage has a
 /// bundle, so no run is cut and nothing is copied.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its `FlatBundleCache` and
-/// `bundle_run`, after @frizzynero's Whiskey v0.1.1. vodka's also keys runs by the table's
-/// records before any slot is found (its `BundleRecordCache`); here the list's words are
-/// at hand already, so the slots are the key.
 #[derive(Default)]
 pub(super) struct Bundles {
     /// The hash of a run's heap and slots: its index in `runs`.
@@ -612,8 +600,8 @@ const B_IN_PLACE: usize = 7;
 const B_TAILS: usize = 8;
 /// The binds of bundles after which the counts are said again (a power of two).
 const BUNDLES_SAID_EVERY: u64 = 1 << 20;
-/// The slots a list takes from the heap at once to cut bundles' runs from (vodka's
-/// `BUNDLE_SLOTS_AT_ONCE`): one lock of the heap's allocator a batch, not a run.
+/// The slots a list takes from the heap at once to cut bundles' runs from: one lock of
+/// the heap's allocator a batch, not a run.
 const RUN_SLOTS_AT_ONCE: u32 = 64;
 
 /// `CMAC_PROMOTE_BUNDLE_FRESH` (off unless `1`): no run is kept, every bind of a bundle
@@ -738,9 +726,6 @@ pub(crate) fn refused_runs() -> u64 {
 /// after the one before): the stage's table is pointed there, with nothing copied and no slot
 /// taken. The slots are those the stage's list names, which show the same views for as long
 /// as the list can bind them ([`Bundles`]), so the run is the copy a bundle would have made.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `contiguous_bundle` (on unless
-/// `LARP_BUNDLE_RUNS` is off there; always here).
 fn in_a_row(slots: &[u32]) -> Option<u32> {
     let &first = slots.first()?;
     slots
@@ -754,19 +739,16 @@ impl State {
     /// 2026-12-18. Points a stage's bundle (`CMAC_PROMOTE_BUNDLE`,
     /// `pipeline::host::PromotedBundle`) at a run of view slots that holds, at each view's
     /// place in the row, a copy of the view the stage's list has for its entry at this bind
-    /// ([`State::table_lists`] ran before this), and the null view at the places between:
-    /// the run the list made for those very slots before ([`Bundles`]), or one cut now from
+    /// ([`State::table_lists`] ran before this), and the null view at the places between: the
+    /// run the list made for those very slots before ([`Bundles`]), or one cut now from
     /// dynamic slots the list holds until its submission has run. An entry the list has no
     /// slot of its own for is the null view, as for a table of one view
-    /// ([`State::bind_promoted_tables`]). None if no run of slots is free: the caller
-    /// drops the draw or dispatch, whose stage would read whatever the table was last
-    /// pointed at. (2026-12-18: else the shifts of its raw buffer views that have a place
-    /// in the stage's shifts dword, which only a stage of vodka 0.7.7's translator has,
+    /// ([`State::bind_promoted_tables`]). None if no run of slots is free: the caller drops
+    /// the draw or dispatch, whose stage would read whatever the table was last pointed at.
+    /// (2026-12-18: else the shifts of its raw buffer views that have a place in the stage's
+    /// shifts dword, which only a stage of the translator has,
     /// `CMAC_SHADER_TRANSLATOR=vodka077`; and its bundle of unordered-access views is bound so
     /// too. Nothing for a stage of this tree's translator.)
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
-    /// `promoted_bundle_slot` and `finish_bundle`, after @frizzynero's Whiskey v0.1.1.
     pub(super) fn bind_promoted_bundle(
         &mut self,
         list: &HostList,
@@ -853,7 +835,7 @@ impl State {
                 self.promoted_bundles.counts[B_FOUND] += 1;
                 first
             }
-            // 2026-12-19. Slots in a row already: bound where they are (vodka 0.8.1).
+            // 2026-12-19. Slots in a row already: bound where they are.
             None if in_a_row(slots).is_some() => {
                 self.promoted_bundles.counts[B_IN_PLACE] += 1;
                 slots[0]
@@ -911,10 +893,6 @@ impl State {
     /// made at later binds. A typed view in a single slot of the list's own has its raw view in
     /// another single slot of the list ([`Bundles::twins`]). A view that has none is not asked
     /// again: for its life if it can have none, else for this list.
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 17b0a51 (v0.9.0:
-    /// `promoted_table_view_fallback` in `larp-gpu`'s `draw.rs`): see
-    /// `crate::descriptor::host::raw_twin_to`. vodka makes each a single slot of the list.
     fn raw_twin(
         &mut self,
         host: &crate::descriptor::host::HostHeap,
@@ -981,9 +959,6 @@ impl State {
     /// list is submitted and held until it has run. The list has every entry the stage reads
     /// (`TablePlan::least`). False where there is none or it begins off the 256 bytes a
     /// root constant view has to begin on: the caller drops the draw.
-    ///
-    /// From LARP More Better v0.8.1 (GPL-3.0-or-later, 82a3657), the flat tables of its
-    /// `larp-gpu`'s `draw.rs`, which writes each its own copy.
     pub(super) fn bind_flat_tables(&mut self, list: &HostList, compute: bool, tables: &[(u8, u32)]) -> bool {
         for &(slot, param) in tables {
             let Some(placed) = self.scratch.starts.iter().rfind(|p| p.slot == slot) else {
@@ -1034,11 +1009,6 @@ impl State {
     ///
     /// An entry the list has no slot of its own for (its table not placed, bytes named by
     /// their place) is pointed at the null slot, as an entry past its table is in the list.
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its tier-3 table views
-    /// (`promoted_table_view_slot` in `larp-gpu`'s `draw.rs`), after @frizzynero's Whiskey
-    /// v0.1.1. vodka makes each such view a slot of its own at the bind and keeps no list for
-    /// it; here the list stays, and with it everything that keeps its views alive and right.
     pub(super) fn bind_promoted_tables(&mut self, list: &HostList, compute: bool, tables: &[(u8, u32, u32, u8)]) -> u32 {
         let Some((heap_key, host)) = (match self.heaps[0] {
             0 => None,
@@ -1135,10 +1105,6 @@ impl State {
     /// of a copy of the view's own bytes with zeros after them, as the console reads them
     /// ([`Self::short_srv`]; 2026-12-22: it was bound where it lies and the code read on into
     /// whatever followed the view, another object's data in memory used before).
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its promoted root shader
-    /// resource views (`promoted_srv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's
-    /// Whiskey v0.1.1.
     pub(super) fn bind_promoted_srvs(
         &mut self,
         list: &HostList,
@@ -1147,8 +1113,7 @@ impl State {
     ) -> Option<u32> {
         self.promoted_kept.scope(list);
         // 2026-12-22. The stage's records first, all of them; a bind of the list whose records
-        // were the same is made again from what it found, where that still stands
-        // ([`super::replay`], after vodka 0.9.0).
+        // were the same is made again from what it found, where that still stands.
         let mut records = std::mem::take(&mut self.replay.records);
         records.clear();
         self.promoted_records(Some(list.id()), compute, srvs.iter().map(|p| (p.0, p.1)), &mut records);
@@ -1319,9 +1284,6 @@ impl State {
     /// no barrier is recorded, and the list keeps the answer. Anything else is copied on the
     /// card in the list's order (`HostList::card_padded`). (On 2026-12-19 all of them were
     /// copied on the card, about 26,000 a second, which cost a third of the frame rate.)
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later), its padded promoted views
-    /// (`promoted_srv_gpu_with` in `larp-gpu`'s `draw.rs`).
     fn short_srv(
         &mut self,
         list: &HostList,
@@ -1575,9 +1537,6 @@ impl State {
     /// from title memory into the list's upload memory when it is submitted or closed. That
     /// fill is the one answer a list keeps ([`Kept::padded`], by the bytes and the reads'
     /// end), as [`Self::promoted_cbv`] keeps its own.
-    ///
-    /// From tequila (recompdev/tequila, GPL-3.0) 24d09388c (`promoted_cbv_gpu_tracked` in its
-    /// `larp-gpu`'s `draw.rs`).
     fn padded_cbv(&mut self, list: &HostList, address: u64, size: u32, need: u64) -> Bound {
         let key = (address, size, need as u32);
         if let Some(&gpu) = self.promoted_kept.padded.get(&key) {
@@ -1683,8 +1642,6 @@ pub(crate) fn fixed_end(reads: &[(u8, u32, u32, u32)], slot: u8, entry: u32) -> 
 /// bytes where the reads pass the view's own bytes and stay inside the 64 KiB a root constant
 /// view shows; none where they end inside the view (it is bound as it was). A fixed offset can
 /// be inside that window and outside this draw's view.
-///
-/// From tequila (recompdev/tequila, GPL-3.0) 24d09388c, its `fixed_cbv_padding`.
 pub(super) fn fixed_cbv_padding(end: u32, size: u32) -> Option<u64> {
     (end > size && end <= 0x1_0000).then(|| u64::from(end).next_multiple_of(256))
 }
@@ -1817,9 +1774,7 @@ mod tests {
 
     // 2026-12-22. A promoted constant view is bound in a copy with zeros after its bytes
     // exactly where its stage's fixed reads pass the bytes this draw's view has: up to the
-    // reads' end on 256 bytes. From tequila (recompdev/tequila, GPL-3.0) 24d09388c, its test
-    // of the same name; the look-up of the reads' end is made when the pipeline is laid out
-    // here, so the two halves are tested together.
+    // reads' end on 256 bytes.
     #[test]
     fn promoted_cbv_padding_follows_the_bound_view_and_fixed_read_end() {
         use super::{fixed_cbv_padding, fixed_end};

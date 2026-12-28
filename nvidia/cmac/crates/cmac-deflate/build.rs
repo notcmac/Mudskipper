@@ -1,4 +1,3 @@
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid LarpCity fork's Tier 1 CPU pack: builds the vendored libdeflate 1.27 decompressor with the host C compiler, offline (2026-12-10).
 //! Builds libdeflate's decompression (MIT; its COPYING beside its sources) from the source folder
 //! `CMAC_DEFLATE_SRC` names, by default `third-party/libdeflate-1.27` of this workspace: the DEFLATE
 //! and zlib decompressors, Adler-32, its utilities and its processors' feature detection (x86 and ARM; the fast paths

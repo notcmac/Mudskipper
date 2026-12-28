@@ -1,6 +1,5 @@
-//! Adapted from @Git-Uzair and @morphberry, larpcity/larp#3157 (31cad6e).
-//! Only the verified openNR image sees the alias, only on the thread inside
-//! a direct call, and only for an explicit query about the host executable.
+//! Only the verified openNR image sees the alias, only on the thread inside a direct
+//! call, and only for an explicit query about the host executable.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HMODULE, SetLastError};

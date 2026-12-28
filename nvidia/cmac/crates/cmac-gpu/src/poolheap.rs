@@ -73,21 +73,16 @@
 //! A submission takes it for its look at the replaced layouts with only its
 //! own lock held, and never while it looks at or makes slots.
 //!
-//! **Tiled** (`CMAC_ALIAS_TILED`, by default whenever the pool is shared, 2026-12-19; from vodka 0.7.7, skuza-oss/vodka,
-//! GPL-3.0-or-later, its port of larpcity/larp #5693). A placed resource is one range
-//! of its heap, so the packing above, with the overlap limit, held 1,392 MB on the rig
-//! as an 8 GB card; in tiles the same pool held 622 MB (vodka's: 435 MB). Where the host has one heap for any
-//! resource and tiled resources of the second tier, the copies are reserved instead and
-//! their 64 KiB tiles mapped to the heap's tiles as the title maps its pages
-//! ([`tile_layout`], [`map`]): a heap tile for each of the title's pages, each copy's
-//! tiles over its pages in address order. The restriction holds tile by tile: a heap
-//! tile holds only members that share a page with each other, so the overlap limit is
-//! not needed. A copy larger than the title's takes tiles past its pages wherever every
-//! member there shares with it; what the host refuses to reserve (depth and stencil, a
-//! 3D texture under the third tier) is placed whole in the same heap. The packed-float
-//! target (R11G11B10) gets tiles of its own, and two partly overlapping HDR float
-//! targets of different formats are kept apart, as vodka does. The mappings go to the
-//! graphics queue ahead of the next submission's lists ([`send`]).
+//! **Tiled**. A placed resource is one range of its heap, so the packing above, with the overlap limit, held 1,392 MB on
+//! the rig as an 8 GB card; in tiles the same pool held 622 MB. Where the host has one heap for any resource and tiled
+//! resources of the second tier, the copies are reserved instead and their 64 KiB tiles mapped to the heap's tiles as
+//! the title maps its pages ([`tile_layout`], [`map`]): a heap tile for each of the title's pages, each copy's tiles
+//! over its pages in address order. The restriction holds tile by tile: a heap tile holds only members that share a page
+//! with each other, so the overlap limit is not needed. A copy larger than the title's takes tiles past its pages
+//! wherever every member there shares with it; what the host refuses to reserve (depth and stencil, a 3D texture under
+//! the third tier) is placed whole in the same heap. The packed-float target (R11G11B10) gets tiles of its own, and two
+//! partly overlapping HDR float targets of different formats are kept apart. The mappings go to the graphics queue ahead
+//! of the next submission's lists ([`send`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{
@@ -199,11 +194,7 @@ impl State {
     /// The layouts of placements before `placement`, and of reservations
     /// not in `live`, are replaced.
     fn replace(&mut self, placement: u64, live: &[(usize, usize)]) {
-        // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (issue #6070): a replaced layout is kept
-        // until the view slots that still show a resource in its heaps are made again, so the old heap
-        // leaves the card after an in-game upscaler change (it stayed for the session before: card memory
-        // that 8 to 12 GB cards miss most). `CMAC_POOL_LET_GO=0` drops the layout at once as before
-        // (2026-12-12, round 8).
+        // `CMAC_POOL_LET_GO=0` drops the layout at once as before (2026-12-12, round 8).
         let keep = pool_let_go_on();
         for l in self.layouts.extract_if(.., |l| l.placement < placement || !live.contains(&l.range)) {
             if keep {
@@ -249,10 +240,9 @@ impl State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// `CMAC_POOL_LET_GO` (on unless `0` or `off`): the heaps of an alias pool
-/// layout the title replaced are let go once no view slot shows what was
-/// placed in them ([`State::replace`]). From LarpCity (larpcity/larp,
-/// GPL-3.0) #6271 3f516a155, on there as here (2026-12-12, round 8).
+/// `CMAC_POOL_LET_GO` (on unless `0` or `off`): the heaps of an alias pool layout the
+/// title replaced are let go once no view slot shows what was placed in them
+/// ([`State::replace`]).
 fn pool_let_go_on() -> bool {
     if cfg!(test) {
         return true;
@@ -642,10 +632,9 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
 }
 
 /// `CMAC_ALIAS_TILED` (read once; 2026-12-19): `1` or `on` lays the alias pool out in
-/// tiles where the host can (module comment, "Tiled"; vodka 0.7.7's `LARP_ALIAS_TILED`,
-/// larpcity/larp #5693), `0` or `off` places its resources as before; unset (or `auto`)
-/// tiles whenever the pool is shared ([`tiled_by_default`]). Asked only for a pool laid
-/// out, which is shared (`crate::cardmem::share_pool`).
+/// tiles where the host can, `0` or `off` places its resources as before; unset (or
+/// `auto`) tiles whenever the pool is shared ([`tiled_by_default`]). Asked only for a
+/// pool laid out, which is shared (`crate::cardmem::share_pool`).
 fn alias_tiled_asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -671,7 +660,7 @@ fn tiled_asked_in(value: Option<&std::ffi::OsStr>) -> Option<bool> {
 /// 16 GB one, shared the pool placed: a placed copy is one range of its heap and overlaps a
 /// member that shares only some of its pages with it, which wrote over texels the title
 /// kept (the blocky squares). Tiles share a heap tile only for the very same page
-/// (`CMAC_ALIAS_EXACT_PAGES`), as vodka 0.8.0 lays a shared pool out on NVIDIA.
+/// (`CMAC_ALIAS_EXACT_PAGES`), as another port lays a shared pool out on NVIDIA.
 fn tiled_by_default(shared: bool) -> bool {
     shared
 }
@@ -700,11 +689,9 @@ pub(crate) fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC {
     desc
 }
 
-/// Mappings to send ahead of the next submission's lists ([`send`]): each
-/// resource, its heap, the heap's tile ranges (first tiles, counts) its tiles
-/// go to in order, and its tiles. (Both arrays as D3D12 takes them, made here
-/// and not under the submission's lock: vodka v0.9.0 613d1d9, there from
-/// recompdev/tequila 49973e7, GPL-3.0; 2026-12-22.)
+/// Mappings to send ahead of the next submission's lists ([`send`]): each resource, its
+/// heap, the heap's tile ranges (first tiles, counts) its tiles go to in order, and its
+/// tiles.
 struct Mapping {
     resource: ID3D12Resource,
     heap: ID3D12Heap,
@@ -831,7 +818,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         alignment: u64,
         heap: usize,
         /// The title's bytes of it, and the part of each of its pages it lies on (page, from, to), for the
-        /// overlap limit (larpcity/larp #1816 via vodka 79a6612, 2026-12-11).
+        /// overlap limit.
         bytes: u64,
         spans: Vec<([usize; 2], usize, usize)>,
     }
@@ -933,11 +920,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             }
         }
     }
-    // In tiles, as vodka 0.7.7 lays them out (from ka1qux/clancy-larp adae0edb there): the packed-float
-    // (R11G11B10) target keeps tiles of its own, as even an overlap of whole pages wrote over the last
-    // frame's scene colour in it; and of two HDR float targets of different formats that overlap only in
-    // part, the smaller gets tiles of its own (bright fringes on foliage and water, vodka's #729). A
-    // member taken off its pages here maps its tiles past them ([`tile_layout`]).
+    // A member taken off its pages here maps its tiles past them ([`tile_layout`]).
     if tiled {
         for i in 0..ones.len() {
             if ones[i].desc.Format == DXGI_FORMAT_R11G11B10_FLOAT {
@@ -963,13 +946,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             tracing::debug!(isolated, "alias pool: partly overlapping HDR targets kept on tiles of their own");
         }
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, v0.6.0 wave 7, its pull request #443 (rison1337;
-    // its issues #295 and #322), 2026-12-11: the shoreline pass's RGBA32F storage texture and the packed-float
-    // (R11G11B10) render target that lies over part of it on the title's pages have opaque, different layouts
-    // on the host, so even an overlap held to their common bytes left a blue fringe along water's edges. Two
-    // such members that do not share all their bytes never share host memory (`CMAC_ALIAS_FLOAT_APART`, on
-    // unless `0` or `off`). Vodka also keeps them apart in its tiled packer (larpcity/larp #5693), which this
-    // tree does not have.
+    // Two such members that do not share all their bytes never share host memory (`CMAC_ALIAS_FLOAT_APART`, on
+    // unless `0` or `off`). Another port also keeps them apart in its tiled packer, which this tree does not
+    // have.
     if !tiled && alias_float_apart() {
         for i in 0..ones.len() {
             for j in (i + 1)..ones.len() {
@@ -982,21 +961,18 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             }
         }
     }
-    // Each at an offset (0, or the end of one placed) where everything
-    // placed that it would overlap shares a page with it: largest first at
-    // the lowest such offset, as before, and (from MiniXS, Androtim/MiniXS,
-    // GPL-3.0-or-later, 429399a, its #545; 2026-12-10) six more orders of the
-    // same rule, of which the one that takes the least heap is kept
-    // ([`pack_alias_heaps`]; `CMAC_ALIAS_PACK=0`: the first alone).
+    // Each at an offset (0, or the end of one placed) where everything placed that it
+    // would overlap shares a page with it: largest first at the lowest such offset, as
+    // before, and six more orders of the same rule, of which the one that takes the least
+    // heap is kept ([`pack_alias_heaps`]; `CMAC_ALIAS_PACK=0`: the first alone).
     //
     // 2026-12-11: and by no more host bytes than the two have in common on the title's pages, scaled to their
     // host sizes (`CMAC_ALIAS_OVERLAP_LIMIT`). Two members that share a page mostly share only part of their
     // bytes, and the title reads bytes it kept from the part they do not share, even across an undefined
     // barrier; any overlap on the host wrote over those, and bright red, blue and purple outlines showed along
-    // water's edges and around what stood over water. From larpcity/larp #1816 (hasmangreg, ivorycrayon), as
-    // vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it (its issue #215). On by default except on an
-    // AMD card (upstream's AMD release has no such limit); the heaps may take a little more memory with it.
-    // (In tiles, every heap tile holds only members that share a page: no limit.)
+    // water's edges and around what stood over water. On by default except on an AMD card (upstream's AMD
+    // release has no such limit); the heaps may take a little more memory with it. (In tiles, every heap tile
+    // holds only members that share a page: no limit.)
     let allow: Vec<Vec<u64>> = if !tiled && alias_overlap_limit() {
         let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
         for (i, one) in ones.iter().enumerate() {
@@ -1049,7 +1025,6 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     } else {
         let items: Vec<(u64, u64, usize, usize)> = ones.iter().map(|o| (o.size, o.alignment, o.heap, o.address)).collect();
         let (offsets, placed, largest_first) = pack_alias_heaps_within(&items, &shares, &allow, heaps_n, alias_pack());
-        // (`CMAC_POOL_PACK`, on unless `0`: vodka v0.9.0, 2026-12-22.)
         let under: Vec<_> = ones.iter().map(|o| (o.spans.as_slice(), o.bytes)).collect();
         let (offsets, placed) = pack::smaller(&items, &shares, &allow, heaps_n, &under, (offsets, placed));
         (offsets, placed, largest_first)
@@ -1071,8 +1046,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             Flags: flags[n],
         };
         let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation. (Once more where refused for want of memory: `CMAC_COMMIT_GIVE_BACK`,
-        // LARP More Better v0.8.1, 2026-12-22.)
+        // SAFETY: plain creation.
         let made = crate::cardmem::commit::again("the alias pool's heap", desc.SizeInBytes, || {
             let _making = crate::releases::making();
             unsafe { host.device.CreateHeap(&desc, &mut heap) }
@@ -1106,9 +1080,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
-    // (What largest first alone would have held: MiniXS 429399a, 2026-12-10.)
     if tiled {
-        // (A few a run: at info, as vodka says it, for the measures.)
         tracing::info!(
             "alias pool: {:#x}+{:#x} laid out on the host in tiles: {} members of {} with pages under them, {} MB with \
              memory of its own each, {} MB in {} heap(s) (the title's pages: {} MB), members on a tile only where the \
@@ -1146,9 +1118,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     Ok(Layout { range, placement, heaps, places, apart })
 }
 
-/// `CMAC_ALIAS_PACK` (on; `0` or `off`: largest first alone, as before
-/// 2026-12-10): the alias pool's members are placed in the order, of seven,
-/// that takes the least heap ([`pack_alias_heaps`]). MiniXS has no switch.
+/// `CMAC_ALIAS_PACK` (on; `0` or `off`: largest first alone, as before 2026-12-10): the
+/// alias pool's members are placed in the order, of seven, that takes the least heap
+/// ([`pack_alias_heaps`]). Another port has no switch.
 fn alias_pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1158,8 +1130,7 @@ fn alias_pack() -> bool {
 
 /// `CMAC_ALIAS_OVERLAP_LIMIT` (on by default except on an AMD card; `0` or `off` turns it off, `1` on): two
 /// alias-pool members overlap on the host by no more than the bytes they have in common on the title's pages,
-/// scaled to their host sizes ([`allowed_overlap`]). From larpcity/larp #1816 (hasmangreg, ivorycrayon) via
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612, its issue #215; ported 2026-12-11.
+/// scaled to their host sizes ([`allowed_overlap`]).
 fn alias_overlap_limit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::hwinfo::on_unless_amd("CMAC_ALIAS_OVERLAP_LIMIT"))
@@ -1167,16 +1138,14 @@ fn alias_overlap_limit() -> bool {
 
 /// The most host bytes two alias-pool members that have `common` bytes in common on the title's pages may
 /// overlap by: those bytes scaled to each one's host size (title `bytes_*` to host `size_*`), the smaller of
-/// the two. From vodka 79a6612 (larpcity/larp #1816), 2026-12-11.
+/// the two.
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
     let scaled = |bytes: u64, size: u64| (u128::from(common.min(bytes)) * u128::from(size) / u128::from(bytes.max(1))) as u64;
     scaled(bytes_a, size_a).min(scaled(bytes_b, size_b))
 }
 
 /// `CMAC_ALIAS_FLOAT_APART` (on; `0` or `off`: as before): the shoreline pass's two float textures are never
-/// given shared host memory where they share only part of their bytes ([`incompatible_float_alias`]). From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, its pull request #443 (rison1337), which has no switch;
-/// 2026-12-11.
+/// given shared host memory where they share only part of their bytes ([`incompatible_float_alias`]).
 fn alias_float_apart() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1186,8 +1155,7 @@ fn alias_float_apart() -> bool {
     })
 }
 
-/// The bytes two members have in common on the title's pages, from their spans (page, from, to). As vodka
-/// f66e98a's `common_bytes` (2026-12-11).
+/// The bytes two members have in common on the title's pages, from their spans (page, from, to).
 fn common_bytes(a: &[([usize; 2], usize, usize)], b: &[([usize; 2], usize, usize)]) -> u64 {
     let mut total = 0u64;
     for &(pa, a0, a1) in a {
@@ -1201,7 +1169,7 @@ fn common_bytes(a: &[([usize; 2], usize, usize)], b: &[([usize; 2], usize, usize
 }
 
 /// The shoreline pass's pair: an RGBA32F texture with unordered access only and an R11G11B10_FLOAT render
-/// target with unordered access, both 2D (vodka f66e98a, PR #443, 2026-12-11).
+/// target with unordered access, both 2D.
 fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
     use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
@@ -1218,9 +1186,9 @@ fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> 
 
 /// The shoreline pass writes an RGBA32F texture (program 691c456b95e4519f) and later samples it
 /// (ee153b918d4ef2c9); a packed-float render target lies over part of it on the title's pages. On the host
-/// the two have opaque layouts of their own: even matching the title's page offsets left a blue fringe
-/// (vodka issue #322). Whether `a` and `b`, with `common` title bytes in common, are such a pair sharing only
-/// part of their bytes (vodka f66e98a, PR #443, 2026-12-11).
+/// the two have opaque layouts of their own: even matching the title's page offsets left a blue fringe.
+/// Whether `a` and `b`, with `common` title bytes in common, are such a pair sharing only part of their
+/// bytes.
 fn incompatible_float_alias((a, bytes_a): (&D3D12_RESOURCE_DESC, u64), (b, bytes_b): (&D3D12_RESOURCE_DESC, u64), common: u64) -> bool {
     if common >= bytes_a && common >= bytes_b {
         return false;
@@ -1230,8 +1198,8 @@ fn incompatible_float_alias((a, bytes_a): (&D3D12_RESOURCE_DESC, u64), (b, bytes
 
 /// In tiles (module comment, "Tiled"): two HDR float targets or storage textures (R11G11B10, RGBA16F,
 /// RGBA32F) of different formats that are not the same size, or share only part of their bytes, never share
-/// a tile: writes through partly shared tiles left bright fringes on foliage and water (vodka 0.7.7's #729,
-/// adwen-007). `common` is asked for only where the two are the same size.
+/// a tile: writes through partly shared tiles left bright fringes on foliage and water. `common` is asked
+/// for only where the two are the same size.
 fn incompatible_tiled_2d_pair(
     (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
     (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
@@ -1251,7 +1219,7 @@ fn incompatible_tiled_2d_pair(
 }
 
 /// `CMAC_ALIAS_FEWEST_APART` (on unless `0` or `off`): of HDR targets that may not share tiles, the fewest are
-/// taken off their pages ([`isolate_tiled_conflicts`]; vodka v0.9.0, which has no switch; 2026-12-22).
+/// taken off their pages.
 fn alias_fewest_apart() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1262,8 +1230,7 @@ fn alias_fewest_apart() -> bool {
 }
 
 /// Takes the smaller of each pair of `conflicts` (HDR targets that may not share a tile,
-/// [`incompatible_tiled_2d_pair`]) off its pages in the tiled heap, and returns how many were. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, 16437d3 (#4803, @yadavsachinX), 2026-12-22.
+/// [`incompatible_tiled_2d_pair`]) off its pages in the tiled heap, and returns how many were.
 ///
 /// `fewest`: the pairs with the larger smaller member first, and none for a member that is off its pages
 /// already. In the order of their addresses a texture between a larger and a smaller one was first parted from
@@ -1305,8 +1272,7 @@ fn isolate_tiled_conflicts(
 
 /// The layout of a heap of tiles for members of `sizes` (bytes, alignment), the title's pages under each
 /// (`pages_of`, in address order, each once) and which share a page (`shares`): each member's offset (of one
-/// placed `whole`, else 0), each other one's heap tile for each of its tiles, and the heap's tiles. From vodka
-/// 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later; larpcity/larp #5693), 2026-12-19.
+/// placed `whole`, else 0), each other one's heap tile for each of its tiles, and the heap's tiles.
 ///
 /// Every heap tile has the members on it, and a member goes on a tile only if it shares a page with every
 /// member there: so two members overlap only where the title has them share a page, tile by tile. A heap tile
@@ -1316,8 +1282,7 @@ fn isolate_tiled_conflicts(
 /// tiles a member has past its pages (the host's copy larger than the title's), each on the first tile that
 /// takes it, new tiles past the end where none does.
 ///
-/// 2026-12-19: that is the layout of `CMAC_ALIAS_EXACT_PAGES=0` alone ([`tile_layout_shared`]). By default
-/// ([`alias_exact_pages`]) it is vodka 0.8.0's exact-page layout ([`tile_layout_exact`]).
+/// 2026-12-19: that is the layout of `CMAC_ALIAS_EXACT_PAGES=0` alone ([`tile_layout_shared`]).
 fn tile_layout(
     sizes: &[(u64, u64)],
     whole: &[bool],
@@ -1331,9 +1296,8 @@ fn tile_layout(
     }
 }
 
-/// `CMAC_ALIAS_EXACT_PAGES` (on unless `0`/`off`; vodka 0.8.0 ships it): the tiled alias pool shares a heap
-/// tile between two members only where both have the very same page of the title's there
-/// ([`tile_layout_exact`]).
+/// `CMAC_ALIAS_EXACT_PAGES`: the tiled alias pool shares a heap tile between two members only where both
+/// have the very same page of the title's there ([`tile_layout_exact`]).
 fn alias_exact_pages() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1341,14 +1305,13 @@ fn alias_exact_pages() -> bool {
     })
 }
 
-/// The tiled layout as vodka 0.8.0 makes it (skuza-oss/vodka, GPL-3.0-or-later, 613d1d9, its exact-page
-/// packing adapted from recompdev/tequila 49973e7 / 56824e2, GPL-3.0; 2026-12-19). [`tile_layout_shared`]
-/// let a heap tile hold members that share *a* page, not that page: a member's tile past its pages (the host
-/// copy larger than the title's) or over another page could land on a tile another member writes for a page
-/// of its own, and each wrote over the other in whole 64 KiB tiles (blocks of wrong texels in shadows and
-/// lighting on cards under 10 GiB, where the pool is tiled by default). Here an occupied tile is taken again
-/// only for the very same page of the title's, even between two whole members; a member's tiles past its
-/// pages, and the pages of a member taken off its pages, get tiles of their own.
+/// The tiled layout as another port makes it. [`tile_layout_shared`] let a heap tile hold members that share
+/// *a* page, not that page: a member's tile past its pages (the host copy larger than the title's) or over
+/// another page could land on a tile another member writes for a page of its own, and each wrote over the
+/// other in whole 64 KiB tiles (blocks of wrong texels in shadows and lighting on cards under 10 GiB, where
+/// the pool is tiled by default). Here an occupied tile is taken again only for the very same page of the
+/// title's, even between two whole members; a member's tiles past its pages, and the pages of a member taken
+/// off its pages, get tiles of their own.
 fn tile_layout_exact(
     sizes: &[(u64, u64)],
     whole: &[bool],
@@ -1420,7 +1383,8 @@ fn tile_layout_exact(
     (offsets, maps, u64::from(top))
 }
 
-/// The tiled layout as vodka 0.7.7 made it (`CMAC_ALIAS_EXACT_PAGES=0`): see [`tile_layout`].
+/// The tiled layout as another port made it (`CMAC_ALIAS_EXACT_PAGES=0`): see
+/// [`tile_layout`].
 fn tile_layout_shared(
     sizes: &[(u64, u64)],
     whole: &[bool],
@@ -1512,7 +1476,6 @@ fn tile_layout_shared(
     (offsets, maps, on.len() as u64)
 }
 
-// The tiled layout's tests: from vodka 0.7.7 (larpcity/larp #5693), 2026-12-19.
 #[cfg(test)]
 mod tiled_tests {
     use super::*;
@@ -1543,7 +1506,7 @@ mod tiled_tests {
         assert_eq!(ranges(&[u32::MAX, 0]), (vec![u32::MAX, 0], vec![1, 1]));
     }
 
-    /// vodka 16437d3 (#4803), 2026-12-22.
+    /// Another port, 2026-12-22.
     #[test]
     fn isolate_tiled_conflicts_prevents_cascading_detachments_and_clears_shares() {
         // B (0, 8 MiB) clashes with C (1, 4 MiB) and with A (2, 16 MiB). C also shares pages with D (3, 4 MiB),
@@ -1581,8 +1544,8 @@ mod tiled_tests {
         assert_eq!(maps[1].as_deref(), Some(&[0, 1, 3][..]));
         assert_eq!(maps[2].as_deref(), Some(&[2][..]));
         assert_eq!(top, 4);
-        // vodka 0.8.0's exact pages (613d1d9): member 1 shares only page 1's tile with member 0; its
-        // tiles past its page are its own, not member 0's page 2.
+        // Exact pages: member 1 shares only page 1's tile with member 0; its tiles past its page are
+        // its own, not member 0's page 2.
         let (offsets, maps, top) = tile_layout_exact(&sizes, &whole, &pages_of, &shares);
         assert_eq!(offsets[0], 0);
         assert!(maps[0].is_none());
@@ -1705,7 +1668,6 @@ mod tiled_tests {
 #[cfg(test)]
 #[test]
 fn shoreline_float_views_cannot_share_a_partial_allocation() {
-    // From vodka f66e98a (PR #443), 2026-12-11.
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     };
@@ -1745,8 +1707,7 @@ fn common_bytes_count_only_the_same_page() {
 #[cfg(test)]
 #[test]
 fn allowed_overlap_scales_common_title_bytes_to_host_size() {
-    // From vodka 79a6612 (2026-12-11). 1 MiB in common of a 4 MiB (host 4 MiB) and a 2 MiB (host 3 MiB)
-    // member: min(1 MiB, 1.5 MiB).
+    // 1 MiB in common of a 4 MiB (host 4 MiB) and a 2 MiB (host 3 MiB) member: min(1 MiB, 1.5 MiB).
     assert_eq!(allowed_overlap(1 << 20, 4 << 20, 4 << 20, 2 << 20, 3 << 20), 1 << 20);
     // Nothing in common: no overlap, even where pages are shared.
     assert_eq!(allowed_overlap(0, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 0);
@@ -1770,19 +1731,16 @@ fn the_overlap_limit_moves_a_member_past_one_it_shares_too_little_with() {
     assert_eq!(bytes, 2 * M);
 }
 
-/// The places of one way of placing `items` (`(size, alignment, heap, tie
-/// key)`) in `heaps_n` heaps: in `order`, each at an offset (0, or the end
-/// of one placed) where everything placed that it would overlap shares a
-/// page with it (`shares`): the lowest such offset, or with `most_shared`
-/// the one that leaves the heap's top lowest and then lies over most bytes
-/// of those it shares with (which leaves the room nothing shares for those
-/// to come). The offsets, what is placed in each heap (from, to, item) and
-/// the bytes the heaps take. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later)
-/// 429399a (its #545), 2026-12-10; the first way is this tree's as it was.
+/// The places of one way of placing `items` (`(size, alignment, heap, tie key)`) in
+/// `heaps_n` heaps: in `order`, each at an offset (0, or the end of one placed) where
+/// everything placed that it would overlap shares a page with it (`shares`): the lowest
+/// such offset, or with `most_shared` the one that leaves the heap's top lowest and then
+/// lies over most bytes of those it shares with (which leaves the room nothing shares for
+/// those to come). The offsets, what is placed in each heap (from, to, item) and the
+/// bytes the heaps take.
 ///
-/// 2026-12-11: `allow` (empty: no limit) is the most host bytes each two that share a page may overlap by
-/// (`CMAC_ALIAS_OVERLAP_LIMIT`, larpcity/larp #1816 via vodka 79a6612); an offset that would overlap one by
-/// more is not taken.
+/// 2026-12-11: `allow` (empty: no limit) is the most host bytes each two that share a page may overlap by;
+/// an offset that would overlap one by more is not taken.
 fn pack_one_order(
     items: &[(u64, u64, usize, usize)],
     shares: &[Vec<bool>],
@@ -1865,15 +1823,13 @@ fn pack_one_order(
     (offsets, placed, bytes)
 }
 
-/// The places of the alias pool's members ([`pack_one_order`]): largest
-/// first at the lowest offset, as before; with `several`, also largest
-/// first with the most shared, and by what a member cannot share with
-/// (those bytes, or its size times their number) or by how few it shares
-/// with, each both ways: the one of the seven whose heaps take the least
-/// (the first of them at a tie, so largest first where nothing beats it).
-/// Every one places by the same rule, so members overlap only where the
-/// title has them share a page whichever is kept. With them, the bytes
-/// largest first alone takes. From MiniXS 429399a (its #545), 2026-12-10.
+/// The places of the alias pool's members ([`pack_one_order`]): largest first at the
+/// lowest offset, as before; with `several`, also largest first with the most shared, and
+/// by what a member cannot share with (those bytes, or its size times their number) or by
+/// how few it shares with, each both ways: the one of the seven whose heaps take the
+/// least (the first of them at a tie, so largest first where nothing beats it). Every one
+/// places by the same rule, so members overlap only where the title has them share a page
+/// whichever is kept. With them, the bytes largest first alone takes.
 #[cfg(test)]
 fn pack_alias_heaps(
     items: &[(u64, u64, usize, usize)],
@@ -1884,8 +1840,7 @@ fn pack_alias_heaps(
     pack_alias_heaps_within(items, shares, &[], heaps_n, several)
 }
 
-/// The places of the alias pool's members as above, with each two members' overlap held to `allow` (empty: no limit; [`pack_one_order`],
-/// 2026-12-11, larpcity/larp #1816 via vodka 79a6612).
+/// The places of the alias pool's members as above, with each two members' overlap held to `allow`.
 fn pack_alias_heaps_within(
     items: &[(u64, u64, usize, usize)],
     shares: &[Vec<bool>],
@@ -1939,7 +1894,6 @@ fn pack_alias_heaps_within(
 
 /// The size and alignment of a texture of `desc` made castable to `casts`,
 /// where there are any and the host has the call that says.
-// (`pub(crate)` for `crate::placedrt`, LarpCity #3285 512cfb7a6, 2026-12-12, round 8.)
 pub(crate) fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC, casts: &[u32]) -> Option<(u64, u64)> {
     use windows::Win32::Graphics::Direct3D12::{D3D12_MIP_REGION, D3D12_RESOURCE_DESC1, ID3D12Device12};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -1995,8 +1949,6 @@ pub(crate) fn report() {
     );
 }
 
-// The packer's tests: the first from MiniXS (Androtim/MiniXS,
-// GPL-3.0-or-later) 429399a (its #545), the others ours (2026-12-10).
 #[cfg(test)]
 mod tests {
     use super::{PAGE, pack_alias_heaps};

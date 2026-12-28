@@ -19,11 +19,10 @@ mod addons;
 mod components;
 /// The Console page's lines (2026-12-10, the launcher rework).
 mod console;
-/// A failed run's likely cause in plain words, from its exit code and the
-/// engine's crash log (2026-12-10, from vodka's launcher).
+/// A failed run's likely cause in plain words, from its exit code and the engine's crash
+/// log.
 mod crash;
-/// "Copy diagnostics" and the last failure kept (2026-12-22, from vodka
-/// v0.9.0).
+/// "Copy diagnostics" and the last failure kept.
 mod diagnostics;
 mod doctor;
 /// What a page tells the side bar and the bottom bar (2026-12-10, the
@@ -36,7 +35,7 @@ mod market;
 mod legacy;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
-/// LARP More Better's graphics presets and its one-click Beer RR (2026-12-22).
+/// Graphics presets and its one-click Beer RR.
 mod more_better;
 /// This PC as the launcher sees it: card, processor, RAM, card users, DLSS folder
 /// (ported from Mudskipper's AMD engine, 2026-12-22).
@@ -45,8 +44,7 @@ pub(crate) mod pc;
 mod pcchecks;
 // 2026-12-17. Optional local Discord presence only while Play is active.
 mod presence;
-/// Why a graphics profile was not imported, field by field (2026-12-22, from
-/// vodka v0.9.0).
+/// Why a graphics profile was not imported, field by field.
 mod profile_check;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
@@ -54,8 +52,7 @@ mod recommend;
 /// Sending a problem report by itself, and what may not be in one
 /// (2026-12-26).
 mod reportsend;
-/// Names, folders, mail and network addresses taken out of what is copied
-/// (2026-12-22, from vodka v0.9.0).
+/// Names, folders, mail and network addresses taken out of what is copied.
 mod redact;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
 /// the launcher rework).
@@ -63,23 +60,20 @@ mod runtimes;
 /// The game's music for the fish's glow, from Windows' per-app meters
 /// (2026-12-12).
 mod music;
-/// The Benchmark page's runs and results (2026-12-22, after vodka v0.9.0).
+/// The Benchmark page's runs and results.
 mod benchmark;
 mod outputs;
 /// The saves the next Play starts with: a fresh game or an imported save
 /// (2026-12-12, the to-do list).
 mod saves;
-/// The settings files, read and written so that a damaged or a held one is
-/// not lost (2026-12-22, from vodka v0.9.0).
+/// The settings files, read and written so that a damaged or a held one is not lost.
 mod settings_file;
-/// "Add to Steam": this launcher in the player's Steam library as a
-/// non-Steam game (2026-12-22, after LARP More Better v0.8.1).
+/// "Add to Steam": this launcher in the player's Steam library as a non-Steam game.
 mod steam;
-/// Stop while the game runs: it is asked to close and saves first, ended by
-/// force only where it does not (2026-12-22, from vodka v0.9.0).
+/// Stop while the game runs: it is asked to close and saves first, ended by force only
+/// where it does not.
 mod stop;
-/// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
-/// from vodka's launcher).
+/// The launcher's own updates from GitHub Releases, asked first.
 mod update;
 mod window;
 
@@ -944,10 +938,9 @@ fn manifest_executable(dir: &Path) -> Option<String> {
     executable_in(&manifest_text(&manifest_bytes(dir)?))
 }
 
-/// A package's manifest in `dir`: `MicrosoftGame.config`, else in any case of
-/// its letters, else with the `.txt` ending an editor or a download gives it
-/// and Windows does not show (2026-12-22; vodka v0.9.0, 14ba971, the same as
-/// the NVIDIA engine finds it by, `cmac_hle::runtime::manifest`).
+/// A package's manifest in `dir`: `MicrosoftGame.config`, else in any case of its
+/// letters, else with the `.txt` ending an editor or a download gives it and Windows does
+/// not show.
 fn manifest_file(dir: &Path) -> Option<PathBuf> {
     ["MicrosoftGame.config", "MicrosoftGame.config.txt"].iter().find_map(|name| {
         let named = dir.join(name);
@@ -1578,7 +1571,7 @@ mod tests {
         let other = dir.path().join("other.exe");
         std::fs::write(&other, b"MZ").unwrap();
         assert!(!whole(&other));
-        // (vodka v0.9.0: the ending Windows hides. Its own name goes first.)
+        // (Another port: the ending Windows hides. Its own name goes first.)
         let txt = dir.path().join("microsoftgame.Config.TXT");
         std::fs::write(&txt, manifest("other.exe")).unwrap();
         assert!(whole(&exe) && !whole(&other));

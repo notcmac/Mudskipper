@@ -1,18 +1,11 @@
 //! Last references to host memory, let go away from the frame's threads and
 //! away from the creations of others.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, `crates/larp-gpu/src/host.rs`,
-//! commits 6f7d9d7, 93d865d, 48490e3 and c694c8a: the release thread, its bounded
-//! backlog and the scope that keeps a refused batch until the outer lock is gone.
 //! Ported 2026-12-22. The gate below ([`making`], [`turn`]) is ours.
 //!
-//! The last reference to a buffer, a texture or a heap is the driver's destroy
-//! path: unmap, free the address, destroy the allocation. It runs under a driver
-//! lock that every creation on any thread takes too. vodka caught one frame of
-//! 79 ms in the city: the landing thread 64.8 ms in the destroy, and all six
-//! recording threads waiting 36 ms each for that lock inside
-//! `CreateCommittedResource`. No lock of theirs was held; the two calls only
-//! must not meet. So:
+//! The last reference to a buffer, a texture or a heap is the driver's destroy path:
+//! unmap, free the address, destroy the allocation. No lock of theirs was held; the two
+//! calls only must not meet. So:
 //!
 //! - what may be the last reference goes on a thread of its own ([`release_later`],
 //!   [`release_each`], and `crate::host`'s reaper), never on the thread that
@@ -27,11 +20,11 @@
 //!   by its caller, as before.
 //!
 //! `CMAC_RELEASE_LATER=0`: everything is let go by its caller, as before.
-//! `CMAC_RELEASE_GATE=1`: the release threads wait for creations. Off unless
-//! asked for (review, 2026-12-22): the wait is ours, vodka's release thread has
-//! none, and nobody has seen it in the game. While creations follow each other
-//! without a pause it holds each batch of the reaper back for up to 20 ms, and a
-//! reaper that falls behind hands its batches back to the landing thread.
+//! `CMAC_RELEASE_GATE=1`: the release threads wait for creations. Off unless asked for
+//! (review, 2026-12-22): the wait is ours, another port's release thread has none, and
+//! nobody has seen it in the game. While creations follow each other without a pause it
+//! holds each batch of the reaper back for up to 20 ms, and a reaper that falls behind
+//! hands its batches back to the landing thread.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -45,8 +38,8 @@ pub(crate) fn on() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_RELEASE_LATER", "last references to host memory go on the release thread")
 }
 
-/// `CMAC_RELEASE_GATE=1` (or `on`): a release waits for a creation under way.
-/// Off unless asked for, as in vodka, which has no such wait ([`gate_asked`]).
+/// `CMAC_RELEASE_GATE=1` (or `on`): a release waits for a creation under way. Off unless
+/// asked for, which has no such wait ([`gate_asked`]).
 fn gate_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -641,8 +634,6 @@ mod tests {
         assert!(first.elapsed() < calm * 5, "each object waited anew: {:?}", first.elapsed());
     }
 
-    /// The wait for creations is ours, not vodka's: off unless asked for by
-    /// name (review, 2026-12-22).
     #[test]
     fn the_wait_for_creations_is_off_unless_asked_for() {
         for off in [None, Some(""), Some("0"), Some("off"), Some("2"), Some("yes"), Some("true")] {
@@ -653,8 +644,8 @@ mod tests {
         }
     }
 
-    /// Without the wait (the default, vodka's way) a release goes at once on
-    /// the release thread, a creation under way or not.
+    /// Without the wait a release goes at once on the release thread, a creation under
+    /// way or not.
     #[test]
     fn without_the_gate_a_release_does_not_wait_for_a_creation() {
         let gate = leaked(Gate::new());
@@ -710,7 +701,7 @@ mod tests {
         }
     }
 
-    // The rest are vodka's (`host.rs` of v0.9.0), for this queue.
+    // The rest are another port's (`host.rs` of v0.9.0), for this queue.
 
     #[test]
     fn release_later_lets_go_on_the_release_thread() {

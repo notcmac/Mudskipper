@@ -71,7 +71,7 @@ mod glow;
 mod achievements;
 // The Achievements page (2026-12-22): browse them, open one.
 mod page_achievements;
-// The Benchmark page (2026-12-22, after vodka v0.9.0).
+// The Benchmark page.
 mod page_benchmark;
 // The Marketplace page (2026-12-28).
 mod page_market;
@@ -99,9 +99,8 @@ use kit::{Hit, Rect, Tables, Tone, Ui};
 
 /// A job is over: its exit code, and what it was.
 pub(super) const DONE: u32 = WM_APP + 1;
-/// An update check is done, its finding in `update::seen()` (`WPARAM` 1
-/// where the player asked); then the new executable is in place
-/// (2026-12-10, from vodka's updater).
+/// An update check is done, its finding in `update::seen` (`WPARAM` 1 where the player
+/// asked); then the new executable is in place.
 pub(super) const UPDATE_CHECKED: u32 = WM_APP + 2;
 pub(super) const UPDATE_READY: u32 = WM_APP + 3;
 /// Something a page shows has changed (a look at this PC is done, lines came
@@ -399,9 +398,9 @@ enum Own {
     Field(i32),
 }
 
-/// The Settings page's places, down its left side since 2026-12-25 (tabs along its top since
-/// the 23rd, after vodka's): Quick setup, the player's own profiles, then one topic each, which
-/// stand for groups of the catalog (`settings::groups_of`).
+/// The Settings page's places, down its left side since 2026-12-25: Quick setup, the player's
+/// own profiles, then one topic each, which stand for groups of the catalog
+/// (`settings::groups_of`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Tab {
     /// The presets and the few settings that matter most.
@@ -459,8 +458,8 @@ enum What {
     Sharpen,
     /// DLSS 5 neural rendering on an RTX card (2026-12-19).
     Neural,
-    /// DLSS 5's eight live controls (2026-12-22, from vodka 10616aa), in
-    /// the order of `choices::NEURAL_ROWS` ([`neural_row`]).
+    /// DLSS 5's eight live controls, in the order of `choices::NEURAL_ROWS`
+    /// ([`neural_row`]).
     NeuralPasses,
     NeuralStyle,
     NeuralStrength,
@@ -531,7 +530,7 @@ enum What {
     // The left panel and the Info page (2026-12-10)
     Discord,
     Github,
-    /// "Check for updates" (2026-12-10, from vodka's updater).
+    /// "Check for updates".
     UpdateCheck,
     // The bottom bar
     Play,
@@ -706,13 +705,11 @@ fn origin() -> (i32, i32) {
     (ORIGIN[0].load(Ordering::Relaxed), ORIGIN[1].load(Ordering::Relaxed))
 }
 
-// Interface size (2026-12-22, Settings > Launcher; `comfort::SIZES`, after
-// vodka v0.9.0's `launcher/src/scale.ts`). The launcher is drawn at the
-// system's scale, smaller where the window would not fit the screen
-// ([`fit_dpi`]) and larger where it fills it ([`fill_dpi`]): that is
-// Automatic, and it is as it was. A size of the player's own is that many
-// percent of the system's scale in its place; the window is as large as its
-// layout at that scale, and still never larger than the screen takes.
+// Interface size. The launcher is drawn at the system's scale, smaller where the window
+// would not fit the screen ([`fit_dpi`]) and larger where it fills it ([`fill_dpi`]):
+// that is Automatic, and it is as it was. A size of the player's own is that many percent
+// of the system's scale in its place; the window is as large as its layout at that scale,
+// and still never larger than the screen takes.
 
 /// The interface size chosen, in percent; 0 is automatic.
 static SIZE: AtomicU32 = AtomicU32::new(0);
@@ -1013,21 +1010,16 @@ fn colour(rgb: u32) -> COLORREF {
     (rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16
 }
 
-/// Whether the upscaler row offers Intel XeSS (vodka 0.8.1's XeSS upscaler,
-/// 2026-12-19): where cmac plays, with the XeSS component Ready Check
-/// installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it
-/// the row's line points to Ready Check (`settings::catalog::why`).
+/// Whether the upscaler row offers Intel XeSS: where cmac plays, with the XeSS component
+/// Ready Check installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it the
+/// row's line points to Ready Check (`settings::catalog::why`).
 pub(super) fn xess_sr_offered(_c: &Choices) -> bool {
     super::addons::installed("xess").is_some()
 }
 
-/// The values of cmac's frame generation row (`What::FramegenLevel`): off,
-/// then the frames shown to each of the game's. 5x and 6x since 2026-12-22,
-/// as LARP More Better v0.8.1 (GPL-3.0-or-later) offers them in its row
-/// (`crates/larp-game/src/settings.rs` `frame_generation`): cmac generates
-/// what the card and its driver give (2x on RTX 40, up to 6x where an RTX 50
-/// driver reports five generated frames) and its F1 row says where that is
-/// fewer than chosen. The place in the list is the frames shown less one.
+/// The values of cmac's frame generation row (`What::FramegenLevel`): off, then the
+/// frames shown to each of the game's. The place in the list is the frames shown less
+/// one.
 const FRAMEGEN_LEVELS: &[&str] = &["Off", "2x", "3x", "4x", "5x", "6x"];
 
 /// Which of DLSS 5's eight controls (`choices::NEURAL_ROWS`) a row is
@@ -1084,13 +1076,12 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 .collect(),
             NV_LADDER.iter().position(|&p| p == c.fsr).unwrap_or(NV_LADDER.len() - 1),
         ),
-        // Frame generation in one row, the frames shown to each of the
-        // game's; Reflex; the performance panel (2026-12-08, cmac's).
-        // (Cmac on an AMD card's Off or 2x went with CMAC for AMD,
-        // 2026-12-11: cmac plays on every card but AMD's.)
-        // (5x and 6x, 2026-12-22: the values LARP More Better v0.8.1 offers.
-        // The row is cmac's alone; the engine generates what the card and its
-        // driver give and its F1 row says where that is fewer.)
+        // Frame generation in one row, the frames shown to each of the game's; Reflex;
+        // the performance panel (2026-12-08, cmac's). (Cmac on an AMD card's Off or 2x
+        // went with CMAC for AMD, 2026-12-11: cmac plays on every card but AMD's.) (5x
+        // and 6x, 2026-12-22: the values another port offers. The row is cmac's alone;
+        // the engine generates what the card and its driver give and its F1 row says
+        // where that is fewer.)
         What::FramegenLevel => {
             // (To 4x on a card without DLSS's frame generation, 2026-12-23.)
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times_in_effect() - 1) } else { 0 };
@@ -1115,8 +1106,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 }
                 Maker::Other => fixed(&["FSR 3.1"], 0),
             };
-            // Intel XeSS last, where cmac plays with Ready Check's XeSS
-            // (vodka 0.8.1's XeSS upscaler, 2026-12-19).
+            // Intel XeSS last, where cmac plays with Ready Check's XeSS.
             if !xess_sr_offered(c) {
                 return (names, at);
             }
@@ -1135,7 +1125,6 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             }
             (names, c.output.min(OUTPUTS.len() - 1))
         }
-        // (LARP More Better's five only where cmac plays, 2026-12-22.)
         What::MediumGraphics => {
             let offered = super::more_better::offered(c);
             fixed(&GRAPHICS.map(|(_, name, _)| name)[..offered], if c.graphics < offered { c.graphics } else { CONSOLE_GRAPHICS })
@@ -1152,8 +1141,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::MfgUnlocker => fixed(&["Off", "On"], usize::from(c.mfg_unlocker)),
         What::Int8 => fixed(&super::choices::INT8.map(|(_, name)| name), c.int8.min(super::choices::INT8.len() - 1)),
         What::Draw => fixed(&super::choices::DRAW.map(|(_, name)| name), c.draw.min(super::choices::DRAW.len() - 1)),
-        // PS5 Pro where cmac plays (2026-12-19, vodka 0.8.0's console
-        // profile): the Series X with the Pro's levels (`profiles::PRO`).
+        // PS5 Pro where cmac plays: the Series X with the Pro's levels (`profiles::PRO`).
         What::Console => fixed(&["Xbox Series X", "Xbox Series S", "PS5 Pro"], if profiles::pro_active(c) { 2 } else { usize::from(c.series_s) }),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -1418,9 +1406,7 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
         // the add-ons audit, as the other components' rows: without one the
         // engine has nothing to load. Its line says what to install.)
         What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && super::cmac::neural_installed(),
-        // DLSS 5's eight controls (2026-12-22): where DLSS 5 can be used, and
-        // with it on (as vodka 10616aa: `catalog::entries` shows them only
-        // then, and they are greyed where DLSS 5's own row is).
+        // DLSS 5's eight controls: where DLSS 5 can be used, and with it on.
         row if neural_row(row).is_some() => c.neural != 0 && usable(What::Neural, c, has_progress),
         // The optional components' rows (2026-12-19): each with its
         // component installed in Ready Check, on a card it works on, with
@@ -2938,11 +2924,6 @@ fn explain_failure(window: HWND, code: u32) -> bool {
     let Result::Ok(h) = home() else { return false };
     // The run's own output (2026-12-12, `super::latest_output`).
     let output = doctor::tail(&super::latest_output(&h.join("logs")), 256 << 10);
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 3de473b and 570d8d6,
-    // skuza: the engine's own crash log of the last two minutes is read
-    // too, and the likely cause told in plain words in the display language
-    // by the exit code ([`super::crash`]); the doctor's findings that name a
-    // place or a file stay first (2026-12-10).
     let crash_log = super::crash::recent_crash_tail(&h, std::time::SystemTime::now()).unwrap_or_default();
     let text = format!("{output}\n{crash_log}");
     let found = doctor::explain(&text, Some(code));
@@ -3036,16 +3017,10 @@ fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
 /// The player pressed Check for updates and has not been answered yet.
 static UPDATE_ASKED: AtomicBool = AtomicBool::new(false);
 
-/// An update check is done (`UPDATE_CHECKED`; 2026-12-10, from vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) dd127ce, skuza). A newer release is offered with a
-/// question, never installed without it; while the game or a job runs it is
-/// only said. Up to date or not reachable is only said, calmly, where the
-/// player asked (2026-12-22: at the start "Couldn't check for updates" stood
-/// in place of "Ready.", about something nobody had asked for).
-// (Since 2026-12-18, the launcher revamp, Home's updater shows what was
-// found, from vodka's updater card: a newer release is offered there with
-// Install, and only Install asks the question with its notes; nothing
-// opens a box by itself at the start or every six hours any more.)
+/// An update check is done. A newer release is offered with a question, never installed
+/// without it; while the game or a job runs it is only said. Up to date or not reachable
+/// is only said, calmly, where the player asked (2026-12-22: at the start "Couldn't check
+/// for updates" stood in place of "Ready.", about something nobody had asked for).
 fn update_checked(window: HWND, asked: bool) {
     use super::update::Seen;
     // (Asked while the launcher's own check ran, which starts no second one:
@@ -3125,14 +3100,12 @@ fn restart_for_update(window: HWND) {
     unsafe { DestroyWindow(window) };
 }
 
-/// Settings > Launcher > Earlier version (2026-12-22; `update::history`, from
-/// vodka v0.9.0's updater history): a way back where an update turned out
-/// worse on somebody's PC. The versions that can be put back are asked of
-/// GitHub (a toast says so, and [`earlier_listed`] goes on when they
-/// are here), then offered one at a time, the newest first, each with its
-/// notes and the question ([`earlier_offered`]). Nothing is installed
-/// without the player's Install in that box. Not while the game or a job
-/// runs, or an update is put in place.
+/// Settings > Launcher > Earlier version: a way back where an update turned out worse on
+/// somebody's PC. The versions that can be put back are asked of GitHub (a toast says so,
+/// and [`earlier_listed`] goes on when they are here), then offered one at a time, the
+/// newest first, each with its notes and the question ([`earlier_offered`]). Nothing is
+/// installed without the player's Install in that box. Not while the game or a job runs,
+/// or an update is put in place.
 pub(super) fn earlier_pressed(window: HWND) {
     use super::update::history::{self, Earlier};
     if !updates_live() {
@@ -3617,11 +3590,9 @@ fn problem_ready(window: HWND) {
     ask::tell(window, problem_ready_box(&zip.to_string_lossy().replace('/', "\\"), copied, &way));
 }
 
-/// "Copy diagnostics" (2026-12-22, from vodka v0.9.0's; `super::diagnostics`):
-/// one text that says what a helper asks first (the version, the PC, the
-/// choices `c`, the last failure, the console's last lines), with names,
-/// folders and addresses hidden, on the clipboard for the player to paste.
-/// Nothing is sent anywhere.
+/// "Copy diagnostics": one text that says what a helper asks first (the version, the PC,
+/// the choices `c`, the last failure, the console's last lines), with names, folders and
+/// addresses hidden, on the clipboard for the player to paste. Nothing is sent anywhere.
 ///
 /// It is put together off the window's thread (it reads logs and asks
 /// Windows) and handed back to it with [`REPORT_READY`]: the clipboard is the
@@ -3673,15 +3644,13 @@ fn stop_game_box() -> ask::Popup {
         .cancel(t("launcher.pop.stop_game.back"))
 }
 
-/// STOP, in PLAY's place while the game runs (2026-12-22; `super::stop`, from
-/// vodka v0.9.0's Stop). Asked first: the button stands where PLAY stood a
-/// moment before, and a second press of the mouse would close the game. On
-/// Yes the game is asked to close as its own window's close button asks it
-/// (the engine then lets a save that is being written finish), and is ended
-/// only where it has not closed ten seconds later. The bottom line counts
-/// those seconds (`stop::wait` says them), and says what became of it when
-/// the run is over (`DONE`). (That the game itself saves when it is closed
-/// was not seen in the game: the words promise nothing of it.)
+/// STOP, in PLAY's place while the game runs. Asked first: the button stands where PLAY
+/// stood a moment before, and a second press of the mouse would close the game. On Yes
+/// the game is asked to close as its own window's close button asks it (the engine then
+/// lets a save that is being written finish), and is ended only where it has not closed
+/// ten seconds later. The bottom line counts those seconds (`stop::wait` says them), and
+/// says what became of it when the run is over (`DONE`). (That the game itself saves when
+/// it is closed was not seen in the game: the words promise nothing of it.)
 ///
 /// The other engine's game has no Stop (`stop::Shown::Nothing`): its button
 /// says "Playing" and cannot be pressed, as before.
@@ -3758,8 +3727,7 @@ fn act(window: HWND, what: What) {
             }
             return;
         }
-        // The player asked (2026-12-10, from vodka's updater): found or not,
-        // it is said ([`update_checked`]).
+        // The player asked: found or not, it is said ([`update_checked`]).
         What::UpdateCheck => {
             if super::update::installing() {
                 return ask::toast_about(window, "update", Tone::Warn, t("launcher.update.waits"));
@@ -4361,7 +4329,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             setup::after_job(window, code);
             0
         }
-        // The launcher's own updates (2026-12-10, from vodka's updater).
+        // The launcher's own updates.
         UPDATE_CHECKED => {
             update_checked(window, w == 1);
             0
@@ -4652,8 +4620,7 @@ pub(super) fn run() -> Result<()> {
         // client area is the whole window, `WM_NCCALCSIZE`.)
         SetWindowPos(window, null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         edits(window);
-        // The update check at the start (2026-12-10, from vodka's updater:
-        // 1.2 s after the window shows; it asks before anything).
+        // The update check at the start.
         let test_builds = super::update::test_builds(&first);
         show(window, first.clone());
         refresh_cache(window);
@@ -4924,9 +4891,8 @@ mod tests {
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
     }
 
-    /// Cmac's frame generation row (2026-12-22, 5x and 6x from LARP More
-    /// Better v0.8.1): Off and 2x to 6x, each place kept as the frames shown;
-    /// off until the player turns it on, as before. A card without DLSS's frame
+    /// Cmac's frame generation row: Off and 2x to 6x, each place kept as the frames
+    /// shown; off until the player turns it on, as before. A card without DLSS's frame
     /// generation has 2x to 4x (2026-12-23).
     #[test]
     fn cmacs_frame_generation_row_goes_to_six_times() {
@@ -5612,9 +5578,8 @@ mod tests {
                 assert!(x >= 0 && y >= TOP_H && x + w <= WIDTH && y + h <= bottom_y(), "{prefix}: {r:?}");
             }
             assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "{prefix}: PLAY is under the menu");
-            // Mods and Saves (2026-12-18, vodka's pages): nothing there, then
-            // mods on, off and with warnings, VISE, other installs and
-            // backups, then an import waiting for Play.
+            // Mods and Saves: nothing there, then mods on, off and with warnings, VISE,
+            // other installs and backups, then an import waiting for Play.
             for n in 0..3 {
                 library::sample(n);
                 let mut s = state_of(c, Page::Mods);
@@ -5789,9 +5754,8 @@ mod tests {
             ask::toasts_for_test(&[]);
             assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Answer(_)))), "the toast is there");
         }
-        // The Settings page (2026-12-23, after vodka's): for an NVIDIA RTX
-        // card and an AMD card, every tab from the top and at its end, a
-        // search, the settings changed and the profile menu.
+        // The Settings page: for an NVIDIA RTX card and an AMD card, every tab from the
+        // top and at its end, a search, the settings changed and the profile menu.
         use settings::Id;
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             let state = state_of(c, Page::Settings);
@@ -5917,9 +5881,9 @@ mod tests {
             settings::look_as("", true, None);
             let tables = shot(&format!("{prefix}-settings-changed"), &changed);
             controls_lie_clear(&tables, "changed");
-            // 2026-12-19, after vodka 0.8.0: a preset taken back with Undo
-            // on the Quick setup, the PS5 Pro console profile, and 4K with ray
-            // tracing over the memory bar's aim, with Trim to fit.
+            // 2026-12-19: a preset taken back with Undo on the Quick setup, the PS5 Pro
+            // console profile, and 4K with ray tracing over the memory bar's aim, with
+            // Trim to fit.
             let mut pro = c.clone();
             super::profiles::keep_for_undo(&pro);
             super::profiles::console(&mut pro, 2);
@@ -5960,10 +5924,9 @@ mod tests {
             let tables = shot(&format!("{prefix}-settings-profile-none"), &State { tab: Tab::Profiles, panel: false, ..state_of(c, Page::Settings) });
             assert!(has(&tables, profiles::Action::Create) && has(&tables, profiles::Action::Import) && has(&tables, profiles::Action::Export), "{prefix}");
             super::profiles::forget_undo();
-            // 2026-12-22: Beer RR's one click and its row around Ray
-            // Reconstruction's (LARP More Better v0.8.1): greyed without the
-            // component; with it the click alone can be used; after it all three
-            // are on. Then PS5 Pro and Low Spec 8 GB of its presets.
+            // 2026-12-22: Beer RR's one click and its row around Ray Reconstruction's:
+            // greyed without the component; with it the click alone can be used; after it
+            // all three are on. Then PS5 Pro and Low Spec 8 GB of its presets.
             use super::super::more_better;
             use profiles::Action::Choose;
             use settings::Mine;

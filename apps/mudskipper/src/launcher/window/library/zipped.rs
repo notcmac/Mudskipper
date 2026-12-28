@@ -4,8 +4,7 @@
 //! mod is switched ([`set`]) or taken out ([`remove`]) as a whole later.
 //! `MUD_MOD_INSTALLER=0` turns it off (`library::installer_on`).
 //!
-//! The idea is the Jinx launcher's (`9cd1ceb`, see CREDITS.md); the code is
-//! Mudskipper's own. Its rules:
+//! Its rules:
 //!
 //! - Nothing that is in the folder already is written over: a file of the same
 //!   name, on or parked, refuses the whole ZIP.

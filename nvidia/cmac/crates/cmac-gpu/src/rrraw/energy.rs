@@ -4,9 +4,8 @@
 //! is made of and recorded with: [`ComputePass`], its ring of views, the views of its inputs
 //! and outputs.
 //!
-//! Ported from larp-more-better v0.8.1 (commit 82a3657, `crates/larp-gpu/src/rrraw/energy.rs`,
-//! GPL-3.0-or-later) on 2026-12-22. Beer RR by Beer, as credited by larp-more-better. The
-//! HLSL is theirs but for one line: change what is around it, never a weight or a threshold.
+//! Beer RR by Beer, as credited. The HLSL is theirs but for one line: change what is around
+//! it, never a weight or a threshold.
 //!
 //! The one line, ours (2026-12-26): how strong a sample is when a lone one is weighed against its
 //! neighbours. Theirs is the eye's measure, in which pure blue counts for a fourteenth of what it
@@ -116,8 +115,7 @@ pub(crate) fn prepare_counts() -> Result<(), &'static str> {
 }
 
 /// Makes the pass for a [`Params::force_unit_factor`] between 0 and 1. Nothing asks for one:
-/// larp-more-better's runs too use 0, and 1 for a fault put in on purpose, which [`prepare`]
-/// covers.
+/// the runs too use 0, and 1 for a fault put in on purpose, which [`prepare`] covers.
 #[allow(dead_code)]
 pub(crate) fn prepare_blended(count_words: bool) -> Result<(), &'static str> {
     if count_words {
@@ -1454,7 +1452,7 @@ pub(super) mod tests {
 
     impl Fixture {
         /// On Windows' software adapter (WARP): these tests run with no graphics card and
-        /// take nothing from a game that is using one (larp-more-better: the first card).
+        /// take nothing from a game that is using one.
         ///
         /// One at a time in a process: with tests side by side `d3d10warp.dll` itself ended
         /// with an access violation in 4 of 20 runs. So a test makes one of these, first of

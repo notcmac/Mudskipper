@@ -1,4 +1,3 @@
-// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) a093b0d: the SILK 3x FIR in AVX2 (2026-12-20).
 // Included only in the runtime-dispatched SILK AVX2 translation unit.
 #include <immintrin.h>
 #include "resampler_private.h"

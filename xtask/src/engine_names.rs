@@ -1,18 +1,5 @@
-//! The NVIDIA engine's own name (2026-12-12): `cargo xtask engine-names <path>...` writes, in the files under
-//! each path and in their file and folder names, the CMAC Engine's name where the name of the project it was
-//! built from stood, in each case as written: `larp` becomes `cmac`, `Larp` `Cmac`, `LARP` `CMAC` (`larp.exe`,
-//! `nvidia/larp`, the `larp-*` crates and their `larp_*` paths, the `LARP_*` switches, log, file and folder
-//! names, the shaders' metadata).
-//!
-//! The user, 2026-12-12: (words left out), (words left out)
-//! 
-//!, and earlier "clean up github of any mention of larp just credit
-//! it as a source". So the credits stay as they are written ([`KEPT`]): the upstream project's own name and
-//! links (`LarpCity`, `larpcity/larp`, any URL), the projects named after it (`larp-amd`), and the Mudskipper
-//! engine's `MUD_AMD_LARP_LIGHT` (Mud's AMD engine is never renamed). A few phrases that mean the upstream
-//! project name it ([`PHRASES`]): "upstream larp" becomes "upstream LarpCity", as the project's notes say it
-//! since 2026-12-11. Licence and credit files are left as they are ([`LEFT_FILES`]), and so are binary files,
-//! build output (`target`), `.git` and vendored sources (`third-party`).
+//! Licence and credit files are left as they are ([`LEFT_FILES`]), and so are binary files, build output
+//! (`target`), `.git` and vendored sources (`third-party`).
 //!
 //! Run once on this tree (2026-12-12), and before each upstream sync on the upstream checkout, so its files
 //! meet ours under the same names in the three-way merge. `--dry-run` counts without writing.
@@ -27,10 +14,6 @@ const OLD: &str = "larp";
 /// The letters it becomes, one for each of [`OLD`]'s, the case of each kept.
 const NEW: [char; 4] = ['c', 'm', 'a', 'c'];
 
-/// A word holding one of these (any case) is left as written: the upstream project, its links, its remotes
-/// and the projects and people named after it are credits (CNF-Larp, DropItLikeItsHot's `larp-dilih`, the
-/// GitHub user `larping-clanker`, VIda-LARP, sov87's `larp-weather-fix`, GIMZZY's `GimzzyLarpSrc`);
-/// `MUD_AMD_LARP_LIGHT` is a switch of Mud's AMD engine.
 const KEPT: [&str; 14] = [
     "larpcity",
     // (Its first home's repository, gamingwithhomie/larp, in any form; 2026-12-12.)
@@ -49,8 +32,6 @@ const KEPT: [&str; 14] = [
     "forge-larp",
 ];
 
-/// A line holding this (any case) names credits and is left as written: the launcher's Info page credit,
-/// "larp (gamingwithhomie, now larpcity) and VIctory".
 const CREDIT_LINE: &str = "credits";
 
 /// Phrases that mean the upstream project, written with its name before anything else is replaced.
@@ -59,7 +40,6 @@ const PHRASES: [(&str, &str); 18] = [
     ("Larp+", "CMAC"),
     ("upstream larp", "upstream LarpCity"),
     ("Upstream larp", "Upstream LarpCity"),
-    // (The project's notes say "LarpCity" for its main build, 2026-12-11.)
     ("stock larp", "LarpCity"),
     ("larp upstream", "LarpCity upstream"),
     ("larp-derived", "LarpCity-derived"),
@@ -134,8 +114,8 @@ fn rename_line(line: &str) -> String {
     out
 }
 
-/// `text` with `from` replaced by `to` where it begins a word: not inside a longer name or path
-/// (`larpcity/larp #1` keeps its credit; 2026-12-12).
+/// `text` with `from` replaced by `to` where it begins a word: not inside a longer name or
+/// path.
 fn replace_phrase(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;

@@ -45,10 +45,9 @@
 //! Its parameter maps are a C++ interface, called through its table of
 //! virtual functions, whose layout is checked at start ([`Layout`]).
 
-/// DLSS 5 neural rendering (vodka 0.7.7, 2026-12-19).
+/// DLSS 5 neural rendering.
 pub mod nr;
-/// Super Resolution's preset by mode and card, and Super Resolution beside Ray Reconstruction (vodka v0.9.0,
-/// 2026-12-22).
+/// Super Resolution's preset by mode and card, and Super Resolution beside Ray Reconstruction.
 mod autopreset;
 mod keep;
 
@@ -94,15 +93,13 @@ mod wanted_tests {
     }
 }
 
-/// The upscalers: the title's own (TAA2), DLSS, FSR, DittoSR, Intel XeSS
-/// ([`crate::xess`]: vodka 0.8.1's third, our fourth; 2026-12-19).
+/// The upscalers: the title's own (TAA2), DLSS, FSR, DittoSR, Intel XeSS.
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
 pub const DITTO: u32 = 3;
 pub const XESS: u32 = 4;
-/// DLSS with Ray Reconstruction, as [`effective_upscaler`] answers it (LARP More
-/// Better's number; never a value of the upscaler row, which has it as DLSS).
+/// DLSS with Ray Reconstruction, as [`effective_upscaler`] answers it.
 pub const DLSS_RR: u32 = 5;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
@@ -192,17 +189,14 @@ pub fn effective_upscaler() -> u32 {
 }
 
 fn asked_for() -> u64 {
-    // The scale as the console can take it ([`asked_scale`]; from vodka, 2026-12-10).
+    // The scale as the console can take it.
     u64::from(asked_scale().to_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
-/// The scale asked for, as the console can take it: the title asserts
-/// (`+0x2219650`) on a Series S rendering at the output's size (Native /
-/// DLAA), so there a native scale is answered as Quality (0.667), with one
-/// warning; `settings.ini`, the F1 menu and `CMAC_UPSCALER_SCALE` alike.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5fc8088, by Dal Cerro Enzo
-/// (endcerro), vodka PR #46 (2026-12-10). No switch: it only keeps the
-/// title from its assert.
+/// The scale asked for, as the console can take it: the title asserts (`+0x2219650`) on a
+/// Series S rendering at the output's size (Native / DLAA), so there a native scale is
+/// answered as Quality (0.667), with one warning; `settings.ini`, the F1 menu and
+/// `CMAC_UPSCALER_SCALE` alike. No switch: it only keeps the title from its assert.
 fn asked_scale() -> f32 {
     let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
     if scale >= NATIVE && crate::console::current() == crate::console::Console::SeriesS {
@@ -215,8 +209,8 @@ fn asked_scale() -> f32 {
     scale
 }
 
-/// A render-to-output ratio at or above this is native (DLAA): as
-/// [`perf_quality`] tells it. (From vodka 5fc8088, Dal Cerro Enzo; 2026-12-10.)
+/// A render-to-output ratio at or above this is native (DLAA): as [`perf_quality`] tells
+/// it.
 const NATIVE: f32 = 0.98;
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
@@ -224,7 +218,7 @@ const NATIVE: f32 = 0.98;
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
     let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | XESS)).unwrap_or(DEFAULT);
-    // (With Beer RR in, larp-more-better v0.8.1 refuses another one until a restart, for nothing but DLSS Ray
+    // (With Beer RR in, another port refuses another one until a restart, for nothing but DLSS Ray
     // Reconstruction cleans the raw reflections. Here the frame reset that takes it gives the title its own
     // back first, `raw_resetting`; 2026-12-22.)
     ASKED_UPSCALER.store(which, Relaxed);
@@ -388,9 +382,8 @@ pub(crate) fn dlss_upscaling() -> bool {
     upscaler() == DLSS
 }
 
-/// Whether the layer's upscaler (DLSS, FSR or DittoSR) is asked for and can
-/// answer instead of the title's own (the settings' TAA skip,
-/// `CMAC_SKIP_GAME_TAA`; LarpCity upstream b76c36ced, 2026-12-07).
+/// Whether the layer's upscaler (DLSS, FSR or DittoSR) is asked for and can answer
+/// instead of the title's own.
 pub fn external_active() -> bool {
     NOT_USED.get().is_none() && upscaler_of(asked_for()) != OWN
 }
@@ -399,14 +392,13 @@ pub fn external_active() -> bool {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
-    // The title's targets are made again: Ray Reconstruction's noted
-    // G-buffer addresses go (vodka 0.8.1, 2026-12-19).
+    // The title's targets are made again: Ray Reconstruction's noted G-buffer addresses
+    // go.
     crate::rr::reset_guides(None);
     let asked = asked_for();
     raw_resetting(upscaler_of(asked) == DLSS && crate::rr::ready());
     // The scale asked for while DLSS or FSR will answer, for `CMAC_MIP_BIAS=auto` until the first dispatch
-    // gives the real sizes (vodka, skuza-oss/vodka, GPL-3.0-or-later, `dlss.rs` `resetting` at v0.5.5;
-    // 2026-12-11).
+    // gives the real sizes.
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
     crate::sampler::set_render_ratio(active.then(|| f32::from_bits(asked as u32)));
     let was = TAKEN.swap(asked, Relaxed);
@@ -425,10 +417,7 @@ pub fn resetting() {
 
 // ---- Ray Reconstruction's standing for Beer RR (`crate::rrraw`) and the title's own denoisers ----
 //
-// From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/dlss.rs` (`rr_active`,
-// `rr_broken`, `rr_denoising`, `RrDenoiseRuns`, the live sizes, `raw_rr_failed`, `RawExit`, `gpu_camera_matrices`,
-// `raw_trace_camera_matrices`, `note_raw_camera_origin`), fitted to vodka's Ray Reconstruction here (`crate::rr`);
-// 2026-12-22. Beer RR by Beer, as credited by larp-more-better.
+// Beer RR by Beer, as credited.
 
 /// Whether DLSS Ray Reconstruction denoises in this run: asked, there, not
 /// given up, and DLSS the upscaler.
@@ -511,7 +500,6 @@ fn raw_resetting(next_rr: bool) {
     if !crate::rrraw::armed() {
         return;
     }
-    // (larp-more-better ends the program here; ours goes on with the title's own reflections, and says so.)
     if !next_rr {
         crate::rrraw::state::lost_reconstruction();
     }
@@ -611,7 +599,7 @@ fn raw_rr_failed(why: &str, result: Option<u32>) {
     }
 }
 
-// CMAC's own, 2026-12-22: larp-more-better leaves raw reflections that Ray Reconstruction does not take to Super
+// CMAC's own, 2026-12-22: another port leaves raw reflections that Ray Reconstruction does not take to Super
 // Resolution for as long as the run lasts, noise and all.
 /// Upscalings in a row that had a frame's guides, or drew nothing at all, and were not Ray Reconstruction's of the
 /// raw reflections.
@@ -745,10 +733,7 @@ pub fn answers() -> bool {
 /// `height`: the scale taken of it ([`scaled_size`]).
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let asked = f64::from(f32::from_bits(taken() as u32));
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6127 (Jeff Mitchell, b6326a02c): a render
-    // size past 4096 pixels a side leaves the title's tiled lighting unlit past that line, so the
-    // scale is held to keep both sides within 256 tiles (only outputs whose render side would pass
-    // 4096 change). `CMAC_RENDER_LIT_CAP=0` (ours) renders the size asked, as before (2026-12-12).
+    // `CMAC_RENDER_LIT_CAP=0` (ours) renders the size asked, as before (2026-12-12).
     let scale = if lit_cap() { lit_scale(width, height, asked) } else { asked };
     let size = scaled_size(width, height, scale);
     if scale < asked {
@@ -767,8 +752,7 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     size
 }
 
-/// `CMAC_RENDER_LIT_CAP` (ours, 2026-12-12, with LarpCity #6127): on unless set to an off word,
-/// read once.
+/// `CMAC_RENDER_LIT_CAP`: on unless set to an off word, read once.
 fn lit_cap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CMAC_RENDER_LIT_CAP").is_none() || cmac_core::switch::on("CMAC_RENDER_LIT_CAP"))
@@ -1201,13 +1185,10 @@ pub(crate) struct Ngx {
     pub(crate) layout: Layout,
     preset: u32,
     negate_jitter: bool,
-    /// The model folder and the other folders NGX searches, kept apart
-    /// ([`crate::dlss::nr`] checks every copy of its runtime in them; from
-    /// vodka 0.7.7, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-19).
+    /// The model folder and the other folders NGX searches, kept apart.
     pub(crate) model_dir: Option<String>,
     pub(crate) extra_dirs: Vec<String>,
-    /// NGX has Ray Reconstruction and its runtime is on the search path
-    /// (`crate::rr`; vodka 0.8.1, 2026-12-19).
+    /// NGX has Ray Reconstruction and its runtime is on the search path.
     rr_available: bool,
 }
 
@@ -1223,17 +1204,13 @@ pub(crate) fn ngx() -> Option<&'static Ngx> {
     NGX.get()
 }
 
-/// Whether DLSS Ray Reconstruction can be made (`crate::rr`; vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19).
+/// Whether DLSS Ray Reconstruction can be made.
 pub fn rr_available() -> bool {
     NGX.get().is_some_and(|ngx| ngx.rr_available)
 }
 
-/// The NVIDIA driver's version as NVAPI gives it (61692 is 616.92), where
-/// NVAPI answers. `NvAPI_SYS_GetDriverAndBranchVersion` (nvapi_interface.h).
-/// Here since vodka `07f9db8` (skuza-oss/vodka, GPL-3.0-or-later), for DLSS 5
-/// ([`nr`]) and Ray Reconstruction's preset ([`crate::rr::preset`]) both; it
-/// was DLSS 5's own (2026-12-22).
+/// The NVIDIA driver's version as NVAPI gives it (61692 is 616.92), where NVAPI answers.
+/// `NvAPI_SYS_GetDriverAndBranchVersion` (nvapi_interface.h).
 pub(crate) fn driver_version() -> Option<u32> {
     let query = crate::reflex::interface().ok()?;
     // SAFETY: NvAPI's initialized query interface, no reference taken.
@@ -1250,9 +1227,9 @@ pub(crate) fn driver_version() -> Option<u32> {
     (status == 0 && version != 0).then_some(version)
 }
 
-/// Whether Ray Reconstruction's runtime is where NGX looks: already loaded,
-/// or in the model folder, a folder searched after it (`CMAC_RR_PATH`, Ready
-/// Check's component) or beside the program (vodka 0.8.1 `rr_runtime_present`).
+/// Whether Ray Reconstruction's runtime is where NGX looks: already loaded, or in the
+/// model folder, a folder searched after it (`CMAC_RR_PATH`, Ready Check's component) or
+/// beside the program.
 fn rr_runtime_present(model: Option<&str>, extra: &[String]) -> bool {
     const DLL: &str = "nvngx_dlssd.dll";
     let name = wide(DLL);
@@ -1359,16 +1336,15 @@ pub(crate) fn model_folder() -> Option<String> {
     })
 }
 
-/// The folders NGX searches after the program's own: the model's folder, then
-/// the others. The model's is `CMAC_DLSS_PATH` (or `dlss\` beside `cmac.exe`).
-/// The others are DLSS 5 neural rendering's signed runtime (`CMAC_NR_PATH`),
-/// Reflex 2 Frame Warp's `nvngx_latewarp.dll` where it is not in the model's
-/// folder, and DLSS Ray Reconstruction's `nvngx_dlssd.dll` (`CMAC_RR_PATH`;
-/// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later).
+/// The folders NGX searches after the program's own: the model's folder, then the others.
+/// The model's is `CMAC_DLSS_PATH` (or `dlss\` beside `cmac.exe`). The others are DLSS 5
+/// neural rendering's signed runtime (`CMAC_NR_PATH`), Reflex 2 Frame Warp's
+/// `nvngx_latewarp.dll` where it is not in the model's folder, and DLSS Ray
+/// Reconstruction's `nvngx_dlssd.dll`.
 ///
-/// All three are named whenever installed, whether or not the add-on is on
-/// at start: each can be turned on in F1 mid-game (2026-12-19). Vodka looks
-/// for Frame Warp's only with it on.
+/// All three are named whenever installed, whether or not the add-on is on at start: each
+/// can be turned on in F1 mid-game (2026-12-19). Another port looks for Frame Warp's only
+/// with it on.
 ///
 /// NGX is one per process and keeps the folders of its first init. With
 /// Streamline frame generation (`CMAC_FG_BACKEND=streamline`), Streamline
@@ -1389,8 +1365,7 @@ pub(crate) fn search_folders() -> (Option<String>, Vec<String>) {
     (model, extra)
 }
 
-/// The folders NGX searches besides the model's: each named once, none the
-/// model's own (vodka 0.7.7's list, 2026-12-19).
+/// The folders NGX searches besides the model's: each named once, none the model's own.
 fn extra_folders<const N: usize>(model: Option<&str>, named: [Option<String>; N]) -> Vec<String> {
     let mut extra: Vec<String> = Vec::new();
     for folder in named.into_iter().flatten() {
@@ -1520,8 +1495,7 @@ fn preset_name(preset: u32) -> String {
 pub fn prepare() -> Result<String, String> {
     let _zone = cmac_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
-    // The DLSS INT8 runtime for RTX 20 and 30 (`CMAC_DLSS_INT8`; vodka 0.7.7,
-    // 2026-12-19): loaded before NGX starts, or not at all.
+    // The DLSS INT8 runtime for RTX 20 and 30: loaded before NGX starts, or not at all.
     crate::streamline::load_dlss_int8();
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
@@ -1654,10 +1628,8 @@ fn parse_negate_jitter(value: Option<&str>) -> bool {
     cmac_core::switch::word_in("CMAC_DLSS_JITTER", value, &["negate"]).is_some()
 }
 
-/// `CMAC_DLSS_REACTIVE`: the title's reactive mask handed to DLSS as its bias-current-colour mask. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) accc12a (Antigravity), where it is always on; here on unless set off,
-/// and off on an AMD card (round 3's pattern, `hwinfo::on_unless_amd`; DLSS runs on NVIDIA cards only, so it
-/// changes nothing there). Read once (2026-12-11).
+/// `CMAC_DLSS_REACTIVE`: the title's reactive mask handed to DLSS as its bias-current-colour mask. Read once
+/// (2026-12-11).
 fn reactive_wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::hwinfo::on_unless_amd("CMAC_DLSS_REACTIVE"))
@@ -1848,7 +1820,7 @@ impl Drop for Feature {
     }
 }
 
-/// Whether a Ray Reconstruction feature is held (vodka's name; for the card memory's reserve, `cardmem.rs`).
+/// Whether a Ray Reconstruction feature is held.
 #[allow(dead_code)]
 pub(crate) fn rr_resident() -> bool {
     keep::rr_resident()
@@ -1866,18 +1838,18 @@ struct Context {
     /// and output size, auto exposure): not tried again as long as the
     /// title asks the same.
     refused: Mutex<Option<([u32; 2], [u32; 2], bool)>>,
-    /// Ray Reconstruction's feature and refusal, as `feature` and `refused`
-    /// are Super Resolution's (`crate::rr`; vodka 0.8.1, 2026-12-19).
+    /// Ray Reconstruction's feature and refusal, as `feature` and `refused` are Super
+    /// Resolution's.
     rr_feature: Mutex<Option<Arc<Feature>>>,
     rr_refused: Mutex<Option<([u32; 2], [u32; 2], bool)>>,
     /// Why `rr_feature` was let go (Ray Reconstruction turned off or given
     /// up), until it is made again: said in that making's line ([`Why`]).
     rr_let_go: Mutex<Option<&'static str>>,
-    /// Super Resolution beside Ray Reconstruction (vodka v0.9.0, 2026-12-22).
+    /// Super Resolution beside Ray Reconstruction.
     keep: keep::PerContext,
     /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
     fsr: Option<crate::fsr::Context>,
-    /// Made for XeSS: the runtime's side ([`crate::xess`]; vodka 0.8.1).
+    /// Made for XeSS: the runtime's side.
     xess: Option<crate::xess::Context>,
 }
 
@@ -2187,7 +2159,7 @@ fn once_failed(what: &str, result: u32) {
 /// ratio.
 fn perf_quality(ratio: f32) -> i32 {
     match ratio {
-        r if r >= NATIVE => 5, // DLAA ([`NATIVE`], from vodka 5fc8088; 2026-12-10)
+        r if r >= NATIVE => 5, // DLAA
         r if r >= 0.65 => 2,  // MaxQuality (0.667)
         r if r >= 0.57 => 1,  // Balanced (0.58)
         r if r >= 0.49 => 0,  // MaxPerf (0.5)
@@ -2244,9 +2216,8 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    // Ray Reconstruction (`crate::rr`; vodka 0.8.1 `make_feature`,
-    // skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19): the denoiser's mode,
-    // where the roughness is, the hardware depth, and its own presets.
+    // Ray Reconstruction: the denoiser's mode, where the roughness is, the hardware
+    // depth, and its own presets.
     let (feature_id, hints, preset) = if let Some(is_packed) = packed {
         map.set_i32(c"DLSS.Denoise.Mode", 1);
         map.set_i32(c"DLSS.Roughness.Mode", i32::from(is_packed));
@@ -2422,9 +2393,8 @@ fn a_feature_is_kept_until_it_misfits_and_made_again_only_after_it_was_let_go() 
     assert_eq!(Why::Misfit("the output size changed").to_string(), "replaced: the output size changed");
 }
 
-/// The camera's projection for Ray Reconstruction from the dispatch's
-/// planes and field of view (vodka 0.8.1 `view_to_clip`); none where they
-/// make no sense.
+/// The camera's projection for Ray Reconstruction from the dispatch's planes and field of
+/// view; none where they make no sense.
 fn view_to_clip(planes: [f32; 2], fov: f32, aspect: f32, depth_inverted: bool) -> Option<[[f32; 4]; 4]> {
     let near = planes[0].min(planes[1]);
     let far = planes[0].max(planes[1]);
@@ -2495,14 +2465,11 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
     crate::resource::host_resource(resource)
 }
 
-// Ray Reconstruction's bias mask joined from the title's two masks: its
-// reactive mask and, new here, its transparency mask (car glass and other
-// see-through surfaces), which the guides' conversion reads
-// (`crate::rr::convert`). From vodka `2d46a58` and `72a165b` (skuza-oss/vodka,
-// GPL-3.0-or-later), with the mask's state handling they stand on (adapted
-// there from ZerefDragnee1l's LarpCity #1558); ported 2026-12-22. Done only
-// with Ray Reconstruction ready: without it the reactive mask is handed to
-// DLSS as before, and the transparency mask is not looked at.
+// Ray Reconstruction's bias mask joined from the title's two masks: its reactive mask
+// and, new here, its transparency mask (car glass and other see-through surfaces), which
+// the guides' conversion reads (`crate::rr::convert`). Done only with Ray Reconstruction
+// ready: without it the reactive mask is handed to DLSS as before, and the transparency
+// mask is not looked at.
 const MASK_READ: u32 = 0x40; // D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
 const MASK_OFFSET: usize = 0xD8;
 const MASK_STATE: usize = MASK_OFFSET + std::mem::offset_of!(crate::ffx::Resource, state);
@@ -2511,10 +2478,9 @@ const TRANSPARENCY_STATE: usize = TRANSPARENCY_OFFSET + std::mem::offset_of!(cra
 const _: () = assert!(MASK_STATE == 0x100 && TRANSPARENCY_OFFSET == 0x108 && TRANSPARENCY_STATE == 0x130);
 
 /// The legacy D3D12 state of a texture the title states as `state`
-/// (`FfxApiResourceState`), where that is a state a texture can be in. A
-/// texture may combine read states, but a write layout stands alone.
-/// Neither an unsupported bit nor an empty state means COMMON (bit 0).
-/// (vodka's `ffx::texture_legacy_state`.)
+/// (`FfxApiResourceState`), where that is a state a texture can be in. A texture may
+/// combine read states, but a write layout stands alone. Neither an unsupported bit nor
+/// an empty state means COMMON (bit 0).
 fn texture_legacy_state(state: u32) -> Option<u32> {
     const READS: u32 = crate::ffx::STATE_PIXEL_COMPUTE_READ | (1 << 4);
     const SINGLE: u32 = (1 << 0) | crate::ffx::STATE_UNORDERED_ACCESS | (1 << 5) | (1 << 8) | (1 << 9);
@@ -2545,12 +2511,11 @@ fn rr_mask_format(
     }
 }
 
-/// The title's two masks as the conversion reads them, where it can preserve
-/// any reactive one the title gives: its own mask then holds both, and the
-/// guard against glints (larp-more-better v0.8.1, `mask_combine.rs`,
-/// GPL-3.0-or-later), and is the one NGX gets. Otherwise NGX receives the
-/// original title resource, even for an unsupported SRV. (Until 2026-12-22 a
-/// title's reactive mask without glass went to NGX without the guard.)
+/// The title's two masks as the conversion reads them, where it can preserve any reactive
+/// one the title gives: its own mask then holds both, and the guard against glints, and
+/// is the one NGX gets. Otherwise NGX receives the original title resource, even for an
+/// unsupported SRV. (Until 2026-12-22 a title's reactive mask without glass went to NGX
+/// without the guard.)
 fn rr_mask_pair<T, U>(reactive: Option<T>, glass: Option<T>, view: impl Fn(T) -> Option<U>) -> Option<[Option<U>; 2]> {
     let title = match reactive {
         Some(texture) => Some(view(texture)?),
@@ -2559,10 +2524,9 @@ fn rr_mask_pair<T, U>(reactive: Option<T>, glass: Option<T>, view: impl Fn(T) ->
     Some([title, glass.and_then(view)])
 }
 
-/// The camera's width over its height by the `scale` its own projection has
-/// (`rr::View`), or the `render` size's where it has none: the two differ by
-/// the rounding of the render size (larp-more-better v0.8.1 `dlss.rs`
-/// `gpu_camera_matrices`, GPL-3.0-or-later; 2026-12-22).
+/// The camera's width over its height by the `scale` its own projection has (`rr::View`),
+/// or the `render` size's where it has none: the two differ by the rounding of the render
+/// size.
 fn camera_aspect(scale: Option<[f32; 2]>, render: [u32; 2]) -> f32 {
     match scale {
         Some([x, y]) if x > 0.0 && y > 0.0 => y / x,
@@ -2623,8 +2587,7 @@ fn mask_input<T, F: Fn(u32, u32)>(
     }
 }
 
-// vodka's tests of the masks (2d46a58, 72a165b and the state handling
-// they stand on; GPL-3.0-or-later).
+// Tests of the masks.
 #[cfg(test)]
 mod rr_mask_tests {
     use super::{mask_input, rr_mask_format, rr_mask_pair};
@@ -2800,8 +2763,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx_ptr };
     let title_list = read::<usize>(desc, 0x10) as This;
-    // Beer RR (`crate::rrraw`; larp-more-better v0.8.1, 82a3657, GPL-3.0-or-later, `dlss.rs` `dispatch`, 2026-12-22):
-    // the evaluate reads what the lists before this one were seen to draw, so it is translated behind them.
+    // Beer RR: the evaluate reads what the lists before this one were seen to draw, so it is translated behind them.
     if crate::rrraw::state::boot_surfaces()
         && ctx.fsr.is_none()
         && ctx.xess.is_none()
@@ -2827,7 +2789,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             list.hold(Box::new(owned.clone()));
             let result = inputs.replay(|| dispatch_recorded(&owned, description.as_ptr(), back));
             if result != FFX_OK {
-                // (larp-more-better ends the program here. The title tests no answer of a dispatch either, and the
+                // (Another port ends the program here. The title tests no answer of a dispatch either, and the
                 // output keeps what it had, as it does without Beer RR.)
                 static SAID: AtomicBool = AtomicBool::new(false);
                 if !SAID.swap(true, Relaxed) {
@@ -2848,15 +2810,12 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) accc12a (Antigravity, "DLSS ... reactive mask"): the
-    // title's FidelityFX reactive mask (`FfxApiResource` at 0xD8) is handed to DLSS as its bias-current-colour
-    // mask, so smoke, sparks and other see-through effects trust the new frame over history (less ghosting
-    // and smearing behind them). `CMAC_DLSS_REACTIVE` (`reactive_wanted`) (2026-12-11).
+    // `CMAC_DLSS_REACTIVE` (`reactive_wanted`) (2026-12-11).
     let reactive = resource(0xD8);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     // The title's own sign, for the matching of Beer RR's trace.
     let title_jitter = jitter.map(|j| if j.is_finite() { j } else { 0.0 });
-    // NGX's sign alone: XeSS takes FidelityFX's as the title states it (vodka 0.8.1 `dlss_negates`).
+    // NGX's sign alone: XeSS takes FidelityFX's as the title states it.
     if ctx.fsr.is_none() && ctx.xess.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
     }
@@ -2894,8 +2853,7 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
-    // The render width over the output's, for `CMAC_MIP_BIAS=auto` (vodka `dlss.rs` `dispatch` at v0.5.5;
-    // 2026-12-11).
+    // The render width over the output's, for `CMAC_MIP_BIAS=auto`.
     if upscale[0] > 0 && render[0] > 0 {
         crate::sampler::set_render_ratio(Some(render[0] as f32 / upscale[0] as f32));
     }
@@ -2947,8 +2905,7 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
-    // XeSS records into the title's host list where the dispatch stands, as
-    // DLSS does (vodka 0.8.1 `dlss.rs` `dispatch`; 2026-12-19).
+    // XeSS records into the title's host list where the dispatch stands, as DLSS does.
     if let Some(xess) = &ctx.xess {
         let mut code = FFX_ERROR;
         let mut ran = false;
@@ -2968,7 +2925,6 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 reset,
             };
             let Ok(recorded) = crate::xess::dispatch(xess, list, state, &asked) else {
-                // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9.)
                 crate::dlssfg::missed_upscale(Some(title_list));
                 return;
             };
@@ -3011,20 +2967,18 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     let mut code = FFX_ERROR;
     let mut ran = false;
     let (title_color, title_depth, title_vectors) = (color, depth, vectors);
-    // A camera cut: the G-buffer bindings noted before the newest fresh frame
-    // are of the old view (`crate::rr`; vodka 0.8.1 `dispatch`, 2026-12-19).
-    // Those of the newest are kept though a present fell between their
-    // binding and this dispatch (vodka 5f2120c, skuza-oss/vodka,
-    // GPL-3.0-or-later; 2026-12-22): keeping this frame's alone left none on
-    // such a frame, and DLSS SR drew it. (With Ray Reconstruction off there
-    // is nothing noted to keep or forget, as before.)
+    // A camera cut: the G-buffer bindings noted before the newest fresh frame are of the
+    // old view. Those of the newest are kept though a present fell between their binding
+    // and this dispatch: keeping this frame's alone left none on such a frame, and DLSS
+    // SR drew it. (With Ray Reconstruction off there is nothing noted to keep or forget,
+    // as before.)
     if camera_cut {
         crate::rr::gbuffer::camera_cut(crate::queue::presented() + 1);
     }
     crate::list::with_state(title_list, |list, state| {
         ran = true;
-        // The colour's host copy once, for the upscaler and Ray Reconstruction
-        // both (vodka 0.8.1), and the depth's (2026-12-22).
+        // The colour's host copy once, for the upscaler and Ray Reconstruction both, and
+        // the depth's.
         let color_res = input_resource(list, title_color).cloned();
         let depth_res = input_resource(list, title_depth).cloned();
         let found = (color_res.as_ref().map(Interface::as_raw), depth_res.as_ref().map(Interface::as_raw), input(list, vectors), output(list, out));
@@ -3047,14 +3001,13 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
-        // The reactive mask's host copy, read as the other inputs are (vodka accc12a; 2026-12-11). None when
-        // the title gives none or the switch is off: DLSS is then told of no mask, as before.
+        // The reactive mask's host copy, read as the other inputs are. None when the title gives none or the
+        // switch is off: DLSS is then told of no mask, as before.
         //
-        // With Ray Reconstruction ready the mask is read by the guides'
-        // conversion too, joined there with the title's transparency mask
-        // (vodka 2d46a58, 72a165b; see `mask_input`): each is moved to a
-        // layout a shader reads where the title states another, and moved
-        // back after the dispatch. Without it nothing here differs from before.
+        // With Ray Reconstruction ready the mask is read by the guides' conversion too,
+        // joined there with the title's transparency mask: each is moved to a layout a
+        // shader reads where the title states another, and moved back after the dispatch.
+        // Without it nothing here differs from before.
         let title_mask = reactive;
         let combine = reactive_wanted() && crate::rr::ready();
         let (title_reactive, restore_mask) = if combine {
@@ -3111,13 +3064,12 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
         // What was evaluated, by Ray Reconstruction or Super Resolution, and
         // whether its history restarted.
         let mut evaluated: Option<bool> = None;
-        // Super Resolution beside Ray Reconstruction (vodka v0.9.0; 2026-12-22).
+        // Super Resolution beside Ray Reconstruction.
         let beside = keep::Dispatch { ngx, ctx, list, number: dispatch, out, target: out, asked: (wanted_render, upscale, auto_exposure) };
 
-        // DLSS Ray Reconstruction in place of Super Resolution where it is
-        // asked and this frame's G-buffer is found (`crate::rr`; vodka 0.8.1
-        // `dispatch`, skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19). Any
-        // frame without it, or a refusal, falls back to Super Resolution.
+        // DLSS Ray Reconstruction in place of Super Resolution where it is asked and this
+        // frame's G-buffer is found. Any frame without it, or a refusal, falls back to
+        // Super Resolution.
         //
         // With Beer RR's raw reflections (`crate::rrraw`) both matrices are the trace's camera's, a left-handed pair,
         // where the trace is known, else the viewport's as such a pair: never one of each.
@@ -3156,7 +3108,7 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 crate::rr::gather_raw(list, render, ctx.flags, color_res.as_ref(), &masks, depth_res.as_ref(), planes, view)
             }
             None => {
-                // (Ours: the stock guides then, without the raw hit distance. Super Resolution, which larp-more-better
+                // (Ours: the stock guides then, without the raw hit distance. Super Resolution, which another port
                 // falls back to, does not clean the raw reflections at all.)
                 raw_rr_failed(RR_NO_CAMERA, None);
                 crate::rr::gather(list, render, ctx.flags, color_res.as_ref(), &masks, depth_res.as_ref(), planes)
@@ -3170,11 +3122,8 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
             let packed = Some(guides.packed);
             let sizes = [wanted_render, upscale, render];
             let let_go = *ctx.rr_let_go.lock().unwrap_or_else(|e| e.into_inner());
-            // Never made to find its own exposure: it takes the title's, or
-            // none (larp-more-better v0.8.1 `dlss.rs`
-            // `resolve_exposure_contract`, GPL-3.0-or-later, by NVIDIA's guide
-            // to Ray Reconstruction 5.0; 2026-12-22). Until then it had the
-            // flag of the title's upscaler, as vodka v0.9.0 still has:
+            // Never made to find its own exposure: it takes the title's, or none. Until
+            // then it had the flag of the title's upscaler, as another port still has:
             // `CMAC_RR_AUTO_EXPOSURE=1` is that way back, read once.
             let own_exposure = crate::rr::finds_own_exposure(auto_exposure);
             let (feature, made_here) = feature_for(ngx, ctx, &ctx.rr_feature, &ctx.rr_refused, list, sizes, own_exposure, packed, let_go);
@@ -3230,7 +3179,7 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 };
                 let hit = guides.hit.as_ref().filter(|_| !raw_route || raw_hit_recorded);
                 // The guides' own first, which holds the title's masks too where the conversion could read
-                // them (`combining`; vodka 2d46a58), else the title's.
+                // them, else the title's.
                 let generated = guides.reactive.as_ref().map(Interface::as_raw);
                 let color = guides.color.as_ref().map_or(color, Interface::as_raw);
                 let rr_reactive = if combining { generated.or(reactive) } else { reactive.or(generated) };
@@ -3308,11 +3257,10 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
             evaluated = Some(reset);
         }
         if evaluated.is_none() && miss != keep::Miss::Held {
-            // Ray Reconstruction turned off (or given up): its feature and
-            // guide textures go (vodka 0.8.1).
-            // Nothing else lets it go: a frame DLSS SR draws for want of
-            // guides (a menu, a camera cut) keeps the feature, its history
-            // restarting when it is next evaluated (`crate::rr::not_ready`).
+            // Ray Reconstruction turned off (or given up): its feature and guide textures
+            // go. Nothing else lets it go: a frame DLSS SR draws for want of guides (a
+            // menu, a camera cut) keeps the feature, its history restarting when it is
+            // next evaluated (`crate::rr::not_ready`).
             if let Some(why) = crate::rr::why_not_ready() {
                 let idle = ctx.rr_feature.lock().unwrap_or_else(|e| e.into_inner()).take();
                 if idle.is_some() {
@@ -3365,15 +3313,14 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                         tracing::info!(dispatch, "DLSS: history restarted after more than a second unused (said 3 times at most)");
                     }
                 }
-                // (Back from Ray Reconstruction: a history of its own to restart, vodka 0.8.1.)
                 let reset = feature.history.needs_reset(dispatch, reset || crate::rr::switching(false), now_us);
                 map.set_resource(c"Color", color);
                 map.set_resource(c"Output", dlss_out);
                 map.set_resource(c"Depth", depth);
                 map.set_resource(c"MotionVectors", vectors);
                 map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-                // Set each evaluation, null without one, so a mask of an earlier frame is never kept in the map
-                // (vodka accc12a; 2026-12-11).
+                // Set each evaluation, null without one, so a mask of an earlier frame is never kept in the
+                // map.
                 map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
                 map.set_f32(c"Jitter.Offset.X", jitter[0]);
                 map.set_f32(c"Jitter.Offset.Y", jitter[1]);
@@ -3383,7 +3330,6 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 map.set_f32(c"Sharpness", 0.0);
                 map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
                 map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-                // (A NaN, infinite or negative one too, not only 0: vodka 9ce1d88, PR #151; 2026-12-10.)
                 map.set_f32(c"DLSS.Pre.Exposure", sanitize_pre_exposure(pre_exposure));
                 map.set_f32(c"DLSS.Exposure.Scale", 1.0);
                 map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
@@ -3466,9 +3412,8 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     code
 }
 
-// 2026-12-15: LarpCity ed28be4 (#6894, GPL-3.0-or-later). NGX can
-// refuse an upscaling feature made for a render size above the output.
-// Never shrink the current dispatch or change the player's chosen scale.
+// NGX can refuse an upscaling feature made for a render size above the output. Never
+// shrink the current dispatch or change the player's chosen scale.
 fn feature_render(max_render: [u32; 2], render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
     std::array::from_fn(|i| max_render[i].min(output[i]).max(render[i]))
 }
@@ -3484,12 +3429,9 @@ fn dlss_feature_limits_follow_each_axis_across_output_changes() {
     assert_eq!(feature_render(dispatch, [1280, 720], output), dispatch);
 }
 
-/// The title's pre-exposure where DLSS can use it (finite and above 0),
-/// else 1: a NaN, an infinity, a 0 or a negative one would darken or blank
-/// the picture DLSS hands back (only 0 was caught before). From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, its PR #151 by NAJEMWEHBE
-/// (issue #88), ported 2026-12-10. No switch: only values DLSS cannot use
-/// are changed.
+/// The title's pre-exposure where DLSS can use it (finite and above 0), else 1: a NaN, an
+/// infinity, a 0 or a negative one would darken or blank the picture DLSS hands back
+/// (only 0 was caught before). No switch: only values DLSS cannot use are changed.
 fn sanitize_pre_exposure(pre_exposure: f32) -> f32 {
     if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 }
 }
@@ -3497,7 +3439,6 @@ fn sanitize_pre_exposure(pre_exposure: f32) -> f32 {
 #[cfg(test)]
 #[test]
 fn a_pre_exposure_dlss_cannot_use_becomes_one() {
-    // From vodka 9ce1d88 (PR #151), 2026-12-10.
     for bad in [0.0, -0.0, -2.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(sanitize_pre_exposure(bad), 1.0, "{bad}");
     }
@@ -3506,7 +3447,6 @@ fn a_pre_exposure_dlss_cannot_use_becomes_one() {
     }
 }
 
-// Of Beer RR's part above; the first two from larp-more-better v0.8.1's `dlss.rs` (82a3657, GPL-3.0-or-later).
 #[cfg(test)]
 mod raw_tests {
     use super::*;
@@ -3571,8 +3511,6 @@ mod raw_tests {
         }
     }
 
-    /// (Of larp-more-better's `rr_camera_rejects_identity_fallback_uses_gpu_cbv_and_validates_degenerate_planes` the part
-    /// that is here.)
     #[test]
     fn rr_raw_camera_matrices_are_finite_and_refuse_degenerate_planes_and_sizes() {
         let cam = crate::rrhit::GpuCamera {

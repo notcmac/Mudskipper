@@ -1,4 +1,3 @@
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, Logan): submit scopes split at terminal texture accesses (2026-12-11, round 5 upstream sync).
 use std::ptr::{from_ref, null};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -122,8 +121,6 @@ fn title_barrier(list: &HostList, entry: TextureRecord) {
     title_barriers(list, &[entry]);
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: several entries in one call, and the hardware tests of
-// the zeros (CMAC_DISCARD_ZEROS) and of a replaced alias pool let go (CMAC_POOL_LET_GO) (2026-12-12, round 8).
 fn title_barriers(list: &HostList, entries: &[TextureRecord]) {
     let group = Group {
         kind: GROUP_TEXTURE,
@@ -908,13 +905,11 @@ fn a_replaced_pool_goes_once_no_live_view_shows_it_on_hardware() {
     drop(live);
     host.let_replaced_pools_go_at(later + 10_000);
     assert_eq!(slots.kept_by(LIVE), None);
-    // 2026-12-22: not at once. A target the title releases is also held by
-    // the thread that ends the slots still showing it (`descriptor::released`,
-    // CMAC_RELEASED_SLOTS, larp-amd's, in this tree beside LarpCity's look at
-    // the slots since the day this test came): it looks every two seconds, and
-    // only then are the texture and with it the heap free. This test asked at
-    // once and had failed since; no heap stayed. So: wait until nothing but
-    // the reference above holds the texture, for a few seconds at most.
+    // 2026-12-22: not at once. A target the title releases is also held by the thread
+    // that ends the slots still showing it: it looks every two seconds, and only then are
+    // the texture and with it the heap free. This test asked at once and had failed
+    // since; no heap stayed. So: wait until nothing but the reference above holds the
+    // texture, for a few seconds at most.
     let began = std::time::Instant::now();
     while crate::host::references(&texture) > 1 {
         assert!(began.elapsed().as_secs() < 10, "something holds the released member for good");
@@ -933,7 +928,7 @@ fn a_replaced_pool_goes_once_no_live_view_shows_it_on_hardware() {
 
 // 2026-12-22, at the merge of test build 3. The barriers of a copy on the card (`super::card_copy_before`,
 // `super::card_copy_after`: the list's padded copies of a host copy, on by default with the rain fix, and Beer RR's
-// copies) had run on no card. The three tests below run them there. Nothing of LarpCity's above is changed.
+// copies) had run on no card. The three tests below run them there. Nothing of the above is changed.
 
 /// A committed buffer in memory of `kind`, made with `flags` in `state`, or D3D12's refusal.
 fn committed_buffer(
@@ -1195,7 +1190,7 @@ fn d3d12_refuses_a_copy_barrier_its_buffer_was_not_made_for_and_takes_a_compute_
         }
     };
     let (direct, compute) = (D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE);
-    // LARP More Better's way: unordered access named whatever the buffer was made as.
+    // Way: unordered access named whatever the buffer was made as.
     let wrong = closes(direct, false, &plain, CopyWriters::Shaders, true);
     eprintln!("unordered access named of a buffer made without it: the list's close says {wrong:?}");
     assert!(wrong.is_err(), "D3D12 here takes a barrier its buffer was not made for: the tests above would not see a wrong one");

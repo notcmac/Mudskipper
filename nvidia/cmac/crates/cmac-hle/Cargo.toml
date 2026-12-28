@@ -20,10 +20,6 @@ cmac-loader.workspace = true
 cmac-pe.workspace = true
 cmac-formats.workspace = true
 cmac-game.workspace = true
-# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid cmac
-# fork: libdeflate for the storage emulation's zlib streams (`CMAC_INFLATE`)
-# and libopus for the Opus decoder (`CMAC_OPUS`), opus-pure kept as the
-# fallback (2026-12-10).
 cmac-deflate.workspace = true
 cmac-opus.workspace = true
 opus-pure.workspace = true

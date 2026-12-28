@@ -7,16 +7,11 @@
 //! yields `&array[index]` instead, and the image's `_tls_index` (which CRT
 //! code does read, and adds to the array pointer) is set to 0.
 //!
-//! What the redirect changed can be told apart (`title_code_before_tls`), so
-//! that a check of the title's code can be made against the bytes its image
-//! was built with. This part (`Rewrite`, `rewrites_between`,
-//! `before_rewrites`, `title_code_before_tls`, `redirect_loads`,
-//! `dirty_page_runs` and their tests) is ported from LARP More Better v0.8.1
-//! (commit 82a3657, crates/larp-loader/src/tls.rs, GPL-3.0-or-later;
-//! 2026-12-22): Beer RR's check of the title's code asks it. Changed: LARP
-//! More Better copies every code section (100 MB) at each start and keeps a
-//! log of the title's 53,246 loads; here nothing is copied or kept but the
-//! thunks' address, and the loads are found again in the bytes asked about.
+//! What the redirect changed can be told apart (`title_code_before_tls`), so that a check
+//! of the title's code can be made against the bytes its image was built with. This part
+//! (`Rewrite`, `rewrites_between`, `before_rewrites`, `title_code_before_tls`,
+//! `redirect_loads`, `dirty_page_runs` and their tests) is: Beer RR's check of the
+//! title's code asks it.
 //!
 //! [`direct`] turns the calls it can prove back into plain loads, unless
 //! `CMAC_TLS_DIRECT=0`.
@@ -155,14 +150,11 @@ pub fn title_tls_index() -> Option<u32> {
     (index != u32::MAX).then_some(index)
 }
 
-/// The calling thread's block of the title's static TLS: what the title's
-/// redirected `[gs:58h][0]` loads reach, taken from the slot
-/// [`title_tls_index`] names. `None` before the image is mapped, if it has
-/// no static TLS, or on a thread whose TLS array or block is not allocated;
-/// never another slot, since slot 0 belongs to another module and a title
-/// offset there lands past that module's block. (From LARP More Better
-/// v0.8.1, 82a3657, GPL-3.0-or-later, `crates/larp-loader/src/tls.rs`; for
-/// `cmac_hle::water_order`, 2026-12-22.)
+/// The calling thread's block of the title's static TLS: what the title's redirected
+/// `[gs:58h][0]` loads reach, taken from the slot [`title_tls_index`] names. `None`
+/// before the image is mapped, if it has no static TLS, or on a thread whose TLS array or
+/// block is not allocated; never another slot, since slot 0 belongs to another module and
+/// a title offset there lands past that module's block.
 pub fn title_tls_block() -> Option<usize> {
     let index = title_tls_index()?;
     let array: usize;

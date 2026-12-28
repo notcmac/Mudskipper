@@ -4,10 +4,8 @@
 //! class, and the PS5's pad-shake motor levels. Every site is compared with the bytes it replaces
 //! first; the hooks act as on the PS5 only while a PlayStation pad is open.
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/modules/gameinput/feel.rs`, with its tests;
-//! 2026-12-22. CMAC's own here: which sites did not match is kept ([`Placed::differs`]) so that
-//! the start's log line can name them, and the tests on a stand-in image, one per site.
+//! CMAC's own here: which sites did not match is kept ([`Placed::differs`]) so that the start's
+//! log line can name them, and the tests on a stand-in image, one per site.
 //!
 //! Not tried on a controller: no PlayStation pad was connected to the PC this was written on.
 
@@ -105,7 +103,7 @@ fn entry_jump(at: usize, entry_len: usize, to: usize) -> Option<Vec<u8>> {
     Some(code)
 }
 
-/// Whether a PlayStation pad is open now (More Better's `playstation::connected()`): here, one
+/// Whether a PlayStation pad is open now (another port's `playstation::connected`): here, one
 /// whose reader handed in a report within the last second ([`super::pad_open`]).
 fn playstation_open() -> bool {
     super::pad_open()

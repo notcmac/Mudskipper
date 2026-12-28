@@ -1,4 +1,4 @@
-//! 2026-12-22. LARP More Better v0.8.1's translator as a third translator of this engine
+//! 2026-12-22. Translator as a third translator of this engine
 //! (`CMAC_SHADER_TRANSLATOR=lmb081`; off unless set, and for NVIDIA cards alone).
 //!
 //! The translator is LMB's `larp-shader` crate as it is at v0.8.1 (GPL-3.0-or-later, 82a3657),
@@ -7,7 +7,7 @@
 //! It is a later child of the translator the other two come from, with many more passes that
 //! make the card's work smaller, and with bindings of its own out of the title's tables
 //! ([`More`]). This file is what stands between it and the layer, as `crate::vodka077` is for
-//! vodka 0.7.7's.
+//! another port's.
 //!
 //! **With the switch unset nothing here runs.** Every way into this file asks [`translates`]
 //! or [`asked`] first and else goes on to `crate::shader_cache` as before; nothing of it is in
@@ -17,10 +17,7 @@
 //!
 //! **What keeps another translation in such a run.** A program the replacement folder has code
 //! for (a replacement takes the interface of this tree's translation), and one with a screen
-//! effect left out (LMB's translator leaves none out), are not given to it. A program it does
-//! not translate, or whose mesh stage would pass the host's output limit (LMB has no linked
-//! pairs), takes vodka 0.7.7's translation, whatever that is good for elsewhere: said and
-//! counted ([`fell_back`]).
+//! effect left out (LMB's translator leaves none out), are not given to it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -67,8 +64,6 @@ pub(crate) const PROMO_CBV_SPACE: u32 = theirs::PROMO_CBV_SPACE;
 pub(crate) const STATIC_VIEW_SPACE: u32 = theirs::STATIC_VIEW_SPACE;
 pub(crate) const FLAT_TABLE_SPACE: u32 = theirs::FLAT_TABLE_SPACE;
 
-/// Whether `CMAC_SHADER_TRANSLATOR` names LMB v0.8.1's translator, or some programs are its
-/// own in a run by vodka 0.7.7's ([`only`]).
 pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| named() || only().is_some())
@@ -80,7 +75,6 @@ fn named() -> bool {
     *NAMED.get_or_init(|| names_it(std::env::var("CMAC_SHADER_TRANSLATOR").ok().as_deref()))
 }
 
-/// The programs this translator is given in a run by vodka 0.7.7's ([`only`]).
 struct Only {
     programs: HashSet<u64>,
     /// The engine's own list ([`FASTER`]), for the cards it was measured on alone.
@@ -93,31 +87,28 @@ struct Only {
 /// The line a file of `CMAC_LMB_ONLY` asks for the measured tunings with (the launcher's `tune`).
 const WITH_TUNINGS: &str = "# with the measured tunings";
 
-/// 2026-12-24. The programs an RTX 50 card ran faster in this translator's code than in vodka
-/// 0.7.7's, each timed on the card itself in the same flight over the city (`CMAC_CARD_TIMES_FILE`),
-/// and faster by more than two flights of the same code differ. Those that gained from a tuning
-/// of their own have it in [`FASTER_TUNES`]. (Not this translator's register modes,
-/// `CMAC_LMB_BLACKWELL_REG_OPT`: the four that were flown over the same programs gained nothing
-/// together, and the card was reset in the flight of the fifth, `f32-ur-aggr`.)
+/// 2026-12-24. The programs an RTX 50 card ran faster in this translator's code than, each timed on
+/// the card itself in the same flight over the city (`CMAC_CARD_TIMES_FILE`), and faster by more
+/// than two flights of the same code differ. Those that gained from a tuning of their own have it in
+/// [`FASTER_TUNES`]. (Not this translator's register modes, `CMAC_LMB_BLACKWELL_REG_OPT`: the four
+/// that were flown over the same programs gained nothing together, and the card was reset in the
+/// flight of the fifth, `f32-ur-aggr`.)
 const FASTER: &[u64] = include!("lmb081/faster.rs");
 
 /// The tuning some of [`FASTER`] ran faster with, in the form of `CMAC_LMB_SHADER_TUNE_JSON`.
 const FASTER_TUNES: &str = include_str!("lmb081/faster-tunes.json");
 
 /// Whether this run's programs have the tunings of [`FASTER_TUNES`]: the engine's own list on a
-/// card it was measured for, or a file that asks for them. (The programs
-/// that are not on it stay in vodka 0.7.7's own optimization profiles: seven others were flown
-/// over all of them, and none gained more than two flights of the same code differ.)
+/// card it was measured for, or a file that asks for them.
 fn with_tunings() -> bool {
     only().is_some_and(|only| only.tuned) && on()
 }
 
-/// 2026-12-24. The programs that are this translator's in a run by vodka 0.7.7's, by the first
-/// sixteen digits of the BLAKE3 of their container (as every log line names them): all others
-/// keep the translations and the pipelines they have. So a program is drawn by whichever
-/// translator's code the card runs faster, without the 80,000 pipelines of the title being made
-/// again. [`FASTER`] unless `CMAC_LMB_ONLY=<file>` names a list of its own (`auto` is as if it were
-/// not set); none with
+/// 2026-12-24. The programs that are this translator's in a run, by the first sixteen digits of the
+/// BLAKE3 of their container (as every log line names them): all others keep the translations and
+/// the pipelines they have. So a program is drawn by whichever translator's code the card runs
+/// faster, without the 80,000 pipelines of the title being made again. [`FASTER`] unless
+/// `CMAC_LMB_ONLY=<file>` names a list of its own (`auto` is as if it were not set); none with
 /// `CMAC_LMB_ONLY=0`, with a file that lists nothing, and where another translator is named.
 fn only() -> Option<&'static Only> {
     static ONLY: OnceLock<Option<Only>> = OnceLock::new();
@@ -193,12 +184,11 @@ fn may_be_given(container: &[u8], hash: u64) -> bool {
     })
 }
 
-/// Whether one program may be this translator's while the others are vodka 0.7.7's: the two read
+/// Whether one program may be this translator's while the others are another port's: the two read
 /// the same code of it. Each rewrites the code of some programs that share data with others, and
-/// not alike: the lighting tiles' word past pixel 4,096 (vodka v0.9.0 widens the column in place,
-/// LMB puts its ninth bit in bit 30), the lists of tiles two halves of a console wave allocate, the
-/// shadow atlas's bytes. One of those programs alone in the other's layout would be read wrong in
-/// every picture. A program that cannot be read is not given away either.
+/// not alike: the lighting tiles' word past pixel 4,096, the lists of tiles two halves of a console
+/// wave allocate, the shadow atlas's bytes. One of those programs alone in the other's layout would
+/// be read wrong in every picture. A program that cannot be read is not given away either.
 fn stands_alone(container: &[u8], hash: u64) -> bool {
     /// The two writers of the shadow atlas beside the seven LMB rewrites after the code is read.
     const ATLAS_WRITERS: [u64; 2] = [0xeb9a_057a_81d1_8c42, 0xe6ac_855a_4cdd_b16d];
@@ -260,8 +250,7 @@ pub fn translates(container: &[u8]) -> bool {
         && (named() || may_be_given(container, number))
 }
 
-/// Says once which translator this run's shaders are made by. (vodka's and this one's say what
-/// they run with too: `ready` in each.)
+/// Says once which translator this run's shaders are made by.
 pub(crate) fn say() {
     static SAID: Once = Once::new();
     SAID.call_once(|| {
@@ -451,7 +440,7 @@ fn passes() -> Vec<(&'static str, bool)> {
 /// What the keys of its translations take in, beside the program and its rules: its sources as
 /// its own build script digests them, this file's part ([`FORMAT`]), and its settings as it
 /// runs with them. After LMB's `host_profile` (`larp-gpu`'s `shader_cache.rs` 242-348). And
-/// vodka 0.7.7's, which is where a program it does not translate goes.
+/// another port's, which is where a program it does not translate goes.
 pub(crate) fn key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
@@ -524,16 +513,16 @@ pub(crate) fn key() -> &'static [u8; 32] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum By {
     Lmb,
-    /// vodka 0.7.7's, where LMB's gave none that fits ([`fell_back`]).
+    /// Another port's, where LMB's gave none that fits ([`fell_back`]).
     Vodka,
-    /// vodka 0.7.7's in its unpromoted form, for the bounds of a root constant view
+    /// In its unpromoted form, for the bounds of a root constant view
     /// (`crate::shader_cache::PROMOTED_CBV_BOUNDS_ENV`).
     VodkaUnbounded,
 }
 
-/// The translation of `container`: LMB's, else vodka 0.7.7's. `quad`: the quad mask variant;
-/// `unpromoted`: the form without bindings out of the title's tables, its stage interface in
-/// 32-bit elements ([`plain`]).
+/// The translation of `container`: LMB's, else another port's. `quad`: the quad mask
+/// variant; `unpromoted`: the form without bindings out of the title's tables, its stage
+/// interface in 32-bit elements ([`plain`]).
 fn translate(container: &[u8], quad: bool, unpromoted: bool) -> Result<(HostShader, By), String> {
     ready();
     match by_lmb(container, quad, unpromoted) {
@@ -563,7 +552,7 @@ fn by_lmb(container: &[u8], quad: bool, unpromoted: bool) -> Result<HostShader, 
 }
 
 /// `translate` with none of the bindings [`More`] is for and with stage interfaces of 32-bit
-/// elements alone, as this tree's and vodka's translators write them: a stage that runs so fits
+/// elements alone, as this tree's and the translators write them: a stage that runs so fits
 /// beside any other stage. After LMB's `pipeline.rs` 549-551.
 fn plain<R>(translate: impl FnOnce() -> R) -> R {
     use theirs::{
@@ -623,9 +612,9 @@ fn fills(source: u32) -> bool {
 /// The most views one promoted table may have (`crate::draw`'s `bind_promoted_bundle`).
 const MOST_VIEWS: usize = 64;
 
-/// vodka 0.7.7's translation, as a run by that translator has it: the sun-tile programs and one
-/// that reads a root constant view where none is bounded without promoted bindings
-/// (`crate::shader_cache`'s `vodka_translation` and `bounded`).
+/// Translation, as a run by that translator has it: the sun-tile programs and one that reads a
+/// root constant view where none is bounded without promoted bindings (`crate::shader_cache`'s
+/// `vodka_translation` and `bounded`).
 fn by_vodka(container: &[u8], quad: bool, unpromoted: bool) -> Result<(HostShader, By), String> {
     let make = |unpromoted: bool| crate::vodka077::translate(container, quad, unpromoted, Strips::default());
     let unpromoted = unpromoted || crate::vodka077::keeps_unpromoted(container);
@@ -639,8 +628,6 @@ fn by_vodka(container: &[u8], quad: bool, unpromoted: bool) -> Result<(HostShade
 
 static FELL_BACK: Mutex<Option<HashSet<[u8; 32]>>> = Mutex::new(None);
 
-/// Counts and says a program of this run that took vodka 0.7.7's translation because LMB's gave
-/// none that fits (of those translated anew in it).
 fn fell_back(container: &[u8], reason: &str) {
     let hash = blake3::hash(container);
     let programs = {
@@ -658,8 +645,8 @@ fn fell_back(container: &[u8], reason: &str) {
     }
 }
 
-/// The BLAKE3 of the host code of each stage of vodka's this file gave out unpromoted for the
-/// bounds of a root constant view: a mesh stage of vodka's linked anew is linked in that form
+/// The BLAKE3 of the host code of each stage of the this file gave out unpromoted for the
+/// bounds of a root constant view: a mesh stage of the linked anew is linked in that form
 /// (`crate::shader_cache::runs_unpromoted`, which knows those of its own alone).
 static UNPROMOTED: Mutex<Option<HashSet<[u8; 32]>>> = Mutex::new(None);
 
@@ -841,10 +828,10 @@ pub(crate) fn host_shader_unpromoted(container: &[u8], quad: bool) -> Result<Hos
 }
 
 /// The sibling of one of the five reflection programs that writes the reflections before the
-/// title's own filter (Beer RR by Beer, as credited by larp-more-better), by this translator:
-/// `keep` as LMB's `RrRaw::keep`. None where the program is not one of them or is not this
-/// translator's to translate; `crate::shader_cache` has this tree's own sibling then.
-/// Not kept in the cache. Asked by `crate::pipeline::raw`, which makes the siblings.
+/// title's own filter, by this translator: `keep` as LMB's `RrRaw::keep`. None where the
+/// program is not one of them or is not this translator's to translate; `crate::shader_cache`
+/// has this tree's own sibling then. Not kept in the cache. Asked by `crate::pipeline::raw`,
+/// which makes the siblings.
 pub(crate) fn host_shader_rr_raw(container: &[u8], keep: u16) -> Option<Result<HostShader, String>> {
     let hash = u64::from_str_radix(&blake3::hash(container).to_hex()[..16], 16).ok()?;
     if !theirs::rr_raw(hash) || !translates(container) {
@@ -918,8 +905,8 @@ pub(crate) fn counts() -> (u64, u64) {
 }
 
 fn translation(container: &[u8], quad: bool, unpromoted: bool) -> Result<HostShader, String> {
-    // The two sun-tile programs never take a promoted form: with vodka's they drew black blocks
-    // in the sun's shadows (`crate::vodka077::keeps_unpromoted`), and nobody has looked at LMB's.
+    // The two sun-tile programs never take a promoted form: with the they drew black blocks in
+    // the sun's shadows (`crate::vodka077::keeps_unpromoted`), and nobody has looked at LMB's.
     let unpromoted = unpromoted || crate::vodka077::keeps_unpromoted(container);
     let id = match (quad, unpromoted) {
         (false, false) => "lmb081.dxil",
@@ -1098,7 +1085,7 @@ fn encode(s: &HostShader, by: By) -> Vec<u8> {
     for &(slot, entry) in &s.slot_views {
         words(&mut out, &[u32::from(slot), entry]);
     }
-    // vodka's own bindings, of a program that took its translation (none in LMB's).
+    // Own bindings, of a program that took its translation (none in LMB's).
     let p = &s.promoted;
     words(&mut out, &[p.cbvs.len() as u32]);
     for &(register, slot, entry) in &p.cbvs {
@@ -1197,7 +1184,7 @@ fn decode(entry: &[u8]) -> Option<(HostShader, By)> {
     let table_srvs = r.list(|r| Some((r.byte()?, r.byte()?, r.word()?, r.byte()?)))?;
     let table_uavs = r.list(|r| Some((r.byte()?, r.byte()?, r.word()?, r.byte()?)))?;
     let srvs = r.list(|r| Some((r.byte()?, r.byte()?, r.word()?, r.word()?)))?;
-    // An LMB stage says what it binds in its record; a stage of vodka's behind it.
+    // An LMB stage says what it binds in its record; a stage of the behind it.
     if by == By::Lmb && carried(&samplers).is_none() {
         return None;
     }
@@ -1229,7 +1216,7 @@ pub struct Offline {
     /// `promoted`, `unpromoted` or `quad mask`.
     pub form: &'static str,
     pub shader: Result<HostShader, String>,
-    /// Why LMB's translator gave none, where the translation is vodka 0.7.7's.
+    /// Why LMB's translator gave none, where the translation is another port's.
     pub fell_back: Option<String>,
     /// The constant views, shader resource views, unordered-access views and tables it reads
     /// through root parameters of the host's.

@@ -230,10 +230,8 @@ extern "system" fn token_async(
     let method = text(method).unwrap_or_default();
     let url = text(url).unwrap_or_default();
     tracing::debug!(url, "token and signature: offline");
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23): the progress update's body
-    // is read for `crate::achievements` (`CMAC_ACHIEVEMENTS`) (2026-12-11, round 6 upstream sync).
-    // An achievements progress update carries the progress in its body
-    // (`crate::achievements`); the reply to the title stays the same.
+    // An achievements progress update carries the progress in its body (`crate::achievements`); the reply
+    // to the title stays the same.
     if crate::achievements::is_update(&method, &url)
         && !body.is_null()
         && (1..=crate::achievements::MAX_BODY).contains(&body_size)

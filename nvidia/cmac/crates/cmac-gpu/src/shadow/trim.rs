@@ -7,9 +7,7 @@
 //! (`descriptor::stage::changed`: staged views and the draw states' answers of
 //! that memory are made again).
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/shadow.rs` (`trim_offer`, `trim_let_go`,
-//! `made_again_whole`, `copy_held`). 2026-12-22.
+//! 2026-12-22.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

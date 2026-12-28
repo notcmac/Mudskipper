@@ -1,8 +1,7 @@
 //! The small performance panel, painted: the frame thread only records frame times (in the one
 //! record of every view since 2026-12-22, `super::stats`, whose figures come here: [`show`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! overlay blends over the output.
 
 // (Seen by the overlay since 2026-12-08: Mudskipper's panels, `super::mud`, paint with it.)
 pub(super) mod canvas;

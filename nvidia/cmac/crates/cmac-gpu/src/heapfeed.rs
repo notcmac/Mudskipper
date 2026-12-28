@@ -60,15 +60,12 @@ use crate::host::{CopyClass, CopyRef};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
-// 2026-12-22, from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): large upload buffers kept
-// (`CMAC_FEED_KEEP_UPLOAD`), a large write shared with helper threads (`CMAC_HEAPFEED_FAST_COPY`).
 mod fastcopy;
 pub(crate) mod keep;
 pub(crate) use keep::keep as keep_upload;
 
-/// `CMAC_REBAR_FED_HEAP` (on), `CMAC_HEAP_DIRECT`: announcements written in
-/// place into card memory the CPU maps (from LARP More Better v0.8.1 on vodka
-/// v0.9.0's, ported 2026-12-22).
+/// `CMAC_REBAR_FED_HEAP` (on), `CMAC_HEAP_DIRECT`: announcements written in place into
+/// card memory the CPU maps.
 mod direct;
 mod kept;
 
@@ -401,12 +398,9 @@ struct Heap {
 /// Maximum announcement size buffered into cached RAM for coalescing before
 /// upload staging (`heapfeed` small-write coalescer).
 const SMALL_MAX: usize = 4096;
-/// Default maximum byte gap between two small fed-heap writes that may be
-/// bridged (from CPU title memory, only when outside `cards_own`) into a single
-/// sequential staging write and `CopyBufferRegion`. (From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: 2048 bytes, from 512, so
-/// more nearby small writes share one copy; `CMAC_HEAP_GAP` sets it,
-/// [`coalesce_gap`], 2026-12-10.)
+/// Default maximum byte gap between two small fed-heap writes that may be bridged (from
+/// CPU title memory, only when outside `cards_own`) into a single sequential staging
+/// write and `CopyBufferRegion`.
 const COALESCE_GAP: u64 = 2048;
 /// Maximum cached-RAM scratch buffered before forcing a flush to upload staging.
 const SCRATCH_CAP: usize = 4 << 20;
@@ -416,47 +410,33 @@ const SCRATCH_CAP: usize = 4 << 20;
 /// metadata peak stays below `MAX_PENDING_WRITES * (16 + 40)` B (~448 KiB on
 /// x64) however small the payload writes are.
 const MAX_PENDING_WRITES: usize = 8192;
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: the most
-/// cached-RAM scratch a shard keeps between two submissions; a small write
-/// past it (or past [`MAX_PENDING_WRITES`] writes, ours: vodka bounds the
-/// bytes only) goes the shard's direct way, its bytes taken with the lock
-/// let go (2026-12-10).
 const SHARD_SCRATCH_CAP: usize = 1 << 20;
 /// Maximum length of a single coalesced upload span (caps both `block_buf` and
 /// per-block upload staging allocation even under sparse 1-byte writes).
 const MAX_SPAN_BYTES: u64 = 256 << 10;
-/// Maximum total gap bytes bridged across one flush batch. (From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: 1 MiB, from 512 KiB, with
-/// the wider gap, 2026-12-10.)
+/// Maximum total gap bytes bridged across one flush batch.
 const MAX_BRIDGED_GAP_BYTES: u64 = 1024 << 10;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: the widest gap
-/// between two small writes bridged into one copy, `CMAC_HEAP_GAP` bytes
-/// ([`COALESCE_GAP`] by default; 512 is the gap before; 0 bridges none),
-/// at most [`MAX_SPAN_BYTES`]. The same gap decides whether a large write
-/// lies next to buffered ones (2026-12-10).
+/// The same gap decides whether a large write lies next to buffered ones (2026-12-10).
 fn coalesce_gap() -> u64 {
     static GAP: OnceLock<u64> = OnceLock::new();
     *GAP.get_or_init(|| {
         std::env::var("CMAC_HEAP_GAP")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            // (With the shader's copies no gap is bridged; else More Better's join, CMAC_FEED_MERGE.)
             .unwrap_or_else(|| if crate::host::scatter::on() { default_gap(true) } else { keep::gap(default_gap(false)) })
             .min(MAX_SPAN_BYTES)
     })
 }
 
-/// With `CMAC_HEAP_SCATTER` a small copy costs an entry and no command: no byte
-/// that was not written is read and sent to save one. (vodka v0.9.0, 16e2d10,
-/// 2026-12-22.)
+/// With `CMAC_HEAP_SCATTER` a small copy costs an entry and no command: no byte that was
+/// not written is read and sent to save one.
 fn default_gap(scatter: bool) -> u64 {
     if scatter { 0 } else { COALESCE_GAP }
 }
 
-/// The largest write kept in a shard's scratch. With `CMAC_HEAP_SCATTER` the
-/// larger ones go to upload memory at once, from where the shader reads them.
-/// (vodka v0.9.0, 16e2d10, 2026-12-22.)
+/// The largest write kept in a shard's scratch. With `CMAC_HEAP_SCATTER` the larger ones
+/// go to upload memory at once, from where the shader reads them.
 fn scratch_limit(scatter: bool) -> usize {
     if scatter { 255 } else { SMALL_MAX }
 }
@@ -483,10 +463,6 @@ fn pending_over_cap(pending: usize, scratch: usize, next: usize) -> bool {
     pending >= MAX_PENDING_WRITES || scratch + next > SCRATCH_CAP
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: what the
-/// coalescer asks of a snapshotted small write, the feed's ([`SmallWrite`])
-/// or a shard's ([`ShardedSmallWrite`]), so both are grouped and assembled
-/// by the same code (2026-12-10).
 trait SmallEntry: Copy {
     fn at(&self) -> u64;
     fn len(&self) -> u32;
@@ -561,11 +537,9 @@ struct CoalescedBlock {
     has_overlap: bool,
 }
 
-/// The sorted, disjoint ranges `skip` from the first that meets `[from, to)`
-/// on, or `None` where none does: what an announcement holds is usually
-/// outside the card's own ranges altogether, which the two outer bounds tell.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 86feda4,
-/// `heapfeed.rs` (2026-12-22).
+/// The sorted, disjoint ranges `skip` from the first that meets `[from, to)` on, or
+/// `None` where none does: what an announcement holds is usually outside the card's own
+/// ranges altogether, which the two outer bounds tell.
 #[inline]
 fn intersecting_tail(from: usize, to: usize, skip: &[(usize, usize)]) -> Option<&[(usize, usize)]> {
     if from >= to || to <= skip.first()?.0 || from >= skip.last()?.1 {
@@ -605,9 +579,7 @@ fn coalesce_spans_into<W: SmallEntry>(
     coalesce_spans_sorted_into(writes, heap_start, cards_own, max_gap, max_span, max_total_gap, out);
 }
 
-/// [`coalesce_spans_into`] of writes sorted by where they go, then by time,
-/// already. From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 9e4d382,
-/// `heapfeed.rs` (2026-12-22).
+/// [`coalesce_spans_into`] of writes sorted by where they go, then by time, already.
 fn coalesce_spans_sorted_into<W: SmallEntry>(
     writes: &[W],
     heap_start: usize,
@@ -891,8 +863,7 @@ pub fn transient_pool(range: (usize, usize)) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn check_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     *ON.get_or_init(|| std::env::var_os("CMAC_HEAP_CHECK").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
 }
 
@@ -902,10 +873,9 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
 
 /// Releases idle upload arenas of the feed and of its shards ([`shards`]).
 ///
-/// The arenas go with every lock here let go, by the release thread
-/// (`crate::releases`; vodka v0.9.0, 48490e3, `heapfeed.rs`; 2026-12-22):
-/// each was released under its feed's lock, which the recording threads'
-/// copies wait for, on the thread that submits.
+/// The arenas go with every lock here let go, by the release thread: each was released
+/// under its feed's lock, which the recording threads' copies wait for, on the thread
+/// that submits.
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
     let mut released = match FEED.try_lock() {
         Ok(mut feed) => feed.staging.trim(finished, now),
@@ -1018,13 +988,11 @@ fn take(src: usize, dst: *mut u8, len: usize) {
     take_through_kernel(src, dst, len);
 }
 
-/// A range [`take`] could not read where it is, through the kernel's read at
-/// once: `read_title` would begin with the same guarded copy, and fault a
-/// second time, with a shard's lock held where a small write is snapshotted.
-/// `dst` may be memory not yet written (a scratch's spare capacity): no slice
-/// is made of it, and a read that fails or stops short leaves zeros. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 86feda4, `heapfeed.rs`
-/// (2026-12-22).
+/// A range [`take`] could not read where it is, through the kernel's read at once:
+/// `read_title` would begin with the same guarded copy, and fault a second time, with a
+/// shard's lock held where a small write is snapshotted. `dst` may be memory not yet
+/// written (a scratch's spare capacity): no slice is made of it, and a read that fails or
+/// stops short leaves zeros.
 #[cold]
 fn take_through_kernel(src: usize, dst: *mut u8, len: usize) {
     count(FAULTED, 1);
@@ -1037,9 +1005,8 @@ fn take_through_kernel(src: usize, dst: *mut u8, len: usize) {
     }
 }
 
-/// Appends `len` bytes of title memory at `src` to `scratch`, whose new bytes
-/// are not zeroed first; returns where they begin. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later), v0.9.0, `heapfeed.rs` (2026-12-22).
+/// Appends `len` bytes of title memory at `src` to `scratch`, whose new bytes are not
+/// zeroed first; returns where they begin.
 #[inline]
 fn append_taken(scratch: &mut Vec<u8>, src: usize, len: usize) -> usize {
     let off = scratch.len();
@@ -1121,10 +1088,8 @@ impl Feed {
             }
         };
         // Keep gap bridging disabled while `cards_own` is empty (before the first
-        // frame-heap flip registers GPU-written heaps 4 & 5) or when CMAC_HEAP_CHECK=1
-        // is active, so CPU-side gap reads can never overwrite GPU-owned ranges.
-        // (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: the gap
-        // `CMAC_HEAP_GAP` sets, 2026-12-10.)
+        // frame-heap flip registers GPU-written heaps 4 & 5) or when CMAC_HEAP_CHECK=1 is
+        // active, so CPU-side gap reads can never overwrite GPU-owned ranges.
         let max_gap = if self.cards_own.is_empty() || check_active { 0 } else { coalesce_gap() };
         let mut writes = std::mem::take(&mut self.pending_small);
         let mut blocks = std::mem::take(&mut self.coalesced_blocks);
@@ -1212,7 +1177,6 @@ impl Feed {
     /// come from the same staging arena and touch contiguously in both upload
     /// offset and card-buffer destination.
     fn push_queued(&mut self, buffer: ID3D12Resource, offset: u64, arena: Option<usize>, at: u64, len: u64) {
-        // (Counted for the early send, LarpCity #6200, 2026-12-12, round 8.)
         QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
         let seq = next_seq();
         let merged = merge_if_next(&mut self.queued, seq, |q| last_seq(q.seq, q.pieces), |prev| {
@@ -1258,13 +1222,10 @@ impl Feed {
     ) -> Result<(), Want> {
         let byte_len = to - from;
         debug_assert!(byte_len > 0);
-        // Ours, with the shards of larpcity/larp #3859 (2026-12-10): a small
-        // write is kept here only while no shard queues copies. One kept is
-        // numbered when it is flushed, after copies a shard numbered since
-        // its bytes were taken, and would land on the card behind them with
-        // older bytes. With the shards on, the feed's own way is taken only
-        // by an announcement that met the heap's fill, and its copy is
-        // numbered at once below.
+        // One kept is numbered when it is flushed, after copies a shard numbered since
+        // its bytes were taken, and would land on the card behind them with older bytes.
+        // With the shards on, the feed's own way is taken only by an announcement that
+        // met the heap's fill, and its copy is numbered at once below.
         if coalesce_on() && byte_len <= SMALL_MAX && !sharded() {
             if pending_over_cap(self.pending_small.len(), self.scratch.len(), byte_len) {
                 self.flush_pending(made)?;
@@ -1294,8 +1255,6 @@ impl Feed {
         // write overlaps or lies within a bridgeable gap of buffered writes.
         let rel_from = (from - start) as u64;
         let rel_to = (to - start) as u64;
-        // (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: the same
-        // gap as the flush bridges, 2026-12-10.)
         let pad = if self.cards_own.is_empty() { 0 } else { coalesce_gap() };
         if !self.pending_small.is_empty()
             && pending_conflicts(
@@ -1336,13 +1295,8 @@ impl Feed {
     }
 }
 
-// From larpcity/larp #3859 (Jonas G. Morsch, GPL-3.0-or-later; the pull
-// request's branch at 022b33e5 with its review's two fixes, a4e63ad3 by
-// moistman7), which vodka (skuza-oss/vodka, GPL-3.0-or-later) carries since
-// bcda79b: the numbering of copies, the shards, the bytes taken with the
-// lock let go and the wait for them, from here down to `waited_long`. The
-// shards' small writes and their coalescing at a submission are vodka's own
-// (45c0aaf, 82fd387), marked where they stand (2026-12-10).
+// The shards' small writes and their coalescing at a submission are the own, marked where
+// they stand.
 
 /// The order of every copy queued, across the feed and its shards.
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1374,29 +1328,22 @@ fn merge_if_next<T>(queue: &mut [T], seq: u64, seq_of: impl Fn(&T) -> u64, merge
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shards. Each title thread announces through one shard of its own choosing
-// (round robin at its first announcement): a lock, upload memory and a queue
-// of its own, so ~14 title job threads announcing thousands of ranges a
-// frame do not all take one lock (xperf, LarpCity 1.3.1 on an 18-core Xeon:
-// 23,000-33,000 stacks a second waiting in `written`'s lock, half of the
-// time inside `written` spent spinning in it). Copies carry a number from
-// one counter ([`SEQ`]); a submission takes every shard's queue with all
-// shards held and sends the copies in that number's order, so a later copy
-// of the same bytes still lands later. The heap's range and the card's own
-// ranges are read without the feed's lock ([`RANGE`], [`CARDS_OWN`]).
-// Shards made (8, the count every A/B on #2837 ran with).
+// --------------------------------------------------------------------------- Shards.
+// Each title thread announces through one shard of its own choosing (round robin at its
+// first announcement): a lock, upload memory and a queue of its own, so ~14 title job
+// threads announcing thousands of ranges a frame do not all take one lock. Copies carry a
+// number from one counter ([`SEQ`]); a submission takes every shard's queue with all
+// shards held and sends the copies in that number's order, so a later copy of the same
+// bytes still lands later. The heap's range and the card's own ranges are read without
+// the feed's lock ([`RANGE`], [`CARDS_OWN`]). Shards made (8, the count every A/B on
+// #2837 ran with).
 const SHARDS_MADE: usize = 8;
 // ---------------------------------------------------------------------------
 
 struct Shard {
     staging: Staging,
     queued: Vec<Queued>,
-    /// From vodka 45c0aaf: this shard's small announcements (at most
-    /// [`SMALL_MAX`] bytes each), their bytes snapshotted into `scratch`
-    /// under this shard's lock; a submission takes them and makes few large
-    /// copies of them ([`coalesce_into`]). Empty with
-    /// `CMAC_HEAP_SHARD_COALESCE=0` ([`shard_coalesce_on`]).
+    /// Empty with `CMAC_HEAP_SHARD_COALESCE=0` ([`shard_coalesce_on`]).
     pending_small: Vec<ShardedSmallWrite>,
     /// The snapshotted bytes of `pending_small`, in the order taken.
     scratch: Vec<u8>,
@@ -1417,17 +1364,10 @@ impl Shard {
         }
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: a small
-    /// write's bytes go into this shard's cached memory under its lock (a
-    /// short copy; no write-combined memory, no writer for the submission to
-    /// wait for), and the submission coalesces them with the other shards'
-    /// ([`coalesce_into`]). Ours: its number is taken before its bytes are
-    /// read, as the direct way ([`stage_pieces`]) does. Vodka reads first; a
-    /// copy of another shard numbered in between would then go to the card
-    /// ahead of this one while holding later bytes. And the writes kept are
-    /// bounded by count too, as the feed's are (2026-12-10). A function of its
-    /// own as in vodka v0.9.0, 5be1e92, `heapfeed.rs` (2026-12-22). False where
-    /// the shard is full: the caller stages the write, this lock still held.
+    /// Ours: its number is taken before its bytes are read, as the direct way
+    /// ([`stage_pieces`]) does. And the writes kept are bounded by count too, as the
+    /// feed's are (2026-12-10). False where the shard is full: the caller stages the
+    /// write, this lock still held.
     #[inline]
     fn snapshot(&mut self, index: usize, start: usize, from: usize, len: usize, event: Event) -> bool {
         self.snapshot_with(index, start, from, len, event, |scratch| append_taken(scratch, from, len))
@@ -1464,11 +1404,10 @@ impl Shard {
         true
     }
 
-    /// Title bytes `[from, from + byte_len)` of the heap numbered and queued
-    /// from upload memory (`made` first, as in [`Feed::queue`]). The caller
-    /// takes the bytes there ([`Pending::take`]) with this shard's lock let go.
-    /// `Err`: upload memory is wanted, and nothing was queued. (A function of
-    /// its own as in vodka v0.9.0, 2026-12-22.)
+    /// Title bytes `[from, from + byte_len)` of the heap numbered and queued from upload
+    /// memory (`made` first, as in [`Feed::queue`]). The caller takes the bytes there
+    /// ([`Pending::take`]) with this shard's lock let go. `Err`: upload memory is wanted,
+    /// and nothing was queued.
     fn stage(
         &mut self,
         index: usize,
@@ -1482,8 +1421,7 @@ impl Shard {
         let writer = &SHARD_WRITING[index].0[GENERATION.load(Ordering::Relaxed) & 1];
         writer.fetch_add(1, Ordering::AcqRel);
         let (at, len) = ((from - start) as u64, byte_len as u64);
-        // Counted toward an early send as the feed's own queue counts them (LarpCity
-        // #6200, adapted to this tree's shards, 2026-12-12, round 8).
+        // Counted toward an early send as the feed's own queue counts them.
         QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
         // Merged into this shard's last copy as `Feed::push_queued` merges (see
         // `merge_if_next`). A copy still in this queue was queued in this
@@ -1548,24 +1486,16 @@ impl Shard {
     }
 }
 
-/// `CMAC_HEAP_SHORT_LOCKS` (on unless `0`/`off`/`false`/`no`): a submission
-/// lets go of each shard as soon as that shard's queue is detached
-/// ([`take_all`]), so its title threads announce again while the other shards
-/// are drained. `0`: every shard is held until all are, as before 2026-12-22.
-/// Vodka (v0.9.0, 86feda4) has it with no switch. What reaches the card is the
-/// same either way.
+/// `CMAC_HEAP_SHORT_LOCKS` (on unless `0`/`off`/`false`/`no`): a submission lets go of
+/// each shard as soon as that shard's queue is detached ([`take_all`]), so its title
+/// threads announce again while the other shards are drained. `0`: every shard is held
+/// until all are, as before 2026-12-22. Another port has it with no switch. What reaches
+/// the card is the same either way.
 fn short_locks() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_HEAP_SHORT_LOCKS", "a submission lets go of each of the fed graphics heap's shards once it is drained")
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: whether a shard
-/// keeps its small announcements in cached memory for the submission to
-/// coalesce ([`coalesce_into`]), as the feed's own lock does for its
-/// ([`Feed::flush_pending`]): `CMAC_HEAP_SHARD_COALESCE`, on unless set
-/// `0`/`off` (and off with `CMAC_HEAP_COALESCE=0`). Off, every announcement
-/// of a shard is a copy of its own, its bytes taken with the lock let go, as
-/// larpcity/larp #3859 has it (2026-12-10).
 fn shard_coalesce_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     coalesce_on()
@@ -1576,10 +1506,6 @@ fn shard_coalesce_on() -> bool {
         )
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, 82fd387: what a
-/// submission keeps to coalesce the shards' small writes with no lock of the
-/// feed's or a shard's held ([`coalesce_into`]); kept between submissions so
-/// that the usual one allocates nothing (2026-12-10).
 #[derive(Default)]
 struct Coalesce {
     /// The small writes taken from every shard, then those of them that meet
@@ -1630,18 +1556,8 @@ static SUBMIT_COALESCE: Mutex<SubmitCoalescer> = Mutex::new(SubmitCoalescer {
     cards_own: None,
 });
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 82fd387: the ranges of
-/// title memory no bridged gap may cross, sorted and apart: the
-/// card's own (`cards_own`), every large copy of the submission (`larges`,
-/// whose `span_of` is its number, card offset and length) and every small
-/// write that meets one (`extra`). A gap read is title memory as it is at
-/// the submission, so it must not land on bytes another copy of the same
-/// submission carries (2026-12-10).
-///
-/// From vodka v0.9.0, 9e4d382, `heapfeed.rs`: only copies near the small
-/// writes (`bounds`, their lowest offset and highest end, wider by `max_gap`)
-/// are put with them, in `out`; where none is near, the card's own ranges are
-/// the answer as they are, sorted already (2026-12-22).
+/// A gap read is title memory as it is at the submission, so it must not land on bytes
+/// another copy of the same submission carries (2026-12-10).
 #[allow(clippy::too_many_arguments)]
 fn build_skip_ranges<'a, Q>(
     cards_own: &'a [(usize, usize)],
@@ -1710,8 +1626,6 @@ struct Cluster {
     moved: bool,
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 82fd387: parts the small
-/// writes of a submission in two.
 /// - `writes` keeps those whose bytes no large copy (`larges`) and no write
 ///   moved to `overlap_out` shares: their order against everything else does
 ///   not matter, so they coalesce in one pass ([`coalesce_into`]).
@@ -1720,18 +1634,14 @@ struct Cluster {
 ///   of the large copies met, sorted: the overlapping writes are sent between
 ///   them in number order.
 ///
-/// Ours: vodka looks at every write for every large copy, and again until no
-/// write moves. Here the writes are sorted once and cut into [`Cluster`]s,
-/// and each large copy finds the clusters it meets by bisection; the outcome
-/// is the same (the tests hold it against vodka's loop), in a time that does
-/// not grow with writes times copies (2026-12-10).
+/// Here the writes are sorted once and cut into [`Cluster`]s, and each large copy finds
+/// the clusters it meets by bisection; the outcome is the same, in a time that does not
+/// grow with writes times copies.
 ///
-/// Also from vodka, v0.9.0, 9e4d382, `heapfeed.rs`: the usual submissions need
-/// no sort here. `bounds` ([`small_bounds`]) tells the copies that lie apart
-/// from every small write; one copy alone is held against each write; and where
-/// every copy left covers them all, they all move. True when what stays in
-/// `writes` was sorted, by where it goes and then by number, so that the
-/// coalescer does not sort it again (2026-12-22).
+/// `bounds` ([`small_bounds`]) tells the copies that lie apart from every small write;
+/// one copy alone is held against each write; and where every copy left covers them all,
+/// they all move. True when what stays in `writes` was sorted, by where it goes and then
+/// by number, so that the coalescer does not sort it again (2026-12-22).
 fn partition_overlapping_small_writes<Q>(
     larges: &[Q],
     span_of: impl Fn(&Q) -> (u64, u64, u64),
@@ -1813,18 +1723,14 @@ fn partition_overlapping_small_writes<Q>(
     true
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: small writes of
-/// the shards (`writes`, their bytes in `scratches` by shard) made into few
-/// copies. Each block of [`coalesce_spans_into`] is one copy: `emit` is given
-/// its number (the highest of its writes), its card offset and its length,
-/// and says where its bytes go (`None`: no upload memory, and the rest of
-/// `writes` does not go up now: their card ranges go into `lost`, for
-/// [`retake`]); the snapshots are then written there, a later
-/// one over an earlier one, and each bridged gap is read from title memory
-/// (`read_gap`: title address, where to, bytes). Ours: the upload memory and
-/// the read of title memory are the caller's, so the tests run this very
-/// code over plain memory (2026-12-10). `sorted`: `writes` is sorted as the
-/// coalescer sorts it (vodka v0.9.0, 9e4d382; 2026-12-22).
+/// Each block of [`coalesce_spans_into`] is one copy: `emit` is given its number (the
+/// highest of its writes), its card offset and its length, and says where its bytes go
+/// (`None`: no upload memory, and the rest of `writes` does not go up now: their card
+/// ranges go into `lost`, for [`retake`]); the snapshots are then written there, a later
+/// one over an earlier one, and each bridged gap is read from title memory (`read_gap`:
+/// title address, where to, bytes). Ours: the upload memory and the read of title memory
+/// are the caller's, so the tests run this very code over plain memory (2026-12-10).
+/// `sorted`: `writes` is sorted as the coalescer sorts it.
 #[allow(clippy::too_many_arguments)]
 fn flush_sharded_batch(
     writes: &mut [ShardedSmallWrite],
@@ -1852,11 +1758,8 @@ fn flush_sharded_batch(
         let group = &mut writes[block.first..block.first + block.count];
         let block_seq = group.iter().map(|w| w.seq).max().unwrap_or(0);
         let Some(data) = emit(block_seq, block.start, block_len) else {
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 259f05c: this block
-            // and those after it are kept as ranges, not dropped; before, the
-            // card kept its old bytes there until the title wrote them again.
-            // Each write's own range, cut to its block (the blocks of a split
-            // chain share their writes), and no bridged gap (2026-12-22).
+            // Each write's own range, cut to its block (the blocks of a split chain share
+            // their writes), and no bridged gap (2026-12-22).
             for b in &blocks[i..] {
                 for w in &writes[b.first..b.first + b.count] {
                     let (from, to) = (w.at.max(b.start), (w.at + u64::from(w.len)).min(b.end));
@@ -1905,12 +1808,6 @@ fn flush_sharded_batch(
     blocks.clear();
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf and 82fd387 (its
-/// barrier-aware coalescer, there inside `send`): the small writes a
-/// submission took from the shards (`c.writes`) made into copies and put
-/// into `queued` with the submission's large copies, which are there already
-/// in number order.
-///
 /// Why the card ends with the same bytes as if every write were a copy of
 /// its own, sent in number order:
 /// - A small write that shares bytes with no large copy, and with no small
@@ -1946,9 +1843,7 @@ fn coalesce_into<Q>(
         return;
     }
     let larges = queued.len();
-    // (Asked for only beside a large copy. One pass over the writes here, where
-    // vodka keeps the two bounds in every shard as it queues: ours adds nothing
-    // under a shard's lock and cannot miss a write put in by [`retake`].)
+    // (Asked for only beside a large copy.)
     let bounds = if larges == 0 { (0, 0) } else { small_bounds(writes) };
     let sorted = partition_overlapping_small_writes(queued, span_of, bounds, writes, clusters, overlap_writes, conflict_seqs);
     if !writes.is_empty() {
@@ -1995,8 +1890,7 @@ fn coalesce_into<Q>(
     conflict_seqs.clear();
 }
 
-/// What [`coalesce_into`] kept is let go or cut back for the next
-/// submission (vodka's sizes).
+/// What [`coalesce_into`] kept is let go or cut back for the next submission.
 fn coalesce_done(c: &mut Coalesce) {
     c.writes.clear();
     if c.writes.capacity() > 65536 {
@@ -2019,17 +1913,11 @@ fn coalesce_done(c: &mut Coalesce) {
 /// submission's pause, and a snapshot's offset stays far inside its `u32`.
 const RETAKE_MOST: usize = 16 << 20;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 259f05c: the small writes
-/// that had no upload memory (`lost`, card offset and length) are read again
-/// from title memory as it is now, into `scratch` (the coalescer's entry
-/// `index`, behind every shard's), and put into `writes` as small writes
-/// numbered now: later than every copy the submission holds, as their bytes
-/// are. What the card owns by now (`cards_own`) is left out. Ours: the
-/// ranges are joined first, so bytes lost twice are read once and the list
-/// cannot outgrow the heap; at most [`RETAKE_MOST`] bytes are read, the rest
-/// stays in `lost`; and the read of title memory is the caller's (`read`:
-/// title address, where to, bytes), as [`flush_sharded_batch`]'s is
-/// (2026-12-22).
+/// What the card owns by now (`cards_own`) is left out. Ours: the ranges are joined
+/// first, so bytes lost twice are read once and the list cannot outgrow the heap; at most
+/// [`RETAKE_MOST`] bytes are read, the rest stays in `lost`; and the read of title memory
+/// is the caller's (`read`: title address, where to, bytes), as [`flush_sharded_batch`]'s
+/// is (2026-12-22).
 fn retake(
     lost: &mut Vec<(u64, u64)>,
     heap_start: usize,
@@ -2102,9 +1990,6 @@ static CARDS_OWN_ANY: AtomicBool = AtomicBool::new(false);
 
 type Shards = [Mutex<Shard>; SHARDS_MADE];
 
-/// (A fixed array, vodka v0.9.0, 5be1e92, `heapfeed.rs`, 2026-12-22: a
-/// submission holds all of their locks at once with nothing allocated for the
-/// guards.)
 fn shards() -> &'static Shards {
     const { assert!(SHARDS_MADE > 0 && SHARDS_MADE <= MAX_SHARDS) };
     static SHARDS: OnceLock<Shards> = OnceLock::new();
@@ -2181,13 +2066,11 @@ enum Put<W> {
     OwnMoved,
 }
 
-/// Puts `[at, to)` on the card but for the card's own ranges, and returns how
-/// many bytes those held. `first`: the first range of `[at, to)` outside them
-/// and the [`CARDS_OWN_GEN`] it was worked out at; `put`: one try at all of
-/// it. Asked anew before each try, since the ranges may have moved while
-/// upload memory was made (`make`, no lock held) or a lock was waited for.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, `heapfeed.rs`
-/// (2026-12-22).
+/// Puts `[at, to)` on the card but for the card's own ranges, and returns how many bytes
+/// those held. `first`: the first range of `[at, to)` outside them and the
+/// [`CARDS_OWN_GEN`] it was worked out at; `put`: one try at all of it. Asked anew before
+/// each try, since the ranges may have moved while upload memory was made (`make`, no
+/// lock held) or a lock was waited for.
 fn put_outside<W, M>(
     (mut at, to): (usize, usize),
     mut first: impl FnMut(usize, usize) -> (u64, Option<(usize, usize)>),
@@ -2226,12 +2109,10 @@ fn put_outside<W, M>(
 /// while upload memory is made, nor while a large copy's bytes are taken:
 /// those may be newer than its number says, never older.
 ///
-/// The card's own ranges are looked at again where the range is decided, in
-/// the writers' epoch or under the shard's lock. A writer that still finds them
-/// as they were is ahead of the cut or the take of every submission made
-/// since they moved, so its bytes land before what the card writes there.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, `heapfeed.rs`
-/// (2026-12-22).
+/// The card's own ranges are looked at again where the range is decided, in the writers'
+/// epoch or under the shard's lock. A writer that still finds them as they were is ahead
+/// of the cut or the take of every submission made since they moved, so its bytes land
+/// before what the card writes there.
 fn written_in_place(
     shard: &Mutex<Shard>,
     index: usize,
@@ -2370,17 +2251,14 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
         &single
     };
     let mut held = shard.lock().unwrap_or_else(|e| e.into_inner());
-    // A small write in one piece (most announcements) needs no upload memory
-    // and no list of ranges still to copy (vodka v0.9.0, 5be1e92,
-    // `heapfeed.rs`, 2026-12-22).
+    // A small write in one piece (most announcements) needs no upload memory and no list
+    // of ranges still to copy.
     if split.is_none() && to - from <= limit && held.snapshot(index, start, from, to - from, event) {
         publish_queued();
         drop(held);
     } else {
         stage_pieces(held, index, start, pieces, event, limit);
     }
-    // As the feed's own way does at its end (LarpCity #6200, adapted to the shards, 2026-12-12, round 8): the
-    // copies queued since the last send go to the copy queue now once they reach [`EARLY_BYTES`].
     try_early(QUEUED_BYTES.load(Ordering::Relaxed), crate::host::heap_early);
     true
 }
@@ -2396,11 +2274,9 @@ fn publish_queued() {
     }
 }
 
-/// The announcements [`written_sharded`] does not snapshot in one piece: large
-/// ones and those cut by the card's own ranges. `first`, the shard's lock, is
-/// held through the first cut and let go before any bytes are copied into
-/// upload memory or any is made. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later), v0.9.0, 5be1e92, `heapfeed.rs` (2026-12-22).
+/// The announcements [`written_sharded`] does not snapshot in one piece: large ones and
+/// those cut by the card's own ranges. `first`, the shard's lock, is held through the
+/// first cut and let go before any bytes are copied into upload memory or any is made.
 fn stage_pieces(
     first: std::sync::MutexGuard<'static, Shard>,
     index: usize,
@@ -2457,17 +2333,9 @@ fn stage_pieces(
     }
 }
 
-/// Every shard's queue, taken for submission `number`, the generation moved on
-/// with all shards held; with the feed's queue (`feed_queued`, its staging told
-/// by the caller) merged in, in [`SEQ`] order. Returns the generation taken.
-/// (From vodka 45c0aaf: the shards' small writes and the scratch that holds
-/// their bytes are taken under the same holds, into `c`, for [`coalesce_into`]
-/// with every lock let go; each shard is left the buffer the last submission
-/// emptied.)
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 86feda4,
-/// `heapfeed.rs`: each shard is let go as soon as its queue is detached
-/// ([`short_locks`]; [`drain_in_seq`]) (2026-12-22).
+/// Every shard's queue, taken for submission `number`, the generation moved on with all
+/// shards held; with the feed's queue (`feed_queued`, its staging told by the caller)
+/// merged in, in [`SEQ`] order. Returns the generation taken.
 fn take_all(number: u64, feed_queued: &mut Vec<Queued>, c: &mut Coalesce) -> usize {
     let shards = shards();
     if c.scratch_pool.len() < shards.len() {
@@ -2548,11 +2416,9 @@ fn drain_in_seq<G: std::ops::DerefMut, T, const N: usize>(
     }
 }
 
-/// A range queued under the feed's lock whose bytes are taken with it let
-/// go: all title threads announce ranges, and taking the bytes of each in
-/// one section of one lock made them wait on one another (xperf, LarpCity 1.3.1
-/// on an 18-core Xeon: ~14 title job threads at 2,000-4,300 switches a
-/// second each, blocked in this lock).
+/// A range queued under the feed's lock whose bytes are taken with it let go: all title
+/// threads announce ranges, and taking the bytes of each in one section of one lock made
+/// them wait on one another.
 struct Pending {
     src: usize,
     dst: *mut u8,
@@ -2568,9 +2434,6 @@ impl Pending {
         if !fastcopy::share(self.src, self.dst, self.len, take) {
             take(self.src, self.dst, self.len);
         }
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo (2026-12-12, round 8): the
-        // last writer of a count wakes a submission blocked on it ([`WriterWaiters`]); none blocked, the count
-        // is let go as before (a `SeqCst` subtract, on x86 the same locked instruction as `Release`).
         WRITER_WAITERS.finish(self.writer, crate::fence::wake_address);
     }
 }
@@ -2603,14 +2466,13 @@ fn take_unannounced(heap_start: usize, src: usize, dst: *mut u8, len: usize) {
 /// The submissions blocked in [`writers_done`] on a writers' count (`WaitOnAddress`), past its spins and
 /// yields: only they register here, so the last writer of a count wakes them at once instead of their
 /// sleeping out 1 ms (often a whole timer tick of up to 15.6 ms where nothing raised Windows' timer
-/// resolution). From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo ("wake heap
-/// submissions when the last writer finishes"), ported 2026-12-12, round 8 (`CMAC_FEED_WAIT_WAKE`).
+/// resolution).
 struct WriterWaiters(std::sync::atomic::AtomicUsize);
 
 static WRITER_WAITERS: WriterWaiters = WriterWaiters(std::sync::atomic::AtomicUsize::new(0));
 
 impl WriterWaiters {
-    /// A writer of `writing` done: the last one wakes the registered submissions (vodka PR #804).
+    /// A writer of `writing` done: the last one wakes the registered submissions.
     fn finish(&self, writing: &std::sync::atomic::AtomicUsize, wake: impl FnOnce(*const std::ffi::c_void)) {
         // Pairs with the registration and recheck in [`Self::wait`]: either the last writer sees a waiter, or
         // the waiter sees the finished copy before it sleeps.
@@ -2620,8 +2482,8 @@ impl WriterWaiters {
     }
 
     /// Blocks until `writing` is none, a millisecond at most at a time (the old sleep's length, so a wake
-    /// that is missed costs no more than before; without address waits the helper sleeps that millisecond)
-    /// (vodka PR #804).
+    /// that is missed costs no more than before; without address waits the helper sleeps that
+    /// millisecond).
     fn wait(&self, writing: &std::sync::atomic::AtomicUsize) {
         self.0.fetch_add(1, Ordering::SeqCst);
         loop {
@@ -2643,10 +2505,8 @@ impl WriterWaiters {
     }
 }
 
-/// `CMAC_FEED_WAIT_WAKE` (on unless `0`, `off`, `false` or `no`; vodka has it with no switch): with
-/// `CMAC_FEED_WAIT_SLEEP`, [`writers_done`] blocks on the busy writers' count until its last writer wakes
-/// it ([`WriterWaiters`]) instead of sleeping 1 ms at a time. Read once. From vodka PR #804 (c616294,
-/// Altroo), 2026-12-12, round 8.
+/// `CMAC_FEED_WAIT_WAKE`: with `CMAC_FEED_WAIT_SLEEP`, [`writers_done`] blocks on the busy writers' count
+/// until its last writer wakes it ([`WriterWaiters`]) instead of sleeping 1 ms at a time. Read once.
 fn feed_wait_wake() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -2694,9 +2554,8 @@ fn writers_done(generation: usize) {
     wait_for_writers(std::iter::once(&WRITING[generation]).chain(SHARD_WRITING.iter().map(|w| &w.0[generation])));
 }
 
-/// Waits until each of `writers`, which nobody enters any more but to leave at
-/// once, has reached none. (A function of its own as in vodka v0.9.0, for the
-/// writes in place, [`direct`], 2026-12-22.)
+/// Waits until each of `writers`, which nobody enters any more but to leave at once, has
+/// reached none.
 fn wait_for_writers<'a>(writers: impl Iterator<Item = &'a std::sync::atomic::AtomicUsize> + Clone) {
     let mut spins = 0u32;
     // (In one order with a writer in place's entry and its look at the epoch,
@@ -2704,9 +2563,9 @@ fn wait_for_writers<'a>(writers: impl Iterator<Item = &'a std::sync::atomic::Ato
     let busy = || writers.clone().any(|w| w.load(Ordering::SeqCst) != 0);
     let mut since = None;
     let sleeps = feed_wait_sleep();
-    // 2026-12-17. Tequila 49973e7 uses 320 like CMAC. Compare an
-    // earlier address wait against that control under writer contention.
-    // The final writer still wakes all waiters and we recheck all shards.
+    // 2026-12-17. Another port uses 320 like CMAC. Compare an earlier address wait
+    // against that control under writer contention. The final writer still wakes all
+    // waiters and we recheck all shards.
     static SHORT: OnceLock<bool> = OnceLock::new();
     let limit = if *SHORT.get_or_init(|| std::env::var("CMAC_FEED_SHORT_WAIT").as_deref() == Ok("1")) { 96 } else { 320 };
     while busy() {
@@ -2717,14 +2576,8 @@ fn wait_for_writers<'a>(writers: impl Iterator<Item = &'a std::sync::atomic::Ato
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
         } else {
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, v0.6.0 wave 7 (credited there to Xmarc /
-            // recompdev, its issue #266), 2026-12-11: past the yields, 1 ms sleeps, so a submitting thread of
-            // higher priority cannot starve a title thread of lower priority that is finishing its copy
-            // (`SwitchToThread` gives way only to threads of the same priority). `CMAC_FEED_WAIT_SLEEP`.
+            // `CMAC_FEED_WAIT_SLEEP`.
             since.get_or_insert_with(std::time::Instant::now);
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo (2026-12-12, round
-            // 8): blocked on the first busy count until its last writer wakes us (a millisecond at most), then
-            // every count looked at again, instead of a whole 1 ms sleep (`CMAC_FEED_WAIT_WAKE`).
             if feed_wait_wake() {
                 if let Some(writing) = writers.clone().find(|w| w.load(Ordering::Acquire) != 0) {
                     WRITER_WAITERS.wait(writing);
@@ -2736,14 +2589,14 @@ fn wait_for_writers<'a>(writers: impl Iterator<Item = &'a std::sync::atomic::Ato
     }
     if let Some(since) = since {
         let elapsed = since.elapsed();
-        // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        // The hitch line.
         crate::host::note_hitch_us(crate::host::HITCH_HEAPFEED, elapsed.as_micros() as u64);
         waited_long(elapsed);
     }
 }
 
 /// `CMAC_FEED_WAIT_SLEEP` (on; an off word such as `0` or `off`: yields only, as before): [`writers_done`]
-/// sleeps 1 ms at a time past its spins and 256 yields. From vodka f66e98a, which has no switch (2026-12-11).
+/// sleeps 1 ms at a time past its spins and 256 yields.
 fn feed_wait_sleep() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CMAC_FEED_WAIT_SLEEP").is_none() || cmac_core::switch::on("CMAC_FEED_WAIT_SLEEP"))
@@ -2801,8 +2654,8 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         if check_on() {
             feed.model = Some(vec![0; end - start]);
         }
-        // Straight into the card's memory where the CPU maps it: no upload
-        // memory of the heap's size (More Better v0.8.1).
+        // Straight into the card's memory where the CPU maps it: no upload memory of the
+        // heap's size.
         let filled = map.is_some_and(|map| direct::fill(map, start, end - start));
         if !filled && let Err(want) = feed.queue(start, start, end, &mut made, None) {
             #[cfg(feature = "diagnostics")]
@@ -2871,8 +2724,7 @@ pub(crate) fn holds(at: u64, len: u64) -> bool {
 }
 
 /// Whether title memory `[at, at + len)` meets a range the card alone writes ([`cards_own`]):
-/// title memory does not hold those bytes, the card buffer does (2026-12-21; the test vodka's
-/// promoted constants make, skuza-oss/vodka, GPL-3.0-or-later).
+/// title memory does not hold those bytes, the card buffer does.
 pub(crate) fn touches_cards_own(at: u64, len: u64) -> bool {
     if !CARDS_OWN_ANY.load(Ordering::Acquire) {
         return false;
@@ -2922,11 +2774,9 @@ pub(crate) fn card_buffer() -> Option<(ID3D12Resource, u64, u64)> {
 
 const OUTSIDE_INLINE: usize = 4;
 
-/// Stack-first storage for the disjoint pieces returned by [`outside`].
-/// `cards_own` holds only frame heaps 4 and 5 (typically 2–4 ranges), so
-/// announcements never heap-allocate under `FEED`. (One slice of them also
-/// where they spill: vodka, skuza-oss/vodka, GPL-3.0-or-later, v0.9.0, 5be1e92,
-/// `heapfeed.rs`, 2026-12-22.)
+/// Stack-first storage for the disjoint pieces returned by [`outside`]. `cards_own` holds
+/// only frame heaps 4 and 5 (typically 2–4 ranges), so announcements never heap-allocate
+/// under `FEED`.
 type OutsidePieces = smallvec::SmallVec<[(usize, usize); OUTSIDE_INLINE]>;
 /// `[from, to)` without the ranges in `skip` (sorted and apart), in order.
 fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> OutsidePieces {
@@ -3004,9 +2854,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     loop {
         let mut feed = feed();
         let held = std::time::Instant::now();
-        // The heap was made while this thread waited for the lock: other
-        // threads announce through their shards now, and so does this one.
-        // (vodka v0.9.0, `route`, 2026-12-22.)
+        // The heap was made while this thread waited for the lock: other threads announce
+        // through their shards now, and so does this one.
         if stop == 0 && at == address && range().1 != 0 && sharded() {
             drop(feed);
             return written(address, len, event);
@@ -3097,9 +2946,8 @@ pub(crate) fn layer_wrote(at: usize, len: usize) {
     }
 }
 
-/// `ranges` sorted and joined in place, the empty ones left out; nothing
-/// allocated for the usual few. From vodka (skuza-oss/vodka, GPL-3.0-or-later),
-/// v0.9.0, 86feda4, `heapfeed.rs` (2026-12-22).
+/// `ranges` sorted and joined in place, the empty ones left out; nothing allocated for
+/// the usual few.
 fn canonical_card_ranges(ranges: &[(usize, usize)]) -> OutsidePieces {
     let mut joined: OutsidePieces = ranges.iter().copied().filter(|&(a, b)| a < b).collect();
     joined.sort_unstable();
@@ -3119,9 +2967,7 @@ fn canonical_card_ranges(ranges: &[(usize, usize)]) -> OutsidePieces {
 pub fn cards_own(ranges: &[(usize, usize)]) {
     let joined = canonical_card_ranges(ranges);
     {
-        // 2026-12-20. Told at every frame flip, mostly unchanged: a shared
-        // read finds that without the write lock or the feed's mutex, as
-        // vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 86feda4 has it.
+        // 2026-12-20.
         let shared = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
         if shared.as_deref().map(Vec::as_slice) == Some(joined.as_slice()) {
             return;
@@ -4197,14 +4043,9 @@ fn take_queued_pieces<T>(
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, there inside
-/// `send`: the shards' small writes taken for submission `number`
-/// (`sc.coalesce`, [`take_all`]) made into copies in `queued`
-/// ([`coalesce_into`]), their upload memory cut from the coalescer's own and
-/// taken by `number` at once. Called with no lock of the feed's or a shard's
-/// held; upload memory not yet made is made here (`made`), under the
-/// coalescer's lock alone, which only the submitting thread takes
-/// (2026-12-10).
+/// Called with no lock of the feed's or a shard's held; upload memory not yet made is
+/// made here (`made`), under the coalescer's lock alone, which only the submitting thread
+/// takes (2026-12-10).
 fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_start: usize, number: u64, made: &mut Option<Made>) {
     if sc.coalesce.writes.is_empty() && sc.coalesce.lost.is_empty() {
         return;
@@ -4271,14 +4112,11 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
 /// Drains `pending_small` into `queued` (allocating upload memory unlocked if
 /// needed) and returns `(queued, card_buffer)` for submission `number`.
 ///
-/// With the shards (larpcity/larp #3859, there in `take_for_send` and `send`;
-/// here once, where both take their copies, 2026-12-10): the shards' queues
-/// are taken too, the generation moved on with them all held and the feed's
-/// lock held as well (no announcement of either way is between its count and
-/// its queueing); their small writes are coalesced with every lock let go
-/// (vodka 45c0aaf, [`coalesce_shards`]); and the copies are handed out only
-/// once every writer of that generation has taken its bytes
-/// ([`writers_done`]).
+/// With the shards: the shards' queues are taken too, the generation moved on with them
+/// all held and the feed's lock held as well (no announcement of either way is between
+/// its count and its queueing); their small writes are coalesced with every lock let go;
+/// and the copies are handed out only once every writer of that generation has taken its
+/// bytes ([`writers_done`]).
 fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     use crate::submitzones::parts::{Part, timed};
     let mut made: Option<Made> = None;
@@ -4309,7 +4147,6 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
         }
         break (guard, held);
     };
-    // (LarpCity #6200: the bytes counted toward an early send start again.)
     QUEUED_BYTES.store(0, Ordering::Relaxed);
     // Before the shards' queues are taken with their locks: a shard that
     // queues after this sets it again under its lock.
@@ -5428,8 +5265,7 @@ mod tests {
         }
     }
 
-    /// Only the last writer of a count wakes, and only when a submission is registered. From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo; 2026-12-12, round 8.
+    /// Only the last writer of a count wakes, and only when a submission is registered.
     #[test]
     fn only_the_last_writer_signals_a_registered_waiter() {
         use std::sync::atomic::AtomicUsize;
@@ -5445,8 +5281,7 @@ mod tests {
         waiters.finish(&writing, |_| panic!("no submitter is waiting"));
     }
 
-    /// Blocked submissions go on only once the last writer is done, whatever woke them before. From vodka
-    /// PR #804 (c616294, Altroo); 2026-12-12, round 8.
+    /// Blocked submissions go on only once the last writer is done, whatever woke them before.
     #[test]
     fn waiting_submitters_need_the_last_writer_even_after_an_early_wake() {
         use std::sync::atomic::AtomicUsize;
@@ -5554,7 +5389,6 @@ mod tests {
     #[test]
     fn sharded_coalesce_preserves_cross_shard_seq_order_and_cards_own_boundaries() {
         let heap_start = 0x4000_0000usize;
-        // (Arrays, not vectors as in vodka: clippy's useless_vec, 2026-12-10.)
         let mut title_mem = [0xAAu8; 128];
         title_mem[12..20].fill(0x77);
         let cards_own = vec![(heap_start + 40, heap_start + 48)];
@@ -5709,9 +5543,8 @@ fn merge_if_next_merges_a_run_of_more_than_two() {
     assert!(!merge_if_next(&mut q, 16, |&(s, p)| last_seq(s, p), |_| true));
 }
 
-/// Ours (2026-12-10), for the shards' coalescer ported from vodka: the code a
-/// submission runs ([`coalesce_into`]) over plain memory, held against every
-/// write applied as a copy of its own in number order.
+/// Ours, for the shards' coalescer: the code a submission runs ([`coalesce_into`]) over
+/// plain memory, held against every write applied as a copy of its own in number order.
 #[cfg(test)]
 mod shard_coalesce_tests {
     use super::*;
@@ -5916,8 +5749,8 @@ mod shard_coalesce_tests {
         assert!(with_large > 100, "only {with_large} rounds mixed small writes and large copies");
     }
 
-    /// vodka's own case (82fd387), through the code a submission runs: small
-    /// writes around a large copy that overlaps them, and a large copy apart.
+    /// Own case, through the code a submission runs: small writes around a large copy
+    /// that overlaps them, and a large copy apart.
     #[test]
     fn small_writes_around_an_overlapping_large_copy_keep_number_order() {
         let w = |seq, at, len, value, small| Write { seq, at, len, value, small };
@@ -5988,11 +5821,10 @@ mod shard_coalesce_tests {
         assert!(copies >= 2, "a chain of {} bytes went up as {copies} copies", count * step);
     }
 
-    /// Small writes that had no upload memory are kept as ranges, each its
-    /// own bytes and no bridged gap, and go up with the next submission from
-    /// title memory as it is then, numbered after what that submission took;
-    /// what the card owns by then stays out (vodka 259f05c). Before, the
-    /// first copy refused dropped it and every one after it for good
+    /// Small writes that had no upload memory are kept as ranges, each its own bytes and
+    /// no bridged gap, and go up with the next submission from title memory as it is
+    /// then, numbered after what that submission took; what the card owns by then stays
+    /// out. Before, the first copy refused dropped it and every one after it for good
     /// (2026-12-22).
     #[test]
     fn small_writes_with_no_upload_memory_go_up_with_the_next_submission() {
@@ -6105,9 +5937,8 @@ mod shard_coalesce_tests {
         assert_eq!(scratch.len(), 5000);
     }
 
-    /// vodka's partition (82fd387) as it stands there: every write held
-    /// against every large copy, then against what was moved until nothing
-    /// moves.
+    /// Partition as it stands there: every write held against every large copy, then
+    /// against what was moved until nothing moves.
     fn partition_as_vodka(
         larges: &[(u64, u64, u64)],
         writes: &mut Vec<ShardedSmallWrite>,

@@ -1022,9 +1022,8 @@ fn plot_of(place: Place, number: u64) -> Option<stage::Plot> {
 
 pub(crate) use copy::{record, record_loading};
 
-/// A painted picture blended over the back buffer by each pixel's alpha:
-/// one triangle whose pixel shader reads the picture from an upload
-/// buffer (after Darner's see-through pass, host/overlay.rs).
+/// A painted picture blended over the back buffer by each pixel's alpha: one triangle
+/// whose pixel shader reads the picture from an upload buffer.
 mod blend {
     use std::sync::{Mutex, OnceLock};
 

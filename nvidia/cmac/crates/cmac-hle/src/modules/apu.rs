@@ -7,14 +7,9 @@
 //! (activate, process, reset, deactivate) and dequeues one result per
 //! command. The order of results is the order of commands.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858
-//! (2026-12-10): with `CMAC_AUDIO_ASYNC` (on unless `0`) each command is
-//! decoded on one of 1 to 4 `cmac-apu` threads of their own (above the
-//! render and translator threads), not on the title's real-time mixer
-//! thread, so a slow packet no longer makes the mixer miss its deadline
-//! (crackle). A stream's commands all go to the same thread, in order; a
-//! result is dequeued once it is done, and the title polls for it as it
-//! does on the console. `CMAC_AUDIO_ASYNC=0`: decoded when queued, as before.
+//! A stream's commands all go to the same thread, in order; a result is dequeued once it
+//! is done, and the title polls for it as it does on the console. `CMAC_AUDIO_ASYNC=0`:
+//! decoded when queued, as before.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -22,7 +17,6 @@ use std::alloc::Layout;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
-// (vodka 6afd6b4, 2026-12-10: the result slots and the worker threads.)
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -35,7 +29,7 @@ use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
-/// A command that panicked on a worker (vodka 6afd6b4, 2026-12-10).
+/// A command that panicked on a worker.
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 const E_NOTIMPL: HRESULT = 0x8000_4001_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
@@ -148,26 +142,18 @@ pub struct Connection {
     memory: *mut u8,
     layout: Layout,
     per_stream: u32,
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858:
-    // whether this connection's commands run on the `cmac-apu` threads
-    // (`CMAC_AUDIO_ASYNC`), and the part of it those threads share: its
-    // streams, its event and the counts disconnecting waits for (2026-12-10).
     asynchronous: bool,
     shared: Arc<Shared>,
     state: Mutex<State>,
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid
-/// LarpCity fork: an Opus decoder, libopus 1.5.2 (`third-party/opus-1.5.2`,
-/// faster) unless `CMAC_OPUS=pure` asks for opus-pure as before (2026-12-10).
 enum Decoder {
     Lib(cmac_opus::Decoder),
     /// (Boxed: opus-pure's decoder is 10 KB, libopus's a pointer.)
     Pure(Box<OpusDecoder>),
 }
 
-/// Whether Opus packets are decoded with libopus (`CMAC_OPUS`, on unless
-/// `pure`, `opus-pure` or `0`; vodka 682324b, 2026-12-10). Read once.
+/// Whether Opus packets are decoded with libopus. Read once.
 fn use_libopus() -> bool {
     static USE: OnceLock<bool> = OnceLock::new();
     *USE.get_or_init(|| {
@@ -214,8 +200,7 @@ impl Decoder {
     }
 }
 
-/// What a connection's commands share with the threads that run them (vodka
-/// 6afd6b4, LarpCity #3858, 2026-12-10).
+/// What a connection's commands share with the threads that run them.
 struct Shared {
     /// The result event (a `HANDLE`, kept as a number to cross threads); 0
     /// without one.
@@ -225,20 +210,16 @@ struct Shared {
     process: u32,
     chunk: usize,
     streams: Vec<Mutex<Option<Stream>>>,
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, from GIMZZY
-    /// v3.0.0: decoders of deactivated streams, reused by the next
-    /// activation of their channel count instead of made anew on the title's
-    /// thread (2026-12-10).
     spare: Mutex<Vec<Decoder>>,
     /// Commands queued and not yet run: disconnecting waits for them.
     in_flight: AtomicU32,
-    /// Signalled results done and not yet dequeued (LarpCity `#3858`).
+    /// Signalled results done and not yet dequeued.
     owed: AtomicU32,
 }
 
 impl Shared {
-    /// The key of the connection's lines in the voice log: this block's
-    /// address, one per connection (vodka 6afd6b4, 2026-12-10).
+    /// The key of the connection's lines in the voice log: this block's address, one per
+    /// connection.
     #[cfg(feature = "diagnostics")]
     fn key(&self) -> usize {
         std::ptr::from_ref(self) as usize
@@ -248,15 +229,12 @@ impl Shared {
 struct State {
     /// Results not yet dequeued, per stream.
     queued: Vec<u32>,
-    /// From vodka 6afd6b4 (2026-12-10): each result in its own slot, done
-    /// once the command has run (at once without `CMAC_AUDIO_ASYNC`).
     results: VecDeque<Arc<Slot>>,
     commands: u32,
     dequeued: u32,
 }
 
-/// One command's result, filled by the thread that runs it (vodka 6afd6b4,
-/// 2026-12-10).
+/// One command's result, filled by the thread that runs it.
 struct Slot {
     signal: bool,
     done: AtomicBool,
@@ -269,7 +247,7 @@ impl Slot {
     }
 }
 
-/// A command as queued (vodka 6afd6b4, 2026-12-10).
+/// A command as queued.
 enum Command {
     Activate { channels: u32, start_pitch: f32 },
     Deactivate,
@@ -278,7 +256,7 @@ enum Command {
     Process(Process),
 }
 
-/// A command on its way to a `cmac-apu` thread (vodka 6afd6b4, 2026-12-10).
+/// A command on its way to a `cmac-apu` thread.
 struct Job {
     shared: Arc<Shared>,
     stream: usize,
@@ -293,10 +271,7 @@ struct Job {
 // which lives until disconnecting has seen `shared.in_flight` reach zero.
 unsafe impl Send for Job {}
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858:
-/// whether Opus decoding and the DSP's convolutions (`dsp.rs`) run on their
-/// own threads (`CMAC_AUDIO_ASYNC`, on unless `0`; tests run them where they
-/// are queued). Read once (2026-12-10).
+/// Read once (2026-12-10).
 pub(crate) fn asynchronous() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -306,8 +281,7 @@ pub(crate) fn asynchronous() -> bool {
     })
 }
 
-/// Worker threads for `cpus` processors: one per `per`, 1 to `most` (vodka
-/// 6afd6b4, 2026-12-10).
+/// Worker threads for `cpus` processors: one per `per`, 1 to `most`.
 pub(crate) fn threads_for(cpus: usize, per: usize, most: usize) -> usize {
     (cpus / per).clamp(1, most)
 }
@@ -317,11 +291,6 @@ fn threads() -> usize {
     threads_for(std::thread::available_parallelism().map_or(4, |n| n.get()), 4, 4)
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, 43d60e8 and
-/// f57e5a4 (v0.5.1): an audio worker runs at `THREAD_PRIORITY_HIGHEST` on
-/// every processor, so the render and translator threads never preempt it
-/// (v0.5.0 had lowered it on 12 threads or fewer, and audio crackled), with
-/// denormal floats flushed to zero (`CMAC_DENORMALS`) (2026-12-10).
 pub(crate) fn raise_audio_worker() {
     super::placement::console_float_mode();
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
@@ -329,14 +298,10 @@ pub(crate) fn raise_audio_worker() {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
-/// The `cmac-apu` threads' queues, started on the first asynchronous
-/// command; empty if none would start, and the commands then run where they
-/// are queued (vodka 6afd6b4; a refused start is logged, not a panic on the
-/// title's thread, 2026-12-10).
-// A Sender is already multi-producer: the APU holds its connection lock
-// through dispatch and DSP has one submitter per stream, so the queues need
-// no lock of their own (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-// apu/workers.rs; 2026-12-20).
+/// The `cmac-apu` threads' queues, started on the first asynchronous command; empty if
+/// none would start, and the commands then run where they are queued.
+// A Sender is already multi-producer: the APU holds its connection lock through dispatch
+// and DSP has one submitter per stream, so the queues need no lock of their own.
 fn workers() -> &'static [Sender<Job>] {
     static WORKERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
@@ -360,12 +325,12 @@ fn workers() -> &'static [Sender<Job>] {
 }
 
 thread_local! {
-    /// Each thread's Opus decode scratch (vodka 6afd6b4, 2026-12-10).
+    /// Each thread's Opus decode scratch.
     static PCM: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs one command and publishes its result (vodka 6afd6b4, LarpCity #3858,
-/// 2026-12-10): a command that panics deactivates its stream and fails.
+/// Runs one command and publishes its result: a command that panics deactivates its
+/// stream and fails.
 fn run(job: Job) {
     let Job { shared, stream, signal, wake_owed, command, slot } = job;
     let before = *slot.result.lock().unwrap_or_else(|e| e.into_inner());
@@ -391,8 +356,7 @@ fn run(job: Job) {
     shared.in_flight.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// One command on its stream (what `XApuEnqueueCommand` did inline before
-/// vodka 6afd6b4; 2026-12-10).
+/// One command on its stream.
 fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) -> ApuResult {
     let mut result = before;
     let mut slot = shared.streams[stream].lock().unwrap_or_else(|e| e.into_inner());
@@ -415,7 +379,7 @@ fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) 
             };
         }
         Command::Deactivate => {
-            // The decoder goes back to the pool (GIMZZY v3.0.0, vodka b766927).
+            // The decoder goes back to the pool.
             if let Some(Stream { decoder: Some(d), .. }) = slot.take() {
                 let mut spare = shared.spare.lock().unwrap_or_else(|e| e.into_inner());
                 if spare.len() < shared.streams.len() * 2 {
@@ -456,9 +420,7 @@ pub extern "system" fn XApuConnect(
     connect(input, output, handle, asynchronous())
 }
 
-/// [`XApuConnect`], its commands run on the `cmac-apu` threads or where
-/// they are queued (vodka 6afd6b4; apart so a test can ask for either,
-/// 2026-12-10).
+/// [`XApuConnect`], its commands run on the `cmac-apu` threads or where they are queued.
 fn connect(
     input: *const ConnectInput,
     output: *mut ConnectOutput,
@@ -525,16 +487,14 @@ fn connect(
             process: input.process,
             chunk: input.frames_per_output as usize,
             streams: (0..streams).map(|_| Mutex::new(None)).collect(),
-            // Each stream may leave a mono and a stereo decoder (GIMZZY
-            // v3.0.0, vodka b766927, 2026-12-10).
+            // Each stream may leave a mono and a stereo decoder.
             spare: Mutex::new(Vec::with_capacity(streams * 2)),
             in_flight: AtomicU32::new(0),
             owed: AtomicU32::new(0),
         }),
         state: Mutex::new(State {
             queued: vec![0; streams],
-            // Room for every result the title may have queued at once
-            // (GIMZZY v3.0.0, vodka b766927, 2026-12-10).
+            // Room for every result the title may have queued at once.
             results: VecDeque::with_capacity(streams * input.commands_per_stream as usize),
             commands: 0,
             dequeued: 0,
@@ -558,8 +518,7 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     }
     // SAFETY: made by `XApuConnect`; disconnected once.
     let connection = unsafe { Box::from_raw(handle) };
-    // Commands still running on the `cmac-apu` threads use the memory and
-    // the event (vodka 6afd6b4, 2026-12-10).
+    // Commands still running on the `cmac-apu` threads use the memory and the event.
     super::dsp::wait_until_none(&connection.shared.in_flight, "audio decoder: disconnect");
     if connection.shared.event != 0 {
         // SAFETY: our event.
@@ -584,8 +543,7 @@ pub extern "system" fn XApuEnqueueCommand(
     if stream >= connection.shared.streams.len() {
         return INVALID_STREAM;
     }
-    // The command is read now: the title may reuse its own copy once this
-    // returns (vodka 6afd6b4, 2026-12-10).
+    // The command is read now: the title may reuse its own copy once this returns.
     let parsed = match id.kind {
         ACTIVATE => {
             // SAFETY: an activate command is this struct.
@@ -698,9 +656,8 @@ struct Stream {
 }
 
 impl Stream {
-    /// A stream of `channels` for `process`; its decoder from the pool of
-    /// deactivated streams' when one of its channels is there (GIMZZY
-    /// v3.0.0, vodka b766927, 2026-12-10).
+    /// A stream of `channels` for `process`; its decoder from the pool of deactivated
+    /// streams' when one of its channels is there.
     fn new(process: u32, channels: u32, start_pitch: f32, spare: &Mutex<Vec<Decoder>>) -> Option<Stream> {
         if !(1..=2).contains(&channels) {
             return None;
@@ -743,8 +700,6 @@ impl Stream {
     /// from `first_frame` on and at most `frame_count`, or the title's float
     /// PCM) go into the converter, and a whole output of converted frames
     /// comes out once there is one (all there is, with `Flush`).
-    // (The connection's options and output size passed in, not the
-    // connection: it runs on a `cmac-apu` thread, vodka 6afd6b4, 2026-12-10.)
     fn convert(
         &mut self,
         options: u32,
@@ -905,11 +860,8 @@ impl Converter {
         let frames = active.len() / channels;
         let target = if target.is_finite() { target.clamp(*PITCHES.start(), *PITCHES.end()) } else { self.pitch };
         let ramp = ramp.abs();
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2903 (HolyRoses, 96932eb17): a span at
-        // unity pitch with no phase is appended whole, off the per-frame loop; the same samples
-        // (2026-12-12).
-        // The zero-phase 1:1 span needs no per-frame pitch/cursor updates.
-        // Keep its iterator expansion out of the general loop's codegen.
+        // The zero-phase 1:1 span needs no per-frame pitch/cursor updates. Keep its iterator
+        // expansion out of the general loop's codegen.
         if self.pitch == 1.0 && target == 1.0 && ramp == 0.0 && self.pos.to_bits() == 0 && frames > 1 {
             let used = frames - 1;
             Self::append_unity(&mut self.output, active, used * channels, channels);
@@ -974,8 +926,6 @@ impl Converter {
 
 /// `CMAC_VOICE_LOG=<ms>`: every `ms`, a line per active stream with the
 /// frames decoded for it since it was activated (`None`: deactivated).
-// (The connection's address as a number: a `cmac-apu` thread logs it, vodka
-// 6afd6b4, 2026-12-10.)
 #[cfg(feature = "diagnostics")]
 fn opus_log(connection: usize, stream: usize, frames: Option<u32>) {
     use std::collections::BTreeMap;
@@ -1008,7 +958,6 @@ fn opus_log(connection: usize, stream: usize, frames: Option<u32>) {
 
 /// Decodes one Opus packet into `pcm`, returning the requested frame slice
 /// (`first_frame..`, at most `max_frames` frames), or `None` on a bad packet.
-// (Either decoder, libopus or opus-pure: vodka 682324b, 2026-12-10.)
 fn decode_into_scratch<'a>(
     decoder: &mut Decoder,
     packet: &[u8],
@@ -1029,7 +978,6 @@ fn decode_into_scratch<'a>(
 
 /// Decodes one packet into the command's output buffer, keeping the frames
 /// from `first_frame` on, at most `frame_count` of them.
-// (Either decoder, libopus or opus-pure: vodka 682324b, 2026-12-10.)
 fn process(
     decoder: &mut Decoder,
     options: u32,
@@ -1085,9 +1033,7 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     // SAFETY: a connection from `XApuConnect`.
     let connection = unsafe { &*handle };
     let mut state = lock(connection);
-    // The oldest result, once its command has run (on a `cmac-apu` thread
-    // it may not have yet: the title polls again, as on the console; vodka
-    // 6afd6b4, LarpCity #3858, 2026-12-10).
+    // The oldest result, once its command has run.
     if !state.results.front().is_some_and(|s| s.is_done()) {
         return PENDING_RESULTS;
     }
@@ -1114,8 +1060,7 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
         // SAFETY: optional out parameter.
         unsafe { total.write(state.dequeued) };
     }
-    // The results that can be dequeued now: the done ones at the front
-    // (vodka 6afd6b4, 2026-12-10).
+    // The results that can be dequeued now: the done ones at the front.
     state.results.iter().take_while(|s| s.is_done()).count() as u32
 }
 
@@ -1745,7 +1690,6 @@ mod tests {
         let mut packet = [0u8; 1500];
         let n = encoder.encode(&tone, 960, &mut packet).unwrap();
 
-        // (Wrapped as the decoder kind it is: vodka 682324b, 2026-12-10.)
         let mut decoder = Decoder::Pure(Box::new(OpusDecoder::new(48_000, 1).unwrap()));
         let mut scratch = Vec::new();
         let first_len = decode_into_scratch(&mut decoder, &packet[..n], &mut scratch, 0, 960)
@@ -1777,8 +1721,7 @@ mod tests {
         (packet[..n].to_vec(), tone)
     }
 
-    /// The vendored libopus 1.5.2 (vodka 682324b, from the Bandaid LarpCity fork,
-    /// 2026-12-10) decodes a packet as opus-pure does: both are the
+    /// The vendored libopus 1.5.2 decodes a packet as opus-pure does: both are the
     /// reference decoder, so the same frames and nearly the same samples.
     #[test]
     fn libopus_decodes_as_opus_pure_does() {
@@ -1802,8 +1745,7 @@ mod tests {
         assert_eq!(again, Some(960 * 2));
     }
 
-    /// A deactivated stream's decoder is the next activation's of its
-    /// channels (GIMZZY v3.0.0, vodka b766927, 2026-12-10).
+    /// A deactivated stream's decoder is the next activation's of its channels.
     #[test]
     fn deactivated_decoders_are_reused() {
         let (handle, _) = connect(DECODE_OPUS, 0, 0);
@@ -1823,10 +1765,6 @@ mod tests {
         assert_eq!(XApuDisconnect(handle), S_OK);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity
-    /// #3858 (2026-12-10): with the commands on the `cmac-apu` threads, the
-    /// results come in the order of the commands once each is done, the
-    /// event is signalled, and disconnecting waits for what is still running.
     #[test]
     fn asynchronous_commands_complete_in_order() {
         let input = ConnectInput {

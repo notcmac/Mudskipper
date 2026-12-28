@@ -1,5 +1,4 @@
-// From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/rrraw.rs`;
-// 2026-12-22. Beer RR by Beer, as credited by larp-more-better.
+// Beer RR by Beer, as credited.
 pub(crate) mod distance;
 pub(crate) mod energy;
 pub(crate) mod guides;
@@ -1241,8 +1240,8 @@ pub(crate) fn trace_drawn(list: &HostList, viewport: Option<[f32; 4]>, lookup: L
 static PREPARATION: Mutex<Option<std::thread::JoinHandle<Result<(), &'static str>>>> = Mutex::new(None);
 
 /// Starts the making of every host pass, and then of the sibling pipelines as the title's five programs come, on a
-/// thread of its own (CMAC, 2026-12-22): larp-more-better makes the passes at the first armed present; here all is part
-/// of the preparation before the world, and `state::arm` runs before the title.
+/// thread of its own (CMAC, 2026-12-22): another port makes the passes at the first armed present; here all is part of
+/// the preparation before the world, and `state::arm` runs before the title.
 pub(super) fn start_preparation() {
     let mut worker = PREPARATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if PREPARED.swap(true, Relaxed) {
@@ -1359,7 +1358,6 @@ fn present_armed(list: &HostList) {
             ring_miss = counts.ring_miss, predicated_captures = counts.predicated_captures,
             "CMAC_RR_RAW_SURFACES"
         );
-        // (larp-more-better adds this row to its line of every present, `flicker.rs`; CMAC has no such line.)
         if let Some(row) = state::present_row() {
             tracing::info!("CMAC_RR_RAW_ROW present={present} {row}");
         }
@@ -1383,7 +1381,6 @@ fn present_with(armed: bool, run: impl FnOnce()) {
 }
 
 /// The present-time work of an armed boot: late reports are read and the clock of the next frame is written.
-/// (The host passes, which larp-more-better prepares here, are made before the world: `start_preparation`.)
 pub(crate) fn present(list: &HostList) {
     present_with(armed(), || present_armed(list));
 }
@@ -1730,8 +1727,8 @@ mod tests {
         release_paging_test_texture(producer);
     }
 
-    // (larp-more-better's own has the first source alone. The other two are CMAC's: a list whose barrier names an
-    // access its buffer was not made for does not close, and that ends the program.)
+    // (The own has the first source alone. The other two are CMAC's: a list whose barrier names an access its
+    // buffer was not made for does not close, and that ends the program.)
     #[test]
     fn rrraw_gpu_water_bias_uses_a_dedicated_snapshot() {
         // A real submission moves counters other tests of the process set.
@@ -1783,7 +1780,6 @@ mod tests {
         });
     }
 
-    // (larp-more-better's `.._with_compaction_off`: CMAC has no switch for it, `rt::own_compaction`.)
     #[test]
     fn rrraw_submission_runs_fence_hooks() {
         // A real submission moves counters other tests of the process set.

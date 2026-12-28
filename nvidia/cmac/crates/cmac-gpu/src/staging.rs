@@ -403,8 +403,7 @@ pub(crate) fn upload_memory(host: &crate::host::Host, bytes: u64, what: Use) -> 
 }
 
 impl Want {
-    /// The length asked for where this is a buffer of its own. (This and the two below, for the
-    /// buffers `crate::heapfeed` keeps, from LARP More Better v0.8.1, GPL-3.0-or-later, 2026-12-22.)
+    /// The length asked for where this is a buffer of its own.
     pub(crate) fn own_len(&self) -> Option<u64> {
         self.own.then_some(self.len)
     }
@@ -420,9 +419,6 @@ impl Want {
     /// buffer of its own for just this piece is tried, still with no lock
     /// held. Without it the close's bytes never go up and the copy on the
     /// card keeps the old ones until the next close.
-    ///
-    /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), its
-    /// `staging.rs`, 2026-12-22.
     pub(crate) fn make_for_close(self) -> Option<Made> {
         self.make_for_close_with(Want::make)
     }
@@ -559,7 +555,6 @@ mod tests {
         assert_eq!((recycled.arena, recycled.offset), (first.arena, 0));
     }
 
-    /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-22.
     #[test]
     fn a_close_tries_just_its_own_piece_when_no_arena_can_be_made() {
         let want = |len, own| Want { len, own, name: "test upload", made: |_, _| {} };

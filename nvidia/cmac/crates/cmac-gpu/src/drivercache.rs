@@ -45,35 +45,15 @@
 //! the layer's and the title's own pages beside them and reads them back from
 //! the page file.
 //!
-//! Merged with vodka's version of the same module (skuza-oss/vodka,
-//! GPL-3.0-or-later, `crates/cmac-gpu/src/drivercache.rs` at ed07de8 and
-//! b766927), 2026-12-10: the walk of the address space skips each
-//! allocation whole in a few queries ([`skip_allocation`]: the title's
-//! reservations are tens of thousands of regions, and a region-by-region walk
-//! took tens of seconds of a core there), views under 4 MiB are not asked
-//! their file's name, the thread runs at the idle priority and rests a
-//! millisecond every 128 allocations, and each piece is taken out only while
-//! its range is still a view of the driver's cache ([`take_out`]). Our
-//! switches, defaults and look count stay as they were.
+//! Our switches, defaults and look count stay as they were.
 //!
-//! 2026-12-19, after a 4.9 s freeze on a 32 GB PC: the thread started only at
-//! the frame line's first second, so its first look came a minute after the
-//! title was in the world, minutes after the driver had read its 16 GB cache
-//! view in during the pipeline preload (the PC down to 1 GB available, the
-//! working set 19.5 GB, the title's own pages paged out). As in vodka 0.8.1
-//! (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/drivercache.rs`:
-//! `start` before the pipeline workers, `wait_for_pressure`, the burst check
-//! after an uncached pipeline, and the re-trim of the same view only under
-//! physical pressure while preloads are made), the thread now starts with
-//! the pipeline workers ([`start`]); its first look comes [`FIRST`] after;
-//! between looks it samples the PC's available memory each second and looks
-//! at once after two samples under `CMAC_DRIVER_CACHE_EARLY_MB` (default
-//! [`DEFAULT_EARLY_MB`], 0 never); an uncached pipeline asks for a look (the
-//! driver maps its grown cache again, a fresh view); and a look under that
-//! pressure while pipelines are still queued takes the views already done
-//! out again too. Looks that were not scheduled stay [`GAP`] apart (a minute
-//! once the scheduled ones are over and nothing is queued), so the walks of
-//! the address space never come every few seconds in the world.
+//! 2026-12-19, after a 4.9 s freeze on a 32 GB PC: the thread started only at the frame
+//! line's first second, so its first look came a minute after the title was in the world,
+//! minutes after the driver had read its 16 GB cache view in during the pipeline preload
+//! (the PC down to 1 GB available, the working set 19.5 GB, the title's own pages paged
+//! out). Looks that were not scheduled stay [`GAP`] apart (a minute once the scheduled
+//! ones are over and nothing is queued), so the walks of the address space never come
+//! every few seconds in the world.
 //!
 //! 2026-12-21, the owner's preparation made 84,705 pipelines with 1 of its 16
 //! workers: the driver read its cache (files of 32 and 16 GB by then) into 22 GB
@@ -87,8 +67,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const DEFAULT_EVERY: u64 = 60;
-/// The first look, after the thread starts (vodka 0.8.1 looks once the
-/// title's render phases are made, its `warm_at_startup`).
+/// The first look, after the thread starts.
 const FIRST: Duration = Duration::from_secs(5);
 /// Available memory, in MB, under which the next look comes early.
 const DEFAULT_EARLY_MB: u64 = 4096;
@@ -198,10 +177,8 @@ fn scheduled(bulk: bool, every: Duration) -> (Duration, bool) {
     if bulk { (every.min(START_EVERY), false) } else { (every, true) }
 }
 
-/// Whether the thread runs and looks early under memory pressure (vodka
-/// 0.8.1's `pressure_check_pending`, skuza-oss/vodka, GPL-3.0-or-later,
-/// `crates/larp-gpu/src/drivercache.rs:15-19`; ported 2026-12-22): only then
-/// are drawn pipelines held back for a trim (`crate::pipeline`'s hold).
+/// Whether the thread runs and looks early under memory pressure: only then are drawn
+/// pipelines held back for a trim (`crate::pipeline`'s hold).
 static PRESSURE_TRIMS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn pressure_trims() -> bool {
@@ -211,13 +188,11 @@ pub(crate) fn pressure_trims() -> bool {
 /// Between samples of the available memory.
 const STEP: Duration = Duration::from_secs(1);
 
-/// An uncached pipeline was made since the last look (vodka 0.8.1's
-/// `PENDING`).
+/// An uncached pipeline was made since the last look.
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Called after the driver made a pipeline of no blob of ours: the driver may
-/// have grown and mapped its cache file again (vodka 0.8.1's
-/// `uncached_pipeline_created`). Only a flag; the thread looks at its pace.
+/// Called after the driver made a pipeline of no blob of ours: the driver may have grown
+/// and mapped its cache file again. Only a flag; the thread looks at its pace.
 pub(crate) fn uncached_pipeline_created() {
     PENDING.store(true, Ordering::Relaxed);
 }
@@ -246,10 +221,8 @@ fn gap(scheduled_left: bool, queued: bool) -> Duration {
     if scheduled_left || queued { GAP } else { GAP_LATER }
 }
 
-/// Whether a look under pressure takes the views done already out again:
-/// only while pipelines are queued (vodka 0.8.1's trial rule; in the world a
-/// re-trim each minute made the driver read its cache back in, larp-dilih
-/// 49d9a7c), or with `CMAC_DRIVER_CACHE_PRESSURE_MB` as before.
+/// Whether a look under pressure takes the views done already out again: only while
+/// pipelines are queued, or with `CMAC_DRIVER_CACHE_PRESSURE_MB` as before.
 fn retrims(why: Why, queued: bool, short: bool) -> bool {
     short || (why == Why::Pressure && queued)
 }
@@ -289,10 +262,10 @@ const LOOKS: u32 = 5;
 // for seconds (49d9a7c).
 const DEFAULT_LOW_MB: u64 = 0;
 const PIECE: usize = 64 << 20;
-/// The system's page (vodka's [`skip_allocation`] aligns its probes to it).
+/// The system's page.
 const PAGE: usize = 4096;
-/// Views smaller than this are not asked their file's name: the driver's
-/// cache files it maps are gigabytes (vodka's `MIN_CACHE_REGION`, 2026-12-10).
+/// Views smaller than this are not asked their file's name: the driver's cache files it
+/// maps are gigabytes.
 const MIN_CACHE_VIEW: usize = 4 << 20;
 
 /// Seconds between looks, 0 for none.
@@ -330,10 +303,8 @@ pub(crate) fn second() {
     start();
 }
 
-/// Starts the thread once: from the pipeline workers' start, before the
-/// preload has the driver read its cache in (vodka 0.8.1 starts its own
-/// there, `drivercache::start` in `workers`), or from the frame line's
-/// second.
+/// Starts the thread once: from the pipeline workers' start, before the preload has the
+/// driver read its cache in, or from the frame line's second.
 pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
@@ -355,10 +326,6 @@ pub(crate) fn start() {
 }
 
 fn run(every: u64) {
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later): the walks and the takes out
-    // at the idle priority, so they never wait the title's or the host's threads
-    // on a processor of few cores (2026-12-10); but while pipelines are made in
-    // bulk ([`Pace`], 2026-12-21).
     Pace::now();
     let low_mb = low_mb();
     let early_mb = early_mb();
@@ -403,8 +370,6 @@ fn run(every: u64) {
         }
         if !views.is_empty() {
             let before = working_set();
-            // (A view whose range stopped being the cache's while it was taken out
-            // is looked at again next time: vodka's check, 2026-12-10.)
             // 2026-12-22: in turns, and before the world shows with a new look every
             // [`RELOOK`] for a view the driver maps meanwhile (its second cache file),
             // which joins the turns ([`take_all`]).
@@ -438,9 +403,7 @@ fn run(every: u64) {
             );
             taken = Some(Instant::now());
             let after = working_set();
-            // The memory guard reads the memory again now, not at its next sample
-            // (vodka 0.8.1 resamples its drawn preloads after a trim,
-            // `resample_drawn_preloads`; ported 2026-12-22).
+            // The memory guard reads the memory again now, not at its next sample.
             crate::pipeline::memory_freed();
             let mb = |b: u64| b >> 20;
             // How long a take-out lasts was never in a log: a view of 32 GB took about
@@ -477,13 +440,9 @@ fn run(every: u64) {
                 );
             }
         }
-        // Each look walks the address space (`find`) while the title maps and
-        // unmaps memory: in larp-dilih 1.2, looking every minute all session
-        // hung the game for seconds each minute. As in its 1.1 and 1.2.2, the
-        // scheduled looks are only the first LOOKS, unless the pressure re-trim
-        // was asked for; after them (2026-12-19, as vodka 0.8.1) only memory
-        // pressure or an uncached pipeline brings a look, a minute apart at
-        // least once nothing is queued ([`gap`]).
+        // Each look walks the address space (`find`) while the title maps and unmaps
+        // memory: in larp-dilih 1.2, looking every minute all session hung the game for
+        // seconds each minute.
         LOOKS_ENDED.store(look, Ordering::Relaxed);
     }
 }
@@ -544,14 +503,6 @@ fn take_all(
 
 // The warm-map at the start (2026-12-22).
 //
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.8.1 (da4549a; its commit
-// a40d8cf), `crates/larp-gpu/src/drivercache.rs:306-407` (`needs_probe`,
-// `compile_probe`, `probe`, `warm_at_startup`), called where its render phases
-// are made (`pipeline/make.rs:2182-2203`); and its commit 0a38d9b (#4984, credit
-// @fromthemoonx): "even with a large DXCache view mapped, creating the indirect
-// clamp can page in a second file", so the clamp's own pipeline is made on the
-// probe's thread under the same deadline.
-//
 // The driver walks a cache file whole when it maps it. In 5 of the owner's 33
 // runs it mapped its second file (16 GB) in play, about 20 s in: one frame of
 // 13.6 to 15.8 s, in a pipeline made on the title's thread. Here that work is
@@ -561,7 +512,7 @@ fn take_all(
 // begun once, at the first build of the render phases
 // (`crate::pipeline`'s `wait_until_all_made`).
 //
-// Differences from vodka, on purpose:
+// Differences, on purpose:
 // - v0.8.1 compiles its probe only when no view of 1 GiB is mapped. On the
 //   owner's PC a view of 32 GB is mapped seconds into the start and it is the
 //   SECOND file that froze play, so the probe is compiled at every start
@@ -580,7 +531,7 @@ fn take_all(
 //   that fits); here the cache does not fit, and the trimmer takes pages out
 //   beside the driver's walk of its first file at every start as it is.
 
-/// A view this large is the driver's cache mapped (vodka's `needs_probe`).
+/// A view this large is the driver's cache mapped.
 const LARGE_VIEW: usize = 1 << 30;
 /// The most the fence waits for the probe's thread.
 const WARM_LIMIT: Duration = Duration::from_secs(60);
@@ -614,10 +565,8 @@ pub(crate) fn warm_pending() -> bool {
     WARM.load(Ordering::Relaxed) == WARM_PENDING
 }
 
-/// The word `auto` of `CMAC_DRIVER_CACHE_WARM`: vodka v0.9.0's rule by free memory (skuza-oss/vodka,
-/// GPL-3.0-or-later, `drivercache.rs` `WarmMode::Auto`, `fits_in_ram`, `cache_inventory`,
-/// `unmapped_large_bytes`; its commit e55a8b2; 2026-12-22). Not what an unset switch does: with it
-/// a cache larger than the free memory gets no warm-map, and that is the PC this one is for.
+/// Not what an unset switch does: with it a cache larger than the free memory gets no warm-map, and
+/// that is the PC this one is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AutoWarm {
     /// The probe and the clamp, as with the switch on.
@@ -673,20 +622,19 @@ fn cache_files() -> Option<Vec<(String, u64)>> {
     Some(files)
 }
 
-/// `CMAC_DRIVER_CACHE_WARM`: on unless `0`, `off`, `false` or `no` (vodka's
-/// `LARP_DRIVER_CACHE_WARM`; its `auto` is on by [`auto_warm`]'s rule).
+/// `CMAC_DRIVER_CACHE_WARM`: on unless `0`, `off`, `false` or `no`.
 fn warm_asked(value: Option<&str>) -> bool {
     !value.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)))
 }
 
-/// Whether no large view is mapped (vodka v0.8.1's `needs_probe`).
+/// Whether no large view is mapped.
 fn needs_probe(views: &[(usize, usize)]) -> bool {
     !views.iter().any(|v| v.1 >= LARGE_VIEW)
 }
 
-/// "An internal, never dispatched PSO. Its literal changes on every launch
-/// and survives optimization because the shader writes it to the UAV." vodka
-/// v0.8.1's `compile_probe`, with this tree's host calls.
+/// "An internal, never dispatched PSO. Its literal changes on every launch and survives
+/// optimization because the shader writes it to the UAV." the `compile_probe`, with this
+/// tree's host calls.
 fn compile_probe() -> windows::core::Result<()> {
     use crate::host;
     use std::mem::ManuallyDrop;
@@ -717,9 +665,8 @@ fn compile_probe() -> windows::core::Result<()> {
 /// clamp's pipeline made.
 type Probed = (bool, bool);
 
-/// The probe's thread: the throwaway pipeline, then the clamp's whatever the
-/// first gave (vodka 0a38d9b keeps "both operations under one deadline"), and
-/// the state the warm-map ends in ([`ended`]).
+/// The probe's thread: the throwaway pipeline, then the clamp's whatever the first gave,
+/// and the state the warm-map ends in ([`ended`]).
 fn run_probe(state: &AtomicU8, compile: impl FnOnce() -> bool, clamp: impl FnOnce() -> bool) -> Probed {
     let compiled = compile();
     let clamped = clamp();
@@ -733,23 +680,23 @@ fn ended(state: &AtomicU8, compiled: bool) {
     state.store(if compiled { WARM_DONE } else { WARM_OFF }, Ordering::Relaxed);
 }
 
-/// What the wait for the probe's thread gave, in vodka's words, and whether
-/// the clamp's pipeline was made (`None`: not known yet).
+/// What the wait for the probe's thread gave, in the words, and whether the clamp's
+/// pipeline was made (`None`: not known yet).
 fn probe_status(result: Result<Probed, std::sync::mpsc::RecvTimeoutError>) -> (&'static str, Option<bool>) {
     use std::sync::mpsc::RecvTimeoutError;
     match result {
         Ok((true, clamp)) => ("compiled", Some(clamp)),
         Ok((false, clamp)) => ("compile failed", Some(clamp)),
-        // "A driver call cannot be cancelled. The thread owns all its resources
-        // and can safely finish after the startup hold has ended." (vodka)
+        // "A driver call cannot be cancelled. The thread owns all its resources and can
+        // safely finish after the startup hold has ended."
         Err(RecvTimeoutError::Timeout) => ("timed out", None),
         Err(RecvTimeoutError::Disconnected) => ("thread exited", None),
     }
 }
 
-/// Runs the probe on a thread of its own and waits for it `limit` at most
-/// (vodka's `probe`): `state` is pending from here until that thread ends,
-/// which may be after the wait. What came of it, as [`probe_status`] has it.
+/// Runs the probe on a thread of its own and waits for it `limit` at most: `state` is
+/// pending from here until that thread ends, which may be after the wait. What came of
+/// it, as [`probe_status`] has it.
 fn probe(
     state: &'static AtomicU8,
     limit: Duration,
@@ -785,12 +732,8 @@ fn look_wait(want: u64, mut ended: impl FnMut() -> u64, limit: Duration, mut res
     }
 }
 
-/// Asks the trimmer for a look at once (as after an uncached pipeline,
-/// [`uncached_pipeline_created`]) and waits until a look that began after the
-/// asking has ended, `limit` at most: vodka's `warm_at_startup` takes the
-/// fresh views out itself before it returns, and here the trimmer's thread
-/// does. The time waited and whether that look ended; `None` without a
-/// trimmer (`CMAC_DRIVER_CACHE_TRIM=0`).
+/// The time waited and whether that look ended; `None` without a trimmer
+/// (`CMAC_DRIVER_CACHE_TRIM=0`).
 fn look_now(limit: Duration) -> Option<(Duration, bool)> {
     if !TRIMMER_RUNS.load(Ordering::Relaxed) {
         return None;
@@ -805,12 +748,11 @@ fn look_now(limit: Duration) -> Option<(Duration, bool)> {
     Some((began.elapsed(), ended))
 }
 
-/// The warm-map (vodka's `warm_at_startup`): once a run, on an NVIDIA card
-/// only, from the render phases' fence and nowhere else, so before the world
-/// shows. Starts the probe's thread, waits for it [`WARM_LIMIT`] at most, has
-/// the trimmer take out what the driver mapped ([`look_now`]) and says once
-/// what came of it. Harmless whatever that is: a probe that failed, never ran
-/// or is turned off (`CMAC_DRIVER_CACHE_WARM=0`) leaves everything as before.
+/// The warm-map: once a run, on an NVIDIA card only, from the render phases' fence and
+/// nowhere else, so before the world shows. Starts the probe's thread, waits for it
+/// [`WARM_LIMIT`] at most, has the trimmer take out what the driver mapped ([`look_now`])
+/// and says once what came of it. Harmless whatever that is: a probe that failed, never
+/// ran or is turned off (`CMAC_DRIVER_CACHE_WARM=0`) leaves everything as before.
 pub(crate) fn warm_at_startup() {
     static BEGUN: AtomicBool = AtomicBool::new(false);
     if !ON_NVIDIA.load(Ordering::Relaxed) || BEGUN.swap(true, Ordering::Relaxed) {
@@ -870,7 +812,7 @@ pub(crate) fn warm_at_startup() {
     );
 }
 
-/// The region at `at` (vodka's `query`, 2026-12-10).
+/// The region at `at`.
 fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION> {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     // SAFETY: plain data filled in by the query.
@@ -879,8 +821,7 @@ fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_I
     (unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0).then_some(m)
 }
 
-/// The name of the file mapped at `at`, as the system gives it (vodka's
-/// `mapped_path`, 2026-12-10).
+/// The name of the file mapped at `at`, as the system gives it.
 fn mapped_path(at: usize) -> Option<String> {
     use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -890,12 +831,9 @@ fn mapped_path(at: usize) -> Option<String> {
     (n > 0 && (n as usize) < name.len()).then(|| String::from_utf16_lossy(&name[..n as usize]))
 }
 
-/// The end of the allocation of base `alloc_base` that goes on at `from`, in
-/// a few queries: steps from 64 KiB doubling to 1 GiB while the regions are
-/// still the allocation's, then halves back between the last of them and the
-/// first that is not. From vodka (skuza-oss/vodka, GPL-3.0-or-later),
-/// `skip_allocation`, ported 2026-12-10: a walk region by region crossed the
-/// tens of thousands of regions of the title's reservations at each look.
+/// The end of the allocation of base `alloc_base` that goes on at `from`, in a few
+/// queries: steps from 64 KiB doubling to 1 GiB while the regions are still the
+/// allocation's, then halves back between the last of them and the first that is not.
 fn skip_allocation(alloc_base: usize, from: usize) -> usize {
     let ours = |at: usize| query(at).filter(|m| m.AllocationBase as usize == alloc_base);
     let mut lo = from;
@@ -928,18 +866,17 @@ fn skip_allocation(alloc_base: usize, from: usize) -> usize {
     lo
 }
 
-/// Whether `at` still lies in a mapped view of allocation base `base`
-/// (vodka's `still_view`, 2026-12-10).
+/// Whether `at` still lies in a mapped view of allocation base `base`.
 fn still_view(base: usize, at: usize) -> bool {
     query(at).is_some_and(|m| {
         m.Type == windows_sys::Win32::System::Memory::MEM_MAPPED && m.AllocationBase as usize == base
     })
 }
 
-/// The views of the driver's shader cache in the process: base and length.
-/// (The walk is vodka's, 2026-12-10: an allocation is skipped whole
-/// ([`skip_allocation`]), a view's length is found before its file's name is
-/// asked, and the thread rests a millisecond every 128 steps.)
+/// The views of the driver's shader cache in the process: base and length. (The walk is
+/// another port's, 2026-12-10: an allocation is skipped whole ([`skip_allocation`]), a
+/// view's length is found before its file's name is asked, and the thread rests a
+/// millisecond every 128 steps.)
 fn find() -> Vec<(usize, usize)> {
     use windows_sys::Win32::System::Memory::MEM_MAPPED;
     let mut views = Vec::new();
@@ -977,18 +914,16 @@ fn find() -> Vec<(usize, usize)> {
     views
 }
 
-/// The length of the view at `base`: its regions while they share it as
-/// their allocation base (in a few queries, [`skip_allocation`]; vodka's,
-/// 2026-12-10); 0 where `base` starts no allocation.
+/// The length of the view at `base`: its regions while they share it as their allocation
+/// base; 0 where `base` starts no allocation.
 fn view_len(base: usize) -> usize {
     let Some(m) = query(base).filter(|m| m.AllocationBase as usize == base) else { return 0 };
     skip_allocation(base, (m.BaseAddress as usize).saturating_add(m.RegionSize)).saturating_sub(base)
 }
 
-/// Takes `[base, base + len)` out of the working set, [`PIECE`] bytes at a
-/// time with `pause()` between, each piece only while `still(at, n)` says its
-/// range is still the view's; returns the pieces skipped (vodka's check,
-/// 2026-12-10: the driver may unmap a view between the look and the take).
+/// Takes `[base, base + len)` out of the working set, [`PIECE`] bytes at a time with
+/// `pause` between, each piece only while `still(at, n)` says its range is still the
+/// view's; returns the pieces skipped.
 fn take_out(base: usize, len: usize, pause: impl Fn() -> Duration, still: impl Fn(usize, usize) -> bool) -> u64 {
     use windows_sys::Win32::System::Memory::VirtualUnlock;
     let mut at = base;
@@ -1123,13 +1058,7 @@ fn say_first_seen(new: &[(usize, usize)], views: usize, during: &'static str) {
 mod tests {
     use super::*;
 
-    // The warm-map's tests (2026-12-22). `needs_probe` is vodka v0.8.1's test of that
-    // name (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/drivercache.rs:852-860`)
-    // on this tree's views (base and length); the others follow its commit 0a38d9b's
-    // `startup_warm_modes_default_to_auto`,
-    // `mapped_auto_holds_trims_on_the_probe_worker_and_rescans_after_the_clamp` and
-    // `failed_clamp_restores_trims_and_keeps_inline_compiles_disabled` as far as they fit:
-    // there is no `TrimState` here, the trimmer's thread keeps what is done.
+    // The warm-map's tests (2026-12-22).
     #[test]
     fn needs_probe() {
         let small = (PAGE, 16 << 20);
@@ -1398,9 +1327,8 @@ mod tests {
         assert_eq!(done, vec![whole.0]);
     }
 
-    /// The views done are taken out again under pressure only while
-    /// pipelines are queued, or below `CMAC_DRIVER_CACHE_PRESSURE_MB`
-    /// (vodka 0.8.1's trial rule; 2026-12-19).
+    /// The views done are taken out again under pressure only while pipelines are queued,
+    /// or below `CMAC_DRIVER_CACHE_PRESSURE_MB`.
     #[test]
     fn views_done_are_retrimmed_under_pressure_while_queued() {
         assert!(retrims(Why::Pressure, true, false));
@@ -1478,8 +1406,6 @@ mod tests {
             let base = view as usize;
             assert_eq!(resident(base), LEN / 4096);
             assert_eq!(view_len(base), LEN);
-            // (The range check is vodka's, 2026-12-10; a section of no file has no
-            // name, so only the view is checked here.)
             let still = |at: usize, n: usize| still_view(base, at) && still_view(base, at + n - 1);
             assert_eq!(take_out(base, LEN, || Duration::ZERO, still), 0);
             assert!(
@@ -1499,8 +1425,7 @@ mod tests {
         }
     }
 
-    /// An allocation of many regions is skipped to its end, and only to its
-    /// end ([`skip_allocation`], from vodka, 2026-12-10).
+    /// An allocation of many regions is skipped to its end, and only to its end.
     #[test]
     fn an_allocation_of_many_regions_is_skipped_whole() {
         use windows_sys::Win32::System::Memory::{

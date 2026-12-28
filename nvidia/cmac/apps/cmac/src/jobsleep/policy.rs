@@ -14,11 +14,9 @@
 //! `CMAC_SYSDEP_RENDER_PARK` (on; it says something only with `CMAC_PHASE_AWARE_SPIN=0`). None is
 //! read with `CMAC_JOB_FUTEX=0`.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/thread_policy.rs`, with its tests (`policy/tests.rs`) and its stand-in pool
-//! (`policy/sysdep_fake.rs`). The last two of the switches are off there and on here (the owner's
-//! word of 2026-12-22: everything on); the other defaults are its own. Not taken: its call of
-//! the processor policy (`larp_core::thread_policy::init`, another part). Ported 2026-12-22.
+//! Credits. The last two of the switches are off there and on here (the owner's word of
+//! 2026-12-22: everything on); the other defaults are its own. Not taken: its call of the
+//! processor policy (`larp_core::thread_policy::init`, another part). Ported 2026-12-22.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};

@@ -1,20 +1,15 @@
 //! The film of water on wet surfaces, for Ray Reconstruction's guides: with the pick "wet roads" of the
 //! F1 row "Reflection test" (`CMAC_RR_WET_ROADS=1`: of every frame, one of raw reflections too).
 //!
-//! The title's G-buffer has the dry surface: rough asphalt under a puddle too. The film is a layer of
-//! its own, made after it (its normal in red, green and blue as the G-buffer packs one, one less the
-//! wetness in alpha), and the title lays it over the G-buffer in the pass that decides which rays its
-//! reflections send ([`PASS`], `CS_GenerateMaterialMasks`: `shaders/replace/f0c91b4d2578f5bf.compute.hlsl`,
-//! from vodka 5ffa8f6, GPL-3.0-or-later, is that pass in plain text). So a wet road's reflection is
-//! traced as a mirror's, and Ray Reconstruction is told of rough asphalt. The guides of vodka v0.9.0
-//! and larp-more-better v0.8.1 say the same; that it matters is found by agent beer-guides, 2026-12-22.
+//! The title's G-buffer has the dry surface: rough asphalt under a puddle too. The film is a layer of its
+//! own, made after it (its normal in red, green and blue as the G-buffer packs one, one less the wetness in
+//! alpha), and the title lays it over the G-buffer in the pass that decides which rays its reflections
+//! send. So a wet road's reflection is traced as a mirror's, and Ray Reconstruction is told of rough
+//! asphalt.
 //!
-//! This part is our own and nobody has seen it in the game. It was on by itself for a day and is a pick to
-//! try again since 2026-12-23: the owner wants the reflections as LARP More Better has them, which has no
-//! such part.
-//! The film is copied in front of the pass, while the title itself reads it ([`snapshot`]); the
-//! conversion lays it over the guides as the title does (`convert.rs` `wet_film`). No pipeline is made
-//! for it.
+//! This part is our own and nobody has seen it in the game. The film is copied in front of the pass, while
+//! the title itself reads it ([`snapshot`]); the conversion lays it over the guides as the title does
+//! (`convert.rs` `wet_film`). No pipeline is made for it.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

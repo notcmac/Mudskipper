@@ -1,15 +1,11 @@
 //! The generation of an AMD card, by its PCI device id rather than by what its driver offers.
 //!
-//! From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f, by larp-amd-fix, taken
-//! 2026-12-10 for the workarounds that are one generation's: the RX 6000 one
-//! (`CMAC_HEAP_NONUNIFORM`) and the RX 9000 one (`CMAC_AMD_LEAVE_OUT`).
-//!
 //! There the RX 6000 workarounds used to follow a driver property alone: an AMD card whose
-//! driver offers no byte offset views (`D3D12_OPTIONS22`) was taken for an RX 6000 card. An
-//! RX 9070 XT with the March 2026 driver (Adrenalin 26.3.1, 32.0.23033.1002) offers none
-//! either, so it got the RX 6000 workarounds (larp-amd issue 80). The card's device id says the
-//! generation whatever the driver: the id ranges below are AMD's discrete Navi chips. An id
-//! outside them (an integrated GPU, a card this table does not know) keeps the driver rule.
+//! driver offers no byte offset views (`D3D12_OPTIONS22`) was taken for an RX 6000 card. An RX
+//! 9070 XT with the March 2026 driver (Adrenalin 26.3.1, 32.0.23033.1002) offers none either,
+//! so it got the RX 6000 workarounds. The card's device id says the generation whatever the
+//! driver: the id ranges below are AMD's discrete Navi chips. An id outside them (an integrated
+//! GPU, a card this table does not know) keeps the driver rule.
 
 /// An AMD card generation the device id names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +62,8 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
 
 /// Whether the card is of a known AMD family before RDNA 4 (RX 5000, 6000, 7000 by device id),
 /// whose split joins default off (`cmac_shader::emit::amd_split_joins_for`): AMD's compiler crash
-/// on the widened form (larp-amd issue 348) is only known on RDNA 4. An RDNA 4 card and a card
-/// the table does not know (an integrated GPU, a newer family) keep them. 2026-12-23.
+/// on the widened form is only known on RDNA 4. An RDNA 4 card and a card the table does not know
+/// (an integrated GPU, a newer family) keep them. 2026-12-23.
 pub(crate) fn pre_rdna4(generation: Option<AmdGen>) -> bool {
     matches!(generation, Some(AmdGen::Rdna1 | AmdGen::Rdna2 | AmdGen::Rdna3))
 }
@@ -78,8 +74,7 @@ pub(crate) fn host_pre_rdna4(ids: Option<(u32, u32)>) -> bool {
 }
 
 /// Whether the driver is older than those the RX 7000 and RX 9000 reports came with: such a
-/// card whose driver offers no byte offset views (every driver of 2026-11 offers them on these
-/// cards; the 26.3.1 of larp-amd issue 80 does not).
+/// card whose driver offers no byte offset views.
 pub(crate) fn driver_too_old(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
     matches!(generation, Some(AmdGen::Rdna3 | AmdGen::Rdna4)) && !byte_offset_views
 }

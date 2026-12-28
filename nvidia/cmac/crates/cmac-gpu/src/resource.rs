@@ -171,14 +171,11 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
     shared_texture_layout(desc).map(|t| (*t).clone())
 }
 
-// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, a389ba2), which adapted
-// the CPU layout reuse of joshdude/PengVIn 9293224623de (GPL-3.0-or-later);
-// 2026-12-19. CPU layouts only, never resources or GPU addresses: a title makes
-// the same few texture shapes again and again while it streams, and each
-// `Texture::new` walks every mip and slice. 1,024 shards of four ways bound the
-// memory and never flush all at once; a layout is made outside the locks, and a
-// layout the library refuses is kept too (`None`). `CMAC_LAYOUT_CACHE=0`: made
-// anew each time, as before.
+// CPU layouts only, never resources or GPU addresses: a title makes the same few texture
+// shapes again and again while it streams, and each `Texture::new` walks every mip and
+// slice. 1,024 shards of four ways bound the memory and never flush all at once; a layout
+// is made outside the locks, and a layout the library refuses is kept too (`None`).
+// `CMAC_LAYOUT_CACHE=0`: made anew each time, as before.
 const LAYOUT_SHARDS: usize = 1024;
 const LAYOUT_WAYS: usize = 4;
 type LayoutEntry = (texture::TextureDesc, Option<std::sync::Arc<texture::Texture>>);
@@ -198,7 +195,7 @@ impl LayoutShard {
     }
 }
 
-/// Whether layouts are cached (`CMAC_LAYOUT_CACHE`, on unless `0`/`off`; vodka ships it on).
+/// Whether layouts are cached.
 fn layout_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -459,9 +456,8 @@ pub(crate) struct Twin {
     /// through: no colour format shares a family with a depth-stencil
     /// format, but the host copies between a buffer and one plane.
     pub(crate) through: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
-    /// The copy footprints of the stencil plane's mips and slices in
-    /// [`Twin::through`], found once at the twin's making (LarpCity upstream
-    /// 77e481062, 2026-12-07); none without a stencil plane.
+    /// The copy footprints of the stencil plane's mips and slices in [`Twin::through`],
+    /// found once at the twin's making; none without a stencil plane.
     pub(crate) through_rows: Box<[windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT]>,
     /// For a depth texture with a stencil plane: the twin of its depth
     /// plane, 16 bits a texel for the console's 16-bit depth-stencil
@@ -484,8 +480,7 @@ pub(crate) struct Twin {
 }
 
 /// The depth plane's twin is made at its first use: a depth texture with a stencil plane whose
-/// depth plane no shader writes keeps no second twin of its size. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later), 82200c5 (lazy depth twins).
+/// depth plane no shader writes keeps no second twin of its size.
 impl Twin {
     /// Whether a view of `colour` was made or a barrier named it (`crate::twingate`).
     pub(crate) fn colour_asked(&self) -> bool {
@@ -1434,11 +1429,9 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
-    // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): whether it shares the alias pool's
-    // memory, for CMAC_DISCARD_ZEROS (2026-12-12, round 8).
     /// It lies in the alias pool's heap (`crate::poolheap::pooled`).
     pooled: bool,
-    /// When a command last named it (`CMAC_RESIDENCY_IDLE_LOW`, vodka v0.9.0 04ae51c, 2026-12-22).
+    /// When a command last named it.
     idle: idle::Idle,
 }
 
@@ -1546,16 +1539,6 @@ pub(crate) type Made = (std::sync::Arc<HostTexture>, Option<std::sync::Arc<Twin>
 struct Hosted {
     /// The host copy (and twin) once made. Taken out again only when the
     /// title releases the resource.
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) abd2817, whose aim it
-    /// keeps: threads that ask for a copy already made do not wait for one
-    /// another ([`hosted`]). vodka makes it a write-once cell read with no
-    /// lock; here the copy is taken out again when a placed texture is
-    /// evicted ([`sweep_placed_at`]), which a write-once cell cannot do, so
-    /// it is behind a lock many may read under at once: a look takes it
-    /// shared, the making and the eviction take it alone, and the
-    /// eviction's count of who holds the copy stays exact, since nobody can
-    /// take a reference under it (2026-12-10).
     made: std::sync::RwLock<Option<Made>>,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
@@ -1584,11 +1567,9 @@ struct Hosted {
     unmapped: std::sync::atomic::AtomicBool,
     /// Counted in [`ANCHORS`]: a texture of the title's own.
     anchor: std::sync::atomic::AtomicBool,
-    /// Pins of the placed textures the host writes that this one, made for
-    /// a read-only view, shows ([`alias_of`]): a staged view keeps only
-    /// their address, so they live as long as this does. One the host
-    /// writes shows none itself, so there is no cycle. From vodka v0.9.0
-    /// dd7dc80 (there `Arc`s of the entries), 2026-12-22.
+    /// Pins of the placed textures the host writes that this one, made for a read-only
+    /// view, shows ([`alias_of`]): a staged view keeps only their address, so they live
+    /// as long as this does. One the host writes shows none itself, so there is no cycle.
     placed_aliases: std::sync::OnceLock<std::sync::Mutex<Vec<PlacedPin>>>,
     /// Its contents come from the title's events (`crate::texevents`). Its
     /// host copy is filled whole from title memory when it is made (the
@@ -1742,13 +1723,10 @@ fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How many of the title's own textures have their memory at an address
-/// (made there, committed, or in a heap; not those [`texture_at`] makes):
-/// with the last of them the placed textures there go ([`PlacedEvicted`]).
-/// [`TARGETS_AT`] knows only the newest that writes. Its lock is taken
-/// alone. From vodka (skuza-oss/vodka, v0.9.0,
-/// crates/larp-gpu/src/resource.rs, GPL-3.0-or-later) 7fa4e93 (#4053), where
-/// the count is under the textures' lock, 2026-12-22.
+/// How many of the title's own textures have their memory at an address (made there,
+/// committed, or in a heap; not those [`texture_at`] makes): with the last of them the
+/// placed textures there go ([`PlacedEvicted`]). [`TARGETS_AT`] knows only the newest
+/// that writes. Its lock is taken alone.
 static ANCHORS: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -1904,8 +1882,6 @@ pub(crate) fn cast_at(
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): for a replaced alias pool's slots
-// (2026-12-12, round 8).
 /// Whether `texture` is the host copy of the title texture the host writes
 /// at `address`. Makes none, and waits for none being made, which is then
 /// taken for `texture`.
@@ -2000,7 +1976,7 @@ pub(crate) fn host_waits(this: This) -> bool {
 
 /// A depth texture with a stencil plane and an unordered access view registered: its host copy
 /// (and twins) are made at once rather than at the submission's wait for its slots, so the
-/// barrier out of unordered access finds its depth plane's twin (vodka 0.8.1, 82200c5).
+/// barrier out of unordered access finds its depth plane's twin.
 fn split_uav_registered(this: This, desc: &ResourceDesc) -> bool {
     desc.flags & 6 == 6
         && desc.sample_count <= 1
@@ -2023,12 +1999,8 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     if r.desc.dimension == BUFFER {
         return None;
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) abd2817, fitted to
-    // this tree ([`Hosted::made`]): a copy already made, which is what
-    // nearly every call finds, is taken under the shared lock, so the
-    // threads recording with the same texture do not wait for one another.
-    // The lock is let go before the one below is asked for
-    // (`CMAC_HOSTED_SHARED`) (2026-12-10).
+    // The lock is let go before the one below is asked for (`CMAC_HOSTED_SHARED`)
+    // (2026-12-10).
     if hosted_shared() {
         let made = r.host.made.read().unwrap_or_else(|e| e.into_inner());
         // (A copy not made and not to be made: none, as under the lock below.)
@@ -2430,9 +2402,7 @@ impl HostTexture {
         self.rest
     }
 
-    // From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),
-    // `crates/larp-gpu/src/resource.rs`, for the guides of Beer RR
-    // (`crate::rrraw`): the next two, and the two test constructors. 2026-12-22.
+    // 2026-12-22.
     /// A list with Beer RR armed recorded a barrier of the title's that leaves
     /// subresource 0 in host layout `layout` ([`HostTexture::recorded_layout0`]).
     pub(crate) fn note_recorded_layout0(&self, layout: u32) {
@@ -2481,7 +2451,6 @@ impl HostTexture {
         self.layouts.lock().unwrap_or_else(|e| e.into_inner()).stated(self.shape, sub, layout);
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
     /// The layout of flattened subresource `subresource` after the lists
     /// submitted so far, or `None` if out of range for `self.shape`.
     pub(crate) fn layout_of(&self, subresource: u32) -> Option<u32> {
@@ -2599,9 +2568,7 @@ fn shape_of(
     [u32::from(desc.MipLevels).max(1), slices.max(1), u32::from(info.PlaneCount).max(1)]
 }
 
-/// Keeps a title texture referenced until dropped (vodka 0.8.1
-/// `resource.rs`, skuza-oss/vodka, GPL-3.0-or-later; Ray Reconstruction's
-/// guides, `crate::rr`, 2026-12-19).
+/// Keeps a title texture referenced until dropped.
 pub(crate) struct Held(This);
 
 // SAFETY: `This` is a synchronized refcounted title resource address.
@@ -2634,9 +2601,9 @@ pub(crate) fn held_texture(address: usize) -> Option<Held> {
     if !held {
         not_held(address, known);
     }
-    // Made only then, as vodka has it: one made and not given away releases at its drop what was
-    // never held, a count in whatever is at a released texture's address by now (`then_some`
-    // makes it either way; found 2026-12-22).
+    // Made only then: one made and not given away releases at its drop what was never held, a
+    // count in whatever is at a released texture's address by now (`then_some` makes it either
+    // way; found 2026-12-22).
     held.then(|| Held(this))
 }
 
@@ -2875,9 +2842,8 @@ fn host_texture(
         SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
     };
     let pooled = std::cell::Cell::new(false);
-    // One placed in a heap of its own instead of committed
-    // (`crate::placedrt`): that heap. (From LarpCity #3285 512cfb7a6, Rudra;
-    // `CMAC_COMMITTED_RT_PLACED_TEST`, off; 2026-12-12, round 8.)
+    // One placed in a heap of its own instead of committed (`crate::placedrt`): that
+    // heap.
     let own_heap: std::cell::Cell<Option<ID3D12Heap>> = std::cell::Cell::new(None);
     let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
     let make = |casts: &[u32]| {
@@ -2907,7 +2873,7 @@ fn host_texture(
                         )
                     }
                 }
-                // In tiles (`CMAC_ALIAS_TILED`, `crate::poolheap`, from vodka 0.7.7).
+                // In tiles.
                 crate::poolheap::Where::Tiled(..) => {
                     let _zone = cmac_tracy::zone!("host texture: CreateReservedResource2");
                     let reserved = crate::poolheap::reserved_desc(&plain);
@@ -2962,11 +2928,8 @@ fn host_texture(
             }
         }
         let _zone = cmac_tracy::zone!("host texture: CreateCommittedResource3");
-        // SAFETY: a description of the host's layout, a clear value of the
-        // same (format, then color or depth and stencil), the formats as
-        // many as given; the out pointer is ours.
-        // (Once more where refused for want of memory: `CMAC_COMMIT_GIVE_BACK`, LARP More Better v0.8.1,
-        // 2026-12-22.)
+        // SAFETY: a description of the host's layout, a clear value of the same (format, then color or
+        // depth and stencil), the formats as many as given; the out pointer is ours.
         let made = crate::cardmem::commit::again("a texture", 0, || unsafe {
             let _making = crate::releases::making();
             device.CreateCommittedResource3(
@@ -3228,13 +3191,9 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         if let Some((host, twin)) = made {
-            // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 88c323f, by larp-amd-fix
-            // (2026-12-10): host slots the title never writes again keep showing a released
-            // render target, and with it a frame's targets of the old size stayed on the card
-            // after a respawn or a change of upscaler mode. Those slots are let go
-            // (`crate::descriptor::released`, `CMAC_RELEASED_SLOTS`). Only a texture whose
-            // contents exist on the host alone (ours: larp-amd notes every texture), and none
-            // at a loaded handle, whose texture is the handle's.
+            // Those slots are let go (`crate::descriptor::released`, `CMAC_RELEASED_SLOTS`).
+            // Only a texture whose contents exist on the host alone, and none at a loaded
+            // handle, whose texture is the handle's.
             if self.desc.dimension != BUFFER
                 && !fills(&self.desc)
                 && !matches!(self.backing, Backing::Handle(_))
@@ -3815,24 +3774,18 @@ const PLACED_PRESSURE_CAP: usize = 4096;
 const PLACED_PRESSURE_IDLE_FRAMES: u64 = 60;
 const PLACED_RETIRE_GRACE_MS: u64 = 1000;
 
-// From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 88fe656 (its patch 0085, "let a host texture copy
-// go cold on a clock that is not frames"), adapted (2026-12-12, round 8). Kelvaroq measured frames
-// of 1.4 to 1.9 seconds with nothing ever let go: an age counted in frames stops being a clock
-// exactly when letting go matters ("a 2-second frame made the interval four minutes"), so the
-// copies stayed and the run died of the memory the eviction was there to relieve. Here the same
-// frame-only ages decide when a placed texture is let go (`sweep_placed_at`): 300 frames is 5 s at
-// 60 fps and 150 s at 2 fps, while the card is fullest. With `CMAC_PLACED_AGE_IN_TIME` (off by
-// default) an age is also met by the wall time it has at [`PLACED_NOMINAL_FRAME_MS`] a frame,
-// either alone being enough, as Kelvaroq's `cold_enough`. The guards that make a release safe
-// (pins, slots and references, the retire grace) are untouched. Off by default: adapted (the
-// nominal frame is the user's 40 fps target, not Kelvaroq's 60, so nothing changes at 40 fps or
-// above) and unproven without a game run.
+// Another port measured frames of 1.4 to 1.9 seconds with nothing ever let go: an age counted in
+// frames stops being a clock exactly when letting go matters ("a 2-second frame made the interval
+// four minutes"), so the copies stayed and the run died of the memory the eviction was there to
+// relieve. Here the same frame-only ages decide when a placed texture is let go
+// (`sweep_placed_at`): 300 frames is 5 s at 60 fps and 150 s at 2 fps, while the card is fullest.
+// The guards that make a release safe (pins, slots and references, the retire grace) are
+// untouched. Off by default: adapted and unproven without a game run.
 
-/// The time an age in frames is taken to be in [`placed_cold_enough`]: 25 ms
-/// a frame, 40 a second, the rendered frame rate the user asks for. At 40
-/// fps or above the frame count is reached first and nothing changes; below
-/// it an age is held at what it is at 40 fps (300 frames: 7.5 s) instead of
-/// stretching with the frames (2026-12-12, round 8; Kelvaroq's is 17 ms).
+/// The time an age in frames is taken to be in [`placed_cold_enough`]: 25 ms a frame, 40
+/// a second, the rendered frame rate the user asks for. At 40 fps or above the frame
+/// count is reached first and nothing changes; below it an age is held at what it is at
+/// 40 fps (300 frames: 7.5 s) instead of stretching with the frames.
 const PLACED_NOMINAL_FRAME_MS: u64 = 25;
 
 /// How many (frame, ms) samples [`PLACED_CLOCK`] keeps: one a sweep, a
@@ -3848,10 +3801,8 @@ const PLACED_CLOCK_SAMPLES: usize = 128;
 static PLACED_CLOCK: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-/// Whether placed textures' idle ages are also met in wall time
-/// (`CMAC_PLACED_AGE_IN_TIME`: on unless `0`, `off`, `false` or `no` since
-/// 2026-12-12 evening, the user's word; read once, and said once whichever way). From Kelvaroq 88fe656, adapted
-/// (2026-12-12, round 8).
+/// Whether placed textures' idle ages are also met in wall time (`CMAC_PLACED_AGE_IN_TIME`: on unless `0`,
+/// `off`, `false` or `no` since 2026-12-12 evening, the user's word; read once, and said once whichever way).
 fn placed_age_in_time() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -3884,11 +3835,9 @@ fn placed_idle_ms(clock: &std::collections::VecDeque<(u64, u64)>, last_used: u64
     clock.get(after).map_or(0, |&(_, at)| now_ms.saturating_sub(at))
 }
 
-/// Whether a placed texture idle `frame_age` frames and at least `idle_ms`
-/// is past `limit` frames: by the frames, or, with `in_time`, by the time
-/// `limit` frames take at [`PLACED_NOMINAL_FRAME_MS`], either alone being
-/// enough (Kelvaroq 88fe656's `cold_enough`, adapted; 2026-12-12, round 8).
-/// A zero limit is never met, as Kelvaroq's.
+/// Whether a placed texture idle `frame_age` frames and at least `idle_ms` is past
+/// `limit` frames: by the frames, or, with `in_time`, by the time `limit` frames take at
+/// [`PLACED_NOMINAL_FRAME_MS`], either alone being enough. A zero limit is never met.
 fn placed_cold_enough(frame_age: u64, idle_ms: u64, limit: u64, in_time: bool) -> bool {
     if limit == 0 {
         return false;
@@ -4033,8 +3982,6 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
     if PLACED_COUNT.load(Ordering::Acquire) == 0 {
         return reap_detached(frame, now_ms);
     }
-    // Kelvaroq 88fe656, adapted (2026-12-12, round 8): with `CMAC_PLACED_AGE_IN_TIME` this
-    // sweep's frame and time are noted, and each texture's idle time is read from them below.
     let in_time = placed_age_in_time();
     let clock = in_time.then(|| {
         let mut clock = PLACED_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -4070,8 +4017,6 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
             } else {
                 normal_idle
             };
-            // (Kelvaroq 88fe656, adapted, 2026-12-12, round 8: the age is also met in wall time
-            // with `CMAC_PLACED_AGE_IN_TIME`; off, this is the frame test as it was.)
             if frame <= last_used {
                 continue;
             }
@@ -4192,12 +4137,9 @@ fn retire_placed(to_retire: Vec<Made>, evicted_ptrs: Vec<usize>, now_ms: u64) {
     }
 }
 
-// From here to `placed_figures`: vodka (skuza-oss/vodka, v0.9.0,
-// crates/larp-gpu/src/resource.rs, GPL-3.0-or-later) 136d72f, dd7dc80 and
-// 7fa4e93 (#4053), adapted there from tequila (recompdev/tequila, GPL-3.0)
-// 49973e7. The rule is vodka's: a placed texture leaves its address with the
-// memory. How it is kept until nothing uses it is this tree's (pins, counts
-// and the sweep's grace, not `Arc`s of the entries). 2026-12-22.
+// The rule is another port's: a placed texture leaves its address with the memory. How it
+// is kept until nothing uses it is this tree's (pins, counts and the sweep's grace, not
+// `Arc`s of the entries). 2026-12-22.
 
 /// `CMAC_PLACED_UNMAP_EVICT` (default on; `0`: a placed texture whose memory
 /// the pager unmaps stays at its address until it is idle, as before, and
@@ -4596,8 +4538,6 @@ impl TextureAtCache {
     }
 }
 
-// Three helpers of the tests of `crate::rrraw`, from larp-more-better v0.8.1, commit 82a3657
-// (GPL-3.0-or-later), `crates/larp-gpu/src/resource.rs`; 2026-12-22.
 #[cfg(test)]
 pub(crate) fn texture_at_address_for_test(address: u64, format: u32, flags: u32, size: [u32; 2]) -> This {
     let desc = ResourceDesc {
@@ -4987,8 +4927,6 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     Table(f)
 };
 
-// Kelvaroq 88fe656 (patch 0085), adapted: its test's halves, in this tree's units
-// (2026-12-12, round 8).
 #[cfg(test)]
 mod placed_age_in_time_tests {
     use super::*;
@@ -5281,9 +5219,6 @@ mod texture_at_cache_tests {
     }
 }
 
-/// The placed textures that leave with their memory: after the tests of vodka
-/// (skuza-oss/vodka, v0.9.0, crates/larp-gpu/src/resource.rs
-/// `placed_unmap_tests`, GPL-3.0-or-later) 136d72f, dd7dc80 and 7fa4e93.
 #[cfg(test)]
 pub(crate) mod placed_unmap_tests {
     use std::sync::atomic::Ordering::{Acquire, Relaxed};
@@ -6103,7 +6038,7 @@ fn an_address_that_is_no_texture_is_not_held_and_not_released() {
     assert!(not_held_counts()[0] >= before + 2);
 }
 
-/// vodka 0.8.1 (82200c5): only depth formats with a stencil plane have a depth plane twin.
+/// Another port: only depth formats with a stencil plane have a depth plane twin.
 #[cfg(test)]
 #[test]
 fn only_split_depth_formats_have_a_plane_description() {

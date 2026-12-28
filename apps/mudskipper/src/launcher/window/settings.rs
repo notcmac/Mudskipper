@@ -1,31 +1,21 @@
-//! The Settings page. Since 2026-12-18 (the launcher revamp) it follows
-//! vodka's Settings page (launcher/src/pages/settings.ts and settings/*,
-//! skuza-oss/vodka, GPL-3.0-or-later): a search over every setting, the
-//! settings changed from their defaults with a way back for one, a group or
-//! all, and an approximate video memory bar from the launcher's own budget (`memory.rs`). Ctrl+F, Ctrl+K
-//! or / go to the search; Esc clears it.
+//! The Settings page. Ctrl+F, Ctrl+K or / go to the search; Esc clears it.
 //!
 //! 2026-12-23, the owner: (words left out)
-//!, with the explanation "on the
-//! right hand side of the screen", everything "pushed up really far", no
-//! title and a small search box over the video memory. So one topic is open
-//! at a time ([`Tab`]), its settings one compact line each under headings
-//! (`catalog::heading`), and what the one under the mouse or the keys does
-//! stands on the right in full ([`about`]). (Until then: groups that opened
-//! and closed down one page, each setting with its text under it.)
+//!, with the explanation "on the right hand side
+//! of the screen", everything "pushed up really far", no title and a small search box
+//! over the video memory. So one topic is open at a time ([`Tab`]), its settings one
+//! compact line each under headings (`catalog::heading`), and what the one under the
+//! mouse or the keys does stands on the right in full ([`about`]). (Until then: groups
+//! that opened and closed down one page, each setting with its text under it.)
 //!
 //! 2026-12-25, the owner: (words left out)
-//!, then of
-//! the first try that day: "make it cleaner, easier to read, have profile
-//! options ... take info from the best builds". So the places stand down the
-//! left ([`nav`]), and the page opens on Quick setup ([`start`]): the presets,
-//! a card each, and under them the few settings that matter most, in large
-//! lines with the value for this PC's card starred. My profiles is a place of
-//! its own (`profiles::page`), and each topic one of its own, roomy, with what a
-//! setting does on the right. "Show all settings" adds the expert ones. (Plain
-//! starting points with every setting open in each, and what a setting costs:
-//! PengVIn's; few choices filled in from the card and starred: VCRR's; both
-//! GPL-3.0-or-later; written anew.)
+//!, then of the first try that day:
+//! "make it cleaner, easier to read, have profile options ... take info from the best
+//! builds". So the places stand down the left ([`nav`]), and the page opens on Quick
+//! setup ([`start`]): the presets, a card each, and under them the few settings that
+//! matter most, in large lines with the value for this PC's card starred. My profiles is
+//! a place of its own (`profiles::page`), and each topic one of its own, roomy, with what
+//! a setting does on the right. "Show all settings" adds the expert ones.
 //!
 //! Every card and engine has its own rows ([`catalog::entries`]): none
 //! that means nothing there.
@@ -386,14 +376,12 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     if group.is_none() {
         *c = d.clone();
     }
-    // (A graphics preset of LARP More Better's sets the upscaler too, as it is put back below: a
-    // group's Reset leaves the upscaler of the preset or profile in use as it stood, 2026-12-26.
-    // Where another graphics preset was picked, which moved it, it goes back with that one.)
+    // (A graphics preset of the sets the upscaler too, as it is put back below: a group's Reset
+    // leaves the upscaler of the preset or profile in use as it stood, 2026-12-26. Where another
+    // graphics preset was picked, which moved it, it goes back with that one.)
     let upscaler = Id::Row(What::Fsr);
     let beside = group.is_some_and(|g| rest.is_some() && !all.iter().any(|e| e.id == upscaler && e.group == g));
     let stood = beside.then(|| if changed(Id::Row(What::MediumGraphics), c, &d, rest.as_ref()) { rest_at(upscaler, &d, rest.as_ref()) } else { catalog::options(upscaler, c).1 });
-    // (LARP More Better's one click and presets first, 2026-12-22: what they bring
-    // back is then set to its default as well.)
     let resets = |id: Id| all.iter().any(|e| e.id == id && group.is_none_or(|g| e.group == g));
     if resets(Id::Mine(Mine::BeerRr)) {
         super::super::more_better::beer(c, false);
@@ -427,11 +415,9 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Where the search goes besides the settings (2026-12-22; vodka v0.9.0's
-/// search over everything the launcher can do, written anew over
-/// `comfort::find`): the other pages, the console, and the profiles'
-/// New, Import and Export. Each with its name, its picture and what a press
-/// on it is.
+/// Where the search goes besides the settings: the other pages, the console, and the
+/// profiles' New, Import and Export. Each with its name, its picture and what a press on
+/// it is.
 fn places() -> Vec<(&'static str, Icon, Hit)> {
     let mut all: Vec<(&'static str, Icon, Hit)> =
         Page::TABS.into_iter().filter(|page| *page != Page::Settings).map(|page| (t(page.name()), super::shell::icon_of(page), Hit::Own(Own::Nav(page)))).collect();
@@ -818,12 +804,11 @@ fn last_peak(s: &State, card: u64) -> Option<u64> {
     super::session::peak().map(|p| p.card_mb).filter(|&mb| mb > 0)
 }
 
-/// The video memory bar (vodka 0.7.7's VRAM meter, `settings/vram-fit.ts`),
-/// from the launcher's own budget ([`super::super::memory::plan`]: what
-/// Windows gives a game, what the game needs at these choices, and the
-/// texture budget that keeps it at 85%). Approximate, and it says so: the
-/// figures are rounded from play logs, and other programs are not counted.
-/// Approximate; other programs are not counted.
+/// The video memory bar, from the launcher's own budget ([`super::super::memory::plan`]:
+/// what Windows gives a game, what the game needs at these choices, and the texture
+/// budget that keeps it at 85%). Approximate, and it says so: the figures are rounded
+/// from play logs, and other programs are not counted. Approximate; other programs are
+/// not counted.
 fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     use super::super::memory::{gb, plan};
     let Some(card) = card_mb(s) else { return };
@@ -845,9 +830,9 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let bar = [x, y + 30, w, 6];
     ui.c.round_argb(bar, 3, 0x16ffffff);
     let scale = p.usable_mb.max(total).max(1) as f64;
-    // "Last run" (vodka 0.8.0, 2026-12-19): the card memory the last run
-    // held at most, from its play log (`session::peak`), as a pill by the
-    // title and a tick on the bar. Read after the game ends, never during.
+    // "Last run": the card memory the last run held at most, from its play log
+    // (`session::peak`), as a pill by the title and a tick on the bar. Read after the
+    // game ends, never during.
     if let Some(peak) = last_peak(s, card) {
         let word = tf("launcher.vram.last_run", &[&gb(peak)]);
         let tw = ui.c.text_width(title, 13, 600);
@@ -872,8 +857,8 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
     ui.c.fill_rect_argb([ax, bar[1] - 3, 2, bar[3] + 6], 0xe0ffffff);
     if !p.fits {
-        // "Trim to fit" (2026-12-19, vodka 0.8.0): the fewest steps down
-        // that fit (`memory::trim`), undoable from the preset bar.
+        // "Trim to fit": the fewest steps down that fit (`memory::trim`), undoable from
+        // the preset bar.
         let trim = Button::link(t("launcher.vram.trim")).enabled(super::super::memory::trim(c, card).is_some());
         let trim_w = ui.button_w(&trim);
         ui.c.text(t("launcher.vram.over"), [x, y + 41, w - trim_w - 8, 16], 11, 600, AMBER, LINE);
@@ -1378,8 +1363,6 @@ mod tests {
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         let p = rows(Tab::Advanced, &nvidia);
         assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
-        // (The performance overlay sits with the display's rows since
-        // 2026-12-19, as vodka 0.8.1's Display > Overlays has it.)
         assert!(!p.contains(&What::PerfOverlay) && graphics(&nvidia).contains(&What::PerfOverlay));
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!rows(Tab::Advanced, &other).contains(&What::DlssFiles));

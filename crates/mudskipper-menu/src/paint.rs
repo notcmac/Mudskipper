@@ -106,8 +106,8 @@ pub(crate) fn draw_control(
             c.text_right(geo.x(855.0), mid, if on { yes_no.0 } else { yes_no.1 }, font, ink);
         }
         Control::Choice => {
-            // As Darner's: the value, its place in the list ("1 / 4"), then both arrows at the right
-            // (the counter as Mudskipper's menu writes it).
+            // As another port's: the value, its place in the list ("1 / 4"), then both arrows at the
+            // right (the counter as Mudskipper's menu writes it).
             let left = geo.x(arrow_right - 36.0);
             let right = geo.x(arrow_right);
             let at = values.iter().position(|v| v == value);
@@ -284,10 +284,7 @@ fn scroll_from(lines: &[Line], ys: &[(f32, f32)], end: f32, picked: usize, previ
 /// `previous` (reference pixels): for an engine to keep per tab and hand to
 /// [`paint_hits_from`].
 ///
-/// From upstream LarpCity #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
-/// where it was unless the picked line would leave the sight, so moving back
-/// up from the bottom moves the highlight inside the list instead of dragging
-/// the list with it. With `previous` 0 it is the rule as it was.
+/// With `previous` 0 it is the rule as it was.
 pub fn list_scroll(lines: &[Line], picked: usize, previous: f32) -> f32 {
     let (ys, end) = list_bounds(lines);
     scroll_from(lines, &ys, end, picked, previous)
@@ -300,10 +297,9 @@ pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, H
     paint_hits_from(v, w, h, 0.0)
 }
 
-/// [`paint_hits`] with the list standing where the engine kept it
-/// (`previous`, from [`list_scroll`]; upstream LarpCity #4408, 2026-12-10). The
-/// view itself is unchanged, so an engine that keeps no offset goes on
-/// calling [`paint_hits`] and gets the picture it got before.
+/// [`paint_hits`] with the list standing where the engine kept it. The view itself is
+/// unchanged, so an engine that keeps no offset goes on calling [`paint_hits`] and gets
+/// the picture it got before.
 pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
     let mut hits = Hits::default();
     if w < 64 || h < 36 {
@@ -340,8 +336,6 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
     // The engine's tag, small and dim after it, as Mudskipper's menu names its own.
     let tag_x = geo.x(33.0) + c.width(&v.title, title_font) + geo.s(14.0);
     c.text(tag_x, geo.y(47.0), &v.engine, (BODY_FACE, geo.px(19.0), 400), DIM);
-    // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
-    // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
     // What does not fit is hidden, faded out where it begins; the strip slides so the tab shown
     // is in sight. The keys that turn the tabs at both ends.
     let (ty0, ty1) = (geo.y(77.0), geo.y(112.0));
@@ -381,10 +375,9 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
         }
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
-        // Both sides lean as "/": the bottom further left than the top.
-        // From upstream LarpCity #3574 (7c9ff1ee, by Magn-coder; 2026-12-10): the tab shown is solid
-        // too. It was drawn without raising the picture's alpha, so on a see-through menu the
-        // white tab let the game show through under its dark letters.
+        // Both sides lean as "/": the bottom further left than the top. It was drawn without raising
+        // the picture's alpha, so on a see-through menu the white tab let the game show through
+        // under its dark letters.
         c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, true, |px, py| {
             let off = s * ((py - ty0) / hh - 0.5);
             (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
@@ -431,8 +424,7 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
     }
 
     // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it
-    // (`list_bounds`), standing where it stood unless the picked line needs it moved
-    // (`scroll_from`; upstream LarpCity #4408, 2026-12-10).
+    // (`list_bounds`), standing where it stood unless the picked line needs it moved.
     let (top, bottom): (f32, f32) = (LIST_TOP, LIST_BOTTOM);
     let (ys, content_end) = list_bounds(&v.lines);
     let scroll = scroll_from(&v.lines, &ys, content_end, v.picked, previous);
@@ -646,7 +638,6 @@ mod tests {
         }
     }
 
-    /// Upstream LarpCity #3574's test (7c9ff1ee; 2026-12-10), with this menu's white.
     #[test]
     fn the_tab_shown_is_solid_on_a_see_through_background() {
         let mut v = sample(2);
@@ -660,7 +651,6 @@ mod tests {
         assert!(px[(80 * w + 84) as usize][3] < 255);
     }
 
-    /// Upstream LarpCity #4408's tests (5cfdc250; 2026-12-10), on the list's rule.
     #[test]
     fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
         let lines: Vec<Line> = (0..24).map(|i| row(&format!("Setting {i}"))).collect();

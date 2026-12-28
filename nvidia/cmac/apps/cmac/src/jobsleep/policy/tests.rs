@@ -1,5 +1,4 @@
-//! The source's tests of its `thread_policy.rs`, line for line: LARP More Better v0.8.1 (commit
-//! 82a3657, GPL-3.0-or-later), `apps/larp/src/thread_policy.rs`. Ported 2026-12-22.
+//! Ported 2026-12-22.
 
 use super::*;
 use std::sync::Arc;

@@ -1,5 +1,4 @@
-// From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `apps/larp/src/run/tree_keys.rs`;
-// ported 2026-12-22. The names (hashes) of the trees `tree_quality` acts on.
+// The names (hashes) of the trees `tree_quality` acts on.
 #[rustfmt::skip]
 pub(super) static TREES: [u64; 403] = [
     0x013228ff756a7b19, 0x021a343dd6807f31, 0x02f030dc3e0cb476, 0x0316b37c6b2adb80,

@@ -91,8 +91,7 @@ const LOGO_TO: f32 = 0.73;
 const NAME_ABOVE: i32 = 10;
 const NAME_H: i32 = 38;
 const TAG_H: i32 = 20;
-/// The launcher's updater under the tag (2026-12-18, the launcher revamp,
-/// from vodka's updater card): the room above it and its height.
+/// The launcher's updater under the tag: the room above it and its height.
 const UPDATE_ABOVE: i32 = 14;
 const UPDATE_H: i32 = 36;
 /// The console's button under the updater (2026-12-23): the room above it and its height.
@@ -381,14 +380,11 @@ fn extras(ui: &mut Ui, at: Rect, v: &View) {
     }
 }
 
-/// The achievements' card in `at` (2026-12-22, the owner, on LARP More
-/// Better's summary beside its Play: (words left out)
-///; `super::achievements` reads and says what there is). The crown's
-/// badge as far as they have come; the title with "recorded on this PC"
-/// beside it: this PC's record, not all the player has earned; under it how
-/// many of the game's are complete, their score and share. With nothing
-/// recorded, or on the AMD engine (which records none), one quiet line says
-/// so. A click opens their page.
+/// The achievements' card in `at`. The crown's badge as far as they have come; the title
+/// with "recorded on this PC" beside it: this PC's record, not all the player has earned;
+/// under it how many of the game's are complete, their score and share. With nothing
+/// recorded, or on the AMD engine (which records none), one quiet line says so. A click
+/// opens their page.
 fn achievements(ui: &mut Ui, at: Rect, shown: Shown) {
     use mudskipper_menu::badge::Kind;
     let [x, y, w, h] = at;
@@ -538,12 +534,10 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
 
 }
 
-/// The launcher's updater, centred on `cx` from `y` (2026-12-18, the launcher
-/// revamp; from vodka's (skuza-oss/vodka, GPL-3.0-or-later) updater card,
-/// `launcher/src/updates.ts`): a quiet pill with where the update stands and
-/// its one button. The version running and Check for updates; checking; up
-/// to date with Check again; a newer one with Install; downloading with its
-/// bar; ready with Restart now; a failed check or install with Retry.
+/// The launcher's updater, centred on `cx` from `y`: a quiet pill with where the update
+/// stands and its one button. The version running and Check for updates; checking; up to
+/// date with Check again; a newer one with Install; downloading with its bar; ready with
+/// Restart now; a failed check or install with Retry.
 fn updater(ui: &mut Ui, cx: i32, y: i32, u: &Updater, said: Said) {
     let Said { icon, tint, text, button, text_w, button_w, w } = said;
     let icon_w = if icon.is_some() { UPDATE_ICON_W } else { 0 };

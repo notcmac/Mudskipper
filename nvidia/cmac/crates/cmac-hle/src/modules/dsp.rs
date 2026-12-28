@@ -18,19 +18,12 @@
 //! `CMAC_DSP_STEREO=0` leaves them silent, as before. Other stream kinds
 //! output silence.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858
-//! (2026-12-10): with `CMAC_AUDIO_ASYNC` (on unless `0`, shared with the
-//! Opus decoder) a convolution block is computed on one of 1 or 2 `cmac-dsp`
-//! threads of their own, not on the title's real-time mixer thread: its
-//! input is copied when it is submitted and its ticket completes when the
-//! output is written, which the title checks one block later as on the
-//! console. At most two blocks of a stream are under way at once.
+//! At most two blocks of a stream are under way at once.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
-// (vodka 6afd6b4, 2026-12-10: the counts and queues of the `cmac-dsp` threads.)
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -50,7 +43,7 @@ mod convolve;
 
 use convolve::{Convolver, Layout, Ramp};
 
-/// A block whose convolution panicked (vodka 6afd6b4, 2026-12-10).
+/// A block whose convolution panicked.
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 const E_POINTER: HRESULT = 0x8000_4003_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
@@ -230,11 +223,6 @@ pub struct Stream {
     dsp: *mut Dsp,
     frames: u32,
     channels: u32,
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858
-    // (2026-12-10): the status is written by the `cmac-dsp` thread that
-    // completes a block (so in a cell); the stream's number picks that
-    // thread; its blocks under way there, and its convolutions under a lock
-    // the one thread running a block holds, with spare input copies.
     status: Box<UnsafeCell<Status>>,
     id: u32,
     asynchronous: bool,
@@ -245,24 +233,18 @@ pub struct Stream {
 
 /// A stream's convolution: the mono path's, or the other convolution
 /// streams' (`Other`); neither for a stream whose output is silence.
-// (Apart from the stream so a `cmac-dsp` thread can hold it: vodka 6afd6b4,
-// 2026-12-10.)
 struct Work {
     convolution: Option<ConvolutionState>,
     /// The convolution streams the mono path does not take.
     other: Option<Other>,
 }
 
-// A `cmac-dsp` thread works on a stream's convolutions (vodka 6afd6b4,
-// 2026-12-10): they must be safe to move there.
+// A `cmac-dsp` thread works on a stream's convolutions: they must be safe to move there.
 const _: fn() = || {
     fn send<T: Send>() {}
     send::<Work>();
 };
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3858:
-/// blocks of one stream under way at once; a third waits on the title's
-/// thread until the first is done (2026-12-10).
 const MAX_IN_FLIGHT: u32 = 2;
 /// Input copies a stream keeps for its next blocks.
 const SPARE_KEPT: usize = 2;
@@ -271,8 +253,7 @@ const SPARE_KEPT: usize = 2;
 static LATE: AtomicU64 = AtomicU64::new(0);
 static FULL: AtomicU64 = AtomicU64::new(0);
 
-/// Waits (spinning, then yielding) until a stream has room for another
-/// block under way (vodka 6afd6b4, 2026-12-10).
+/// Waits (spinning, then yielding) until a stream has room for another block under way.
 fn wait_for_room(s: &Stream) {
     let mut spins = 0u32;
     while s.in_flight.load(Ordering::Acquire) >= MAX_IN_FLIGHT {
@@ -288,14 +269,13 @@ fn wait_for_room(s: &Stream) {
     }
 }
 
-/// The `cmac-dsp` threads: one per eight processors, 1 or 2 (vodka 6afd6b4,
-/// 2026-12-10).
+/// The `cmac-dsp` threads: one per eight processors, 1 or 2.
 fn threads() -> usize {
     super::apu::threads_for(std::thread::available_parallelism().map_or(2, |n| n.get()), 8, 2)
 }
 
-/// Waits until `count` (commands or blocks under way on the audio threads)
-/// is zero, saying so if that takes over 5 s (vodka 6afd6b4, 2026-12-10).
+/// Waits until `count` (commands or blocks under way on the audio threads) is zero,
+/// saying so if that takes over 5 s.
 pub(crate) fn wait_until_none(count: &AtomicU32, what: &str) {
     let since = std::time::Instant::now();
     let mut said = false;
@@ -308,7 +288,7 @@ pub(crate) fn wait_until_none(count: &AtomicU32, what: &str) {
     }
 }
 
-/// One block on its way to a `cmac-dsp` thread (vodka 6afd6b4, 2026-12-10).
+/// One block on its way to a `cmac-dsp` thread.
 struct Job {
     stream: *const Stream,
     /// The block's input copied when submitted (asynchronous runs), or the
@@ -327,13 +307,10 @@ struct Job {
 // it reads once the ticket completes.
 unsafe impl Send for Job {}
 
-/// The `cmac-dsp` threads' queues, started on the first asynchronous block;
-/// empty if none would start, and blocks then run where they are submitted
-/// (vodka 6afd6b4; a refused start is logged, 2026-12-10).
-// A Sender is already multi-producer: the APU holds its connection lock
-// through dispatch and DSP has one submitter per stream, so the queues need
-// no lock of their own (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-// apu/workers.rs; 2026-12-20).
+/// The `cmac-dsp` threads' queues, started on the first asynchronous block; empty if none
+/// would start, and blocks then run where they are submitted.
+// A Sender is already multi-producer: the APU holds its connection lock through dispatch
+// and DSP has one submitter per stream, so the queues need no lock of their own.
 fn workers() -> &'static [Sender<Job>] {
     static WORKERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
@@ -341,8 +318,7 @@ fn workers() -> &'static [Sender<Job>] {
         for i in 0..threads() {
             let (tx, rx) = channel::<Job>();
             let spawned = std::thread::Builder::new().name(format!("cmac-dsp-{i}")).spawn(move || {
-                // HIGHEST on every processor, denormals flushed (vodka
-                // f57e5a4 v0.5.1 and 43d60e8).
+                // HIGHEST on every processor, denormals flushed.
                 super::apu::raise_audio_worker();
                 while let Ok(job) = rx.recv() {
                     run(job);
@@ -406,9 +382,6 @@ pub extern "system" fn XDspDisconnect(dsp: *mut Dsp) -> HRESULT {
     if dsp.is_null() {
         return E_INVALIDARG;
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4 (2026-12-10): a
-    // connection with streams still active is kept (they point at it, and
-    // their deactivation counts on it), not freed under them.
     // SAFETY: made by `XDspConnectWithMaximumStreamLimit`, not yet freed.
     let active = *unsafe { &*dsp }.active.lock().unwrap_or_else(|e| e.into_inner());
     if active != 0 {
@@ -442,9 +415,8 @@ pub extern "system" fn XDspActivate(
     activate(dsp, desc, status, stream, super::apu::asynchronous())
 }
 
-/// [`XDspActivate`], the stream's blocks computed on the `cmac-dsp` threads
-/// or where they are submitted (vodka 6afd6b4; apart so a test can ask for
-/// either, 2026-12-10).
+/// [`XDspActivate`], the stream's blocks computed on the `cmac-dsp` threads or where they
+/// are submitted.
 fn activate(
     dsp: *mut Dsp,
     desc: *const StreamDesc,
@@ -482,8 +454,8 @@ fn activate(
     }
     let convolution = ConvolutionState::from_desc(desc);
     let other = if convolution.is_none() { Other::from_desc(desc) } else { None };
-    // Only a stream with a convolution to compute goes to the `cmac-dsp`
-    // threads; a silent one completes at once (vodka 6afd6b4, 2026-12-10).
+    // Only a stream with a convolution to compute goes to the `cmac-dsp` threads; a
+    // silent one completes at once.
     let asynchronous = asynchronous && (convolution.is_some() || other.is_some());
     static IDS: AtomicU32 = AtomicU32::new(0);
     let new = Box::new(Stream {
@@ -514,9 +486,8 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     if stream.is_null() {
         return E_INVALIDARG;
     }
-    // Its blocks still under way on a `cmac-dsp` thread finish first (vodka
-    // 6afd6b4, 2026-12-10).
-    // SAFETY: made by `XDspActivate`, not yet deactivated.
+    // Its blocks still under way on a `cmac-dsp` thread finish first. SAFETY: made by
+    // `XDspActivate`, not yet deactivated.
     wait_until_none(unsafe { &(*stream).in_flight }, "audio DSP: deactivate");
     // SAFETY: made by `XDspActivate`; deactivated once.
     let stream = unsafe { Box::from_raw(stream) };
@@ -526,11 +497,9 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
-/// Submits one block: a convolution stream's is computed on a `cmac-dsp`
-/// thread (`CMAC_AUDIO_ASYNC`, vodka 6afd6b4, LarpCity #3858, 2026-12-10)
-/// or here, mono 1024-sample ones by cmac's convolution and the others by
-/// Mudskipper's; unsupported modes write silence. The ticket completes once
-/// the output is written.
+/// Submits one block: a convolution stream's is computed on a `cmac-dsp` thread or here,
+/// mono 1024-sample ones by cmac's convolution and the others by Mudskipper's;
+/// unsupported modes write silence. The ticket completes once the output is written.
 pub extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,
     command: *const Command,
@@ -590,9 +559,8 @@ pub extern "system" fn XDspSubmitCommand(
     S_OK
 }
 
-/// Computes one block and completes its ticket (what `XDspSubmitCommand`
-/// did inline before vodka 6afd6b4; 2026-12-10). A convolution that panics
-/// leaves its block silent, fails it and turns the stream's convolution off.
+/// Computes one block and completes its ticket. A convolution that panics leaves its
+/// block silent, fails it and turns the stream's convolution off.
 fn run(job: Job) {
     let Job { stream, input, title_input, gains, output, ticket, counted } = job;
     // SAFETY: a stream outlives its blocks (deactivating waits for them).
@@ -886,11 +854,6 @@ mod tests {
         assert_eq!(XDspDisconnect(dsp), S_OK);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity
-    /// #3858 (2026-12-10): blocks computed on the `cmac-dsp` threads give
-    /// what they give where they are submitted, in order, each ticket
-    /// completing once its output is written; the input is copied when the
-    /// block is submitted, so the title may convolve in place or reuse it.
     #[test]
     fn asynchronous_blocks_match_the_ones_computed_in_place() {
         let mut dsp_mem = vec![0u8; 0x1_0000];
@@ -938,8 +901,7 @@ mod tests {
         assert_eq!(XDspDisconnect(dsp), S_OK);
     }
 
-    /// A connection disconnected before its streams are deactivated is kept
-    /// for them (vodka 6afd6b4, 2026-12-10).
+    /// A connection disconnected before its streams are deactivated is kept for them.
     #[test]
     fn disconnecting_before_deactivating_keeps_the_connection() {
         let mut dsp_mem = vec![0u8; 0x1_0000];

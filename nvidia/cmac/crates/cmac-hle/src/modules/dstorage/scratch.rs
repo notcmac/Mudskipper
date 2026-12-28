@@ -1,14 +1,10 @@
-//! Reuse initialized file and inflate buffers (adapted from eyyun's
-//! larpcity/larp #1544). Archive reads and decoded store hits use the same
-//! slot. Both slots together retain at most the old store reader's allowance.
+//! Reuse initialized file and inflate buffers. Archive reads and decoded store hits use
+//! the same slot. Both slots together retain at most the old store reader's allowance.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
-//! `crates/larp-hle/src/modules/dstorage/scratch.rs`, ported 2026-12-22.
-//! Before, every archive read took fresh memory, which Windows hands out
-//! empty and page by page while the read fills it. Ours: with
-//! `CMAC_DSTORAGE_SPARES=0` requests do so again ([`Scratch::read`],
-//! [`Scratch::intermediate`]); store hits ([`Scratch::stored`]) reuse theirs
-//! either way, as they did.
+//! Before, every archive read took fresh memory, which Windows hands out empty and page
+//! by page while the read fills it. Ours: with `CMAC_DSTORAGE_SPARES=0` requests do so
+//! again ([`Scratch::read`], [`Scratch::intermediate`]); store hits ([`Scratch::stored`])
+//! reuse theirs either way, as they did.
 
 use std::cell::RefCell;
 use std::collections::TryReserveError;

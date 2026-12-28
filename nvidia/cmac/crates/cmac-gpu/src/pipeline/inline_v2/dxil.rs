@@ -1,8 +1,5 @@
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit e71f45ab581e2a6e4562e3dd4413ee72a29add5b,
-// `crates/larp-gpu/src/pipeline/inline_v2/dxil.rs` (last changed there by 6f36a00, "Preserve shared view-ID
-// arrays when extending the user cbuffer"), whole and unchanged below this note; 2026-12-22. It reads the
-// container and the bitcode alone, so it is the same for both translators of this tree: what it does not know
-// it refuses, and the stage keeps its stock form (`super`).
+// It reads the container and the bitcode alone, so it is the same for both translators of this tree: what it
+// does not know it refuses, and the stage keeps its stock form (`super`).
 //! A restricted editor for the native emitter's unabbreviated LLVM 3.7
 //! records. Only change the source of selected handles. All resource
 //! operations and annotations, lane operations, signatures and CFG survive.

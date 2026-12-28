@@ -6,11 +6,10 @@
 //! - `0` or `off` (and any word it does not know, for it deletes): nothing is
 //!   looked at and nothing deleted.
 //!
-//! On by default since 2026-12-22 (the owner's word), as vodka cleans by
-//! itself. What it costs: a pipeline no kept list names today can still be
-//! wanted tomorrow, by an older version of the engine started again or a
-//! setting turned back after eight others, and making it again costs that
-//! start its minutes. Nothing here can tell; the seven days are for that.
+//! What it costs: a pipeline no kept list names today can still be wanted tomorrow, by an
+//! older version of the engine started again or a setting turned back after eight others,
+//! and making it again costs that start its minutes. Nothing here can tell; the seven
+//! days are for that.
 //!
 //! When: at the end of a preparation run that finished (`CMAC_PRELOAD`,
 //! `crate::pipeline::finish_preload`), whose lists and pipelines are on disk
@@ -33,16 +32,7 @@
 //!   than an hour old whose process is gone. Nothing ever opens one but the
 //!   process that is writing it; it is renamed when whole.
 //!
-//! The translated shaders of other versions stay: their names are hashes that
-//! say nothing of the version, and vodka's rule for them, by the format's
-//! mark (`VSH1` to `VSH4` are old there), would delete every live entry here,
-//! where `VSH1` is the format in use.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 6ab517f and 1cf1023,
-//! `crates/larp-gpu/src/cache_gc.rs`: the refusal without a complete set of
-//! live names, the names once seen in a manifest as the only ones that count,
-//! the grace, the check and the deletion through one handle. When it runs,
-//! that it must be asked for, the listing and the temporary files are ours
+//! When it runs, that it must be asked for, the listing and the temporary files are ours
 //! (2026-12-22).
 
 use std::collections::HashSet;
@@ -201,9 +191,7 @@ pub(crate) fn collect(known: &Known, cutoff: SystemTime, mode: Mode, until: Inst
     if mode == Mode::Off {
         return done;
     }
-    // A folder that is a link leads out of the cache: no file behind one is taken, as in vodka
-    // (its `collect` and `scan`; the temporary files below had the rule, the pipelines had not:
-    // the review of 2026-12-22). Looked up once for each of the 256 folders.
+    // Looked up once for each of the 256 folders.
     let linked_root = linked(&known.dir);
     let mut linked_folders = [None::<bool>; 256];
     for (i, name) in known.gone.iter().enumerate() {
@@ -453,7 +441,7 @@ mod tests {
         for on in [None, Some(""), Some("1"), Some("on")] {
             assert_eq!(mode_for(on), Mode::Delete, "{on:?}");
         }
-        // vodka's `opt_out_and_grace_days`.
+        // `opt_out_and_grace_days`.
         assert_eq!(grace_for(None), Some(Duration::from_secs(7 * 86_400)));
         assert_eq!(grace_for(Some("bad")), grace_for(None));
         assert_eq!(grace_for(Some("0")), Some(Duration::ZERO));

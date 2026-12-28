@@ -286,13 +286,11 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
     unsafe { retarget(target, old, 0xE8, hook) }
 }
 
-/// Makes the tail jump at `target` (the five bytes `old`: `E9` and a 32-bit
-/// displacement) jump to `hook` in place of the function it named: as
-/// [`call_site`], for a function reached by a jump instead of a call. The
-/// arguments are the ones the jump passed on, and `hook`'s return goes to the
-/// jumping function's caller. On an error the code is as it was. (From LARP
-/// More Better v0.8.1, 82a3657, GPL-3.0-or-later, `crates/larp-loader/src/detour.rs`;
-/// for `cmac_hle::water_order`, 2026-12-22.)
+/// Makes the tail jump at `target` (the five bytes `old`: `E9` and a 32-bit displacement)
+/// jump to `hook` in place of the function it named: as [`call_site`], for a function
+/// reached by a jump instead of a call. The arguments are the ones the jump passed on,
+/// and `hook`'s return goes to the jumping function's caller. On an error the code is as
+/// it was.
 ///
 /// # Safety
 /// `target` is a direct tail jump in mapped code whose bytes are `old`;
@@ -585,8 +583,7 @@ mod tests {
 
     /// Every way of changing the title's code compares first: where the bytes are not the ones
     /// the hook was written for, it says `OtherCode` and writes nothing, so another build of
-    /// the title, or a place another hook has taken, is left as it is (review of the LARP More
-    /// Better ports, 2026-12-22: each of them goes through one of these).
+    /// the title, or a place another hook has taken, is left as it is.
     #[test]
     fn code_that_differs_is_left_untouched_by_every_way_of_changing_it() {
         extern "C" fn hook() {}

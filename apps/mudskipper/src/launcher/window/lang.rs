@@ -17,7 +17,7 @@ fn stem(what: What) -> &'static str {
     match what {
         What::Discord => "launcher.discord",
         What::Github => "launcher.github",
-        // The launcher's own updates (2026-12-10, from vodka's updater).
+        // The launcher's own updates.
         What::UpdateCheck => "launcher.update_check",
         What::Fsr => "launcher.fsr",
         What::FsrVersion => "launcher.fsr_version",
@@ -32,7 +32,7 @@ fn stem(what: What) -> &'static str {
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Neural => "launcher.neural",
-        // DLSS 5's eight controls (2026-12-22, from vodka 10616aa).
+        // DLSS 5's eight controls.
         What::NeuralPasses => "launcher.neural_passes",
         What::NeuralStyle => "launcher.neural_style",
         What::NeuralStrength => "launcher.neural_strength",

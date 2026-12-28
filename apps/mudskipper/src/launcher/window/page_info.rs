@@ -1,8 +1,5 @@
-//! The Info page (2026-12-10, the launcher rework): short cards that are
-//! easy to read, in a scroll view. From the top: the keys in the game as a
-//! grid of key caps, the VISE mod menu in three lines, what Mudskipper is, what
-//! Larp+ adds to standard larp, the credits, the community's links and the
-//! licence line.
+//! The Info page (2026-12-10, the launcher rework): short cards that are easy to read, in
+//! a scroll view.
 //!
 //! The user, 2026-12-10, about the tab this replaces (three columns of small
 //! text): (words left out)
@@ -74,15 +71,11 @@ const KEY_COLS: usize = 3;
 // (`CMAC_PLUS`, the mod menu card's "CMAC" tag, went with that card on
 // 2026-12-18.)
 
-/// Credits (2026-12-10): the projects whose work Mudskipper carries, and
-/// the people the Info tab has thanked by name since its first day. Names,
-/// the same in every language; the words around them are the catalogs'.
-/// (2.2, 2026-12-23: LARP More Better and Beer, whose raw reflections, weather
-/// and many savings are in the engine now; VISE, the mod menu; VIrage, the
-/// scene tool of the Benchmark page.)
+/// Credits (2026-12-10): the projects whose work Mudskipper carries, and the people the
+/// Info tab has thanked by name since its first day. Names, the same in every language;
+/// the words around them are the catalogs'.
 const WORK_FROM: [&str; 11] =
     ["vodka", "LARP More Better", "Beer", "larp-amd", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive", "VISE", "VIrage"];
-// (Darner is named once, under the work we carry; 2026-12-10.)
 const THANKS: [&str; 5] = ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"];
 
 /// A text's size, weight and colour.

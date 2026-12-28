@@ -1,21 +1,16 @@
-//! Parts of the draw path from vodka (skuza-oss/vodka) v0.9.0, commit e71f45a,
-//! `crates/larp-gpu/src/draw.rs`, GPL-3.0-or-later. Ported 2026-12-22.
+//! Ported 2026-12-22.
 //!
-//! - `CMAC_TRANSIENT_KEEP_ON_STREAM` (vodka 5d661a0 `TransientTableCache::sync` and
-//!   `revalidate`, on since c4a8763): a transient table's list kept under another count of
+//! - `CMAC_TRANSIENT_KEEP_ON_STREAM`: a transient table's list kept under another count of
 //!   changes of host copies is given again once every one of its words still answers for
 //!   its record ([`TransientTables::lookup_past_change`]).
-//! - `CMAC_CARRY_STREAM_ISOLATE` (vodka 8c3a92e `StagedMemo::sync` and `advance`): the staged
-//!   memo keeps its ways across such a change and asks each again once
-//!   ([`carry_stream_isolate`], `StagedMemo::sync_past_change`).
-//! - `CMAC_DEPTH_READ_STICKY` (vodka 4a50ea7 `steady_texture_read`): a shader's read of a
-//!   depth texture stays ready until a texture of the list is written.
-//! - `CMAC_STAND_PREFETCH` (vodka d1bcdd2 `StagedMemo::prefetch_ahead`, on since c4a8763):
-//!   while a list is built, the memo set and the staged entry of the record three ahead are
-//!   fetched.
+//! - `CMAC_CARRY_STREAM_ISOLATE`: the staged memo keeps its ways across such a change and
+//!   asks each again once ([`carry_stream_isolate`], `StagedMemo::sync_past_change`).
+//! - `CMAC_DEPTH_READ_STICKY`: a shader's read of a depth texture stays ready until a
+//!   texture of the list is written.
+//! - `CMAC_STAND_PREFETCH`: while a list is built, the memo set and the staged entry of the
+//!   record three ahead are fetched.
 //!
-//! Each is on unless its switch is `0` (as vodka 0.9.0 ships them; the owner's word of
-//! 2026-12-22): with `0` the engine does what it did before.
+//! Each is on unless its switch is `0`: with `0` the engine does what it did before.
 //!
 //! What ends an answer kept here, so that no draw is given a view of what lay there before:
 //!
@@ -109,11 +104,11 @@ impl TransientTables {
         self.lookup(key, entries, records)
     }
 
-    /// vodka's `TransientTableCache::revalidate`: each list kept in `key`'s set under a key
-    /// that differs from it in the count of changes of host copies alone, for these very
-    /// entries and records, gets `key` once `answers` holds for every record and the word
-    /// kept for it. A list one of whose words does not answer keeps its old key and is
-    /// found no more.
+    /// `TransientTableCache::revalidate`: each list kept in `key`'s set under a key that
+    /// differs from it in the count of changes of host copies alone, for these very entries
+    /// and records, gets `key` once `answers` holds for every record and the word kept for
+    /// it. A list one of whose words does not answer keeps its old key and is found no
+    /// more.
     fn restamp(
         &mut self,
         key: TransientKey,
@@ -161,8 +156,8 @@ impl TransientTables {
 }
 
 impl StagedMemo {
-    /// vodka's `StagedMemo::sync` with its `isolate`: a scope that differs from the memo's
-    /// in the count of changes of host copies alone keeps the ways (`isolate`,
+    /// `StagedMemo::sync` with its `isolate`: a scope that differs from the memo's in the
+    /// count of changes of host copies alone keeps the ways (`isolate`,
     /// `CMAC_CARRY_STREAM_ISOLATE`), each to be asked again once
     /// ([`StagedMemo::asked_again`]); any other change of scope ends them all, as before.
     #[inline]
@@ -174,8 +169,8 @@ impl StagedMemo {
         }
     }
 
-    /// vodka's `StagedMemo::advance`: a new epoch. Ways of an epoch before `first_valid`
-    /// are dead; `seq_only` leaves that where it is, so the ways live so far stay, of an
+    /// `StagedMemo::advance`: a new epoch. Ways of an epoch before `first_valid` are
+    /// dead; `seq_only` leaves that where it is, so the ways live so far stay, of an
     /// older epoch than the memo's.
     #[inline]
     pub(super) fn advance(&mut self, seq_only: bool) {
@@ -191,9 +186,7 @@ impl StagedMemo {
 
     /// The way `way` of `set`, kept for `key` from before a change of host copies, asked
     /// again: `quick` is what the record gives now, and is the answer. The way holds it
-    /// under the memo's epoch if it is an ordinary buffer's slot, else nothing. (vodka's
-    /// `StagedMemo::repeat` keeps the way's slot where `stage::quick` gives the same one:
-    /// here what `quick` gives is taken, the same slot in that case.)
+    /// under the memo's epoch if it is an ordinary buffer's slot, else nothing.
     #[inline]
     pub(super) fn asked_again(&mut self, set: usize, way: usize, key: u64, quick: Option<Quick>) -> Option<Quick> {
         match quick {
@@ -206,10 +199,10 @@ impl StagedMemo {
         quick
     }
 
-    /// vodka's `StagedMemo::prefetch_ahead`: the memo's set and the staged entry of the
-    /// record three after `i` in `records` (one bind's records read before, whole) are
-    /// fetched towards the cache. Nothing is read from the title's slots, decoded to a
-    /// resource or changed: a hint.
+    /// `StagedMemo::prefetch_ahead`: the memo's set and the staged entry of the record
+    /// three after `i` in `records` (one bind's records read before, whole) are fetched
+    /// towards the cache. Nothing is read from the title's slots, decoded to a resource
+    /// or changed: a hint.
     #[cfg(target_arch = "x86_64")]
     #[inline]
     pub(super) fn prefetch_ahead(memo: Option<&StagedMemo>, records: &[[u64; 4]], i: usize) {
@@ -225,10 +218,10 @@ impl StagedMemo {
     }
 }
 
-/// vodka's `steady_texture_read`: whether a shader's read of a texture, made readable now,
-/// stays so with nothing left to do at its next use in the list, until a texture of the list
-/// is written (`HostList::texture_writes`, counted when a use of a texture the list names
-/// goes to one that writes it: a target, a depth target written, unordered access, a copy's
+/// `steady_texture_read`: whether a shader's read of a texture, made readable now, stays so
+/// with nothing left to do at its next use in the list, until a texture of the list is
+/// written (`HostList::texture_writes`, counted when a use of a texture the list names goes
+/// to one that writes it: a target, a depth target written, unordered access, a copy's
 /// destination, a clear).
 ///
 /// `sticky` (`CMAC_DEPTH_READ_STICKY`): a depth texture's read stands like any other's. A
@@ -293,10 +286,10 @@ mod tests {
         TransientKey { scope, part: 7, layout: 6, count: 3, hash: TransientTables::hash(6, 3, records) }
     }
 
-    /// vodka 5d661a0's `transient_keep_on_stream_only_preserves_sequence_changes`, for this
-    /// engine's key: a change of host copies alone keeps a list whose records still answer,
-    /// and stamps it; a change of anything else the key holds never does; with the switch
-    /// off every change of the count is a miss, as before.
+    /// `transient_keep_on_stream_only_preserves_sequence_changes`, for this engine's key: a
+    /// change of host copies alone keeps a list whose records still answer, and stamps it;
+    /// a change of anything else the key holds never does; with the switch off every change
+    /// of the count is a miss, as before.
     #[test]
     fn a_kept_table_outlives_only_a_change_of_host_copies() {
         let entries = [0, 2];
@@ -347,10 +340,9 @@ mod tests {
         }
     }
 
-    /// The check that stands in for the count (vodka 5d661a0's
-    /// `transient_stream_revalidates_each_way_and_unread_staged_word`): a list is kept across
-    /// a change of host copies only if every record still gives the very slot the list has
-    /// for it. Fails if [`TransientTables::restamp`] stamps without asking.
+    /// The check that stands in for the count: a list is kept across a change of host copies
+    /// only if every record still gives the very slot the list has for it. Fails if
+    /// [`TransientTables::restamp`] stamps without asking.
     #[test]
     fn a_kept_table_whose_record_gives_another_slot_is_not_kept() {
         let entries = [0, 2];
@@ -402,9 +394,9 @@ mod tests {
         }
     }
 
-    /// vodka 8c3a92e's `carry_and_memo_isolate_only_unrelated_streaming`, the memo's half:
-    /// with the isolate a way outlives a change of host copies alone and is asked again
-    /// once; without it, and at any other change of scope, it is dead.
+    /// `carry_and_memo_isolate_only_unrelated_streaming`, the memo's half: with the
+    /// isolate a way outlives a change of host copies alone and is asked again once;
+    /// without it, and at any other change of scope, it is dead.
     #[test]
     fn the_memo_keeps_a_way_only_across_a_change_of_host_copies_and_asks_it_again() {
         use crate::descriptor::Record;
@@ -473,7 +465,6 @@ mod tests {
         assert!(memo.resolve(&a, 0, || None).is_none());
     }
 
-    /// vodka d1bcdd2's `stand_prefetch_leaves_snapshot_and_memo_untouched_at_the_tail`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_prefetch_changes_nothing_and_stays_inside_the_records() {
@@ -498,12 +489,12 @@ mod tests {
         assert_eq!(stage::quick(&r).map(|q| q.index), Some(10));
     }
 
-    /// vodka 4a50ea7's `depth_srv_stands_through_read_only_depth_until_write_or_reset`, the
-    /// parts that need no host list: the rule, and what ends the readiness. A read through a
-    /// depth view that only reads is of the shader read's class, so a list notes no change
-    /// of use for it; a depth view that writes is another class, a write, and
-    /// `HostList::uses` counts it in `texture_writes`, which empties the list's bits of the
-    /// textures made readable (`Seen::textures_now`).
+    /// `depth_srv_stands_through_read_only_depth_until_write_or_reset`, the parts that need
+    /// no host list: the rule, and what ends the readiness. A read through a depth view that
+    /// only reads is of the shader read's class, so a list notes no change of use for it; a
+    /// depth view that writes is another class, a write, and `HostList::uses` counts it in
+    /// `texture_writes`, which empties the list's bits of the textures made readable
+    /// (`Seen::textures_now`).
     #[test]
     fn a_depth_texture_s_read_stands_until_a_use_that_writes() {
         use crate::host::use_class;
@@ -522,7 +513,7 @@ mod tests {
         }
     }
 
-    /// vodka 4a50ea7's `segment_rest_and_special_reads_cannot_leave_texture_readiness`.
+    /// `segment_rest_and_special_reads_cannot_leave_texture_readiness`.
     #[test]
     fn a_resting_placed_cast_or_alias_read_is_asked_at_every_use() {
         const SHADER_READ: u32 = 0x40 | 0x80;

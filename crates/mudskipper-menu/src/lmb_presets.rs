@@ -1,8 +1,6 @@
-// Ported from LARP More Better v0.8.1 (commit 82a3657), GPL-3.0-or-later:
-// `crates/larp-settings-core/src/presets.rs` (`BUILTIN_PRESETS`, `builtin`, `HIGH_END_GAME`,
-// `PS5_PRO_GAME`). Its "Beer RR (Raw Reflections)" is by Beer, as credited by larp-more-better.
-//! LARP More Better's five graphics presets (2026-12-22), as values of cmac's
-//! `graphics_preset` row: one table for the launcher and for cmac's F1 menu.
+// Its "Beer RR (Raw Reflections)" is by Beer, as credited.
+//! Five graphics presets, as values of cmac's `graphics_preset` row: one table for the
+//! launcher and for cmac's F1 menu.
 //!
 //! The values are the source's, under the names cmac gives the same rows
 //! (`cmac-game` `settings.rs`). What the source sets on a row cmac does not

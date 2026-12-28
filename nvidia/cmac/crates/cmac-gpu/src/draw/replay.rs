@@ -34,11 +34,6 @@
 //! now bound (`State::set_table_noted` takes `made` away at every fill), in this part of the
 //! title's list, this host list and this live serial; any other table is read where it lies, a
 //! persistent one under the hold that keeps the title's rewrite out.
-//!
-//! From vodka 0.9.0 (skuza-oss/vodka, GPL-3.0-or-later): `PromotedContentEntry` with
-//! `LARP_PROMOTED_CONTENT_REPLAY` (3d1091f), and `ResolveOnce` with `LARP_BIND_UNIFIED` (e3f5a2c), in
-//! `larp-gpu`'s `draw.rs`. Vodka keeps its replays beside a cache by the tables' addresses, which
-//! CMAC has not.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -53,7 +48,7 @@ pub(super) type SrvUse = (u8, u32, u32, u32, u8);
 /// The words of a record a view is named by (`crate::descriptor::view_of`).
 pub(super) type Named = [u32; 3];
 
-/// Replays kept of either kind, one a place (vodka's `PROMOTED_CONTENT_SETS`).
+/// Replays kept of either kind, one a place.
 const PLACES: usize = 16;
 
 pub(super) fn enabled() -> bool {

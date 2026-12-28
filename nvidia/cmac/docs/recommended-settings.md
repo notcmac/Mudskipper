@@ -70,7 +70,6 @@ Rows that are the same for every class:
 
 ## Sources
 
-- The **settings-by-spec** forum of the LarpCity community: all 170 threads, read on 2026-12-09.
 - `docs/setup-and-quickstart.md` (launcher by card memory), the v1.3.0 release notes (Radeon known issues, 8 GB cards), and cmac's own stream-budget findings (#4320, #4414).
 
 ### Credits

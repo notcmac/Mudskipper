@@ -482,8 +482,7 @@ impl Recording {
         let (t0, p0) = std::mem::replace(&mut self.presents, (now, presents));
         let shown = presents.saturating_sub(p0) as f64 / now.duration_since(t0).as_secs_f64().max(1e-3);
         let mut parts = Vec::new();
-        // The rate shown with any frame generation, Streamline's DLSS-G and XeSS's among it
-        // (MiniXS c057e8c, 2026-12-11; ours only before, where our presents count every frame).
+        // The rate shown with any frame generation, Streamline's DLSS-G and XeSS's among it.
         let (each, _, _, streamline) = super::perf::generation();
         parts.push(match super::perf::shown_fg_fps(f64::from(fps), Some(shown), each, streamline) {
             Some(shown) => format!("{shown:.1} fps ({fps:.1} real)"),

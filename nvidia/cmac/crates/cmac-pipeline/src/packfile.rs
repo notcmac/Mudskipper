@@ -1,19 +1,11 @@
 //! A cache pack: the player's own finished cache in one file, to carry to a new install or a
 //! second PC (2026-12-22).
 //!
-//! The file's layout is ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better,
-//! commit 82a3657, GPL-3.0-or-later), `crates/larp-pipeline/src/packfile.rs`: its data file's
-//! 52-byte header (a 16-byte magic, the format's version, a 32-byte scope digest) and its
-//! records (a 48-byte head of magic, 32-byte key, payload length, the payload's CRC32 and the
-//! head's own CRC32, then the payload; `encode_file_header`, `encode_data_head`,
-//! `parse_data_head`, the 512 MiB payload limit). Its CRC32 is zlib's; the same sum is computed
-//! here by our own code, since this crate may not take a dependency for it.
+//! Its CRC32 is zlib's; the same sum is computed here by our own code, since this crate may not
+//! take a dependency for it.
 //!
-//! What is NOT ported, and why: More Better's packfile is the live store of its cache (a writer
-//! thread, an index file, shards of other processes, tombstones, compaction). cmac's cache stays
-//! one file per entry, as every player's warm cache is; a pack here is only a container that is
-//! written whole and read whole. So there is no index file (a reader checks every record in
-//! order anyway) and no tombstone record.
+//! So there is no index file (a reader checks every record in order anyway) and no tombstone
+//! record.
 //!
 //! What is added to the layout, so that a pack that does not fit is refused before one byte of
 //! it is used:
@@ -35,15 +27,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// The first 16 bytes of a pack. (More Better's are `larp packdata\0\0\0`: its files are not
-/// taken for ours, nor ours for its.)
+/// The first 16 bytes of a pack.
 pub const PACK_MAGIC: [u8; 16] = *b"cmac cachepack\0\0";
 /// The layout's version. A pack with a greater one was written by a newer engine and is refused.
 pub const FORMAT_VERSION: u32 = 1;
 const FILE_HEADER_LEN: usize = 52;
 const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"CPKR");
 const DATA_RECORD_HEAD: usize = 48;
-/// The most a record holds (More Better's `MAX_PAYLOAD_LEN`).
+/// The most a record holds.
 pub const MAX_PAYLOAD_LEN: u32 = 512 << 20;
 
 const KIND_IDENTITY: u8 = 1;

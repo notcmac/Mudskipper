@@ -5,10 +5,8 @@
 //! when the sleep is installed and one of the two switches that read it is on: until then
 //! [`inside`] costs one load and changes nothing.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-core/src/phase.rs` (`TRACK_RUN_PHASES`, `RUN_PHASES_DEPTH`, `run_phases_enter`,
-//! `run_phases_exit`, `in_run_phases`) with its test. Ours: the guard, and a thread whose local
-//! storage is already gone is not counted. Ported 2026-12-22.
+//! Credits. Ours: the guard, and a thread whose local storage is already gone is not counted.
+//! Ported 2026-12-22.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

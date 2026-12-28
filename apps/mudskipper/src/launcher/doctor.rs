@@ -95,9 +95,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
             });
             fixed.output = OUTPUT_1080P;
         }
-        // (And LARP More Better's two with raised levels, 2026-12-22.)
         if c.graphics == HIGH || super::more_better::of(c).is_some_and(|p| !p.levels.is_empty()) {
-            // (More Better's two by their own names.)
             let level = if c.graphics == HIGH { t("menu.choice.high") } else { GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].1 };
             found.push(Finding {
                 key: "graphics",
@@ -391,7 +389,6 @@ const STOPS: [(&[&str], &str, &str, &str); 7] = [
     (&["+0x3e42541"], "files", "launcher.doctor.files.issue", "launcher.doctor.files.fix"),
     (&["+0x247af2d"], "output", "launcher.doctor.start_size.issue", "launcher.doctor.start_size.fix"),
     (&["+0x2237178", "+0x2237320"], "package", "launcher.doctor.package.issue", "launcher.doctor.package.fix"),
-    // (2026-12-22: the last two from vodka v0.9.0, cd4a8c7, #4904.)
     (&["+0x1ce6e13", "+0x29defb1", "+0x1330a44", "+0x1330a4a"], "damaged", "launcher.doctor.damaged.issue", "launcher.doctor.damaged.fix"),
     (&["+0x4dcbc9d"], "audio", "launcher.doctor.audio.issue", "launcher.doctor.audio.fix"),
     // The master plan's G4 (2026-12-06): the one stop in the reviewed bug
@@ -753,7 +750,7 @@ mod tests {
             ("+0x247af2d", "output"),
             ("+0x2237320", "package"),
             ("+0x29defb1", "damaged"),
-            // vodka v0.9.0 (2026-12-22).
+            // Another port.
             ("+0x1330a44", "damaged"),
             ("+0x1330a4a", "damaged"),
             ("+0x4dcbc9d", "audio"),

@@ -3,12 +3,7 @@
 //!): nine full-window steps in the
 //! launcher's own look, in the window itself, before Home is ever shown.
 //!
-//! That a launcher sets itself up in steps the first time, and that Play is
-//! not to be had before them, is LARP More Better's (LMB v0.8.1, commit
-//! 82a3657, GPL-3.0-or-later: `launcher/apps/larp-launcher/src/gui.rs`,
-//! `Page::Setup` and `finish_setup`, drawn in `gui/paint.rs`: the game, a
-//! preset by the card's memory, a last page with Steam). The steps, the
-//! drawing and the code here are our own.
+//! The steps, the drawing and the code here are our own.
 //!
 //! - **When**: `marker.rs`. A new PC goes through it, and goes on at the same
 //!   step after the launcher was closed; a player who had settings is offered

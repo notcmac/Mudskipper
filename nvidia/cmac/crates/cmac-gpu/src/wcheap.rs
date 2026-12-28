@@ -1587,9 +1587,8 @@ pub(crate) mod check {
 mod tests {
     use super::*;
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6036 (ca83220c, mihalij): exact final overlap in these tests (2026-12-11, round 6 upstream sync).
-    // `touches` is a conservative fast-path query over per-class min/max bounds;
-    // it may report gaps between unrelated final ranges. Tests need exact overlap.
+    // `touches` is a conservative fast-path query over per-class min/max bounds; it may report gaps between unrelated final ranges. Tests need exact
+    // overlap.
     fn has_wcheap_final(from: usize, to: usize) -> bool {
         crate::finals::meeting(from, to).iter().any(|f| f.class == Class::WcHeap)
     }

@@ -83,11 +83,7 @@ pub(crate) struct AtClose {
 /// 2026-12-21. Whether title memory `[src, src + len)` is a part of the fed graphics heap the
 /// title writes from the CPU, outside the transient pool: its frame heaps and pools. Constants
 /// there that no root view can show where they lie (off 256 bytes, with a translator that adds
-/// no rows) were filled at the submission. The title may have reused the memory by then, and
-/// the draw read another object's constants for a frame: seen as black and white flashes on
-/// clothes and foliage. vodka found it (skuza-oss/vodka, GPL-3.0-or-later, c29e142) and copies
-/// the bytes on the card; here they are taken at the list's close, as the transient pool's
-/// are, with no barrier added to the list. `CMAC_FRAME_FILLS_AT_CLOSE=0` takes them at the
+/// no rows) were filled at the submission. `CMAC_FRAME_FILLS_AT_CLOSE=0` takes them at the
 /// submission as before.
 fn frame_memory(src: usize, len: usize) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -159,9 +155,8 @@ impl AtClose {
         true
     }
 
-    /// Where in title memory the fills still held will read (from, to): those of
-    /// a list that comes to its submission without a close
-    /// (`crate::host::coalesce_blocked`; vodka 773405c, 2026-12-22).
+    /// Where in title memory the fills still held will read (from, to): those of a list
+    /// that comes to its submission without a close.
     pub(crate) fn pending_reads(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.fills.iter().map(|&(_, src, len)| (src, src.saturating_add(len)))
     }

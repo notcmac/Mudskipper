@@ -15,14 +15,11 @@ thread_local! {
     static LIST: RefCell<Option<(u8, comfort::List)>> = const { RefCell::new(None) };
 }
 
-// 2026-12-22. An open list by keyboard (`comfort::List`, after vodka v0.9.0's
-// `launcher/src/dropdown.ts`): in the Play settings menu, Up and Down move a row and stop at the ends, Home and End go to the
-// first and the last, Enter and the space choose the row that is lit, and a
-// letter goes to the next row that starts with it (more letters typed quickly
-// go on with the word). Esc closes the list as before (`window::procedure`,
-// `settings::keys`). Before, the arrows went by the places of the regions,
-// Home, End and letters did nothing, and a letter that is a key of the
-// window's (Q, E, H) did its own work under the open list.
+// 2026-12-22. An open list by keyboard: in the Play settings menu, Up and Down move a row and stop at the ends, Home and End
+// go to the first and the last, Enter and the space choose the row that is lit, and a letter goes to the next row that starts
+// with it (more letters typed quickly go on with the word). Esc closes the list as before (`window::procedure`,
+// `settings::keys`). Before, the arrows went by the places of the regions, Home, End and letters did nothing, and a letter
+// that is a key of the window's (Q, E, H) did its own work under the open list.
 
 /// The list that is open: which (0 the Play settings menu; 1 was Settings'
 /// profile menu until 2026-12-25) and its rows from the top, each with what a

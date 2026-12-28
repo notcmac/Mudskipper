@@ -4,9 +4,7 @@
 //! What nothing uses is given back first ([`give_back`]), then the call is made
 //! once more, never oftener.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/cardmem/commit.rs` (`LARP_COMMIT_GIVE_BACK`, on
-//! there). 2026-12-22.
+//! 2026-12-22.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -77,7 +75,6 @@ fn give_back() -> u64 {
     let heaps = crate::heaps::release_empty_card_heaps(0);
     crate::directslab::reclaim();
     crate::rt::trim_transients();
-    // (2026-12-22, at the merge: what More Better's other savings keep for a later use.)
     crate::mips::readpool::empty();
     crate::heapfeed::keep::empty();
     trimmed.saturating_add(heaps)

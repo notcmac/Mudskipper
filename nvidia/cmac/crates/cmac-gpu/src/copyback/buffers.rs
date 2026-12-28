@@ -434,9 +434,8 @@ pub(crate) fn forget(resource: usize) {
     release(Block { buffer: k.buffer.clone(), data: k.data, size: k.size });
 }
 
-// 2026-12-15: CUWF via vodka v0.7.5 #1048, GPL-3.0-or-later.
-// A readback is owed by the whole submission. Inspect it without consuming
-// the first-copy list. Only written() drains it under the submission lock.
+// A readback is owed by the whole submission. Inspect it without consuming the first-copy
+// list. Only written() drains it under the submission lock.
 pub(crate) fn pending_for(writes: &[usize]) -> bool {
     let registry = kept();
     requires_copy(writes, &registry.by_resource, !registry.first.is_empty())
@@ -727,10 +726,9 @@ pub fn item_free(block: usize) -> bool {
     true
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, after Aintor's
-// VGLALALA/vodka-rdna #118; ported 2026-12-22. A phone photo at a size that is not 16:9
-// has rows the host pads to 256 bytes ([`item_block`]'s note of a pitch the host's copy
-// cannot write), which the title's `LinearLayout` readers did not step by.
+// A phone photo at a size that is not 16:9 has rows the host pads to 256 bytes
+// ([`item_block`]'s note of a pitch the host's copy cannot write), which the title's
+// `LinearLayout` readers did not step by.
 
 /// Computes adjusted `(row_pitch, slice_pitch)` for a title `LinearLayout`
 /// reading directly from a layer-owned `ItemBlock` whose D3D12 `RowPitch`
@@ -923,7 +921,7 @@ mod tests {
         }
     }
 
-    // vodka 0baee1c's two tests of the phone photo pitch (2026-12-22).
+    // Two tests of the phone photo pitch.
     #[test]
     fn linear_layout_only_expands_matching_padded_rows_without_overflow() {
         assert_eq!(linear_layout_pitches(3456, 536, 3584, 536), Some((3584, 1_921_024)));

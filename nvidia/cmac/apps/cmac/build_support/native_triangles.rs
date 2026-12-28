@@ -1,8 +1,7 @@
 //! 2026-12-22. The six replacements that read our copy of the hit triangle's positions, rewritten to
-//! ask the NVIDIA driver for them (`shaders/replace/rt_native_triangles.hlsli`; the idea and the
-//! protocol are LARP More Better's, v0.8.1, commit 82a3657, GPL-3.0-or-later). Their sources stay as
-//! they are: the second form is made from the first at build time, so a change to one of them is in
-//! both. Only the few lines about the copy change; anything else about it is an error.
+//! ask the NVIDIA driver for them. Their sources stay as they are: the second form is made from the
+//! first at build time, so a change to one of them is in both. Only the few lines about the copy
+//! change; anything else about it is an error.
 
 /// The replacements with a native form (`cmac-gpu` `shader_replace` has the same list).
 pub(crate) const PROGRAMS: [&str; 6] = [

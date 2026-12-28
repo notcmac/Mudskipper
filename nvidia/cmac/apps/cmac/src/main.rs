@@ -3,9 +3,6 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
-// line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
-// (2026-12-12).
 /// `println!` and `eprintln!` for this crate, over `cmac_core::out`: the
 /// standard ones panic when the write fails (a closed pipe, a full disk),
 /// which from a hook the title calls ends the game. Defined before the
@@ -46,10 +43,9 @@ mod nvprofile;
 mod output_budget;
 mod pieces;
 mod recommend;
-// The title's software occlusion test in Rust with AVX-512 (`CMAC_OCCLUSION_AVX512`; from LARP More Better
-// v0.8.1, 82a3657, GPL-3.0-or-later, `larp-recomp`; 2026-12-22).
+// The title's software occlusion test in Rust with AVX-512.
 mod recomp;
-// More room for the title's draw-record pool, and its end caught (from vodka 15449c1, #3802; 2026-12-22).
+// More room for the title's draw-record pool, and its end caught.
 mod record_room;
 mod run;
 /// No warm or compile process beside a play run (the master plan's S1.3c,
@@ -59,7 +55,7 @@ mod run_guard;
 mod shader;
 mod startup_report;
 mod subrender;
-// Small patches of the title's own processor work (LARP More Better v0.8.1; 2026-12-22).
+// Small patches of the title's own processor work.
 mod title_opt;
 // The title's own lock, job queue and frame heap without their hot spots (the same source).
 mod spinfix;
@@ -69,16 +65,13 @@ mod jobsleep;
 mod structure_pool;
 // Tree quality high and ultra without missing trees (the same source).
 mod tree_quality;
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the cmac tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
 #[cfg(windows)]
 mod tdr_cmd;
 mod title_guards;
 mod translate;
-// VI-Ultrawide's edits, asked for and written (CMAC_ULTRAWIDE; from vodka
-// 0e0b3ca and e414efc, 2026-12-10).
+// Edits, asked for and written.
 mod ultrawide;
-// The vehicles' buffer pool: its list walks capped, and its three detours one at a time (LARP More
-// Better v0.8.1, 82a3657, GPL-3.0-or-later, `apps/larp/src/vehfree.rs` and `vehlock.rs`; 2026-12-22).
+// The vehicles' buffer pool: its list walks capped, and its three detours one at a time.
 mod vehfree;
 mod vehlock;
 mod ziplogs;
@@ -354,10 +347,8 @@ enum Console {
 }
 
 const MAX_BUDGET_MB: u64 = 1_048_576;
-/// The least budget taken (2026-12-22, vodka v0.9.0's f12599c, #2557,
-/// skuza-oss/vodka, GPL-3.0-or-later): 8 for 8 GB was taken as 8 MB, with
-/// which no texture stays on the card. (A saved one below it counts as none:
-/// `run::menu_choices`.)
+/// The least budget taken: 8 for 8 GB was taken as 8 MB, with which no texture stays on
+/// the card. (A saved one below it counts as none: `run::menu_choices`.)
 const MIN_BUDGET_MB: u64 = 512;
 
 fn parse_budget_mb(value: &str) -> Result<u64, String> {
@@ -372,17 +363,12 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
     }
 }
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its #553), which
-// ported it from Praisser 03ad2d8: two of mimalloc's defaults
-// changed before anything else allocates, so the process commits less
-// memory. Freed pages are given back after 200 ms (1000 by default), and a
-// page's memory is committed as it is first used (`page_commit_on_demand`,
-// off by default). MiniXS measured 635 to 950 MB less private commit in
-// play on an 8 GB card. The numbers are the options' places in mimalloc
-// v3's `mi_option_e` (libmimalloc-sys 0.1.49, the version locked here;
-// checked against its `mimalloc.h`). A `MIMALLOC_*` variable still wins:
-// only the defaults are set. `CMAC_MIMALLOC_TUNE=0` (or `off`) leaves
-// mimalloc's own defaults (2026-12-10).
+// Freed pages are given back after 200 ms (1000 by default), and a page's memory is
+// committed as it is first used (`page_commit_on_demand`, off by default). The numbers
+// are the options' places in mimalloc v3's `mi_option_e` (libmimalloc-sys 0.1.49, the
+// version locked here; checked against its `mimalloc.h`). A `MIMALLOC_*` variable still
+// wins: only the defaults are set. `CMAC_MIMALLOC_TUNE=0` (or `off`) leaves mimalloc's
+// own defaults (2026-12-10).
 #[cfg(windows)]
 fn tune_allocator() {
     const MI_OPTION_PURGE_DELAY: i32 = 15;
@@ -406,7 +392,7 @@ fn main() -> Result<()> {
     // reads a switch (the allocator's tune just below reads one), while this is
     // still the only thread.
     speed_pack::apply();
-    // MiniXS 179d80e (2026-12-10): before the first allocation that matters.
+    // Another port: before the first allocation that matters.
     #[cfg(windows)]
     tune_allocator();
     agility::choose();
@@ -449,7 +435,7 @@ fn main() -> Result<()> {
             if let Some(n) = view_limit_from_env(std::env::var("CMAC_VIEW_LIMIT").ok().as_deref()) {
                 cmac_hle::translate_as_host(n);
             }
-            // It runs the driver's compiler: a crash there says where (vodka v0.9.0, 2026-12-22).
+            // It runs the driver's compiler: a crash there says where.
             if pipelines {
                 cmac_loader::report_unhandled_crashes();
             }

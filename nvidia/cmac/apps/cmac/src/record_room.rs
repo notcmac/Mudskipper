@@ -1,10 +1,9 @@
 //! Draw-record pool expansion and exhaustion guard for Series 1.0.2.1, from @sanleesam (PR #3802).
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 15449c1, read at 2c10381; ported 2026-12-22.
 //!
 //! The title keeps a 48-byte record for each set of resources a draw names (`gpupool_record48_rebuild_q`), in a
 //! pool of 20,000 made once at start. When all are in use, its allocator (title+0x4f3fad0) looks once more under a
 //! lock, returns null and writes the record there: an access violation writing 0x10 at title+0x4f3fc13, on every
-//! thread that wants a record at that moment (skuza-oss/vodka #3166, #3594).
+//! thread that wants a record at that moment.
 //!
 //! The pool lies behind the frame heaps in a memory region the title reserves and commits whole, and the rest of
 //! that region stays unused. Right after the title lays the region out, the pool's size is raised into that rest.

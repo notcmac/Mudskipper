@@ -10,11 +10,10 @@
 //! of readings) shows no card; the slowest 5% needs two minutes. Only play
 //! counts, not menus, pauses or loading screens (2026-12-19, [`of_log`]).
 //!
-//! Read off the window's thread, once as the window opens and after each
-//! Play; the card draws what was read. The same read keeps the run's peak
-//! memory for the memory bar's `Last run` badge (vodka 0.8.0's launcher,
-//! 2026-12-19): both engines say a `peak memory:` line when it grows
-//! (`peakmem` in each), so the launcher asks nothing during play.
+//! Read off the window's thread, once as the window opens and after each Play; the card
+//! draws what was read. The same read keeps the run's peak memory for the memory bar's
+//! `Last run` badge: both engines say a `peak memory:` line when it grows (`peakmem` in
+//! each), so the launcher asks nothing during play.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

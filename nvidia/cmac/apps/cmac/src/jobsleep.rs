@@ -34,18 +34,14 @@
 //! worker's own event, not through the wake) our sleep does not hear: a worker leaves at its next
 //! time limit, so leaving the game takes up to 16 ms longer for each pool.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/hooks.rs` (`LARP_JOB_FUTEX`: `sysdep_wake_workers`, `fallback_wake`,
-//! `sysdep_worker_wait`, `install_sysdep_futex`, `mod worker_events`, and the tests
-//! `sysdep_linked_recheck_tests`) and `apps/larp/src/thread_policy.rs`. On, as there; the defaults
-//! are one constant each (`policy` says which two differ). Ours: the watch of 1 ms and the limit of
-//! 16 (the source: 50 for everyone); nothing at all is installed when the switch is off (the source
-//! installs hooks that pass through); the comparison of the whole of both places before the first write
-//! and the taking out of the first when the second fails; a worker that leaves its sleep by the
-//! time limit sets its awake word, as a worker the title wakes has it (the source leaves it 0, and
-//! the next wake then counts a busy worker as a sleeper); the counts of time limits and the
-//! warning. Not taken: its trace of wakes (`tupdate_trace`, a measuring tool). What it is worth in
-//! frame time or processor use was not measured here. Ported 2026-12-22.
+//! Credits. On, as there; the defaults are one constant each (`policy` says which two differ). Ours:
+//! the watch of 1 ms and the limit of 16 (the source: 50 for everyone); nothing at all is installed
+//! when the switch is off (the source installs hooks that pass through); the comparison of the whole of
+//! both places before the first write and the taking out of the first when the second fails; a worker
+//! that leaves its sleep by the time limit sets its awake word, as a worker the title wakes has it (the
+//! source leaves it 0, and the next wake then counts a busy worker as a sleeper); the counts of time
+//! limits and the warning. Not taken: its trace of wakes (`tupdate_trace`, a measuring tool). What it
+//! is worth in frame time or processor use was not measured here. Ported 2026-12-22.
 
 mod events;
 pub(crate) mod phases;

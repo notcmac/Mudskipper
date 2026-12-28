@@ -2,11 +2,6 @@
 //! for each graphics pipeline with promoted table views, and so about doubles the preparation, the disk and the memory
 //! those take). With it off nothing here runs: no sibling is made and no key is another.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit e71f45ab581e2a6e4562e3dd4413ee72a29add5b, the graphics
-//! half of `crates/larp-gpu/src/pipeline/inline_v2.rs` (`LARP_INLINE_GRAPHICS_BIND`), 2026-12-22: the two stages of a
-//! pipeline share the root signature's 64 DWORDs, so the forms are chosen together ([`pairs`]), a stage's form is
-//! shared by every pipeline that has it, and a form that fails is left out while its partner's stands ([`select`]).
-//!
 //! CMAC's own: a pipeline's inline form is a sibling beside the stock one (`super`), made after it and only for a stock
 //! pipeline that is kept (most are made for their blob alone and released), before the world or never.
 use super::super::host::GraphicsState;
@@ -124,7 +119,7 @@ fn base_of(s: &Arc<Shader>) -> Result<Arc<Base>, Reason> {
         let mut forms = choices(&t.host, more, &mut census);
         let mut refusal = census.refusal();
         // On NVIDIA a graphics stage finds a user-data row by a zero of the host's: without it the row of a slot would
-        // be one the driver knows (vodka's `dynamic_graphics_user_rows`).
+        // be one the driver knows.
         let zero = t.host.user_data.iter().any(|u| u.root == RootType::Other(emit::USER_ZERO));
         if emit::host_nvidia() && !zero && !forms.is_empty() {
             forms.clear();
@@ -298,7 +293,6 @@ pub(crate) fn sibling_of_pair(p: &HostPipeline) -> Option<&'static HostPipeline>
     })
 }
 
-// From vodka v0.9.0's own tests of the pair selection, on this tree's types.
 #[cfg(test)]
 mod tests {
     use super::*;

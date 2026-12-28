@@ -142,11 +142,9 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The store ids of the add-ons the user owns on their console account
-/// (`CMAC_OWNED`: ids separated by commas, as the store names them; the
-/// launcher's Home sets it from the player's own two switches). Not set:
-/// none. Only the ids named get a valid licence. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later), its `LARP_OWNED` (2026-12-21).
+/// The store ids of the add-ons the user owns on their console account (`CMAC_OWNED`: ids
+/// separated by commas, as the store names them; the launcher's Home sets it from the
+/// player's own two switches). Not set: none. Only the ids named get a valid licence.
 fn owned_ids() -> &'static str {
     static OWNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OWNED.get_or_init(|| {

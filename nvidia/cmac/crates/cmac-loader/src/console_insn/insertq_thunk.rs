@@ -237,14 +237,11 @@ mod host {
             // (the page is never freed: the title calls into it to the end).
             let functions = (thunk + slot.functions as u64) as *mut IMAGE_RUNTIME_FUNCTION_ENTRY;
             let mut was = 0;
-            // SAFETY: our page; the slot from `used` on is unused, and
-            // `functions` is 4-aligned within it. Existing pages already hold
-            // live thunks that other threads may be executing, so keep execute
-            // permission while writing (`PAGE_EXECUTE_READWRITE`); fresh pages
-            // from `near_block` are already `PAGE_READWRITE` and unreachable.
-            // (Upstream LarpCity #5616, db509d57, taken 2026-12-10: it replaces this
-            // tree's own fix of the same fault, and full `TRIED` tables no longer
-            // leak a slot per fault.)
+            // SAFETY: our page; the slot from `used` on is unused, and `functions` is
+            // 4-aligned within it. Existing pages already hold live thunks that other
+            // threads may be executing, so keep execute permission while writing
+            // (`PAGE_EXECUTE_READWRITE`); fresh pages from `near_block` are already
+            // `PAGE_READWRITE` and unreachable.
             unsafe {
                 if !fresh_page
                     && VirtualProtect(page as _, 4096, PAGE_EXECUTE_READWRITE, &mut was) == 0

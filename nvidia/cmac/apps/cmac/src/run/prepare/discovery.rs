@@ -1,7 +1,5 @@
-//! 2026-12-17. Ported from vodka v0.7.7 (GPL-3.0-or-later),
-//! apps/larp/src/translate/discovery.rs and crates/larp-game/src/sgd5.rs.
-//! Use CMAC's record decoder and the same size limits as its survey.
-//! Read large inputs in windows to keep Ready Check usable on smaller PCs.
+//! 2026-12-17. Use CMAC's record decoder and the same size limits as its survey. Read
+//! large inputs in windows to keep Ready Check usable on smaller PCs.
 //!
 //! Locate possible shader containers before reading their bodies. An archive can
 //! carry its SGD5 signature after the records, and packed shaders precede raw

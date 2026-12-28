@@ -7,10 +7,6 @@
 //! graphics queue, in small lists of their own in the same call. They are read
 //! back behind the frame's present, some frames later, and never waited for.
 //! Nothing is made, sent or read while that wait has no use for it.
-//!
-//! After COROQ 1.4.2 (EternalEXE/coroq, GPL-3.0-or-later): its
-//! `host/frame_time.rs`, `frame_time/spans.rs` and `frame_time/wait.rs`,
-//! taken down to the graphics queue and to what the wait reads.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

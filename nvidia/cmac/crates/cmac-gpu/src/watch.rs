@@ -20,14 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 and a89d025, by
-// skuza, its port of MiniXS (Androtim/MiniXS) #482 and #501, from
-// CaullenOmdahl/Boxon (2026-12-10): the write watch with its journal and
-// its guards' locks striped by address, 4 KiB dirty tracking and chunk
-// marks, as a second watch beside this one (`striped.rs` has what it
-// changes). One of the two serves the whole run: [`striped_on`] is read
-// once, and each entry point below that differs hands over to it first.
-// This file is otherwise as it was, so with the switch off nothing changes.
+// One of the two serves the whole run: [`striped_on`] is read once, and each entry point
+// below that differs hands over to it first. This file is otherwise as it was, so with
+// the switch off nothing changes.
 mod striped;
 
 // What only the striped watch has, for `crate::shadow`'s refresh under it. To be called with
@@ -36,13 +31,11 @@ pub(crate) use striped::{
     clean_ahead_or_journal, clean_guarded_or_journal, subpages, writes_guarded_marked_into, writes_marked_into,
 };
 
-/// `CMAC_WATCH_STRIPED` (off unless `1`, `on`, `true` or `yes`; on in vodka
-/// and MiniXS, which have no switch for it): whether the striped watch
-/// (`striped`) serves this run in place of this one. Off here until it has
-/// had a run with the title: it replaces the code that keeps title memory
-/// and the card's copies alike, it was fitted to this tree's later changes
-/// (upstream #5414 and #5646, the journal's pruning), and a write it missed
-/// would show as stale buffers or textures that no test here can see.
+/// `CMAC_WATCH_STRIPED`: whether the striped watch (`striped`) serves this run in place
+/// of this one. Off here until it has had a run with the title: it replaces the code that
+/// keeps title memory and the card's copies alike, it was fitted to this tree's later
+/// changes (upstream #5414 and #5646, the journal's pruning), and a write it missed would
+/// show as stale buffers or textures that no test here can see.
 pub(crate) fn striped_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -272,9 +265,6 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// (`is_view`, asked by page number), which are left to guarded reads. The
 /// views are left out before a list is made of the rest; an interval named
 /// twice stays twice, for the batching and the retries of single ranges.
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 144e3aa (#3461, by
-/// hodenbaer), its `watch.rs`, 2026-12-22.
 fn watchable_pages(ranges: &[(usize, usize)], mut is_view: impl FnMut(usize) -> bool) -> Vec<(usize, usize)> {
     let mut pieces = Vec::new();
     for &(start, end) in ranges {
@@ -787,9 +777,6 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
         sync_written_bounds(written);
     }
     trim_found(found);
-    // Upstream #5646 (b99238c7, 2026-12-10): the pages go into the caller's
-    // reused buffer, not a new Vec; this tree's bounds sync and `found` trim
-    // (LarpCity PR #3896) stay before it.
     out.extend(written.range(first..last).map(|(&p, &w)| (p, w)));
     Some(now)
 }
@@ -825,19 +812,15 @@ struct Guards {
     hot: BTreeMap<usize, std::time::Instant>,
 }
 
-/// How long a block the title writes again soon after it was guarded is
-/// left open (`CMAC_GUARD_HOT=<ms>`; 20 under Wine unless set, off
-/// elsewhere; `0`: off). Ported from the Darner fork (`DARNER_GUARD_HOT`,
-/// commit de5c6f678): a write fault that opens a block within that time of
-/// its guarding makes it rest that long unguarded. Meanwhile every
-/// guarding of a range holding it reports it written (it is not clean), so
-/// its copy takes it at every refresh: no write is missed, with no fault and
-/// no change of protection. Under Wine both cost far more than on Windows
-/// (a fault is a signal, and each protection change waits for Wine's one
-/// lock over the address space); the prologue's streaming makes thousands a
-/// second. Measured there (RTX 5070 Ti, Proton): frames over 70 ms 331 ->
-/// 286 with 20 ms, the frame rate after it unchanged; 50 ms cut as many
-/// but cost 1.4 fps.
+/// How long a block the title writes again soon after it was guarded is left open
+/// (`CMAC_GUARD_HOT=<ms>`; 20 under Wine unless set, off elsewhere; `0`: off). Meanwhile
+/// every guarding of a range holding it reports it written (it is not clean), so its copy
+/// takes it at every refresh: no write is missed, with no fault and no change of
+/// protection. Under Wine both cost far more than on Windows (a fault is a signal, and
+/// each protection change waits for Wine's one lock over the address space); the
+/// prologue's streaming makes thousands a second. Measured there (RTX 5070 Ti, Proton):
+/// frames over 70 ms 331 -> 286 with 20 ms, the frame rate after it unchanged; 50 ms cut
+/// as many but cost 1.4 fps.
 fn hot() -> Option<std::time::Duration> {
     static HOT: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *HOT.get_or_init(|| {
@@ -874,11 +857,7 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
 // ([`protect_aliases`]): one more protection change per alias when the
 // block is guarded, and per alias when it is written.
 
-/// A page shown at more addresses than this is guarded at the address a
-/// copy took alone (the fork larp-amd's bound, c6dc4d8c:
-/// the title shows one page wherever it has nothing, at thousands of
-/// addresses, and guarding all of them would be thousands of protection
-/// changes for a page nothing writes).
+/// A page shown at more addresses than this is guarded at the address a copy took alone.
 pub(crate) const MANY_VIEWS: usize = 64;
 
 /// Diagnostics, since the start: blocks found to have other views when
@@ -1839,9 +1818,6 @@ fn spans() -> std::sync::MutexGuard<'static, Spans> {
 // or the change sees the read and waits for it. A read that finds the
 // count above 0, or no slot free, takes the lock as before, so a change
 // waiting keeps new reads off its bytes as it did.
-//
-// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) b114e86 and 6e0cddb
-// (#3431, by KurepaBoss), its `watch.rs`, 2026-12-22.
 const OWN_SLOTS: usize = 64;
 
 /// A thread's read in place: `[at, end)`, or none while `end` is 0. A line
@@ -1931,10 +1907,9 @@ fn own_slot() -> Option<&'static OwnSlot> {
         .flatten()
 }
 
-/// `CMAC_READ_SLOTS` (on unless `0`; vodka has no switch for it): a read of
-/// title memory in place is begun in the reading thread's own slot while no
-/// mapping changes ([`read_own`]). Off, every one is in the spans' list,
-/// under their lock, as before. Read once, said once.
+/// `CMAC_READ_SLOTS`: a read of title memory in place is begun in the reading thread's
+/// own slot while no mapping changes ([`read_own`]). Off, every one is in the spans'
+/// list, under their lock, as before. Read once, said once.
 fn read_slots() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -3238,8 +3213,6 @@ mod tests {
 
     #[test]
     fn journal_found_caps_retained_capacity_after_large_queries() {
-        // (`vec!` as clippy's slow_vector_initialization asks; the same
-        // 2048 zeroes, 2026-12-08 merge of LarpCity's PR #3896.)
         let mut found = vec![0usize; 2048];
         let cap_small = found.capacity();
         trim_found(&mut found);
@@ -3440,7 +3413,6 @@ mod tests {
     }
 }
 
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 144e3aa, 2026-12-22.
 #[cfg(test)]
 #[test]
 fn watchable_pages_filters_before_allocating_and_preserves_retries() {
@@ -3457,8 +3429,7 @@ fn watchable_pages_filters_before_allocating_and_preserves_retries() {
     assert_eq!(watchable_pages(&ranges, |_| false), [(0, 1), (1, 3), (0, 1)]);
 }
 
-/// Reads in place in threads' own slots ([`read_own`]). From vodka v0.9.0
-/// (skuza-oss/vodka, GPL-3.0-or-later) b114e86, its `watch.rs`, 2026-12-22.
+/// Reads in place in threads' own slots ([`read_own`]).
 #[cfg(test)]
 mod own_read_tests {
     use super::*;

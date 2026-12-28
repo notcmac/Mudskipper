@@ -1,5 +1,5 @@
 //! The test scripts' tools (2026-12-22, one engine for both card makers):
-//! what `claude-tools\test-run.ps1` and the chain scripts drive and read on
+//! what `test-run.ps1` and the chain scripts drive and read on
 //! Mudskipper's AMD engine, here under `CMAC_` names (the launcher hands the
 //! typed `MUD_` names on as these, `apps/mudskipper` `launcher/cmac/twins.rs`),
 //! with the same log lines. Ported from Mudskipper's AMD engine

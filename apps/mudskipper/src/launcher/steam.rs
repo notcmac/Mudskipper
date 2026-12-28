@@ -1,18 +1,6 @@
-//! "Add to Steam" (2026-12-22, the owner: (words left out)
-//!). Settings > Launcher >
-//! Steam library puts this launcher in the player's Steam library as a
-//! non-Steam game, so that Steam starts it (with its overlay and its
+//! "Add to Steam". Settings > Launcher > Steam library puts this launcher in the player's
+//! Steam library as a non-Steam game, so that Steam starts it (with its overlay and its
 //! controller settings).
-//!
-//! It follows LARP More Better v0.8.1 (larp-more-better, GPL-3.0-or-later),
-//! `launcher/apps/larp-launcher/src/steam_shortcut.rs` and `discover.rs`
-//! (`steam_roots`): Steam's folder from `HKCU\Software\Valve\Steam`, its
-//! users from the folders of `userdata`, the list of non-Steam games read
-//! strictly from `userdata\<user>\config\shortcuts.vdf` (a missing file is an
-//! empty list), the new entry's fields, its id (the CRC-32 of the quoted
-//! path and the name with the top bit set), nothing written while Steam
-//! runs (Steam writes the list again as it closes), the list looked at once
-//! more just before the write, and the new list put in place in one step.
 //!
 //! Mudskipper's own, and why:
 //!

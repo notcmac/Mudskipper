@@ -2,12 +2,6 @@
 //! description (`CreateSamplerX`), which names the hardware's sampler
 //! fields. (Immediate samplers in shader code come decoded with the
 //! translation.)
-//!
-//! The upscaler's bias the title asks for ([`UpscalerBias`]), 16x anisotropic
-//! filtering by default and the one-tap point sampler, with their tests, are
-//! from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/sampler.rs` and `mip_bias.rs`, commits 951d032 and
-//! e4cf540 (2026-12-22).
 
 use std::sync::OnceLock;
 
@@ -37,9 +31,8 @@ struct Fields {
 impl Fields {
     fn host(&self) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        // Anisotropic point with one tap reads one texel: a point sampler. As
-        // an anisotropic one the host would smooth it. (vodka 951d032, there
-        // from larp-more-better; 2026-12-22.)
+        // Anisotropic point with one tap reads one texel: a point sampler. As an
+        // anisotropic one the host would smooth it.
         let one_tap = self.mag == 2 && self.min == 2 && self.anisotropy <= 1;
         let aniso = !one_tap && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
@@ -98,20 +91,16 @@ impl Fields {
 ///
 /// When the render scale changes, the title makes these samplers again with
 /// the new value, so nothing here has to rewrite descriptors.
-///
-/// Off here from 2026-12-21 to 22, as in vodka's 0.9.0 pre-releases (a08bdd9,
-/// #3853); vodka 0.9.0 took that back, because clothing, lettering, tires and
-/// roads looked blurry, and so does this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpscalerBias {
     /// Word 12 as the title gives it: textures one level sharper than the
     /// output size alone calls for.
     Sharp,
-    /// One level softer and never above 0, which is `log2(render / output)`:
-    /// the level the output size calls for. Fine repeating textures (metal
-    /// grating, woven fabric) shimmer less (vodka #3849, #3960).
+    /// One level softer and never above 0, which is `log2(render / output)`: the level
+    /// the output size calls for. Fine repeating textures (metal grating, woven fabric)
+    /// shimmer less.
     Soft,
-    /// Word 12 ignored, as in vodka's 0.9.0 pre-releases and before its 0.7.7.
+    /// Word 12 ignored, as in the 0.9.0 pre-releases and before its 0.7.7.
     Off,
 }
 
@@ -138,11 +127,9 @@ impl UpscalerBias {
         }
     }
 
-    /// The mode of a run: the switch's word where it names one, else the
-    /// default. None of the title's bias with a number in `CMAC_MIP_BIAS`
-    /// (`number`, 0: none): that number takes its place, so that the two
-    /// never add up. (Ours: in vodka a number is added to it, and only
-    /// `auto` and `auto-soft` keep clear of it, [`auto_beside`].)
+    /// The mode of a run: the switch's word where it names one, else the default. None of
+    /// the title's bias with a number in `CMAC_MIP_BIAS` (`number`, 0: none): that number
+    /// takes its place, so that the two never add up.
     fn chosen(switch: Option<&str>, number: f32) -> Self {
         if number != 0.0 {
             return Self::Off;
@@ -252,17 +239,14 @@ const DEFAULT_ANISO: u32 = 16;
 /// `MUD_ANISO` / `MUD_MIP_BIAS` (`mudskipper-gpu` `sampler.rs`,
 /// GPL-3.0-or-later).
 ///
-/// - `CMAC_ANISO=<2-16>` (`1` or `on`: 16; `0` or `off`: the game's own;
-///   unset: [`DEFAULT_ANISO`]; the option "16x anisotropic filtering"):
-///   at least that much for every sampler the game made anisotropic (its
-///   surfaces' textures): surfaces seen at a slant, such as the road just
-///   ahead, keep their sharper mips farther out. Every other sampler
-///   (bilinear, trilinear, the nearest texel, comparison, minimum or maximum)
-///   is left as the game made it: the game reads data through bilinear and
-///   trilinear ones too, at a level it names (a depth pyramid's, for what
-///   hides what), and changed they left things unseen or seen through. It
-///   costs some texture reads. 16 by default since 2026-12-22, as in vodka
-///   v0.9.0 (951d032, its `LARP_ANISO_16`, which raises the same samplers).
+/// - `CMAC_ANISO=<2-16>` (`1` or `on`: 16; `0` or `off`: the game's own; unset:
+///   [`DEFAULT_ANISO`]; the option "16x anisotropic filtering"): at least that much for
+///   every sampler the game made anisotropic (its surfaces' textures): surfaces seen at a
+///   slant, such as the road just ahead, keep their sharper mips farther out. Every other
+///   sampler (bilinear, trilinear, the nearest texel, comparison, minimum or maximum) is
+///   left as the game made it: the game reads data through bilinear and trilinear ones
+///   too, at a level it names (a depth pyramid's, for what hides what), and changed they
+///   left things unseen or seen through. It costs some texture reads.
 /// - `CMAC_MIP_BIAS=<-2 to 2>`: added to the mip bias of the same samplers
 ///   (those with mips): below 0, a sharper mip at every distance. Too far
 ///   below 0 fine detail can shimmer. Off by default, and in place of the
@@ -275,32 +259,26 @@ const DEFAULT_ANISO: u32 = 16;
 /// they make of the title's samplers in the list of those made first,
 /// `crate::pipeline::samplers`).
 ///
-/// - `CMAC_MIP_BIAS=auto` or `auto-soft` (2026-12-11, from vodka,
-///   skuza-oss/vodka, GPL-3.0-or-later, `mip_bias.rs` at v0.5.5, after its
-///   7bb2154 for larpcity/larp #2018): the bias follows the upscaler's
-///   render size, as NVIDIA's DLSS programming guide advises, while DLSS
-///   or FSR upscales (nothing otherwise): `auto` adds
-///   `log2(render width / output width) - 1` (-1.585 at 1080p from 720p,
-///   -2.585 at 4K from 720p), `auto-soft` only the `log2` (the guide's
-///   bound where `auto` shimmers; FSR's and XeSS's own advice). Only to the
-///   samplers in descriptor heaps, at their making: a static sampler is
-///   part of a pipeline and is left as the game made it (vodka leaves them
-///   too). Ours keeps this file's rule of anisotropic samplers with mips
-///   only, where vodka biases every linear one. Off unless set, as in vodka.
-///   A sampler that has the title's own curve ([`UpscalerBias`]) gets nothing
-///   more from them (vodka 951d032, 2026-12-22).
+/// - `CMAC_MIP_BIAS=auto` or `auto-soft`: the bias follows the upscaler's render size, as
+///   NVIDIA's DLSS programming guide advises, while DLSS or FSR upscales (nothing
+///   otherwise): `auto` adds `log2(render width / output width) - 1` (-1.585 at 1080p
+///   from 720p, -2.585 at 4K from 720p), `auto-soft` only the `log2` (the guide's bound
+///   where `auto` shimmers; FSR's and XeSS's own advice). Only to the samplers in
+///   descriptor heaps, at their making: a static sampler is part of a pipeline and is
+///   left as the game made it. Ours keeps this file's rule of anisotropic samplers with
+///   mips only, where another port biases every linear one. Off unless set. A sampler
+///   that has the title's own curve ([`UpscalerBias`]) gets nothing more from them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Sharpen {
     /// The least anisotropy (0: the game's).
     aniso: u32,
     /// Added to the game's bias (0: the game's).
     bias: f32,
-    /// `CMAC_MIP_BIAS=auto` or `auto-soft` (vodka's, 2026-12-11).
+    /// `CMAC_MIP_BIAS=auto` or `auto-soft`.
     auto: AutoBias,
 }
 
-/// The two words of `CMAC_MIP_BIAS` that follow the upscaler's render size (vodka `mip_bias.rs` `Mode`,
-/// 2026-12-11).
+/// The two words of `CMAC_MIP_BIAS` that follow the upscaler's render size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AutoBias {
     /// A number or nothing.
@@ -322,12 +300,11 @@ fn parse_auto(value: Option<&str>) -> AutoBias {
 }
 
 /// The upscaler's render width over its output width while DLSS or FSR upscales, as an `f32`'s bits (0:
-/// none). Set by `crate::dlss` (its frame reset and each dispatch), as vodka's `mip_bias::set_scale` is
-/// (2026-12-11).
+/// none).
 static RENDER_RATIO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Notes the render-to-output width ratio (`None`: no upscaler of the layer's) for `CMAC_MIP_BIAS=auto`
-/// (vodka `mip_bias::set_scale`, 2026-12-11).
+/// Notes the render-to-output width ratio (`None`: no upscaler of the layer's) for
+/// `CMAC_MIP_BIAS=auto`.
 pub(crate) fn set_render_ratio(ratio: Option<f32>) {
     let bits = ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(0, f32::to_bits);
     RENDER_RATIO.store(bits, std::sync::atomic::Ordering::Relaxed);
@@ -339,8 +316,7 @@ fn render_ratio() -> Option<f32> {
     (bits != 0).then(|| f32::from_bits(bits))
 }
 
-/// The offset `auto` adds at `ratio` (vodka `mip_bias::offset`): finite, at most 16 either way, 0 without
-/// a usable ratio (2026-12-11).
+/// The offset `auto` adds at `ratio`: finite, at most 16 either way, 0 without a usable ratio.
 fn auto_offset(auto: AutoBias, ratio: Option<f32>) -> f32 {
     let Some(log) = ratio.filter(|r| r.is_finite() && *r > 0.0).map(f32::log2) else { return 0.0 };
     let v = match auto {
@@ -351,9 +327,8 @@ fn auto_offset(auto: AutoBias, ratio: Option<f32>) -> f32 {
     if v.is_finite() { v.clamp(-16.0, 16.0) } else { 0.0 }
 }
 
-/// [`auto_offset`] for one sampler. `biased`: it already has the title's
-/// upscaler bias, which `auto` and `auto-soft` would add a second time. (vodka
-/// 951d032 `mip_bias::offset_beside`, 2026-12-22.)
+/// [`auto_offset`] for one sampler. `biased`: it already has the title's upscaler bias,
+/// which `auto` and `auto-soft` would add a second time.
 fn auto_beside(auto: AutoBias, ratio: Option<f32>, biased: bool) -> f32 {
     if biased { 0.0 } else { auto_offset(auto, ratio) }
 }
@@ -381,7 +356,6 @@ pub(crate) fn sharpen() -> Sharpen {
         let s = Sharpen {
             aniso: parse_aniso(std::env::var("CMAC_ANISO").ok().as_deref()),
             bias: parse_bias(mip_bias.as_deref()),
-            // (`auto` / `auto-soft`, vodka's; a word parses as no number, so `bias` stays 0: 2026-12-11.)
             auto: parse_auto(mip_bias.as_deref()),
         };
         tracing::info!(
@@ -396,13 +370,11 @@ pub(crate) fn sharpen() -> Sharpen {
 }
 
 impl Sharpen {
-    /// A static sampler's filter (a `D3D12_FILTER` value), anisotropy and bias
-    /// after the overrides; `mips`: it may sample more than one level. Only
-    /// samplers the game made anisotropic are sharpened, their filter kept.
-    /// The anisotropy of one with a single tap stays: a point sampler and a
-    /// linear one look the same here (`StaticSampler::from_words`), and a
-    /// point sampler must not get more. (vodka 951d032 `samplers::raised`,
-    /// 2026-12-22.)
+    /// A static sampler's filter (a `D3D12_FILTER` value), anisotropy and bias after the
+    /// overrides; `mips`: it may sample more than one level. Only samplers the game made
+    /// anisotropic are sharpened, their filter kept. The anisotropy of one with a single
+    /// tap stays: a point sampler and a linear one look the same here
+    /// (`StaticSampler::from_words`), and a point sampler must not get more.
     pub(crate) fn apply(self, filter: u32, anisotropy: u32, bias: f32, mips: bool) -> (u32, u32, f32) {
         let (filter, raised, bias) = self.sharpened(filter, anisotropy, bias, mips);
         (filter, if anisotropy > 1 { raised } else { anisotropy }, bias)
@@ -434,10 +406,9 @@ impl Sharpen {
         self.with_auto(d, render_ratio(), false)
     }
 
-    /// The console's sampler description ([`console_with`]) as the host is
-    /// given it: with the title's upscaler bias as asked ([`upscaler_bias`])
-    /// and the overrides ([`Self::desc`]), the two never added up (vodka
-    /// 951d032 `mip_bias::adjust_console`, 2026-12-22).
+    /// The console's sampler description ([`console_with`]) as the host is given it: with
+    /// the title's upscaler bias as asked ([`upscaler_bias`]) and the overrides
+    /// ([`Self::desc`]), the two never added up.
     pub(crate) fn console(self, words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         let mode = upscaler_bias();
         note_secondary(f32::from_bits(words[11]), f32::from_bits(words[12]), mode);
@@ -458,9 +429,8 @@ impl Sharpen {
     }
 
     /// [`Self::desc`] at `ratio`: the auto offset reaches the samplers [`Self::apply`] would bias (anisotropic,
-    /// not comparison, minimum or maximum, with mips) and is added after it (vodka `mip_bias::apply`, on
-    /// this file's rule; 2026-12-11). None of it where `d` already has the title's own (`biased`,
-    /// [`auto_beside`]).
+    /// not comparison, minimum or maximum, with mips) and is added after it. None of it where `d` already has
+    /// the title's own (`biased`, [`auto_beside`]).
     fn with_auto(self, mut d: D3D12_SAMPLER_DESC, ratio: Option<f32>, biased: bool) -> D3D12_SAMPLER_DESC {
         let (filter, anisotropy, mut bias) =
             self.sharpened(d.Filter.0 as u32, d.MaxAnisotropy, d.MipLODBias, d.MaxLOD > d.MinLOD);
@@ -481,8 +451,8 @@ mod tests {
 
     const MODES: [UpscalerBias; 3] = [UpscalerBias::Sharp, UpscalerBias::Soft, UpscalerBias::Off];
 
-    /// Sharp takes both words before the shared host policy, off keeps the
-    /// primary bias alone. (This and the next six are vodka's, 951d032.)
+    /// Sharp takes both words before the shared host policy, off keeps the primary bias
+    /// alone.
     #[test]
     fn combine_bias_words_before_host_policy() {
         let mut words = [0; 27];
@@ -656,9 +626,8 @@ mod tests {
         assert_eq!((more.Filter, more.MaxAnisotropy), (D3D12_FILTER_ANISOTROPIC, 2));
     }
 
-    /// vodka's `the_curve_is_not_added_to_the_titles_own_and_a_number_is`
-    /// (951d032), and further than it: a number is not added to the title's
-    /// own either, it takes its place.
+    /// `the_curve_is_not_added_to_the_titles_own_and_a_number_is`, and further than it: a
+    /// number is not added to the title's own either, it takes its place.
     #[test]
     fn no_other_bias_is_added_to_the_titles_upscaler_bias() {
         let ratio = Some(0.5);
@@ -692,8 +661,6 @@ mod tests {
         }
     }
 
-    /// vodka e4cf540 (#4160, from its `mip_bias.rs`): the filter says whether
-    /// a sampler compares, a comparison function it does not use says nothing.
     #[test]
     fn normal_filters_ignore_unused_comparison_functions() {
         let how = Sharpen::of(16, -0.5);
@@ -728,7 +695,6 @@ mod tests {
         }
         assert_eq!(both.apply(0x55, 2, 0.0, false), (0x55, 16, 0.0));
         assert_eq!(Sharpen::default().apply(0x55, 4, 0.5, true), (0x55, 4, 0.5));
-        // (vodka 951d032: a static sampler of one tap may be a point sampler.)
         assert_eq!(both.apply(0x55, 1, 0.0, true), (0x55, 1, -0.5));
         let far = Sharpen { aniso: 0, bias: -2.0, ..Sharpen::default() };
         assert_eq!(far.apply(0x55, 4, -15.5, true), (0x55, 4, D3D12_MIP_LOD_BIAS_MIN));
@@ -748,7 +714,6 @@ mod tests {
         for off in [None, Some(""), Some("0"), Some("NaN"), Some("x")] {
             assert_eq!(parse_bias(off), 0.0, "{off:?}");
         }
-        // (2026-12-11, vodka's words: no number, so no fixed bias.)
         assert_eq!(parse_auto(Some(" AUTO ")), AutoBias::Auto);
         assert_eq!(parse_auto(Some("auto-soft")), AutoBias::Soft);
         for off in [None, Some(""), Some("-0.5"), Some("autosoft")] {
@@ -757,8 +722,6 @@ mod tests {
         assert_eq!(parse_bias(Some("auto")), 0.0);
     }
 
-    /// From vodka `mip_bias.rs` `the_offsets_follow_the_guide`, on this file's rule of anisotropic samplers
-    /// with mips (2026-12-11).
     #[test]
     fn auto_bias_follows_the_render_size_and_reaches_anisotropic_heap_samplers_only() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-3;

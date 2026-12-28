@@ -1,5 +1,5 @@
-//! Lane r-finals (2026-12-22, design port-pieces S, P0, A0): verdicts on
-//! the small pieces of the comparison with larp-more-better v0.8.1.
+//! Lane r-finals (2026-12-22, design port-pieces S, P0, A0): verdicts on the small pieces
+//! of the comparison
 //!
 //! - `finals_take_mode` (536), from event 650: whether `MUD_FINALS` took
 //!   buffers the GPU writes or left them to the `MUD_HOME_GPU` claim

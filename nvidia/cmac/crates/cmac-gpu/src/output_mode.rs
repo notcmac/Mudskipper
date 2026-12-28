@@ -6,7 +6,6 @@ type Size = (u32, u32);
 static SELECTED: OnceLock<Size> = OnceLock::new();
 static MAX_IMPLICIT: OnceLock<Size> = OnceLock::new();
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098, Yahia Kemari): the frame-generation size warning names a size CMAC_RESOLUTION takes (2026-12-11, round 5 upstream sync).
 /// The output sizes the title's resolution setting offers (its choices,
 /// `CMAC_RESOLUTION`'s and the F10 row's), set once at launch by the
 /// settings: what a message may tell a player to pick.

@@ -133,11 +133,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::{KIND_SHIFT, MIP, PLACED, Record, View, view_at};
 use crate::object::This;
 
-// 2026-12-22, from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): `CMAC_PLACED_SRV_CACHE`,
-// `CMAC_ENTRY_BUSY_DIRECT`, `CMAC_STAGE_FAST`.
 mod savings;
 
-// 2026-12-22, from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later): `CMAC_STAGE_QUICK_META`.
+// 2026-12-22: `CMAC_STAGE_QUICK_META`.
 mod quickmeta;
 pub(crate) use quickmeta::{Looked, find_looked, look, take_looked};
 
@@ -169,15 +167,9 @@ const LOG: usize = 1 << 18;
 /// What the log kept before the port below.
 const LOG_BEFORE: usize = 4096;
 
-/// `CMAC_CHANGE_LOG_LONG` (on; `0` or `off`: the logs keep 4,096 changes and
-/// 16,384 ended views, as before). From larpcity/larp's open pull request by
-/// s3lverd (branch `perf/heap-pass-burst`, 5086b3d0, for its issue #3919;
-/// GPL-3.0-or-later), ported 2026-12-10: the two logs the heap pass reads
-/// ([`LOG`] here and `ENDED_LOG` in `crate::descriptor`) are long enough for
-/// a streaming burst, so the pass does not fall back to looking at every
-/// buffer slot of the heap (about 0.1 s, and 1.3 s in the report) in a frame
-/// that streams a lot (loading, aiming). Up to 10 MiB of memory when both
-/// are full. Not tied to a card maker.
+/// `CMAC_CHANGE_LOG_LONG` (on; `0` or `off`: the logs keep 4,096 changes and 16,384 ended
+/// views, as before). Up to 10 MiB of memory when both are full. Not tied to a card
+/// maker.
 pub(crate) fn long_logs() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_CHANGE_LOG_LONG", "the heap pass's change logs hold a streaming burst")
@@ -418,11 +410,6 @@ fn end_twin(heap: &Heap, slot: u32, view: &View) {
 /// the driver reads write-combined memory one uncached load at a time (in a
 /// city drive about a processor's worth of the list threads' time, in
 /// `CopyDescriptorsSimple`), from here it reads ordinary memory.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.7, its CPU shadow of the
-/// view heap (`ViewShadow` in `larp-gpu`'s `descriptor/host.rs`), here for the
-/// staging slots only: they are the only slots a bundle reads from here, and
-/// this module the only writer of them.
 struct Mirror {
     /// Held for its slots.
     _heap: ID3D12DescriptorHeap,
@@ -625,18 +612,12 @@ fn frame_filter() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_FRAME_FILTER", "a change passes over frame sets its range cannot meet")
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437: what memory a
-/// [`FrameSet`]'s views lie in, kept beside the set and read with no lock,
-/// so that a change ([`changed`]) passes over a set none of whose views it
-/// can meet without taking the set's lock and walking its views (it runs
-/// with the copies' table locked, and walked every view of every open set).
-/// A set's lowest start and highest end, and a bloom filter of 256 bits
-/// over the 64 KiB blocks its views lie in; a view of more than
-/// [`RangeFilter::BLOOM_MAX_BLOCKS`] blocks makes the set answer by its
-/// bounds alone. It only ever grows, and is written, sequentially
-/// consistent, before the view is among the set's: where [`FRAMED_FROM`]
-/// and [`FRAMED_TO`] are, and for the same reason. It may say a change
-/// meets a set that it does not, never the other way (2026-12-10).
+/// A set's lowest start and highest end, and a bloom filter of 256 bits over the 64 KiB
+/// blocks its views lie in; a view of more than [`RangeFilter::BLOOM_MAX_BLOCKS`] blocks
+/// makes the set answer by its bounds alone. It only ever grows, and is written,
+/// sequentially consistent, before the view is among the set's: where [`FRAMED_FROM`] and
+/// [`FRAMED_TO`] are, and for the same reason. It may say a change meets a set that it
+/// does not, never the other way (2026-12-10).
 struct RangeFilter {
     min: AtomicU64,
     max: AtomicU64,
@@ -743,9 +724,7 @@ unsafe impl Sync for FrameSet {}
 struct SetInner {
     slots: Vec<u32>,
     resources: Vec<ID3D12Resource>,
-    /// From vodka c446437: its views' ranges and slots (start, end, slot),
-    /// side by side, for a change to walk without following every view's
-    /// pointer ([`changed`]). As many as `framed`, in the same order.
+    /// As many as `framed`, in the same order.
     ranges: Vec<(u64, u64, u32)>,
     /// Its views, by their place in the set (what a record carries).
     framed: Vec<Arc<Framed>>,
@@ -796,8 +775,7 @@ impl FrameSet {
         if framed.range.1 > FRAMED_TO.load(SeqCst) {
             FRAMED_TO.fetch_max(framed.range.1, SeqCst);
         }
-        // The set's own filter, at the same point and for the same reason
-        // (vodka c446437).
+        // The set's own filter, at the same point and for the same reason.
         let range = framed.range;
         self.filter.record(range.0, range.1);
         let framed = Arc::new(framed);
@@ -1049,11 +1027,8 @@ impl Drop for Live {
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 
-/// The changes among [`SEQ`]'s that may be of a buffer's copy: what only
-/// keeps buffers' copies need not drop them for a texture's
-/// ([`buffer_seq`]). From vodka (skuza-oss/vodka, v0.9.0,
-/// crates/larp-gpu/src/descriptor/stage.rs, GPL-3.0-or-later) 8df4d24, after
-/// tequila (recompdev/tequila, GPL-3.0) 49973e7, 2026-12-22.
+/// The changes among [`SEQ`]'s that may be of a buffer's copy: what only keeps buffers'
+/// copies need not drop them for a texture's ([`buffer_seq`]).
 static BUFFER_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The host copy that answers for addresses in `[start, end)` may be
@@ -1150,11 +1125,6 @@ fn tell(start: u64, end: u64, buffer: bool) {
         return;
     }
     let Some(heap) = heap() else { return };
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437: the open sets
-    // are held in room on the stack (a list on the heap only past 16), a
-    // set whose filter says the change cannot meet it is passed over with
-    // no lock taken ([`RangeFilter`], `CMAC_FRAME_FILTER`), and the others'
-    // views are walked as ranges side by side (2026-12-10).
     let mut stack_sets: [Option<Arc<FrameSet>>; 16] = [const { None }; 16];
     let mut stack_len = 0usize;
     let mut spill: Vec<Arc<FrameSet>> = Vec::new();
@@ -1201,12 +1171,10 @@ fn tell(start: u64, end: u64, buffer: bool) {
 /// list named shows the same view until the list ends ([`Live`]), and
 /// nothing met it, so the list's word for it stands.
 ///
-/// 2026-12-22, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8b30b14.
-/// That holds only until a change: nothing can meet such a view afterwards
-/// (the set is no longer among [`OPEN_SETS`], the idle view is in no
-/// index), so a change of its memory then moves [`SEQ`] alone and this
-/// count stays. A list that hands such a word on to its next build asks
-/// [`quick`] again once [`seq`] has moved (`crate::draw`'s
+/// That holds only until a change: nothing can meet such a view afterwards (the set is no
+/// longer among [`OPEN_SETS`], the idle view is in no index), so a change of its memory
+/// then moves [`SEQ`] alone and this count stays. A list that hands such a word on to its
+/// next build asks [`quick`] again once [`seq`] has moved (`crate::draw`'s
 /// `carries_past_change`).
 static MOVED: AtomicU64 = AtomicU64::new(0);
 
@@ -1234,20 +1202,19 @@ pub(crate) fn buffer_seq() -> u64 {
     if isolate().0 { BUFFER_SEQ.load(SeqCst) } else { seq() }
 }
 
-/// [`buffer_seq`] for this tree's own per-list memo (`super::host`'s
-/// `find_in_list`, `CMAC_COPY_MEMO`), which vodka does not have: the same
-/// count, unless `CMAC_BUFFER_SEQ_ISOLATE=0` ([`seq`]). (On since 2026-12-22,
-/// the owner's word: everything on; not yet seen in the game.)
+/// [`buffer_seq`] for this tree's own per-list memo (`super::host`'s `find_in_list`,
+/// `CMAC_COPY_MEMO`), which another port does not have: the same count, unless
+/// `CMAC_BUFFER_SEQ_ISOLATE=0` ([`seq`]). (On since 2026-12-22, the owner's word:
+/// everything on; not yet seen in the game.)
 #[inline]
 pub(crate) fn list_memo_seq() -> u64 {
     if isolate().1 { buffer_seq() } else { seq() }
 }
 
-/// What a `CMAC_BUFFER_SEQ_ISOLATE` value asks: whether texture changes leave
-/// the kept buffer lookups vodka has ([`buffer_seq`]: not set, or anything
-/// but `0` and `off`), and whether they leave the per-list memo's too
-/// ([`list_memo_seq`]: the same, but for `lookups`, which asks for the first
-/// alone).
+/// What a `CMAC_BUFFER_SEQ_ISOLATE` value asks: whether texture changes leave the kept
+/// buffer lookups another port has ([`buffer_seq`]: not set, or anything but `0` and
+/// `off`), and whether they leave the per-list memo's too ([`list_memo_seq`]: the same,
+/// but for `lookups`, which asks for the first alone).
 fn isolate_asked(value: Option<&str>) -> (bool, bool) {
     match value.map(str::trim) {
         Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => (false, false),
@@ -1379,9 +1346,8 @@ pub(crate) struct Kept {
     /// outside buffers goes only when nothing holds either,
     /// `crate::shadow::let_go_idle`).
     resolved: Option<Resolved>,
-    /// The packed slab's slice its view names (`crate::directslab`): the
-    /// view may outlive its copy, or find another copy when looked up again
-    /// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5; 2026-12-20).
+    /// The packed slab's slice its view names (`crate::directslab`): the view may outlive
+    /// its copy, or find another copy when looked up again.
     _direct_lease: Option<Arc<crate::directslab::DirectLease>>,
     /// Of a texture view: what a use of it finds it to be
     /// (`super::host::TextureUse`), found at its making after `stamp` was
@@ -1481,10 +1447,9 @@ fn entry_made(i: u32) -> Option<&'static Entry> {
     TABLE.made(i)
 }
 
-/// From vodka (skuza-oss/vodka, v0.9.0, crates/larp-gpu/src/descriptor/stage.rs,
-/// GPL-3.0-or-later) d1bcdd2, its `prefetch_entry` (2026-12-22). The entry [`quick`] would
-/// load for record `r`, fetched towards the cache: no page is made, nothing is read and no
-/// view is followed. A record that carries a set's slot has no entry.
+/// The entry [`quick`] would load for record `r`, fetched towards the cache: no page is
+/// made, nothing is read and no view is followed. A record that carries a set's slot has
+/// no entry.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn prefetch_entry(r: &Record) {
@@ -3454,12 +3419,6 @@ mod tests {
         assert_eq!(all.len(), 8 * 32);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437, its three
-    /// tests of the filter: it never says a change misses a view it meets
-    /// (at the views' edges, for wide views, against a plain search over
-    /// random views, and with a view added while a change looks).
-    /// vodka v0.9.0 8df4d24 (its `buffer_seq_ignores_texture_changes_by_default`
-    /// and `buffer_seq_rollback_uses_shared_history`).
     #[test]
     fn texture_changes_leave_the_kept_buffer_lookups() {
         const NAME: &str = "descriptor::stage::tests::texture_changes_leave_the_kept_buffer_lookups";
@@ -3800,23 +3759,20 @@ mod tests {
         [pair(super::super::VIEW_TAG, i), pair(generation, a), pair(b, c), pair(d, e)]
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8b30b14, its helper of
-    /// the same name (2026-12-22). The record of entry `i` of the table at
-    /// generation 1, which answers with slot `index` until a change meets
-    /// `range` ([`quick`], [`changed`]). No device is needed. Each caller
-    /// takes an entry and a range no other test uses: the table is the
-    /// process's.
+    /// The record of entry `i` of the table at generation 1, which answers with slot
+    /// `index` until a change meets `range` ([`quick`], [`changed`]). No device is
+    /// needed. Each caller takes an entry and a range no other test uses: the table is
+    /// the process's.
     pub(crate) fn indexed_test_record(i: u32, index: u32, range: (u64, u64)) -> [u64; 4] {
         put_entry(&TABLE, &RANGED, i, 0, 1 << 32 | u64::from(index), Some(range));
         record_bytes(i, 1, [0; 5])
     }
 
-    /// From vodka 8b30b14, its helper of the same name (2026-12-22). A set
-    /// with one slot whose view lies at `range`, and the record that carries
-    /// that slot. No device is needed: with none no slot has an owner, so
-    /// [`quick`] gives nothing for the record before the set ends as after.
-    /// Dropping the set ends it by [`FrameSet`]'s own drop. (Never where a
-    /// staging region is: the slot is not the set's to give back.)
+    /// A set with one slot whose view lies at `range`, and the record that carries that
+    /// slot. No device is needed: with none no slot has an owner, so [`quick`] gives
+    /// nothing for the record before the set ends as after. Dropping the set ends it by
+    /// [`FrameSet`]'s own drop. (Never where a staging region is: the slot is not the
+    /// set's to give back.)
     pub(crate) fn framed_test_record(range: (u64, u64)) -> (Arc<FrameSet>, [u64; 4]) {
         assert!(heap().is_none());
         let set = FrameSet::new();
@@ -3831,12 +3787,11 @@ mod tests {
         (set, record_bytes(i, generation, carried_words(&record, &carried)))
     }
 
-    /// 2026-12-22. What `crate::draw`'s `carries_past_change` (vodka
-    /// 8b30b14) stands on: a set that ended is not among the sets a change
-    /// looks through, so a change of its views' memory afterwards is told
-    /// by [`seq`] alone; and [`quick`] gives no slot for its record. (No
-    /// device: this shows the set leaving the sets looked through, not an
-    /// owner cleared.)
+    /// 2026-12-22. What `crate::draw`'s `carries_past_change` stands on: a set that ended
+    /// is not among the sets a change looks through, so a change of its views' memory
+    /// afterwards is told by [`seq`] alone; and [`quick`] gives no slot for its record.
+    /// (No device: this shows the set leaving the sets looked through, not an owner
+    /// cleared.)
     #[test]
     fn a_change_does_not_look_through_a_set_that_ended() {
         let range = (0x12_3457_0000, 0x12_3457_0040);
@@ -3858,10 +3813,7 @@ mod tests {
         assert!(quick(&r).is_none());
     }
 
-    /// From vodka (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later) d1bcdd2, its
-    /// `prefetch_skips_missing_pages_and_out_of_range_indices` (2026-12-22): the hint makes
-    /// no page, takes an index past the table, and changes no entry. (The tables' last page
-    /// is this test's: no other test names an entry of it.)
+    /// (The tables' last page is this test's: no other test names an entry of it.)
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_prefetch_makes_no_page_and_changes_no_entry() {

@@ -1,7 +1,6 @@
-//! The frame clock's tests: vodka v0.9.0's (skuza-oss/vodka, e71f45a,
-//! GPL-3.0-or-later, its `crates/larp-gpu/src/frame.rs`) on this tree's clock,
-//! without its replay branch and its live-cap window, which this tree does not
-//! have (its cap is `super::cap`). Ported 2026-12-22.
+//! The frame clock's tests: the on this tree's clock, without its replay branch and its
+//! live-cap window, which this tree does not have (its cap is `super::cap`). Ported
+//! 2026-12-22.
 use super::*;
 
 const PACED: Pacing = Pacing { rebase: true, catch_up: false, adaptive: false };
@@ -157,8 +156,7 @@ fn only_successful_blocking_flips_sample_the_pacer() {
     }
 }
 
-/// Adapted from vodka #2566's live switch test. A disabled policy drops the
-/// history even when a caller still owns the previous flip.
+/// A disabled policy drops the history even when a caller still owns the previous flip.
 #[test]
 fn disabling_and_reenabling_starts_unheld() {
     let mut now = Instant::now();
@@ -407,8 +405,7 @@ fn polls_blocking_waits_and_overflow() {
     assert!(plan(ms(1), ms(1), 0, u64::MAX, ms(1), PACED).is_none());
 }
 
-/// `CMAC_FRAME_CATCH_UP` (vodka 0.8.1's LARP_FRAME_CATCH_UP, 218c354):
-/// only an explicit 1 lets a short poll take a passed tick.
+/// `CMAC_FRAME_CATCH_UP`: only an explicit 1 lets a short poll take a passed tick.
 #[test]
 fn missed_ticks_with_short_timeouts_require_explicit_opt_in() {
     for (value, enabled) in [
@@ -550,9 +547,8 @@ fn caps_stay_on_the_original_phase() {
     }
 }
 
-/// The title asks for the interval it has already (vodka v0.9.0, from its
-/// 25f7ef9): the clock goes on; another one starts it again, and with
-/// `CMAC_FRAME_CLOCK_KEEP=0` every request does.
+/// The title asks for the interval it has already: the clock goes on; another one starts
+/// it again, and with `CMAC_FRAME_CLOCK_KEEP=0` every request does.
 #[test]
 fn a_repeated_request_keeps_the_clock_and_its_controller() {
     let start = Instant::now() - Duration::from_secs(1);
@@ -587,8 +583,7 @@ fn a_repeated_request_keeps_the_clock_and_its_controller() {
     }
 }
 
-/// The deadline is absolute (vodka 0.8.1, 0e53bc9), and what blocked is
-/// measured.
+/// The deadline is absolute, and what blocked is measured.
 #[test]
 fn a_wait_ends_at_its_deadline_whatever_came_before_it() {
     let at = Instant::now();

@@ -2,13 +2,11 @@
 //! close button asks it, and is ended by force only where it does not close in
 //! time (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, commit cc6777b, a port
-//! of its #4409 by @DeerL1o, `launcher/src-tauri/src/platform/windows/
-//! launch.rs`, GPL-3.0-or-later): one WM_CLOSE to the game's window, a
-//! deadline that nothing extends, and the process ended at once where there is
-//! no window to ask. Ours besides: the wait costs nothing while the game runs
-//! (the process and an event are waited for, nothing is polled), the window is
-//! told how many seconds are left, and the run's output says how the stop went.
+//! The behaviour is another port's: one WM_CLOSE to the game's window, a deadline that
+//! nothing extends, and the process ended at once where there is no window to ask. Ours
+//! besides: the wait costs nothing while the game runs (the process and an event are
+//! waited for, nothing is polled), the window is told how many seconds are left, and the
+//! run's output says how the stop went.
 //!
 //! Before this the launcher had no Stop for a running game: its button said
 //! "Playing" and did nothing, and a Cancel in the moment the game was being
@@ -45,11 +43,9 @@ use anyhow::{Context, Result};
 use mudskipper_core::i18n;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 
-/// How long the game has to close by itself. The engine's own steps are
-/// bounded: a second for the title's suspend, three for a save still being
-/// written; the rest took under a tenth of a second in the owner's runs. Twice
-/// vodka's five seconds: a PC short of memory writes slowly, and what is lost
-/// by ending it early is a save.
+/// How long the game has to close by itself. The engine's own steps are bounded: a second
+/// for the title's suspend, three for a save still being written; the rest took under a
+/// tenth of a second in the owner's runs.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a game that is to be ended by force is left alone while it writes
 /// a save ([`saving_now`]), and how often that is looked at meanwhile.
@@ -471,8 +467,7 @@ fn rank(class: &str, text: &str, ex_style: u32, size: (i32, i32)) -> Option<Rank
     if let Some(rest) = text.strip_prefix(NAME) {
         return Some(if rest.starts_with(" |") { Rank::Shown } else { Rank::Named });
     }
-    // The engine's own rule for a window that could be a game's (cmac-gpu
-    // `window_candidate`, from vodka 0.8.0, #3996).
+    // The engine's own rule for a window that could be a game's.
     let mods = ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) != 0;
     (!mods && class != "#32770" && size.0 >= 320 && size.1 >= 200).then_some(Rank::Plausible)
 }
@@ -543,7 +538,6 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// (vodka's `stop_posts_once_and_waits_only_until_the_original_deadline`.)
     #[test]
     fn the_game_is_asked_once_and_the_deadline_stands() {
         let began = Instant::now();
@@ -570,7 +564,6 @@ mod tests {
         assert_eq!((stop.shown(over), stop.ended(over)), (Shown::Ending, Ended::Forced(Forced::Late)));
     }
 
-    /// (vodka's `no_window_or_failed_post_keeps_immediate_stop`.)
     #[test]
     fn without_a_window_to_ask_it_is_ended_at_once() {
         let mut stop = Stop::new(GRACE);
@@ -580,7 +573,6 @@ mod tests {
         assert_eq!(stop.next(now, true, || unreachable!()), Next::Wait(None));
     }
 
-    /// (vodka's `only_game_windows_are_closed`, by this engine's names.)
     #[test]
     fn the_window_the_game_is_shown_in_is_asked() {
         let big = (2560, 1440);
@@ -725,7 +717,6 @@ mod tests {
         std::fs::remove_dir_all(&data).unwrap();
     }
 
-    /// (vodka's `a_child_without_a_window_is_killed_at_once`.)
     #[test]
     fn a_real_process_without_a_window_is_ended_at_once() {
         let mut child = windowless();
@@ -740,7 +731,6 @@ mod tests {
         assert!(out.contains("no window to ask"), "{out}");
     }
 
-    /// (vodka's `a_child_that_ignores_the_close_is_killed_after_the_grace`.)
     /// The press comes from another thread while the game is waited for.
     #[test]
     fn a_real_process_that_does_not_close_is_ended_after_the_grace() {

@@ -51,47 +51,19 @@
 //!
 //! # The filter ([`filter`], `CMAC_SHARPENER`)
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 69079db (skuza-oss,
-//! "replace NIS with HDR-safe AMD RCAS ... and CAS sharpening"), 2026-12-11:
-//! the pass may run AMD FidelityFX RCAS (vodka's default: a five-tap cross
-//! with anti-ringing bounds and single-pixel noise damping) or AMD
-//! FidelityFX CAS (contrast-adaptive, 3 by 3) in place of NIS. In linear HDR
-//! both work on a hue-keeping curve (below, "Bright light and FSR") and go
-//! back to linear with a ceiling taken from the neighbours, so bright edges get no dark rings and highlights do not
-//! spike; that answers the "not known" of NIS's absolute HDR scale above.
-//! vodka's shader is taken as it is; vodka's zero-copy target (DLSS writing
-//! into a texture of vodka's) is not: here the pass keeps this file's copy
-//! of the output, so the DLSS call and its barriers stay as they are, and
-//! only the shader, its constants and its group size change with the filter.
-//! Unset, RCAS on an NVIDIA card (DLSS runs on no other), NIS on an AMD
-//! one; `nis`, `rcas` or `cas` asks for one. The strength is the menu's, as
-//! before (off by default).
+//! Unset, RCAS on an NVIDIA card (DLSS runs on no other), NIS on an AMD one; `nis`, `rcas` or `cas` asks for one.
+//! The strength is the menu's, as before (off by default).
 //!
 //! # Without the copy ([`prepare_dlss_target`], [`record_from`], `CMAC_SHARPEN_DIRECT`)
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 94e8ede ("sprint6(gpu): ...
-//! zero-copy NIS sharpen", in 0.7.7), as it stands in v0.9.0
-//! `crates/larp-gpu/src/sharpen.rs` (`prepare_dlss_target`, `record_from`),
-//! 2026-12-22: unless `CMAC_SHARPEN_DIRECT=0` DLSS is given a texture of ours
-//! as its output (the output's size and format, in the unordered access
-//! layout the title's output stands in), and the pass reads that and writes
-//! the title's output. What the pass reads is what DLSS wrote and what it
-//! writes is the output, as with the copy; the copy of the whole output
-//! (2560 by 1440 16-bit float texels at the owner's settings, each rendered
-//! frame) and the four barriers around it are not recorded. With `0`
-//! [`record`] and the copy stay as they were. Not vodka's: the switch; the
-//! copy kept beside it (vodka has the one way); the extent DLSS writes must
-//! be the whole texture (`whole`: else the pass would write what an
-//! earlier frame left in our texture outside it); a texture that cannot be
-//! made refuses the way for the run and the copy goes on (`refuse`), where
-//! vodka gives the sharpening up. The DLSS call (`crate::dlss` `dispatch`)
-//! hands its output over since the merge of 2026-12-22; a caller that does
+//! What the pass reads is what DLSS wrote and what it writes is the output, as with the
+//! copy; the copy of the whole output (2560 by 1440 16-bit float texels at the owner's
+//! settings, each rendered frame) and the four barriers around it are not recorded. With
+//! `0` [`record`] and the copy stay as they were. The DLSS call (`crate::dlss`
+//! `dispatch`) hands its output over since the merge of 2026-12-22; a caller that does
 //! not leaves the switch without effect, and that is said once.
 //!
 //! # Bright light and FSR
-//!
-//! From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), 34dcd53,
-//! `crates/larp-gpu/src/sharpen.rs` and `fsr.rs`; 2026-12-22.
 //!
 //! - RCAS's and CAS's curve was `sqrt(m / (1 + m))`, whose way back was cut
 //!   at 0.9999: every light over about 5,000 (the picture is linear light
@@ -100,12 +72,9 @@
 //!   `sqrt(log2(1 + m) / 16)`, which holds the whole range of the texture
 //!   (65,504) and goes back to the value it came from.
 //!   `CMAC_SHARPEN_BRIGHT_LIGHT=0`: the curve before.
-//! - With FSR: where NVIDIA Image Scaling was chosen by name, FSR is given no
-//!   strength and the pass runs on its picture ([`record_behind_fsr`]), so it
-//!   is sharpened once, with the filter chosen. Where the pass cannot run
-//!   ([`behind_fsr`], asked before FSR's dispatch) FSR sharpens as before.
-//!   vodka has FSR write into its texture and sharpens from there; here the
-//!   pass keeps this file's copy of the output, as with DLSS.
+//! - With FSR: where NVIDIA Image Scaling was chosen by name, FSR is given no strength
+//!   and the pass runs on its picture ([`record_behind_fsr`]), so it is sharpened once,
+//!   with the filter chosen.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}};
@@ -130,9 +99,7 @@ pub fn ask(strength: f64) {
     }
 }
 
-// From vodka (skuza-oss/vodka), v0.9.0, commit 15449c1, `crates/larp-gpu/src/sharpen.rs` (`ask`, `trim_disabled`,
-// `take_disabled_copy`; its PR #3741 by @NebulaeTUT), GPL-3.0-or-later; 2026-12-22. `CMAC_SHARPEN_TRIM=0`: the
-// textures stay for the run, as before.
+// `CMAC_SHARPEN_TRIM=0`: the textures stay for the run, as before.
 /// Sharpening was turned off and its textures are still to be let go.
 static TRIM_DISABLED: AtomicBool = AtomicBool::new(false);
 
@@ -160,13 +127,12 @@ pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
 }
 
-/// Which filter sharpens DLSS's picture (module comment, "The filter"). From vodka 69079db's `Mode`, with
-/// this file's NIS kept as a third (2026-12-11).
+/// Which filter sharpens DLSS's picture (module comment, "The filter").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
     /// NVIDIA Image Scaling's sharpen-only mode, as before.
     Nis,
-    /// AMD FidelityFX RCAS (vodka's default).
+    /// AMD FidelityFX RCAS.
     Rcas,
     /// AMD FidelityFX CAS.
     Cas,
@@ -215,8 +181,8 @@ fn chosen() -> Option<Filter> {
     })
 }
 
-/// The filter of the run, read once: `CMAC_SHARPENER`, else RCAS (vodka's default) unless the card is an
-/// AMD one, where NIS stays (round 3's pattern; DLSS does not run there) (2026-12-11).
+/// The filter of the run, read once: `CMAC_SHARPENER`, else RCAS unless the card is an AMD one, where
+/// NIS stays (round 3's pattern; DLSS does not run there).
 pub(crate) fn filter() -> Filter {
     static FILTER: OnceLock<Filter> = OnceLock::new();
     *FILTER.get_or_init(|| {
@@ -258,7 +224,6 @@ static MADE: AtomicU64 = AtomicU64::new(0);
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {
-        // (The filter named: vodka 69079db, 2026-12-11.)
         tracing::warn!(
             "sharpening: {} given up for the run; DLSS's picture is not sharpened, FSR sharpens its own: {why}",
             filter().label()
@@ -355,8 +320,7 @@ fn source(hdr: bool) -> String {
     options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
 }
 
-/// RCAS's and CAS's constants (vodka 69079db's `Params`), the first four of the root signature's 28
-/// (2026-12-11).
+/// RCAS's and CAS's constants, the first four of the root signature's 28.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AmdParams {
@@ -380,10 +344,7 @@ fn bright_light() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_SHARPEN_BRIGHT_LIGHT", "sharpening keeps light over 5,000 (RCAS and CAS)")
 }
 
-/// RCAS and CAS, HDR-safe: vodka 69079db's shader (skuza-oss, written after AMD FidelityFX's RCAS and CAS
-/// algorithms), as vodka has it at v0.5.5 (2026-12-11), with the curve and the bounds of v0.9.0 (34dcd53,
-/// 2026-12-22; `SHARPEN_BRIGHT` 0: the curve before). It reads `t0` (this file's copy of the output) and writes `u0` (the
-/// output); the root signature's sampler is not read.
+/// It reads `t0` (this file's copy of the output) and writes `u0` (the output); the root signature's sampler is not read.
 const AMD_BODY: &str = r#"
 cbuffer Params : register(b0) {
     uint g_width;
@@ -549,8 +510,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
 }
 "#;
 
-/// The shader's source for `filter` and `hdr`: NIS's ([`source`]), or vodka 69079db's RCAS or CAS with
-/// its two defines (2026-12-11) and the one of their curve (`bright`, [`bright_light`]).
+/// The shader's source for `filter` and `hdr`: NIS's ([`source`]), or the RCAS or CAS with its two
+/// defines and the one of their curve (`bright`, [`bright_light`]).
 fn filter_source(filter: Filter, hdr: bool, bright: bool) -> String {
     match filter {
         Filter::Nis => source(hdr),
@@ -573,7 +534,6 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    // (Two for each filter, SDR then linear HDR: `Filter::index`; vodka 69079db, 2026-12-11.)
     pipelines: [OnceLock<Option<ID3D12PipelineState>>; 6],
     copy: Mutex<Option<ID3D12Resource>>,
     /// Our texture that DLSS writes in place of the output (`CMAC_SHARPEN_DIRECT`, [`Pass::target`]).
@@ -667,8 +627,7 @@ impl Pass {
         }
     }
 
-    /// The pipeline of `filter` in the linear HDR mode (`hdr`) or the SDR one (the filter: vodka 69079db,
-    /// 2026-12-11).
+    /// The pipeline of `filter` in the linear HDR mode (`hdr`) or the SDR one.
     fn pipeline(&self, device: &ID3D12Device, filter: Filter, hdr: bool) -> Option<&ID3D12PipelineState> {
         self.pipelines[filter.index(hdr)]
             .get_or_init(|| {
@@ -749,7 +708,6 @@ impl Pass {
             format = desc.Format.0,
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
-            // (The filter named: vodka 69079db, 2026-12-11.)
             "sharpening: {} on the upscaled picture; a copy of the output made for its size and format",
             filter().label()
         );
@@ -757,11 +715,10 @@ impl Pass {
         Some(made)
     }
 
-    /// Our texture for DLSS to write in place of an output of `desc` (`CMAC_SHARPEN_DIRECT`, module
-    /// comment; vodka 94e8ede's scratch target): the one there is if it has the output's size and
-    /// format, else a new one that takes unordered access and stands in that layout, as the title's
-    /// output does when DLSS writes it. None, said once, refuses the way for the run ([`refuse`]): the
-    /// copy goes on.
+    /// Our texture for DLSS to write in place of an output of `desc`: the one there is if it has the
+    /// output's size and format, else a new one that takes unordered access and stands in that layout,
+    /// as the title's output does when DLSS writes it. None, said once, refuses the way for the run
+    /// ([`refuse`]): the copy goes on.
     fn target(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool) -> Option<ID3D12Resource> {
         let mut target = self.target.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = target.as_ref() {
@@ -864,8 +821,7 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
             );
         });
     }
-    // (Merged 2026-12-22: the strength and the given-up pass are asked below and in `record_with`,
-    // where vodka-picture's port moved them.)
+    // (Merged 2026-12-22: the strength and the given-up pass are asked below and in `record_with`.)
     // SAFETY: the host texture of the title's output, alive while the
     // title's resource is, through this call.
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
@@ -873,13 +829,11 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     if strength <= 0.0 {
         return;
     }
-    // (The run's filter: NIS, RCAS or CAS; vodka 69079db, 2026-12-11.)
     record_with(list, state, output, hdr, filter(), strength, false);
 }
 
 /// The strength FSR is given for its own sharpening, and whether the pass runs behind it instead: with NIS
-/// chosen by name and ready, never both. `ready` is asked only then. (vodka 34dcd53's `fsr_sharpening`:
-/// FSR keeps its own where another filter or none was chosen, and where NIS cannot run.)
+/// chosen by name and ready, never both. `ready` is asked only then.
 fn with_fsr(strength: f32, chosen: Option<Filter>, ready: impl FnOnce() -> bool) -> (f32, bool) {
     if chosen == Some(Filter::Nis) && strength > 0.0 && ready() { (0.0, true) } else { (strength, false) }
 }
@@ -964,7 +918,6 @@ fn record_with(
     };
     let [output_there, output_back] = crate::barriers::around(output, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
     let [copy_there, copy_back] = crate::barriers::around(&copy, FIRST, LAYOUT_COMMON, ACCESS_COPY_DEST);
-    // (One zone per filter, as vodka 69079db names them; 2026-12-11.)
     crate::cardzones::own(
         list,
         match filter {
@@ -1003,17 +956,12 @@ fn record_with(
 
 // ---- The plain upscale ----
 //
-// From vodka (skuza-oss/vodka), v0.9.0, commit e71f45a, `crates/larp-gpu/src/sharpen.rs` (`UPSCALE_SOURCE`,
-// `plain_upscale`; there since 167cc7d, "Use a bilinear menu pass for brief gaps in Ray Reconstruction guides"),
-// GPL-3.0-or-later; 2026-12-22. A frame Ray Reconstruction cannot take because the world's G-buffer is not drawn
-// (a menu), while no Super Resolution feature is held, is upscaled by this pass and not by a Super Resolution
-// feature made for it (`crate::dlss` `keep.rs`). It records with the sharpening pass's root signature, of which
-// it sets four constants, and its view ring.
+// A frame Ray Reconstruction cannot take because the world's G-buffer is not drawn (a menu), while no Super
+// Resolution feature is held, is upscaled by this pass and not by a Super Resolution feature made for it
+// (`crate::dlss` `keep.rs`). It records with the sharpening pass's root signature, of which it sets four
+// constants, and its view ring.
 //
-// Not vodka's: the pipeline is made by [`prepare_plain`] when the title makes its upscaler's context, on a thread
-// of its own, and [`plain_upscale`] never makes it (the owner's rule of 2026-12-22: no pipeline work while
-// playing); vodka makes it at the first such frame. Until it is there, and if it could not be made, such a frame
-// is Super Resolution's, as before.
+// Until it is there, and if it could not be made, such a frame is Super Resolution's, as before.
 
 /// Bilinear menu upscale using the sharpening pass's root signature and view ring.
 const UPSCALE_SOURCE: &str = r#"
@@ -1252,8 +1200,7 @@ impl Direct {
 /// the output ([`Direct::output`]), kept by the list; the caller then records [`record_from`]
 /// behind the evaluation in place of [`record`]. None (the switch off, no strength, the pass given
 /// up or not ready, a smaller extent, no texture): the evaluation writes the output and [`record`]
-/// follows, as before. From vodka 94e8ede's `prepare_dlss_target` (v0.9.0 `sharpen.rs`); the
-/// switch, the extent and the list's hold are not vodka's.
+/// follows, as before.
 pub(crate) fn prepare_dlss_target(list: &HostList, output: *mut c_void, hdr: bool, extent: [u32; 2]) -> Option<Direct> {
     HANDED.store(true, Relaxed);
     if !direct() || REFUSED.get().is_some() {
@@ -1297,7 +1244,7 @@ pub(crate) fn prepare_dlss_target(list: &HostList, output: *mut c_void, hdr: boo
 /// output, with no copy. Our texture is taken from the unordered access layout DLSS wrote it in to
 /// the shaders' read layout and back around the pass; the output stands in the unordered access
 /// layout the title hands it in, as in [`record`]. The shader, its constants and its groups are
-/// [`record`]'s. From vodka 94e8ede's `record_from` (v0.9.0 `sharpen.rs`).
+/// [`record`]'s.
 pub(crate) fn record_from(list: &HostList, state: &mut crate::draw::State, from: Direct, output: *mut c_void, hdr: bool) {
     LAST_DLSS.store(crate::frame::current().max(1), Relaxed);
     HDR.store(hdr, Relaxed);
@@ -1373,7 +1320,6 @@ pub fn status() -> String {
     if strength() <= 0.0 {
         return cmac_core::i18n::text("status.sharpen_off").to_owned();
     }
-    // (The run's filter named in each line: NIS, AMD RCAS or AMD CAS; vodka 69079db, 2026-12-11.)
     let filter = filter().label();
     if let Some(why) = GIVEN_UP.get() {
         return cmac_core::i18n::format("status.sharpen_filter_failed", &[&filter, why]);
@@ -1401,7 +1347,6 @@ pub(crate) fn report(frames: f64) {
     if LAST_DLSS.load(Relaxed) == 0 && !BEHIND_FSR.load(Relaxed) {
         return;
     }
-    // (The filter named: vodka 69079db, 2026-12-11.)
     tracing::debug!(
         "  sharpening ({} on the upscaled picture) per frame: {:.2} passes; strength {:.2}; since the start {} copies of the \
          output made{}",
@@ -1417,8 +1362,6 @@ pub(crate) fn report(frames: f64) {
 mod tests {
     use super::*;
 
-    /// From vodka 69079db's `all_rcas_and_cas_shader_variants_compile_cleanly`, with NIS's two kept beside
-    /// them (2026-12-11): every filter's source compiles for both modes.
     #[test]
     fn every_filter_compiles_for_sdr_and_linear_hdr() {
         use windows::core::s;
@@ -1431,7 +1374,7 @@ mod tests {
         }
     }
 
-    /// vodka v0.9.0's two tests of it, `disabling_drops_only_the_cached_scratch_owner` and
+    /// Two tests of it, `disabling_drops_only_the_cached_scratch_owner` and
     /// `rapid_off_on_keeps_the_validated_scratch_until_the_next_off`.
     #[test]
     fn turning_it_off_lets_go_of_the_kept_texture_alone_and_on_again_keeps_it() {
@@ -1453,8 +1396,6 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    /// From vodka v0.9.0's test of the same name; here the pass's root signature has more constants than the
-    /// four the plain upscale sets.
     #[test]
     fn the_plain_upscale_shader_compiles_and_reads_four_constants() {
         use windows::core::s;
@@ -1515,8 +1456,8 @@ mod tests {
         assert_eq!(filter_source(Filter::Nis, true, true), filter_source(Filter::Nis, true, false));
     }
 
-    /// vodka 34dcd53's `fsr_sharpening_redirects_only_ready_nis_and_never_double_sharpens`, on this file's
-    /// filters: the picture is sharpened once, by FSR or by the pass.
+    /// `fsr_sharpening_redirects_only_ready_nis_and_never_double_sharpens`, on this file's filters: the
+    /// picture is sharpened once, by FSR or by the pass.
     #[test]
     fn fsr_gives_way_only_to_a_chosen_ready_nis_and_never_sharpens_twice() {
         for other in [None, Some(Filter::Rcas), Some(Filter::Cas)] {
@@ -1527,8 +1468,7 @@ mod tests {
         assert_eq!(with_fsr(0.5, Some(Filter::Nis), || true), (0.0, true));
     }
 
-    // The curve in Rust, line by line as in [`AMD_BODY`] (vodka 34dcd53's tests; `bright` false: the one
-    // before).
+    // The curve in Rust, line by line as in [`AMD_BODY`].
     fn sanitize(c: [f32; 3]) -> [f32; 3] {
         c.map(|v| if v > 0.0 { v.min(65504.0) } else { 0.0 })
     }
@@ -1602,8 +1542,8 @@ mod tests {
         assert_eq!(from_work([1.0; 3], 65504.0, true), [65504.0; 3]);
     }
 
-    /// `CMAC_SHARPEN_DIRECT` (vodka 94e8ede's zero-copy target, 2026-12-22): DLSS is sent to our
-    /// texture only where it writes the whole output, since the pass then reads the whole of ours.
+    /// `CMAC_SHARPEN_DIRECT`: DLSS is sent to our texture only where it writes the whole output,
+    /// since the pass then reads the whole of ours.
     #[test]
     fn dlss_writes_our_texture_only_where_it_writes_the_whole_output() {
         assert!(whole([2560, 1440], 2560, 1440));

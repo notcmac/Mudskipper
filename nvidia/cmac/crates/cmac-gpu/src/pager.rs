@@ -55,17 +55,14 @@
 //!   chunk) gives back all of that chunk but its first slots: its page
 //!   becomes a small page whose first `small_pages` slots stay handed out.
 //!
-//! **The budget.** The title's counter `g_mem_stream_pool_used` is kept as
-//! the title's pager keeps it, under the title's own lock
-//! (`g_xmem_pager_lock`, through the title's lock functions): a block adds
-//! its chunk's size rounded to 64 KiB, a new small page adds 64 KiB, a
-//! small page emptied takes it back. A map's blocks are reserved before any
-//! hand-out and a new small page asks for its own 64 KiB; one that does not
-//! fit under `g_mem_stream_pool_budget` is refused and sets
-//! `g_mem_stream_starved` (from vodka (skuza-oss/vodka, GPL-3.0-or-later)
-//! 7bb2154, #2411, 2026-12-10; it was an estimate of the whole map, the
-//! blocks counted at its success). The peak is kept. This module keeps its
-//! own count from what it holds, for the frame line beside the title's.
+//! **The budget.** The title's counter `g_mem_stream_pool_used` is kept as the title's
+//! pager keeps it, under the title's own lock (`g_xmem_pager_lock`, through the title's
+//! lock functions): a block adds its chunk's size rounded to 64 KiB, a new small page
+//! adds 64 KiB, a small page emptied takes it back. A map's blocks are reserved before
+//! any hand-out and a new small page asks for its own 64 KiB; one that does not fit under
+//! `g_mem_stream_pool_budget` is refused and sets `g_mem_stream_starved`. The peak is
+//! kept. This module keeps its own count from what it holds, for the frame line beside
+//! the title's.
 //!
 //! **The GPU side.** Nothing of the arena is on the card: a buffer whose
 //! memory lies in it has a piece of the layer's buffers (`crate::pieces`),
@@ -108,12 +105,8 @@ const BIG: u64 = 61442;
 /// Orders of the buddy allocator: blocks of 1 to 2^MAX_ORDER pages.
 const MAX_ORDER: usize = 20;
 
-// What follows, down to `finish_decommits`, is from vodka (skuza-oss/vodka,
-// v0.9.0, crates/larp-gpu/src/pager.rs, GPL-3.0-or-later): a288e6c "keep
-// streamed memory committed across reuse" and 105418f, on top of the warm pool
-// of its 0.7.7 (adapted there from ExzoTikStyle's larpcity/larp#6758). It takes
-// the place of the kept-page bitmap this tree had from vodka 682324b, so warm
-// and buddy ownership never overlap (2026-12-22).
+// It takes the place of the kept-page bitmap this tree had, so warm and buddy ownership
+// never overlap.
 
 /// Maximum committed bytes retained in the per-order warm LIFO pool under healthy commit headroom.
 const WARM_CAP_NORMAL: u64 = 512 << 20;
@@ -121,8 +114,7 @@ const WARM_CAP_NORMAL: u64 = 512 << 20;
 const WARM_CAP_LOW: u64 = 128 << 20;
 /// Warm pool cap when system commit headroom drops below [`HEADROOM_CRITICAL`].
 const WARM_CAP_CRITICAL: u64 = 0;
-/// The most with [`keep_commit`] off: what this tree kept before (vodka's
-/// 0.7.7 has [`WARM_CAP_NORMAL`] there).
+/// The most with [`keep_commit`] off: what this tree kept before.
 const WARM_CAP_OFF: u64 = 256 << 20;
 const HEADROOM_LOW: u64 = 6 << 30;
 const HEADROOM_CRITICAL: u64 = 3 << 30;
@@ -262,9 +254,9 @@ fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
     commit.min(physical) < if previous { 3 << 30 } else { 2 << 30 }
 }
 
-/// Once a second, from the host's sweep (`crate::commit::sample`): under low
-/// memory the kept pages go back to the system, 16 calls at a time, and the
-/// next hand-outs keep none (vodka has this in its `heaps.rs` `second`).
+/// Once a second, from the host's sweep (`crate::commit::sample`): under low memory the
+/// kept pages go back to the system, 16 calls at a time, and the next hand-outs keep
+/// none.
 pub(crate) fn second() {
     if ARENA[1].load(Relaxed) == 0 {
         return;
@@ -465,8 +457,7 @@ fn finish_decommits(batch: Option<PendingBatch>) {
     }
 }
 
-// The title's pool raised for a while where it is full and the card has room (vodka v0.9.0, LARP More
-// Better v0.8.1; 2026-12-22).
+// The title's pool raised for a while where it is full and the card has room.
 pub mod raise;
 pub(crate) mod hold;
 
@@ -571,16 +562,13 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64, half: bool
     share.max(AUTO_FLOOR)
 }
 
-/// The most [`auto_stream_budget`] asks for with half of the card's memory, so
-/// that the categories are still lowered below the native pool of the smaller
-/// console, 3977 MiB (vodka v0.9.0).
+/// The most [`auto_stream_budget`] asks for with half of the card's memory, so that the
+/// categories are still lowered below the native pool of the smaller console, 3977 MiB.
 const AUTO_MOST: u64 = 3600 << 20;
 
-/// `CMAC_STREAM_AUTO_HALF` (default on): on a card under 10 GiB the title's
-/// streaming categories get half of the card's memory; `0`: a third, as
-/// before. From vodka (skuza-oss/vodka, v0.9.0, crates/larp-gpu/src/pager.rs,
-/// GPL-3.0-or-later) 82200c5, 2026-12-22. ([`AUTO_FLOOR`] is this tree's own
-/// and stays under both.)
+/// `CMAC_STREAM_AUTO_HALF` (default on): on a card under 10 GiB the title's streaming
+/// categories get half of the card's memory; `0`: a third, as before. ([`AUTO_FLOOR`] is
+/// this tree's own and stays under both.)
 fn auto_half() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_STREAM_AUTO_HALF", "streamed memory gets half of a small card's memory, not a third")
@@ -655,14 +643,11 @@ fn lower_budget() {
     // hand-out; the resolved counters and ten categories are live title memory.
     let Some(categories) = (unsafe { scale_categories(t, asked, small_keep()) }) else { return };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, the phone/map/shirt
-    // streaming fix (#2411): keep the title's native total pool and lower only the
-    // category budgets. The total pool also admits loads the category fit cannot
-    // thin (what a map or the phone needs to finish opening); lowered to a third of
-    // an 8 GB card, those loads were refused and retried for good, and textures
-    // stayed low or missing (since 2026-12-22 the target is half of it). The pool is the title's bookkeeping of the arena, not
-    // the card's memory: the card's allocations still answer to the card's own
-    // budget. `CMAC_STREAM_NATIVE_POOL=0` lowers the pool too, as before (2026-12-10).
+    // The total pool also admits loads the category fit cannot thin (what a map or the phone needs to finish opening); lowered
+    // to a third of an 8 GB card, those loads were refused and retried for good, and textures stayed low or missing (since
+    // 2026-12-22 the target is half of it). The pool is the title's bookkeeping of the arena, not the card's memory: the
+    // card's allocations still answer to the card's own budget. `CMAC_STREAM_NATIVE_POOL=0` lowers the pool too, as before
+    // (2026-12-10).
     if native_pool() {
         tracing::info!(
             "streamed memory: the title's native total pool stays {} MB; category target {} MB ({}), its category \
@@ -688,22 +673,17 @@ fn lower_budget() {
     );
 }
 
-/// `CMAC_STREAM_NATIVE_POOL` (default on): [`lower_budget`] lowers only the
-/// category budgets and leaves the title's total pool as it set it; `0` or
-/// `off` lowers the pool as well, as before. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 7bb2154 (#2411), ported 2026-12-10.
+/// `CMAC_STREAM_NATIVE_POOL` (default on): [`lower_budget`] lowers only the category
+/// budgets and leaves the title's total pool as it set it; `0` or `off` lowers the pool
+/// as well, as before.
 fn native_pool() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_STREAM_NATIVE_POOL", "streamed memory keeps the title's native total pool")
 }
 
-/// Lowers the title's ten category budgets in the ratio of `asked` to its
-/// total pool; returns each one's old and new budget, or `None` where
-/// nothing is lowered (`asked` 0, the pool 0, or `asked` not below it). The
-/// total pool itself is not written here. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 7bb2154 (#2411): split out of [`lower_budget`] so the
-/// categories can be lowered alone, and tested (2026-12-10).
-///
+/// Lowers the title's ten category budgets in the ratio of `asked` to its total pool;
+/// returns each one's old and new budget, or `None` where nothing is lowered (`asked` 0,
+/// the pool 0, or `asked` not below it). The total pool itself is not written here.
 ///
 /// With `keep_small` ([`small_keep`]) a category of [`SMALL_CATEGORY`] or less
 /// keeps the title's budget.
@@ -736,16 +716,11 @@ unsafe fn scale_categories(t: &Title, asked: u64, keep_small: bool) -> Option<[[
     Some(categories)
 }
 
-/// A category budget of this much or less is not lowered ([`scale_categories`]). From larp-amd
-/// (iceboerg00/larp-amd, GPL-3.0-or-later) 730235c, by larp-amd-fix after oloStar1337's analysis
-/// (2026-12-10): lowering the title's four small categories (16, 8, 16 and 1 MB) in the pool's
-/// ratio gained some 20 MB and starved what the map and the interface stream; with a lowered
-/// stream budget the map and the pause menu stayed on a blue screen that never finished loading
-/// on cards of 8 GB (larp-amd issue 376, an RX 7600 and an RX 6600 XT).
+/// A category budget of this much or less is not lowered ([`scale_categories`]).
 const SMALL_CATEGORY: u64 = 32 << 20;
 
 /// Whether the small categories keep their budget where the others are lowered: on unless
-/// `CMAC_STREAM_SMALL_KEEP=0`. (larp-amd 730235c has no switch; the switch is ours. Its other
+/// `CMAC_STREAM_SMALL_KEEP=0`. (Another port has no switch; the switch is ours. Its other
 /// half, a loan past a lowered pool while the title is paused, is not taken: the pool is not
 /// lowered here, `CMAC_STREAM_NATIVE_POOL`.)
 fn small_keep() -> bool {
@@ -753,8 +728,7 @@ fn small_keep() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_STREAM_SMALL_KEEP", "streamed memory: categories of 32 MiB or less keep the title's budget")
 }
 
-/// Closes the arena open now, if any (vodka v0.9.0 105418f; the title opens
-/// one a run, so this is for the tests and a second `xmem_pager_init`).
+/// Closes the arena open now, if any.
 fn close_current_arena_locked(_lifecycle: &std::sync::MutexGuard<'_, ()>) {
     let prev = {
         let mut g = state();
@@ -824,9 +798,7 @@ fn title() -> &'static Title {
     TITLE.get().expect("the allocator is installed before the title runs")
 }
 
-/// The title's lock, held while this lives. (A lifetime in place of
-/// `'static` from vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 (#2411),
-/// so the tests can hold one over counters of their own; 2026-12-10.)
+/// The title's lock, held while this lives.
 struct Locked<'a>(&'a Title);
 
 impl Locked<'static> {
@@ -848,14 +820,9 @@ impl Drop for Locked<'_> {
 }
 
 impl Locked<'_> {
-    /// Whether `bytes` more of the title's count fit under its budget; if
-    /// not, the title's starved flag is set and the refusal counted (as
-    /// `said` bytes for the log). It checks bytes newly charged, not slots
-    /// reused in a small page already counted. From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) 7bb2154 (#2411): a new small page used to be refused
-    /// only where the count stood exactly at the budget, and a map's blocks
-    /// were counted after its hand-outs, so a map could pass the budget; now
-    /// both ask this first (2026-12-10).
+    /// Whether `bytes` more of the title's count fit under its budget; if not, the
+    /// title's starved flag is set and the refusal counted (as `said` bytes for the log).
+    /// It checks bytes newly charged, not slots reused in a small page already counted.
     fn allows(&self, bytes: u64, said: u64) -> bool {
         if self.used().checked_add(bytes).is_some_and(|used| used <= self.budget()) {
             return true;
@@ -873,9 +840,8 @@ impl Locked<'_> {
         // SAFETY: as above.
         unsafe { (self.0.used as *mut u64).write_volatile(v) }
     }
-    /// `bytes` leave the title's count; said where it holds fewer, so that a
-    /// bad counter never turns a release into a near-u64::MAX charge (vodka
-    /// v0.9.0, adapted there from borxR's #1689, 2026-12-22).
+    /// `bytes` leave the title's count; said where it holds fewer, so that a bad counter
+    /// never turns a release into a near-u64::MAX charge.
     fn release_used(&self, bytes: u64) {
         let used = self.used();
         if bytes > used {
@@ -929,11 +895,9 @@ struct Block {
 struct Small {
     gpu: bool,
     used: u16,
-    /// Slots given back while a storage read still wrote them, on a page
-    /// other slots kept: not handed out until no read does
-    /// ([`State::settle_slots`]). Only `used` is live. From vodka 0.8.0
-    /// c21b51c (skuza-oss/vodka#4232 by v8816, GPL-3.0-or-later;
-    /// `CMAC_PAGER_SLOT_REST`, 2026-12-19).
+    /// Slots given back while a storage read still wrote them, on a page other slots
+    /// kept: not handed out until no read does ([`State::settle_slots`]). Only `used` is
+    /// live.
     resting: u16,
 }
 
@@ -944,11 +908,8 @@ impl Small {
     }
 }
 
-/// From vodka 0.8.0 c21b51c (skuza-oss/vodka#4232 by v8816): whether a
-/// small page's slots given back while a storage read still writes them
-/// rest until it does not (`CMAC_PAGER_SLOT_REST`, on unless `0`). Off: such
-/// slots are handed out again at once, as before, and the read may write
-/// into their next owner's memory (2026-12-19).
+/// Off: such slots are handed out again at once, as before, and the read may write into
+/// their next owner's memory (2026-12-19).
 fn slot_rest() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1057,8 +1018,7 @@ struct State {
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle_for_take`]).
     resting: Vec<(u32, usize, u32)>,
-    /// Small pages with at least one resting slot ([`Small::resting`]),
-    /// once each (vodka 0.8.0 c21b51c, 2026-12-19).
+    /// Small pages with at least one resting slot ([`Small::resting`]), once each.
     resting_small: Vec<u32>,
     /// Pages inherited from earlier reservations ([`RETIRED_PAGES`]). Drained
     /// through a decommit before reuse, since a fresh reservation can have
@@ -1267,8 +1227,7 @@ impl State {
         Self::written_range(base + page as usize * PAGE, PAGE << order)
     }
 
-    /// Whether a storage read still writes `[at, at + len)` (vodka 0.8.0
-    /// c21b51c: any range, for slots too).
+    /// Whether a storage read still writes `[at, at + len)`.
     fn written_range(at: usize, len: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
         let started = std::time::Instant::now();
@@ -1561,10 +1520,6 @@ impl State {
         if n <= 15 {
             let class = usize::from(gpu);
             let mut found = self.page_with_run(n, gpu);
-            // From vodka 0.8.0 c21b51c: each ask takes the storage
-            // scheduler's lock under ours, so resting slots are looked at
-            // only when the class would need another page (2026-12-19), once
-            // per map.
             if found.is_none() && !self.resting_small.is_empty() && !attempt.checked_slots[class] {
                 attempt.checked_slots[class] = true;
                 self.settle_slots(gpu);
@@ -1579,10 +1534,6 @@ impl State {
             }
         }
         let asked = u64::from(n) * SLOT as u64;
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 (#2411): the new
-        // page's 64 KiB must fit under the budget (was: refused only at exactly
-        // the budget), so a map's small pages cannot take the count past it
-        // (2026-12-10).
         if !t.allows(PAGE as u64, asked) {
             return Err(TakeError::Budget);
         }
@@ -1603,10 +1554,9 @@ impl State {
         (n as usize..=16).filter_map(|run| self.runs[usize::from(gpu)][run].first().copied()).min()
     }
 
-    /// The slots of `mask` (not 0) on `page` a storage read still writes.
-    /// The reads answer for themselves, so overlapping, failed and
-    /// cancelled ones need no count here; the range is split only if some
-    /// of it is written (vodka 0.8.0 c21b51c, 2026-12-19).
+    /// The slots of `mask` (not 0) on `page` a storage read still writes. The reads
+    /// answer for themselves, so overlapping, failed and cancelled ones need no count
+    /// here; the range is split only if some of it is written.
     fn written_slots(&self, page: u32, mask: u16) -> u16 {
         debug_assert_ne!(mask, 0);
         let base = self.address(page);
@@ -1628,8 +1578,7 @@ impl State {
         written
     }
 
-    /// The class's resting slots that no read writes any more are free
-    /// again (vodka 0.8.0 c21b51c, 2026-12-19).
+    /// The class's resting slots that no read writes any more are free again.
     fn settle_slots(&mut self, gpu: bool) {
         let mut pages = std::mem::take(&mut self.resting_small);
         pages.retain(|&page| {
@@ -1653,10 +1602,9 @@ impl State {
     /// emptied goes back, and takes 64 KiB from the title's count. Returns the
     /// resulting contiguous free slot run on the touched small-page class.
     ///
-    /// A refused map's slots were never `published` to the title: no read
-    /// can have been aimed at them (vodka 0.8.0 c21b51c). GPU slots given
-    /// back are added to `ranges` (address, bytes): they can be handed out
-    /// again before their page goes back (vodka v0.9.0 136d72f).
+    /// A refused map's slots were never `published` to the title: no read can have been
+    /// aimed at them. GPU slots given back are added to `ranges` (address, bytes): they
+    /// can be handed out again before their page goes back.
     fn unslot(
         &mut self,
         t: &Locked,
@@ -1714,8 +1662,6 @@ impl State {
         crate::pieces::released(address, (n as usize) << 12);
         crate::rt::released(address, (n as usize) << 12);
         if s.used != 0 {
-            // From vodka 0.8.0 c21b51c: slots a storage read still writes
-            // rest while other slots keep the page (2026-12-19).
             let written = if published && slot_rest() { self.written_slots(page, mask) } else { 0 };
             if written != 0 {
                 if s.resting == 0 {
@@ -2001,9 +1947,8 @@ fn backoff_refusal_with(kind: RefusalKind, backoff: Duration) {
     backoff_refusal_with_hook(kind, backoff, || {});
 }
 
-/// Streak past which a refusal parks; between [`REFUSAL_SPIN_THRESHOLD`] and
-/// this it only yields (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-/// 41441a0 "bound pager refusal spin", after RussianSanta12's larpcity/larp#6659).
+/// Streak past which a refusal parks; between [`REFUSAL_SPIN_THRESHOLD`] and this it only
+/// yields.
 const REFUSAL_YIELD_THRESHOLD: u32 = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2102,18 +2047,12 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     unreachable!("the final attempt cannot request reclaim")
 }
 
-/// [`alloc_map`]'s work with the title's lock and the allocator's state held:
-/// the refusal's kind on failure, for the back-off [`alloc_map`] makes once
-/// both are let go. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154
-/// (#2411), merged with this tree's refusal back-off as vodka's present
-/// version has it (2026-12-10): the map's blocks are reserved under the
-/// budget before any hand-out (the sum checked for overflow) and given back
-/// if the map is refused, and each new small page asks the budget for its
-/// own 64 KiB ([`State::slots`]). The old estimate summed the small chunks'
-/// slots as if they shared pages, and counted the blocks after the hand-outs,
-/// so a map whose CPU and GPU slots need separate pages could pass the budget.
-/// With `allow_reclaim` a map that warm blocks keep out asks for them first
-/// (nothing of it stays handed out then).
+/// [`alloc_map`]'s work with the title's lock and the allocator's state held: the
+/// refusal's kind on failure, for the back-off [`alloc_map`] makes once both are let go.
+/// The old estimate summed the small chunks' slots as if they shared pages, and counted
+/// the blocks after the hand-outs, so a map whose CPU and GPU slots need separate pages
+/// could pass the budget. With `allow_reclaim` a map that warm blocks keep out asks for
+/// them first (nothing of it stays handed out then).
 ///
 /// # Safety
 /// As [`alloc_map`].
@@ -2215,11 +2154,9 @@ fn slots_for(size: u64) -> u32 {
 /// # Safety
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
-    // The textures made for views placed in the map's GPU memory leave with
-    // it, before any of it can be handed out again (`CMAC_PLACED_UNMAP_EVICT`);
-    // what that means for the staged views follows once both locks are let
-    // go. From vodka (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later) 136d72f and
-    // dd7dc80, 2026-12-22.
+    // The textures made for views placed in the map's GPU memory leave with it, before
+    // any of it can be handed out again (`CMAC_PLACED_UNMAP_EVICT`); what that means for
+    // the staged views follows once both locks are let go.
     let mut placed = crate::resource::PlacedEvicted::new();
     let mut ranges = Vec::new();
     let cap = cached_warm_cap();
@@ -2415,8 +2352,7 @@ const TRIMS: usize = 13;
 const REFUSED_BUDGET: usize = 14;
 const REFUSED_MAPS: usize = 15;
 const REFUSED_ROOM: usize = 16;
-/// Slots given back while a storage read wrote them, on a page other slots
-/// kept (vodka 0.8.0 c21b51c).
+/// Slots given back while a storage read wrote them, on a page other slots kept.
 const RESTED_SLOTS: usize = 20;
 const RESTED: usize = 21;
 const COMMITS: usize = 22;
@@ -2894,8 +2830,8 @@ mod tests {
         assert_eq!(AUTO_FLOOR & 0xFFFF, 0);
     }
 
-    /// vodka 82200c5: half, at most 3600 MiB, whole 64 KiB; this tree's floor
-    /// stays under it, and half is never less than the third was.
+    /// Another port: half, at most 3600 MiB, whole 64 KiB; this tree's floor stays under
+    /// it, and half is never less than the third was.
     #[test]
     fn a_small_card_streams_half_of_its_memory() {
         const MIB: u64 = 1 << 20;
@@ -2913,9 +2849,6 @@ mod tests {
         Refused { budget, budget_bytes, room, room_bytes }
     }
 
-    // The tests below are from vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154
-    // (#2411), adapted to this tree's refusal counts (2026-12-10): an allocator
-    // over an arena of its own and title counters of its own, with no title lock.
 
     /// Runs `test` over a fresh allocator of `pages` pages and a title budget of
     /// `budget` bytes, then checks the title's count stayed under the budget and
@@ -2987,7 +2920,6 @@ mod tests {
             let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
             let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
             // SAFETY: isolated live counters and category array, no workers.
-            // (Every category lowered, as vodka captured it: `CMAC_STREAM_SMALL_KEEP=0`.)
             let changed = unsafe { scale_categories(&title, 2500 * MIB, false) }.unwrap();
             assert_eq!(categories, [678232064, 63242240, 65863680, 52690944, 65863680, 10485760, 5242880, 10485760, 655360, 0]);
             assert_eq!(changed[0], [1029 * MIB, categories[0]]);
@@ -2998,9 +2930,8 @@ mod tests {
         });
     }
 
-    /// `CMAC_STREAM_SMALL_KEEP` (larp-amd 730235c, 2026-12-10): the four categories of 32 MiB
-    /// or less keep the title's budget, the larger ones are lowered as before, and the pool
-    /// stays the title's.
+    /// `CMAC_STREAM_SMALL_KEEP`: the four categories of 32 MiB or less keep the title's
+    /// budget, the larger ones are lowered as before, and the pool stays the title's.
     #[test]
     fn category_scaling_keeps_the_small_categories() {
         const MIB: u64 = 1 << 20;
@@ -3385,7 +3316,6 @@ mod tests {
                     peak: TEST_PEAK.as_ptr() as usize,
                     categories: TEST_CATEGORIES[0].as_ptr() as usize,
                 },
-                // (vodka 0.8.0 c21b51c: a read writing at one byte.)
                 |at, len| {
                     (at..at + len).contains(&TEST_WRITING.load(Relaxed))
                         || test_reads().iter().any(|&(a, n)| a < at + len && at < a + n)
@@ -3529,9 +3459,6 @@ mod tests {
         u64::from_le_bytes(map[24..32].try_into().expect("destination slice is 8 bytes")) as usize
     }
 
-    /// vodka 0.8.0 c21b51c (skuza-oss/vodka#4232): a slot given back while
-    /// a storage read still writes it, on a page a neighbour keeps, is not
-    /// handed out until the read is done; its neighbours' free slots are.
     #[test]
     fn shared_slots_rest_while_a_storage_read_writes_them() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());

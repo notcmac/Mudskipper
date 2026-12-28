@@ -17,9 +17,8 @@
 //! woke every kept thread (2 to 6 of them), and the wakes and the join cost
 //! the submitting thread more than the refreshes themselves.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/shadow/wide_small.rs`, with its prices, tests and default (on). Its prices
-//! are its own figures; what it is worth here was not measured. Ported 2026-12-22.
+//! Credits. Its prices are its own figures; what it is worth here was not measured. Ported
+//! 2026-12-22.
 
 /// The fan-out's price: under this much work (nanoseconds, all threads'
 /// sum) a call runs here. The submitting thread pays some microseconds a

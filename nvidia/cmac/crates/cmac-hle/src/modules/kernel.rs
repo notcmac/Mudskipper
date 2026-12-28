@@ -256,10 +256,7 @@ pub extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
     host::disable_thread_library_calls(module)
 }
 
-/// The lines of a message of the title's. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) v0.9.0 `crates/larp-hle/src/modules/kernel.rs`,
-/// 2026-12-22: each gets the title's name in the log, so a later line of a
-/// message cannot be read as one of ours.
+/// The lines of a message of the title's.
 fn title_log_lines(text: &str) -> impl Iterator<Item = &str> {
     text.trim_end().lines().flat_map(|line| line.split('\r'))
 }
@@ -290,11 +287,10 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 /// the code and the caller, then exits on the host.
 pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
-    // (Another thread's save still being written: vodka v0.9.0, 2026-12-22.)
     super::xgamesave::drain(false);
     super::gameinput::shutdown();
     crate::playtime::checkpoint();
-    // DLSS 5's session marker cleared: a clean end (vodka 0.7.7, 2026-12-19).
+    // DLSS 5's session marker cleared: a clean end.
     cmac_gpu::dlss::nr::clean_exit(code as u32);
     host::exit(code)
 }
@@ -531,13 +527,12 @@ const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 
 // The title's own text and subtitle language (`CMAC_GAME_LANGUAGE`, a locale tag such as `es-MX`, `zh-CN` or
-// `fr-FR`; unset, `auto`, `default` or `system`: Windows' own, as before). From vodka (skuza-oss/vodka,
-// GPL-3.0-or-later) 8c65543, its issue #231, building on its PR #137 by megumiss; ported 2026-12-11. The title
-// asks `GetUserDefaultLocaleName` at its start (then `LocaleNameToLCID`) and the package runtime's user locale
+// `fr-FR`; unset, `auto`, `default` or `system`: Windows' own, as before). The title asks
+// `GetUserDefaultLocaleName` at its start (then `LocaleNameToLCID`) and the package runtime's user locale
 // (`xpackage`); both answer the tag when it is set. Not the layer's own menu language (`CMAC_LANGUAGE`).
 
 /// A locale tag from `CMAC_GAME_LANGUAGE`, `_` read as `-`; none for empty, `auto`, `default`, `system` or a
-/// value that is not a tag (letters, digits, `-` and `_`, at most 32). From vodka 8c65543 (2026-12-11).
+/// value that is not a tag (letters, digits, `-` and `_`, at most 32).
 fn parse_game_language(raw: Option<&str>) -> Option<String> {
     let tag = raw?.trim();
     if tag.is_empty() || ["auto", "default", "system"].iter().any(|word| tag.eq_ignore_ascii_case(word)) {
@@ -551,7 +546,7 @@ fn parse_game_language(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// The title's language asked for with `CMAC_GAME_LANGUAGE`, if any (read once; vodka 8c65543, 2026-12-11).
+/// The title's language asked for with `CMAC_GAME_LANGUAGE`, if any.
 pub(crate) fn game_language_override() -> Option<&'static str> {
     static LANG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     LANG.get_or_init(|| {
@@ -565,7 +560,7 @@ pub(crate) fn game_language_override() -> Option<&'static str> {
 }
 
 /// Writes `locale` as NUL-terminated UTF-16 into `out[..cap]`: the code units written with the NUL, or 0 when
-/// it does not fit (vodka 8c65543, 2026-12-11).
+/// it does not fit.
 fn write_locale_wide(locale: &str, out: *mut u16, cap: i32) -> i32 {
     let wide: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
     if out.is_null() || cap <= 0 || (cap as usize) < wide.len() {
@@ -577,7 +572,7 @@ fn write_locale_wide(locale: &str, out: *mut u16, cap: i32) -> i32 {
 }
 
 /// `int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName)`: `CMAC_GAME_LANGUAGE`'s tag when it is
-/// set, else Windows' own answer (vodka 8c65543, 2026-12-11).
+/// set, else Windows' own answer.
 pub extern "system" fn GetUserDefaultLocaleName(out: *mut u16, cap: i32) -> i32 {
     if let Some(locale) = game_language_override() {
         let written = write_locale_wide(locale, out, cap);
@@ -596,7 +591,6 @@ pub(crate) fn module() -> HleModule {
             "kernel32.dll",
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
-            // (`GetUserDefaultLocaleName` from the API set too: vodka 8c65543, 2026-12-11.)
             "api-ms-win-core-localization-*",
             "api-ms-win-core-processthreads-*",
             "api-ms-win-core-debug-*",
@@ -608,7 +602,6 @@ pub(crate) fn module() -> HleModule {
             hle_export!(GetModuleHandleA),
             hle_export!(GetModuleFileNameW),
             hle_export!(GetModuleFileNameA),
-            // (`CMAC_GAME_LANGUAGE`, vodka 8c65543, 2026-12-11.)
             hle_export!(GetUserDefaultLocaleName),
             hle_export!(LoadLibraryExA),
             hle_export!(LoadLibraryExW),
@@ -777,12 +770,9 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    // (2026-12-11, main-tree merge of the round 3 upstream sync: upstream's
-    // `host_abort_line` import beside vodka's language helpers.)
     use super::{host_abort_line, wide_to_code_page};
     use super::{parse_game_language, title_log_lines, write_locale_wide};
 
-    // (Vodka v0.9.0's, 2026-12-22.)
     #[test]
     fn title_log_separates_loader_like_continuations() {
         let text = "title output\r\nFailed to load library\n  details\rnext\r\n";
@@ -792,7 +782,6 @@ mod tests {
         );
     }
 
-    // `CMAC_GAME_LANGUAGE`, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8c65543 (2026-12-11).
     #[test]
     fn game_language_override_accepts_locale_tags_and_ignores_auto_or_invalid() {
         assert_eq!(parse_game_language(None), None);

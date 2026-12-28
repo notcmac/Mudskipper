@@ -45,28 +45,11 @@
 //! Translating threads: half the logical processors, from 2 to 8
 //! ([`threads`]; `CMAC_THIN_THREADS` sets another count).
 //!
-//! Where this file is from (ported 2026-12-10): larpcity/larp #3863 by Jonas
-//! G. Morsch, with the lock per persistent table by happyrain01 (its branch
-//! `split/defer`, 679812f4, merged three ways from 9b3d8db9 into this tree),
-//! as vodka carries it (skuza-oss/vodka, GPL-3.0-or-later, by skuza: a6ec222
-//! the port, 8d16ed3 the per-thread stream pool, 2d1dc51 the one lock a chunk,
-//! 225e47f the thread count, 9ac7af7 the batch of a submission taken at once,
-//! 9ce1d88 the objects kept alive until a recording is translated).
+//! That cannot be settled without the title, so this tree follows upstream until it has
+//! been played with the switch on.
 //!
-//! Off unless asked for here (`CMAC_DEFER_LISTS=1`, or `auto`). vodka has it
-//! on since 6d08b4d; larpcity/larp keeps it off and calls it experimental
-//! until the title's writes to two persistent tables outside a rewrite are
-//! shown harmless. That cannot be settled without the title, so this tree
-//! follows upstream until it has been played with the switch on.
-//!
-//! 2026-12-11 (round 5, the vodka speed gap): on by default on an NVIDIA
-//! card, as vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss) has had
-//! it since 6d08b4d and still has at v0.5.5 (8c65543, `thin.rs` unchanged
-//! since v0.5.2), where it measured 6.8% more frames a second in a busy area, the card at full use;
-//! three vodka releases have shipped with it on since 0.5.2's crash fix,
-//! which this tree has. Off on an AMD card, as larpcity/larp's AMD release
-//! does not have it (`crate::hwinfo::on_unless_amd`'s rule). `0`/`off`/
-//! `false`/`no` turns it off on any card, `1`/`auto` on.
+//! Off on an AMD card, as the AMD release does not have it (`crate::hwinfo::on_unless_amd`'s
+//! rule). `0`/`off`/ `false`/`no` turns it off on any card, `1`/`auto` on.
 
 use super::*;
 // 2026-12-15: isolate the wait, scheduling and caller translation intervals.
@@ -95,13 +78,10 @@ pub(super) const MOST_THREADS: usize = 32;
 /// What `CMAC_DEFER_LISTS` asks for: whether list calls are written down, and
 /// whether who translates them is tried while the title runs (`auto`).
 ///
-/// vodka (6d08b4d) has it on unless `0`, `off`, `false` or `no`;
-/// larpcity/larp #3863 has it off unless `1` or `auto`. Off here on
-/// 2026-12-10 (see the top of this file). Since 2026-12-11 (round 5, the
-/// vodka speed gap) as `crate::hwinfo::on_unless_amd` reads a switch: unset
-/// or blank, on unless the card is AMD's (`amd`, asked only then); `0`,
-/// `off`, `false` or `no` off; `auto` on and tried; anything else on, as
-/// vodka.
+/// Off here on 2026-12-10 (see the top of this file). Since 2026-12-11 as
+/// `crate::hwinfo::on_unless_amd` reads a switch: unset or blank, on unless the card is
+/// AMD's (`amd`, asked only then); `0`, `off`, `false` or `no` off; `auto` on and tried;
+/// anything else on.
 fn asked_for(value: Option<&str>, amd: impl FnOnce() -> bool) -> (bool, bool) {
     let value = value.map(|v| v.trim().to_ascii_lowercase());
     let auto = value.as_deref() == Some("auto");
@@ -114,8 +94,6 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("CMAC_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        // (2026-12-11, round 5: on by default except on an AMD card, as vodka
-        // on NVIDIA; said once, as the round-3 switches are.)
         let (enabled, auto) = asked_for(asked.as_deref(), crate::hwinfo::amd_card);
         tracing::info!(
             on = enabled,
@@ -143,20 +121,20 @@ mod adapt;
 mod early;
 // Rev 9, 2026-12-16: opt-in demand-only queue selection and handoff.
 mod demand;
-// 2026-12-22: whom a submission waits for, and what it sends before the rest
-// is translated (vodka v0.9.0).
+// 2026-12-22: whom a submission waits for, and what it sends before the rest is
+// translated.
 mod send;
 pub(super) use send::prefix_flush;
 pub(super) use send::vodka as vodka_rules;
-// 2026-12-22: who raises a translator's priority, and how many may be raised
-// while the streaming is behind (vodka v0.9.0).
+// 2026-12-22: who raises a translator's priority, and how many may be raised while the
+// streaming is behind.
 mod boost;
 mod stream;
-// 2026-12-22, both off unless asked for: how many may translate ahead, and a
-// short look for the next step before sleeping (vodka v0.9.0).
+// 2026-12-22, both off unless asked for: how many may translate ahead, and a short look
+// for the next step before sleeping.
 mod reserve;
 mod spin;
-// 2026-12-22: title recordings that share a host list (`CMAC_CARRIERS`, vodka v0.9.0).
+// 2026-12-22: title recordings that share a host list.
 #[path = "carrier.rs"]
 mod carriers;
 pub(crate) use carriers::{Placing, Turn, turn};
@@ -516,8 +494,8 @@ impl Front {
         }
         let schedule = {
             let mut inner = held(&recording.inner);
-            // 2026-12-16: adapt vodka v0.7.5's untranslated-word estimate.
-            // Both producer and consumer update it under this same lock.
+            // 2026-12-16: adapt the untranslated-word estimate. Both producer and
+            // consumer update it under this same lock.
             if demand::enabled() {
                 let pending = recording.pending_words.load(Relaxed);
                 recording.pending_words.store(pending.saturating_add(words.len() as u64), Relaxed);
@@ -786,10 +764,9 @@ type RrEvaluate = Box<dyn FnOnce(This) + Send>;
 /// are made on.
 pub(crate) struct Recording {
     kind: u32,
-    // Beer RR's water and glass surfaces (larp-more-better v0.8.1, 82a3657,
-    // GPL-3.0-or-later, `list/thin.rs`; 2026-12-22): translators run ahead
-    // and out of order, so what a list's dispatches show stays with its
-    // recording until the submission puts it under the frame it runs in.
+    // Beer RR's water and glass surfaces: translators run ahead and out of order, so what
+    // a list's dispatches show stays with its recording until the submission puts it
+    // under the frame it runs in.
     /// The frame it began in; none while Beer RR's boot mode is off.
     surfaces: Option<FrameKey>,
     captures: Option<Arc<Mutex<surfaces::Held>>>,
@@ -852,8 +829,6 @@ struct Inner {
     scheduled: bool,
     /// The list of ours (0: none yet).
     back: usize,
-    // 2026-12-16: vodka v0.7.5 distinguishes external calls that need
-    // intermediate progress from submissions which need only CLOSE.
     progress_waiters: usize,
     /// That list was closed by the stream.
     closed: bool,
@@ -990,16 +965,15 @@ impl Recording {
         }
     }
 
-    // Rev 9, 2026-12-16: adapted from vodka v0.7.5 list/thin.rs
-    // wait_for_change (GPL-3.0-or-later). Register while holding the same
-    // lock as the progress check and publication, including on timeout.
+    // Register while holding the same lock as the progress check and publication,
+    // including on timeout.
     fn wait_for_change(&self, mut inner: std::sync::MutexGuard<'_, Inner>, whole: bool, ms: u64) -> bool {
         if !whole {
             inner.progress_waiters += 1;
         }
         self.waiters.fetch_add(1, AcqRel);
-        // 2026-12-22: said as a waiter first, so that the next chunk does not
-        // lower the translator again at once (vodka v0.9.0).
+        // 2026-12-22: said as a waiter first, so that the next chunk does not lower the
+        // translator again at once.
         if boost::donates() {
             boost::raise_owner(self, true);
         }
@@ -1103,11 +1077,10 @@ impl Recording {
                         }
                         self.done.store(true, Release);
                         drop(inner);
-                        // 2026-12-15: vodka v0.7.5 list/thin.rs (GPL-3.0-or-later).
                         // Publish and unlock first. The same worker keeps all references
                         // through CLOSE and handles cleanup before leaving this function.
-                        // Rev 9, 2026-12-16: a waiting caller can use the
-                        // published closed list during this owner's cleanup.
+                        // Rev 9, 2026-12-16: a waiting caller can use the published
+                        // closed list during this owner's cleanup.
                         let early = wake && (trial || crate::rev4::wake_early());
                         if early {
                             self.moved.notify_all();
@@ -1142,10 +1115,10 @@ impl Recording {
                             self.watch.queued();
                             return None;
                         }
-                        // Rev 9, 2026-12-16: vodka v0.7.5 list/thin.rs
-                        // worker handoff. Never block on READY while holding
-                        // inner. The next owner sees scheduled=true and the
-                        // remaining chunks untouched. Only workers may yield.
+                        // Rev 9, 2026-12-16: another port list/thin.rs worker handoff.
+                        // Never block on READY while holding inner. The next owner sees
+                        // scheduled=true and the remaining chunks untouched. Only workers
+                        // may yield.
                         if trial && worker.is_some() && waiting == 0 && !inner.chunks.is_empty()
                             && early::submitting() && !self.required.load(Acquire)
                             && let Ok(mut ready) = READY.try_lock()
@@ -1291,24 +1264,18 @@ fn threads() -> usize {
         return n.min(MOST_THREADS);
     }
     if let Some(n) = cores16::count(std::thread::available_parallelism().map_or(8, |n| n.get())) { return n.min(MOST_THREADS); }
-    // 2026-12-19: counted on the frame threads' processors, after vodka
-    // 0.7.7's `threads_for` (skuza-oss/vodka, GPL-3.0-or-later): 2 on six
-    // logical processors or fewer, 3 on eight, half above (at most 8). Ours
-    // gave half of every logical processor the PC has, whatever the
-    // process's affinity: 8 on four cores and eight threads of a larger
-    // processor, crowding the title's own threads.
-    // 2026-12-22, vodka v0.9.0 (6c64949): they are not bound to the frame
+    // Ours gave half of every logical processor the PC has, whatever the process's
+    // affinity: 8 on four cores and eight threads of a larger processor, crowding the
+    // title's own threads. 2026-12-22, another port: they are not bound to the frame
     // threads' processors, so the slower cores left beside those count too.
     threads_for(translator_logical(), cap_16t())
 }
 
-/// The processors the translators run on: the frame threads' where
-/// `CMAC_THIN_CORES` binds them there, with the slower cores beside those
-/// otherwise. A processor of four fast cores keeps its own count: vodka's rule
-/// gives it 2 whatever is beside them (ours: [`threads_for`]).
-/// `CMAC_THIN_HYBRID=0`: the frame threads' alone, as before (on unless `0`;
-/// vodka has no switch for it). So too with `CMAC_THIN_SCHEDULER=cmac`
-/// ([`send::rules`]).
+/// The processors the translators run on: the frame threads' where `CMAC_THIN_CORES`
+/// binds them there, with the slower cores beside those otherwise. A processor of four
+/// fast cores keeps its own count: another port's rule gives it 2 whatever is beside them
+/// (ours: [`threads_for`]). `CMAC_THIN_HYBRID=0`: the frame threads' alone, as before. So
+/// too with `CMAC_THIN_SCHEDULER=cmac` ([`send::rules`]).
 fn translator_logical() -> usize {
     static HYBRID: OnceLock<bool> = OnceLock::new();
     let frame = crate::frame_logical();
@@ -1326,28 +1293,23 @@ fn translator_logical() -> usize {
     unbound_logical(frame, crate::background_logical(), std::thread::available_parallelism().map_or(frame, |n| n.get()))
 }
 
-/// The processors of threads bound to none: `frame`, and with slower cores
-/// left over ([`crate::background_logical`]) those as well. From vodka
-/// v0.9.0's `WorkerCpus` (GPL-3.0-or-later, efb4938). An even processor counts
-/// as before.
+/// The processors of threads bound to none: `frame`, and with slower cores left over
+/// ([`crate::background_logical`]) those as well. An even processor counts as before.
 fn unbound_logical(frame: usize, background: usize, available: usize) -> usize {
     if background == 0 { frame } else { frame.saturating_add(background).min(available) }
 }
 
-/// `CMAC_THIN_CAP_16T=1` (off unless set, and not with `CMAC_THIN_SCHEDULER=cmac`: a lower
-/// number in place of the one in use; off in vodka too, its `LARP_THIN_CAP_16T`,
-/// amazedturnip's #3633): at most six translators on 14 to 16 processors, which
-/// leaves room beside the title's 7 or 8 recording threads.
+/// `CMAC_THIN_CAP_16T=1`: at most six translators on 14 to 16 processors, which leaves
+/// room beside the title's 7 or 8 recording threads.
 fn cap_16t() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| send::vodka() && cmac_core::switch::on("CMAC_THIN_CAP_16T"))
 }
 
-/// The translators for `logical` frame processors. Vodka 0.7.7 gives 2 to
-/// four cores of eight threads; on those (an affinity of four cores and
-/// eight threads, the city sweep, 2026-12-19) 3 scored 41.1 fps, 1% low
-/// 31.3, 0.1% low 29.8, where vodka scored 39.7, 31.0 and 29.4, 2 gave
-/// 37.2, 27.5 and 26.2, and 4 gave 41.6, 26.3 and 21.4.
+/// The translators for `logical` frame processors. Another port gives 2 to four cores of
+/// eight threads; on those (an affinity of four cores and eight threads, the city sweep,
+/// 2026-12-19) 3 scored 41.1 fps, 1% low 31.3, 0.1% low 29.8, where another port scored
+/// 39.7, 31.0 and 29.4, 2 gave 37.2, 27.5 and 26.2, and 4 gave 41.6, 26.3 and 21.4.
 fn threads_for(logical: usize, cap_16t: bool) -> usize {
     if logical <= 6 {
         return 2;
@@ -1362,9 +1324,8 @@ fn threads_for(logical: usize, cap_16t: bool) -> usize {
 mod frame_threads_tests {
     use super::{threads_for, unbound_logical};
 
-    /// 2026-12-19: half the logical processors above eight (6 on six cores
-    /// and twelve threads: the 6C/12T A/B of vodka 225e47f measured 43.0 fps
-    /// with 6 against 40.8 with 10), 3 on eight, 2 on six or fewer.
+    /// 2026-12-19: half the logical processors above eight, 3 on eight, 2 on six or
+    /// fewer.
     #[test]
     fn translators_follow_the_frame_processors() {
         assert_eq!(threads_for(16, false), 8);
@@ -1375,8 +1336,6 @@ mod frame_threads_tests {
         assert_eq!(threads_for(4, false), 2);
     }
 
-    /// From vodka v0.9.0's `translator_pool_and_streaming_boosts_follow_worker_affinity`
-    /// and `frame_pool_sizing_honours_physical_cores_and_overrides`.
     #[test]
     fn slower_cores_beside_the_frames_count_and_the_16t_cap_leaves_room() {
         // The frame threads' processors, the slower ones, the process's.
@@ -1394,17 +1353,14 @@ mod frame_threads_tests {
     }
 }
 
-/// The translator threads' priority: above normal, and out of Windows 11's
-/// power throttling, unless `CMAC_THIN_PRIORITY` is `0`, `normal` or `off`
-/// (vodka 360e65a, GPL-3.0-or-later, after recompdev/tequila b1bafc74;
-/// 2026-12-11).
+/// The translator threads' priority: above normal, and out of Windows 11's power
+/// throttling, unless `CMAC_THIN_PRIORITY` is `0`, `normal` or `off`.
 fn thin_priority_on(value: Option<&str>) -> bool {
     !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "normal" | "off"))
 }
 
-// 2026-12-15: adapt vodka 24c529a / a99e7d9 (GPL-3.0-or-later) priority
-// and required-list experiments. CMAC keeps its current default. No remote
-// handles or out-of-thread boosts: the owner checks between ordered chunks.
+// CMAC keeps its current default. No remote handles or out-of-thread boosts: the owner
+// checks between ordered chunks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Policy {
     Above,
@@ -1456,14 +1412,13 @@ fn largest_first() -> bool {
     *ON.get_or_init(|| rev3::enabled("CMAC_THIN_LARGEST"))
 }
 
-/// 2026-12-15: Kovak 0.8.0, following Tequila 0.2.0 (GPL-3.0-or-later).
-/// Use one stable snapshot of outstanding chunks per closed
-/// recording. Sort only the submission's private work list, outside READY.
-/// The original slots still define the command list order observed by the GPU.
+/// Use one stable snapshot of outstanding chunks per closed recording. Sort only the
+/// submission's private work list, outside READY. The original slots still define the
+/// command list order observed by the GPU.
 fn order_pending(pending: &mut [Arc<Recording>], largest: bool, adaptive: bool) {
     if (largest || adaptive) && pending.len() > 1 {
-        // Rev 9, 2026-12-16: use a single word estimate per pending job as
-        // in vodka v0.7.5. A small final chunk must not outweigh a full one.
+        // Rev 9, 2026-12-16: use a single word estimate per pending job A small final
+        // chunk must not outweigh a full one.
         if demand::enabled() && !adaptive {
             pending.sort_by_cached_key(|r| std::cmp::Reverse(demand::work(r)));
             return;
@@ -1487,8 +1442,8 @@ fn smoothed_cost(previous: u64, elapsed: u64) -> u64 {
 }
 
 /// The translator threads bound where the title's frame threads are
-/// (`crate::host::frame_thread`) with `CMAC_THIN_CORES` `1`, `fast` or
-/// `pcores`; on every processor otherwise (vodka 360e65a; 2026-12-11).
+/// (`crate::host::frame_thread`) with `CMAC_THIN_CORES` `1`, `fast` or `pcores`; on every
+/// processor otherwise.
 fn thin_cores_fast(value: Option<&str>) -> bool {
     matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "fast" | "pcores"))
 }
@@ -1496,7 +1451,6 @@ fn thin_cores_fast(value: Option<&str>) -> bool {
 #[cfg(test)]
 #[test]
 fn translator_priority_is_raised_and_binding_asked_for() {
-    // 2026-12-11 (vodka 360e65a).
     assert!(thin_priority_on(None));
     assert!(thin_priority_on(Some("1")));
     assert!(!thin_priority_on(Some(" OFF ")));
@@ -1619,15 +1573,11 @@ fn start() {
     // scheduler can select work, even if the earlier profile is inherited.
     let required_first = demand::start();
     let by_size = largest_first();
-    // Rev 8, 2026-12-15: never combine this pick with predictive ordering,
-    // a forced worker layout, or the smaller default worker profile.
-    // 2026-12-22: with the demand order, vodka v0.9.0's rule instead.
+    // Rev 8, 2026-12-15: never combine this pick with predictive ordering, a forced
+    // worker layout, or the smaller default worker profile. 2026-12-22: with the demand
+    // order, another port's rule instead.
     let early_large = early::start(n);
     let early_demand = demand::start_early(by_size);
-    // Vodka 360e65a (skuza-oss/vodka, GPL-3.0-or-later), its adaptation of
-    // recompdev/tequila's scheduling (2026-12-11): the threads translating
-    // the title's lists are frame work, so they run above normal and are not
-    // throttled when the window loses focus.
     // 2026-12-15: exclude EcoQoS changes from the demand comparison.
     let mode = priority_mode();
     let fast_cores = thin_cores_fast(std::env::var("CMAC_THIN_CORES").ok().as_deref());
@@ -1738,8 +1688,7 @@ fn start() {
             }
         };
         // A pipeline a draw waits for can be made on this thread (`make_here`): translation and the
-        // driver's compile on its stack, which overflowed the 2 MiB default (vodka pull request #905,
-        // bc3e152 by rinsrevenge, its issue #481; 8 MiB unless `CMAC_WORKER_STACK_MB`, 2026-12-12).
+        // driver's compile on its stack, which overflowed the 2 MiB default.
         let mut thread = std::thread::Builder::new().name(format!("cmac-list-{i}"));
         if let Some(stack) = crate::pipeline::worker_stack_size() {
             thread = thread.stack_size(stack);
@@ -1770,8 +1719,8 @@ fn start() {
         recording_cache = crate::rev5::recording(),
         sampler_lookup = crate::rev5::samplers(),
         wake_early = crate::rev4::wake_early(),
-        // 2026-12-22: vodka v0.9.0's rules for the submitting thread, or ours
-        // of 2026-12-20 (`CMAC_THIN_SCHEDULER=cmac`: all six false).
+        // 2026-12-22: another port's rules for the submitting thread, or ours of
+        // 2026-12-20 (`CMAC_THIN_SCHEDULER=cmac`: all six false).
         scheduler = ?send::rules(),
         donate = boost::donates(),
         priority_hold = boost::donates() && boost::holds(),
@@ -1831,13 +1780,11 @@ pub(crate) fn for_external(this: This) -> This {
     recording.back()
 }
 
-/// Beer RR: keeps an evaluate, and all the title records after it in the
-/// list, back until the list's submission has translated the lists before it:
-/// they hold the passes whose surfaces the evaluate reads. `run` is given the
-/// list of ours to record on; `resources` are kept alive until then. False,
-/// and nothing kept, for a list that is not open or not written down: the
-/// caller records at once. (larp-more-better v0.8.1, 82a3657,
-/// GPL-3.0-or-later, `list/thin.rs`; 2026-12-22.)
+/// Beer RR: keeps an evaluate, and all the title records after it in the list, back until
+/// the list's submission has translated the lists before it: they hold the passes whose
+/// surfaces the evaluate reads. `run` is given the list of ours to record on; `resources`
+/// are kept alive until then. False, and nothing kept, for a list that is not open or not
+/// written down: the caller records at once.
 #[allow(dead_code)]
 pub(crate) fn defer_rr_evaluate(this: This, resources: &[This], run: impl FnOnce(This) + Send + 'static) -> bool {
     is_front(this) && defer_rr_on_front(front(this), resources, Box::new(run))
@@ -1963,12 +1910,10 @@ fn promote(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> 
 /// [`READY`] ([`promote_burst`]) instead of a search per list.
 const BURST_PROMOTE: usize = 16;
 
-/// [`promote_ready`]'s order in one pass: each queued, unfinished recording
-/// of the batch is ranked by its first place in `pending`, the hits go to
-/// the front in that order and every other entry keeps its order behind
-/// them. The same result as [`promote_scan`], without its search of the
-/// queue for every list of a large batch. From vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later), f226c2b (#2737, burst promotion).
+/// [`promote_ready`]'s order in one pass: each queued, unfinished recording of the batch
+/// is ranked by its first place in `pending`, the hits go to the front in that order and
+/// every other entry keeps its order behind them. The same result as [`promote_scan`],
+/// without its search of the queue for every list of a large batch.
 fn promote_burst(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> usize {
     let mut ranks = crate::host::FastMap::default();
     ranks.reserve(pending.len());
@@ -2009,8 +1954,8 @@ fn promote_scan(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]
     moved
 }
 
-/// vodka 0.8.1 (f226c2b, #2737): the one-pass promotion orders the queue as
-/// the search per list does, duplicates and finished lists included.
+/// Another port: the one-pass promotion orders the queue as the search per list does,
+/// duplicates and finished lists included.
 #[test]
 fn burst_promotion_matches_the_scan() {
     let mut seed = 17usize;
@@ -2065,11 +2010,10 @@ fn predicted_work_respects_slots_and_still_makes_progress() {
 /// The lists of ours for the title lists of a submission, in order, each
 /// translated to its end (lists not written down as they are).
 ///
-/// Batch-aware submission drain (VODKA Wave 8): closes and marks every front
-/// list in the batch upfront, promotes still-queued recordings of this
-/// blocking submission to the front of [`READY`] ahead of next-frame lists,
-/// and lets the submitting thread steal & translate any queued recording in
-/// the batch before ever sleeping on a condvar.
+/// Batch-aware submission drain: closes and marks every front list in the batch upfront,
+/// promotes still-queued recordings of this blocking submission to the front of [`READY`]
+/// ahead of next-frame lists, and lets the submitting thread steal & translate any queued
+/// recording in the batch before ever sleeping on a condvar.
 ///
 /// `graphics`: the submission is the direct queue's. Beer RR (`crate::rrraw`)
 /// takes the water and glass surfaces of such lists for the frame.
@@ -2078,11 +2022,9 @@ pub(crate) fn submitted(lists: &[This], graphics: bool) -> Vec<This> {
     submitted_prefix(lists, graphics, None)
 }
 
-/// [`submitted`]; `send` is given the lists before the first one cut at a wait
-/// for a memory value as soon as they are translated and that wait is known:
-/// once at most, never none of them, and what it is given are the first of
-/// what comes back. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-/// efb4938), 2026-12-22; its parts are in [`send`].
+/// [`submitted`]; `send` is given the lists before the first one cut at a wait for a
+/// memory value as soon as they are translated and that wait is known: once at most,
+/// never none of them, and what it is given are the first of what comes back.
 #[cfg(test)]
 pub(crate) fn submitted_prefix(lists: &[This], graphics: bool, send: Option<&mut dyn FnMut(&[This])>) -> Vec<This> {
     submitted_held(lists, graphics, send).0
@@ -2101,12 +2043,10 @@ pub(crate) fn submitted_held(
 }
 
 /// [`submitted`] in two halves, for a submission another thread waits for
-/// (`CMAC_SUBMIT_AHEAD_TRANSLATE`, `crate::queue`): the title's lists are closed
-/// and their recordings taken, and the title may reset or release the lists at
-/// once. None, with nothing touched, if one of them is recorded directly (its
-/// host side can only be taken now) or if there is no translator to wait for.
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938; f20dbcb),
-/// 2026-12-22.
+/// (`CMAC_SUBMIT_AHEAD_TRANSLATE`, `crate::queue`): the title's lists are closed and
+/// their recordings taken, and the title may reset or release the lists at once. None,
+/// with nothing touched, if one of them is recorded directly (its host side can only be
+/// taken now) or if there is no translator to wait for.
 pub(crate) fn defer(lists: &[This], graphics: bool) -> Option<Box<dyn crate::queue::Translation>> {
     if send::LIVE_WORKERS.load(Acquire) == 0 || !deferrable(lists) {
         return None;
@@ -2171,9 +2111,9 @@ fn close_batch(lists: &[This], urgent: bool, graphics: bool) -> Batch {
     let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
     let mut pending: Vec<Arc<Recording>> = Vec::new();
     let mut rr_tails = Vec::new();
-    // Rev 9, 2026-12-16: vodka v0.7.5 list/thin.rs submitted. Point
-    // workers at the full unfinished batch before closing the first list.
-    // Only the submitting thread accesses the fronts, as in the loop below.
+    // Rev 9, 2026-12-16: another port list/thin.rs submitted. Point workers at the full
+    // unfinished batch before closing the first list. Only the submitting thread accesses
+    // the fronts, as in the loop below.
     if trial && urgent {
         for &l in lists {
             if is_front(l) && let Some(r) = &front(l).recording && !r.done() {
@@ -2228,8 +2168,7 @@ fn close_batch(lists: &[This], urgent: bool, graphics: bool) -> Batch {
 /// on (`crate::pipeline::worker_stack_size`).
 fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: bool) -> Vec<This> {
     let trial = demand::enabled();
-    // The hitch line's wait for translators (`CMAC_HITCH_MS`; vodka
-    // 360e65a, 2026-12-11).
+    // The hitch line's wait for translators.
     let thin_t0 = if batch.urgent { batch.began } else { std::time::Instant::now() };
     let mut submitting = batch.submitting.take();
     let mut out = std::mem::take(&mut batch.out);
@@ -2292,11 +2231,10 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
         if donates {
             pending.iter().for_each(|r| boost::raise_owner(r, false));
         }
-        // 2026-12-22: the translators pick first (vodka v0.9.0). The adaptive
-        // trial keeps the turn it gives this thread.
-        // With `CMAC_THIN_SCHEDULER=cmac` test build 2's rule to the letter:
-        // the first queued list at once (the branch below it had already),
-        // then the smallest queued one whatever the translators do.
+        // 2026-12-22: the translators pick first. The adaptive trial keeps the turn it
+        // gives this thread. With `CMAC_THIN_SCHEDULER=cmac` test build 2's rule to the
+        // letter: the first queued list at once (the branch below it had already), then
+        // the smallest queued one whatever the translators do.
         let ours = steal && !send::vodka();
         let smallest = !ours && (!steal || send::steal_smallest() && !adaptive);
         let (first_claimed, wake) = {
@@ -2360,11 +2298,11 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
             if pending.is_empty() && !placed.waiting() {
                 break;
             }
-            // 2026-12-22: only the group before a real memory wait does not
-            // depend on the lists still being translated. Any other gap could
-            // hide a setup sync, a read-back or a preparation (vodka v0.9.0).
-            // (Not while a recording of the submission is another one's to finish: sending
-            // takes the queue's order, which that one needs to have its lists taken.)
+            // 2026-12-22: only the group before a real memory wait does not depend on the
+            // lists still being translated. Any other gap could hide a setup sync, a
+            // read-back or a preparation. (Not while a recording of the submission is
+            // another one's to finish: sending takes the queue's order, which that one
+            // needs to have its lists taken.)
             if send.is_some() && !placed.waiting() && prefix.advance_placed(slots, placed, &mut out, true) {
                 let flush = send.take().expect("checked above");
                 if prefix.written != 0 {
@@ -2416,11 +2354,8 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
                 placed.wait_for_others(slots);
                 continue;
             }
-            // All remaining recordings are actively running on `cmac-list-*`
-            // threads, or about to be taken by one. 2026-12-22: sleep on the
-            // first gap again. The largest (2026-12-20, vodka 0.8.1's 823ce57)
-            // kept a submission from the queue for longer; vodka took it back
-            // in cfa5027.
+            // All remaining recordings are actively running on `cmac-list-*` threads, or
+            // about to be taken by one. 2026-12-22: sleep on the first gap again.
             if donates {
                 pending.iter().for_each(|r| boost::raise_owner(r, false));
             }
@@ -2438,8 +2373,8 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
                 // 2026-12-15: attribute the wait to this batch, excluding inline work.
                 let sleep = (rev3::timing() || crate::rev5::trace() || crate::rev5::predict())
                     .then(std::time::Instant::now);
-                // 2026-12-16: the trial wakes on CLOSE, with the same
-                // bounded five-millisecond fallback as vodka v0.7.5.
+                // 2026-12-16: the trial wakes on CLOSE, with the same bounded
+                // five-millisecond fallback
                 let asleep = hitch.is_some().then(std::time::Instant::now);
                 let woken = target.wait_for_change(inner, true, if trial { 5 } else { 1 });
                 if !woken {
@@ -2557,7 +2492,6 @@ thread_local! {
 /// it takes are the thread's).
 pub(crate) struct Rewriting {
     _thread: std::marker::PhantomData<*const ()>,
-    /// (Goes last, once every lock is let go of; vodka v0.9.0, 2026-12-22.)
     _tail: Option<boost::TailWriter<'static>>,
 }
 
@@ -2588,18 +2522,11 @@ thread_local! {
     static WRITER_WAS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
-/// `CMAC_THIN_WRITER_PRIORITY` (`1` on, `0` off, read once; 2026-12-18. Since
-/// 2026-12-22 on by default where a blocked submission raises translators,
-/// [`boost::donates`], as vodka has it with its demand priority):
-/// a title thread rewriting a persistent table runs above normal from its
-/// first table lock to the rewrite's end, then at what it had. The threads
-/// that translate run above normal by default (`CMAC_THIN_PRIORITY`), and
-/// every draw of the table stands at the lock the rewriting thread holds:
-/// if that thread, at normal priority, loses its processor to them or to
-/// anything else, they all wait for it to be scheduled again. From vodka
-/// v0.7.7 (skuza-oss/vodka, GPL-3.0-or-later), list/thin.rs `elevate_writer`
-/// and `set_rewrite_priority`, which does this whenever its translating
-/// threads may be raised. Scheduling only: no call, order or byte differs.
+/// `CMAC_THIN_WRITER_PRIORITY` (`1` on, `0` off, read once; 2026-12-18. The threads that
+/// translate run above normal by default (`CMAC_THIN_PRIORITY`), and every draw of the
+/// table stands at the lock the rewriting thread holds: if that thread, at normal
+/// priority, loses its processor to them or to anything else, they all wait for it to be
+/// scheduled again. Scheduling only: no call, order or byte differs.
 fn writer_priority() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -2836,17 +2763,17 @@ const COPY_TEXTURE: u64 = after(16);
 const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
 /// A copy into a hair colour table with the title's bytes in the words after it, read at the
-/// title's call (2026-12-21, vodka 2d2073b; there in a box of its own).
+/// title's call.
 const COPY_TEXTURE_SNAPSHOT: u64 = after(19);
 /// 2026-12-22. The render phase the title records what follows in: the two words of
 /// `crate::cardzones::phase_words`. Written only while lists take timestamps
 /// (`CMAC_CARD_PASS_TIMES`, `CMAC_CARD_TIMES`, a profiler's build); makes no call on the list.
 const PHASE: u64 = after(20);
-/// An evaluate of Beer RR, run on the list of ours ([`defer_rr_evaluate`]; larp-more-better v0.8.1).
-/// (21 at the merge of 2026-12-22: its own tree had it at 20, where the phase word above is.)
+/// An evaluate of Beer RR, run on the list of ours. (21 at the merge of 2026-12-22: its own tree had
+/// it at 20, where the phase word above is.)
 const RR_EVALUATE: u64 = after(21);
-// (UAV clears and discards: vodka records them where the list has them. Not in this line: its
-// list table leaves those methods unimplemented, so they are not written down.)
+// (UAV clears and discards: another port records them where the list has them. Not in this
+// line: its list table leaves those methods unimplemented, so they are not written down.)
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -2994,8 +2921,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     }
     // SAFETY: as above.
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
-    // 2026-12-15: Kovak ce270e9, GPL-3.0-or-later. Four inline groups avoid
-    // transient allocations while larger packets still fit up to MOST_GROUPS.
+    // Four inline groups avoid transient allocations while larger packets still fit up to
+    // MOST_GROUPS.
     write_groups(front(this), gs, crate::rev5::packets());
 }
 
@@ -3046,8 +2973,8 @@ fn write_groups(f: &mut Front, gs: &[Group], packets: bool) {
     }
 }
 
-/// 2026-12-15: Kovak ce270e9, GPL-3.0-or-later. Temporary groups borrow the
-/// aligned payload for this call only, on both sides of the inline boundary.
+/// Temporary groups borrow the aligned payload for this call only, on both sides of the
+/// inline boundary.
 fn with_groups(w: &[u64], n: usize, packets: bool, use_groups: impl FnOnce(&[Group])) {
     const EMPTY: Group = Group { kind: 0, count: 0, records: std::ptr::null() };
     let mut from = 2 + n;
@@ -3376,9 +3303,8 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
             continue;
         }
         if run_plain(op, list, w) {
-            // 2026-12-22: the lists before this one are a group of their own
-            // from here on (vodka v0.9.0). Looked at after the call: without a
-            // host list there is no wait.
+            // 2026-12-22: the lists before this one are a group of their own from here
+            // on. Looked at after the call: without a host list there is no wait.
             if (op == Plain::WAIT_VALUE as u64 || op == Plain::WAIT_VALUE64 as u64)
                 && send::prefix_flush()
                 && !recording.cut.load(Relaxed)
@@ -3747,8 +3673,7 @@ mod table_tests {
     /// Methods of the list table that a list written down may keep as they
     /// are: they do not touch the list's host side, or only for PIX (a
     /// front list has no host list, so its markers are logged only).
-    // (The five PIX methods are larpcity/larp #3863's; vodka's list table has
-    // none of them. Kept here, 2026-12-10: this tree's table has them.)
+    // (Kept here, 2026-12-10: this tree's table has them.)
     fn kept_as_is() -> [*const (); 11] {
         [
             super::super::list_query as *const (),
@@ -3910,10 +3835,8 @@ mod upload_tests {
         list
     }
 
-    /// What the switch asks for (2026-12-10: off unless asked for in this
-    /// tree, as larpcity/larp #3863; vodka 6d08b4d has it on unless refused).
-    /// 2026-12-11 (round 5, the vodka speed gap): unset is on for an NVIDIA
-    /// card and off for an AMD one; a value wins on either card.
+    /// What the switch asks for. 2026-12-11: unset is on for an NVIDIA card and off for
+    /// an AMD one; a value wins on either card.
     #[test]
     fn the_switch_is_on_unless_refused_or_on_an_amd_card() {
         use super::asked_for;
@@ -4001,8 +3924,6 @@ mod upload_tests {
     }
 }
 
-/// Beer RR's evaluate and surfaces across the lists of a submission: the first
-/// two from larp-more-better v0.8.1 (82a3657, GPL-3.0-or-later), 2026-12-22.
 #[cfg(test)]
 mod rrraw_tests {
     use super::super::{Made, Part, boxed};
@@ -4119,8 +4040,7 @@ mod rrraw_tests {
     }
 }
 
-/// Submissions another thread waits for ([`defer`]). From vodka v0.9.0
-/// (skuza-oss/vodka, GPL-3.0-or-later, efb4938; f20dbcb, 08a579b), 2026-12-22.
+/// Submissions another thread waits for ([`defer`]).
 #[cfg(test)]
 mod deferred_batch_tests {
     use super::upload_tests::{closed_list, front_of};

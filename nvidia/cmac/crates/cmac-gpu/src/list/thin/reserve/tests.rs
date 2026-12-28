@@ -1,5 +1,3 @@
-//! From vodka v0.9.0's scheduler tests (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs, 2026-12-22.
 //! SPDX-License-Identifier: GPL-3.0-or-later.
 
 use super::*;

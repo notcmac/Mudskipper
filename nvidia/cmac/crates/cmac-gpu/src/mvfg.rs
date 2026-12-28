@@ -30,11 +30,8 @@ use crate::host::transition;
 
 const SOURCE: &str = include_str!("mvfg.hlsl");
 
-/// The most frames generated to one of the title's: five (6x) since
-/// 2026-12-22, three before. From LARP More Better v0.8.1 (82a3657,
-/// GPL-3.0-or-later, `crates/larp-gpu/src/mvfg.rs` `MOST`), which generates at
-/// the same even steps with the same ring of tables ([`TABLES`]: 96, so 19
-/// frames' tables at five to each before one is used again).
+/// The most frames generated to one of the title's: five (6x) since 2026-12-22, three
+/// before.
 pub(crate) const MOST: u32 = 5;
 const _: () = assert!(MOST == crate::dlssfg::MOST_GENERATED, "the row's highest rate is one for every generator that takes a count");
 

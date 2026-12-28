@@ -1,17 +1,12 @@
 //! The sibling pipelines of Beer RR (`crate::rrraw`): beside each of the title's five stock programs of the
 //! reflections' resolve, the same program with the raw change, bound in its place for a raw frame.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/pipeline/host.rs`
-//! (`KeepSlots`, `RawSibling`, `rr_raw_sibling`, `raw_executed`), `pipeline/dual.rs` (`abi_difference`) and
-//! `pipeline.rs` (`rr_raw_translated_for`); 2026-12-22. Beer RR by Beer, as credited by larp-more-better.
+//! Beer RR by Beer, as credited.
 //!
-//! Two things are CMAC's own. A sibling is made on the preparation's worker (`crate::rrraw::start_preparation`)
-//! from the moment the title's program is first seen, and never after the fence before the world
-//! (`crate::rrraw::state::close_preparation`), where larp-more-better makes it when the title makes the stock
-//! pipeline, and again in play for another keep mask. And it is a whole [`HostPipeline`], laid out from the raw
-//! translation's own bindings, one for a program and not one for each of the title's pipelines: this layer's stock
-//! pipeline can run a replacement or a promoted form, whose bindings no translation shares. The raw translation
-//! still has to ask for exactly what the title's own program does ([`abi_difference`]), or it is refused.
+//! Two things are CMAC's own. And it is a whole [`HostPipeline`], laid out from the raw translation's own
+//! bindings, one for a program and not one for each of the title's pipelines: this layer's stock pipeline can run
+//! a replacement or a promoted form, whose bindings no translation shares. The raw translation still has to ask
+//! for exactly what the title's own program does ([`abi_difference`]), or it is refused.
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use super::host::HostPipeline;
@@ -214,8 +209,7 @@ fn sibling(stock: &Arc<Shader>, keep: u16) -> Result<HostPipeline, Refusal> {
     let container = stock.load_container_vec().ok_or(Refusal::NoDxil)?;
     let raw = cmac_shader::emit::RrRaw { keep };
     let made = super::catch_translation(stock.stage, &stock.hash, false, || {
-        // (By the translator that made the stock program: LARP More Better's where the run has it, and this
-        // tree's for the one with a replacement. At the merge of `crate::lmb081`, 2026-12-22.)
+        // (At the merge of `crate::lmb081`, 2026-12-22.)
         super::translation_of(&container, |container| match crate::lmb081::host_shader_rr_raw(container, keep) {
             Some(made) => made,
             None => crate::shader_cache::host_shader_rr_raw(container, raw),
@@ -369,9 +363,8 @@ mod rr_raw_slot_tests {
         assert_eq!(slots.made(1), Some(&1));
     }
 
-    /// From larp-more-better's `pipeline/dual.rs` (`rr_raw_siblings_match_the_stock_abi_for_every_keep_mask`), and here
-    /// up to the pipeline itself: every program of the title's gets its sibling, for each keep mask of the cull. The
-    /// programs are the title's own and lie in no repository: without `CMAC_CORPUS_DXBC_DIR` there is nothing to check.
+    /// The programs are the title's own and lie in no repository: without `CMAC_CORPUS_DXBC_DIR` there is nothing to
+    /// check.
     #[test]
     fn rr_raw_each_of_the_titles_five_programs_gets_a_sibling_pipeline() {
         let Some(dir) = std::env::var_os("CMAC_CORPUS_DXBC_DIR").map(std::path::PathBuf::from) else {

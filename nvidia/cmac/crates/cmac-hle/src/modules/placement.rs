@@ -40,17 +40,14 @@
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
 //!   all of the process's processors unless a bound thread created it. A host
 //!   whose cores are all alike to the process binds nothing.
-//! - `ccd0` (from MiniXS, Androtim/MiniXS, GPL-3.0-or-later, c057e8c,
-//!   v2.1.3-rc.1, its issue #607; 2026-12-11): as `fast`,
-//!   but where the largest third-level caches are alike over several core
-//!   complexes (a Ryzen with two complexes and no stacked cache), one of them
-//!   is taken whatever its size ([`one_cache_mask`]): the one with the most
-//!   of the process's processors, the lowest-numbered at a tie. `fast` takes
-//!   one only where it has the console's fourteen processors (upstream's
-//!   [`largest_cache_mask`]), so a twelve-core part (two complexes of six
-//!   cores) stays on all of them there; `ccd0` is the opt-in for it. Read as
-//!   `fast` reads its caches, whatever `CMAC_CACHE_CORES` says (the word asks
-//!   for one cache).
+//! - `ccd0`: as `fast`, but where the largest third-level caches are alike over several
+//!   core complexes (a Ryzen with two complexes and no stacked cache), one of them is
+//!   taken whatever its size ([`one_cache_mask`]): the one with the most of the process's
+//!   processors, the lowest-numbered at a tie. `fast` takes one only where it has the
+//!   console's fourteen processors (upstream's [`largest_cache_mask`]), so a twelve-core
+//!   part (two complexes of six cores) stays on all of them there; `ccd0` is the opt-in
+//!   for it. Read as `fast` reads its caches, whatever `CMAC_CACHE_CORES` says (the word
+//!   asks for one cache).
 //! - `title`: the process is not bound, and a mask of console processors is
 //!   translated: each console processor is one host core, taken in the
 //!   host's order, and the thread may run on every hardware thread of the
@@ -66,18 +63,15 @@
 //! `MUD_CACHE_CORES`): in `fast`, the better cores are every core of the
 //! fastest class, the largest cache not looked at ([`cache_cores`]).
 //!
-//! `CMAC_CORES_BG=1` (off unless set; on in MiniXS, which this is from:
-//! c057e8c, v2.1.3-rc.1, its issue #607; 2026-12-11): in `fast` or `ccd0`,
-//! where the title's threads are bound and at least
-//! [`MIN_BACKGROUND_THREADS`] of the process's processors are left over (an
-//! Intel processor's E-cores, a Ryzen's second complex), the layer's heavy
-//! background workers are bound to those ([`background_thread`]): the
-//! pipeline workers kept for play once the bulk is made, the pipeline blob
-//! writer, and the DirectStorage workers. Every other thread is as above.
-//! Off by default here as a change of where threads run (the parity rule): the
-//! DirectStorage workers stream the world, and on slow cores they may stream
-//! it later. With `CMAC_TITLE_SLOW_CORES=2` on an Intel hybrid the title's
-//! job workers share those cores with them.
+//! `CMAC_CORES_BG=1`: in `fast` or `ccd0`, where the title's threads are bound and at
+//! least [`MIN_BACKGROUND_THREADS`] of the process's processors are left over (an Intel
+//! processor's E-cores, a Ryzen's second complex), the layer's heavy background workers
+//! are bound to those ([`background_thread`]): the pipeline workers kept for play once
+//! the bulk is made, the pipeline blob writer, and the DirectStorage workers. Every other
+//! thread is as above. Off by default here as a change of where threads run (the parity
+//! rule): the DirectStorage workers stream the world, and on slow cores they may stream
+//! it later. With `CMAC_TITLE_SLOW_CORES=2` on an Intel hybrid the title's job workers
+//! share those cores with them.
 //!
 //! `CMAC_TITLE_SLOW_CORES=2` (off unless set; from Mudskipper's
 //! `MUD_TITLE_SLOW_CORES=2`, plan-hardware-unlocks step 4.8), whatever
@@ -94,21 +88,18 @@
 //! has two kinds of cores (the Zen 4c/5c cores of Ryzen 7040/8040 and Ryzen
 //! AI 300 laptop parts): then as on Intel's ([`slow_cores_allowed`]).
 //!
-//! `CMAC_AUDIO_CORES` (from vodka's `LARP_AUDIO_CORES`, 2026-12-22) says
-//! where the layer's audio thread (the XMA decoder) runs, where the mode binds
-//! the title's threads: `fast`, the default as in vodka, with the title's
-//! threads; `primary` there too, but on one hardware thread of each core, and
-//! the title's own time-critical threads (its mixer) with it; `all`, as above,
-//! on all of the process's processors, which is what this engine did before.
-//! Where the mode binds nothing (a host whose cores are all alike to the
-//! process, or one that does not tell them apart: it would not describe them,
-//! or has several processor groups) `fast` and `primary` bind nothing either
-//! and ask the host nothing, the same as `all`, call for call
+//! `CMAC_AUDIO_CORES` says where the layer's audio thread (the XMA decoder) runs, where
+//! the mode binds the title's threads: `fast`, the default, with the title's threads;
+//! `primary` there too, but on one hardware thread of each core, and the title's own
+//! time-critical threads (its mixer) with it; `all`, as above, on all of the process's
+//! processors, which is what this engine did before. Where the mode binds nothing (a host
+//! whose cores are all alike to the process, or one that does not tell them apart: it
+//! would not describe them, or has several processor groups) `fast` and `primary` bind
+//! nothing either and ask the host nothing, the same as `all`, call for call
 //! ([`audio_mask`]).
 //!
-//! `CMAC_PRIORITY_BOOST=title` (from vodka v0.9.0, 2026-12-22): a title that
-//! turns Windows' wake boosts off for the process turns them off for its own
-//! threads only ([`SetProcessPriorityBoost`]).
+//! `CMAC_PRIORITY_BOOST=title`: a title that turns Windows' wake boosts off for the
+//! process turns them off for its own threads only ([`SetProcessPriorityBoost`]).
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
@@ -124,7 +115,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::modules::files::host;
 use crate::{HleModule, hle_export};
 
-// The title's threads by their part of a frame (LARP More Better v0.8.1; 2026-12-22).
+// The title's threads by their part of a frame.
 mod roles;
 
 /// `GROUP_AFFINITY`.
@@ -282,9 +273,8 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
 ///
-/// With `CMAC_CORES=ccd0` ([`Mode::Ccd0`]), one of caches alike whatever its
-/// size, chosen within `allowed`, the process's processors ([`ccd0_of`];
-/// MiniXS c057e8c, 2026-12-11).
+/// With `CMAC_CORES=ccd0` ([`Mode::Ccd0`]), one of caches alike whatever its size, chosen
+/// within `allowed`, the process's processors.
 fn better(allowed: u64) -> Option<u64> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
@@ -303,10 +293,8 @@ fn better(allowed: u64) -> Option<u64> {
     better_of(&cores, &caches, cache_cores())
 }
 
-/// [`better`] with `CMAC_CORES=ccd0`: of `cores` of the fastest class, those
-/// under one third-level cache of the largest size ([`one_cache_mask`]), else
-/// all of that class. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c's
-/// `plan_masks` (v2.1.3-rc.1, its issue #607), 2026-12-11.
+/// [`better`] with `CMAC_CORES=ccd0`: of `cores` of the fastest class, those under one
+/// third-level cache of the largest size ([`one_cache_mask`]), else all of that class.
 fn ccd0_of(cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64) -> Option<u64> {
     let fastest = cores.iter().map(|core| core.0).max()?;
     let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
@@ -314,16 +302,14 @@ fn ccd0_of(cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64) -> Option<u
     Some(if one & fast != 0 { one & fast } else { fast })
 }
 
-/// Of the third-level caches of the largest size over `fast` processors, the
-/// processors (of `fast`) under one: the one with the most of `allowed`, the
-/// lowest-numbered at a tie; 0 with none, or none over `allowed`. One cache
-/// listed twice under different sizes counts at its larger. Upstream's
-/// [`largest_cache_mask`] takes one of caches alike only where it has the
-/// console's fourteen processors; this takes one whatever its size. From
-/// MiniXS c057e8c's `plan_masks` (Androtim/MiniXS, GPL-3.0-or-later), 2026-12-11.
+/// Of the third-level caches of the largest size over `fast` processors, the processors
+/// (of `fast`) under one: the one with the most of `allowed`, the lowest-numbered at a
+/// tie; 0 with none, or none over `allowed`. One cache listed twice under different sizes
+/// counts at its larger. Upstream's [`largest_cache_mask`] takes one of caches alike only
+/// where it has the console's fourteen processors; this takes one whatever its size.
 fn one_cache_mask(caches: &[(u64, u64)], fast: u64, allowed: u64) -> u64 {
     // (size, processors of `fast`) of each cache over them, each set of processors once, at
-    // its largest size (MiniXS's `fast_caches`).
+    // its largest size.
     let mut over: Vec<(u64, u64)> = Vec::new();
     for &(size, mask) in caches {
         let under = mask & fast;
@@ -394,8 +380,7 @@ fn cache_cores() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Fast,
-    /// `ccd0`: as `Fast`, one complex of caches alike whatever its size (MiniXS c057e8c,
-    /// 2026-12-11).
+    /// `ccd0`: as `Fast`, one complex of caches alike whatever its size.
     Ccd0,
     Title,
     Free,
@@ -413,8 +398,8 @@ fn mode() -> Mode {
     })
 }
 
-/// `CMAC_CORES` (`fast`, `ccd0`, `title` or `free`), as [`cmac_core::switch::word`]
-/// reads it: anything else is [`Mode::Fast`]. (`ccd0` from MiniXS c057e8c, 2026-12-11.)
+/// `CMAC_CORES` (`fast`, `ccd0`, `title` or `free`), as [`cmac_core::switch::word`] reads
+/// it: anything else is [`Mode::Fast`].
 fn parse_mode(value: Option<&std::ffi::OsStr>) -> Mode {
     match cmac_core::switch::word_in("CMAC_CORES", value, &["fast", "ccd0", "title", "free"]) {
         Some("ccd0") => Mode::Ccd0,
@@ -424,20 +409,19 @@ fn parse_mode(value: Option<&std::ffi::OsStr>) -> Mode {
     }
 }
 
-/// Reads the mode and, in [`Mode::Fast`] or [`Mode::Ccd0`], which processors
-/// threads are bound to, and has the layer's frame threads bound as they
-/// start, and with `CMAC_CORES_BG=1` its heavy background workers (MiniXS
-/// c057e8c, 2026-12-11). Called once, before any title code runs.
+/// Reads the mode and, in [`Mode::Fast`] or [`Mode::Ccd0`], which processors threads are
+/// bound to, and has the layer's frame threads bound as they start, and with
+/// `CMAC_CORES_BG=1` its heavy background workers. Called once, before any title code
+/// runs.
 pub fn start() {
     let plan = plan();
     // 2026-12-26: Windows' background compiler threads go beside these (`cmac_gpu`'s `aside`).
     cmac_gpu::set_frame_mask(plan.title.unwrap_or(0));
-    // 2026-12-19: the frame threads' processors and physical cores, for the
-    // pools sized by them (`cmac_gpu::set_frame_topology`; vodka 0.7.7's
-    // `set_frame_threads` and `set_stream_topology`, GPL-3.0-or-later).
+    // 2026-12-19: the frame threads' processors and physical cores, for the pools sized
+    // by them.
     if let Some((logical, physical, slower)) = frame_topology(plan.title) {
         cmac_gpu::set_frame_topology(logical, physical);
-        // 2026-12-22 (vodka v0.9.0, 6c64949): pools bound to neither count both.
+        // 2026-12-22: pools bound to neither count both.
         cmac_gpu::set_background_logical(slower);
         tracing::info!(
             logical, physical, slower,
@@ -473,11 +457,9 @@ fn frame_topology(title: Option<u64>) -> Option<(usize, usize, usize)> {
     Some((frame.count_ones() as usize, physical_in(&cores, frame), slower))
 }
 
-/// The logical processors of `allowed` on slower cores than its fastest, where
-/// there are at least four of either: 0 on a processor of one kind of core,
-/// also where the title is bound to a part of it (a complex with more cache).
-/// From vodka v0.9.0's `spare_cores` and `background_ecores_count`
-/// (skuza-oss/vodka, GPL-3.0-or-later, efb4938), 2026-12-22.
+/// The logical processors of `allowed` on slower cores than its fastest, where there are
+/// at least four of either: 0 on a processor of one kind of core, also where the title is
+/// bound to a part of it (a complex with more cache).
 fn slower_beside(cores: &[(u8, u64)], allowed: u64) -> usize {
     let fast = better_of(cores, &[], false).unwrap_or(allowed);
     let slow = allowed & !fast;
@@ -489,9 +471,8 @@ fn physical_in(cores: &[(u8, u64)], mask: u64) -> usize {
     cores.iter().filter(|(_, siblings)| siblings & mask != 0).count()
 }
 
-/// Where threads are bound (MiniXS c057e8c's `PlacementPlan`, 2026-12-11): the title's
-/// and the layer's frame threads ([`bound_to`]) and the layer's heavy background workers
-/// ([`background_bound_to`]); `None` binds nothing.
+/// Where threads are bound: the title's and the layer's frame threads ([`bound_to`]) and
+/// the layer's heavy background workers ([`background_bound_to`]); `None` binds nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Plan {
     title: Option<u64>,
@@ -513,30 +494,25 @@ fn bound_to() -> Option<usize> {
     plan().title.map(|mask| mask as usize)
 }
 
-/// The processors the layer's heavy background workers are bound to
-/// (`CMAC_CORES_BG=1`, the module's text), if any (MiniXS c057e8c, 2026-12-11).
+/// The processors the layer's heavy background workers are bound to (`CMAC_CORES_BG=1`,
+/// the module's text), if any.
 fn background_bound_to() -> Option<usize> {
     plan().background.map(|mask| mask as usize)
 }
 
-/// The fewest processors left over from the title's that the heavy
-/// background workers are bound to (MiniXS c057e8c's, 2026-12-11): fewer, and
-/// they stay on all of the process's processors.
+/// The fewest processors left over from the title's that the heavy background workers are
+/// bound to: fewer, and they stay on all of the process's processors.
 const MIN_BACKGROUND_THREADS: u32 = 4;
 
-/// `CMAC_CORES_BG` (off unless `1`/`on`/`true`/`yes`; on in MiniXS, off here
-/// as a change of where threads run, the parity rule), read once. From MiniXS
-/// (Androtim/MiniXS, GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, its issue #607;
-/// 2026-12-11.
+/// `CMAC_CORES_BG`, read once.
 pub(crate) fn cores_bg() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_CORES_BG"))
 }
 
-/// The processors the heavy background workers are bound to: those of
-/// `allowed` (the process's) not in `title` (the title's), where there are at
-/// least [`MIN_BACKGROUND_THREADS`] and `on` (`CMAC_CORES_BG`). From MiniXS
-/// c057e8c's `plan_masks`, 2026-12-11.
+/// The processors the heavy background workers are bound to: those of `allowed` (the
+/// process's) not in `title` (the title's), where there are at least
+/// [`MIN_BACKGROUND_THREADS`] and `on` (`CMAC_CORES_BG`).
 fn background_of(allowed: u64, title: u64, on: bool) -> Option<u64> {
     let spare = allowed & !title;
     (on && title != 0 && spare.count_ones() >= MIN_BACKGROUND_THREADS).then_some(spare)
@@ -572,8 +548,7 @@ fn chosen() -> Plan {
         );
         return Plan::default();
     };
-    // `CMAC_CORES_BG=1` (MiniXS c057e8c, 2026-12-11): the heavy background workers on what
-    // is left over.
+    // `CMAC_CORES_BG=1`: the heavy background workers on what is left over.
     let background = background_of(allowed as u64, wanted, cores_bg());
     match background {
         Some(spare) => tracing::info!(
@@ -607,13 +582,12 @@ fn chosen() -> Plan {
 enum Side {
     Title = 0,
     Layer = 1,
-    /// A heavy background worker (`CMAC_CORES_BG`; MiniXS c057e8c, 2026-12-11).
+    /// A heavy background worker.
     Background = 2,
 }
 
-/// Threads bound so far: the title's, the layer's frame threads, its heavy
-/// background workers (MiniXS c057e8c, 2026-12-11); and binds the host
-/// refused.
+/// Threads bound so far: the title's, the layer's frame threads, its heavy background
+/// workers; and binds the host refused.
 static BOUND_THREADS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Binds `thread` to [`bound_to`]'s processors, if any.
@@ -621,8 +595,7 @@ fn bind(thread: *mut c_void, side: Side) {
     bind_mask(thread, bound_to(), side);
 }
 
-/// Binds `thread` to `mask`'s processors, if any (split out of [`bind`] for
-/// the background workers' mask, MiniXS c057e8c, 2026-12-11).
+/// Binds `thread` to `mask`'s processors, if any.
 fn bind_mask(thread: *mut c_void, mask: Option<usize>, side: Side) {
     bind_mask_by(thread, mask, side, |thread, mask| {
         host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask)
@@ -645,11 +618,9 @@ fn bind_mask_by(thread: *mut c_void, mask: Option<usize>, side: Side, set: impl 
     BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
 }
 
-/// Binds the calling thread, one of the layer's heavy background workers (a
-/// pipeline worker kept for play, the blob writer, a DirectStorage worker), to
-/// the processors left over from the title's, with `CMAC_CORES_BG=1` (the
-/// module's text); nothing otherwise. From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, its issue #607; 2026-12-11.
+/// Binds the calling thread, one of the layer's heavy background workers (a pipeline
+/// worker kept for play, the blob writer, a DirectStorage worker), to the processors left
+/// over from the title's, with `CMAC_CORES_BG=1` (the module's text); nothing otherwise.
 pub fn background_thread() {
     // (Off: no plan is read, so a worker started in a test asks the host nothing.)
     if !cores_bg() {
@@ -666,16 +637,13 @@ fn current_thread() -> *mut c_void {
 /// threads run (the module's text), and sets the console's floating-point
 /// mode ([`console_float_mode`]). Called first by such a thread.
 pub fn title_thread() {
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0:
-    // denormals flushed on the threads that run title code (2026-12-10).
     console_float_mode();
     bind(current_thread(), Side::Title);
 }
 
-/// [`title_thread`] for the title's main thread, called before its DLLs attach
-/// and its TLS callbacks run. The layer's own threads that run title callbacks
-/// go through [`title_thread`] alone and keep their wake boosts (vodka v0.9.0
-/// 3ae4688, 2026-12-22).
+/// [`title_thread`] for the title's main thread, called before its DLLs attach and its
+/// TLS callbacks run. The layer's own threads that run title callbacks go through
+/// [`title_thread`] alone and keep their wake boosts.
 pub fn title_main_thread() {
     title_thread();
     if priority_boost() == PriorityBoost::Title {
@@ -683,13 +651,11 @@ pub fn title_main_thread() {
     }
 }
 
-/// Where the layer's audio thread runs (`CMAC_AUDIO_CORES`, the module's
-/// text). From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-/// `crates/larp-hle/src/modules/placement.rs`, 2026-12-22. `fast` unless set,
-/// as vodka ships it (`all` until the review of 2026-12-22); `all` is what
-/// this engine did before, and asks the host nothing. Narrower than vodka's,
-/// which binds its Opus and convolution workers too: here the XMA decoder
-/// alone (the `cmac-apu` and `cmac-dsp` threads stay on every processor).
+/// Where the layer's audio thread runs (`CMAC_AUDIO_CORES`, the module's text). `fast`
+/// unless set, as another port ships it (`all` until the review of 2026-12-22); `all` is
+/// what this engine did before, and asks the host nothing. Narrower, which binds its Opus
+/// and convolution workers too: here the XMA decoder alone (the `cmac-apu` and `cmac-dsp`
+/// threads stay on every processor).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AudioCores {
     Fast,
@@ -698,7 +664,7 @@ enum AudioCores {
 }
 
 impl AudioCores {
-    /// Unset, empty or any other word (with a warning): `fast`, as vodka's.
+    /// Unset, empty or any other word (with a warning): `fast`.
     fn parse(value: Option<&std::ffi::OsStr>) -> Self {
         match cmac_core::switch::word_in("CMAC_AUDIO_CORES", value, &["fast", "primary", "all"]) {
             Some("primary") => Self::Primary,
@@ -798,12 +764,9 @@ pub(crate) fn audio_worker() {
 #[cfg(target_arch = "x86_64")]
 const FTZ_DAZ: u32 = 0x8000 | 0x0040;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): whether title threads and the audio threads get
-/// [`FTZ_DAZ`] (`CMAC_DENORMALS`, on unless `keep`). Arithmetic on denormal
-/// floats (the quiet tails of reverbs, filters and fades in the title's
-/// mixer) is many times slower on x86, and a mixer block full of them
-/// misses its deadline, which is heard as crackle. Read once.
+/// Arithmetic on denormal floats (the quiet tails of reverbs, filters and fades in the
+/// title's mixer) is many times slower on x86, and a mixer block full of them misses its
+/// deadline, which is heard as crackle. Read once.
 fn flush_denormals() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -816,8 +779,7 @@ fn flush_denormals() -> bool {
     })
 }
 
-/// Sets FTZ and DAZ in the calling thread's MXCSR, unless
-/// `CMAC_DENORMALS=keep` (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+/// Sets FTZ and DAZ in the calling thread's MXCSR, unless `CMAC_DENORMALS=keep`.
 pub(crate) fn console_float_mode() {
     if !flush_denormals() {
         return;
@@ -835,16 +797,14 @@ pub(crate) fn console_float_mode() {
     }
 }
 
-/// A title thread's start routine and its parameter, for [`title_start`]
-/// (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+/// A title thread's start routine and its parameter, for [`title_start`].
 struct Start {
     start: extern "system" fn(*mut c_void) -> u32,
     parameter: *mut c_void,
 }
 
-/// Where a title image's new thread starts: the console's floating-point
-/// mode first, then the title's own start routine (vodka b766927, GIMZZY
-/// v3.0.0, 2026-12-10).
+/// Where a title image's new thread starts: the console's floating-point mode first, then
+/// the title's own start routine.
 extern "system" fn title_start(start: *mut c_void) -> u32 {
     // SAFETY: made by `CreateThread` below with `Box::into_raw`, for this
     // thread alone.
@@ -868,7 +828,6 @@ fn frame_thread() {
 /// The report's line, when threads were bound since the last one.
 #[cfg(feature = "diagnostics")]
 fn report() {
-    // (The background workers' count with `CMAC_CORES_BG`, MiniXS c057e8c, 2026-12-11.)
     static SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
     let now: [u64; 4] = std::array::from_fn(|i| BOUND_THREADS[i].load(Relaxed));
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -919,10 +878,6 @@ pub extern "system" fn CreateThread(
     id: *mut u32,
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-    // (2026-12-10): the thread starts at `title_start`, which flushes
-    // denormals (the title's mixer runs on such a thread) and then calls the
-    // title's routine; whether or not it is bound.
     // (And, with `CMAC_PRIORITY_BOOST=title`, says when the thread ends.)
     let track = priority_boost() == PriorityBoost::Title;
     // (Merged 2026-12-22: the thread roles read the title's own start and parameter, before the wrapper
@@ -947,11 +902,7 @@ pub extern "system" fn CreateThread(
         return thread;
     }
     roles::made(thread, routine);
-    // Merged 2026-12-10: the vodka audio port creates the thread suspended
-    // and binds it only when placement is on (`bind_first`), and upstream
-    // cmac (rc.4 line) closes a suspended title thread it could not resume
-    // instead of leaving it stuck. A thread not bound was made with the
-    // title's own flags and needs neither.
+    // A thread not bound was made with the title's own flags and needs neither.
     if bind_first {
         bind(thread, Side::Title);
         if track {
@@ -977,12 +928,7 @@ pub extern "system" fn CreateThread(
     thread
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a89d025 (MiniXS #501)
-/// and f57e5a4 (v0.5.1) (2026-12-10): the highest priority a title thread
-/// is given (`CMAC_TITLE_PRIORITY_MAX`: a level from -2 to 15, or `off`;
-/// not set: `ABOVE_NORMAL` (1) on a processor of 12 threads or fewer, so
-/// the title's busy workers at `HIGHEST` do not starve the layer's submission
-/// and audio threads there, and no cap on a larger one). Read once.
+/// Read once.
 fn title_priority_max() -> Option<i32> {
     static MAX: OnceLock<Option<i32>> = OnceLock::new();
     *MAX.get_or_init(|| {
@@ -1009,10 +955,9 @@ fn title_priority_max_value(value: Option<&str>, logical: usize) -> Option<i32> 
 /// `THREAD_PRIORITY_TIME_CRITICAL`.
 const TIME_CRITICAL: i32 = 15;
 
-/// The priority a title's `SetThreadPriority` gets: capped at
-/// [`title_priority_max`], except `THREAD_PRIORITY_TIME_CRITICAL` (15),
-/// which the title's real-time audio mixer asks for and always keeps (vodka
-/// f57e5a4, v0.5.1: capping it too crackled; 2026-12-10).
+/// The priority a title's `SetThreadPriority` gets: capped at [`title_priority_max`],
+/// except `THREAD_PRIORITY_TIME_CRITICAL` (15), which the title's real-time audio mixer
+/// asks for and always keeps.
 fn title_priority(asked: i32, max: Option<i32>) -> i32 {
     match max {
         Some(max) if asked < TIME_CRITICAL && asked > max => max,
@@ -1020,31 +965,25 @@ fn title_priority(asked: i32, max: Option<i32>) -> i32 {
     }
 }
 
-/// A title image's thread priority: the one its part of a frame needs
-/// ([`roles`], 2026-12-22), then as [`title_priority`] gives it (vodka
-/// a89d025, MiniXS #501, and f57e5a4, 2026-12-10).
+/// A title image's thread priority: the one its part of a frame needs ([`roles`],
+/// 2026-12-22), then as [`title_priority`] gives it.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     // (Merged 2026-12-22: the level by the thread's role first, unless `CMAC_THREAD_ROLES=0`; the mixer
     // below is told by what the title itself asked for.)
     let given = title_priority(roles::priority(thread, priority), title_priority_max());
     let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, given);
-    // The title's own time-critical thread is its mixer (vodka v0.9.0).
+    // The title's own time-critical thread is its mixer.
     if set != 0 && priority == TIME_CRITICAL && AudioCores::get() == AudioCores::Primary && mode() != Mode::Title {
         bind_audio(thread);
     }
     set
 }
 
-/// What `CMAC_PRIORITY_BOOST` asks for when the title turns Windows' priority
-/// boosts off for the process. `Keep`, the default (vodka b766927, GIMZZY
-/// v3.0.0, 2026-12-10): they stay, so a thread woken from a wait (the mixer,
-/// by its device's event) runs at once instead of after the threads already
-/// running at its level. `Allow` (`0` or `allow`): the title's call as it is.
-/// `Title`: off for the title's own threads, and the layer's keep theirs.
-///
-/// `Title` and all of [`TitleBoost`] are from vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) v0.9.0 `crates/larp-hle/src/modules/placement.rs`
-/// (3ae4688, 243ce9b), 2026-12-22.
+/// What `CMAC_PRIORITY_BOOST` asks for when the title turns Windows' priority boosts off
+/// for the process. `Keep`, the default: they stay, so a thread woken from a wait (the
+/// mixer, by its device's event) runs at once instead of after the threads already
+/// running at its level. `Allow` (`0` or `allow`): the title's call as it is. `Title`:
+/// off for the title's own threads, and the layer's keep theirs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PriorityBoost {
     Keep,
@@ -1168,10 +1107,9 @@ pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i3
     }
 }
 
-/// A title image's mask for a thread: in [`Mode::Fast`] (and [`Mode::Ccd0`],
-/// MiniXS c057e8c, 2026-12-11) not passed on (the
-/// module's text; the answer is the mask the thread is taken to have, the
-/// better cores); in the other modes the host's call as it is.
+/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the module's text;
+/// the answer is the mask the thread is taken to have, the better cores); in the other
+/// modes the host's call as it is.
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
     static SAID: std::sync::Once = std::sync::Once::new();
     match bound_to() {
@@ -1418,8 +1356,6 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processtopology-*",
             "api-ms-win-core-processthreads-*",
         ],
-        // (`SetThreadPriority` and `SetProcessPriorityBoost` from vodka
-        // b766927, a89d025 and f57e5a4, 2026-12-10.)
         exports: vec![
             hle_export!(SetThreadGroupAffinity),
             hle_export!(SetThreadAffinityMask),
@@ -1435,10 +1371,6 @@ pub(crate) fn module() -> HleModule {
 mod our_tests {
     use super::*;
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a89d025 (MiniXS #501)
-    /// and f57e5a4 (v0.5.1) (2026-12-10): title threads are capped at
-    /// `ABOVE_NORMAL` on 12 threads or fewer, but the mixer's
-    /// `TIME_CRITICAL` is always kept.
     #[test]
     fn title_priorities_are_capped_but_the_mixer_keeps_time_critical() {
         assert_eq!(title_priority_max_value(None, 8), Some(1));
@@ -1460,8 +1392,7 @@ mod our_tests {
         assert_eq!(title_priority(2, None), 2);
     }
 
-    /// FTZ and DAZ are set on the calling thread unless
-    /// `CMAC_DENORMALS=keep` (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+    /// FTZ and DAZ are set on the calling thread unless `CMAC_DENORMALS=keep`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn console_float_mode_flushes_denormals() {
@@ -1479,9 +1410,8 @@ mod our_tests {
         .unwrap();
     }
 
-    /// `CMAC_AUDIO_CORES`: with the title's threads unless set (`fast`, as
-    /// vodka ships it), nothing bound with `all`, and with `primary` one
-    /// hardware thread of each of the title's cores.
+    /// `CMAC_AUDIO_CORES`: with the title's threads unless set, nothing bound with `all`,
+    /// and with `primary` one hardware thread of each of the title's cores.
     #[test]
     fn the_audio_thread_follows_the_titles_cores_unless_told_not_to() {
         let parse = |v: &str| AudioCores::parse(Some(std::ffi::OsStr::new(v)));
@@ -1598,7 +1528,7 @@ mod our_tests {
 
         // Against that, a host that tells two kinds apart: eight fast cores of two processors
         // (class 1) and sixteen slow ones of one (an i9-14900K). The title's threads are bound
-        // to the fast cores and the audio thread with them: one call, as in vodka.
+        // to the fast cores and the audio thread with them: one call.
         let hybrid: Vec<(u8, u64)> = (0..8).map(|c| (1, 0b11 << (2 * c))).chain((16..32).map(|p| (0, 1u64 << p))).collect();
         let bound = title(Ok(hybrid.clone()), &[(36 * MB, 0xffff_ffff)], 0xffff_ffff);
         assert_eq!(bound, [Some(0xffff); 2]);
@@ -1614,7 +1544,6 @@ mod our_tests {
         assert_eq!(start(AudioCores::Fast, x3d[1], &sixteen), Asked { plan: 1, ..NOTHING });
     }
 
-    // The next two are from vodka v0.9.0 3ae4688 and 243ce9b (2026-12-22).
     #[test]
     fn priority_boost_modes_preserve_keep_and_allow() {
         use super::{PriorityBoost, parse_priority_boost};
@@ -1821,7 +1750,6 @@ mod our_tests {
         assert_eq!(better_of(&[], &caches, true), None);
     }
 
-    /// From vodka v0.9.0's test of `spare_cores`, on cores instead of masks.
     #[test]
     fn slower_cores_count_from_four_on_either_side_and_never_on_an_even_processor() {
         // 6 fast cores of two threads and four slower ones of one.
@@ -1837,10 +1765,6 @@ mod our_tests {
         assert_eq!(slower_beside(&[], 0xffff), 0);
     }
 
-    /// `CMAC_CORES=ccd0` and `CMAC_CORES_BG=1`: MiniXS c057e8c's
-    /// `topology_plan_handles_single_ccd_dual_ccd_x3d_and_intel_hybrid`
-    /// (v2.1.3-rc.1, its issue #607), on this tree's pieces (`ccd0_of`,
-    /// `better_of`, `background_of`), 2026-12-11.
     #[test]
     fn ccd0_takes_one_complex_and_the_background_takes_the_rest() {
         const MB: u64 = 1 << 20;
@@ -1946,7 +1870,6 @@ mod tests {
         assert_eq!(mode("free"), Mode::Free);
         assert_eq!(mode("FREE"), Mode::Free);
         assert_eq!(mode(" Title\r"), Mode::Title);
-        // (`ccd0`, MiniXS c057e8c, 2026-12-11.)
         assert_eq!(mode("ccd0"), Mode::Ccd0);
         assert_eq!(mode(" CCD0 "), Mode::Ccd0);
     }

@@ -3,11 +3,6 @@
 //! close, where that is as safe as the queued upload it replaces. The bytes then need no
 //! upload memory, no copy on the copy queue and no wait of a submission for it.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0 (e71f45a),
-//! `crates/larp-gpu/src/shadow/objdirect.rs` (`LARP_OBJECT_DIRECT`, off there; LarpCity #5707
-//! after Nipeno's `RicerBoy/DropItLikeItsHot#289` design, its first use after
-//! ka1qux/clancy-larp b7352bf0), 2026-12-22.
-//!
 //! The rule is the fed heap's ([`crate::heapfeed::direct_may_write`]) with the object as its
 //! one stripe. Two marks: the submission whose take of the queued uploads
 //! ([`super::owned_sends`]) took an upload of the copy ([`PENDING`] while one waits), and the
@@ -18,12 +13,11 @@
 //! queued around it and with the cut, which counts it among the writers it waits for. The
 //! bytes are written with that lock let go, under the copy's own.
 //!
-//! Ours against vodka:
-//! - vodka makes each such copy committed, a kernel allocation of its own, and takes every
-//!   object out of the packed slabs for it. Here the small objects stay in the slabs
-//!   (`crate::directslab`, `crate::copyheaps`), and a copy is a piece of a heap of mapped card
-//!   memory (`crate::heaps` `Kind::CardMapped`): thousands of them are made at a world's first
-//!   frame. A piece is not zeroed: the first write zeroes the copy's tail as well.
+//! Ours against another port:
+//! - Here the small objects stay in the slabs (`crate::directslab`, `crate::copyheaps`), and a
+//!   copy is a piece of a heap of mapped card memory (`crate::heaps` `Kind::CardMapped`):
+//!   thousands of them are made at a world's first frame. A piece is not zeroed: the first
+//!   write zeroes the copy's tail as well.
 //! - The numbers of cut and executed submissions are kept here, whatever `CMAC_HEAP_DIRECT`
 //!   says.
 //! - Two writes of one copy take its lock after `OWNED_SENDS` is let go: whichever comes last
@@ -265,7 +259,7 @@ pub(super) fn line(frames: f64) {
 mod tests {
     use super::*;
 
-    // vodka v0.9.0 `mapped_first_write_serializes_closes_and_marks_the_next_cut`.
+    // Another port `mapped_first_write_serializes_closes_and_marks_the_next_cut`.
     #[test]
     fn a_write_in_place_is_marked_for_the_next_cut() {
         let mut byte = 0u8;
@@ -280,7 +274,7 @@ mod tests {
         assert_eq!(direct.marks[1].load(Relaxed), 12);
     }
 
-    // vodka v0.9.0 `mapped_first_write_falls_back_across_a_cut_or_queued_copy`.
+    // Another port `mapped_first_write_falls_back_across_a_cut_or_queued_copy`.
     #[test]
     fn a_write_is_queued_between_a_cut_and_its_execute_and_behind_a_queued_upload() {
         let mut byte = 0u8;

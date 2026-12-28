@@ -10,17 +10,13 @@
 //! look is taken, no heap is made ahead or given back by this file
 //! ([`start_from`], and the tests).
 //!
-//! This tree's own, 2026-12-22, after vodka 0.7.7 (skuza-oss/vodka,
-//! GPL-3.0-or-later, commit 6a4f304, `crates/larp-gpu/src/heaps.rs`), which
-//! does it for one kind: "upload heaps are made ahead in the background when
-//! their room runs low (`LARP_HEAP_GROW_ONE`, default on)" (`perf_flags.rs`),
-//! with `request_growth` handing the making to a thread `larp-upload-heaps`
-//! when `needs_room` finds under two free pieces of the largest size, "so
-//! small command-list scratch chunks cannot drain the pool to zero and hit a
-//! synchronous 128 MiB CreateHeap stall on a translator thread" (its comment
-//! at `heaps.rs:540`). No code of vodka's is copied: its pools are built
-//! otherwise. More Better v0.8.1 has no such thing for heaps of placed
-//! buffers.
+//! This tree's own, 2026-12-22, which does it for one kind: "upload heaps are made ahead
+//! in the background when their room runs low" (`perf_flags.rs`), with `request_growth`
+//! handing the making to a thread `larp-upload-heaps` when `needs_room` finds under two
+//! free pieces of the largest size, "so small command-list scratch chunks cannot drain
+//! the pool to zero and hit a synchronous 128 MiB CreateHeap stall on a translator
+//! thread" (its comment at `heaps.rs:540`). Another port has no such thing for heaps of
+//! placed buffers.
 //!
 //! **Why.** `crate::heaps` makes a heap (128 MiB; 4 MiB for the fixed tiles)
 //! on the thread whose ask finds no room: a recording or submitting thread,
@@ -46,14 +42,12 @@
 //!   memory a texture is placed by, and no budget or texture is lowered.
 //! - A heap in the PC's memory only while the commit valve is not pressed
 //!   (`crate::commit::pressed`).
-//! - Given back under pressure: while the card's use is at or over the
-//!   target, the card's empty heap of buffers is released once it has stayed
-//!   empty for five seconds (`crate::heaps::release_idle_empty`), on any
-//!   card. (`crate::heaps`' own release of that spare, vodka 4880fc4, is for
-//!   cards under 10 GiB only and stays as it is. A spare in use every frame
-//!   is never empty for five seconds, and stays.) The PC kinds' and the fixed
-//!   tiles' one spare stays under pressure, as before: none is made ahead
-//!   then.
+//! - Given back under pressure: while the card's use is at or over the target, the card's
+//!   empty heap of buffers is released once it has stayed empty for five seconds
+//!   (`crate::heaps::release_idle_empty`), on any card. (`crate::heaps`' own release of
+//!   that spare, another port, is for cards under 10 GiB only and stays as it is. A spare
+//!   in use every frame is never empty for five seconds, and stays.) The PC kinds' and
+//!   the fixed tiles' one spare stays under pressure, as before: none is made ahead then.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -151,10 +145,9 @@ fn start_from(on: bool, once: &OnceLock<()>, spawn: impl FnOnce()) {
 }
 
 fn worker() {
-    // (At normal priority, unlike More Better's workers: it takes the lock of the heaps' table
-    // for its look, which every thread that places a buffer takes. Below them, it could be
-    // put aside with the lock held on a busy processor and hold them all up. It sleeps but
-    // for some microseconds twenty times a second, so it takes no time from them.)
+    // (Below them, it could be put aside with the lock held on a busy processor and hold them
+    // all up. It sleeps but for some microseconds twenty times a second, so it takes no time
+    // from them.)
     let mut refusing: Vec<bool> = Vec::new();
     let mut made_at: Option<Instant> = None;
     loop {

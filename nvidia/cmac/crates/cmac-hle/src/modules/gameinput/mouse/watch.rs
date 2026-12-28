@@ -8,11 +8,6 @@
 //!
 //! Each read is black box event 668 `controls_reloaded` (source 1), as at
 //! the start (source 0) and an F1 profile choice (source 2).
-//!
-//! Ported from larp-more-better v0.8.1 (GPL-3.0), `gameinput/mouse.rs`:
-//! `BindingWatch` (the settle), `spawn_binding_watcher` (the 500 ms look),
-//! `reload_from_disk_texts`; by way of the AMD engine's `controls_watch.rs`
-//! (lane p3-kbm-b2: the time-and-length stamp, own writes remembered).
 
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};

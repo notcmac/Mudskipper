@@ -1,9 +1,6 @@
 //! The memory a streamed texture's read lands in, kept for later reads instead of being made
 //! and zeroed for each.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/mips.rs`: `class_of`, `Pool`, `trim_idle`
-//! and `Memory::for_read` (`LARP_MIPS_READ_POOL`, on there), with their tests.
 //! `CMAC_MIPS_READ_POOL` here, on unless `0`; off, every read's memory is made (zeroed) and
 //! freed as before.
 //!

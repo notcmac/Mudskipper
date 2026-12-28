@@ -30,11 +30,10 @@ pub(super) struct Place {
     page: usize,
     /// Per page of [`PAGES`]: the line picked (an index into its entries).
     row: Vec<usize>,
-    /// Per page of [`PAGES`]: how far its list stands scrolled, in the look's
-    /// reference pixels (`mudskipper_menu::side::side_scroll`). Kept so that
-    /// moving back up from the bottom moves the highlight inside the list
-    /// instead of dragging the list with it (upstream LarpCity #4408, 5cfdc250, by
-    /// Altroo; 2026-12-10).
+    /// Per page of [`PAGES`]: how far its list stands scrolled, in the look's reference
+    /// pixels (`mudskipper_menu::side::side_scroll`). Kept so that moving back up from
+    /// the bottom moves the highlight inside the list instead of dragging the list with
+    /// it.
     scroll: Vec<f32>,
     /// The keys move in the page list (true; where the menu opens) or in
     /// the page's lines (2026-12-09).
@@ -198,7 +197,7 @@ pub(super) enum Item {
     Recommend,
     /// Starts the game again (two presses).
     Restart,
-    /// Ends the game (two presses; 2026-12-22, LARP More Better v0.8.1's "Exit Game").
+    /// Ends the game.
     Exit,
     /// A cheat of the Cheats tab (an index into [`CHEAT_ROWS`]).
     Cheat(usize),
@@ -270,8 +269,8 @@ struct Part {
 }
 
 // 2026-12-26: the launcher's pages, by the launcher's names, in its order (the owner: (words left out)
-//). They were vodka v0.7.7's four F10 pages
-// since 2026-12-18, the first of them a list of 45 rows.
+//). They were the four F10 pages since
+// 2026-12-18, the first of them a list of 45 rows.
 struct PageDef {
     name: &'static str,
     tabs: &'static [rows::Tab],
@@ -426,11 +425,10 @@ fn shown_key(key: &str) -> bool {
                 })
         });
     }
-    // 2026-12-19, the components audit: each optional component's row only
-    // where it is installed (a saved choice stays reachable so it can be
-    // cleared): Streamline's folder for its backend, the third-party MFG
-    // Unlocker, the DLSS INT8 runtime; and Reflex 2 Frame Warp's `nvngx_latewarp.dll`,
-    // the launcher's Frame Warp add-on (vodka 0.8.1; RTX cards).
+    // 2026-12-19, the components audit: each optional component's row only where it is
+    // installed (a saved choice stays reachable so it can be cleared): Streamline's
+    // folder for its backend, the third-party MFG Unlocker, the DLSS INT8 runtime; and
+    // Reflex 2 Frame Warp's `nvngx_latewarp.dll`, the launcher's Frame Warp add-on.
     if let Some(installed) = installed_for(key) {
         static FOUND: std::sync::OnceLock<[bool; 4]> = std::sync::OnceLock::new();
         let found = FOUND.get_or_init(|| {
@@ -439,7 +437,6 @@ fn shown_key(key: &str) -> bool {
                 std::env::var_os("CMAC_MFG_UNLOCKER").is_some() || cmac_gpu::streamline::mfg_unlocker_path().is_some(),
                 std::env::var_os("CMAC_DLSS_INT8").is_some()
                     || cmac_gpu::streamline::dlss_int8_dir().is_some_and(|d| cmac_gpu::streamline::dlss_int8_present(&d)),
-                // (Without the file More Better's own warp stands in, 2026-12-22.)
                 cmac_gpu::framewarp::native::may_stand_in() || cmac_gpu::framewarp::latewarp_dll_path().is_some(),
             ]
         });
@@ -472,12 +469,11 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// Rows only an NVIDIA card has (2026-12-11, [`shown_key`]): Reflex, NVIDIA's
 /// driver setting, NVIDIA's shader heap; the same list CMAC for AMD leaves
 /// out (its `look.rs`).
-// 2026-12-18: the filter and preset both belong to the DLSS path.
-// 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
-// DLSS's picture; on an Intel card where cmac plays they did nothing).
-// 2026-12-22: and DLSS 5's eight live controls (vodka 10616aa), Beer RR, which runs on
-// DLSS Ray Reconstruction, and the shader translator's row (`cmac_gpu::lmb081`, for NVIDIA
-// cards alone); and the two rows of Streamline's frame generation and of NVIDIA's ray tracing calls.
+// 2026-12-18: the filter and preset both belong to the DLSS path. 2026-12-19, the add-ons audit:
+// DLSS 5's two rows too (NVIDIA's model on DLSS's picture; on an Intel card where cmac plays they
+// did nothing). 2026-12-22: and DLSS 5's eight live controls, Beer RR, which runs on DLSS Ray
+// Reconstruction, and the shader translator's row (`cmac_gpu::lmb081`, for NVIDIA cards alone); and
+// the two rows of Streamline's frame generation and of NVIDIA's ray tracing calls.
 const NVIDIA_ONLY: [&str; 24] = [
     "reflex",
     "frame_warp",
@@ -567,7 +563,6 @@ fn other_parts(s: &State) -> Vec<Part> {
         part.sections = vec![
             section("look.section.pad", &["prompts"]),
             // (2026-12-22: the pull curve's and trigger rumble's rows, after the triggers' own.)
-            // (And the six of LARP More Better v0.8.1's PS5 controller work, after the haptics' own.)
             section(
                 "look.section.feedback",
                 &[
@@ -770,8 +765,7 @@ fn picks(s: &State, o: usize) -> (Vec<usize>, usize) {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        // The choices the menu offers (all but Native on a Series S: vodka
-        // 5fc8088, 2026-12-10), and where the one set stands among them.
+        // The choices the menu offers, and where the one set stands among them.
         Item::Opt(o) if s.opts[o].env.is_none() => {
             let (picks, at) = picks(s, o);
             Some((picks.len(), at))
@@ -806,7 +800,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
-            // `to` counts the offered choices ([`values_of`]; vodka 5fc8088, 2026-12-10).
+            // `to` counts the offered choices.
             let (picks, at) = picks(s, o);
             if to != at && let Some(&to) = picks.get(to) {
                 menu::change(s, o, menu::pick(to));
@@ -1289,7 +1283,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                 }
                 None => {
-                    // Round the offered choices (vodka 5fc8088, 2026-12-10).
+                    // Round the offered choices.
                     let (picks, at) = picks(s, o);
                     let next = menu::step_offered(&picks, picks.get(at).copied().unwrap_or(0), !back);
                     menu::change(s, o, menu::pick(next));
@@ -1328,10 +1322,10 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
     }) else {
         return;
     };
-    // A click on the game beside the drawers closes the menu, as in LARP More Better v0.8.1
+    // A click on the game beside the drawers closes the menu, as in another port
     // (`larp-ingame-ui/src/shell.rs`, node::SCRIM; 2026-12-22): asked first, as F1 is, where a
-    // change waits for a restart. Not while a number is typed (2026-12-18, below).
-    // On what is said of the last change it takes that back.
+    // change waits for a restart. Not while a number is typed (2026-12-18, below). On what is
+    // said of the last change it takes that back.
     if s.menu.look.ask_restart.is_none() && !s.menu.look.ask_reset && super::sheet::on_toast(at.0, at.1) {
         more::undo(s);
         return;
@@ -1475,7 +1469,7 @@ pub(super) fn wheel(s: &mut State, notches: i32) {
 
 // ---------------------------------------------------------------- the picture
 
-/// The sizes of the new look's text: kept value, message key, scale (as Darner's).
+/// The sizes of the new look's text: kept value, message key, scale.
 const TEXTS: [(&str, &str, f32); 4] =
     [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
 
@@ -1700,8 +1694,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                     default: false,
                 },
                 None => {
-                    // Only the choices offered (vodka 5fc8088, 2026-12-10); the
-                    // one set is always among them.
+                    // Only the choices offered; the one set is always among them.
                     let (picks, set) = picks(s, o);
                     let values: Vec<String> = picks
                         .iter()
@@ -1856,8 +1849,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                     .collect(),
                 None => vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())],
             };
-            // The choices offered, in the order [`values_of`] counts them
-            // (Native left out on a Series S: vodka 5fc8088, 2026-12-10).
+            // The choices offered, in the order [`values_of`] counts them.
             let offered = if switch_at(opt).is_some() { Vec::new() } else { menu::offered(s, o) };
             options.extend(
                 offered
@@ -1873,8 +1865,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                     notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
                 }
             }
-            // DLSS 5's controls say why they are dimmed (2026-12-22; vodka
-            // 10616aa's "Turn on Neural Rendering first.").
+            // DLSS 5's controls say why they are dimmed.
             if opt.def.key.starts_with("neural_rendering_") && unused(s, opt) {
                 notes.push(t("look.res.needs_neural").to_owned());
             }
@@ -2061,8 +2052,6 @@ fn marked_view(s: &mut State) -> (SideView, Vec<super::sheet::Mark>) {
             pages_hint: t("look.foot.switch_page").to_owned(),
         },
     };
-    // Upstream LarpCity #4408 (5cfdc250, taken 2026-12-10): the page's list stays
-    // where it stood, moved only as far as the picked line needs; kept per page.
     s.menu.look.scroll.resize(PAGES.len(), 0.0);
     // (The animated painter's list is higher than the shared look's: its own measure of the
     // same rule there, 2026-12-22.)
@@ -2129,9 +2118,8 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
         "scaling_mode" => upscaler_on(s),
         "upscaler_mode" => !upscaler_on(s),
-        // DLSS 5's eight controls do nothing while it is off (2026-12-22;
-        // vodka 10616aa shows them only with it on, here they are dimmed
-        // like the other unused rows). Its resolution row stays as it was.
+        // DLSS 5's eight controls do nothing while it is off. Its resolution row stays as
+        // it was.
         k if k.starts_with("neural_rendering_") && k != "neural_rendering_scale" => {
             opt_of(s, "neural_rendering").and_then(value_of) != Some(1.0)
         }
@@ -2531,11 +2519,11 @@ pub(super) mod tests {
     // `untested_tabs` moved with `untested_tab` to the shared row table
     // (`mudskipper-menu` `rows.rs`, 2026-12-07, plan UI-3).
 
-    /// Every row of LarpCity's v1.3.1 release candidate (screen effects, field
-    /// of view, weather fix) has a place in the shared row table and is an
-    /// option, and its strings are in the catalog. cmac's HDR rows are not
-    /// here: HDR stays removed (R5-5). (cmac's two tests on its own table,
-    /// rewritten for the shared one in the merge of 2026-12-09.)
+    /// Every row of another port's v1.3.1 release candidate (screen effects, field of
+    /// view, weather fix) has a place in the shared row table and is an option, and its
+    /// strings are in the catalog. cmac's HDR rows are not here: HDR stays removed
+    /// (R5-5). (cmac's two tests on its own table, rewritten for the shared one in the
+    /// merge of 2026-12-09.)
     #[test]
     fn the_release_candidates_rows_are_placed_and_are_options() {
         let placed = |key: &str| {
@@ -2564,10 +2552,9 @@ pub(super) mod tests {
         }
     }
 
-    /// vodka's rows (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1, c8f4ca2 and
-    /// 225e47f; 2026-12-10): the screen effects in the Camera & Effects page's Screen
-    /// effects section, the world rows in the Graphics page's Quality group,
-    /// every one an option with its strings in the catalog.
+    /// Rows: the screen effects in the Camera & Effects page's Screen effects section,
+    /// the world rows in the Graphics page's Quality group, every one an option with its
+    /// strings in the catalog.
     #[test]
     fn vodkas_rows_are_placed_and_named() {
         for key in ["depth_of_field", "aim_vignette", "dark_edges", "heat_haze"] {
@@ -2587,10 +2574,9 @@ pub(super) mod tests {
         assert_ne!(t("look.section.world_detail"), "look.section.world_detail");
     }
 
-    /// DLSS 5's eight controls (from vodka, skuza-oss/vodka,
-    /// GPL-3.0-or-later, 10616aa; 2026-12-22): each an option beside DLSS 5's
-    /// own two rows, an NVIDIA card's alone, with its strings in the catalog;
-    /// dimmed while DLSS 5 is off, and its resolution row as it was.
+    /// DLSS 5's eight controls: each an option beside DLSS 5's own two rows, an NVIDIA
+    /// card's alone, with its strings in the catalog; dimmed while DLSS 5 is off, and its
+    /// resolution row as it was.
     #[test]
     fn dlss5s_controls_are_placed_named_and_dimmed_while_it_is_off() {
         let keys = [
@@ -2632,7 +2618,7 @@ pub(super) mod tests {
         assert!(!unused(&s, &s.opts[at(&s, "neural_rendering_scale")]), "its resolution row as it was");
     }
 
-    // 2026-12-26: the launcher's pages, in its order (four pages of vodka's F10 until then).
+    // 2026-12-26: the launcher's pages, in its order.
     #[test]
     fn the_f1_pages_are_the_launchers() {
         let names: Vec<_> = PAGES.iter().map(|p| t(p.name)).collect();
@@ -2737,9 +2723,8 @@ pub(super) mod tests {
         assert!(shown_key("resolution") && shown_key("*text"));
     }
 
-    // 2026-12-18: vodka v0.7.7 (6a4f304, larp-game/src/settings.rs)
-    // uses different names for 21 of these fields. Compare the actual fields
-    // reachable after opening each F1 group, independently of translation.
+    // 2026-12-18: another port uses different names for 21 of these fields. Compare the
+    // actual fields reachable after opening each F1 group, independently of translation.
     #[test]
     fn f1_reaches_every_vodka_077_untested_field() {
         const EXPECTED: [usize; 81] = [

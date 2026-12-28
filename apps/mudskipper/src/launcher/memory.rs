@@ -100,11 +100,6 @@ fn cmac_need(lines: u32, series_s: bool, rt: usize, framegen: bool) -> u64 {
     base + rays + generated
 }
 
-/// What DLSS 5 takes at `lines` of output as chosen in `c` (MB), 0 where it
-/// is off or cannot run: 260 MB and 160 MB for each 1920x1080 picture it
-/// works on, for every pass, and one more picture between passes. vodka's
-/// figures (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later,
-/// `launcher/src/vram-model.json` and `budget.ts`), not measured here.
 fn neural_need(c: &Choices, lines: u32) -> u64 {
     const FULL_HD: u64 = 1920 * 1080;
     // (The part of each side the model works at, `choices::NEURAL`.)
@@ -182,18 +177,15 @@ pub(super) fn others(users: &[(String, u64)]) -> u64 {
         .sum()
 }
 
-/// "Trim to fit" (2026-12-19, vodka 0.8.0's VRAM estimator,
-/// launcher/src/vram-fit.ts, skuza-oss/vodka, GPL-3.0-or-later): `c` with
-/// the fewest steps down that bring the plan on a card of `card_mb` under
-/// the aim: first DLSS 5 off, an extra on top of the game's own picture
-/// (2026-12-22, vodka v0.9.0's 03d4372, #5226: extras go before the main
-/// settings), then ray tracing off, then the output a size down. `None` where
-/// it fits already or nothing left to take off helps (the advice then says
-/// what else to do). Frame generation stays as it is (2026-12-22, the owner:
-/// it stays on; Trim turned it off before it lowered the output).
+/// "Trim to fit": `c` with the fewest steps down that bring the plan on a card of
+/// `card_mb` under the aim: first DLSS 5 off, an extra on top of the game's own picture,
+/// then ray tracing off, then the output a size down. `None` where it fits already or
+/// nothing left to take off helps (the advice then says what else to do). Frame
+/// generation stays as it is (2026-12-22, the owner: it stays on; Trim turned it off
+/// before it lowered the output).
 ///
-/// Of vodka's other extras none is here: Ray Reconstruction is left alone at
-/// the owner's word, and Frame Warp is no choice of this launcher's.
+/// Of another port's other extras none is here: Ray Reconstruction is left alone at the
+/// owner's word, and Frame Warp is no choice of this launcher's.
 pub(super) fn trim(c: &Choices, card_mb: u64) -> Option<Choices> {
     if plan(c, card_mb, 0).fits {
         return None;
@@ -333,8 +325,7 @@ mod tests {
         assert!(trim(&amd, 8_176).is_none(), "nothing helps: told, not changed");
     }
 
-    /// 2026-12-22 (vodka v0.9.0, 03d4372): DLSS 5 goes before ray tracing,
-    /// and alone where that is enough.
+    /// 2026-12-22: DLSS 5 goes before ray tracing, and alone where that is enough.
     #[test]
     fn trim_turns_dlss_5_off_before_the_games_own_settings() {
         let dlss5 = |c: Choices| Choices { dlss: true, fsr: 1, neural: 1, ..c };

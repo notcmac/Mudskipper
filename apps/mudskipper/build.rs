@@ -57,10 +57,9 @@ fn main() {
         if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
             println!("cargo:rustc-link-arg-bins=/ENTRY:mud_entry");
         }
-        // The DLLs a mod's proxy replaces, loaded at their first use, after
-        // the launcher limits its loads to System32 (`main.rs`, 2026-12-19,
-        // vodka 0.8.1's fix): imported by name, they were loaded from
-        // beside the exe before any code of ours ran.
+        // The DLLs a mod's proxy replaces, loaded at their first use, after the launcher
+        // limits its loads to System32: imported by name, they were loaded from beside
+        // the exe before any code of ours ran.
         for dll in ["winmm.dll", "dxgi.dll", "d3dcompiler_47.dll", "winhttp.dll", "dwmapi.dll", "msimg32.dll", "hid.dll"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
         }
@@ -221,10 +220,7 @@ fn check_promoted(sources: &std::path::Path, shaders: &std::path::Path, listed: 
     );
 }
 
-// (LarpCity's official AMD release's pack, `cmac_amd_pack`, with CMAC for AMD's
-// `cmac.exe` from `amd/cmac`, went with CMAC for AMD on 2026-12-11, the user:
-// (words left out)
-//. An AMD card plays Mudskipper's engine alone.)
+// (An AMD card plays Mudskipper's engine alone.)
 /// NVIDIA's DLSS files packed into `OUT_DIR/dlss-pack.bin` (added
 /// 2026-12-06): a launcher sent on its own had no `dlss` folder beside it,
 /// so an NVIDIA card got FSR in DLSS's place. Every file of the folder

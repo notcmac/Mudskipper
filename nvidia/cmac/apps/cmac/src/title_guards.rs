@@ -1,21 +1,18 @@
-//! Guards of the title's own code, each for one fault. All but the last two are vodka's
-//! (skuza-oss/vodka, GPL-3.0-or-later, v0.9.0, ported 2026-12-22) and off there; here
-//! the parachute's and the instance list's are on unless `0` (the owner's word of
-//! 2026-12-22), and so are the last two; the others only when their switch asks:
+//! Guards of the title's own code, each for one fault. All but the last two are another
+//! port's and off there; here the parachute's and the instance list's are on unless `0`
+//! (the owner's word of 2026-12-22), and so are the last two; the others only when their
+//! switch asks:
 //!
-//! - `CMAC_TITLE_WATCHDOG=lock-retry` (`apps/larp/src/hooks.rs`, #1889): a worker
-//!   that spins on the title's recursive lock sleeps 1 ms after 1,024 tries with
-//!   nothing changed.
-//! - `CMAC_TITLE_WATCHDOG=table-probe` (`apps/larp/src/hooks/watchdog_table.rs`,
-//!   ee6a282, #4766): two table lookups that can run for ever end after one pass.
-//! - `CMAC_PARACHUTE_GUARD` (`crates/larp-loader/src/parachute_guard.rs`,
-//!   @switchboy): the parachute mission's missing object is skipped.
-//! - `CMAC_INSTANCE_LIST_GUARD` (`apps/larp/src/hooks.rs`, f87f5a6, @0-afk620's
-//!   #2700 and @sanleesam's #3217): the title's instance list is not written past
-//!   its end, in either of the two places that add to it (see [`instance_list`]).
+//! - `CMAC_TITLE_WATCHDOG=lock-retry`: a worker that spins on the title's recursive lock
+//!   sleeps 1 ms after 1,024 tries with nothing changed.
+//! - `CMAC_TITLE_WATCHDOG=table-probe`: two table lookups that can run for ever end after
+//!   one pass.
+//! - `CMAC_PARACHUTE_GUARD`: the parachute mission's missing object is skipped.
+//! - `CMAC_INSTANCE_LIST_GUARD`: the title's instance list is not written past its end,
+//!   in either of the two places that add to it (see [`instance_list`]).
 //! - `CMAC_TITLE_DENOISERS=reflections` or `=0`: see [`denoisers`].
 //! - `CMAC_GROUP_ROUND_GUARD`: ours, 2026-12-23, see [`rounds`].
-//! - `CMAC_NODE_LOCK_PAIR`: recompdev/tequila's, 2026-12-24, see [`node_lock`].
+//! - `CMAC_NODE_LOCK_PAIR`: another port's, 2026-12-24, see [`node_lock`].
 //! - `CMAC_TITLE_CRASH_GUARDS`: thirteen crashes of the title's own code, see [`crash_guards`].
 //! - `CMAC_GONE_THINGS`, `CMAC_SCRIPT_NULL`: what the title and its scripts use although it is gone,
 //!   answered from the crash handler, see [`gone`].

@@ -1,7 +1,5 @@
-//! 2026-12-18: physical stick sensitivity and radial curves for F1, adapted from
-//! vodka 0.7.7, crates/larp-hle/src/modules/gameinput/sticks.rs
-//! (GPL-3.0-or-later). CMAC keeps each host slot separate and knows exactly
-//! which axes a script owns. Shape only the player's axes during gameplay.
+//! CMAC keeps each host slot separate and knows exactly which axes a script owns. Shape
+//! only the player's axes during gameplay.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 

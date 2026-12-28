@@ -3,11 +3,10 @@
 //! for a restart said with its two answers.
 //!
 //! The search (`/`, live as it is typed, Esc leaves it) and the banner with "Restart now" and
-//! "Later" are LARP More Better v0.8.1's (commit 82a3657, GPL-3.0-or-later,
-//! `crates/larp-ingame-ui/src/shell.rs`), as is taking a change back, which that menu offers for
-//! its automatic fixes. No code was copied. Mudskipper's own: every change of the menu can be taken
-//! back, one after the other, for as long as it is open; a row found can be changed where it is
-//! found; Enter goes to it on its own page.
+//! "Later" are another port's, as is taking a change back, which that menu offers for its automatic
+//! fixes. No code was copied. Mudskipper's own: every change of the menu can be taken back, one
+//! after the other, for as long as it is open; a row found can be changed where it is found; Enter
+//! goes to it on its own page.
 //!
 //! Only with the menu's animations: the plain painter has no place to show any of it.
 

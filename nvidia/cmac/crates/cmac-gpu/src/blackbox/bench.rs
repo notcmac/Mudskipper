@@ -1,5 +1,5 @@
 //! `MUD_BENCH_RUN=<id>[,<warm-up s>[,<window s>]]` (off unless set): one run
-//! of the fixed benchmark (`claude-tools/bench.ps1`) says what it is and
+//! of the fixed benchmark (`bench.ps1`) says what it is and
 //! which frames count. Ported from Mudskipper's AMD engine (`bench.rs`,
 //! 2026-12-19; lane bb2, 2026-12-22), its log lines and marks word for word,
 //! as the test scripts grep them.

@@ -24,19 +24,17 @@
 //! wakes the worker at once through its channel; the worker clears the
 //! status and closes the pipe on its own, and nothing joins it.
 //!
-//! Sources, credited: the IPC framing (little-endian opcode and length, then
-//! JSON), the opcodes, the handshake and the `SET_ACTIVITY` shape follow
-//! Discord's public `discord-rpc` library (github.com/discord/discord-rpc,
-//! MIT: `src/connection_win.cpp`, `src/rpc_connection.cpp`,
-//! `src/serialization.cpp`) and Discord's RPC documentation; written here
-//! from that description, no code copied. `PeekNamedPipe` and the
-//! `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` flags follow
-//! Microsoft's Win32 documentation (`PeekNamedPipe`, `CreateFileW`) and
-//! Rust's `std::os::windows::fs::OpenOptionsExt::security_qos_flags`. The
-//! switch is read as `update::test_builds` reads `MUD_UPDATE_TEST_BUILDS`.
-//! Not from vodka. No new crate and no new `windows-sys` feature:
-//! `PeekNamedPipe` is declared here (`raw-dylib`), as `update::seal`
-//! declares WinTrust.
+//! Sources, credited: the IPC framing (little-endian opcode and length, then JSON), the
+//! opcodes, the handshake and the `SET_ACTIVITY` shape follow Discord's public
+//! `discord-rpc` library (github.com/discord/discord-rpc, MIT: `src/connection_win.cpp`,
+//! `src/rpc_connection.cpp`, `src/serialization.cpp`) and Discord's RPC documentation;
+//! written here from that description, no code copied. `PeekNamedPipe` and the
+//! `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` flags follow Microsoft's Win32
+//! documentation (`PeekNamedPipe`, `CreateFileW`) and Rust's
+//! `std::os::windows::fs::OpenOptionsExt::security_qos_flags`. The switch is read as
+//! `update::test_builds` reads `MUD_UPDATE_TEST_BUILDS`. Not. No new crate and no new
+//! `windows-sys` feature: `PeekNamedPipe` is declared here (`raw-dylib`), as
+//! `update::seal` declares WinTrust.
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
