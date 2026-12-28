@@ -673,7 +673,7 @@ const RUNTIME_ONLY_VODKA9_ENGINE: [&str; 12] = [
 /// Nor do the guards for five crashes of the title's own code and the places for its sound (`apps/cmac`
 /// `title_guards.rs`), and the time a crash gets before the process ends (`cmac_loader` `crash_exit.rs`):
 /// none touches a shader's bytes nor how a pipeline is described.
-const RUNTIME_ONLY_TITLE_CRASHES: [&str; 12] = [
+const RUNTIME_ONLY_TITLE_CRASHES: [&str; 13] = [
     "CMAC_TITLE_CRASH_GUARDS",
     "CMAC_SOUND_PLACES",
     "CMAC_CRASH_EXIT_S",
@@ -683,6 +683,7 @@ const RUNTIME_ONLY_TITLE_CRASHES: [&str; 12] = [
     "CMAC_STILL_THINGS",
     // (Which of its own ways the title takes without rays; its programs are the same.)
     "CMAC_RT_OFF_SKIP",
+    "CMAC_RT_OFF_KEEP",
     "CMAC_BUFFER_PATIENCE",
     "CMAC_STEADY_CORNERS",
     "CMAC_PHONE_LIGHT",

@@ -14,8 +14,9 @@
 //! reflections: they run over lists that no ray fills. The reflections keep their yes for the rest, for a no
 //! takes those of the screen away with them, and so do the title's waits between its passes.
 //!
-//! One pass over the world's probes (+0x3584193) keeps its yes as well: it goes on to the program that measures
-//! the light, and without it the screen of the player's phone is black.
+//! Two of the passes over the world's probes (+0x357995D and +0x3584193) keep their yes as well: they go on to
+//! the program that measures the light, and without the first the screen of the player's phone stays empty: the
+//! glass is there, the picture on it is not. (2026-12-28, found in the game, each place tried by itself.)
 //!
 //! The estimate of the light (`cmac_gpu` `light.rs`) stands behind passes that run either way.
 //! `CMAC_RT_OFF_SKIP=0` leaves all of it. With ray tracing on nothing here is done.
@@ -25,9 +26,9 @@ const ASKED: (usize, [u8; 9]) = (0x4FD_8550, [0x89, 0xCA, 0x48, 0x8B, 0x0D, 0x6F
 
 /// Where it is asked for something that is of no use without rays.
 #[rustfmt::skip]
-const CALLS: [usize; 26] = [
+const CALLS: [usize; 25] = [
     // The light kept in the world's probes.
-    0x0AD_5717, 0x202_FA3F, 0x27F_D0C, 0x357_4686, 0x357_502F, 0x357_5D36, 0x357_995D, 0x357_9CCD, 0x357_A9A8,
+    0x0AD_5717, 0x202_FA3F, 0x27F_D0C, 0x357_4686, 0x357_502F, 0x357_5D36, 0x357_9CCD, 0x357_A9A8,
     0x357_AF80, 0x357_B9B2, 0x358_0E33, 0x358_192E, 0x358_20E7, 0x358_2BD0, 0x358_320F,
     // The probes of the picture.
     0x356_7DD6, 0x356_8393, 0x356_B770, 0x356_B8D3, 0x356_C0C4, 0x356_F381,
@@ -66,21 +67,40 @@ pub(super) fn install(hash: &str, base: usize) {
         tracing::warn!("no rays: the title works for them all the same: this is another build of it");
         return;
     }
+    let kept = std::env::var("CMAC_RT_OFF_KEEP").map(|v| kept(&v)).unwrap_or_default();
+    if !kept.is_empty() {
+        tracing::info!(places = kept.len(), "no rays: places left as the title has them (CMAC_RT_OFF_KEEP)");
+    }
     // SAFETY: the known image is mapped for good and the title's threads have not started.
-    match unsafe { place(base) } {
+    match unsafe { place(base, &kept) } {
         Ok(()) => tracing::info!("no rays: the title goes its own way without them for the light of the world and the picture, the lamps and the shadows"),
         Err(why) => tracing::warn!("no rays: the title works for them all the same ({why})"),
     }
 }
-/// Every place, or none.
+
+/// The places a list names, for finding out what one of them does: their number among [`CALLS`] and, after those,
+/// [`AROUND`], alone (`7`) or from one to another (`0-15`).
+fn kept(list: &str) -> Vec<usize> {
+    let places: Vec<usize> = CALLS.iter().copied().chain(AROUND.iter().map(|a| a.0)).collect();
+    list.split(',')
+        .filter_map(|part| {
+            let (from, to) = part.split_once('-').unwrap_or((part, part));
+            Some((from.trim().parse::<usize>().ok()?, to.trim().parse::<usize>().ok()?))
+        })
+        .flat_map(|(from, to)| places.iter().copied().take(to.saturating_add(1)).skip(from).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Every place but those `kept`, or none.
 ///
 /// # Safety
 /// `base` is where the known build of the title is mapped, and none of its code runs yet.
-unsafe fn place(base: usize) -> Result<(), String> {
+unsafe fn place(base: usize, kept: &[usize]) -> Result<(), String> {
     let changes: Vec<(usize, Vec<u8>, Vec<u8>)> = CALLS
         .iter()
         .map(|&at| (at, call_at(at).to_vec(), NO.to_vec()))
         .chain(AROUND.iter().map(|(at, old, new)| (*at, old.to_vec(), new.to_vec())))
+        .filter(|(at, ..)| !kept.contains(at))
         .collect();
     let as_known = std::iter::once((ASKED.0, &ASKED.1[..])).chain(changes.iter().map(|(at, old, _)| (*at, &old[..])));
     for (at, bytes) in as_known {
@@ -117,20 +137,33 @@ mod tests {
     fn every_place_is_answered() {
         let image = all();
         // SAFETY: the code of the test's own image, which nothing runs.
-        unsafe { place(image.base) }.unwrap();
+        unsafe { place(image.base, &[]) }.unwrap();
         assert!(CALLS.iter().all(|&at| image.read(at, 5) == NO));
         assert!(AROUND.iter().all(|&(at, _, new)| image.read(at, 6) == new));
         assert_eq!(image.read(ASKED.0, 9), ASKED.1, "whoever else asks hears what is so");
     }
 
     #[test]
+    fn but_those_a_list_names() {
+        assert_eq!(kept("1, 24-25"), [CALLS[1], CALLS[24], AROUND[0].0]);
+        assert_eq!(kept("25-99"), [AROUND[0].0, AROUND[1].0]);
+        assert_eq!(kept("x,,40"), []);
+        let image = all();
+        // SAFETY: as above.
+        unsafe { place(image.base, &kept("0,26")) }.unwrap();
+        assert_eq!(image.read(CALLS[0], 5), call_at(CALLS[0]));
+        assert_eq!(image.read(CALLS[1], 5), NO);
+        assert_eq!(image.read(AROUND[1].0, 6), AROUND[1].1);
+    }
+
+    #[test]
     fn or_none_of_them() {
-        for at in [ASKED.0 + 8, CALLS[0], CALLS[25] + 4, AROUND[1].0 + 5] {
+        for at in [ASKED.0 + 8, CALLS[0], CALLS[24] + 4, AROUND[1].0 + 5] {
             let image = all();
             let was = image.read(at, 1)[0];
             image.write(at, &[was ^ 1]);
             // SAFETY: as above.
-            assert!(unsafe { place(image.base) }.is_err_and(|why| why.contains("not the code")));
+            assert!(unsafe { place(image.base, &[]) }.is_err_and(|why| why.contains("not the code")));
             image.write(at, &[was]);
             assert!(CALLS.iter().all(|&at| image.read(at, 5) == call_at(at)), "{at:#x}");
             assert!(AROUND.iter().all(|&(at, old, _)| image.read(at, 6) == old), "{at:#x}");
@@ -142,8 +175,8 @@ mod tests {
         let mut at: Vec<usize> = CALLS.into_iter().chain(AROUND.iter().map(|a| a.0)).collect();
         at.sort_unstable();
         assert!(at.windows(2).all(|w| w[1] - w[0] >= 6));
-        // The pass that lights the phone, the reflections, whose no takes those of the screen away too, and the waits between the passes.
-        for kept in [0x358_4193, 0x359_A329, 0x359_A3A8, 0x557_98EB, 0x358_EF4F, 0x359_3CB6, 0x359_3D9A, 0x6B_6CF8, 0x6B_6D56, 0xC4_CF8B, 0x15B_4E0F] {
+        // The passes that light the phone, the reflections, whose no takes those of the screen away too, and the waits between the passes.
+        for kept in [0x357_995D, 0x358_4193, 0x359_A329, 0x359_A3A8, 0x557_98EB, 0x358_EF4F, 0x359_3CB6, 0x359_3D9A, 0x6B_6CF8, 0x6B_6D56, 0xC4_CF8B, 0x15B_4E0F] {
             assert!(!at.contains(&kept), "{kept:#x}");
         }
     }

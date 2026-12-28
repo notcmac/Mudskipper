@@ -286,12 +286,12 @@ impl State {
         // A buffer's bytes a list would name by their place: a slot is made that shows them, as for
         // a stage that takes a list's word as a slot alone.
         if line.kind() == Line::BYTES || !alone && bytes_word(list, host, there).is_some() {
-            let word = self.view_entry(list, host, key, handle, entry_kind(e), views.now).ok_or(Why::NoRoom)?;
-            // (One whose memory changes from draw to draw has a new slot each time it is asked for.
-            // `check` asks both ways, and has nothing to compare there.)
-            if crate::nativedirect::checking() && self.view_entry(list, host, key, handle, entry_kind(e), views.now) != Some(word) {
+            // (Such a slot is one of several that show the same view: one made at each ask while the
+            // view's memory changes, or one a list of before has. `check` has nothing to compare.)
+            if crate::nativedirect::checking() {
                 return Err(Why::Listed);
             }
+            let word = self.view_entry(list, host, key, handle, entry_kind(e), views.now).ok_or(Why::NoRoom)?;
             return if word & cmac_shader::emit::BYTES_IN_HEAP == 0 { Ok(word & PACKED_SLOT_MASK) } else { Err(Why::Listed) };
         }
         let entry = self
