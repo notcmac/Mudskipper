@@ -336,6 +336,8 @@ mod tabletold;
 pub mod nativefill;
 /// Buffers' copies kept until something changes where they lie, its second part.
 mod nativefind;
+/// What a bind asks of a program, laid out once, its third part.
+mod nativebind;
 mod vmcalls;
 mod watch;
 pub mod wcheap;

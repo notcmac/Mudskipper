@@ -50,9 +50,11 @@ pub(crate) enum Way {
     /// Buffers' copies found again after any change, as with `CMAC_NATIVE_FINDS=0`
     /// (`crate::nativefind`).
     FindsAnew = 7,
+    /// Programs asked at every bind, as with `CMAC_NATIVE_BINDS=0` (`crate::nativebind`).
+    BindsAsked = 8,
 }
 
-const WAYS: [(&str, Way); 8] = [
+const WAYS: [(&str, Way); 9] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
@@ -61,6 +63,7 @@ const WAYS: [(&str, Way); 8] = [
     ("tablesatbind", Way::TablesAtBind),
     ("titlesfill", Way::TitlesFill),
     ("findsanew", Way::FindsAnew),
+    ("bindsasked", Way::BindsAsked),
 ];
 
 /// Fewer draws a frame than this, and a block tells nothing.

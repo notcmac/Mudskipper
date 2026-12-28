@@ -41,6 +41,7 @@ second. (Measured 2026-12-26 on a Ryzen 7 9800X3D held to four cores.)
 |---|---|---|---|
 | Tables | `CMAC_NATIVE_TABLES` | The title's two functions that fill a descriptor table, and reading the table back afterwards: one walk over the title's bindings writes the records and tells the list thread what they are. Constants that lie in the title's graphics heap are told by their place, so no list looks them up or copies them. | written, not measured |
 | Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | written, not measured |
+| Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | written, not measured |
 
 ## Next
 

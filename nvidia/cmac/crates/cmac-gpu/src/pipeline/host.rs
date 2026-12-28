@@ -617,6 +617,9 @@ pub(crate) struct Stage {
     /// 2026-12-22, `CMAC_INLINE_COMPUTE_V2` (`super::inline_v2`): the words an inline form's bind writes, or a stock
     /// program's inline sibling.
     pub(crate) inline: super::inline_v2::StageInline,
+    /// What a bind asks of its program, in one place (`crate::nativebind`, 2026-12-28): laid out when
+    /// the pipeline is made; none with `CMAC_NATIVE_BINDS` off.
+    pub(crate) block: Option<crate::nativebind::Block>,
 }
 
 /// 2026-12-17. The unpromoted form of a program in a run that promotes
@@ -1044,6 +1047,8 @@ pub(crate) struct HostPipeline {
     /// What it is to Beer RR (`super::raw`, larp-more-better v0.8.1, 2026-12-22): none on a boot that did not ask
     /// for it, and for every pipeline the raw reflections do not follow.
     pub(crate) raw: Option<super::raw::Part>,
+    /// What its stages say together (`crate::nativebind`, 2026-12-28).
+    pub(crate) facts: crate::nativebind::Facts,
 }
 
 /// How [`with_rect_fallback`] ended.
@@ -1342,6 +1347,7 @@ impl HostPipeline {
                 lean: leans[k].clone(),
                 static_params: 0,
                 inline: Default::default(),
+                block: None,
             };
             super::inline_v2::laid(&mut stage, translated);
             let dwords = t.user_data_dwords();
@@ -1809,7 +1815,9 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let facts = crate::nativebind::lay(&mut bound);
             return Some(HostPipeline {
+                facts,
                 compute: true,
                 mesh: false,
                 hair_resolve: bound.first().is_some_and(|s| crate::hairtables::resolves(&s.shader.hash)),
@@ -1947,7 +1955,9 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let facts = crate::nativebind::lay(&mut bound);
             return Some(HostPipeline {
+                facts,
                 compute: false,
                 mesh: true,
                 hair_resolve: false,
@@ -2145,7 +2155,9 @@ impl HostPipeline {
             })
         } else { None };
         let (inputs, input_ranges) = input_layout(g.elements());
+        let facts = crate::nativebind::lay(&mut bound);
         Some(HostPipeline {
+            facts,
             compute: false,
             mesh: false,
             hair_resolve: false,

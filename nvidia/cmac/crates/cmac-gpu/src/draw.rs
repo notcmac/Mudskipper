@@ -60,6 +60,19 @@ enum Root {
     View(u64, u64),
 }
 
+/// What a bind has worked out of a stage before its user data is written ([`State::user_word`]).
+struct UserAsk<'a> {
+    compute: bool,
+    /// Where each table's list lies: (root parameter, offset).
+    made: &'a [(u8, u32)],
+    /// The stage reads its tables through lists.
+    listed: bool,
+    /// The shifts of its raw views, the rows of its constant views.
+    shifts: u32,
+    rows: [u32; PROMOTED_ROWS_WORDS],
+    memory: Option<&'a crate::memory::Ready>,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct VertexView {
@@ -2761,7 +2774,7 @@ const _: () = assert!(PACKED_SHIFT_MASK == 3 << crate::vodka077::SHIFT_PACK_SHIF
 /// the stages that read them, in a list of their own; this one has them in every word and
 /// clears them for the stages that do not, in a list of their own ([`needs_stripped_copy`]).
 #[inline]
-fn takes_plain_words(t: &crate::pipeline::Translated) -> bool {
+pub(crate) fn takes_plain_words(t: &crate::pipeline::Translated) -> bool {
     t.replaced || crate::vodka077::plain_table_words(t)
 }
 
@@ -5580,6 +5593,97 @@ impl State {
         }
     }
 
+    /// The user data of `stage` for a bind, entry by entry of its program's list. (A word of an
+    /// entry that is written with others of its kind stays as it is.)
+    #[inline]
+    fn user_words(&mut self, stage: &crate::pipeline::host::Stage, asked: &UserAsk, values: &mut [u32]) {
+        for u in &stage.translated().host.user_data {
+            if let Some(word) = self.user_word(u, asked) {
+                values[u.index as usize] = word;
+            }
+        }
+    }
+
+    /// The word a bind writes for the entry `u` of a program's user data; None for one that is
+    /// written with the others of its kind.
+    #[inline]
+    fn user_word(&mut self, u: &cmac_shader::emit::UserData, asked: &UserAsk) -> Option<u32> {
+        let compute = asked.compute;
+        if u.root == RootType::Other(cmac_shader::emit::USER_PROMOTED_SHIFTS) {
+            return Some(asked.shifts);
+        }
+        if u.root == RootType::Other(cmac_shader::emit::USER_PROMOTED_ROWS) {
+            return Some(asked.rows.get(u.dword as usize).copied().unwrap_or(0));
+        }
+        // 2026-12-16. Only the opted-in translated shader
+        // asks for a table word. An unknown binding selects
+        // its original GPU read, including indirect dispatches.
+        if u.root == RootType::Other(cmac_shader::emit::USER_TABLE_WORD) {
+            let word = if asked.listed { gi::forwarded(self, compute, asked.made, u.slot, u.dword) } else { None };
+            return Some(word.unwrap_or(u32::MAX));
+        }
+        if u.root == RootType::Other(cmac_shader::emit::USER_VIEW_BIAS) {
+            let roots = if compute { &self.compute } else { &self.graphics };
+            return Some(view_bias(roots, &self.upload_blocks, u.slot, |a| self.memo.find(a, 1, Asker::ViewBias)));
+        }
+        // (An inline form's views: written together, `State::inline_words`, 2026-12-22.)
+        if crate::pipeline::inline_v2::tagged(u.root) {
+            return None;
+        }
+        if let RootType::Other(kind) = u.root {
+            return Some(self.host_word(compute, kind, u.slot, u.dword, asked.memory));
+        }
+        let listed = asked.made.iter().find(|m| m.0 == u.slot && u.root == RootType::Table);
+        Some(match listed {
+            Some(&(_, offset)) => offset,
+            None => self.user_value(compute, u.slot, u.root, u.dword),
+        })
+    }
+
+    /// The user data of `stage` for a bind, as its block lays it out (`crate::nativebind`,
+    /// 2026-12-28): the same words as [`State::user_words`] writes.
+    fn laid_words(&mut self, stage: &crate::pipeline::host::Stage, words: &[crate::nativebind::Word], asked: &UserAsk, values: &mut [u32]) {
+        use crate::nativebind::Word;
+        let compute = asked.compute;
+        for &word in words {
+            match word {
+                Word::Constants { slot, count, at, from } => {
+                    let out = &mut values[usize::from(at)..][..usize::from(count)];
+                    let bound: &[u32] = match self.roots_ref(compute).get(usize::from(slot)) {
+                        Some(Root::Constants(c)) => c,
+                        Some(Root::Four(c)) => c,
+                        Some(Root::Inline(_, c)) => c,
+                        // (Not set by the title, or as something else: said once, read as 0.)
+                        _ => {
+                            for (k, out) in out.iter_mut().enumerate() {
+                                *out = self.user_value(compute, slot, RootType::Constants, u32::from(from) + k as u32);
+                            }
+                            continue;
+                        }
+                    };
+                    let bound = bound.get(usize::from(from)..).unwrap_or_default();
+                    let have = bound.len().min(out.len());
+                    out[..have].copy_from_slice(&bound[..have]);
+                    out[have..].fill(0);
+                }
+                Word::Table { slot, at } => {
+                    values[usize::from(at)] = match asked.made.iter().find(|m| m.0 == slot) {
+                        Some(&(_, offset)) => offset,
+                        None => self.user_value(compute, slot, RootType::Table, 0),
+                    };
+                }
+                Word::Shifts { at } => values[usize::from(at)] = asked.shifts,
+                Word::Rows { at, word } => values[usize::from(at)] = asked.rows.get(usize::from(word)).copied().unwrap_or(0),
+                Word::Other { entry } => {
+                    let u = &stage.translated().host.user_data[usize::from(entry)];
+                    if let Some(word) = self.user_word(u, asked) {
+                        values[u.index as usize] = word;
+                    }
+                }
+            }
+        }
+    }
+
     /// The title address of the ray-tracing structure the view at dword `dword` of the
     /// descriptor table of root parameter `slot` names (`crate::bvh::structure_view`).
     fn structure_view_address(&self, compute: bool, slot: u8, dword: u32) -> Option<u64> {
@@ -6197,7 +6301,9 @@ impl State {
         }
         // 2026-12-18. What the promoted constant views of earlier binds read stands no
         // further than a bind that may write buffers on the card (`promoted::Kept`).
-        self.promoted_kept.bind(compute || p.stages.iter().any(|s| s.translated().stores));
+        // (2026-12-28, `CMAC_NATIVE_BINDS`: what the stages say together is with the pipeline.)
+        let facts = crate::nativebind::facts(p);
+        self.promoted_kept.bind(compute || facts.map_or_else(|| p.stages.iter().any(|s| s.translated().stores), |f| f.stores));
         // (2026-12-18, `CMAC_PROMOTE_TIMES`: one bind in some hundreds is timed.)
         let _timed = promoted::times::whole();
         // (2026-12-18, `CMAC_DISPATCH_TIMES`: the parts of a call being timed end at marks.)
@@ -6316,7 +6422,10 @@ impl State {
         }
         slow::mark(slow::PIPELINE);
         for (nth, stage) in p.stages.iter().enumerate() {
-            let t = stage.translated();
+            // (2026-12-28, `CMAC_NATIVE_BINDS`: what is asked of the stage's program lies in its
+            // block; without one, in its translation.)
+            let block = crate::nativebind::block(stage);
+            let known = block.map_or_else(|| crate::nativebind::Known::of(stage.translated()), |b| b.known);
             let plan = &stage.plan;
             if crate::cardzones::times() {
                 self.count_stage(nth, std::ptr::from_ref(stage) as usize, compute);
@@ -6342,12 +6451,14 @@ impl State {
             if plan.memory && !plan.structures {
                 crate::rt::walks_unbuilt(&stage.shader.hash);
             }
-            STORES.set(t.stores);
+            STORES.set(known.stores);
             // (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`, 2026-12-25: `crate::same`.)
             crate::same::binding(&stage.shader.hash);
-            WRITES.set(t.stores || t.replaced);
-            crate::same::bound(&stage.shader.hash, t.stores || t.replaced);
-            if let Some(how) = t.picks_views.as_deref().filter(|_| t.stores || t.replaced) {
+            WRITES.set(known.writes);
+            crate::same::bound(&stage.shader.hash, known.writes);
+            if known.picks
+                && let Some(how) = stage.translated().picks_views.as_deref()
+            {
                 crate::heapfeed::picks_views(&stage.shader.hash, how);
             }
             #[cfg(feature = "diagnostics")]
@@ -6359,7 +6470,7 @@ impl State {
             let timed = promoted::times::part(promoted::times::LISTS);
             let list_view = if plan.lists {
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Tables);
-                let listed = self.table_lists(list, t, plan, compute, &mut made);
+                let listed = self.table_lists(list, stage, known, compute, &mut made);
                 drop(timed);
                 match listed {
                     Some(view) => Some(view),
@@ -6396,13 +6507,13 @@ impl State {
             }
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
-            let writes = t.stores;
+            let writes = known.stores;
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
                 // A shader that stores only through its views declares no copy of title memory
                 // by address written (every one was, each list: GBs a frame compared on the
                 // CPU).
-                let writes = writes && t.stores_by_address;
+                let writes = writes && known.by_address;
                 slow::mark(slow::ROOTS);
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Memory);
                 let ready = self.memory_ready(list, compute, writes);
@@ -6491,47 +6602,26 @@ impl State {
                 let mut values = std::mem::take(&mut self.scratch.values);
                 values.clear();
                 values.resize(dwords as usize, 0);
-                for u in &t.host.user_data {
-                    if u.root == RootType::Other(cmac_shader::emit::USER_PROMOTED_SHIFTS) {
-                        values[u.index as usize] = promoted_shifts;
-                        continue;
+                let asked = UserAsk {
+                    compute,
+                    made: &made,
+                    listed: list_view.is_some(),
+                    shifts: promoted_shifts,
+                    rows: promoted_rows,
+                    memory: memory.as_ref(),
+                };
+                match block {
+                    Some(block) => {
+                        self.laid_words(stage, &block.words, &asked, &mut values);
+                        if crate::nativebind::checking() {
+                            let mut old = vec![0; dwords as usize];
+                            self.user_words(stage, &asked, &mut old);
+                            let same = known == crate::nativebind::Known::of(stage.translated());
+                            crate::nativebind::compared(&stage.shader.hash, &values, &old, same);
+                            values.copy_from_slice(&old);
+                        }
                     }
-                    if u.root == RootType::Other(cmac_shader::emit::USER_PROMOTED_ROWS) {
-                        values[u.index as usize] = promoted_rows.get(u.dword as usize).copied().unwrap_or(0);
-                        continue;
-                    }
-                    // 2026-12-16. Only the opted-in translated shader
-                    // asks for a table word. An unknown binding selects
-                    // its original GPU read, including indirect dispatches.
-                    if u.root == RootType::Other(cmac_shader::emit::USER_TABLE_WORD) {
-                        values[u.index as usize] = list_view.and_then(|_| {
-                            gi::forwarded(self, compute, &made, u.slot, u.dword)
-                        }).unwrap_or(u32::MAX);
-                        continue;
-                    }
-                    if u.root == RootType::Other(cmac_shader::emit::USER_VIEW_BIAS) {
-                        let roots = if compute { &self.compute } else { &self.graphics };
-                        values[u.index as usize] = view_bias(roots, &self.upload_blocks, u.slot, |a| {
-                            self.memo.find(a, 1, Asker::ViewBias)
-                        });
-                        continue;
-                    }
-                    // (An inline form's views: written together below, 2026-12-22.)
-                    if crate::pipeline::inline_v2::tagged(u.root) {
-                        continue;
-                    }
-                    if let RootType::Other(kind) = u.root {
-                        values[u.index as usize] =
-                            self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
-                        continue;
-                    }
-                    let listed = made
-                        .iter()
-                        .find(|m| m.0 == u.slot && u.root == RootType::Table);
-                    values[u.index as usize] = match listed {
-                        Some(&(_, offset)) => offset,
-                        None => self.user_value(compute, u.slot, u.root, u.dword),
-                    };
+                    None => self.user_words(stage, &asked, &mut values),
                 }
                 // 2026-12-15: only the selected replacement, after the
                 // normal list walk and before direct or indirect dispatch.
@@ -6749,10 +6839,17 @@ impl State {
         // dispatch or mesh draw no longer makes every later bind send its static arguments
         // again. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) f50e8b7 gates its
         // `bump_indirect_epoch` the same way.
-        if crate::pipeline::host::static_ranges() && p.stages.iter().any(|s| {
-            let t = s.translated();
-            t.stores || t.replaced
-        }) {
+        if crate::pipeline::host::static_ranges()
+            && facts.map_or_else(
+                || {
+                    p.stages.iter().any(|s| {
+                        let t = s.translated();
+                        t.stores || t.replaced
+                    })
+                },
+                |f| f.writes,
+            )
+        {
             data_written(list);
         }
         true
@@ -8648,8 +8745,8 @@ impl State {
     fn table_lists(
         &mut self,
         list: &HostList,
-        t: &crate::pipeline::Translated,
-        plan: &crate::pipeline::host::Plan,
+        stage: &crate::pipeline::host::Stage,
+        known: crate::nativebind::Known,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
@@ -8663,7 +8760,7 @@ impl State {
         words.clear();
         starts.clear();
         let lists = (&mut words, &mut starts, &mut selected);
-        let handle = self.stage_lists(list, t, plan, compute, made, lists);
+        let handle = self.stage_lists(list, stage, known, compute, made, lists);
         self.scratch.words = words;
         self.scratch.starts = starts;
         self.scratch.selected = selected;
@@ -8693,12 +8790,15 @@ impl State {
     fn stage_lists(
         &mut self,
         list: &HostList,
-        t: &crate::pipeline::Translated,
-        plan: &crate::pipeline::host::Plan,
+        stage: &crate::pipeline::host::Stage,
+        known: crate::nativebind::Known,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
         (words, starts, selected): (&mut Vec<u32>, &mut Vec<Placed>, &mut Vec<u32>),
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
+        let plan = &stage.plan;
+        #[cfg(feature = "diagnostics")]
+        let t = stage.translated();
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
         let Some(heap) = (match self.heaps[0] {
@@ -8739,7 +8839,7 @@ impl State {
         } else if self.staged_memo.is_some() {
             self.staged_memo = None;
         }
-        if !t.host.half_views.is_empty() {
+        if known.halves {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
         let mut own_made = None;
@@ -8860,7 +8960,7 @@ impl State {
                     // by one; the copy below strips them. (2026-12-18: nor by a
                     // stage of vodka 0.7.7's translator made without packed
                     // shifts, `takes_plain_words`.)
-                    && !needs_stripped_copy(takes_plain_words(t), &built.words)
+                    && !needs_stripped_copy(known.plain_words, &built.words)
                 {
                     crate::tablefill::add(crate::tablefill::N::Found, 1);
                     crate::tablefill::add(crate::tablefill::N::Skipped, 1);
@@ -8936,7 +9036,7 @@ impl State {
                         .filter_map(|&k| Some((u32::from(k), entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?))))
                         .collect()
                 };
-            let plain_words = takes_plain_words(t);
+            let plain_words = known.plain_words;
             let strip_shifts = needs_stripped_copy(plain_words, &built.words);
             // 2026-12-22, `CMAC_OWN_TABLE_CACHE` (`elide`): the stage's own list of this table as it
             // was put at an earlier bind of this list.
