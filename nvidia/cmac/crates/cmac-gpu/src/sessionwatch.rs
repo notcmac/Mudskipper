@@ -534,6 +534,8 @@ pub(crate) fn steady_s() -> f32 {
 pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     // The scene clock first, with the watch's lines on or off (2026-12-23).
     clock_feed(secs, draws);
+    // (o66-measure: its 5 s and minute lines; CMAC_AMD_O66_MEASURE on an AMD card only.)
+    crate::amd_speed::o66_measure::second(secs, fps);
     if !enabled() {
         return;
     }

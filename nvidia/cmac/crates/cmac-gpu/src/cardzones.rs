@@ -2175,6 +2175,8 @@ pub(crate) fn report() {
     // (`crate::amd_speed::card_rows`); none while their switches are off, so the line is as it was.
     crate::amd_speed::card_rows(frames, &mut all);
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // (o66-measure T06-P2: the texture-area rows always, `CMAC_AMD_O66_MEASURE` on an AMD card only.)
+    crate::amd_speed::o66_measure::texture_rows(frames, &all);
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
     // below says the heaviest forty.
     kinds_filed(frames, &all, &details);
@@ -2447,7 +2449,10 @@ fn phase_number(phase: &str) -> Option<u32> {
 fn area_phase(phase: &str) -> bool {
     // (p12-s1: with CMAC_AMD_W0_COUNTERS on an AMD card, phases 17/18/33/36/44/58 too; off, false.)
     phase_number(phase).is_some_and(|n| {
-        AREA_PHASES.iter().any(|r| r.contains(&n)) || crate::amd_speed::draw_indirect::more_area_phase(n)
+        AREA_PHASES.iter().any(|r| r.contains(&n))
+            || crate::amd_speed::draw_indirect::more_area_phase(n)
+            // (o66-measure T13-P4: the cascade's phases 21-26, `CMAC_AMD_O66_MEASURE` on an AMD card only.)
+            || crate::amd_speed::o66_measure::cascade_phase(n)
     })
 }
 

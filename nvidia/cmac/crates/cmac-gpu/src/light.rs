@@ -1632,6 +1632,12 @@ pub(crate) fn scrub_after(list: &HostList, p: &crate::pipeline::host::HostPipeli
         return false;
     }
     list.keep(&image);
+    // (o66-measure T14-P7: the scrub's own timer mark, so its time leaves the title row before it;
+    // no command. `CMAC_AMD_O66_MEASURE` on an AMD card only.)
+    if crate::amd_speed::o66_measure::on() {
+        crate::cardzones::own(list, crate::amd_speed::o66_measure::SCRUB_MARK);
+        crate::amd_speed::o66_measure::scrubbed();
+    }
     let words = [of.Width as u32, of.Height];
     let l = &list.list;
     // SAFETY: an open list; our heap lives for the run; the title's program

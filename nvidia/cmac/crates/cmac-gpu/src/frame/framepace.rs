@@ -533,6 +533,8 @@ impl Pacer {
             let target = anchor.checked_add(Duration::from_micros(u64::from(interval)))?;
             // (p14-a1 counter: the hold and whether the card had work left; AMD + CMAC_AMD_W0_COUNTERS only.)
             crate::amd_speed::submission::syncs::pacer_held(target.saturating_duration_since(now));
+            // (o66-measure T10-P2: the backlog at the hold's start; CMAC_AMD_O66_MEASURE on an AMD card only.)
+            crate::amd_speed::o66_measure::pacer_hold();
             self.target = Some(target);
             return Some(target.saturating_duration_since(now));
         } else if late > LATE_US {
@@ -543,6 +545,8 @@ impl Pacer {
 
     /// Anchor to the actual release after a hitch or a truncated wait.
     pub(super) fn released(&mut self, now: Instant) {
+        // (o66-measure T10-P2: a held flip's backlog at its release; CMAC_AMD_O66_MEASURE on an AMD card only.)
+        crate::amd_speed::o66_measure::pacer_released(self.target.is_some());
         if let Some(went) = self.went.replace(now) {
             let gap = now.saturating_duration_since(went).as_micros() as u64;
             if gap <= HITCH_US {
