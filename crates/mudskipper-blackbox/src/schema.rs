@@ -4971,6 +4971,12 @@ event_kinds! {
     /// `aux` 0 armed (once), 1 a program's forwarders removed; the program's hash, removed | left
     /// << 32, programs | removed in all << 32, runs so far.
     AmdTtForwarders = 727, "amd_tt_forwarders", ["program", "removed_left", "programs_removed_all", "runs"];
+    /// Speed plan translator-tune, translator phase 3 reopt (`CMAC_AMD_XR3_COMBINE`, 2026-12-28, AMD
+    /// only): the exact integer folds of instcombine on a translated program. `aux` 0 armed (once), 1 a program folded; the
+    /// program's hash, its 64-bit truncs narrowed | compare-select folds << 16 | sign tests << 32 |
+    /// operation-select folds << 48, programs | narrowed in all << 32, instructions fewer (as i32
+    /// bits) | runs << 32.
+    AmdTtXr3Combine = 728, "amd_tt_xr3_combine", ["program", "folds", "programs_narrowed_all", "fewer_runs"];
     /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
     /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both
     /// heaps' builds, 3 refused, 4 named with no build); the program's hash; its stage (0 compute,

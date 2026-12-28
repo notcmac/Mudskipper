@@ -14,4 +14,5 @@
 # (2026-12-28, round 1 merged: helper, f16, szero, guard, scalar, fma; still 2.2.5)
 # (2026-12-28, phase 3b forms: a new tuning-part source, console_wave.rs, and its lowering hook moved the code digest, still 2.2.5)
 # (2026-12-28, translator phase 3 follow-up: tt_forwarders.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
-2.2.5 7bc17d2cac35a48891a99760825ce6892688677be5e9dc44915f414d637945f3
+# (2026-12-28, translator phase 3 reopt: tt_xr3_combine.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
+2.2.5 fdd68e6d423e423cf935e14a6a3b6e6a40d50e2371699e88b04742ab88bc4f18

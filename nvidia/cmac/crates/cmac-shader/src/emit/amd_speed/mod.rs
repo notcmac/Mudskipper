@@ -225,6 +225,7 @@ pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::half_fma::SWITCH,
     translator_tune::fma_fuse::SWITCH,
     translator_tune::forwarders::SWITCH,
+    translator_tune::xr3_combine::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
     root_views::SWITCH,
@@ -242,6 +243,7 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
     half_fma_key_case,
     fma_fuse_key_case,
     forwarders_key_case,
+    xr3_combine_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
     root_views::key_case,
@@ -333,6 +335,19 @@ fn forwarders_key_case() -> key_test::Case {
         feed: fw::feed,
         with: |amd, asked, f| test_host(amd, || fw::test_asked(asked, || f())),
         source: include_str!("tt_forwarders.rs"),
+    }
+}
+/// Translator phase 3's reopt case (`CMAC_AMD_XR3_COMBINE`): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn xr3_combine_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_xr3_combine as xc;
+    key_test::Case {
+        switch: xc::SWITCH,
+        programs: &xc::KEY_TEST_PROGRAMS,
+        feed: xc::feed,
+        with: |amd, asked, f| test_host(amd, || xc::test_asked(asked, || f())),
+        source: include_str!("tt_xr3_combine.rs"),
     }
 }
 

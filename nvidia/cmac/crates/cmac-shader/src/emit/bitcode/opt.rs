@@ -168,6 +168,11 @@ pub(in crate::emit) mod tt_fma_fuse;
 // own fields, as `tt_fma_fuse` is; keyed in the programs it takes alone while on.)
 #[path = "../amd_speed/tt_forwarders.rs"]
 pub(in crate::emit) mod tt_forwarders;
+// (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: the exact integer folds of
+// LLVM's instcombine (64-bit address math in 32 bits, integer compare / select folds) after the
+// clean-up, an AMD host only; a child here for `Module`'s own fields, as `tt_fma_fuse` is.)
+#[path = "../amd_speed/tt_xr3_combine.rs"]
+pub(in crate::emit) mod tt_xr3_combine;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin

@@ -713,6 +713,14 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("forwarders   {} programs, {} removed, {} left, {} runs (CMAC_AMD_XR3_FORWARDERS)", c.programs, c.removed, c.left, c.runs);
         }
     }
+    // 2026-12-28 (translator phase 3 reopt): the programs `CMAC_AMD_XR3_COMBINE` folded, while armed.
+    {
+        use emit::amd_speed::translator_tune::xr3_combine as xc;
+        if xc::armed() {
+            let c = xc::counts();
+            println!("xr3 combine  {} programs, {} i64 truncs narrowed, {} compare/select folds, {} runs (CMAC_AMD_XR3_COMBINE)", c.programs, c.narrowed, c.selects, c.runs);
+        }
+    }
     // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
     // pixel helper selects folded.
     if emit::helper_own_armed() {

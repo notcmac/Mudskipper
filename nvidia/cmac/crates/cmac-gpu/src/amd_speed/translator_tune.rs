@@ -6,7 +6,8 @@
 //! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
 //! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
 //! [`half_fma_note`]); 725 `amd_tt_fma_fuse` (translator round 1, lane "fma", [`fma_fuse_note`]); 727
-//! `amd_tt_forwarders` (translator phase 3 follow-up, [`forwarders_note`]). 726 and 728 are free.
+//! `amd_tt_forwarders` (translator phase 3 follow-up, [`forwarders_note`]); 728
+//! `amd_tt_xr3_combine` (translator phase 3 reopt, [`xr3_combine_note`]). 726 is free.
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -34,6 +35,7 @@ pub fn start(is_amd: bool) {
     half_fma_start(is_amd);
     fma_fuse_start(is_amd);
     forwarders_start(is_amd);
+    xr3_combine_start(is_amd);
     overhaul_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
@@ -237,6 +239,39 @@ pub fn forwarders_sel_text(sel: &fw::Sel) -> String {
         }
     }
 }
+/// Event 728: translator phase 3's reopt, the exact integer folds of instcombine
+/// (`CMAC_AMD_XR3_COMBINE`). `aux` = [`xc::CombineKind::code`] (0 armed, once; 1 a program
+/// folded); words: program hash, its folds (narrowed | compare-select << 16 | sign tests << 32 |
+/// operation-select << 48), programs | narrowed in all << 32, instructions fewer | runs << 32.
+pub const EVENT_XR3_COMBINE: u16 = 728;
+
+use cmac_shader::emit::amd_speed::translator_tune::xr3_combine as xc;
+
+/// Reopt's folds at the host's start: on an AMD card with the switch on (every program or a
+/// list), the translator's note is registered and the switch said once in the log and the meta
+/// `amd.xr3_combine`. Nothing on another card or with the switch off.
+fn xr3_combine_start(is_amd: bool) {
+    let sel = xc::sel();
+    if !start_plan(is_amd, sel != xc::Sel::Off) {
+        return;
+    }
+    xc::set_note(xr3_combine_note);
+    let what = xr3_combine_sel_text(&sel);
+    tracing::info!(switch = xc::SWITCH, "xr3 combine: armed for {what} (64-bit address math in 32 bits, integer compare / select folds; exact)");
+    mudskipper_blackbox::set_meta("amd.xr3_combine", &format!("armed for {what}, not yet folded"));
+}
+
+/// The switch's words: `every program` or `N programs: <hash>, ...`.
+pub fn xr3_combine_sel_text(sel: &xc::Sel) -> String {
+    match sel {
+        xc::Sel::Off => "off".to_owned(),
+        xc::Sel::All => "every program".to_owned(),
+        xc::Sel::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("{} programs: {}", list.len(), names.join(", "))
+        }
+    }
+}
 
 /// The log line's words for a note.
 pub fn forwarders_text(n: &fw::FwdNote) -> String {
@@ -265,6 +300,47 @@ fn forwarders_note(n: &fw::FwdNote) {
             fw::FwdKind::Removed => format!("programs {}, removed {}, left {}, runs {}", n.counts.programs, n.counts.removed, n.counts.left, n.counts.runs),
         };
         mudskipper_blackbox::set_meta("amd.xr3_forwarders", &meta);
+    }
+}
+pub fn xr3_combine_text(n: &xc::CombineNote) -> String {
+    match n.kind {
+        xc::CombineKind::Armed => format!("xr3 combine: program {:016x} keyed with the switch on, folds due", n.program),
+        xc::CombineKind::Folded => {
+            let f = &n.folds;
+            format!(
+                "xr3 combine: program {:016x} i64 truncs narrowed {}, compare-select {}, sign tests {}, op-select {}, {} instructions fewer; programs {}, {} narrowed in all, runs {}",
+                n.program, f.narrowed, f.cmp_select, f.sign_test, f.op_select, f.fewer, n.counts.programs, n.counts.narrowed, n.counts.runs
+            )
+        }
+    }
+}
+
+/// Event 728's words for a note.
+pub fn xr3_combine_words(n: &xc::CombineNote) -> [u64; 4] {
+    let f = &n.folds;
+    let c16 = |x: u32| u64::from(x.min(0xffff));
+    [
+        n.program,
+        c16(f.narrowed) | c16(f.cmp_select) << 16 | c16(f.sign_test) << 32 | c16(f.op_select) << 48,
+        n.counts.programs | n.counts.narrowed << 32,
+        u64::from(f.fewer as u32) | n.counts.runs << 32,
+    ]
+}
+
+/// The translator's note (`xc::set_note`): a log line, event 728 and the meta.
+fn xr3_combine_note(n: &xc::CombineNote) {
+    let text = xr3_combine_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_XR3_COMBINE, n.kind.code(), xr3_combine_words(n));
+        let meta = match n.kind {
+            xc::CombineKind::Armed => "armed, not yet folded".to_owned(),
+            xc::CombineKind::Folded => format!(
+                "programs {}, i64 truncs narrowed {}, compare/select folds {}, runs {}",
+                n.counts.programs, n.counts.narrowed, n.counts.selects, n.counts.runs
+            ),
+        };
+        mudskipper_blackbox::set_meta("amd.xr3_combine", &meta);
     }
 }
 
@@ -677,5 +753,23 @@ mod tests {
         assert_eq!(forwarders_words(&n), [P, 7 | 1 << 32, 3 | 90 << 32, 4]);
         assert_eq!((fw::FwdKind::Armed.code(), fw::FwdKind::Removed.code()), (0, 1));
         assert_eq!(forwarders_sel_text(&fw::Sel::All), "every program");
+    }
+    fn xr3_combine_is_off_on_nvidia_and_its_event_is_the_lanes() {
+        assert!(!start_plan(false, true));
+        assert!(!xc::takes_for(&xc::Sel::All, false, 1));
+        assert!(crate::amd_speed::plan_code(EVENT_XR3_COMBINE));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_XR3_COMBINE), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(721));
+        const P: u64 = 0x5c1e_0a3d_77b2_9e41;
+        let counts = xc::CombineCounts { armed: true, programs: 3, narrowed: 40, selects: 9, runs: 4 };
+        let folds = xc::Folds { narrowed: 24, cmp_select: 2, sign_test: 3, op_select: 1, fewer: 61 };
+        let n = xc::CombineNote { program: P, kind: xc::CombineKind::Folded, folds, counts };
+        assert_eq!(
+            xr3_combine_text(&n),
+            "xr3 combine: program 5c1e0a3d77b29e41 i64 truncs narrowed 24, compare-select 2, sign tests 3, op-select 1, 61 instructions fewer; programs 3, 40 narrowed in all, runs 4"
+        );
+        assert_eq!(xr3_combine_words(&n), [P, 24 | 2 << 16 | 3 << 32 | 1 << 48, 3 | 40 << 32, 61 | 4 << 32]);
+        assert_eq!((xc::CombineKind::Armed.code(), xc::CombineKind::Folded.code()), (0, 1));
+        assert_eq!(xr3_combine_sel_text(&xc::Sel::All), "every program");
+        assert_eq!(xr3_combine_sel_text(&xc::parse(Some("5c1e0a3d77b29e41"))), "1 programs: 5c1e0a3d77b29e41");
     }
 }

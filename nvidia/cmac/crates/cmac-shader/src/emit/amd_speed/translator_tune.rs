@@ -90,6 +90,14 @@ pub mod forwarders {
         FwdCounts, FwdKind, FwdNote, SWITCH, Sel, armed, counts, parse, sel, set_note, takes, takes_for,
     };
 }
+/// Translator phase 3, reopt (2026-12-28): the exact integer folds of LLVM's instcombine on the
+/// finished module (`CMAC_AMD_XR3_COMBINE`; 64-bit address math in 32 bits, integer compare /
+/// select folds). The pass is `tt_xr3_combine.rs`, a child of `bitcode::opt`.
+pub mod xr3_combine {
+    pub use crate::emit::bitcode::opt::tt_xr3_combine::{
+        CombineCounts, CombineKind, CombineNote, Folds, SWITCH, Sel, armed, counts, parse, sel, set_note, takes, takes_for,
+    };
+}
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 

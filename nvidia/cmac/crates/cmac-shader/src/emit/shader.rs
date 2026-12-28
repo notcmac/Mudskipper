@@ -1176,6 +1176,15 @@ impl Shader {
             let _ = super::bitcode::opt::rules::run_scoped(&mut self.m);
             // cmac-key:new-work-end
             // cmac-key:sibling-end
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin keys
+            // (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: 64-bit address math
+            // in 32 bits and integer compare / select folds, before the flags are read (a program
+            // with no 64-bit operation left loses `Int64Ops`); nothing in a program the switch
+            // does not take, `bitcode::opt::tt_xr3_combine`.)
+            super::bitcode::opt::tt_xr3_combine::run_scoped(&mut self.m);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),

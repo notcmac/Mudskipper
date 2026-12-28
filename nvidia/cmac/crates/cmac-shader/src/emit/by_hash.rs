@@ -994,6 +994,10 @@ fn rules_digest_with_scoped(
     // takes on an AMD host has its tag and the form's code in its own digest alone; nothing for
     // any other program, `bitcode::opt::tt_forwarders::feed`.)
     any |= super::bitcode::opt::tt_forwarders::feed(h, &mut f);
+    // (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: a program the switch takes on
+    // an AMD host has its tag and the form's code in its own digest alone; nothing for any other
+    // program, `bitcode::opt::tt_xr3_combine::feed`.)
+    any |= super::bitcode::opt::tt_xr3_combine::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin overhaul
     // (2026-12-27, the next plan's scale-2, `CMAC_AMD_OVERHAUL`: a program on the armed list, on an
