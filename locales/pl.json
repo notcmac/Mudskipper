@@ -3274,7 +3274,7 @@
     "launcher.engine.label": "Silnik",
     "launcher.engine.help": "Który silnik uruchamia grę. Oba mają te same menu, ustawienia i zapisy.",
     "launcher.engine.cmac_why": "Standardowy silnik.",
-    "launcher.engine.native_why": "Nowy i wciąż testowany. Ma odciążyć procesor przy rysowaniu. Na razie działa tak samo szybko jak CMAC. Jeśli coś wygląda źle, wróć do CMAC.",
+    "launcher.engine.native_why": "Nowy i wciąż testowany. Odciąża procesor przy rysowaniu. W naszych testach w niektórych miejscach o 1–2 FPS szybszy, w innych taki sam. Jeśli coś wygląda źle, wróć do CMAC.",
     "launcher.adaptive.testing": "Test na tej karcie: wyłączone do czasu przetestowania.",
     "launcher.adaptive.on_why": "Włączone: każda część działa, gdy tylko przejdzie swoje testy.",
     "launcher.adaptive.off_why": "Wyłączone: silnik działa jak dotąd; nic nie jest uczone ani strojone.",

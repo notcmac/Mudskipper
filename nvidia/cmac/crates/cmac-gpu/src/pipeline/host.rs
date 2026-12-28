@@ -605,6 +605,10 @@ pub(crate) struct Stage {
     /// list (`crate::nativedirect`, 2026-12-28): laid out as `block` is; none where it may not, and
     /// with `CMAC_NATIVE_DIRECT` off.
     pub(crate) direct: Option<crate::nativedirect::Direct>,
+    /// What a bind of it goes through, where a list remembers what it was last bound to
+    /// (`crate::nativekeep`, 2026-12-28): laid out as `block` is; none where it can not be bound
+    /// so, and with `CMAC_NATIVE_KEEP` off.
+    pub(crate) kept: Option<crate::nativekeep::Layout>,
 }
 
 /// 2026-12-17. The unpromoted form of a program in a run that promotes bindings
@@ -1313,6 +1317,7 @@ impl HostPipeline {
                 inline: Default::default(),
                 block: None,
                 direct: None,
+                kept: None,
             };
             super::inline_v2::laid(&mut stage, translated);
             let dwords = t.user_data_dwords();

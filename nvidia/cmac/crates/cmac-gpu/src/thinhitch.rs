@@ -116,7 +116,7 @@ struct MemoryCounters {
 }
 
 /// This thread's cycles on a processor so far.
-fn thread_cycles() -> u64 {
+pub(crate) fn thread_cycles() -> u64 {
     #[cfg(windows)]
     {
         let mut cycles = 0u64;

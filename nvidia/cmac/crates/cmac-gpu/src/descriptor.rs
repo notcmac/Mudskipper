@@ -2293,6 +2293,13 @@ pub(crate) fn words_alone(generation: u32) -> bool {
     matches!(generation >> KIND_SHIFT, 0 | CONSTANT)
 }
 
+/// 2026-12-28 (`crate::tabletold`). Whether the two words of a record of this generation name one
+/// view and no other, ever: all but a mip handle's. (What else the record holds says where that view
+/// is found sooner.)
+pub(crate) fn words_name(generation: u32) -> bool {
+    generation >> KIND_SHIFT != MIP
+}
+
 /// 2026-12-28 (`crate::nativefill`). The address and size of the constant view these two words
 /// name whole, if they name one.
 pub(crate) fn constants_in(i: u32, generation: u32) -> Option<(u64, u32)> {

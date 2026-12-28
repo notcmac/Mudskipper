@@ -43,7 +43,8 @@ second. (Measured 2026-12-26 on a Ryzen 7 9800X3D held to four cores.)
 | Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | right, no fps alone |
 | Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | right, no fps alone |
 | Repeats | `CMAC_NATIVE_REPEATS` | Telling, looking up and building a table that says record for record what the last one at that root parameter said. The thread that fills it compares the two and writes down that the parameter keeps what it has. | right, no fps alone; 4.4 % of the tables are such repeats |
-| Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. Such a stage has a root argument for each of its views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | right, no fps alone; reaches 3 in 100 of the binds |
+| Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. Such a stage has a root argument for each of its views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | right, no fps alone; reaches 3 in 100 of the binds: 89 in 100 have a table that is kept from frame to frame beside the others |
+| Keep | `CMAC_NATIVE_KEEP` | Working a stage out again that the same list bound a moment before. The list remembers what each entry the stage reads said then and what came of it; a bind compares sixteen bytes an entry and works out those that say something else. The stage's lists hold the entries it reads and no others, and are written again only when a word of them changed. Tables kept from frame to frame are known by their address and the count of writes into them. | the first with fps: 1 to 2 in some places, none where the card is the limit |
 
 ### Measured
 
@@ -79,6 +80,38 @@ Parts 1 to 5, the same day and settings, South with four cores, off / on / on / 
 36.49, 37.10. No gain again. Part 5 was expected to reach half the binds and reaches 3 in 100
 (1.1 of 34.6 million): of the others 19.5 million do read a list, 10.7 million read one as
 constants, and the rest have a view that is written to or made on the spot.
+
+Parts 1 to 6, the same day and settings, two rounds of off / on / on / off:
+
+| Place | Off | On | On | Off | Difference |
+|---|---|---|---|---|---|
+| South, four cores, round 1 | 36.58 | 38.70 | 38.33 | 37.15 | +1.6 |
+| South, four cores, round 2 | 36.25 | 38.33 | 37.86 | 35.79 | +2.1 |
+| Street, all cores, round 1 | 71.65 | 73.79 | 71.00 | 71.65 | +0.7, noise |
+| Street, all cores, round 2 | 71.00 | 71.18 | 71.48 | 71.12 | +0.3, noise |
+
+The first gain. All six parts together against none, by turns within one flight
+(`CMAC_TURNS=titlesfill+findsanew+bindsasked+tablestold+listsmade+boundanew`), which shows far
+smaller differences than two flights do:
+
+| Place | Less a frame, ms | Of | Flights | Fps |
+|---|---|---|---|---|
+| Avenue, all cores | 0.52 and 0.50 | 16.6 | 2 | 60.4 to 62.3 |
+| South, all cores | 0.40 and 0.50 | 17.3 | 2 | 57.7 to 59.2 |
+| West, all cores | 0.18 and 0.01 | 16.8 | 2 | none |
+| Street, all cores | 0.00 | 13.9 | 1 | none |
+| South, four cores | 0.98 | 27.1 | 1 | 36.9 to 38.3 |
+
+(Give or take 0.10 to 0.20 in each.) A draw takes 4,100 to 4,800 processor cycles less to translate
+in all of them, 10 to 18 in 100. On the street the card is busy 13 of 14 ms, so work taken off the
+processor does not show. By itself, on South with all cores, part 6 gives 0.41 ms and each of the
+others less than its flight can tell from nothing. One flight on the street said 0.37 ms (give or
+take 0.09) for part 6 and three others said nothing: the range printed is that of one flight, so a
+small gain has to be seen in two.
+
+At first the street had more frames above 20 ms with the parts on, 17 of 3,200 against 10. What a
+list remembers was then kept in each of 128 draw states and more; since it goes from list to list
+(`draw/keep.rs`, `Memos`) it is 12 against 10, which is what equal flights differ by.
 
 ## Next
 

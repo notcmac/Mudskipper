@@ -328,6 +328,8 @@ mod nativebind;
 mod nativeagain;
 /// A stage that reads no list is bound with none, its fifth part.
 mod nativedirect;
+/// A stage remembers what it was last bound to, its sixth part.
+mod nativekeep;
 mod vmcalls;
 mod watch;
 pub mod wcheap;

@@ -427,6 +427,7 @@ pub(crate) fn let_go_idle_lists() {
     crate::releases::release_each(lists.0, |idle| idle.1);
     let states = std::mem::take(&mut *SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()));
     drop(states);
+    crate::draw::let_go_kept_binds();
 }
 
 fn keep_spare_state(spare: &mut Vec<crate::draw::State>, state: crate::draw::State) -> bool {

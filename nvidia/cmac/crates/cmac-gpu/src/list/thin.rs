@@ -3267,6 +3267,8 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
     // set): each call's time by kind, and the chunk's by thread and list
     // (2026-12-18).
     let mut timed = crate::thinhitch::on().then(crate::thinhitch::Chunk::begin);
+    // (`CMAC_TURNS`: what the piece costs this thread, 2026-12-28.)
+    let _counted = crate::turns::translating();
     while i < stream.len() {
         let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..(i + 1 + len).min(stream.len())];

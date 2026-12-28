@@ -3274,7 +3274,7 @@
     "launcher.engine.label": "Engine",
     "launcher.engine.help": "Welche Engine das Spiel ausführt. Beide haben dieselben Menüs, Einstellungen und Spielstände.",
     "launcher.engine.cmac_why": "Die Standard-Engine.",
-    "launcher.engine.native_why": "Neu und noch im Test. Soll dem Prozessor Zeichenarbeit abnehmen. Bisher läuft sie genauso schnell wie CMAC. Sieht etwas falsch aus, wechsle zurück zu CMAC.",
+    "launcher.engine.native_why": "Neu und noch im Test. Nimmt dem Prozessor Zeichenarbeit ab. In unseren Tests an manchen Orten 1 bis 2 FPS schneller, an anderen gleich. Sieht etwas falsch aus, wechsle zurück zu CMAC.",
     "launcher.adaptive.testing": "Test auf dieser Karte: aus, bis getestet.",
     "launcher.adaptive.on_why": "An: jeder Teil arbeitet, sobald er seine Tests bestanden hat.",
     "launcher.adaptive.off_why": "Aus: die Engine läuft wie bisher; nichts wird gelernt oder abgestimmt.",

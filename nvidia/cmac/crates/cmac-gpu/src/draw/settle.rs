@@ -67,6 +67,8 @@ fn wait(completed: &AtomicU64, running: &Mutex<()>, owed: u64, longest: Duration
 impl State {
     /// Before a host list of this state closes: behind the pass it met, if that still runs.
     pub(crate) fn settle_before_close(&mut self) {
+        // (2026-12-28: nothing binds in it any more.)
+        self.give_back_kept();
         let owed = std::mem::take(&mut self.heap_pass_owed);
         if owed == 0 || COMPLETED.load(Acquire) >= owed {
             return;

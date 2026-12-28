@@ -161,6 +161,7 @@ pub(crate) fn lay(stages: &mut [Stage]) -> Facts {
         }
     }
     crate::nativedirect::lay(stages);
+    crate::nativekeep::lay(stages);
     Facts::of(stages)
 }
 

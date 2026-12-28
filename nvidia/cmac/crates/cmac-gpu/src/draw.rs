@@ -34,6 +34,9 @@ mod hostviews;
 mod replay;
 // 2026-12-28: a stage's views bound from what the filling thread told of its tables, with no list.
 mod direct;
+// 2026-12-28: a stage's bind by what the list remembers of its last one.
+mod keep;
+pub(crate) use keep::let_go_spare as let_go_kept_binds;
 // 2026-12-22: the table caches kept across changes of host copies, its sticky depth read
 // and its fetch ahead.
 mod stream;
@@ -656,6 +659,10 @@ pub(crate) struct State {
     /// 2026-12-22. What stages' promoted views were bound at, by their records
     /// ([`replay`]; `CMAC_PROMOTED_CONTENT_REPLAY`): stands under `promoted_kept`.
     replay: replay::Replay,
+    /// 2026-12-28. What the list remembers of the stages it bound ([`keep`]; none unless
+    /// `CMAC_NATIVE_KEEP` is on, nor once the list closed): each stands under the list's part,
+    /// number, serial and counts.
+    kept_binds: Option<Box<keep::Memos>>,
     /// True only right after [`State::clear_for_recycle`], so [`State::reset`]
     /// on an untouched spare state can skip a redundant [`State::clear`].
     recycled_clean: bool,
@@ -4683,6 +4690,7 @@ impl State {
     /// copies, goes after the slots).
     pub(crate) fn clear(&mut self) {
         use crate::host::Reuse;
+        self.give_back_kept();
         let State {
             hud_radar_group,
             gi_bind,
@@ -4762,6 +4770,8 @@ impl State {
             host_views,
             // (Names nothing of the list's: void once `promoted_kept` is cleared below.)
             replay: _,
+            // (Given back above.)
+            kept_binds: _,
             recycled_clean,
             inherited,
         } = self;
@@ -6376,7 +6386,26 @@ impl State {
             // 2026-12-28. A stage that reads no list, whose tables the threads that filled them
             // told: its views, with no list made (`crate::nativedirect`). With `check` they are
             // found so and bound the other way.
+            // (2026-12-28. First by what the list remembers of the stage's last bind, whether it reads
+            // lists or none: `crate::nativekeep`. With `check` it is found so and bound the other way.)
+            let kept = match &stage.kept {
+                Some(of) if plan.lists && crate::nativekeep::on() => {
+                    self.bind_kept(list, stage, of, known, compute, &mut made).map(|found| (of, found))
+                }
+                None if plan.lists && crate::nativekeep::checking() => {
+                    crate::nativekeep::why_never(stage);
+                    None
+                }
+                _ => None,
+            };
+            let (kept, kept_to_compare) = if crate::nativekeep::checking() {
+                made.clear();
+                (None, kept)
+            } else {
+                (kept, None)
+            };
             let direct = match &stage.direct {
+                _ if kept.is_some() || kept_to_compare.is_some() => kept.as_ref().map(|(_, found)| found.0),
                 Some(of) if plan.lists && crate::nativedirect::on() => self.bind_direct(list, stage, of, compute),
                 None if plan.lists && crate::nativedirect::checking() => {
                     crate::nativedirect::why_never(stage);
@@ -6384,8 +6413,11 @@ impl State {
                 }
                 _ => None,
             };
-            let (direct, to_compare) = if crate::nativedirect::checking() { (None, direct) } else { (direct, None) };
-            let list_view = if let Some(of) = stage.direct.as_ref().filter(|_| direct.is_some()) {
+            let (direct, to_compare) =
+                if kept.is_none() && crate::nativedirect::checking() { (None, direct) } else { (direct, None) };
+            let list_view = if let Some((_, found)) = &kept {
+                found.1
+            } else if let Some(of) = stage.direct.as_ref().filter(|_| direct.is_some()) {
                 // (No code of the stage reads where a list lies: the word stays as it is.)
                 made.extend(of.views.iter().map(|&slot| (slot, 0)));
                 None
@@ -6520,6 +6552,9 @@ impl State {
             };
             if let Some(found) = to_compare {
                 self.compare_direct(stage, compute, found, (promoted_shifts, promoted_rows));
+            }
+            if let Some((of, (found, _))) = kept_to_compare {
+                self.compare_kept(stage, of, compute, found, (promoted_shifts, promoted_rows));
             }
             // 2026-12-22. Its tables whose lists it reads as root constant views, where LMB's
             // translator made the stage so (`CMAC_SHADER_TRANSLATOR=lmb081`): each at the list just
@@ -10203,6 +10238,20 @@ impl State {
         kind: ResourceType,
         now: Counts,
     ) -> Option<u32> {
+        self.view_entry_kept(list, host, heap_key, handle, kind, now).map(|(word, _)| word)
+    }
+
+    /// [`State::view_entry`], and whether the word is the one it gives at a later bind under the same
+    /// counts with nothing asked again: it keeps those whose memory is steady.
+    fn view_entry_kept(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        handle: u64,
+        kind: ResourceType,
+        now: Counts,
+    ) -> Option<(u32, bool)> {
         // Under those a standing list's entry is not looked at again either
         // ([`State::stand`] works only owed entries). (2026-12-18: or the record read
         // before, `CMAC_STAND_SNAPSHOT`.)
@@ -10216,10 +10265,10 @@ impl State {
         let stamp = ByteViewStamp { part: self.part, list: list.id(), live: self.live.serial(), counts: now };
         let cache = byte_view_cache();
         if cache && let Some(&(word, made)) = self.byte_views.get(&(heap_key, record, class)) && made == stamp {
-            return Some(word);
+            return Some((word, true));
         }
         let Some(view) = view_recorded_at(handle) else {
-            return Some(host.title_null());
+            return Some((host.title_null(), false));
         };
         let index = self.held_single(heap_key, host, &view)?;
         let steady = readable(list, kind, &view, None);
@@ -10227,10 +10276,11 @@ impl State {
         // The cache above keeps that word, not the bare slot: the slot holds the same
         // view under the same stamp, so its shift is the same too.
         let word = pack_table_word(index, host);
-        if cache && steady.is_some() {
+        let kept = cache && steady.is_some();
+        if kept {
             self.byte_views.insert((heap_key, record, class), (word, stamp));
         }
-        Some(word)
+        Some((word, kept))
     }
 
     /// A list's entry for `view`, at a place the shader moves halves
@@ -10999,7 +11049,9 @@ impl State {
         if flags.window_mask {
             crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
         }
-        let (bounded, at) = {
+        // (2026-12-28: the title's own record is executed in the buffer of its host copy, which is
+        // lent like the copy: `None` here. Its count was taken and given back at every indirect draw.)
+        let (clamped, at) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
@@ -11025,11 +11077,11 @@ impl State {
             let bounded = if let Some((buffer, at, recorded)) = shared {
                 // (A lane of the clamp before: nothing of ours was bound since.)
                 unclamped = !recorded;
-                Some((buffer, at))
+                Some((Some(buffer), at))
             } else if parts.is_some() {
-                crate::indirect::bound_split(list, (&args.buffer, offset))
+                crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
             } else {
-                Some((args.buffer.clone(), offset))
+                Some((None, offset))
             };
             let Some((bounded, at)) = bounded else {
                 why("not bounded (no clamp, or arguments not 4-byte aligned)");
@@ -11040,7 +11092,7 @@ impl State {
             // Diagnostics: whether a record executed as made by its count's
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
-            let checked = exempt.is_some() && crate::indirect::record_check(list, (&bounded, at), flags.check_tag);
+            let checked = exempt.is_some() && crate::indirect::record_check(list, (bounded.as_ref().unwrap_or(&args.buffer), at), flags.check_tag);
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
@@ -11052,6 +11104,7 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at)
         };
+        let bounded = clamped.as_ref().unwrap_or(&args.buffer);
         drop(record);
         // 2026-12-15: only the opt-in paired pipeline understands the spare
         // b0 word. Recheck the PSO choice after quad-mask selection below.
@@ -11148,15 +11201,15 @@ impl State {
                 for part in 0..running {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
-                    list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
+                    list.list.ExecuteIndirect(*signature, 1, bounded, at, None, 0);
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
             } else {
                 let execute = || list.list.ExecuteIndirect(
-                    &signature,
+                    signature,
                     max,
-                    &bounded,
+                    bounded,
                     at,
                     count_buffer,
                     count_at,
@@ -11181,9 +11234,9 @@ impl State {
                         DRAW | INDEXED => {
                             let facts = crate::tune::check::draws::DrawFacts { other_form: raw.is_some(), ..Default::default() };
                             let call = crate::tune::check::draws::DrawCall::Indirect {
-                                signature: &signature,
+                                signature,
                                 max,
-                                args: &bounded,
+                                args: bounded,
                                 at,
                                 count: count_buffer,
                                 count_at,
@@ -11333,30 +11386,31 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
 
 /// The host command signature for one argument of `kind` with records
 /// `stride` bytes apart (no root arguments, so no root signature), made
-/// once.
-fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
-    type Made = Vec<((u32, u32), ID3D12CommandSignature)>;
+/// once and kept for the run. (2026-12-28: lent. A count of its own was taken and given back at
+/// every indirect draw, one line of memory all recording threads wrote.)
+fn host_signature(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignature> {
+    type Made = Vec<((u32, u32), &'static ID3D12CommandSignature)>;
     // Each thread keeps the ones it asked for: the lock is taken at a
     // thread's first ask of a kind only.
     thread_local! {
         static MINE: std::cell::RefCell<Made> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let mine = MINE.with_borrow(|m| m.iter().find(|(k, _)| *k == (kind, stride)).map(|(_, s)| s.clone()));
+    let mine = MINE.with_borrow(|m| m.iter().find(|(k, _)| *k == (kind, stride)).map(|&(_, s)| s));
     if mine.is_some() {
         return mine;
     }
     let signature = host_signature_made(kind, stride)?;
-    MINE.with_borrow_mut(|m| m.push(((kind, stride), signature.clone())));
+    MINE.with_borrow_mut(|m| m.push(((kind, stride), signature)));
     Some(signature)
 }
 
 /// [`host_signature`], from the signatures every thread shares.
-fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
-    static MADE: std::sync::Mutex<Vec<((u32, u32), ID3D12CommandSignature)>> =
+fn host_signature_made(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignature> {
+    static MADE: std::sync::Mutex<Vec<((u32, u32), &'static ID3D12CommandSignature)>> =
         std::sync::Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
-        return Some(s.clone());
+    if let Some(&(_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
+        return Some(s);
     }
     let argument = D3D12_INDIRECT_ARGUMENT_DESC {
         Type: D3D12_INDIRECT_ARGUMENT_TYPE(kind as i32),
@@ -11381,10 +11435,11 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
         once!(error = %e, kind, stride, "host command signature: refused");
         return None;
     }
-    let signature = signature?;
+    // (One for each kind and stride the title draws with, a handful.)
+    let signature: &'static ID3D12CommandSignature = Box::leak(Box::new(signature?));
     #[cfg(feature = "diagnostics")]
-    crate::passes::signature(&signature, kind);
-    made.push(((kind, stride), signature.clone()));
+    crate::passes::signature(signature, kind);
+    made.push(((kind, stride), signature));
     Some(signature)
 }
 
@@ -11896,7 +11951,11 @@ fn readable(
                 // Read again in the list, the note stands until a texture of the list is
                 // written: but a view placed by the title, an alias's copy, and a depth
                 // texture (a draw between may write it) are asked at every use.
-                if stream::steady_texture_read(side, placed.is_some(), copy.flags(), copy.rest(), stream::depth_read_sticky()) {
+                // (`CMAC_NATIVE_KEEP`, 2026-12-28: a placed view whose staged view kept what it is
+                // stands like any other. What lies at its address ends that staged view when it
+                // changes, `crate::descriptor::host::TextureUse`, and the slot with it.)
+                let asked_placed = placed.is_some() && !(kept.is_some() && crate::nativekeep::on());
+                if stream::steady_texture_read(side, asked_placed, copy.flags(), copy.rest(), stream::depth_read_sticky()) {
                     steady = Some(Steady::Texture);
                 }
             }
@@ -11947,10 +12006,33 @@ fn readable(
                 }
             }
         }
+        // 2026-12-28 (`CMAC_NATIVE_KEEP`). A texture of the title's files, seen through a view placed
+        // in its memory: its staged view kept that it has no host side the list has a part in
+        // (`TextureUse`), so a read leaves nothing to do, now or later. It was asked at every use,
+        // three times a bind, for want of saying so.
+        (View::Placed(false, resource, _), ResourceType::Srv) if resource[0] != 1 && crate::nativekeep::on() => {
+            if copy.is_none() && kept.is_some_and(|kept| kept.placed.is_none() && kept.side.copy.is_none()) {
+                steady = Some(Steady::Texture);
+            }
+        }
         _ => {}
     }
     #[cfg(feature = "diagnostics")]
     drawstat::add(found, 1);
+    if steady.is_none() && crate::nativekeep::checking() {
+        use crate::nativekeep::Again;
+        let side = kept.map(|kept| &kept.side).or(asked.as_ref());
+        crate::nativekeep::asked_again(match (view, side) {
+            _ if copy.is_some() => Again::Written,
+            (View::Unordered(..), _) => Again::Unordered,
+            (View::Shader(..), Some(side)) if side.copy.is_none() => Again::NoCopy,
+            (View::Shader(..), Some(side)) if side.alias.is_some() => Again::Alias,
+            (View::Shader(..), Some(side)) if side.cast => Again::Cast,
+            (View::Shader(..), Some(_)) if placed.is_some() && kept.is_none() => Again::Placed,
+            (View::Shader(..), Some(_)) => Again::Moved,
+            _ => Again::Other,
+        }, || format!("{kind:?} of {view:x?}, staged {}, texture kept {}", staged.is_some(), kept.is_some()));
+    }
     steady
 }
 

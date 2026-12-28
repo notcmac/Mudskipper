@@ -298,6 +298,14 @@ pub(super) struct Kept {
     /// the maps now, or reads zeros whatever the maps hold. Only those may be bound again by
     /// their records ([`super::replay`]); a view that is not counted here ends its stage's.
     pub(super) sure: usize,
+    /// 2026-12-28 (`CMAC_NATIVE_KEEP`, [`super::keep`]). Raw root views of a buffer object's copy: the
+    /// answer holds until a write lock on an object opens, as that of a staged view of one does
+    /// (`crate::draw`'s `Steady::Object`), and is dropped as those of `raws` are where a change meets
+    /// its bytes. (No bind drops it: only the CPU writes such an object.) Looked at and filled only for
+    /// a stage that asks for it (`open_kept`), under the locks opened by `opened`.
+    objects: crate::host::FastMap<(u64, u32), u64>,
+    opened: u64,
+    pub(super) open_kept: bool,
 }
 
 impl Kept {
@@ -310,7 +318,21 @@ impl Kept {
 
     /// The answers kept, of every map.
     fn answers(&self) -> usize {
-        self.ranges.len() + self.lying.len() + self.raws.len() + self.padded.len()
+        self.ranges.len() + self.lying.len() + self.raws.len() + self.padded.len() + self.objects.len()
+    }
+
+    /// 2026-12-28. Before a bind that looks at the answers for buffer objects, `opened` write locks
+    /// opened so far (`crate::bufobj::opened`): those of another count are over.
+    pub(super) fn locks_opened(&mut self, opened: u64) {
+        if std::mem::replace(&mut self.opened, opened) != opened && !self.objects.is_empty() {
+            self.objects.clear();
+            self.drops += 1;
+        }
+    }
+
+    /// `CMAC_NATIVE_KEEP=check`: `gpu` is the list's copy of these constants.
+    pub(super) fn has_a_copy(&self, address: u64, len: u32, gpu: u64) -> bool {
+        self.ranges.get(&(address, len)) == Some(&gpu)
     }
 
     /// 2026-12-22. A stage's constant views were bound by a replay: `[at bytes, null, other]`.
@@ -328,6 +350,23 @@ impl Kept {
         self.raw_counts[RAW_KEPT] += at;
         self.raw_counts[RAW_NULL] += null;
         self.raw_counts[RAW_OTHER] += other;
+    }
+
+    /// [`State::cbv_where_it_lies`] with the list's read of the bytes left for the caller to note.
+    #[inline]
+    pub(super) fn cbv_place(&mut self, address: u64, len: u64, rows: bool) -> Option<(u64, u32)> {
+        let fed = crate::heapfeed::copy_holding(address, len).filter(|copy| copy.fed())?;
+        let offset = fed.offset_in(address)?;
+        let gpu = fed.gpu(address);
+        let past = gpu % 256;
+        let in_place = past == 0 && offset.is_multiple_of(256);
+        if !(in_place || (rows && below_fits(past, offset, len)))
+            || fed.room(address) + past < (past + len).next_multiple_of(256)
+        {
+            return None;
+        }
+        self.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
+        Some((gpu - past, (past / 16) as u32))
     }
 
     /// A draw or dispatch is being bound; `writes`: it may write buffers on the card.
@@ -360,7 +399,7 @@ impl Kept {
     fn moved(&mut self, same_list: bool, from: u64, to: u64) {
         let all = self.answers();
         let had = self.ranges.len() + self.lying.len();
-        let changes = if same_list && had + self.raws.len() + self.padded.len() != 0 && keep_past_changes() {
+        let changes = if same_list && all != 0 && keep_past_changes() {
             crate::descriptor::stage::changes_in(from, to).filter(|c| c.len() <= CHANGES_MOST)
         } else {
             None
@@ -370,12 +409,14 @@ impl Kept {
                 self.ranges.retain(|&range, _| !meets(range, &changes));
                 self.lying.retain(|&range, _| !meets(range, &changes));
                 self.raws.retain(|&range, _| !meets(range, &changes));
+                self.objects.retain(|&range, _| !meets(range, &changes));
                 self.padded.retain(|&(at, len, _), _| !meets((at, len), &changes));
             }
             None => {
                 self.ranges.clear();
                 self.lying.clear();
                 self.raws.clear();
+                self.objects.clear();
                 self.padded.clear();
             }
         }
@@ -395,6 +436,7 @@ impl Kept {
         self.ranges.clear();
         self.lying.clear();
         self.raws.clear();
+        self.objects.clear();
         self.padded.clear();
         self.tell();
     }
@@ -893,7 +935,7 @@ impl State {
     /// made at later binds. A typed view in a single slot of the list's own has its raw view in
     /// another single slot of the list ([`Bundles::twins`]). A view that has none is not asked
     /// again: for its life if it can have none, else for this list.
-    fn raw_twin(
+    pub(super) fn raw_twin(
         &mut self,
         host: &crate::descriptor::host::HostHeap,
         heap_key: usize,
@@ -984,7 +1026,7 @@ impl State {
 
     /// The words of the list the stage reads at this bind for the table at root parameter
     /// `slot`: the table's standing list, or the stage's own copy of it.
-    fn listed_words(&self, compute: bool, slot: u8) -> Option<&[u32]> {
+    pub(super) fn listed_words(&self, compute: bool, slot: u8) -> Option<&[u32]> {
         let placed = self.scratch.starts.iter().rfind(|p| p.slot == slot)?;
         let words = match placed.source {
             Source::Own(first) => self.scratch.words.get(first..)?,
@@ -1248,6 +1290,14 @@ impl State {
             self.promoted_kept.sure += 1;
             return Ok(gpu);
         }
+        if self.promoted_kept.open_kept
+            && len >= end
+            && let Some(&gpu) = self.promoted_kept.objects.get(&key)
+        {
+            self.promoted_kept.raw_counts[RAW_KEPT] += 1;
+            self.promoted_kept.sure += 1;
+            return Ok(gpu);
+        }
         let Some((copy, at, _)) = crate::descriptor::host::buffer_copy(view) else {
             return Err(RAW_MISSED);
         };
@@ -1273,6 +1323,9 @@ impl State {
             // (A buffer object's copy is asked at every use: a write lock that opens on the
             // object later in the list is noted by the ask, `Shadow::owned_use`.)
             self.promoted_kept.raws.insert(key, gpu);
+            self.promoted_kept.sure += 1;
+        } else if self.promoted_kept.open_kept {
+            self.promoted_kept.objects.insert(key, gpu);
             self.promoted_kept.sure += 1;
         }
         Ok(gpu)
@@ -1461,19 +1514,9 @@ impl State {
     /// or where no view begins, or with no room for a view's 256 bytes.
     #[inline]
     pub(super) fn cbv_where_it_lies(&mut self, list: &HostList, address: u64, len: u64, rows: bool) -> Option<(u64, u32)> {
-        let fed = crate::heapfeed::copy_holding(address, len).filter(|copy| copy.fed())?;
-        let offset = fed.offset_in(address)?;
-        let gpu = fed.gpu(address);
-        let past = gpu % 256;
-        let in_place = past == 0 && offset.is_multiple_of(256);
-        if !(in_place || (rows && below_fits(past, offset, len)))
-            || fed.room(address) + past < (past + len).next_multiple_of(256)
-        {
-            return None;
-        }
-        fed.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
-        self.promoted_kept.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
-        Some((gpu - past, (past / 16) as u32))
+        let at = self.promoted_kept.cbv_place(address, len, rows)?;
+        crate::heapfeed::copy_holding(address, len)?.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
+        Some(at)
     }
 
     /// Where a constant view of `size` bytes at title address `address` reads; `rows`: the
@@ -1482,14 +1525,13 @@ impl State {
         // 2026-12-18. Bytes the list bound before: there again ([`Kept`]). (Kept below their
         // first byte: for a stage that adds the rows.)
         let range = (address, size);
-        // (2026-12-18: with `keep_past_writes`, in one of two maps.)
-        let kept = match self.promoted_kept.lying.get(&range) {
-            Some(kept) => Some(kept),
-            None => self.promoted_kept.ranges.get(&range),
-        };
-        if let Some(&kept) = kept
-            && (rows || kept & 0xFF == 0)
-        {
+        // (2026-12-18: with `keep_past_writes`, in one of two maps. 2026-12-28: in either, where the
+        // stage can take it: bytes kept below their first byte for one that adds the rows hid the copy
+        // made for one that does not, which was made again at every bind.)
+        let of = &self.promoted_kept;
+        let taken = |kept: &&u64| rows || **kept & 0xFF == 0;
+        let kept = of.lying.get(&range).filter(taken).or_else(|| of.ranges.get(&range).filter(taken));
+        if let Some(&kept) = kept {
             self.promoted_kept.counts[KEPT] += 1;
             self.promoted_kept.sure += 1;
             return Bound::At(kept & !0xFF, (kept & 0xFF) as u32);
@@ -1860,6 +1902,27 @@ mod tests {
         kept.raws.insert((0x1000, 16), 0x5008);
         kept.clear();
         assert!(kept.raws.is_empty());
+    }
+
+    // 2026-12-28. Where a buffer object's bytes are bound stands while no write lock on an object
+    // opens, past a bind that may write buffers, and goes with the list; and whoever remembers a bind
+    // by [`Kept::stands`] is told of either.
+    #[test]
+    fn an_answer_for_a_buffer_object_stands_until_a_write_lock_opens() {
+        let mut kept = Kept::default();
+        kept.locks_opened(3);
+        kept.objects.insert((0x1000, 16), 0x5008);
+        let stands = kept.stands();
+        kept.bind(true);
+        kept.bind(false);
+        kept.locks_opened(3);
+        assert_eq!((kept.objects.len(), kept.stands()), (1, stands));
+        kept.locks_opened(4);
+        assert!(kept.objects.is_empty() && kept.stands() != stands, "a lock opened");
+        kept.objects.insert((0x1000, 16), 0x5008);
+        let stands = kept.stands();
+        kept.moved(false, 0, 1);
+        assert!(kept.objects.is_empty() && kept.stands() != stands, "another list's");
     }
 
     // 2026-12-18. A view bound as a table of one view is at the slot the list the stage
