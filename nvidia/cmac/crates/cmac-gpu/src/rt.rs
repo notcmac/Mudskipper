@@ -375,6 +375,11 @@ fn drops_unbuilt(title: Option<u64>, drops: bool) -> bool {
 static UNBUILT_DROPPED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 fn note_unbuilt_drop(hash: &str) {
+    // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures this
+    // bind would have written are armed, and later reads of them counted; off, one load.)
+    if crate::amd_speed::rt_drop_reads::on() {
+        crate::amd_speed::rt_drop_reads::dropped(hash);
+    }
     let mut d = UNBUILT_DROPPED.lock().unwrap_or_else(|e| e.into_inner());
     let n = match d.iter_mut().find(|e| e.0 == hash) {
         Some(e) => {
@@ -2252,6 +2257,9 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     // traced over the empty top level on native Windows AMD ([`unbuilt_drops`], 2026-12-22).
     if drops_unbuilt(title, unbuilt_drops()) {
         count(hash, P_DROPPED);
+        // (o66-measure, follow-up 3: once a program, the title's address and what the map holds
+        // there; CMAC_AMD_O66_MEASURE on an AMD card only.)
+        crate::amd_speed::o66_measure::unbuilt_drop(hash, title, || held_at(title));
         note_unbuilt_drop(hash);
         return None;
     }
@@ -2448,6 +2456,43 @@ fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
     let own = s.by_id.values().filter(|b| b.own).count();
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
+}
+
+// ---- o66-measure (CMAC_AMD_O66_MEASURE, AMD only; read only, nothing reset) ----
+
+/// The counts of `crate::amd_speed::o66_measure::RT_COUNTS`' order, since the start (a
+/// diagnostics report resets them; the reader takes that).
+pub(crate) fn o66_counts() -> [u64; 8] {
+    [C_CALL_BUILDS, C_CALL_REHYDRATES, C_CALL_COPIES, C_BUILDS, C_REHYDRATES, C_REHYDRATE_OVER, C_UPDATE_WITHOUT, C_UPDATE_RESIZED]
+        .map(|i| C[i].load(Ordering::Relaxed))
+}
+
+/// Ray tracing's memory now: structures alive, their bytes, top levels, the scratch's most a
+/// call, the prebuilt structures' buffers' bytes and count.
+pub(crate) fn o66_memory() -> [u64; 6] {
+    let (alive, bytes, tops) = map_read().as_ref().map_or((0, 0, 0), |m| {
+        (m.len() as u64, m.values().map(|s| s.size).sum::<u64>(), m.values().filter(|s| s.top).count() as u64)
+    });
+    let (slabs, slab_bytes) = {
+        let s = slabs();
+        (s.by_id.len() as u64, s.by_id.values().map(|b| b.len).sum::<u64>())
+    };
+    [alive, bytes, tops, SCRATCH_MOST.load(Ordering::Relaxed), slab_bytes, slabs]
+}
+
+/// What the map holds at the title's address `title` (follow-up 3's line).
+fn held_at(title: Option<u64>) -> crate::amd_speed::o66_measure::HeldAt {
+    use crate::amd_speed::o66_measure::HeldAt;
+    let Some(t) = title else { return HeldAt::NoAddress };
+    let m = map_read();
+    let Some(m) = m.as_ref() else { return HeldAt::Nothing };
+    if let Some(s) = m.get(&t) {
+        return HeldAt::Structure { top: s.top, size: s.size };
+    }
+    match m.range(..t).next_back() {
+        Some((&at, s)) if t < at.saturating_add(s.size) => HeldAt::Inside { top: s.top, below: t - at, size: s.size },
+        _ => HeldAt::Nothing,
+    }
 }
 
 // ---- the title's structure memory ----

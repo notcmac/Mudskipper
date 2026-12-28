@@ -260,7 +260,7 @@ fn entry(program: u64) -> Option<&'static Entry> {
 /// refused by B1 and marked refused by B5, so its slot goes to the next candidate in the next
 /// run. "Tune my PC" plans the first three still open (2026-12-24: one wave size is the stock
 /// one's on a program that declares it, so the other knobs follow it early).
-fn default_candidates(_program: u64) -> Vec<VariantId> {
+fn default_candidates(program: u64) -> Vec<VariantId> {
     use cmac_shader::emit::{AmdKnobs, DeclaredWave, PassKnobs, SplitJoins, TuneHoist, TuneOptSet};
     let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
     let set = |s: TuneOptSet| knob(AmdKnobs { opt_set: Some(s), ..AmdKnobs::default() });
@@ -275,6 +275,10 @@ fn default_candidates(_program: u64) -> Vec<VariantId> {
         pass(PassKnobs { hoist: Some(TuneHoist::All), ..PassKnobs::NONE }),
         pass(PassKnobs { dom_loads: true, ..PassKnobs::NONE }),
     ]
+    .into_iter()
+    // (2026-12-28, to-do 11: then the part knobs, "Tune my PC" on an AMD card alone, `super::part_candidates`)
+    .chain(super::part_candidates(program))
+    .collect()
 }
 
 /// B2's dispatch count of a program this run (for the scheduler's parking).
@@ -494,6 +498,8 @@ pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], 
     let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok() else { return };
     let Some(e) = entry(program) else { return };
     e.stock_pso.store(p.pso.as_raw() as usize, Relaxed);
+    // (o66-measure T11-P2 step 1: the program's distinct stock pipelines; CMAC_AMD_O66_MEASURE on an AMD card only.)
+    crate::amd_speed::o66_measure::forced_stock_pso(program, e.forced, p.pso.as_raw() as usize);
     if e.queued.swap(true, Relaxed) {
         return;
     }
@@ -800,6 +806,8 @@ fn forced_chosen(program: u64, v: VariantId) {
 /// here on; the adopted siblings become their programs' slots; event 876. Waits for nothing.
 pub(crate) fn close_preparation() {
     if !PLANNED.load(Acquire) {
+        // (2026-12-28, to-do item 9: why the pixel tuning has nothing, AMD only.)
+        draws_why_said(DrawsSeen::default());
         return;
     }
     let dropped = crate::pipeline::side_close();
@@ -822,6 +830,8 @@ pub(crate) fn close_preparation() {
     let unready: Vec<(u64, VariantId)> =
         TABLE.get().into_iter().flatten().flat_map(|e| e.sibs.iter().filter(|s| s.made.get().is_none()).map(|s| (e.program, s.variant))).collect();
     super::fence(&unready);
+    // (2026-12-28, to-do item 9: what the plan's programs showed before the fence, for the why line.)
+    let seen = DrawsSeen::of(TABLE.get().map_or(&[][..], Vec::as_slice));
     let draws = freeze_draws();
     let mut current = 0;
     let mut draw_programs: Vec<&'static Entry> = Vec::new();
@@ -869,6 +879,7 @@ pub(crate) fn close_preparation() {
     if let Some(d) = &draw_line {
         tracing::info!("self-tuning pixel siblings at the fence: {d}");
     }
+    draws_why_said(DrawsSeen { frozen_programs: draw_programs.len(), ..seen });
     if bb::running() {
         bb::set_meta("shader.tune.siblings", &line);
         if let Some(d) = &draw_line {
@@ -1638,6 +1649,78 @@ fn draws_line(pipelines: usize, programs: usize) -> Option<String> {
     ))
 }
 
+/// What the plan's programs showed by the fence (2026-12-28, to-do item 9: "0 pixel programs"
+/// with the pixel tuning on said nothing of why). The tuning's own programs only, not forced ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DrawsSeen {
+    /// Programs in the plan.
+    planned: usize,
+    /// Of them, seen as a compute program (a compute pipeline of theirs reached the hook).
+    compute: usize,
+    /// Seen as a pixel program (a graphics pipeline of theirs reached the hook).
+    pixel: usize,
+    /// Pixel programs with a sibling frozen for the world.
+    frozen_programs: usize,
+}
+
+impl DrawsSeen {
+    fn of(table: &[&'static Entry]) -> DrawsSeen {
+        let own = || table.iter().filter(|e| !e.forced);
+        DrawsSeen {
+            planned: own().count(),
+            compute: own().filter(|e| !e.draw.load(Relaxed) && e.stock_pso.load(Relaxed) != 0).count(),
+            pixel: own().filter(|e| e.draw.load(Relaxed)).count(),
+            frozen_programs: 0,
+        }
+    }
+}
+
+/// Why no pixel program has a sibling for the world, pure (to-do item 9); `None` when one has.
+/// `refused`: the graphics pipelines not taken ([`draw_refusals`]); `made`: graphics siblings made.
+fn draws_why(s: DrawsSeen, refused: u64, made: u32) -> Option<String> {
+    if s.frozen_programs > 0 {
+        return None;
+    }
+    let unseen = s.planned.saturating_sub(s.compute + s.pixel);
+    Some(if s.planned == 0 {
+        "nothing planned: the saved hot list names no program yet (pixel programs are timed only while the pixel \
+         tuning lists, after the fence; a run that lists them plans them at the next start)"
+            .to_owned()
+    } else if s.pixel == 0 && unseen == 0 {
+        format!(
+            "all {} planned programs are compute programs: the saved hot list held no pixel program among the heaviest \
+             (pixel programs enter it only from a run with the pixel tuning on; the next run with it plans them)",
+            s.planned
+        )
+    } else if s.pixel == 0 {
+        format!(
+            "{unseen} of {} planned programs reached the hook as neither compute nor pixel before the fence (not made at \
+             the preparation, or their pipelines left out); {} were compute",
+            s.planned, s.compute
+        )
+    } else if made == 0 && refused > 0 {
+        format!("{} planned pixel programs, every graphics pipeline of theirs refused ({refused}; see refused)", s.pixel)
+    } else if made == 0 {
+        format!("{} planned pixel programs, no sibling made before the fence (late or refused by the translator)", s.pixel)
+    } else {
+        format!("{} planned pixel programs, {made} siblings made, none frozen (none usable at the fence)", s.pixel)
+    })
+}
+
+/// The why line and meta `shader.tune.draws_why` (to-do item 9): with the pixel tuning on, on an
+/// AMD card only, when no pixel program has a sibling for the world.
+fn draws_why_said(s: DrawsSeen) {
+    if !crate::new_work::tune_draws() || !amd() {
+        return;
+    }
+    let refused: u64 = draw_refusals().iter().map(|(_, n)| n).sum();
+    let Some(why) = draws_why(s, refused, DRAWS_MADE.load(Relaxed)) else { return };
+    tracing::info!("self-tuning pixel siblings: none for the world: {why}");
+    if bb::running() {
+        bb::set_meta("shader.tune.draws_why", &why);
+    }
+}
+
 /// Whether any graphics sibling was made in this run: one `Acquire` load (false with
 /// `CMAC_TUNE_DRAWS` off, on every card until Gate B-px).
 #[inline(always)]
@@ -2146,6 +2229,19 @@ pub(crate) fn frame(interval: std::time::Duration) {
 mod tests {
     use super::*;
 
+    /// 2026-12-28 (to-do item 9): "0 pixel programs" says why.
+    #[test]
+    fn no_pixel_program_at_the_fence_says_why() {
+        let s = |planned, compute, pixel| DrawsSeen { planned, compute, pixel, frozen_programs: 0 };
+        assert_eq!(draws_why(DrawsSeen { frozen_programs: 1, ..s(3, 2, 1) }, 0, 2), None);
+        assert!(draws_why(s(0, 0, 0), 0, 0).unwrap().starts_with("nothing planned"));
+        assert!(draws_why(s(10, 10, 0), 0, 0).unwrap().starts_with("all 10 planned programs are compute"));
+        assert!(draws_why(s(10, 7, 0), 0, 0).unwrap().starts_with("3 of 10 planned programs"));
+        assert!(draws_why(s(10, 8, 2), 4, 0).unwrap().contains("every graphics pipeline of theirs refused (4"));
+        assert!(draws_why(s(10, 8, 2), 0, 0).unwrap().contains("no sibling made"));
+        assert!(draws_why(s(10, 8, 2), 0, 3).unwrap().contains("3 siblings made, none frozen"));
+    }
+
     fn v(k: u32) -> VariantId {
         VariantId { knobs: k, ..VariantId::ORIGINAL }
     }
@@ -2275,7 +2371,8 @@ mod tests {
     #[test]
     fn the_default_candidates_are_b1_words_that_round_trip() {
         let c = default_candidates(1);
-        assert_eq!(c.len(), 8);
+        // (2026-12-28, to-do 11: B1's eight, then the 13 part knobs)
+        assert_eq!(c.len(), 8 + 13);
         for x in &c {
             let k = cmac_shader::emit::AmdKnobs::from_word(x.knobs);
             assert!(k.is_ok_and(|k| !k.is_empty() && k.knobs().count() == 1), "one knob each: {:08x}", x.knobs);
@@ -2595,8 +2692,8 @@ mod tests {
             assert_eq!(r.mode, if session { super::super::Mode::Session } else { super::super::Mode::Play });
             r.defaults = default_candidates;
             if session {
-                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight, B1's order");
-                assert_eq!(r.candidates(p).len(), 8);
+                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight and the part knobs, B1's order");
+                assert_eq!(r.candidates(p).len(), 8 + 13);
             } else {
                 assert_eq!(r.candidates(p), old, "quiet tuning: the old three, the old order");
                 r.hot(&[(p, 2_500)]);

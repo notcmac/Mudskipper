@@ -575,6 +575,60 @@ fn quiet_default(v: &VariantId) -> bool {
     .contains(v)
 }
 
+/// Whether `v` is a part knobs' candidate ([`part_candidates`]): its knob word has the part flag.
+fn is_part_candidate(v: &VariantId) -> bool {
+    cmac_shader::emit::AmdKnobs::from_word(v.knobs).is_ok_and(|k| !k.parts.is_empty())
+}
+
+/// 2026-12-28 (to-do item 11). The part knobs' "Tune my PC" candidates of `program` (B1's
+/// defaults' tail, `siblings::default_candidates`; an AMD card's session only: quiet tuning keeps
+/// its three and [`Run::candidates`] drops them off AMD; never forced in play): one knob
+/// each, so a verdict names its knob. K1 the half forms (both, then each alone), K2 the guard
+/// if-regions (`gs+if`, `if`), K3 each overhaul transform alone, K4 the one-exit forms, K6 the
+/// uniform reads. Each is refused by the translator where it is the switch's form already, finds
+/// nothing to do, or cannot run (no native 16-bit operations, a fallen-back program), so its slot
+/// goes to the next. Left out: K5 keep-rolled (its offline RGA gate first, the bits are reserved),
+/// the guard's `gs` (the pass set's guard side), the half forms' fused form (not exact), and the
+/// known losers ([`KNOWN_PART_LOSERS`]).
+pub(crate) fn part_candidates(program: u64) -> Vec<VariantId> {
+    use cmac_shader::emit::{
+        AmdKnobs, TUNE_OVERHAUL_LOOP_CAPS as LOOP_CAPS, TUNE_OVERHAUL_SCALAR_WRAP as SCALAR_WRAP,
+        TUNE_OVERHAUL_SHARED_BOUNDS as SHARED_BOUNDS, TuneExitForm as Exit, TuneGuardForm as Guard, TuneHalfForm as Half,
+        TunePartKnobs as P, TuneUniformReads as Uniform,
+    };
+    let none = P::default();
+    let all = [
+        P { half: Some(Half::Both), ..none },
+        P { half: Some(Half::Alu), ..none },
+        P { half: Some(Half::Value), ..none },
+        P { guard: Some(Guard::GsIf), ..none },
+        P { guard: Some(Guard::If), ..none },
+        P { overhaul: SHARED_BOUNDS, ..none },
+        P { overhaul: LOOP_CAPS, ..none },
+        P { overhaul: SCALAR_WRAP, ..none },
+        P { one_exit: Some(Exit::Exit), ..none },
+        P { one_exit: Some(Exit::Loop), ..none },
+        P { one_exit: Some(Exit::All), ..none },
+        P { uniform: Some(Uniform::ScalarReads), ..none },
+        P { uniform: Some(Uniform::HelperOwn), ..none },
+    ];
+    all.into_iter()
+        .filter(|p| !KNOWN_PART_LOSERS.contains(&(program, *p)))
+        .map(|p| VariantId { knobs: AmdKnobs { parts: p, ..AmdKnobs::default() }.word(), ..VariantId::ORIGINAL })
+        .collect()
+}
+
+/// The part knobs measured slower on their program (to-do 11's seeds): 17af's loop caps (C11:
+/// 0.126 -> 0.148 ms in its heavy windows) and 982f's exit form (+0.027 ms, the cut plan's batch
+/// 2). Never offered there.
+const KNOWN_PART_LOSERS: [(u64, cmac_shader::emit::TunePartKnobs); 2] = {
+    use cmac_shader::emit::{TUNE_OVERHAUL_LOOP_CAPS, TuneExitForm, TunePartKnobs as P};
+    [
+        (0x17af_15c4_015c_b4b6, P { overhaul: TUNE_OVERHAUL_LOOP_CAPS, ..P::NONE }),
+        (0x982f_3ccc_d5c0_4294, P { one_exit: Some(TuneExitForm::Exit), ..P::NONE }),
+    ]
+};
+
 impl Run {
     fn new(dir: PathBuf, read_only: bool, t: Tuning, id: carry::Identity, mode: Mode) -> Run {
         let run = t.header.runs.saturating_add(1);
@@ -647,6 +701,10 @@ impl Run {
         let mut defaults = (self.defaults)(program);
         if self.mode != Mode::Session {
             defaults.retain(quiet_default);
+        }
+        if self.id.card.vendor != AMD {
+            // (2026-12-28, to-do 11: the part knobs, B1's defaults' tail, are an AMD card's alone)
+            defaults.retain(|v| !is_part_candidate(v));
         }
         defaults.extend(
             self.t
@@ -1318,9 +1376,17 @@ pub(crate) fn open(card: Card) {
     let game = GAME.get().copied().unwrap_or([0; 32]);
     let id = carry::Identity { card, game, translator: if tune_on || const_on { translator_identity() } else { [0; 32] }, knobs_version: KNOBS_VERSION };
     let why = if known_vendor(card.vendor) { crate::new_work::why(Part::Tune).words() } else { "not an AMD or NVIDIA card" };
+    // 2026-12-28 (to-do item 10): whether play uses the saved winners by the AMD default.
+    if card.vendor == AMD && bb::running() {
+        let said = if crate::new_work::tune_saved_default() { "on (AMD default: CMAC_TUNE=saved)" } else { "off" };
+        bb::set_meta("amd.tune_saved", said);
+    }
     // The rewrite search's rule set (§6c): the translator's rules take effect on an AMD host only.
     if card.vendor == AMD && tune_on {
         search::use_rules(&search::SHADER_RULES);
+        // (2026-12-28, to-do 11: event 875 for each tuned translation, the part knobs' lanes in
+        // its text; an AMD card with the tuning on alone)
+        cmac_shader::emit::set_tune_note(crate::blackbox::tune::tune_translate_note);
     }
     let mut opened = open_with(DIR.get().cloned(), id, tune_on, const_on, word);
     if let Some(r) = opened.as_mut() {
@@ -1457,10 +1523,31 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
     if o.write_failed {
         tracing::warn!("self-tuning shaders: {} could not be written; only saved choices are used this run", dir.display());
     }
+    // 2026-12-28 (to-do item 8): which end the last run's note says, AMD only (a scene-tool flight
+    // the launcher marked reads "ended by the scene tool", event 869's last end 3).
+    if r.id.card.vendor == AMD {
+        tracing::info!(
+            "self-tuning shaders: the last run's end: {} (bad ends in a row: {})",
+            o.judged.last.map_or("no note (a first run, or after a reset)", End::words),
+            r.t.header.bad_ends
+        );
+    }
     safety_events(&r, &o);
     *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = o.marker.clone().map(|m| (dir.clone(), m));
     MODE.store(r.mode as u8, Relaxed);
     Some(r)
+}
+
+/// Event 869's 2-bit last end: 0 no note, 1 clean, 2 unclean or the card lost, 3 ended by the
+/// scene tool (2026-12-28, to-do item 8: only the launcher's AMD flights write that end, so no
+/// other card ever records 3).
+const fn last_end_field(last: Option<End>) -> u8 {
+    match last {
+        None => 0,
+        Some(End::Clean) => 1,
+        Some(End::Live | End::CardLost) => 2,
+        Some(End::EndedByTool) => 3,
+    }
 }
 
 /// Event 869 for what the start found, and 863 for each variant the last end condemned.
@@ -1468,11 +1555,7 @@ fn safety_events(r: &Run, o: &Opened) {
     if !bb::running() {
         return;
     }
-    let last_end = match o.judged.last {
-        None => 0,
-        Some(End::Clean | End::EndedByTool) => 1,
-        Some(End::Live | End::CardLost) => 2,
-    };
+    let last_end = last_end_field(o.judged.last);
     let base = ev::TuningSafety {
         last_end,
         unclean_in_row: r.t.header.bad_ends.min(15),
@@ -2077,12 +2160,58 @@ pub fn pack_command(generation: &str, files: &[PathBuf]) -> Result<String, Strin
     }
     let (entries, left_out) = pack::agreed(&read, g);
     let name = generation.to_ascii_uppercase();
-    Ok(format!("// {} file(s), {left_out} left out (another generation or knob version)\n{}", files.len(), pack::pack_source(&name, &entries)))
+    // (2026-12-28, to-do item 10: what the files held, so an empty table says why: only `Adopted`
+    // variants go in; a `Won` one waits for "Tune my PC"'s whole-frame confirmation.)
+    let count = |s: Verdict| read.iter().flat_map(|t| t.variants.iter()).filter(|r| r.state == s && !r.dormant()).count();
+    Ok(format!(
+        "// {} file(s), {left_out} left out (another generation or knob version); {} adopted, {} won and not yet confirmed\n{}",
+        files.len(),
+        count(Verdict::Adopted),
+        count(Verdict::Won),
+        pack::pack_source(&name, &entries)
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-28 (to-do item 10): `cmac tune pack --generation rdna3 <tuning.bin>` end to end, from
+    /// a file as the engine writes it (an RX 7900 XTX's, 0x744c) to the table's Rust source.
+    #[test]
+    fn the_rdna3_pack_is_made_from_a_saved_file() {
+        let dir = std::env::temp_dir().join(format!("cmac-tune-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = |k: u32| VariantId { knobs: k, ..VariantId::ORIGINAL };
+        let rec = |k: u32, state: Verdict| {
+            let mut r = VariantRec::new(0x39f0_e9ae_b156_a61c, v(k), [1; 16], [2; 16]);
+            (r.state, r.orig_ns, r.var_ns) = (state, 1000, 900);
+            r
+        };
+        let mut t = Tuning { variants: vec![rec(1, Verdict::Adopted), rec(2, Verdict::Won), rec(3, Verdict::BadDifferent)], ..Tuning::default() };
+        t.header.card = Card { vendor: AMD, device: 0x744c, ..Card::default() };
+        t.header.knobs_version = KNOBS_VERSION;
+        let file = dir.join(TUNING);
+        std::fs::write(&file, file::encode(&t)).unwrap();
+        let out = pack_command("rdna3", std::slice::from_ref(&file)).unwrap();
+        assert!(out.starts_with("// 1 file(s), 0 left out (another generation or knob version); 1 adopted, 1 won and not yet confirmed\n"), "{out}");
+        assert!(out.contains("pub(crate) const RDNA3: &[PackEntry] = &[\n"), "{out}");
+        assert!(out.contains(&format!("program: 0x39f0e9aeb156a61c, variant: 0x{:016x}, rank: 0, gain_pct_x10: 100, pcs: 1", v(1).pack())), "{out}");
+        assert_eq!(out.matches("PackEntry {").count(), 1, "only the adopted one: {out}");
+        // Another generation's table leaves the file out; a name it does not know is refused.
+        assert!(pack_command("rdna2", std::slice::from_ref(&file)).unwrap().contains("1 left out"));
+        assert!(pack_command("rdna9", std::slice::from_ref(&file)).is_err());
+        assert!(pack_command("rdna3", &[dir.join("none.bin")]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-28 (to-do item 8): event 869 tells the scene tool's end from a clean one.
+    #[test]
+    fn event_869_says_which_end_the_note_had() {
+        let field: Vec<u8> = [None, Some(End::Clean), Some(End::Live), Some(End::CardLost), Some(End::EndedByTool)].into_iter().map(last_end_field).collect();
+        assert_eq!(field, [0, 1, 2, 2, 3]);
+    }
 
     #[test]
     fn a_variant_id_is_64_bits_and_round_trips() {
@@ -2904,5 +3033,42 @@ mod tests {
         let mut lines = Vec::new();
         none.lines(&mut lines);
         assert!(lines.iter().all(|l| l.0 != "tuning_key"));
+    }
+}
+
+/// 2026-12-28 (to-do item 11): the part knobs' "Tune my PC" candidates.
+#[cfg(test)]
+mod part_candidate_tests {
+    use super::*;
+    use cmac_shader::emit::{AmdKnobs, TUNE_PART_FLAG_BIT};
+
+    #[test]
+    fn the_part_candidates_are_one_part_knob_each_never_quiet_and_skip_the_known_losers() {
+        let c = part_candidates(0x1234);
+        assert_eq!(c.len(), 13);
+        let mut words: Vec<u32> = c.iter().map(|v| v.knobs).collect();
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(words.len(), c.len(), "no candidate twice");
+        for v in &c {
+            assert_eq!((v.replacement, v.constants, v.spare), (0, 0, 0), "the knob word alone (spare is B2's search slot)");
+            assert_ne!(v.knobs & TUNE_PART_FLAG_BIT, 0);
+            let k = AmdKnobs::from_word(v.knobs).expect("a word the translator reads");
+            assert_eq!(k.lds_floor_dwords, None);
+            assert_eq!(k.knobs().count(), 1, "one knob each: {k:?}");
+            assert!(!quiet_default(v), "never quiet tuning's");
+            assert!(is_part_candidate(v), "dropped off AMD");
+        }
+        assert!(!is_part_candidate(&VariantId::ORIGINAL));
+        let floor = AmdKnobs { lds_floor_dwords: Some(cmac_shader::emit::MAX_LDS_FLOOR_DWORDS), ..AmdKnobs::default() };
+        assert!(!is_part_candidate(&VariantId { knobs: floor.word(), ..VariantId::ORIGINAL }), "the floor's top is no part knob");
+        // The seeds: 17af's loop caps and 982f's exit form are never offered there.
+        for (program, loser) in KNOWN_PART_LOSERS {
+            let word = AmdKnobs { parts: loser, ..AmdKnobs::default() }.word();
+            assert!(c.iter().any(|v| v.knobs == word), "offered elsewhere");
+            let mine = part_candidates(program);
+            assert_eq!(mine.len(), 12);
+            assert!(mine.iter().all(|v| v.knobs != word), "{program:016x}");
+        }
     }
 }

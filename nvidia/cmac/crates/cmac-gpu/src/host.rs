@@ -3353,6 +3353,8 @@ pub(crate) fn log_removal_context() {
     crate::tdr::note_removal();
     // (2026-12-27, the next plan's scale-7: the overhaul's armed programs, named when any are.)
     crate::amd_speed::overhaul_fallback::note_removal();
+    // (2026-12-28, to-do item 15: with `CMAC_LDS_AUTO_TRIM` on, every program it laid out again.)
+    crate::blackbox::tune::lds_auto_trim_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -5778,6 +5780,10 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
         // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
         crate::blackbox::scalar_reads_start(is_amd);
+        // 2026-12-28 (order 66 row 7 "uniform-1"): an AMD card's pixel helper selects over a value
+        // alike in every lane folded, by program (`CMAC_AMD_HELPER_OWN`, off unless set), logged
+        // and put in the black box per program (event 997).
+        crate::blackbox::helper_own_start(is_amd);
         // 2026-12-26 (the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`): 39f0's loop bound
         // read through the first lane, logged and put in the black box (event 721).
         crate::amd_speed::translator_tune::start(is_amd);
@@ -6990,7 +6996,25 @@ fn plane_pass() -> Option<&'static PlanePass> {
 
 /// Compiles function `entry` of `source` for `target` with the system's
 /// compiler, as the indirect-argument clamp is (`crate::indirect`).
+/// (o66-measure, T02-P3: timed and said with `CMAC_AMD_O66_MEASURE` on an AMD card only.)
 pub(crate) fn compile(
+    source: &str,
+    entry: windows::core::PCSTR,
+    target: windows::core::PCSTR,
+) -> windows::core::Result<Vec<u8>> {
+    if !crate::amd_speed::o66_measure::on() {
+        return compile_untimed(source, entry, target);
+    }
+    let began = std::time::Instant::now();
+    let made = compile_untimed(source, entry, target);
+    let took = began.elapsed();
+    // SAFETY: the callers' names are NUL-terminated literals (`s!`).
+    let (e, t) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
+    crate::amd_speed::o66_measure::compiled(&e, &t, took, made.is_ok());
+    made
+}
+
+fn compile_untimed(
     source: &str,
     entry: windows::core::PCSTR,
     target: windows::core::PCSTR,
@@ -18456,6 +18480,12 @@ impl HostList {
         if crate::twinreaders::on() {
             crate::twinreaders::used(copy.texture.as_raw() as usize, wanted);
         }
+        // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures a
+        // program dropped at a top level not built would have written, and their later uses; off,
+        // one load.)
+        if crate::amd_speed::rt_drop_reads::on() {
+            crate::amd_speed::rt_drop_reads::used(copy.texture.as_raw() as usize, wanted, wanted & WRITE_STATES != 0);
+        }
         // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: a use that writes the texture makes a stencil twin of
         // it dirty; ahead of the short way out below. One load with no twin marked.)
         if wanted & WRITE_STATES != 0 {
@@ -23038,6 +23068,8 @@ impl Meter {
             crate::queryreport::report();
             crate::twinfast::report();
             crate::twinreaders::report();
+            // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS`: the not-built drops' 5 s line; off, one load.)
+            crate::amd_speed::rt_drop_reads::window();
             crate::amd_speed::twin_frame::rt_post_window();
             crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
@@ -24188,6 +24220,32 @@ mod execute_own_retirement_tests {
         assert!(panicked.is_err());
         assert_eq!(SUBMIT_WINDOW.lock().unwrap().active.len(), 0);
         assert!(unwound.load(Ordering::SeqCst));
+    }
+
+    /// Order 66 C3 (`CMAC_AMD_TEXEV_ARENA_POOL`, 2026-12-28): a texture-events arena cut from a
+    /// card-mapped heap gives its piece back (for the next arena to be cut there) only when its
+    /// buffer is destroyed. The queue lets the full arena go while a submission whose copies read it
+    /// is in flight (`object_send` retired its cut's clone): the buffer, and with it the piece, stays
+    /// until that submission has finished, never before.
+    #[test]
+    fn a_pooled_arena_comes_back_only_after_the_copies_that_read_it_finish() {
+        let _state = StateGuard::enter(30, 30);
+        let back = Arc::new(AtomicBool::new(false));
+        // The arena's buffer: the queue's reference, and a cut's clone a copy reads.
+        let arena = Arc::new(FlagOnDrop(back.clone()));
+        let cut = arena.clone();
+        let guard = enter_submit_guard();
+        // `object_send`: the copy recorded, its source retired with the submission.
+        retire(cut);
+        assert_eq!(guard.advance_started(), 31);
+        // The arena is full: the queue lets it go (`arenas_gone`).
+        drop(arena);
+        assert!(!back.load(Ordering::SeqCst), "the copy is in flight: the piece stays out");
+        bury(30);
+        assert!(!back.load(Ordering::SeqCst), "an earlier submission finishing changes nothing");
+        FINISHED.store(31, Ordering::SeqCst);
+        bury(31);
+        assert!(back.load(Ordering::SeqCst), "the copy finished: the piece is back");
     }
 
     #[test]
@@ -27624,6 +27682,11 @@ impl Host {
                 last[2] >> 20
             );
             self.log_video_memory("right after that change");
+            // (o66-measure L2: at INFO with the reservations, `CMAC_AMD_O66_MEASURE` on an AMD card only.)
+            let group = |g: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
+                [g.Budget, g.CurrentUsage, g.AvailableForReservation, g.CurrentReservation]
+            };
+            crate::amd_speed::o66_measure::budget_changed(last[0], own.Budget, group(&own), group(&shared));
         }
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }

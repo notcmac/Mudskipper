@@ -187,6 +187,11 @@ pub use tune::{
     FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
     HOIST_VIEWS_BIT as TUNE_HOIST_VIEWS_BIT, ViewReadNote as TuneViewReadNote, view_read_note as tune_view_read_note,
     AtomicMergeNote as TuneAtomicMergeNote, MERGE_ATOMICS_BIT as TUNE_MERGE_ATOMICS_BIT, atomic_merge_note as tune_atomic_merge_note,
+    // (2026-12-28, to-do 11: the part knobs)
+    ExitForm as TuneExitForm, GuardForm as TuneGuardForm, HalfForm as TuneHalfForm, KIND_PART as TUNE_KIND_PART,
+    OVERHAUL_LOOP_CAPS as TUNE_OVERHAUL_LOOP_CAPS, OVERHAUL_SCALAR_WRAP as TUNE_OVERHAUL_SCALAR_WRAP,
+    OVERHAUL_SHARED_BOUNDS as TUNE_OVERHAUL_SHARED_BOUNDS, PART_FLAG_BIT as TUNE_PART_FLAG_BIT, PartKnobs as TunePartKnobs,
+    UniformReads as TuneUniformReads,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
@@ -281,6 +286,17 @@ pub use bitcode::opt::dead_lds::{
     DeadLdsNote, DeadLdsTotals, Kept as DeadLdsKept, SWITCH as DEAD_LDS_SWITCH, Strip as DeadLdsStrip, Switch as DeadLdsSwitch,
     armed as dead_lds_armed, parse as parse_dead_lds, set_note as set_dead_lds_note, switch as dead_lds_switch,
     totals as dead_lds_totals, from_default as dead_lds_from_default, AMD_DEFAULT as DEAD_LDS_AMD_DEFAULT,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-28 (order 66 row 7 "uniform-1", `CMAC_AMD_HELPER_OWN`): an AMD host's pixel helper
+// selects over a value alike in every lane folded, by program (`emit/new_work/helper_own.rs`).
+pub use bitcode::opt::helper_own::{
+    HelperOwnCounts, HelperOwnNote, HelperOwnTotals, SWITCH as HELPER_OWN_SWITCH, Switch as HelperOwnSwitch,
+    armed as helper_own_armed, parse as parse_helper_own, programs as helper_own_programs, set_note as set_helper_own_note,
+    switch as helper_own_switch, totals as helper_own_totals,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

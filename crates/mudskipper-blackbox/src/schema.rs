@@ -817,7 +817,7 @@ pub mod reserved_events {
     /// start-up guard (2026-12-26), 739 twin-frame p04-s3's slots (2026-12-27), 758 mips' kept
     /// ceiling live by the card's room (np-keptlive, 2026-12-27), 759 the host lists that did not
     /// close (np-narrow, 2026-12-27), 933 and 938 the next plan's translator overhaul (np-n1harness,
-    /// scale-7, 2026-12-27); 934-937 are still free.
+    /// scale-7, 2026-12-27); 934-937 the order 66 measurement build (o66-measure, 2026-12-28).
     pub const SPEED_PLAN: &[(Range<u16>, &str)] = &[
         (970..975, "speed plan: registry"),
         (976..979, "speed plan: registry"),
@@ -1501,6 +1501,14 @@ event_kinds! {
     /// their lower three quarters, per mille: the mean, the most, the
     /// pictures, the frame of the most.
     RtShadeDark = 163, "rt_shade_dark", ["mean_permille", "most_permille", "pictures", "most_frame"];
+    /// Lane rt-distant (to-do item 4, the GPU crate's `amd_speed::rt_drop_reads`,
+    /// `CMAC_AMD_RT_DROP_READS`, AMD only): each 5 s window, one per program
+    /// dropped at a top level not built (`aux` its rank, text its hash):
+    /// `drops`; `armed_none` textures it would have written armed << 32 |
+    /// drops with none seen; `fresh_after` reads before another write << 32 |
+    /// reads after one; `dropped_over` uses by dropped programs << 32 |
+    /// overwrites by others.
+    RtaccUnbuiltReads = 164, "rtacc_unbuilt_reads", ["drops", "armed_none", "fresh_after", "dropped_over"];
     /// CPU lane (7a, the GPU crate's `host::present_wait`,
     /// `MUD_PRESENT_NO_WAIT`): the first present whose list on the queue of
     /// ours was not waited for on the CPU, at `frame`.
@@ -4802,6 +4810,13 @@ event_kinds! {
     /// they were (low 32); 1 if the `alike` proof ran for the program (0: one host wave is not one
     /// console wave there, every load left). The note says it in words.
     AmdScalarReads = 987, "amd_scalar_reads", ["program", "sites", "first_lane_left", "proved"];
+    /// Order 66 row 7, "uniform-1" (the CMAC engine's `helper_own`, 2026-12-28; AMD cards with
+    /// `CMAC_AMD_HELPER_OWN`), once per program the switch takes as it is translated (again only
+    /// when a later lowering changes the numbers): the program's hash; its pixel helper selects
+    /// found; of those, folded to their own value (high 32) and kept as not proved alike in every
+    /// lane (low 32); kept as another shape (a guarded or wave64 first-lane read). The note says it
+    /// in words.
+    AmdHelperOwn = 997, "amd_helper_own", ["program", "sites", "folded_not_uniform", "other"];
     /// Cut plan X15 (the CMAC engine's `dead_lds`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_DEAD_LDS`), once per program the switch names as it is translated (again only when
     /// a later lowering changes the outcome): the program's hash; why its group memory was kept
@@ -5102,6 +5117,11 @@ event_kinds! {
     /// set): `aux` the outcome code (5: it stood aside for a translator route); the program's hash;
     /// taken (0/1); its wide heap's build taken too (0/1); `pack_u32x2(VGPRs, scratch bytes)` from RGA.
     AmdHand39f0 = 778, "amd_hand_39f0", ["program", "taken", "wide", "vgpr_scratch"];
+    /// Speed plan shader-replace to-do X16 (2026-12-28; once, when the replacement folder is read with
+    /// `CMAC_AMD_COMPOSITE_FMA` set on an AMD card): `aux` the outcome code (1 taken, 2 no build,
+    /// 3 refused, 4 no replacement); the composite's hash; taken (0/1); its wide heap's build taken
+    /// too (0/1); `pack_u32x2(VALU before, VALU after)` from RGA.
+    AmdCompositeFma = 779, "amd_composite_fma", ["program", "taken", "wide", "valu_before_after"];
     /// Speed plan twin-frame p09-s6 step 1 (W0 counters), one a report window: `aux` 0;
     /// `pack_u16x4(textures counted, the cap, big ones counted, slots kept for them)`, textures turned
     /// away, of them big, the window's frames.
@@ -5296,7 +5316,9 @@ event_kinds! {
     /// << 32, parse ns, longest parse ns); 2 sc-new-02 `amd.send_bar` (| snapshot bit | frames;
     /// bytes sent up, ranges | copies << 32, snapshot bytes, pool MB | spare MB << 32); 3 sc-gpu-05
     /// `amd.texev_rebar` (| arenas-card bit | frames; copy | bracket µs << 32, back µs | split << 32,
-    /// arenas in card memory | fallen back << 32, the gate 0 no / 1 yes / 2 not split).
+    /// arenas in card memory | fallen back << 32, the gate 0 no / 1 yes / 2 not split in bits 0-1 |
+    /// order 66 C3's arena pool: bit 2 `CMAC_AMD_TEXEV_ARENA_POOL` on, bits 3-31 arenas cut from
+    /// card-mapped heaps, bits 32-63 those that fell back to committed ones).
     MeshSites = 840, "amd.mesh_sites", ["first", "second", "third", "fourth"];
     /// Speed plan descriptors sc-diagnostics-04 (`CMAC_AMD_FILL_SAMPLE_OFF`), at the first list and at
     /// powers of two: frame-heap fills not counted, lists that held them (totals). `aux` 0.
@@ -5368,12 +5390,26 @@ event_kinds! {
     /// short, not one level, slice and sample) as `pack_u32x2`; `pack_u16x4(a stencil plane, a part
     /// held, 0, frames)`.
     ShadowTwinInSkipped = 925, "amd.shadow_twin_in_skipped", ["left_armed", "read_bind_failed", "short_level_slice", "stencil_part_frames"];
+    /// Speed plan order-66 T12-P2 (`CMAC_AMD_PRESENT_BARS`, a spare of twin-frame's range,
+    /// 2026-12-28), one a 5 s window with a present that had bars (a framed window of another
+    /// aspect): `aux` 1 the switch on; the present's clears of the bars only, of the whole target
+    /// (since the start); the last clear's bar pixels; frames in the window.
+    AmdPresentBars = 926, "amd.present_bars", ["bars_clears", "whole_clears", "bar_pixels", "frames"];
     /// Speed plan twin-frame p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`), one a 5 s window with a slot or a
     /// copy out not taken: `aux` (title entries made to wait behind a late copy << 8 | owed copies
     /// out not recorded from UNDEFINED, each at most 0xFF); `pack_u32x2` of (copies out left out, copies in left out),
     /// (late copies at a use, at a title barrier), (discards, inexact); `pack_u16x4(learning << 8 |
     /// armed, tripped << 8 | rejected, raced, frames)`.
     TwinOutSkipped = 927, "amd.twin_out_skipped", ["skipped_ins", "late_use_barrier", "discards_inexact", "slots_raced_frames"];
+    /// Speed plan twin-frame p04-s3's discard fix (`CMAC_AMD_TWIN_OUT_SKIP`, order-66 row C1,
+    /// 2026-12-28), with the TWINOUT line, one a 5 s window with a discard kept (a title entry from or
+    /// into UNDEFINED that keeps the slot's mode) or a use after a cleared one: `aux` uses after a
+    /// cleared discard (must be 0), at most 0x7FFF; `pack_u32x2(kept inside a window, outside one)`;
+    /// `pack_u32x2(of them clearing an owed copy, layout pairs past the 6 kept)`; `pack_u32x2` of the
+    /// most counted pair's title layouts (from, to); `pack_u16x4(its count, 1 when inside a window,
+    /// the next rejects' causes as bits, the next trips' causes as bits)` (the GPU crate's
+    /// `out_skip::Why` order).
+    TwinOutDiscards = 928, "amd.twin_out_discards", ["inside_outside", "cleared_pairs_other", "top_pair", "top_n_inside_causes"];
     /// Speed plan twin-frame sc-gpu-15 (`CMAC_AMD_RT_SKIP_DEAD_POST`), one a 5 s window with a call
     /// counted or a fallback, and once at the latch: `aux` bit 0 1 once latched off by a reader,
     /// bits 1-15 the readers raced by a skipped update (dropped); the kind (1) post-build slots left
@@ -5434,6 +5470,34 @@ event_kinds! {
     /// pipeline, 4 graphics pipeline); the program, the programs fallen back so far, the programs
     /// armed at the start, the HRESULT (0 none known).
     AmdOverhaulFallback = 933, "amd.overhaul_fallback", ["program", "fallen_back", "armed", "hresult"];
+    /// Speed plan registry spare 934, the order 66 measurement build (`CMAC_AMD_O66_MEASURE`,
+    /// cmac-gpu `amd_speed::o66_measure`, T02-P3): one own-pass compile (`host::compile`). `aux` bit 0 in the world, bit 1
+    /// compiled; `text` the entry; µs, the frame, compiles so far, µs of all so far.
+    AmdO66Compile = 934, "amd.o66_compile", ["us", "frame", "compiles", "us_all"];
+    /// Speed plan registry spare 935, the order 66 measurement build (T08-P1 narrowed), every 5 s: the title's ray-tracing
+    /// calls ×10 a frame: `pack_u32x2(build calls, rehydrate calls)`, `(rehydrated, over a standing
+    /// one)`, `(updates made full builds, updates resized)`, `(copy calls, frames)`.
+    AmdO66Rt = 935, "amd.o66_rt", ["builds_rehydrates", "rehydrated_over", "full_resized", "copies_frames"];
+    /// Speed plan registry spare 936, the order 66 measurement build (T10-P2), every 5 s with a hold: the pacer's holds by
+    /// the graphics backlog: `pack_u32x2(holds, went dry during it)`, `(dry at its start, never
+    /// dry)`, µs held of those that went dry (a bound of the dry time), µs held of those dry at
+    /// the start.
+    AmdO66Pacer = 936, "amd.o66_pacer", ["holds_went_dry", "dry_start_never", "us_went_dry", "us_dry_start"];
+    /// Speed plan registry spare 937, the order 66 measurement build, by `aux`: 1 the minute's commit split (commit,
+    /// working set, the layer's in the PC, the rest; bytes); 2 a budget change (budget before,
+    /// now, `pack_u32x2(local available MB, local reserved MB)`, `(non-local budget MB, changes)`);
+    /// 3 a program's first not-built drop (program, title address, what is there: 0 nothing, 1 a
+    /// top level, 2 a bottom level, 3 inside a structure, 4 no address; its size); 4 the forced
+    /// siblings' census (planned, forced, forced with more than one stock pipeline, most of one);
+    /// 6 the texture rows (µs a frame: object uploads, mip handles' copies, texture uploads, scrub).
+    AmdO66Measure = 937, "amd.o66_measure", ["a", "b", "c", "d"];
+    /// The cmac engine's `pipeline::seh` (`CMAC_COMPILER_SEH`, on by default with an AMD card,
+    /// 2026-12-28): the host driver's shader compiler crashed inside a pipeline's creation and the
+    /// fault was caught; that pipeline was left out (`E_FAIL`) and the run went on. `aux` the access
+    /// (0 none, 1 read, 2 write, 9 execute); the text the pipeline's name; the exception code, the
+    /// faulting instruction's offset in its module (the address when in none), the address the
+    /// access tried, the faults caught so far. The note: kind, mode, module+offset, shaders.
+    CompilerFault = 917, "compiler_fault", ["code", "module_offset", "access_address", "caught"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -5671,9 +5735,13 @@ mod tests {
         assert_eq!(EventKind::AmdOverhaulFallback.name(), "amd.overhaul_fallback");
         assert_eq!(EventKind::from_code(938), Some(EventKind::AmdOverhaulArmed));
         assert_eq!(EventKind::AmdOverhaulArmed.name(), "amd.overhaul_armed");
-        for code in [934, 935, 936, 937] {
-            assert!(EventKind::from_code(code).is_none(), "spare {code} is still free");
-        }
+        // (934-937: the order 66 measurement build, o66-measure, 2026-12-28; the registry's
+        // spares are all given out now.)
+        assert_eq!(EventKind::from_code(934), Some(EventKind::AmdO66Compile));
+        assert_eq!(EventKind::from_code(935), Some(EventKind::AmdO66Rt));
+        assert_eq!(EventKind::from_code(936), Some(EventKind::AmdO66Pacer));
+        assert_eq!(EventKind::from_code(937), Some(EventKind::AmdO66Measure));
+        assert_eq!(EventKind::AmdO66Measure.name(), "amd.o66_measure");
         assert_eq!(EventKind::from_code(970), Some(EventKind::RegistryExitSlots));
         assert_eq!(EventKind::RegistryOnlineTick.name(), "bb.online_tick");
     }
