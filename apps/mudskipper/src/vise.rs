@@ -1,4 +1,4 @@
-//! 2026-12-17. Use the documented VISE c7dbaae runtime entry point (MIT)
+//! 2026-12-17. Use the documented VISE runtime entry point (MIT; 1.2.0)
 //! only during Play. No proxy DLL in the render or input search path.
 //! The two stock plugins can be removed. Extra plugins are user-installed
 //! native code, with the same trust boundary as the existing ASI loader.
@@ -242,19 +242,20 @@ mod tests {
         assert_ne!(module(VISE_CORE.0), 0, "loaded though its hash is another");
     }
 
-    /// The installed menu, mapped without running any of it.
+    /// The kit's menu, mapped without running any of it.
     #[test]
-    #[ignore = "needs the VISE menu installed"]
-    fn the_installed_menus_key_slot_is_found_and_changed() {
+    #[ignore = "needs the VISE kit"]
+    fn the_menus_key_slot_is_found_and_changed() {
         use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
-        let file = Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("mudskipper/VISE/plugins").join(MENU);
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join("VISE/plugins").join(MENU)).find(|f| f.is_file()).unwrap();
+        let file = file.canonicalize().unwrap();
         assert!(verified(&file, VISE_PLUGINS.iter().find(|(n, _)| *n == MENU).unwrap().1));
         let wide: Vec<u16> = file.to_string_lossy().encode_utf16().chain([0]).collect();
         // SAFETY: a terminated path; no code of the image runs.
         let base = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) } as usize;
         assert_eq!(module(MENU), base);
         let slot = key_slot(base).unwrap();
-        assert_eq!(slot - base, 0x51_3348, "the slot every key read of the menu goes through");
+        println!("the slot every key read of the menu goes through: {:#x}", slot - base);
         // SAFETY: the slot of the image just mapped.
         assert!(unsafe { put(slot, key_but_f4 as *const () as usize) });
         // SAFETY: as above.

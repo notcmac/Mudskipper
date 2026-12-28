@@ -575,7 +575,24 @@ pub(in crate::launcher) fn vise_ready() {
 }
 
 fn vise_kit(dir: &Path) -> Result<()> {
-    if !dir.join(VISE_CORE.0).is_file() && super::super::cmac::pack::carries_vise() {
+    let new = !dir.join(VISE_CORE.0).is_file();
+    // (2026-12-28: the version an earlier launcher put there goes on to this one's by itself.)
+    if !new && super::super::cmac::pack::carries_vise() && vise_swap::ours_before(dir) {
+        vise_swap::update(dir, &local_stamp(SystemTime::now()), &super::super::cmac::pack::vise_files()?, &vise_swap::stock())?;
+        tracing::info!(dir = %dir.display(), "VISE: updated to the version this launcher comes with");
+    }
+    if !new && lacks_library(dir) && super::super::cmac::pack::carries_vise() {
+        let lib = lib_dir(dir);
+        fs::create_dir_all(&lib)?;
+        for (name, bytes) in super::super::cmac::pack::vise_files()? {
+            if let Some(to) = name.strip_prefix("scripts/lib/").map(|file| lib.join(file))
+                && !to.exists()
+            {
+                fs::write(&to, bytes)?;
+            }
+        }
+    }
+    if new && super::super::cmac::pack::carries_vise() {
         for (name, bytes) in super::super::cmac::pack::vise_files()? {
             // Parked plugins stay parked.
             let parked = name.strip_prefix("plugins/").is_some_and(|n| dir.join("plugins").join(".disabled").join(n).is_file());
@@ -589,7 +606,34 @@ fn vise_kit(dir: &Path) -> Result<()> {
         }
         fs::create_dir_all(dir.join("scripts"))?;
     }
+    no_reminder(dir)?;
     seed_settings(dir)
+}
+
+/// VISE's own look for a newer version, at every start, off where nothing is said of it: this
+/// launcher brings its versions, and the reminder in the game would send the player elsewhere.
+/// (A VISE the player put there themselves is left as it is.)
+fn no_reminder(dir: &Path) -> Result<()> {
+    let file = dir.join("vise.ini");
+    let Ok(ini) = fs::read_to_string(&file) else { return Ok(()) };
+    let said = ini.lines().filter_map(|l| l.split_once('=')).any(|(k, _)| ["update_reminder", "check_updates"].iter().any(|key| k.trim().eq_ignore_ascii_case(key)));
+    let Some(head) = ini.lines().find(|l| l.trim().eq_ignore_ascii_case("[vise]")).filter(|_| !said && digest_is(&dir.join(VISE_CORE.0), VISE_CORE.1)) else { return Ok(()) };
+    let end = if ini.contains("\r\n") { "\r\n" } else { "\n" };
+    fs::write(&file, ini.replacen(head, &format!("{head}{end}update_reminder = false"), 1))?;
+    Ok(())
+}
+
+/// Where VISE's scripts find its library.
+fn lib_dir(dir: &Path) -> PathBuf {
+    let ini = fs::read_to_string(dir.join("vise.ini")).unwrap_or_default();
+    dir.join(ini_dir(&ini, "scripts_dir", "scripts")).join("lib")
+}
+
+/// Whether the VISE in `dir` is the one this launcher carries, without all of its script library:
+/// the launchers before 2.2.5-rc.9 left that out. (Another version's library is its own.)
+fn lacks_library(dir: &Path) -> bool {
+    let lib = lib_dir(dir);
+    VISE_LIB.iter().any(|name| !lib.join(name).is_file()) && digest_is(&dir.join(VISE_CORE.0), VISE_CORE.1)
 }
 
 /// VISE's menu settings beside `vise-menu.asi`, where there are none yet.
@@ -1166,6 +1210,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 && ask::yes(window, vise_update_box())
             {
                 vise_swap::update(&dir, &local_stamp(SystemTime::now()), &cmac::pack::vise_files()?, &vise_swap::stock())?;
+                vise_swap::stay(&dir, false);
                 ask::toast(window, Tone::Good, t("launcher.mods.vise.updated"));
             }
         }
@@ -1173,7 +1218,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone())
                 && ask::yes(window, vise_back_box())
             {
-                vise_swap::put_back(&dir, &local_stamp(SystemTime::now()), &vise_swap::stock())?
+                vise_swap::put_back(&dir, &local_stamp(SystemTime::now()), &cmac::pack::vise_files()?, &vise_swap::stock())?;
+                vise_swap::stay(&dir, true);
             }
         }
         Action::Plugin(i) | Action::Script(i) => {
@@ -1605,6 +1651,81 @@ mod tests {
             assert_eq!(fs::read(dir.join(&name)).unwrap(), bytes, "{name}");
         }
         assert!(dir.join("scripts").is_dir() && dir.join("plugins/vise-menu-settings.json").is_file());
+
+        // One put there by an earlier launcher, without the library: it gets that and nothing else.
+        fs::remove_dir_all(dir.join("scripts/lib")).unwrap();
+        fs::create_dir_all(dir.join("scripts/lib")).unwrap();
+        fs::write(dir.join("scripts/lib/shop.luau"), b"mine").unwrap();
+        fs::remove_file(dir.join("plugins/vise-menu.asi")).unwrap();
+        vise_kit(&dir).unwrap();
+        assert!(VISE_LIB.iter().all(|name| dir.join("scripts/lib").join(name).is_file()));
+        assert_eq!(fs::read(dir.join("scripts/lib/shop.luau")).unwrap(), b"mine");
+        assert!(!dir.join("plugins/vise-menu.asi").exists());
+
+        // Its look for a newer version is off, unless the player says otherwise.
+        let ini = dir.join("vise.ini");
+        assert!(fs::read_to_string(&ini).unwrap().contains("update_reminder = false"));
+        fs::write(&ini, "[vise]\r\ntick_hz = 60\r\n").unwrap();
+        vise_kit(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "[vise]\r\nupdate_reminder = false\r\ntick_hz = 60\r\n");
+        fs::write(&ini, "[vise]\ncheck_updates = true\n").unwrap();
+        vise_kit(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "[vise]\ncheck_updates = true\n");
+
+        // Another version of VISE has its own.
+        fs::write(dir.join(VISE_CORE.0), b"another version").unwrap();
+        fs::write(&ini, "[vise]\n").unwrap();
+        fs::remove_dir_all(dir.join("scripts/lib")).unwrap();
+        vise_kit(&dir).unwrap();
+        assert!(!dir.join("scripts/lib").exists());
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "[vise]\n");
+    }
+
+    /// A player's folder with the VISE of an earlier launcher and mods in it, `MUD_VISE_BEFORE_DIR`
+    /// (it is copied): the launcher opens, the player goes back, and opens it again.
+    #[test]
+    #[ignore = "needs a folder with the earlier VISE, and this launcher's kit"]
+    fn an_earlier_launchers_vise_goes_on_by_itself() {
+        use super::super::super::cmac::pack;
+        let from = PathBuf::from(std::env::var_os("MUD_VISE_BEFORE_DIR").expect("MUD_VISE_BEFORE_DIR"));
+        assert!(pack::carries_vise(), "built without the kit");
+        let root = temp();
+        let dir = root.path().join("VISE");
+        let mut all = Vec::new();
+        for e in walkdir::WalkDir::new(&from).into_iter().map(|e| e.unwrap()).filter(|e| e.file_type().is_file()) {
+            let name = e.path().strip_prefix(&from).unwrap().to_path_buf();
+            fs::create_dir_all(dir.join(&name).parent().unwrap()).unwrap();
+            fs::copy(e.path(), dir.join(&name)).unwrap();
+            all.push(name);
+        }
+        let kit = pack::vise_files().unwrap();
+        let ours = |name: &Path| kit.iter().any(|(n, _)| Path::new(n) == name);
+        let theirs_kept = || {
+            for name in all.iter().filter(|name| !ours(name)) {
+                assert_eq!(fs::read(dir.join(name)).unwrap(), fs::read(from.join(name)).unwrap(), "{}", name.display());
+            }
+        };
+        let on = |pin: &str| digest_is(&dir.join(VISE_CORE.0), pin);
+        assert!(on(VISE_BEFORE[0].1), "not the earlier VISE");
+
+        vise_kit(&dir).unwrap();
+        for (name, bytes) in kit.iter().filter(|(n, _)| n != "vise.ini" && !n.starts_with("notices/")) {
+            assert!(fs::read(dir.join(name)).unwrap() == *bytes, "{name}");
+        }
+        assert!(fs::read_to_string(dir.join("vise.ini")).unwrap().contains("update_reminder = false"));
+        assert!(dir.join("notices/ViceHook.txt").is_file());
+        theirs_kept();
+        println!("updated: {} files of the player's own stayed", all.iter().filter(|name| !ours(name)).count());
+
+        vise_swap::put_back(&dir, "back", &kit, &vise_swap::stock()).unwrap();
+        vise_swap::stay(&dir, true);
+        vise_kit(&dir).unwrap();
+        assert!(on(VISE_BEFORE[0].1), "put in again after the player went back");
+        theirs_kept();
+        vise_swap::stay(&dir, false);
+        vise_kit(&dir).unwrap();
+        assert!(on(VISE_CORE.1));
+        theirs_kept();
     }
 
     #[test]

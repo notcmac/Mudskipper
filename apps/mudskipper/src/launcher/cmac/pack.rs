@@ -652,6 +652,9 @@ mod tests {
             assert!(has(&format!("plugins/{name}")), "{name}");
         }
         assert!(has("vise.ini") && has("notices/VISE.txt"));
+        for name in VISE_LIB {
+            assert!(has(&format!("scripts/lib/{name}")), "{name}");
+        }
     }
 
     #[test]

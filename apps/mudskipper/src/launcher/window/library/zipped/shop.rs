@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::super::super::super::local_stamp;
-use super::super::{VISE_CORE, config, is64, move_all, own_mods, tidy, toggle, under, vise_ready, vise_state};
+use super::super::{VISE_CORE, VISE_LIB, config, is64, move_all, own_mods, tidy, toggle, under, vise_ready, vise_state};
 use super::{Plan, Zipped, check_free, depth_of, file_of, folder_of, install, list, loads, plain, plan, program, read, reading, remove, runtime, set};
 
 /// Which folder a mod went to.
@@ -138,12 +138,14 @@ fn sort(title: &str, mut files: Vec<(String, Vec<u8>)>, to: &Dirs) -> Result<(Pl
                 "packages" if known.is_some() => Some(format!("packages/{rest}")),
                 "" if reading(&rel) => None,
                 "" if native(&rel) => Some(format!("{}/{rel}", to.plugins)),
-                _ if ends(&rel, ".luau") || (known.is_none() && has_scripts) => Some(format!("{}/{rel}", to.scripts)),
+                // (A script in a folder beside `scripts` is no part of the mod: an installer's, an example.)
+                _ if (first.is_empty() && ends(&rel, ".luau")) || (known.is_none() && has_scripts) => Some(format!("{}/{rel}", to.scripts)),
                 _ if known.is_none() => Some(format!("{}/{rel}", to.plugins)),
                 _ => None,
             }
         });
-        let Some(place) = place else {
+        // (VISE's own library, where a mod brings it along: the one VISE has stays.)
+        let Some(place) = place.filter(|place| !of_vise(place, to)) else {
             made.left_out.push(path);
             continue;
         };
@@ -155,7 +157,14 @@ fn sort(title: &str, mut files: Vec<(String, Vec<u8>)>, to: &Dirs) -> Result<(Pl
         ensure!(!made.files.iter().any(|(other, _)| other.eq_ignore_ascii_case(&place)), "{place} is in the ZIP twice");
         made.files.push((place, bytes));
     }
+    ensure!(!made.files.is_empty(), "{}", t("launcher.mods.zip.none"));
     Ok((Place::Vise, made))
+}
+
+/// Whether `place` is a file of VISE's own script library.
+fn of_vise(place: &str, to: &Dirs) -> bool {
+    let (dir, file) = (folder_of(place).trim_end_matches('/'), file_of(place));
+    dir.eq_ignore_ascii_case(&format!("{}/lib", to.scripts)) && VISE_LIB.iter().any(|name| name.eq_ignore_ascii_case(file))
 }
 
 /// Where VISE's file `rel` stands while it is off.
@@ -264,6 +273,10 @@ pub(in crate::launcher) fn put(title: &str, files: Vec<(String, Vec<u8>)>, old: 
     let here = at(place)?;
     let same = old.filter(|(was, _)| *was == place).and_then(|(_, name)| find(&here, name));
     let name = swap(&here, place, &plan, same.as_ref(), &to)?;
+    if place == Place::Vise {
+        // (The version before may have brought VISE's own library along, and taken it with it.)
+        vise_ready();
+    }
     // (A new version that belongs elsewhere: the old one goes once the new one is in.)
     if let Some((was, old)) = old.filter(|(was, _)| *was != place) {
         take(was, old)?;
@@ -344,6 +357,11 @@ mod tests {
         assert_eq!(sorted(&[("menu.asi", &vise_dll), ("menu.ini", b"i")]), (Place::Vise, vec!["plugins/menu.asi".into(), "plugins/menu.ini".into()]));
         let whole: [(&str, &[u8]); 5] = [("Mod/Scripts/a.luau", b"a"), ("Mod/plugins/b.asi", &plain_dll), ("Mod/packages/c.luau", b"c"), ("Mod/notes.docx", b"n"), ("other/d.txt", b"d")];
         assert_eq!(sorted(&whole), (Place::Vise, vec!["scripts/a.luau".into(), "plugins/b.asi".into(), "packages/c.luau".into()]));
+        // An installer's own script stays out, and so does VISE's library where a mod brings it along.
+        let more: [(&str, &[u8]); 5] =
+            [("Mod/scripts/a.luau", b"a"), ("Mod/scripts/lib/a_data.luau", b"d"), ("Mod/scripts/lib/ui_kit.luau", b"k"), ("Mod/installer/keys.luau", b"k"), ("Mod/install.bat", b"i")];
+        assert_eq!(sorted(&more), (Place::Vise, vec!["scripts/a.luau".into(), "scripts/lib/a_data.luau".into()]));
+        assert!(sort("Kit", files(&[("scripts/lib/ui_kit.luau", b"k")]), &to()).is_err());
         // A mod with scripts of its own beside its ASI stays one mod.
         assert_eq!(sorted(&[("x.asi", &plain_dll), ("scripts/y.luau", b"y")]).0, Place::Mods);
     }

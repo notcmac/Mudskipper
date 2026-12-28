@@ -361,12 +361,13 @@ fn file_sha256(path: &std::path::Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&run.stdout).trim().to_ascii_lowercase())
 }
 
-/// VISE's stock kit (VISE c7dbaae, MIT; 2026-12-18) packed into
+/// VISE's stock kit (VISE 1.2.0, MIT; carried since 2026-12-18) packed into
 /// `OUT_DIR/vise-pack.bin`, so the mod menu ships ready to use with both
 /// engines. Read from the folder `MUD_VISE_PACK_DIR` names, else `VISE` at
 /// the repository's root (kept out of git like `dlss`: `.gitignore`, and the
 /// asset policy refuses binaries): `vise_core.dll`, `vise.ini`,
-/// `plugins\vise-menu.asi`, `plugins\vise-luau.asi`, `profiles\*.json` and the
+/// `plugins\vise-menu.asi`, `plugins\vise-luau.asi`, `profiles\*.json`, its
+/// script library in `scripts\lib` (the names in `src/vise_pins.rs`) and the
 /// licence notices in `notices\*.txt` (`VISE.txt` at least). The three
 /// binaries are compared with the pinned digests (`src/vise_pins.rs`): another
 /// version is packed with a warning. A missing file stops a release build
@@ -398,7 +399,7 @@ fn vise_pack() {
         if !path.is_file() {
             problem.get_or_insert(format!("{relative} is missing"));
         } else if !matches(&path, digest) {
-            println!("cargo:warning={relative} is not VISE c7dbaae's, the version we tested: packed all the same");
+            println!("cargo:warning={relative} is not VISE 1.2.0's, the version we tested: packed all the same");
         }
         files.push((relative, path));
     }
@@ -408,6 +409,15 @@ fn vise_pack() {
         files.push(("vise.ini".into(), ini));
     } else {
         problem.get_or_insert("vise.ini is missing".into());
+    }
+    // Its script library (2026-12-28: left out until then, and the mods that use it did not start).
+    for name in VISE_LIB {
+        let path = dir.join("scripts").join("lib").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if !path.is_file() {
+            problem.get_or_insert(format!("scripts/lib/{name} is missing"));
+        }
+        files.push((format!("scripts/lib/{name}"), path));
     }
     for (folder, kind) in [("profiles", "json"), ("notices", "txt")] {
         let mut listed: Vec<PathBuf> = std::fs::read_dir(dir.join(folder))
