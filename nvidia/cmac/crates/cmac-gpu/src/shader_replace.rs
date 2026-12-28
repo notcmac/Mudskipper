@@ -804,6 +804,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if crate::amd_speed::shader_replace::hand_39f0() {
         hash.update(b"amd-39f0-v1");
     }
+    // (2026-12-28, X16: and the composite's fused build, an AMD card with CMAC_AMD_COMPOSITE_FMA;
+    // likewise only then.)
+    if crate::amd_speed::shader_replace::composite_fma() {
+        hash.update(b"amd-fma-7c64-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -913,6 +918,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_RAYBIN_DIR, AMD_RAYBIN_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::raybin_scan()))
     // 2026-12-26 (p05-s3). 39f0's hand program, likewise only where it is read.
     .chain([AMD_39F0_DIR, AMD_39F0_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::hand_39f0()))
+    // 2026-12-28 (X16). The composite's fused builds, likewise only where they are read.
+    .chain([AMD_FMA_7C64_DIR, AMD_FMA_7C64_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::composite_fma()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -2097,6 +2104,150 @@ fn hand_39f0_choice(
     (Hand39f0::Taken, true)
 }
 
+/// 2026-12-28 (the to-do list's X16). The composite 7c649c422f6208e4's own builds with dxc's
+/// precise mark taken off their FMads (`apps/cmac/build.rs` `fused_copy`), and its wide heap's.
+const AMD_FMA_7C64_DIR: &str = "amd-fma-7c64";
+const AMD_FMA_7C64_WIDE_DIR: &str = "amd-fma-7c64/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_COMPOSITE_FMA` ([`crate::amd_speed::shader_replace::composite_fma`]):
+/// the composite's file takes its fused build from [`AMD_FMA_7C64_DIR`] (its wide heap's from
+/// [`AMD_FMA_7C64_WIDE_DIR`]; both or neither where the program has a wide build). The fused build
+/// carries the program's views, interface (the colour table's guard), promoted form and host-zero
+/// form (NVIDIA's, never read on AMD). Off: nothing is read, logged or recorded.
+fn take_amd_composite_fma(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{composite_fma, note_composite_fma};
+    if !composite_fma() {
+        return;
+    }
+    let (why, wide) = composite_fma_choice(dir, files, refused);
+    note_composite_fma(why, wide);
+}
+
+/// The work of [`take_amd_composite_fma`], whatever the switch: what became of the build, and
+/// whether a wide heap's build was taken with it.
+fn composite_fma_choice(
+    dir: &Path,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> (crate::amd_speed::shader_replace::CompositeFma, bool) {
+    use crate::amd_speed::shader_replace::{COMPOSITE_FMA_PROGRAM, CompositeFma};
+    let Some(file) = files.get_mut(&(COMPOSITE_FMA_PROGRAM.to_owned(), "pixel")) else {
+        return (CompositeFma::NoReplacement, false);
+    };
+    let name = format!("{COMPOSITE_FMA_PROGRAM}.pixel.dxil");
+    let (narrow, wide) = (dir.join(AMD_FMA_7C64_DIR).join(&name), dir.join(AMD_FMA_7C64_WIDE_DIR).join(&name));
+    if !narrow.is_file() || (file.wide.is_some() && !wide.is_file()) {
+        return (CompositeFma::NoBuild, false);
+    }
+    let Some(mut fused) = load_variant(&narrow, file, "AMD composite fused", refused) else {
+        return (CompositeFma::Refused, false);
+    };
+    if !amd_regs_matches(file, &fused) {
+        *refused += 1;
+        tracing::warn!(file = %narrow.display(), "AMD composite fused build refused: its bindings or 16-bit use differ");
+        return (CompositeFma::Refused, false);
+    }
+    if let Some(bw) = file.wide.as_deref() {
+        let Some(w) = load_variant(&wide, bw, "AMD composite fused wide", refused) else {
+            return (CompositeFma::Refused, false);
+        };
+        if !amd_regs_matches(bw, &w) {
+            *refused += 1;
+            tracing::warn!(file = %wide.display(), "AMD composite fused wide build refused: its bindings or 16-bit use differ");
+            return (CompositeFma::Refused, false);
+        }
+        fused.wide = Some(Box::new(w));
+    }
+    let taken_wide = fused.wide.is_some();
+    fused.promoted = file.promoted.take();
+    fused.zero = file.zero.take();
+    *file = fused;
+    (CompositeFma::Taken, taken_wide)
+}
+
+// 2026-12-28 (X16). Off (the default, and on every card that is not AMD's) nothing is taken and the
+// folder's identity reads no amd-fma-7c64 folder; the choice swaps only a replacement the folder
+// has, takes both heaps' builds or none, and refuses a file that is not a container.
+#[cfg(test)]
+#[test]
+fn amd_composite_fma_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{COMPOSITE_FMA, COMPOSITE_FMA_PROGRAM, CompositeFma, composite_fma};
+    let root = std::env::temp_dir().join(format!("cmac-fma-7c64-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    if std::env::var_os(COMPOSITE_FMA).is_none() {
+        assert!(!composite_fma());
+        let before = folder_identity(&root);
+        std::fs::create_dir_all(root.join(AMD_FMA_7C64_WIDE_DIR)).unwrap();
+        std::fs::write(root.join(AMD_FMA_7C64_DIR).join("x.dxil"), b"x").unwrap();
+        assert_eq!(folder_identity(&root), before);
+        let mut files = HashMap::new();
+        let mut refused = 0;
+        take_amd_composite_fma(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    std::fs::create_dir_all(root.join(AMD_FMA_7C64_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    assert_eq!(composite_fma_choice(&root, &mut files, &mut refused), (CompositeFma::NoReplacement, false));
+    let own = |bytes: Vec<u8>| File {
+        path: PathBuf::from("own.dxil"),
+        bytes,
+        digest_set: false,
+        bindings: Vec::new(),
+        native_16bit: false,
+        views: Vec::new(),
+        heap: false,
+        interface: None,
+        wide: None,
+        gi: None,
+        od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
+        promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
+    };
+    let mut base = own(vec![7]);
+    base.wide = Some(Box::new(own(vec![8])));
+    files.insert((COMPOSITE_FMA_PROGRAM.to_owned(), "pixel"), base);
+    assert_eq!(composite_fma_choice(&root, &mut files, &mut refused), (CompositeFma::NoBuild, false));
+    // The narrow build alone, while the program has a wide one: not taken.
+    let name = format!("{COMPOSITE_FMA_PROGRAM}.pixel.dxil");
+    std::fs::write(root.join(AMD_FMA_7C64_DIR).join(&name), b"no").unwrap();
+    assert_eq!(composite_fma_choice(&root, &mut files, &mut refused), (CompositeFma::NoBuild, false));
+    // Both, but not containers: refused, the program's own build stays.
+    std::fs::write(root.join(AMD_FMA_7C64_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(composite_fma_choice(&root, &mut files, &mut refused), (CompositeFma::Refused, false));
+    assert_eq!(refused, 1);
+    assert_eq!(files[&(COMPOSITE_FMA_PROGRAM.to_owned(), "pixel")].bytes, [7u8]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-28 (X16). The app build's outputs: the fused builds load for both heaps, with the same
+// bindings and 16-bit use as the composite's own, and differ from them in bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_composite_fma_builds_load_and_match_the_own_builds() {
+    use crate::amd_speed::shader_replace::{COMPOSITE_FMA_PROGRAM, CompositeFma};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{COMPOSITE_FMA_PROGRAM}.pixel.dxil");
+    let (_, mut own) = load(&root.join(&name)).expect("the composite's own build");
+    let mut refused = 0;
+    own.wide = Some(Box::new(load_variant(&root.join("heap-2097152").join(&name), &own, "wide", &mut refused).expect("wide")));
+    let own_bytes = (own.bytes.clone(), own.wide.as_ref().unwrap().bytes.clone());
+    let mut files = HashMap::new();
+    files.insert((COMPOSITE_FMA_PROGRAM.to_owned(), "pixel"), own);
+    assert_eq!(composite_fma_choice(&root, &mut files, &mut refused), (CompositeFma::Taken, true));
+    assert_eq!(refused, 0);
+    let file = &files[&(COMPOSITE_FMA_PROGRAM.to_owned(), "pixel")];
+    assert!(file.bytes != own_bytes.0 && file.wide.as_ref().unwrap().bytes != own_bytes.1);
+    assert!(!file.digest_set && !file.wide.as_ref().unwrap().digest_set, "the step writes the container's hash");
+}
+
 // 2026-12-26 (p05-s3). Off (the default, and on every card that is not AMD's) nothing is taken and
 // the folder's identity reads no 39f0 folder, so the files and a warm manifest stay as they were;
 // the choice takes both heaps' builds or none, and leaves a replacement already in the folder.
@@ -3057,6 +3208,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_raybin_9d1d(dir, &mut files, &mut refused);
     // 2026-12-26 (p05-s3). On an AMD card with CMAC_AMD_39F0_HAND, 39f0's hand program ([`AMD_39F0_DIR`]).
     take_amd_39f0(dir, &mut files, &mut refused);
+    // 2026-12-28 (X16). On an AMD card with CMAC_AMD_COMPOSITE_FMA, the composite's fused build ([`AMD_FMA_7C64_DIR`]).
+    take_amd_composite_fma(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

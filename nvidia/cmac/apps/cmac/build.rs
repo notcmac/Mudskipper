@@ -24,8 +24,9 @@
 //! `-Qstrip_debug` defensively ensures no debug container section is emitted
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
 //! outputs byte-for-byte identical). The AMD 39f0 hand program's outputs then
-//! have dxc's precise mark taken off their FMads, and only theirs
-//! (`build_support/fmad_unmark.rs`).
+//! have dxc's precise mark taken off their FMads in place
+//! (`build_support/fmad_unmark.rs`); the composite 7c649c422f6208e4's are
+//! copied the same way into `amd-fma-7c64/`, for AMD cards that ask for it.
 //!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
@@ -1072,5 +1073,46 @@ fn replacements() {
             }
         }
     }
+    // 2026-12-28 (the to-do list's X16). The composite's own two builds once more, with dxc's
+    // precise mark taken off their FMads and off nothing else (the same step), into `amd-fma-7c64/`
+    // and its `heap-2097152/`, never into the folder itself: only an AMD card with
+    // `CMAC_AMD_COMPOSITE_FMA` reads them (`cmac-gpu` `shader_replace`), so every other output and
+    // NVIDIA's `user-zero/` build stay what they were. Its source writes `precise` on 15 of its mads,
+    // and dxc carries the mark back onto 170 of its 177 FMads; RGA gfx1100: 1,230 -> 1,060 VALU.
+    if failed.is_empty() {
+        let name = format!("{}.dxil", shader_sources::AMD_FMA_7C64);
+        let fused = out.join(shader_sources::AMD_FMA_7C64_DIR);
+        for (from, to) in [(out.clone(), fused.clone()), (out.join("heap-2097152"), fused.join("heap-2097152"))] {
+            if let Err(e) = fused_copy(&from.join(&name), &to.join(&name)) {
+                failed.push(e);
+            }
+        }
+    }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+}
+
+/// 2026-12-28 (X16). `to` = `from` with its FMads unmarked (`fmad_unmark`), written only when its
+/// bytes differ from what is there (so the watched folder settles); with no `from`, any old `to` is
+/// removed, so an AMD card never takes a build of a source that is gone. A rewrite that leaves a
+/// marked FMad, or changes the count of FMads or of other marks, is an error.
+fn fused_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let Ok(data) = std::fs::read(from) else {
+        return match std::fs::remove_file(to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", to.display())),
+            _ => Ok(()),
+        };
+    };
+    let (out, counts) = fmad_unmark::unmark_fmad(&data, true).map_err(|e| format!("{}: {e}", from.display()))?;
+    let after = fmad_unmark::count(&out).map_err(|e| format!("{} (after): {e}", to.display()))?;
+    if after.fmad_precise != 0 || after.fmad != counts.fmad || after.precise + counts.unmarked != counts.precise {
+        return Err(format!("{}: the rewrite left {after:?} from {counts:?}", to.display()));
+    }
+    if std::fs::read(to).is_ok_and(|have| have == out) {
+        return Ok(());
+    }
+    let dir = to.parent().expect("a file in a folder");
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let part = to.with_extension("dxil.part");
+    std::fs::write(&part, &out).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }

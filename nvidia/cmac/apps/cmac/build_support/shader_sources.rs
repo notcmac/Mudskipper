@@ -187,3 +187,13 @@ pub(crate) const AMD_39F0_DIR: &str = "amd-39f0";
 
 /// The program built into [`AMD_39F0_DIR`].
 pub(crate) const AMD_39F0: &str = "39f0e9aeb156a61c.compute";
+
+/// The folder of the composite's AMD fused build (2026-12-28, the to-do list's X16:
+/// `CMAC_AMD_COMPOSITE_FMA`): [`AMD_FMA_7C64`]'s own two builds (both heaps), copied after dxc with
+/// dxc's precise mark taken off their FMads and off nothing else (`build_support/fmad_unmark.rs`),
+/// into `target/shader-replace/amd-fma-7c64/` and its `heap-2097152/`, never into the folder
+/// itself; read only on an AMD card with the switch on (`cmac-gpu` `shader_replace`).
+pub(crate) const AMD_FMA_7C64_DIR: &str = "amd-fma-7c64";
+
+/// The program built into [`AMD_FMA_7C64_DIR`]: the final picture's full-screen composite.
+pub(crate) const AMD_FMA_7C64: &str = "7c649c422f6208e4.pixel";
