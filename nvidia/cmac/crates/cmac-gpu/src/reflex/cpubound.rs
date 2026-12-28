@@ -1,20 +1,11 @@
-//! 2026-12-20. Reflex's driver sleep while the processor limits the frame
-//! rate, `CMAC_REFLEX_CPU_SLEEP` (auto by default): ported from vodka 0.8.1
-//! (skuza-oss/vodka, GPL-3.0-or-later), its CPU-bound sleep chain b19a887,
-//! 7186ecb, 3a56f63, 6dfbe0a, fd6dff4, e81d5d4 and 1d39bf6, as its v0.8.1
-//! `reflex.rs` has it. With the card idle enough (the driver's own reports
-//! of its busy share) and no waits for it, the ticks go without the driver's
-//! sleep and its low latency mode is paused; the first sign of a busy card
-//! brings both back. Through NVAPI only: Streamline keeps its sleep.
+//! 2026-12-20. With the card idle enough (the driver's own reports of its busy share) and
+//! no waits for it, the ticks go without the driver's sleep and its low latency mode is
+//! paused; the first sign of a busy card brings both back. Through NVAPI only: Streamline
+//! keeps its sleep.
 //!
-//! 2026-12-22. As vodka v0.9.0's `reflex.rs` has it (e71f45a, GPL-3.0-or-later;
-//! its ec055d6, 265de6e, 198f789 and 6fb8ae4): the busy share is the mean of up
-//! to 16 reports instead of four, a busy card has to last for four readings, a
-//! refused stretch costs the next one less and is forgotten sooner, reports of
-//! an overlay's own markers (RTSS) are told from ours, and the log says when
-//! there was no reading instead of 0 %. Until this day the driver's function
-//! was only looked for in a trial run (`crate::rev5::driver`), so the automatic
-//! policy had no reports to go by and always slept.
+//! 2026-12-22. Until this day the driver's function was only looked for in a trial run
+//! (`crate::rev5::driver`), so the automatic policy had no reports to go by and always
+//! slept.
 use super::samples::Report;
 use super::{ACTIVE, API, Api, GIVEN, LAST, Mode, REFUSED};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -60,8 +51,7 @@ const fn should_sleep(policy: CpuSleep, cpu_bound: bool, held: bool) -> bool {
     }
 }
 
-/// What needs the sleep for its own pacing. (We give the driver no frame
-/// limit, so vodka's `limit` is always false here.)
+/// What needs the sleep for its own pacing.
 #[derive(Clone, Copy, Default)]
 struct Pacing {
     limit: bool,
@@ -69,7 +59,6 @@ struct Pacing {
     generating: bool,
     /// The generator is asked for, also before the present that starts it.
     dlss: bool,
-    /// (FSR's or DittoSR's; vodka v0.9.0, 2026-12-22.)
     fsr: bool,
     xess: bool,
 }
@@ -652,8 +641,7 @@ pub(crate) fn frame_load(load: Load) {
     }
 }
 
-/// The mean of the usable readings: a share can be a true 0 %, and none at
-/// all is no 0 % (vodka v0.9.0, 6fb8ae4).
+/// The mean of the usable readings: a share can be a true 0 %, and none at all is no 0 %.
 struct DriverShare {
     sum: u64,
     usable: u64,
@@ -690,7 +678,6 @@ pub(super) fn auto_line(unslept: u64) {
     );
 }
 
-/// (Vodka v0.9.0's tests of the same rules, on our reports, 2026-12-22.)
 #[cfg(test)]
 mod tests {
     use super::*;

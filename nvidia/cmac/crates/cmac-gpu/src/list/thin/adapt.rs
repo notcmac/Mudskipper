@@ -1,15 +1,13 @@
 //! `CMAC_DEFER_LISTS=auto`: whether threads of ours translate the lists
 //! written down, chosen by trying both while the title runs.
 //!
-//! Why: testers' A/Bs of the deferral (larpcity/larp#2837) split by machine.
-//! Where cores sit idle (an 18-core Xeon, 12- and 16-core Ryzens under
-//! Linux, X3D parts) our threads take the translation off the title's
-//! render workers and frames are 12-24% shorter. Where the title already
-//! keeps the cores busy (a 5700G, a 5900X under Windows with an RTX 4090),
-//! our threads compete with the title's, the submission waits for a list a
-//! descheduled thread of ours holds, and frames come long and short in turn.
-//! Neither core counts nor cache sizes told the two apart beforehand; the
-//! frames themselves do.
+//! Why: testers' A/Bs of the deferral split by machine. Where cores sit idle (an 18-core
+//! Xeon, 12- and 16-core Ryzens under Linux, X3D parts) our threads take the translation
+//! off the title's render workers and frames are 12-24% shorter. Where the title already
+//! keeps the cores busy (a 5700G, a 5900X under Windows with an RTX 4090), our threads
+//! compete with the title's, the submission waits for a list a descheduled thread of ours
+//! holds, and frames come long and short in turn. Neither core counts nor cache sizes
+//! told the two apart beforehand; the frames themselves do.
 //!
 //! How: the lists are always written down (`thin`); what changes is who
 //! translates a chunk handed over. Deferring, threads of ours do; not, the
@@ -30,11 +28,6 @@
 //! [`LIKE_DRAWS`]), as the title's load moves with the camera. Deferring is
 //! kept only if it wins by [`MARGIN`] in most pairs; a tie keeps the title's
 //! threads, which costs less processor time.
-//!
-//! 2026-12-22, from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
-//! crates/larp-gpu/src/list/thin/adapt.rs (da49dd6): only frames that began
-//! after [`SETTLE`] and ended inside [`WINDOW`] are scored, and a window's
-//! first frame is not compared with the last one of the window before.
 
 use std::time::{Duration, Instant};
 
@@ -254,7 +247,7 @@ mod tests {
         out
     }
 
-    // The next two from vodka v0.9.0.
+    // The next two
     #[test]
     fn settling_frames_and_changes_across_a_switch_are_left_out() {
         let start = Instant::now();

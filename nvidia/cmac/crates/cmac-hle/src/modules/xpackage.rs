@@ -278,10 +278,9 @@ extern "system" fn enumerate(
 }
 
 /// `XPackageGetUserLocale(size_t localeSize, char* locale)`: the title's language asked for with
-/// `CMAC_GAME_LANGUAGE` (`super::kernel::game_language_override`). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 8c65543, its issue #231; ported 2026-12-11. Unset, the method stays as it was (not
-/// implemented, said in the log): vodka answers Windows' own locale then, which would change what the title
-/// does with no switch set.
+/// `CMAC_GAME_LANGUAGE` (`super::kernel::game_language_override`). Unset, the method stays as it was (not
+/// implemented, said in the log): another port answers Windows' own locale then, which would change what
+/// the title does with no switch set.
 extern "system" fn user_locale(this: This, size: usize, out: *mut c_char) -> HRESULT {
     match super::kernel::game_language_override() {
         Some(locale) => put_string(locale, size, out.cast::<u8>(), std::ptr::null_mut()),

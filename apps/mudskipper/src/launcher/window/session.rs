@@ -10,11 +10,10 @@
 //! of readings) shows no card; the slowest 5% needs two minutes. Only play
 //! counts, not menus, pauses or loading screens (2026-12-19, [`of_log`]).
 //!
-//! Read off the window's thread, once as the window opens and after each
-//! Play; the card draws what was read. The same read keeps the run's peak
-//! memory for the memory bar's `Last run` badge (vodka 0.8.0's launcher,
-//! 2026-12-19): both engines say a `peak memory:` line when it grows
-//! (`peakmem` in each), so the launcher asks nothing during play.
+//! Read off the window's thread, once as the window opens and after each Play; the card
+//! draws what was read. The same read keeps the run's peak memory for the memory bar's
+//! `Last run` badge: both engines say a `peak memory:` line when it grows (`peakmem` in
+//! each), so the launcher asks nothing during play.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -95,8 +94,9 @@ pub(super) fn look(window: HWND) {
         recap::note(&home, text.as_ref().map(|(text, _)| text.as_str()), found.as_ref());
         *PEAK.lock().unwrap_or_else(|e| e.into_inner()) = text.as_ref().and_then(|(text, _)| peak_of(text));
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        // (And whether it ended with a freeze or a crash, 2026-12-28: `super::crashed`.)
         // SAFETY: a message to our window (gone: not delivered).
-        unsafe { PostMessageW(target as HWND, super::REFRESH, 0, 0) };
+        unsafe { PostMessageW(target as HWND, super::REFRESH, usize::from(recap::ended_badly()), 0) };
     });
 }
 

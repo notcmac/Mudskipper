@@ -27,9 +27,6 @@
 //! What a view shows is not part of it: the bytes behind a kept view are made ready at every
 //! use as before (`readable`, the shadow's refresh in `table_constants`), whether the view is
 //! found here or made.
-//!
-//! From vodka 0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), its `HostViewKey` (b28b04a and 3edc3b2,
-//! `LARP_VIEW_CACHE_HOST_KEY` in `larp-gpu`'s `draw.rs`).
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::core::Interface;

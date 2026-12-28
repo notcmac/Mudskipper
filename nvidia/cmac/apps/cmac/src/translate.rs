@@ -168,10 +168,9 @@ impl Tally {
     }
 }
 
-/// The optional checks after emission, one set per thread: a validator of
-/// its own, and the host device, the one the threads share ([`open_host`])
-/// or with `CMAC_TRANSLATE_ONE_HOST=0` the thread's own (vodka 9ce1d88,
-/// PR #153; 2026-12-10).
+/// The optional checks after emission, one set per thread: a validator of its own, and
+/// the host device, the one the threads share ([`open_host`]) or with
+/// `CMAC_TRANSLATE_ONE_HOST=0` the thread's own.
 struct Checks<'a> {
     validator: Option<Validator>,
     host: Option<&'a (Host, emit::HostShader)>,
@@ -196,33 +195,25 @@ pub struct Made {
     pub workers: usize,
 }
 
-/// `CMAC_TRANSLATE_ONE_HOST` (on unless `0` or `off`): with `--pipelines`
-/// one host device is made for the whole batch and shared by the workers,
-/// and the workers are three quarters of the processors (2 to 24), fewer
-/// while Windows' commit headroom is low. Off: a device for each worker and
-/// a worker for each processor, as before. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 9ce1d88, its PR #153 by NAJEMWEHBE (issue #129: a
-/// device per worker, up to one per logical processor at once, used up the
-/// commit charge), which has no switch; ported 2026-12-10.
+/// `CMAC_TRANSLATE_ONE_HOST` (on unless `0` or `off`): with `--pipelines` one host device
+/// is made for the whole batch and shared by the workers, and the workers are three
+/// quarters of the processors (2 to 24), fewer while Windows' commit headroom is low.
+/// Off: a device for each worker and a worker for each processor, as before.
 fn one_host_switch(value: Option<&str>) -> bool {
     value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
 }
 
-/// The host device pipelines are made on, with `pipelines`: one for the
-/// whole batch, made by `make` (`Host::new`), whose error ends the batch.
-/// One is enough: `Host` holds only an `ID3D12Device`, which the `windows`
-/// crate declares `Send` and `Sync`, and D3D12 devices are free-threaded,
-/// pipeline creation included (vodka 9ce1d88, PR #153; 2026-12-10).
+/// The host device pipelines are made on, with `pipelines`: one for the whole batch, made
+/// by `make` (`Host::new`), whose error ends the batch. One is enough: `Host` holds only
+/// an `ID3D12Device`, which the `windows` crate declares `Send` and `Sync`, and D3D12
+/// devices are free-threaded, pipeline creation included.
 fn open_host<H>(pipelines: bool, make: impl FnOnce() -> Result<H, String>) -> Result<Option<H>> {
     pipelines.then(make).transpose().map_err(anyhow::Error::msg)
 }
 
 /// Runs `work` on `threads` threads at once, each given the one `host`.
 fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + Sync) {
-    // With the stack a run's translating threads have (`cmac_gpu::pipeline::worker_stack_size`, 8 MiB
-    // unless `CMAC_WORKER_STACK_MB`): from vodka (skuza-oss/vodka, GPL-3.0-or-later) open pull request
-    // #905 (bc3e152, by rinsrevenge, its issue #481), 2026-12-12. A spawn the host refuses panics, as
-    // `Scope::spawn` did.
+    // A spawn the host refuses panics, as `Scope::spawn` did.
     let stack = cmac_gpu::pipeline::worker_stack_size();
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -235,13 +226,10 @@ fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + S
     });
 }
 
-/// How many threads translate (`jobs`, else every one of `logical`
-/// processors). With `pipelines` each also has the host driver compile,
-/// which commits memory of its own: at most as many as a run's workers
-/// (every processor, 2 to 24, since 2026-12-20, the owner: 16 workers on a 16-thread PC; an explicit `jobs` 1 to 24),
-/// and of those what the commit headroom allows (`slots`,
-/// `cmac_gpu::pipeline::compile_slots`). At least one. From vodka 9ce1d88,
-/// PR #153 (2026-12-10).
+/// How many threads translate (`jobs`, else every one of `logical` processors). With `pipelines` each also has the
+/// host driver compile, which commits memory of its own: at most as many as a run's workers (every processor, 2 to
+/// 24, since 2026-12-20, the owner: 16 workers on a 16-thread PC; an explicit `jobs` 1 to 24), and of those what the
+/// commit headroom allows (`slots`, `cmac_gpu::pipeline::compile_slots`). At least one.
 fn worker_threads(jobs: Option<usize>, logical: usize, pipelines: bool, slots: impl Fn(usize) -> usize) -> usize {
     if !pipelines {
         return jobs.unwrap_or(logical).max(1);
@@ -252,7 +240,6 @@ fn worker_threads(jobs: Option<usize>, logical: usize, pipelines: bool, slots: i
 
 #[cfg(test)]
 mod one_host_tests {
-    //! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, PR #153; 2026-12-10.
     use super::*;
 
     /// Stands in for the host device: counts how many are made.
@@ -368,10 +355,9 @@ pub fn run(
                 .map_or("dxil.dll".into(), |p| p.display().to_string())
         );
     }
-    // One host device for the batch, shared by its workers, and no more
-    // workers than the commit headroom allows (vodka 9ce1d88, PR #153;
-    // 2026-12-10). `CMAC_TRANSLATE_ONE_HOST=0`: a device for each worker and
-    // a worker for each processor, as before.
+    // One host device for the batch, shared by its workers, and no more workers than the
+    // commit headroom allows. `CMAC_TRANSLATE_ONE_HOST=0`: a device for each worker and a
+    // worker for each processor, as before.
     let one_host = one_host_switch(std::env::var("CMAC_TRANSLATE_ONE_HOST").ok().as_deref());
     let device = open_host(pipelines && one_host, Host::new)?.map(|h| (h, host::stub_ps()));
     if pipelines && !one_host {
@@ -804,8 +790,7 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
-    // 2026-12-18. `CMAC_SHADER_TRANSLATOR=vodka077`: by vodka 0.7.7's translator, as at run time
-    // every program but one with a replacement (`cmac_gpu::vodka077::translates`).
+    // 2026-12-18.
     if cmac_gpu::vodka077::translates(&bytes) {
         return translate_by_vodka(&bytes, &example, t, checks);
     }
@@ -816,10 +801,7 @@ fn translate(
     translate_programs(&container, &hash, programs, &example, t, checks);
 }
 
-/// 2026-12-18. [`translate_programs`] by vodka 0.7.7's translator
-/// (`cmac_gpu::vodka077::offline`, which goes about each program as vodka's own offline
-/// command does), so that what `CMAC_EMIT_DUMP` writes can be compared with vodka's dumps
-/// byte for byte. A program whose translation at run time would be other bytes is a failure.
+/// 2026-12-18. A program whose translation at run time would be other bytes is a failure.
 fn translate_by_vodka(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
     let programs = match cmac_gpu::vodka077::offline(bytes) {
         Ok(programs) => programs,
@@ -847,9 +829,7 @@ fn translate_by_vodka(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally,
 /// 2026-12-22. [`translate_programs`] by LMB v0.8.1's translator (`cmac_gpu::lmb081::offline`):
 /// each program in every form a run may ask for (as it is, without promoted bindings, and a
 /// pixel program with the quad mask), each translated twice and compared. Counted as one
-/// program a form. A program that took vodka 0.7.7's translation in its place is listed with
-/// the reason, and so is what each form promotes (`promoted` counts: constant views, shader
-/// resource views, unordered-access views, tables).
+/// program a form.
 fn translate_by_lmb(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
     for p in cmac_gpu::lmb081::offline(bytes) {
         let label = || format!("{} {}", example(), p.form);
@@ -1099,7 +1079,6 @@ fn check(
             &shader.dxil,
         );
     }
-    // (A borrowed device now: vodka 9ce1d88, PR #153; 2026-12-10.)
     if let Some((h, stub_ps)) = checks.host {
         // (2026-12-27, the next plan's scale-5: a row before the driver compiles, so a hang names
         // its program, and a row after, with the time and the outcome.)

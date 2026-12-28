@@ -32,7 +32,7 @@ pub const PORTS: [&str; 10] = [
 ];
 /// Event 860's bit: host ray tracing on (`CMAC_RT` not `off`).
 pub const BIT_RT_HOST: u32 = 10;
-/// Event 860's bit: larp-amd 4.7.4's seven ray-walking replacements in use (`CMAC_AMD_RT_REPLACE`).
+/// Event 860's bit: the seven ray-walking replacements in use (`CMAC_AMD_RT_REPLACE`).
 pub const BIT_AMD_RT_REPLACE: u32 = 11;
 /// Event 860's `shader_opt` bit: split joins on (`CMAC_AMD_SPLIT_JOINS` as resolved, 2026-12-23).
 pub const OPT_BIT_SPLIT_JOINS: u32 = 33;
@@ -183,7 +183,6 @@ pub fn split_joins_why(code: u64) -> &'static str {
 /// Event 860's `aux` bits.
 pub const AUX_AMD: u16 = 1;
 pub const AUX_LOST: u16 = 2;
-/// Upstream LarpCity's AMD translator passes (`DEAD` to `FIXED`).
 pub const AMD_SHADER_OPT: u64 = 0x7f;
 
 /// One suspect: what it is and the Extra-box line that switches it off.

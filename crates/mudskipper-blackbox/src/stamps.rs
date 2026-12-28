@@ -3,10 +3,6 @@
 //! crate's picture-state reader, the pager's mip counters) and the detectors
 //! (`detect/rtools.rs`). Pure.
 //!
-//! - `build_stamp` (625): the exe's CPU level, LTO, profile, PGO and commit
-//!   (the idea of the reference's `RequiredIsa::compiled`, larp-more-better
-//!   v0.8.1 (GPL-3.0) `cpu_guard.rs`), and the system's VBS, HVCI and Power
-//!   Saver state (its launcher's `preflight.rs` / `discover.rs`).
 //! - `rt_state` (626) and `rt_tuning` (627): the title's RT levels in force,
 //!   the live RT tuning globals with the reference's stock check
 //!   (`rtultra.rs` `stock_mismatches`, `read_stock_globals`), the RT

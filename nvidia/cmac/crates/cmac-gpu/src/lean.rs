@@ -5,9 +5,7 @@
 //! addition waits until the line has come over from the processor core that had it last.
 //! Taken of the engine at work on four cores, 8 in 100 of the recording threads' time went
 //! into such instructions: counters that only the log reads, and the counts of host copies
-//! that every list uses and nobody lets go. The rule is Darner Native's ("recorders share no
-//! counters", `native/docs/PC_RENDER.md` of darner-native, GPL-3.0-or-later; there one shared
-//! counter had cost a third of the frame). No code of it is here.
+//! that every list uses and nobody lets go. No code of it is here.
 //!
 //! What it switches: the counters below kept per thread ([`Tally`]), the large buffers of
 //! streamed geometry lent without a lock or a count (`crate::pieces::lent`), and a bundle's

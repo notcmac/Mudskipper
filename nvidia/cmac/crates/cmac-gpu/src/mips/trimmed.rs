@@ -2,9 +2,7 @@
 //! (`crate::cardmem::trim`, `CMAC_VRAM_TRIM`), and which of those were asked
 //! for again.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/mips.rs` (`trim_offer`, `trim_let_go`,
-//! `trimmed_recent`). 2026-12-22.
+//! 2026-12-22.
 
 use std::collections::HashMap;
 use std::sync::Arc;

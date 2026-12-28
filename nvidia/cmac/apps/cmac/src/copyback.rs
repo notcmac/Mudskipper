@@ -370,12 +370,10 @@ extern "system" fn free_copy_dest(item: u64) -> u64 {
     0
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, after Aintor's
-// VGLALALA/vodka-rdna #118; ported 2026-12-22. A phone photo taken at a size that is not
-// 16:9 (Ultrawide on) came out sheared: its item's block has the host's rows, padded to
-// 256 bytes ([`item_block`]'s warning), and the title's three readers of it (the image
-// export, the JPEG and the thumbnail) stepped by the unpadded row. At 16:9 the two are
-// the same and nothing is changed.
+// A phone photo taken at a size that is not 16:9 (Ultrawide on) came out sheared: its
+// item's block has the host's rows, padded to 256 bytes ([`item_block`]'s warning), and
+// the title's three readers of it (the image export, the JPEG and the thumbnail) stepped
+// by the unpadded row. At 16:9 the two are the same and nothing is changed.
 
 // All three readers must agree. A partially installed group keeps calling
 // the original initializer without changing any fields.
@@ -679,8 +677,8 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
             }
         }
     }
-    // The phone photo readers' row pitch (vodka 0baee1c, 2026-12-22): all three calls or
-    // none, and none is no error: the readers then stand as they were.
+    // The phone photo readers' row pitch: all three calls or none, and none is no error:
+    // the readers then stand as they were.
     install_photo_layouts(
         &c.linear_layout_inits,
         // SAFETY: the image hash matched and the table names five-byte calls in it.
@@ -697,7 +695,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    // vodka 0baee1c's three tests of the phone photo readers (2026-12-22).
+    // Three tests of the phone photo readers.
     #[test]
     fn photo_hooks_require_the_supported_image_and_all_three_calls() {
         assert!(install("unsupported", 0).is_err());

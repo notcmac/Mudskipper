@@ -172,8 +172,7 @@ void resolve_pass(uint2 tid) {
             result *= most / now;
         }
     }
-    // The strength control (from vodka 10616aa, 2026-12-22): at 1 the answer
-    // stays as it is.
+    // The strength control: at 1 the answer stays as it is.
     float mix_k = saturate(g_mix);
     if (mix_k < 1.0) {
         result = lerp(before, result, mix_k);

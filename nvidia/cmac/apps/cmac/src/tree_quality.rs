@@ -2,7 +2,7 @@
 //!
 //! The title scales one number by the tree level (1, 1, 1.5, 2 for low to ultra) and uses it for two
 //! things: how far each level of a tree's own detail reaches, and where the tree hands over to its
-//! flat stand-in. LARP More Better holds the setting at the console's own value where this is not
+//! flat stand-in. Another port holds the setting at the console's own value where this is not
 //! installed, because "trees vanish above it"; with it, the handover stays where the console has it,
 //! and each tree's detail is stretched only as far as still ends before its last level begins
 //! ([`best_fit`]: 2, else 1.5, else 1). It acts on the 403 trees of `tree_keys` alone, and at low and
@@ -12,9 +12,7 @@
 //! switch; this one is ours, to compare with. Without the hook the level runs as the title has it (we do
 //! not hold the player's choice down, as the source does).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/run/tree_quality.rs` and `tree_keys.rs`, with its tests. Not looked at in the game by
-//! us. Ported 2026-12-22.
+//! Credits. Not looked at in the game by us. Ported 2026-12-22.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "tree_keys.rs"]

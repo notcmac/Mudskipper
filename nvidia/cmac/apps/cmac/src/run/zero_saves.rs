@@ -1,12 +1,9 @@
 //! Saves kept under title 00000000, copied to the title's own folder
 //! (2026-12-22).
 //!
-//! A run that did not find the game's manifest (named `.txt`, saved as
-//! UTF-16: `cmac_hle::runtime::manifest`) had title id 0 and kept its saves
-//! there. Once the manifest is found the title is another one and the
-//! progress seems lost. From vodka v0.9.0 (skuza-oss/vodka,
-//! GPL-3.0-or-later) 14ba971 and 76573e1, `apps/larp/src/run/legacy.rs`,
-//! written anew here with the same rules:
+//! A run that did not find the game's manifest (named `.txt`, saved as UTF-16:
+//! `cmac_hle::runtime::manifest`) had title id 0 and kept its saves there. Once the
+//! manifest is found the title is another one and the progress seems lost.
 //!
 //! * Copies only. What is under 00000000 is read, never changed, moved or
 //!   deleted, and a folder that has a save already is not written to.
@@ -537,7 +534,6 @@ mod tests {
         assert!(!d.0.join("none").exists());
     }
 
-    /// vodka 76573e1: the folder copied by hand into the title's.
     #[test]
     fn saves_copied_over_by_hand_reach_the_titles_configuration() {
         let d = Data::new("hand");

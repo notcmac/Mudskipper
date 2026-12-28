@@ -3,12 +3,8 @@
 //! first of the submission's own call, instead of a `CopyBufferRegion` each on
 //! the copy queue.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 16e2d10 and 27b881a
-//! and the scatter of 0.7.7 they change, `crates/larp-gpu/src/host.rs`
-//! (`HeapScatter`, `heap_scatter_send`), 2026-12-22. Off unless `1` (`on`,
-//! `true`, `yes`): vodka had it on for a day and took it back after comparing
-//! runs. With it the feed bridges no gap between small writes and keeps writes
-//! over 255 bytes out of its scratch, as there (`crate::heapfeed`).
+//! With it the feed bridges no gap between small writes and keeps writes over 255 bytes
+//! out of its scratch, as there (`crate::heapfeed`).
 //!
 //! Ours: the list is held with the submission's other uploads
 //! ([`super::prelude`]) in front of the call, so it needs `CMAC_FOLD_SENDS`

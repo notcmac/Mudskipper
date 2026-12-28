@@ -1,18 +1,15 @@
 //! Two small things said or set once, on the loading screen, before the world
 //! shows (`crate::pipeline`'s fence at the title's render phases):
 //!
-//! - `CMAC_D3D12_BG_MODE`: what the driver may do with shaders in the
-//!   background. After pipelines are made or loaded, Windows' "D3D Background
-//!   Thread"s have the driver measure them and compile some again, in play
-//!   too. `no-work` stops that, `no-profiling` stops only the measuring,
-//!   `allowed` asks for the ordinary behaviour outright. Unset, empty,
-//!   `default`, `0` or `off`: nothing is called and the driver does as it
-//!   always did. `no-work` and `no-profiling` need Windows' Developer Mode;
-//!   without it Windows refuses the call, which the log says. vodka's notes
-//!   say of `no-work`: a driver crash came in 9 of one player's 18 runs
-//!   without it and in none of 12 with it, and that it may cost some frames.
-//!   From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 15449c1 (#1176),
-//!   `crates/larp-gpu/src/host.rs` `parse_bg_mode`, `apply_background_mode`.
+//! - `CMAC_D3D12_BG_MODE`: what the driver may do with shaders in the background. After
+//!   pipelines are made or loaded, Windows' "D3D Background Thread"s have the driver
+//!   measure them and compile some again, in play too. `no-work` stops that,
+//!   `no-profiling` stops only the measuring, `allowed` asks for the ordinary behaviour
+//!   outright. Unset, empty, `default`, `0` or `off`: nothing is called and the driver
+//!   does as it always did. `no-work` and `no-profiling` need Windows' Developer Mode;
+//!   without it Windows refuses the call, which the log says. the notes say of `no-work`:
+//!   a driver crash came in 9 of one player's 18 runs without it and in none of 12 with
+//!   it, and that it may cost some frames.
 //! - `CMAC_DRIVER_WORK`: the driver measures how shaders are used and compiles
 //!   them again beside the game. NVIDIA's compiler can fail in that work while
 //!   DLSS generates frames, inside the driver, and the game ends with it. While
@@ -20,13 +17,10 @@
 //!   enough, and finishes. `commit` tells it always, `discard` that what it
 //!   measured counts no more, `0` nothing. It needs no Developer Mode.
 //!   (2026-12-27.)
-//! - `CMAC_RTSS_HINT`: a line in the log where RivaTuner Statistics Server's
-//!   overlay (`RTSSHooks64.dll`) is in this process while DLSS frame
-//!   generation is asked for: vodka's players had crashes with the two
-//!   together. On unless `0`. Only a line; no hook and no setting is touched.
-//!   From vodka v0.9.0 e0a1e09 (#4897), `crates/larp-gpu/src/host.rs`, which
-//!   says it as the swap chain is made; here it is said at the fence, where
-//!   the settings are read and the overlay has had the whole menu to load.
+//! - `CMAC_RTSS_HINT`: a line in the log where RivaTuner Statistics Server's overlay
+//!   (`RTSSHooks64.dll`) is in this process while DLSS frame generation is asked for:
+//!   another port's players had crashes with the two together. On unless `0`. Only a
+//!   line; no hook and no setting is touched.
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
@@ -176,7 +170,7 @@ mod tests {
         }
     }
 
-    /// vodka's `bg_mode_only_overrides_the_driver_for_explicit_modes`, with this tree's off words.
+    /// `bg_mode_only_overrides_the_driver_for_explicit_modes`, with this tree's off words.
     #[test]
     fn bg_mode_only_overrides_the_driver_for_explicit_modes() {
         for value in ["", " ", "default", "0", "off", "OFF", "invalid", "1"] {

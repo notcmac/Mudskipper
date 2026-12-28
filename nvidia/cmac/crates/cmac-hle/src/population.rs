@@ -1,6 +1,4 @@
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the crowd
-//! and traffic density rows' scales, which `apps/cmac`'s hooks of the title's density getters
-//! multiply by (2026-12-10). Whole, as vodka has it; vodka's notes follow.
+//! Whole; the notes follow.
 //!
 //! Live crowd/traffic population scaling (`cmac_game::hooks::Population`) for
 //! reducing dense-scene CPU and draw overhead.

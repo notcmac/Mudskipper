@@ -1,8 +1,7 @@
-//! Tests of `jobsleep`. The first three are the source's `sysdep_linked_recheck_tests` (LARP More
-//! Better v0.8.1, commit 82a3657, GPL-3.0-or-later, `apps/larp/src/hooks.rs`), which here call
-//! `worker_sleep` (the source's `sysdep_worker_wait`) and also say how the sleep ended. The rest
-//! are ours: the two places and their bytes, the time limit, our wake on a stand-in pool.
-//! 2026-12-22.
+//! Tests of `jobsleep`. The first three are the source's `sysdep_linked_recheck_tests`, which
+//! here call `worker_sleep` (the source's `sysdep_worker_wait`) and also say how the sleep ended.
+//! The rest are ours: the two places and their bytes, the time limit, our wake on a stand-in
+//! pool. 2026-12-22.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};

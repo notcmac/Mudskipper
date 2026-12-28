@@ -41,8 +41,8 @@
 //!   ([`rest_after`]): at most a quarter of one thread. Before that (the
 //!   menu, the world's load) it does not rest: no frame is played then.
 //!
-//! Vodka's depth-only tier ([`super::keeps_shadow_caster`]) is not made
-//! later: some 18,000 pipelines, kept only with 4 GiB free.
+//! Depth-only tier ([`super::keeps_shadow_caster`]) is not made later: some 18,000
+//! pipelines, kept only with 4 GiB free.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

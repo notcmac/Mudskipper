@@ -62,10 +62,9 @@
 //!
 //! Host-side ordering of the title's own code: no GDK counterpart.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/water_order.rs`, with its tests; its default (on) is kept. The five
-//! model tests of the shared gate that need the `loom` crate are not taken (this tree does
-//! not have that crate); the two that need only the standard library are. Ported 2026-12-22.
+//! Credits. The five model tests of the shared gate that need the `loom` crate are not taken
+//! (this tree does not have that crate); the two that need only the standard library are.
+//! Ported 2026-12-22.
 //!
 //! On by default for build 1.0.2.1; set `CMAC_WATER_DISTURBER_ORDER=0` to
 //! disable or `=probe` to measure the title's native ordering without modifying it.

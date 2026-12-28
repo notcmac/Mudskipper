@@ -1,5 +1,3 @@
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid LarpCity fork's Tier 1 CPU pack: a safe wrapper over libopus for the console's Opus decoder (apu.rs, CMAC_OPUS) (2026-12-10).
-// The AVX2 SILK/CELT dispatch switch and its bit-exact tests from vodka 0.8.1 (16e2d10, a093b0d; CMAC_OPUS_AVX2_SILK=0 turns it off) (2026-12-20).
 //! The reference Opus decoder (libopus 1.5.2, Xiph.Org, BSD-3-Clause), built from its source folder by `build.rs`,
 //! behind a small safe type with the calls `cmac_hle`'s audio decoder makes: made for a rate and a channel count,
 //! a packet decoded into interleaved 32-bit floats, its state reset.

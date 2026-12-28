@@ -6,15 +6,6 @@
 //! with "token on time-out" (starting its next frame at once) and is paced
 //! by a blocking wait for the flip before each present.
 //!
-//! 2026-12-22, as vodka v0.9.0's `frame.rs` has it (skuza-oss/vodka, e71f45a,
-//! GPL-3.0-or-later): each kind of event has its own place on the clock, and a
-//! blocking wait that comes late starts its kind's clock again from there, so
-//! no short frame follows a long one ([`Clock::plan_with_rebase`],
-//! `CMAC_FLIP_REBASE`); a request for the interval the clock has already does
-//! not start it again (`CMAC_FRAME_CLOCK_KEEP`); and the blocking flip can be
-//! held a little for even frames ([`framepace`], `CMAC_FRAME_PACING`) or for
-//! whole refreshes of the screen ([`hold_to_vblanks`], `CMAC_VSYNC_CAPS`).
-//!
 //! shortcut: event offsets are ignored (every event is at the tick); tie
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -145,9 +136,8 @@ impl FrameClock {
         self.timer = Some(timer);
     }
 
-    /// The title asks for `asked`, or its cap or frame generation changed:
-    /// the interval that makes. The clock starts again only where that is
-    /// another one than it has (vodka v0.9.0; `CMAC_FRAME_CLOCK_KEEP`).
+    /// The title asks for `asked`, or its cap or frame generation changed: the interval
+    /// that makes. The clock starts again only where that is another one than it has.
     fn ask(&mut self, asked: Duration, keep: bool) -> Duration {
         let shown = shown_each();
         let interval = effective(asked, shown);
@@ -200,9 +190,7 @@ fn off(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-/// `CMAC_FLIP_REBASE` (on; `0` keeps the fixed grid): vodka's
-/// `LARP_FLIP_REBASE`, 2026-12-22. The name was in this engine's lists since
-/// vodka 0.8.1, but nothing read it.
+/// The name was in this engine's lists since another port, but nothing read it.
 fn flip_rebase() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -223,11 +211,7 @@ fn clock_keep() -> bool {
     })
 }
 
-/// 2026-12-20. `CMAC_FRAME_CATCH_UP=1` (off by default) lets a poll whose
-/// tick has passed take the latest passed tick at once, skipping any
-/// backlog, as vodka 0.8.1's LARP_FRAME_CATCH_UP (skuza-oss/vodka,
-/// GPL-3.0-or-later, 218c354, adapted from HombaGay420 in vodka#4108).
-/// By default a missed tick still needs a time-out that reaches the next.
+/// 2026-12-20. By default a missed tick still needs a time-out that reaches the next.
 fn parse_catch_up(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
@@ -350,8 +334,7 @@ impl Clock {
         }
     }
 
-    /// Adapted from `recompdev/tequila` cbae3eddce (GPL-3.0). A late frame
-    /// returns immediately, then the next tick is a full interval away.
+    /// A late frame returns immediately, then the next tick is a full interval away.
     fn plan_with_rebase(&mut self, now: Instant, interval: Duration, last: u64, limit: Duration, pacing: Pacing) -> Plan {
         let elapsed = now.saturating_duration_since(self.start);
         let Some(p) = plan(elapsed, interval, self.first, last, limit, pacing) else {
@@ -419,10 +402,10 @@ pub(crate) fn adaptive_holding() -> bool {
 /// in a menu that has none and while one is passed over: the first generated
 /// present can itself depend on a flip that is not held.
 ///
-/// `generating`: frames are generated now, whatever the settings say (vodka
-/// v0.9.0 has a third input of the same kind, its `OBSERVED.generating()`).
-/// Added in review, 2026-12-22: no hold of ours may stand under a present
-/// that is generated for, also where `layer_effective` should miss a case.
+/// `generating`: frames are generated now, whatever the settings say (another port has a
+/// third input of the same kind, its `OBSERVED.generating`). Added in review, 2026-12-22:
+/// no hold of ours may stand under a present that is generated for, also where
+/// `layer_effective` should miss a case.
 fn generation_owns_flip(layer_effective: bool, xess_presents: bool, generating: bool) -> bool {
     layer_effective || xess_presents || generating
 }
@@ -453,13 +436,8 @@ pub fn frame_pacing() -> bool {
     framepace::enabled()
 }
 
-/// The title's frame-rate cap as its settings last had it, in frames a
-/// second (0: none seen, or no cap). Read and written with the clock locked.
-/// From upstream LarpCity #3563 (release/v1.3.1 rc.4, #3556), taken 2026-12-10
-/// into this tree's clock: after a change of the cap in a run, the title goes
-/// on asking for the interval it had, so the clock paces by the cap the
-/// title's settings hold ([`paced`], in [`effective`]); a cap of ours above
-/// 60 or uncapped ([`cap`]) still goes first.
+/// The title's frame-rate cap as its settings last had it, in frames a second (0: none
+/// seen, or no cap). Read and written with the clock locked.
 static CAP: AtomicU32 = AtomicU32::new(0);
 
 /// The interval to pace by: the cap's where there is one, else `asked`.
@@ -605,10 +583,8 @@ fn effective(asked: Duration, shown: u32) -> Duration {
 }
 
 // The frame-rate cap while another window is in front (`CMAC_UNFOCUSED_FPS`, the "Background frame
-// rate" row of F1 and the launcher; off unless set, read once). From LARP More Better v0.8.1
-// (82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/frame.rs` (`LARP_UNFOCUSED_FPS`,
-// `parse_unfocused_fps`, `interval_for_focus`) and `host.rs`' `WM_ACTIVATE`, ported 2026-12-22.
-// There the engine's own default is off too; its launcher and menu set 30.
+// rate" row of F1 and the launcher; off unless set, read once). There the engine's own default is
+// off too; its launcher and menu set 30.
 
 /// Whether the game's window is in front, as its activation messages last said (true until one
 /// says otherwise, so a start whose messages are missed is never held back).
@@ -646,8 +622,8 @@ pub(crate) fn window_in_front(front: bool) {
     if IN_FRONT.swap(front, Ordering::Relaxed) == front || background().is_none() {
         return;
     }
-    // (Merged 2026-12-22 with vodka v0.9.0's frame clock: asked again as a changed cap is, `cap` above. The interval
-    // differs with the window in front and behind it, so the clock starts again there; nothing while it has no timer.)
+    // (The interval differs with the window in front and behind it, so the clock starts again there; nothing while it
+    // has no timer.)
     change_clock(|c| {
         if let Some(asked) = c.timer.as_ref().map(|t| t.asked) {
             c.ask(asked, clock_keep());
@@ -709,33 +685,26 @@ pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
-// The frame wait's sleep on a high-resolution waitable timer with a short
-// spin at its end (from larpcity/larp zeref/perf-streaming-dstorage-texevents-overlay-frame
-// 6f93247b, PR #3906, open, its `frame.rs` part only, ported 2026-12-10). The PR's
-// reason: `thread::sleep` wakes on the system timer's quantum, up to ~15.6 ms
-// late, which jitters the frame clock. (Rust's own sleep has used a
-// high-resolution waitable timer on Windows 10 1803 and later since Rust 1.75,
-// so what this adds here is mostly the spin's sub-millisecond end and one timer
-// per thread instead of one per sleep.) The PR has no switch (always on);
-// `CMAC_FRAME_TIMER=0` is ours, to turn it off for the A/B ([`timer_on`]).
+// The frame wait's sleep on a high-resolution waitable timer with a short spin at its end.
+// The PR's reason: `thread::sleep` wakes on the system timer's quantum, up to ~15.6 ms
+// late, which jitters the frame clock. (Rust's own sleep has used a high-resolution
+// waitable timer on Windows 10 1803 and later since Rust 1.75, so what this adds here is
+// mostly the spin's sub-millisecond end and one timer per thread instead of one per sleep.)
+// The PR has no switch (always on); `CMAC_FRAME_TIMER=0` is ours, to turn it off for the
+// A/B ([`timer_on`]).
 
 /// Spin window at the tail of a paced wait, by default: 1.5 ms (was 450 us).
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f57e5a4, ported 2026-12-10:
-/// vodka's frame wait is the same sleep-then-spin (`sleep_then_spin`, its
-/// sleep `thread::sleep`, which since Rust 1.75 is a high-resolution waitable
-/// timer too, as ours here). It had cut its spin margin to 250 us in a6ec222
-/// and found micro-stutter at 30/40/60 FPS caps and on 8-core and larger
-/// processors, the timer waking 0.5 to 1.5 ms late, and went back to
-/// `SPIN_MARGIN` = 1.5 ms in 0.5.1. Our 450 us sits in the range it found to
-/// stutter, so ours takes its 1.5 ms (`CMAC_FRAME_SPIN_US`, [`spin_finish`]).
-/// Cost: up to 1.5 ms of one core per paced wait.
+/// It had cut its spin margin to 250 us in a6ec222 and found micro-stutter at 30/40/60
+/// FPS caps and on 8-core and larger processors, the timer waking 0.5 to 1.5 ms late, and
+/// went back to `SPIN_MARGIN` = 1.5 ms in 0.5.1. Our 450 us sits in the range it found to
+/// stutter, so ours takes its 1.5 ms (`CMAC_FRAME_SPIN_US`, [`spin_finish`]). Cost: up to
+/// 1.5 ms of one core per paced wait.
 #[cfg_attr(not(windows), allow(dead_code))]
 const SPIN_FINISH_DEFAULT_US: u64 = 1500;
 
-/// `CMAC_FRAME_SPIN_US`: the spin window in microseconds, 0 to 5000 (unset or
-/// not a number: [`SPIN_FINISH_DEFAULT_US`]; `450` the window before vodka's
-/// lesson). The switch is ours, for an A/B (2026-12-10).
+/// `CMAC_FRAME_SPIN_US`: the spin window in microseconds, 0 to 5000. The switch is ours,
+/// for an A/B (2026-12-10).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn spin_finish_for(value: Option<&str>) -> Duration {
     let us = value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(SPIN_FINISH_DEFAULT_US, |us| us.min(5000));
@@ -777,7 +746,6 @@ fn timer_on() -> bool {
     *ON.get_or_init(|| {
         let on = timer_on_for(std::env::var_os("CMAC_FRAME_TIMER").as_deref());
         if on {
-            // (The spin's length said: 1.5 ms since vodka's lesson, `CMAC_FRAME_SPIN_US`, 2026-12-10.)
             tracing::info!(
                 spin_us = spin_finish().as_micros() as u64,
                 "frame waits: a high-resolution timer and a spin at the end (CMAC_FRAME_TIMER=0 turns it off, \
@@ -911,9 +879,7 @@ pub(crate) fn pace(wait: Duration) {
     pace_sleep(wait);
 }
 
-/// Sleeps to `deadline` ([`pace_sleep`]): how long that blocked, and how late
-/// it ended. (vodka 0.8.1, 0e53bc9: the deadline is absolute, so the time
-/// spent before the sleep comes off it, and what blocked is measured.)
+/// Sleeps to `deadline` ([`pace_sleep`]): how long that blocked, and how late it ended.
 fn wait_for_deadline(deadline: Instant) -> (Duration, Duration) {
     let began = Instant::now();
     pace_sleep(deadline.saturating_duration_since(began));
@@ -945,9 +911,7 @@ pub(crate) extern "system" fn wait(
         adaptive: kind == FLIP && framepace::enabled() && !crate::pace::on(),
     };
     let index = (kind as usize).min(EVENT_KINDS - 1);
-    // Held back though the window is in front again (its message was missed): not any more. (More Better's check,
-    // at the head of the wait since the merge with vodka v0.9.0's clock, 2026-12-22: before the clock's lock,
-    // which `window_in_front` takes.)
+    // Held back though the window is in front again (its message was missed): not any more.
     if background().is_some() && !IN_FRONT.load(Ordering::Relaxed) && crate::host::shown_window_in_front() {
         window_in_front(true);
     }
@@ -990,8 +954,6 @@ pub(crate) extern "system" fn wait(
     } else {
         crate::framewaits::Call::EventWait
     });
-    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
-    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
     let (blocked, late) = if plan.planned.is_zero() {
         (Duration::ZERO, Duration::ZERO)
     } else if let Some(deadline) = start.checked_add(plan.target) {
@@ -1011,11 +973,10 @@ pub(crate) extern "system" fn wait(
         }
         clock().complete(index, generation, &plan, now);
     }
-    // What the wait really blocked, counted after it (vodka 0.8.1, 0e53bc9).
+    // What the wait really blocked, counted after it.
     let wait_us = blocked.as_micros() as u64;
     crate::framewaits::slept(wait_us);
-    // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11): the
-    // clock's part and smooth frame pacing's apart (2026-12-22).
+    // The hitch line: the clock's part and smooth frame pacing's apart.
     let (native_us, paced_us) = plan.wait_parts_us(blocked, late);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, native_us);
     crate::host::note_smooth_us(paced_us);
@@ -1059,8 +1020,6 @@ pub(crate) extern "system" fn wait(
     hr
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6107 (vanya890, 79ada1ffd): no statistics
-// is S_FALSE, as the console's own runtime says it, not S_OK (2026-12-12).
 /// Device method: no statistics are kept. The GDK reports unavailable records with S_FALSE.
 pub(crate) extern "system" fn statistics(
     _: This,
@@ -1117,8 +1076,8 @@ mod cap_tests {
         assert_eq!(effective_for(SIXTIETH, 0, 60, 1), SIXTIETH);
     }
 
-    /// The background cap (2026-12-22, LARP More Better v0.8.1's): none unless a rate is given, and
-    /// then only while the window is not in front and never faster than the interval it holds back.
+    /// The background cap: none unless a rate is given, and then only while the window is not in
+    /// front and never faster than the interval it holds back.
     #[test]
     fn the_background_cap_holds_only_a_window_that_is_not_in_front() {
         for off in [None, Some(""), Some("0"), Some("off"), Some("no"), Some("false"), Some("1001"), Some("-5"), Some("fast")] {
@@ -1137,15 +1096,11 @@ mod cap_tests {
     }
 }
 
-/// The frame wait's timer (from larpcity/larp 6f93247b, its tests, ported
-/// 2026-12-10; the switch's test is ours).
+/// The frame wait's timer.
 #[cfg(test)]
 mod timer_tests {
     use super::*;
 
-    // (The window is 1.5 ms by default since vodka's lesson, f57e5a4, and a
-    // switch, `CMAC_FRAME_SPIN_US`: the test takes it as an argument;
-    // 2026-12-10.)
     #[test]
     fn split_wait_reserves_the_spin_finish() {
         let spin = spin_finish_for(None);

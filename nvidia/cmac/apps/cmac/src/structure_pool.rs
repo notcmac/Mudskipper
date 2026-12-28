@@ -5,9 +5,8 @@
 //! small pool. One byte turns it into "3 or more". Levels 0 to 3 go where they went, so
 //! nothing changes unless `ultra+` is chosen, and there is no switch, as in the source.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/hooks.rs` `ultra_plus_structures`, with its tests. The pool sizes are its
-//! reading of the title's code; not measured here. Ported 2026-12-22.
+//! Credits. The pool sizes are its reading of the title's code; not measured here. Ported
+//! 2026-12-22.
 
 /// `cmp ecx, 3; je` (+0x325e744, build 1.0.2.1), and the same with `jge`.
 const POOL_AT: usize = 0x0325_e744;

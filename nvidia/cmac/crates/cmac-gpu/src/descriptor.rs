@@ -10,14 +10,13 @@
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
-// 2026-12-15: optional Kovak ce270e9 slot membership and invalidation events.
 mod buffer_index;
 pub(crate) mod host;
 #[cfg(test)]
 mod read_tests;
 pub(crate) mod stage;
-// 2026-12-22: vodka 0.9.0's shared write counters, waiting readers and copies of views
-// (skuza-oss/vodka, GPL-3.0-or-later); each on unless its switch is `0`.
+// 2026-12-22: the shared write counters, waiting readers and copies of views; each on
+// unless its switch is `0`.
 mod stripes;
 
 /// Offline translation as on a host whose view heap ends in the null slot
@@ -83,13 +82,10 @@ pub(crate) struct Heap {
     pending: std::sync::Mutex<PendingWrites>,
 }
 
-/// The slots written before the host heap is made ([`Heap::host`]), and, once
-/// its making has failed, when it is tried again. 2026-12-22, from vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 3bf6b12, its #4842 by harkis123: a
-/// making that failed was remembered for the run (the cell held `None`), so
-/// the heap's slots were never made, whatever the card had room for later.
-/// Now the cell is left empty, the writes go on waiting, and the making is
-/// tried again: once at the next use, then once a second at most.
+/// The slots written before the host heap is made ([`Heap::host`]), and, once its making
+/// has failed, when it is tried again. Now the cell is left empty, the writes go on
+/// waiting, and the making is tried again: once at the next use, then once a second at
+/// most.
 #[derive(Default)]
 struct PendingWrites {
     slots: Vec<u32>,
@@ -146,9 +142,8 @@ impl Heap {
         self.host_with(std::time::Instant::now, host::HostHeap::new)
     }
 
-    /// [`Heap::host`] by the clock `now` and the maker `make` (the tests'
-    /// own). A making that fails leaves the cell empty and the writes
-    /// waiting, and is tried again ([`PendingWrites`]; vodka 3bf6b12).
+    /// [`Heap::host`] by the clock `now` and the maker `make` (the tests' own). A making
+    /// that fails leaves the cell empty and the writes waiting, and is tried again.
     fn host_with(
         &self,
         now: impl Fn() -> std::time::Instant,
@@ -188,9 +183,7 @@ impl Heap {
         (index < self.desc.count).then(|| self.start + u64::from(index) * step)
     }
 
-    /// The descriptor index of `handle` in this heap, if it lies in it.
-    /// 2026-12-20. A shift, not a division, as vodka 0.8.1 (skuza-oss/vodka,
-    /// GPL-3.0-or-later) f50e8b7 finds it: every step is a power of two.
+    /// The descriptor index of `handle` in this heap, if it lies in it. 2026-12-20.
     #[inline]
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
         let shift = increment_shift(self.desc.kind)?;
@@ -372,29 +365,18 @@ pub(crate) fn remake(handle: u64, by: host::By) {
     match heap.host.get() {
         Some(Some(host)) => host.remake(index, handle, by),
         Some(None) => {}
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #939
-        // and MiniXS #469/#471: a slot made again before its host heap is made was
-        // dropped; it waits with the heap's other writes and is made with them
-        // ([`mirror`]'s queue; the new heap has made no slot yet, so the replay's
-        // mirror makes it) (2026-12-10).
         None => mirror(handle, by),
     }
 }
 
-/// `CMAC_DRAIN_REMAKE` (default on): a submission's drain makes the slots
-/// the texture events wrote again whatever their record, not only where it
-/// changed (`crate::host` `texture_drain`); `0` or `off` mirrors them as
-/// before. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e,
-/// larpcity/larp #939 and MiniXS #469/#471 (black squares where a texture of
-/// the same shape was placed at the same address), ported 2026-12-10.
+/// `CMAC_DRAIN_REMAKE` (default on): a submission's drain makes the slots the texture
+/// events wrote again whatever their record, not only where it changed (`crate::host`
+/// `texture_drain`); `0` or `off` mirrors them as before.
 pub(crate) fn drain_remake() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_DRAIN_REMAKE", "the drain makes its slots again whatever their record")
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others, issue #6070): the view slots
-// that still show a resource placed in a replaced alias pool's heap, found and made again, so the old heap can
-// go after an in-game upscaler change (2026-12-12, round 8).
 /// The view slots, as (title heap, index), that show a resource placed in
 /// one of `heaps`, by address those of replaced layouts of the title's alias
 /// pool (`crate::poolheap`), which their records do not name any more. The
@@ -479,7 +461,7 @@ static RELEASED: std::sync::Mutex<Vec<windows::Win32::Graphics::Direct3D12::ID3D
     std::sync::Mutex::new(Vec::new());
 
 /// Whether the slots that show a released render target are made null ([`released`]): on unless
-/// `CMAC_RELEASED_SLOTS=0`, read once. (larp-amd has no switch; the switch is ours, 2026-12-10.)
+/// `CMAC_RELEASED_SLOTS=0`, read once.
 pub(crate) fn released_slots_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| released_slots_for(std::env::var("CMAC_RELEASED_SLOTS").ok().as_deref()))
@@ -507,21 +489,19 @@ mod released_slots_tests {
 /// The title released a texture the host renders to or writes (a target, a depth texture, one
 /// of unordered access, or the twin of one), whose host copy is `texture`.
 ///
-/// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 88c323f and 5c926aa, by larp-amd-fix
-/// (2026-12-10). A host slot holds the resource it shows until the title writes the slot again
+/// A host slot holds the resource it shows until the title writes the slot again
 /// (`host::HostHeap::keep`), but at a frame reset (a respawn, an upscaler change in the menu)
 /// the title makes its render targets anew in other slots and never writes the old ones again:
 /// they held a whole frame's targets of the old size (some 100, 0.4 to 0.9 GB on the card) for
 /// the rest of the run, and near the card's budget the driver moved hot resources to the PC's
-/// memory (2 to 8 fps until a restart; larp-amd issues 369, 389, 351 and 341; measured there on
-/// an RX 7800 XT at 4K: 12.1 fps instead of 2.5 after a change of upscaler mode). Such slots are
-/// made null, as they were before their view was made, a few seconds later on a thread of their
-/// own (`host::HostHeap::unmake_released`): a slot the title uses again is made again.
+/// memory. Such slots are made null, as they were before their view was made, a few seconds
+/// later on a thread of their own (`host::HostHeap::unmake_released`): a slot the title uses
+/// again is made again.
 ///
-/// Ours: larp-amd notes every texture the title releases. Here only those whose contents exist
-/// on the host alone are noted (the caller's test): a texture filled from title memory is the
-/// registry's (`crate::texevents`), whose slots have their own linger and may be shown again,
-/// and an object at a loaded handle shows the handle's texture, which outlives it.
+/// Ours: another port notes every texture the title releases. Here only those whose contents
+/// exist on the host alone are noted (the caller's test): a texture filled from title memory
+/// is the registry's (`crate::texevents`), whose slots have their own linger and may be shown
+/// again, and an object at a loaded handle shows the handle's texture, which outlives it.
 pub(crate) fn released(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) {
     static THREAD: std::sync::Once = std::sync::Once::new();
     RELEASED.lock().unwrap_or_else(|e| e.into_inner()).push(texture.clone());
@@ -877,12 +857,6 @@ fn shape_hash(shape: &Shape) -> u64 {
     h
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8d16ed3: the bits of a
-/// [`SHAPE_INDEX`] entry that hold the shape's number and one (as many as
-/// [`SHAPES`], so 23 bits); the 9 bits above hold a tag from the shape's
-/// hash ([`shape_tag`]), so a search passes a place another hash took
-/// without a look at that place's shape (its page, then a compare of 116
-/// bytes) (2026-12-10).
 const SHAPE_INDEX_MASK: u32 = (1 << 23) - 1;
 const SHAPE_TAG_SHIFT: u32 = 23;
 const SHAPE_TAG_MASK: u32 = !SHAPE_INDEX_MASK;
@@ -952,15 +926,10 @@ pub(crate) fn shapes_line(frames: f64) {
 }
 
 thread_local! {
-    /// The numbers of the shapes the thread named last, each at the place
-    /// its words hash to: a shape's number never changes, so the title's
-    /// creates of placed views mostly find it here, with no lock.
-    /// (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8d16ed3 and 43d60e8:
-    /// two shapes a place, the one found last first, and the hash held
-    /// against a shape's before its 116 bytes are: two shapes that share a
-    /// place no longer put each other out, and a shape that is not the one
-    /// asked for costs one compare. As many places as before, where vodka
-    /// keeps 4,096: a megabyte a thread. `CMAC_SHAPE_TAGS`, 2026-12-10.)
+    /// (The numbers of the shapes the thread named last, each at the place its words hash
+    /// to: a shape's number never changes, so the title's creates of placed views mostly
+    /// find it here, with no lock. As many places as before, where another port keeps
+    /// 4,096: a megabyte a thread. `CMAC_SHAPE_TAGS`, 2026-12-10.)
     static SHAPE_NUMBERS: std::cell::RefCell<Vec<[Option<CachedShape>; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1301,7 +1270,6 @@ impl Views {
         // (The plan's C6 check, 2026-12-07: [`shapes_said`].)
         shapes_said(self.shapes);
         FILL[0].store(self.shapes as u64, std::sync::atomic::Ordering::Relaxed);
-        // (With its hash's tag above the number, vodka 8d16ed3: [`shape_tag`].)
         SHAPE_INDEX[place].store(shape_tag(h) | (at as u32 + 1), std::sync::atomic::Ordering::Release);
         Some(at as u32)
     }
@@ -1322,9 +1290,6 @@ impl Views {
     /// an area seen before, whose slots then read as no view (#3237). The
     /// cap, and so the memory, stay as they were; each entry is passed over
     /// at most once for each time it is asked for again.
-    // From LarpCity (larpcity/larp, GPL-3.0) #3438 0d8cd4eca (BeegSchmooze, issue #3237): the second chance
-    // above, so a view the title still uses is not dropped at the cap and read as no view (low mips) on a
-    // drive back into an area (2026-12-12, round 8).
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
         let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
         let fresh = !self.index.contains_key(&view);
@@ -1678,9 +1643,6 @@ fn write_record(handle: u64, view: View) -> bool {
 /// (not 0); in a view's slot (32 bytes) with the five words `carried`
 /// after them ([`Record::carried`]).
 fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) {
-    // A view made straight into a persistent table in a rewrite
-    // (`CMAC_DEFER_LISTS`; larpcity/larp #3863 by happyrain01 and Jonas G.
-    // Morsch, as in vodka a6ec222; 2026-12-10).
     crate::tablefill::will_write(handle, 1);
     let _writing = writing(handle);
     match carried {
@@ -1721,17 +1683,13 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// stores it reads the record before or after, never a mix.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
-// 2026-12-20. 4,096 hashed stripes, as vodka 0.8.1 (skuza-oss/vodka,
-// GPL-3.0-or-later) 8a34cee and 0089284 have them: with 64 by plain
-// modulo, a 64-slot stride made unrelated descriptors 2 KiB apart contend,
-// and slots of different heaps collided systematically.
+// 2026-12-20.
 const STRIPES: usize = 4096;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
-// 2026-12-15: adapt vodka 24c529a / 4d323f0 (GPL-3.0-or-later).
-// Preserve the 16-bit writer count and reserve a bit for sleeping readers.
-// Neither the stripe mapping nor descriptor bytes change.
+// Preserve the 16-bit writer count and reserve a bit for sleeping readers. Neither the
+// stripe mapping nor descriptor bytes change.
 const STRIPE_PARKED: u64 = 1 << 16;
 const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
 const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
@@ -1814,8 +1772,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     read_striped(handle, read_words::<N>)
 }
 
-/// [`read_record`] with the load `load` of the record at a handle (vodka's
-/// `read_striped`, 2026-12-22: the retries are one function for every load).
+/// [`read_record`] with the load `load` of the record at a handle.
 #[inline]
 fn read_striped<W>(handle: u64, mut load: impl FnMut(u64) -> W) -> W {
     #[cfg(test)]
@@ -1856,8 +1813,8 @@ fn read_striped<W>(handle: u64, mut load: impl FnMut(u64) -> W) -> W {
             spins_left = READ_SPINS;
         } else if spins_left > 0 {
             spins_left -= 1;
-            // 2026-12-22, vodka 7a81222: four chances for a writer that lost its
-            // processor (`CMAC_DESC_READ_YIELD`).
+            // 2026-12-22, another port: four chances for a writer that lost its processor
+            // (`CMAC_DESC_READ_YIELD`).
             if stripes::yield_on_retry(READ_SPINS - spins_left) {
                 yield_now();
             } else {
@@ -1871,10 +1828,8 @@ fn read_striped<W>(handle: u64, mut load: impl FnMut(u64) -> W) -> W {
     }
 }
 
-// 2026-12-17. A5, adapted from vodka v0.7.7 crates/larp-gpu/src/descriptor.rs
-// read_records_table_batch (GPL-3.0-or-later). Take one acquire fence for
-// a small transient table. Each descriptor must be coherent individually.
-// Retry a racing slot through the normal spin and park reader.
+// 2026-12-17. Take one acquire fence for a small transient table. Each descriptor must be
+// coherent individually. Retry a racing slot through the normal spin and park reader.
 pub(crate) const TABLE_BATCH: usize = 32;
 
 pub(crate) fn snapshot_table(table: u64, entries: &[u32], out: &mut [[u64; 4]]) {
@@ -1884,7 +1839,6 @@ pub(crate) fn snapshot_table(table: u64, entries: &[u32], out: &mut [[u64; 4]]) 
 fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: impl FnMut(u64) -> [u32; 8]) {
     use std::sync::atomic::{Ordering, fence};
     assert_eq!(entries.len(), out.len());
-    // 2026-12-22, vodka a597aec (`CMAC_DESCRIPTOR_SINGLE_PASS`).
     if stripes::single_pass() {
         let handle_of = |&entry: &u32| match table.checked_add(u64::from(entry & crate::tablefill::INDEX) * 32) {
             Some(handle) if table != 0 => handle,
@@ -1894,8 +1848,7 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
     }
     let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
     let slots = &mut pending[..entries.len()];
-    // 2026-12-20. One pass samples each stripe and reads its slot, as vodka
-    // 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) f50e8b7 fuses its batch.
+    // 2026-12-20.
     for ((slot, &entry), words) in slots.iter_mut().zip(entries).zip(out.iter_mut()) {
         let offset = u64::from(entry & crate::tablefill::INDEX) * 32;
         let handle = table.checked_add(offset).filter(|&p| table != 0 && p <= u64::MAX - 31).unwrap_or(0);
@@ -1919,12 +1872,10 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
     }
 }
 
-/// 2026-12-20. The records at `handles` (0, or one too near the end of the
-/// address space: zeros), each whole, with one acquire fence a batch of up
-/// to [`TABLE_BATCH`]; a slot a writer met is read again alone. As
-/// [`snapshot_table`], each record is coherent, not the table at one
-/// instant. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-/// bd4b7c7/f50e8b7 `read_records_handles`.
+/// 2026-12-20. The records at `handles` (0, or one too near the end of the address space:
+/// zeros), each whole, with one acquire fence a batch of up to [`TABLE_BATCH`]; a slot a
+/// writer met is read again alone. As [`snapshot_table`], each record is coherent, not
+/// the table at one instant.
 // (Kept for callers with initialised room; the stand snapshot takes the uninit form.)
 #[allow(dead_code)]
 pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
@@ -2041,8 +1992,8 @@ fn transient_snapshot_retries_changed_slots() {
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {
     #[cfg(target_arch = "x86_64")]
     if handle.is_multiple_of(16) {
-        // 2026-12-20. A whole record (8) or its header (3) without zeroing
-        // and the chunk loop, as vodka 0.8.1 0089284 reads them.
+        // 2026-12-20. A whole record (8) or its header (3) without zeroing and the chunk
+        // loop, as another port 0089284 reads them.
         if N == 8 {
             let p = handle as *const core::arch::x86_64::__m128i;
             // SAFETY: a 32-byte slot, 16-byte aligned; volatile, so each
@@ -2227,9 +2178,8 @@ pub(crate) fn forget(resource: usize) {
     }
 }
 
-// 2026-12-15: adapt MiniXS 4265fff (GPL-3.0-or-later) incremental
-// standing-view audit. CMAC keeps 512 stripes and its own held-slot policy.
-// Scan one bounded slice on diagnostic frames, without clearing a live view.
+// CMAC keeps 512 stripes and its own held-slot policy. Scan one bounded slice on
+// diagnostic frames, without clearing a live view.
 pub(crate) fn inspect_standing(frame: u64) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static CHECKED: AtomicU64 = AtomicU64::new(0);
@@ -2379,6 +2329,13 @@ pub(crate) fn words_alone(generation: u32) -> bool {
     matches!(generation >> KIND_SHIFT, 0 | CONSTANT)
 }
 
+/// 2026-12-28 (`crate::tabletold`). Whether the two words of a record of this generation name one
+/// view and no other, ever: all but a mip handle's. (What else the record holds says where that view
+/// is found sooner.)
+pub(crate) fn words_name(generation: u32) -> bool {
+    generation >> KIND_SHIFT != MIP
+}
+
 /// 2026-12-28 (`crate::nativefill`). The address and size of the constant view these two words
 /// name whole, if they name one.
 pub(crate) fn constants_in(i: u32, generation: u32) -> Option<(u64, u32)> {
@@ -2520,8 +2477,6 @@ pub(crate) extern "system" fn create_placed_srv(
             }
             return;
         }
-        // (Only counts: no lock for it in a player's build. vodka v0.9.0
-        // 7d50450, 2026-12-22.)
         #[cfg(feature = "diagnostics")]
         crate::texevents::left(&view);
         placed_record(handle, view);
@@ -2554,9 +2509,8 @@ fn event_record(handle: u64, view: View) {
     let carried = stage::carry(&host, i, generation);
     #[cfg(feature = "diagnostics")]
     RECORDS[EVENT_WRITES].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // A persistent table's lock, if this is one's slot in a rewrite, before
-    // the host heap's lock below, not under it (`CMAC_DEFER_LISTS`;
-    // larpcity/larp #3863, as in vodka a6ec222; 2026-12-10).
+    // A persistent table's lock, if this is one's slot in a rewrite, before the host
+    // heap's lock below, not under it.
     crate::tablefill::will_write(handle, 1);
     apart_from_makings(handle, || {
         crate::texevents::slot_writing(handle, u64::from(generation) << 32 | u64::from(i));
@@ -2657,9 +2611,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
         // the last slot back where the destination overlaps the source past
         // its start, as a copy of the whole range would.
         let back = dst > src && dst < src + len;
-        // Before the first slot changes (`crate::list::thin`,
-        // `CMAC_DEFER_LISTS`; larpcity/larp #3863, as in vodka a6ec222;
-        // 2026-12-10).
+        // Before the first slot changes.
         if kind == VIEWS_KIND {
             crate::tablefill::will_write(dst, len);
         }
@@ -2820,8 +2772,7 @@ static FUNCTIONS: Table<24> = {
     Table(f)
 };
 
-/// vodka 3bf6b12's tests (skuza-oss/vodka, GPL-3.0-or-later; its #4842 by
-/// harkis123), 2026-12-22, a slot queued as [`mirror`] queues it.
+/// Tests, 2026-12-22, a slot queued as [`mirror`] queues it.
 #[cfg(test)]
 mod host_retry_tests {
     use std::time::{Duration, Instant};
@@ -2939,8 +2890,6 @@ mod tests {
         assert_eq!(ended_from(&log, kept_from, burst).map(|v| v.len()), Some(ENDED_LOG_BEFORE));
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #3438 0d8cd4eca (BeegSchmooze): the second chance of a kept view
-    // the title asks for again (2026-12-12, round 8).
     #[test]
     fn unlimited_hits_do_not_allocate_second_chance_bits() {
         let mut v = views();

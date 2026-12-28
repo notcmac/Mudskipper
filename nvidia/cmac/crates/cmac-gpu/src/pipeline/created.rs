@@ -184,8 +184,7 @@ impl Record {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Noted {
-    // 2026-12-15: vodka PR #2874 (2ba0378, GPL-3.0-or-later). Share the
-    // validated catalog, so warm draws need no second copy of each body.
+    // Share the validated catalog, so warm draws need no second copy of each body.
     indexed: Option<Arc<HashSet<PipelineKey>>>,
     keys: HashSet<PipelineKey>,
     fresh: Vec<(PipelineKey, Vec<u8>)>,
@@ -792,12 +791,10 @@ fn shader_whole(bytes: &[u8]) -> u64 {
 }
 
 /// The most threads that hash the stored containers at once
-/// (`CMAC_SHADER_INDEX_THREADS`): unset, the logical processors up to 8, as vodka; a
-/// number, that many (1 or 0: one thread, the hashing as it was before the port).
+/// (`CMAC_SHADER_INDEX_THREADS`): unset, the logical processors up to 8; a number, that
+/// many (1 or 0: one thread, the hashing as it was before the port).
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038: its
-/// `parse_shaders` hashed a store's containers on up to 8 threads. The switch is ours
-/// (2026-12-10).
+/// The switch is ours (2026-12-10).
 fn index_threads() -> usize {
     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
@@ -818,12 +815,9 @@ fn parse_index_threads(value: Option<&str>, logical: usize) -> usize {
 
 /// The hashes of `containers`, in their order, on up to `most` threads.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038, its
-/// scheme: a thread for every 64 containers up to `most`, chunks of 16 to 256 containers
-/// taken by whichever thread is free; one thread for a small store (under 256 KiB or 128
-/// containers). Here the calling thread is one of them, and a thread that does not start
-/// only leaves its share to the others. Hashing is all a thread does: each container's hash
-/// is what one thread computes (2026-12-10).
+/// Here the calling thread is one of them, and a thread that does not start only leaves its
+/// share to the others. Hashing is all a thread does: each container's hash is what one
+/// thread computes (2026-12-10).
 fn hash_containers(containers: &[&[u8]], most: usize) -> Vec<blake3::Hash> {
     let bytes: usize = containers.iter().map(|c| c.len()).sum();
     let threads = most.min(containers.len() / 64).max(1);
@@ -877,10 +871,7 @@ fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
 
 /// [`shader_index`] on up to `most` threads.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038: the
-/// hashing on several threads ([`hash_containers`]; one thread hashes them in order, as the
-/// scan before the port did). The hashes and the boundary are those of the one-thread scan
-/// (2026-12-10).
+/// The hashes and the boundary are those of the one-thread scan (2026-12-10).
 ///
 /// 2026-12-11 (round 3 upstream sync): upstream #1945 (KelboLive, 0427db34) reads the store
 /// through a read-only mapping of the file ([`Catalog`], a private copy with
@@ -940,17 +931,13 @@ pub(super) fn load_shader_bytes(short_hex: &str) -> Option<Vec<u8>> {
     load_shader_bytes_in(dir, target)
 }
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its `SHADER_AT`),
-// from Praisser 03ad2d8, adapted to this file (2026-12-10):
-// where each container lies in `created-shaders.bin`. With `CMAC_SHED_DXIL=1`
-// a pipeline made in play reads its stages' host code back from the shader
-// cache, which is keyed by the container, so the container is read back
-// first; the scan below reads and hashes the whole file for each one. With
-// the index it is one seek. The index is of one file (its path is kept), is
-// made once when the start's pipelines are made ([`index_shaders`]), takes
-// in what was appended since at a miss, and every answer is checked against
-// its hash: a file replaced under it is read again from its start, and what
-// the index cannot answer falls back on the scan.
+// With `CMAC_SHED_DXIL=1` a pipeline made in play reads its stages' host code back from
+// the shader cache, which is keyed by the container, so the container is read back first;
+// the scan below reads and hashes the whole file for each one. With the index it is one
+// seek. The index is of one file (its path is kept), is made once when the start's
+// pipelines are made ([`index_shaders`]), takes in what was appended since at a miss, and
+// every answer is checked against its hash: a file replaced under it is read again from
+// its start, and what the index cannot answer falls back on the scan.
 
 /// Where the containers of one `created-shaders.bin` lie.
 struct ShaderIndex {
@@ -1059,9 +1046,8 @@ pub(super) fn load_shader_bytes_in(dir: &Path, target: u64) -> Option<Vec<u8>> {
 
 /// [`load_shader_bytes_in`], through the index first if `indexed`.
 fn load_shader_bytes_with(dir: &Path, target: u64, indexed: bool) -> Option<Vec<u8>> {
-    // Through the index first with `CMAC_SHED_DXIL=1` (MiniXS 179d80e,
-    // 2026-12-10); the scan as before where it has no answer, and alone
-    // without the switch.
+    // Through the index first with `CMAC_SHED_DXIL=1`; the scan as before where it has no
+    // answer, and alone without the switch.
     if indexed && let Some(bytes) = indexed_shader_bytes(&dir.join(SHADERS_FILE), target) {
         return Some(bytes);
     }
@@ -1146,11 +1132,8 @@ impl<'a> ListedShaders<'a> {
     /// The index, and the file's length up to its last whole record: the
     /// same keys and boundary as `shader_index` reads.
     pub(crate) fn new(bytes: &'a [u8]) -> (Self, u64) {
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038:
-        // the containers are hashed on several threads ([`hash_containers`]) and entered in
-        // the file's order, so the index is the one a single thread made. The store's bytes
-        // are the caller's already; what is added is a slice and a hash a container
-        // (2026-12-10).
+        // The store's bytes are the caller's already; what is added is a slice and a hash a
+        // container (2026-12-10).
         let (containers, whole) = shader_slices(bytes);
         let hashes = hash_containers(&containers, index_threads());
         let mut entries = HashMap::with_capacity(containers.len());
@@ -1274,10 +1257,9 @@ fn drawn_index(bytes: &[u8]) -> (HashSet<PipelineKey>, usize) {
     (key_lines(&bytes[..whole]), whole)
 }
 
-/// `bytes` without a text editor's UTF-8 signature (BOM), which stands
-/// only at a file's first byte. With it the first line was no key, and the
-/// first pipeline of the history was lost (vodka (skuza-oss/vodka) v0.9.0,
-/// 4a770ce, `larp-gpu/src/pipeline/created.rs`, GPL-3.0-or-later).
+/// `bytes` without a text editor's UTF-8 signature (BOM), which stands only at a file's
+/// first byte. With it the first line was no key, and the first pipeline of the history
+/// was lost.
 fn without_signature(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
@@ -1631,8 +1613,7 @@ mod tests {
     use super::*;
 
     /// A store of `count` synthetic containers of mixed lengths (some empty): the file's
-    /// bytes and the containers. For the tests of the port of vodka 6d08b4d (#4038),
-    /// 2026-12-10.
+    /// bytes and the containers.
     fn synthetic_store(count: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
         let mut file = SHADERS_TAG.to_vec();
         let mut bodies = Vec::new();
@@ -1648,8 +1629,8 @@ mod tests {
         (file, bodies)
     }
 
-    /// Several threads give each container the hash one thread gives it, in the same order
-    /// (the port of vodka 6d08b4d, #4038; 2026-12-10).
+    /// Several threads give each container the hash one thread gives it, in the same
+    /// order.
     #[test]
     fn containers_hashed_on_several_threads_match_one_thread() {
         let (_, bodies) = synthetic_store(2000);
@@ -1665,7 +1646,7 @@ mod tests {
 
     /// The index read in bounded batches on several threads is the one the single-thread scan
     /// reads, whatever the bound and however the file ends; and it is the listed thread's
-    /// index of the same bytes (the port of vodka 6d08b4d, #4038; 2026-12-10).
+    /// index of the same bytes.
     #[test]
     fn the_batched_shader_index_is_the_streamed_one() {
         let dir = std::env::temp_dir().join(format!(
@@ -1709,8 +1690,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `CMAC_SHADER_INDEX_THREADS`: up to 8 by default as vodka, one thread on request
-    /// (2026-12-10).
+    /// `CMAC_SHADER_INDEX_THREADS`: up to 8 by default, one thread on request.
     #[test]
     fn the_index_thread_switch_reads_as_documented() {
         assert_eq!(parse_index_threads(None, 32), 8);
@@ -2232,7 +2212,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// After vodka v0.9.0's two tests of 4a770ce, on both key files' readers.
     #[test]
     fn key_files_accept_a_utf8_signature_only_at_byte_zero() {
         let a = "0123456789abcdef0123456789abcdef";
@@ -2871,8 +2850,7 @@ mod seed_tests {
     }
 }
 
-// The index of `created-shaders.bin` (`CMAC_SHED_DXIL`; after MiniXS 179d80e,
-// 2026-12-10): ours, as the index is fitted to this file.
+// The index of `created-shaders.bin`: ours, as the index is fitted to this file.
 #[cfg(test)]
 mod shader_index_tests {
     use super::*;

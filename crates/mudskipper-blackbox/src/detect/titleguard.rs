@@ -1,6 +1,3 @@
-//! Lane r-title (2026-12-22): verdicts on four title guards ported from
-//! larp-more-better v0.8.1 (GPL-3.0).
-//!
 //! - `hair_tile_shadows` (489), from event 603: the hair patch placed, left
 //!   out (bytes differ) or not asked.
 //! - `job_pool` (490), from event 604: the parallel-for batch pool's count

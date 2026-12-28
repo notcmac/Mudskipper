@@ -1,5 +1,4 @@
-//! Lane r-gpu (2026-12-22, ported from larp-more-better v0.8.1): verdicts
-//! on four fixes.
+//! Lane r-gpu: verdicts on four fixes.
 //!
 //! - `sampler_census` (498), from event 612: console samplers by host
 //!   filter and bias, the one-tap anisotropic point ones

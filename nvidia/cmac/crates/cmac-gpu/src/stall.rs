@@ -340,11 +340,7 @@ fn after_s() -> u64 {
 /// still dumps every thread's stack, which names the waiter behind the lock
 /// and not only the victim. [`stacks`] keeps it once per run either way.
 ///
-/// 2026-12-11 (round 3 upstream sync): upstream #5891 (Yahia Kemari, b63acff4)
-/// dumps them at the first report and again at the second; this tree had the
-/// first already (vodka 968eb93, [`stacks_at_report`]), whose
-/// `CMAC_STALL_STACKS_FIRST=0` keeps them at the second alone. Both stand:
-/// the first report asks unless the switch is off, the second always asks.
+/// Both stand: the first report asks unless the switch is off, the second always asks.
 fn stack_reason(said: u32) -> Option<&'static str> {
     stack_reason_at(said, stacks_at_report())
 }
@@ -366,17 +362,15 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
     value.and_then(|v| v.trim().parse().ok()).unwrap_or(20)
 }
 
-/// The report of a stall that prints every thread's stack ([`stacks`]): the
-/// first (`CMAC_STALL_STACKS_FIRST`, on by default), else the second. From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #122: a stall
-/// the title's own 30 s watchdog ends is never reported twice (2026-12-10).
+/// The report of a stall that prints every thread's stack ([`stacks`]): the first
+/// (`CMAC_STALL_STACKS_FIRST`, on by default), else the second.
 fn stacks_at_report() -> u32 {
     static AT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *AT.get_or_init(|| stacks_report(std::env::var("CMAC_STALL_STACKS_FIRST").ok().as_deref()))
 }
 
-/// `CMAC_STALL_STACKS_FIRST`'s report: 1 unless it is `0`, `off`, `false`
-/// or `no` (then 2, as before). (vodka 968eb93; 2026-12-10.)
+/// `CMAC_STALL_STACKS_FIRST`'s report: 1 unless it is `0`, `off`, `false` or `no` (then
+/// 2, as before).
 fn stacks_report(value: Option<&str>) -> u32 {
     let off = value.map(str::trim).is_some_and(|v| {
         v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
@@ -429,10 +423,6 @@ pub(crate) fn start() {
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
-                    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #122: the
-                    // stacks at the first report (20 s by default), before the title's own
-                    // 30 s watchdog ends the process and the second report never comes;
-                    // `CMAC_STALL_STACKS_FIRST=0` keeps them at the second (2026-12-10).
                     // Upstream #5891 asks at the second too (`stack_reason`; 2026-12-11).
                     if let Some(reason) = stack_reason(said) {
                         stacks(reason);
@@ -452,15 +442,11 @@ pub(crate) fn stacks_with(dump: fn()) {
     let _ = STACKS.set(dump);
 }
 
-/// Every thread's stack, once per run: where each thread waits during a
-/// stall (at a lock of ours, the title's, or in the system). At the first
-/// report of a stall, `CMAC_STALL_S` without a frame, and again at the
-/// second, three times it (the guard above makes the second a no-op; upstream
-/// #5891, 2026-12-11). The first is from vodka 968eb93 (issue #122,
-/// 2026-12-10); with `CMAC_STALL_STACKS_FIRST=0` only the second asks: a
-/// title that has stopped for good says nothing else, and no debugger
-/// attaches from outside under Proton. `CMAC_STACKS` (diagnostics builds)
-/// prints them at set times instead.
+/// Every thread's stack, once per run: where each thread waits during a stall (at a lock
+/// of ours, the title's, or in the system). At the first report of a stall,
+/// `CMAC_STALL_S` without a frame, and again at the second, three times it (the guard
+/// above makes the second a no-op; upstream #5891, 2026-12-11). `CMAC_STACKS`
+/// (diagnostics builds) prints them at set times instead.
 fn stacks(why: &str) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(dump) = STACKS.get() else { return };
@@ -717,8 +703,7 @@ mod tests {
         assert_eq!(parse_stall_s(Some("-1")), 20);
     }
 
-    /// The stacks at the first report by default, at the second when the
-    /// switch is off (vodka 968eb93, issue #122; 2026-12-10).
+    /// The stacks at the first report by default, at the second when the switch is off.
     #[test]
     fn the_stacks_come_at_the_first_report_unless_switched_off() {
         assert_eq!(stacks_report(None), 1);

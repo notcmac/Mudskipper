@@ -35,14 +35,13 @@ mod haptics;
 mod taps;
 mod playstation;
 mod ps5_trigger;
-// The wheel as a scope's zoom (MiniXS c3edca5, LarpCity PR #3931; 2026-12-10).
+// The wheel as a scope's zoom.
 mod scopezoom;
 mod script;
 // The stand-in pad's scripted presses, `CMAC_KEYS` (2026-12-22, from Mudskipper's `MUD_KEYS`).
 mod keys;
 mod sdl;
 mod stats;
-// The switches of the input fixes from vodka 0.9.0 (2026-12-22).
 mod switches;
 // 2026-12-18: physical stick controls are shared with the live F1 settings.
 pub(crate) mod sticks;
@@ -279,7 +278,6 @@ impl PadState {
 pub enum LastInput {
     /// A key, a mouse button or a mouse movement.
     KeyboardMouse,
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
     /// A host pad read through XInput or an unclassified SDL pad.
     Pad,
     /// A DualSense or DualShock 4 read over native HID.
@@ -362,11 +360,6 @@ impl PadActivity {
     }
 }
 
-/// Whether the keyboard and mouse drive the pad: always with keyboard and mouse controls; in
-/// pad controls only until a pad was used (the legacy keyboard stand-in); in auto while no pad
-/// pressed anything for 300 ms, or always with mixed input (`CMAC_MIXED_INPUT`, no mode flip:
-/// pad, keyboard and mouse at once, ported from larp-more-better v0.8.1 (GPL-3.0)
-/// `mixed_maps_keys`; lane inputa, 2026-12-22).
 fn mixed_maps_keys(mode: mouse::ControlsMode, mixed: bool, pad_recent: bool, ever_used: bool) -> bool {
     match mode {
         mouse::ControlsMode::Auto => mixed || !pad_recent,
@@ -394,8 +387,7 @@ fn maps_keys() -> bool {
 /// user's feel check): with `CMAC_CONTROLS=auto` a pad press no longer takes the keyboard's
 /// mapping away for 300 ms, so a held pad stick, the keys and the mouse all count at once, and a
 /// held key that is not a move key (push to talk) no longer flips the prompts back to the keyboard
-/// while the pad is used. Ported from larp-more-better v0.8.1 (GPL-3.0) `LARP_MIXED_INPUT` (its
-/// #66); lane inputa, 2026-12-22.
+/// while the pad is used.
 static MIXED_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Whether mixed input is on ([`MIXED_INPUT`]: 0 not read yet, 1 off, 2 on).
@@ -475,7 +467,6 @@ fn tell_mix(mapped: bool) {
 #[test]
 fn mixed_input_keeps_the_keyboard_mapped_in_auto_and_changes_nothing_else() {
     use mouse::ControlsMode::{Auto, Mnk, Pad};
-    // From larp-more-better v0.8.1's `mixed_input_env_deadzone_and_auto_switching_contract`.
     assert!(mixed_maps_keys(Mnk, true, true, true));
     assert!(mixed_maps_keys(Auto, true, true, true));
     assert!(mixed_maps_keys(Auto, true, false, false));
@@ -637,8 +628,7 @@ trait Source: Send {
 }
 
 /// Sets the host's motor speeds for a slot: `(slot, low, high, left_trigger,
-/// right_trigger)`. (The trigger motors' too since MiniXS, Androtim/MiniXS,
-/// GPL-3.0-or-later, c3edca5, its #587, from CaullenOmdahl/Boxon #222; 2026-12-10.)
+/// right_trigger)`.
 type Rumbler = Box<dyn FnMut(usize, u16, u16, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
@@ -1256,10 +1246,8 @@ pub struct Hub {
     source: Mutex<Box<dyn Source>>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
-    /// The motor levels `(low, high, left_trigger, right_trigger)` the title
-    /// asked for last on each pad and the rumble thread has not set yet, all
-    /// four at once. (Four levels since MiniXS c3edca5, 2026-12-10; it was an
-    /// atomic of the two with a set bit.)
+    /// The motor levels `(low, high, left_trigger, right_trigger)` the title asked for
+    /// last on each pad and the rumble thread has not set yet, all four at once.
     pending_rumble: Mutex<[Option<(u16, u16, u16, u16)>; PADS]>,
     state: Mutex<State>,
     /// A device callback returned.
@@ -1339,9 +1327,8 @@ impl Hub {
         hub
     }
 
-    /// Sets on the host the motor levels the title asked for since the last
-    /// time, the newest per pad (all four motors at once: MiniXS c3edca5,
-    /// 2026-12-10).
+    /// Sets on the host the motor levels the title asked for since the last time, the
+    /// newest per pad.
     fn rumble(&self) {
         let pending = std::mem::take(&mut *lock(&self.pending_rumble));
         for (slot, speeds) in pending.into_iter().enumerate() {
@@ -1413,9 +1400,8 @@ impl Hub {
             // Shape gameplay before the keyboard and mouse are merged.
             sticks::apply(&mut pads, scripted, crate::mousehook::pad_gameplay);
         }
-        // Reflex 2 Frame Warp (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later;
-        // 2026-12-19): no warp while the menu or the pipelines hold the input; the
-        // seat and the shaped right stick, for its aim prediction.
+        // Reflex 2 Frame Warp: no warp while the menu or the pipelines hold the input;
+        // the seat and the shaped right stick, for its aim prediction.
         cmac_gpu::framewarp::set_menu_locked(blocked);
         if cmac_gpu::framewarp::active() {
             cmac_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
@@ -1479,8 +1465,8 @@ impl State {
             keys.clear();
         }
         // With mixed input, the keys count as used only for a move key held or a bound key's fresh
-        // press while no pad is pressed (larp-more-better v0.8.1's `triggers_kbm_switch`), so a held
-        // push-to-talk key does not flip the prompts back while the pad is used.
+        // press while no pad is pressed, so a held push-to-talk key does not flip the prompts back
+        // while the pad is used.
         let keys_used = if mixed_input_enabled() && !keys.is_empty() {
             let pad_now = pads.iter().flatten().any(PadState::pressed);
             !pad_now && keys.iter().any(|k| mouse::triggers_kbm_switch(k.virtual_key, !self.prev_vks.contains(&k.virtual_key)))
@@ -1515,7 +1501,7 @@ impl State {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         // The keys as the title gets them (none while the menu is open), against those it was given
-        // last: a new one takes the open map back from the mouse (vodka v0.9.0, a2442c8; 2026-12-22).
+        // last: a new one takes the open map back from the mouse.
         if switches::map_key_takeback() {
             let previous = match self.slots[KEYBOARD].history.back().map(|r| &r.value) {
                 Some(Value::Keys(keys)) => keys.as_slice(),
@@ -2056,11 +2042,10 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// The title sends trigger levels in slot 0x50. XInput has no trigger motors;
-// SDL drives them (`SDL_RumbleGamepadTriggers`) on pads that have them, with
-// `CMAC_IMPULSE_TRIGGERS` on (`sdl::impulse_triggers`; MiniXS c3edca5,
-// 2026-12-10: they were dropped), and PlayStation pads take the levels as
-// adaptive-trigger levels (`playstation::set_levels`).
+// The title sends trigger levels in slot 0x50. XInput has no trigger motors; SDL drives
+// them (`SDL_RumbleGamepadTriggers`) on pads that have them, with `CMAC_IMPULSE_TRIGGERS`
+// on, and PlayStation pads take the levels as adaptive-trigger levels
+// (`playstation::set_levels`).
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -2082,7 +2067,6 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // this from its input update; the host's call can block, and under the
     // source's lock it held up the readings as well.
     let asked = Instant::now();
-    // (With the trigger motors' levels: MiniXS c3edca5, 2026-12-10.)
     lock(&device.hub().pending_rumble)[device.index] =
         Some((speed(low), speed(high), speed(left_trigger), speed(right_trigger)));
     stats::rumble(asked.elapsed());
@@ -2496,8 +2480,6 @@ mod host {
 /// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
 /// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
 /// ends the hold within a second. Without the switch no page is mapped and nothing changes.
-///
-/// Ported from Darner / Zettrox's `cgbj-controller-hold.patch` (Z-ROX), GPL-3.0.
 mod menu_share {
     use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
     use std::sync::atomic::{AtomicU32, Ordering};

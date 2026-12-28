@@ -2,17 +2,14 @@
 //! repeatedly request the same compressed blocks, even when the file data is
 //! already in the OS cache. BCPack uses the separate persistent store.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) bc10254, v0.6.2 ("Smoother camera zoom": "the game now
-//! reuses recently decoded textures"; vodka measured the slowest frame of each zoom falling from a median of
-//! 62.8 ms to 45.1 ms), ported 2026-12-12 as it is. Plain zlib requests of 4 KiB to 4 MiB (no BCPack) are
-//! served from decoded bytes kept in RAM: a file's by its open (a new open has a new generation) and the
-//! range read, a memory source's by the hash of its bytes, so a source overwritten between reads is never
-//! answered from the old bytes. The budget follows the installed RAM (768 MiB at 48 GiB or more, 512 MiB at
-//! 24 GiB or more, 192 MiB at 15 GiB or more, none below); `CMAC_INFLATE_CACHE_MB=<n>` sets it (at most
-//! 2048), `0` turns the cache off. `CMAC_INFLATE_STATS=1` logs the hits every 1,024 requests.
+//! Plain zlib requests of 4 KiB to 4 MiB (no BCPack) are served from decoded bytes kept in RAM: a file's by
+//! its open (a new open has a new generation) and the range read, a memory source's by the hash of its
+//! bytes, so a source overwritten between reads is never answered from the old bytes. The budget follows the
+//! installed RAM (768 MiB at 48 GiB or more, 512 MiB at 24 GiB or more, 192 MiB at 15 GiB or more, none
+//! below); `CMAC_INFLATE_CACHE_MB=<n>` sets it (at most 2048), `0` turns the cache off.
+//! `CMAC_INFLATE_STATS=1` logs the hits every 1,024 requests.
 //!
-//! Since 2026-12-22 the buffers the cache evicts are decoded into again ([`Spares`]; vodka v0.9.0,
-//! skuza-oss/vodka, GPL-3.0-or-later, eaee8e6 and 105418f, `crates/larp-hle/src/modules/dstorage/inflate_cache.rs`).
+//! Since 2026-12-22 the buffers the cache evicts are decoded into again.
 use super::{HRESULT, MEMORY_SOURCE, Request, ZLIB};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -50,9 +47,8 @@ impl Shard {
 
     // Second chance for frequently zoomed assets. A scan of unrelated world
     // data should evict cold entries first. One order entry per live key.
-    /// The entries evicted are handed back, for the caller to free after the
-    /// shard's lock is gone (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-    /// d494eb0, #2826: decoded data evicted outside locks).
+    /// The entries evicted are handed back, for the caller to free after the shard's lock
+    /// is gone.
     #[must_use]
     fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) -> Vec<Arc<Vec<u8>>> {
         let mut evicted = Vec::new();
@@ -88,17 +84,16 @@ impl Shard {
 const SPARE_BYTES: usize = MIB;
 const SPARE_COUNT: usize = 64;
 
-/// Buffers the cache evicted, for this worker's next outputs. A full cache
-/// evicts about what it takes in, so the outputs then come from memory that is
-/// already resident instead of faulting in a fresh allocation page by page
-/// (vodka v0.9.0, eaee8e6; `CMAC_DSTORAGE_SPARES`, on unless `0`).
+/// Buffers the cache evicted, for this worker's next outputs. A full cache evicts about
+/// what it takes in, so the outputs then come from memory that is already resident
+/// instead of faulting in a fresh allocation page by page.
 struct Spares {
     idle: Vec<Vec<u8>>,
     bytes: usize,
 }
 
-/// Times the decoded blocks were given back under pressure. Buffers that
-/// were in use before the last one are freed, not kept (vodka v0.9.0, 105418f).
+/// Times the decoded blocks were given back under pressure. Buffers that were in use
+/// before the last one are freed, not kept.
 static RELEASES: AtomicU64 = AtomicU64::new(0);
 
 /// Every worker's buffers, so that pressure also reaches those of a worker
@@ -229,9 +224,8 @@ fn budget() -> usize {
 
 static CACHE: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
 
-/// Gives back the decoded blocks kept here, under memory pressure (copies in
-/// flight own their own references). Each shard is dropped outside its
-/// lock. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), d494eb0 (#2826).
+/// Gives back the decoded blocks kept here, under memory pressure (copies in flight own
+/// their own references). Each shard is dropped outside its lock.
 #[cold]
 pub(super) fn release_decoded() {
     RELEASES.fetch_add(1, Relaxed);
@@ -251,11 +245,10 @@ pub(super) fn release_decoded() {
     }
 }
 
-/// Room for a decode's output of the request's destination size, empty
-/// ([`inflate_fresh`] fills it); when the
-/// allocation fails, the decoded blocks kept here are given back and it is
-/// tried once more, else the request fails with `E_OUTOFMEMORY` instead of
-/// aborting the process (vodka 0.8.1, d494eb0, #2826).
+/// Room for a decode's output of the request's destination size, empty ([`inflate_fresh`]
+/// fills it); when the allocation fails, the decoded blocks kept here are given back and
+/// it is tried once more, else the request fails with `E_OUTOFMEMORY` instead of aborting
+/// the process.
 fn allocate_output(
     request: &Request,
     mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), std::collections::TryReserveError>,
@@ -270,13 +263,12 @@ fn allocate_output(
     Ok(data)
 }
 
-/// Inflates `source` into the empty `data`, which has room for `size` bytes,
-/// and leaves `data` as long as what was decoded. The memory is not zeroed
-/// first: libdeflate writes it, and only what it says it wrote and checked is
-/// taken over (vodka v0.9.0, eaee8e6's `inflate_uninit`). A stream it refuses,
-/// or one zlib-rs is asked for, is decoded as before into zeroed memory by
-/// [`super::inflate_or_partial`], which has the last word on it; `data` is
-/// then `size` long, with the count of its bytes that were decoded.
+/// Inflates `source` into the empty `data`, which has room for `size` bytes, and leaves
+/// `data` as long as what was decoded. The memory is not zeroed first: libdeflate writes
+/// it, and only what it says it wrote and checked is taken over. A stream it refuses, or
+/// one zlib-rs is asked for, is decoded as before into zeroed memory by
+/// [`super::inflate_or_partial`], which has the last word on it; `data` is then `size`
+/// long, with the count of its bytes that were decoded.
 fn inflate_fresh(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), (HRESULT, usize)> {
     debug_assert!(data.is_empty() && data.capacity() >= size);
     if super::policy().reuse && super::use_libdeflate() {
@@ -406,11 +398,8 @@ fn count(hit: bool, size: usize, memory: bool) {
 /// path and object address. Memory sources can be overwritten between reads.
 /// `None`: not a request the cache serves (decoded as before).
 ///
-/// A failure comes with the bytes that were decoded before it, for the
-/// caller to leave in the destination; it is not remembered. (From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by kstaff123, vodka
-/// issue #827: the title faulted on a destination left unwritten;
-/// 2026-12-12, round 8.)
+/// A failure comes with the bytes that were decoded before it, for the caller to leave in
+/// the destination; it is not remembered.
 pub(super) fn serve(request: &Request) -> Option<Result<Arc<Vec<u8>>, (HRESULT, Vec<u8>)>> {
     serve_with_limit(request, super::reclaim::limit(budget()))
 }
@@ -450,10 +439,8 @@ fn serve_with_limit(
         return Some(Ok(data));
     }
     ANSWER.set(Answer::Decoded);
-    // The persistent store next (a file source of 16 KiB or more): a hit is
-    // the stored decode, kept here as well, with no read of the archive and
-    // no inflate (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487:
-    // the RAM cache is probed before the persistent store).
+    // The persistent store next (a file source of 16 KiB or more): a hit is the stored
+    // decode, kept here as well, with no read of the archive and no inflate.
     let wanted = if memory { None } else { super::store::wanted(request, super::file_id(request)) };
     if let Some(stored) = wanted.as_ref().and_then(|w| w.get()) {
         let bytes = stored.bytes();
@@ -473,12 +460,10 @@ fn serve_with_limit(
             Some(data) => data,
             None => allocate_output(request, Vec::try_reserve_exact, release_decoded).map_err(|hr| (hr, Vec::new()))?,
         };
-        // (vodka PR #856: a failure keeps what was decoded, for the
-        // destination; 2026-12-12, round 8.)
         if let Err((hr, n)) = inflate_fresh(&compressed, &mut data, size as usize) {
-            // (2026-12-22, from vodka 8824de0: a file's record that does not decode is read again,
-            // past the Windows file cache, and decoded again before the request fails. A retry
-            // that fails leaves `data` as the first decode left it.)
+            // (2026-12-22: a file's record that does not decode is read again, past the Windows
+            // file cache, and decoded again before the request fails. A retry that fails leaves
+            // `data` as the first decode left it.)
             match recover(request, &compressed, &mut data) {
                 Ok(recovered) => data.truncate(recovered),
                 Err(why) => {
@@ -501,11 +486,8 @@ fn serve_with_limit(
 }
 
 // The archive retry: a plain zlib record of a file that did not decode is read again and decoded
-// again before its request fails. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8824de0, adapted
-// there from @faisalkindi (recompdev/tequila#8, ceca52de, GPL-3.0-or-later), with `retry_archive`
-// as vodka 2c10381 has it, cut down to this tree (a trailer cut short is `inflate_cut_short`'s
-// here); ported 2026-12-22. Before, the first bad read was final: the title got `INVALID_DATA`
-// and went on without the texture, model or sound.
+// again before its request fails. Before, the first bad read was final: the title got
+// `INVALID_DATA` and went on without the texture, model or sound.
 
 /// The largest record, packed or decoded, the archive retry reads and decodes again.
 const MAX_RECORD_BYTES: usize = 4 * MIB;
@@ -721,8 +703,6 @@ mod tests {
         assert!(serve_with_limit(&req, MIB).is_none());
     }
 
-    // vodka PR #856's tests (2b7b4d6, kstaff123, vodka issue #827;
-    // 2026-12-12, round 8).
     fn memory_request(source: &[u8], destination_size: u32) -> Request {
         Request {
             options: ZLIB | MEMORY_SOURCE,
@@ -776,7 +756,7 @@ mod tests {
         assert!(decoded == data);
     }
 
-    /// vodka 0.8.1 (d494eb0, #2826): one release and one retry, then OOM.
+    /// Another port: one release and one retry, then OOM.
     #[test]
     fn allocation_releases_once_and_retries_once_or_returns_oom() {
         let source = [0u8; 4];
@@ -811,8 +791,6 @@ mod tests {
         assert_eq!(Arc::strong_count(&evicted[0]), 1);
     }
 
-    // The spare buffers' tests: from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) eaee8e6 and
-    // 105418f, cut down to this tree's shape of the cache (2026-12-22).
 
     #[test]
     fn spare_buffers_fit_closely_and_stay_within_one_workers_bound() {
@@ -1010,8 +988,8 @@ mod tests {
         assert_ne!(original, key(2));
     }
 
-    // The archive retry's tests. The two reads' own: from vodka (skuza-oss/vodka, GPL-3.0-or-later)
-    // 8824de0; the others are written for this tree's shape of it (2026-12-22).
+    // The archive retry's tests. The two reads' own:; the others are written for this tree's shape
+    // of it.
     #[test]
     fn aligned_retry_requires_the_record_but_not_sector_padding_at_eof() {
         let path = std::env::temp_dir().join(format!("cmac-aligned-{}.rpf", std::process::id()));

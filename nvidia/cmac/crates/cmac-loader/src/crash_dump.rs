@@ -1,7 +1,3 @@
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6188 (ExzoTikStyle, with vanya890; after
-// #1832 by smacket-dev; 83dd1af61), whole: a crash nobody handles writes a memory dump beside
-// the crash log (`CMAC_CRASH_DUMP`, `small` by default as upstream; the newest 3 kept)
-// (2026-12-12).
 //! A memory dump of the process when an exception nobody handles is about
 //! to end it, next to the crash log, so a crash can be studied in a
 //! debugger (WinDbg, Visual Studio) and not from its registers alone.

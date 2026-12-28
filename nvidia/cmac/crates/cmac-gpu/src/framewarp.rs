@@ -10,28 +10,20 @@
 //!   `chasmlol/reflex2-framewarp-reshade`.
 //! - The camera tuning controls, mirrored margins and field experiment adapt
 //!   `tomk134/vodka-fw` v0.7.0-fw4 (`02792df`, GPL-3.0-or-later).
-//! - The stick velocity predictor (`cam_rate`, `stick_mean`), the mouse
-//!   slow-pan smoother (`mouse_rate`, exact/rate blend), warp timing
-//!   normalization (`span`), `slow_fade`, the eased calibrator weight and the
-//!   enabled-mode defaults are adapted from `tomk134/vodka-fw` Build 21
-//!   (commit `0ede3b2`, `patches/vodka-v0.7.3-framewarp.patch`,
-//!   GPL-3.0-or-later) by tomk134 (`tomgks#1371` on Fluxer). Vodka keeps its
-//!   own analytic field, fence-leased margin and tag-failure policy, and
-//!   clears every predictor state on resets and missed presents.
+//! - The stick velocity predictor (`cam_rate`, `stick_mean`), the mouse slow-pan smoother
+//!   (`mouse_rate`, exact/rate blend), warp timing normalization (`span`), `slow_fade`,
+//!   the eased calibrator weight and the enabled-mode defaults are adapted from
+//!   `tomk134/vodka-fw` Build 21 (commit `0ede3b2`,
+//!   `patches/vodka-v0.7.3-framewarp.patch`, GPL-3.0-or-later) by tomk134 (`tomgks#1371`
+//!   on Fluxer). Another port keeps its own analytic field, fence-leased margin and
+//!   tag-failure policy, and clears every predictor state on resets and missed presents.
 //!
-//! Ported to cmac from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/framewarp.rs`, on 2026-12-19, with the same default
-//! (off), the same reach (1.9 degrees) and the same requirements (an NVIDIA
-//! RTX card and `nvngx_latewarp.dll`, which the launcher's add-on
-//! `dlss-latewarp` puts in the DLSS folder). Ported: the direct path, which
-//! warps the HUD-less picture at the present before the HUD is drawn over it.
-//! Its warp under DLSS frame generation (vodka's `dlssfg::streamline_frame`
-//! path and the distortion field, [`field`]) followed on 2026-12-20, adapted:
-//! here the warp and the field are recorded on the host's present list, and
-//! Streamline's tags (`crate::slfg`) carry the field. Under FSR or XeSS frame
-//! generation the warp pauses and says so (`WarpState::BlockedByFg`).
-//! LARP More Better's own warp (v0.8.1, GPL-3.0-or-later), the camera's step by depth in first
-//! person and a turn without NVIDIA's file, is in [`native`]; 2026-12-22.
+//! Ported: the direct path, which warps the HUD-less picture at the present before the HUD is
+//! drawn over it. Its warp under DLSS frame generation followed on 2026-12-20, adapted: here
+//! the warp and the field are recorded on the host's present list, and Streamline's tags
+//! (`crate::slfg`) carry the field. Under FSR or XeSS frame generation the warp pauses and
+//! says so (`WarpState::BlockedByFg`). Own warp, the camera's step by depth in first person
+//! and a turn without NVIDIA's file, is in [`native`]; 2026-12-22.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -125,9 +117,9 @@ fn switch(value: Option<&str>, default: bool) -> bool {
     }
 }
 
-/// Tunables (initialized once from `CMAC_FRAME_WARP_*`, live-updatable).
-/// On unless `CMAC_FRAME_WARP_WITH_FG` disables it: with DLSS-G running and this
-/// off, no warp is ever recorded (vodka 0.8.1's `LARP_FRAME_WARP_WITH_FG`).
+/// Tunables (initialized once from `CMAC_FRAME_WARP_*`, live-updatable). On unless
+/// `CMAC_FRAME_WARP_WITH_FG` disables it: with DLSS-G running and this off, no warp is
+/// ever recorded.
 static WITH_FG: AtomicBool = AtomicBool::new(true);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
 const DEFAULT_REACH_DEG: f32 = 1.9;
@@ -186,7 +178,7 @@ pub(crate) enum WarpState {
     /// Mouse input is in use and its scale is not yet known.
     CalibratingMouse = 7,
     /// No plane was laid over the picture, so the HUD is part of it: the warp is skipped and the
-    /// HUD stays still. From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345, 2026-12-22.
+    /// HUD stays still.
     NoUiPlane = 8,
 }
 
@@ -236,8 +228,7 @@ pub(crate) fn clear_field_refused() {
 /// The direct warp's inputs, already taken by the presenter, or none where no plane is laid
 /// over the picture: the HUD is then part of the picture and a warp would shift it. Says so
 /// only when a warp was really skipped, and takes the remark back when the plane returns
-/// before a new camera does (a menu). From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345
-/// (its #4887 by @R0hl1k, after lixonik's guards in its #2808); ported 2026-12-22.
+/// before a new camera does (a menu).
 pub(crate) fn direct_inputs<T>(has_ui_plane: bool, inputs: Option<T>) -> Option<T> {
     if !has_ui_plane {
         if inputs.is_some() {
@@ -271,7 +262,7 @@ fn ngx_blocker() -> Option<WarpState> {
     backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed))
 }
 
-/// Why no warp can run: NVIDIA's cannot, and More Better's does not stand in for it.
+/// Why no warp can run: NVIDIA's cannot, and another port's does not stand in for it.
 fn blocker() -> Option<WarpState> {
     if native::stands_in() { None } else { ngx_blocker() }
 }
@@ -399,10 +390,9 @@ pub(crate) fn with_fg_active() -> bool {
     active() && WITH_FG.load(Ordering::Relaxed)
 }
 
-/// Where a warp runs: straight to the window, or under DLSS frame generation
-/// with or without the distortion field. The field describes a rotation
-/// around the eye; a translated view needs depth-dependent disocclusion
-/// handling and cannot use it. (Vodka 0.8.1.)
+/// Where a warp runs: straight to the window, or under DLSS frame generation with or
+/// without the distortion field. The field describes a rotation around the eye; a
+/// translated view needs depth-dependent disocclusion handling and cannot use it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WarpPath {
     Direct,
@@ -412,7 +402,7 @@ pub(crate) enum WarpPath {
 
 impl WarpPath {
     pub(crate) fn for_generation(has_ui_plane: bool, field: bool, refused: bool) -> Option<Self> {
-        // Without a plane over the picture the HUD is in it: no warp (vodka d266345, 2026-12-22).
+        // Without a plane over the picture the HUD is in it: no warp.
         if !has_ui_plane {
             return None;
         }
@@ -1451,7 +1441,7 @@ fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
 // 3. NVIDIA Reflex 2 (`nvngx_latewarp.dll`) Discovery & Direct NGX Backend
 // ============================================================================
 
-/// Searches standard VODKA and NVIDIA NGX folders for `nvngx_latewarp.dll`.
+/// Searches standard another port and NVIDIA NGX folders for `nvngx_latewarp.dll`.
 pub fn latewarp_dll_path() -> Option<PathBuf> {
     latewarp_dll().map(Path::to_path_buf)
 }
@@ -1789,7 +1779,7 @@ impl<F: PartialEq> Gate<F> {
 }
 
 struct Ticket {
-    // Read by `bind_private` (vodka's own-list DLSS-G path; here every warp is on the host's list).
+    // Read by `bind_private`.
     #[allow(dead_code)]
     serial: u64,
     _heap: ID3D12QueryHeap,
@@ -1870,9 +1860,8 @@ impl GpuTimer {
             serial,
             generation,
             publish: false,
-            // Every path is recorded on the host's present list here (vodka
-            // records its DLSS-G warp on a list of its own, `Gate::Reserved`
-            // until `bind_private`): the host's flight numbers prove it ran.
+            // Every path is recorded on the host's present list here: the host's flight
+            // numbers prove it ran.
             gate: Gate::Direct { before: crate::host::started() },
         });
         Some(ticket)
@@ -1946,7 +1935,7 @@ pub(crate) struct WarpWork {
 }
 
 impl WarpWork {
-    // Vodka's own-list DLSS-G path; here every warp is on the host's list (eserve).
+    // Own-list DLSS-G path; here every warp is on the host's list (eserve).
     #[allow(dead_code)]
     pub(crate) fn bind_private(&self, fence: &ID3D12Fence, sent: u64, ran: bool) {
         let Some(ticket) = &self.ticket else { return };
@@ -1972,7 +1961,7 @@ fn with_timer(f: impl FnOnce(&mut GpuTimer)) {
     }
 }
 
-// Vodka's own-list DLSS-G path; here every warp is on the host's list (eserve).
+// Own-list DLSS-G path; here every warp is on the host's list (eserve).
 #[allow(dead_code)]
 pub(crate) fn finish_private(fence: &ID3D12Fence, finished: u64) {
     with_timer(|timer| {
@@ -2129,8 +2118,8 @@ pub(crate) fn before_resize() {
     if let Some(engine) = ENGINE.get() && let Ok(mut eng) = engine.lock() {
         eng.before_resize();
     }
-    // Vodka does these at the same point, in `dlssfg`: no timing or view of
-    // the old size is kept.
+    // Another port does these at the same point, in `dlssfg`: no timing or view of the
+    // old size is kept.
     discard_timing();
     clear_view();
     clear_field_refused();
@@ -2250,8 +2239,8 @@ pub(crate) fn record_warp(
     }
 
     let still = turn_deg < 0.02;
-    // More Better's own warp ([`native`], 2026-12-22): the step by depth in first person, and the
-    // turn where NVIDIA's cannot. None under frame generation: that path stays as it was.
+    // Own warp ([`native`], 2026-12-22): the step by depth in first person, and the turn where
+    // NVIDIA's cannot. None under frame generation: that path stays as it was.
     let own = native::plan(
         native::asked(),
         path,
@@ -2646,7 +2635,7 @@ mod tests {
         assert!(ready_after_warp.status().contains("ready"));
         let warped = OverlayStats { state: WarpState::Active, ..ready_after_warp };
         assert!(warped.status().contains("120 us GPU"));
-        // Vodka's F10 status row is 74 columns wide; kept as the limit for F1.
+        // F10 status row is 74 columns wide; kept as the limit for F1.
         let widest = OverlayStats { gpu_us: 50_000, age_ms: 100.0, warp_deg: 15.0, ..warped };
         for s in (0..9).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
             assert!(s.status().chars().count() <= 74, "{}", s.status());
@@ -2658,7 +2647,6 @@ mod tests {
         }
     }
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345; 2026-12-22.
     #[test]
     fn direct_warp_reports_only_a_missing_plane_that_blocked_inputs() {
         // Keep the process-wide mode and telemetry private to this test. (The name has no

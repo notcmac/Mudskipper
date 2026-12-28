@@ -31,10 +31,8 @@ const MIN_DRIVER: u32 = 61088;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Card {
     Legacy,
-    // (RTX 40, told from the older cards since 2026-12-22: it generates one
-    // frame natively, [`Evidence::conflict`]. From vodka v0.9.0
-    // (skuza-oss/vodka, GPL-3.0-or-later) 15449c1, `dlss/nr/runtime.rs`,
-    // there after @HombaGay420, vodka #3790.)
+    // (RTX 40, told from the older cards since 2026-12-22: it generates one frame
+    // natively, [`Evidence::conflict`].)
     Ada,
     Blackwell,
 }
@@ -86,8 +84,6 @@ fn workstation_card(model: &[&str]) -> Option<Card> {
             "BLACKWELL",
             tail @ ..,
         ]
-        // (The 48 and 72 GB cards say so in their name: vodka 9bb1350, there
-        // after @ripsnortntear, vodka #3200; 2026-12-22.)
         | ["PRO", "5000", "48GB" | "72GB", "BLACKWELL", tail @ ..]
             if matches!(tail, [] | ["GENERATION"]) =>
         {
@@ -119,8 +115,8 @@ fn card(vendor: Vendor, wine: bool, name: &str) -> Option<Card> {
         .or_else(|| model.strip_suffix('D'))
         .unwrap_or(model);
     match digits.as_bytes() {
-        // Preserve eligibility for unusual names, but grant the native 2x
-        // exception only to recognizable GeForce models (vodka #3824).
+        // Preserve eligibility for unusual names, but grant the native 2x exception only
+        // to recognizable GeForce models.
         [b'4', b'0', b'5'..=b'9', b'0']
             if geforce == 0
                 && matches!(
@@ -185,11 +181,8 @@ fn local(path: &Path) -> bool {
     matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
 }
 
-// Keep the checked path pinned against rename for delayed NGX loads.
-// Only directory handles share writes. The model stays read-only.
-// (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 92f2070, after @rdj415,
-// vodka #4710; 2026-12-22: with every parent folder held read-only, a
-// settings file beside the model could not be replaced while DLSS 5 ran.)
+// Keep the checked path pinned against rename for delayed NGX loads. Only directory
+// handles share writes. The model stays read-only.
 struct LocalCopy {
     _parents: Vec<File>,
     model: File,
@@ -362,9 +355,9 @@ struct Compatibility {
 }
 
 fn compatibility(program: &Path) -> Result<Compatibility, &'static str> {
-    // NGX search overrides never select an unsigned runtime.
-    // The launcher's component folder (`CMAC_NR_COMPAT_PATH`, 2026-12-19), else
-    // `dlss-nr-compat` beside the engine as in vodka.
+    // NGX search overrides never select an unsigned runtime. The launcher's component
+    // folder (`CMAC_NR_COMPAT_PATH`, 2026-12-19), else `dlss-nr-compat` beside the
+    // engine.
     let dir = std::env::var_os("CMAC_NR_COMPAT_PATH")
         .and_then(|v| cmac_core::config::env_path_value(&v))
         .unwrap_or_else(|| program.join("dlss-nr-compat"));
@@ -379,10 +372,9 @@ fn compatibility(program: &Path) -> Result<Compatibility, &'static str> {
     Ok(Compatibility { copy, path })
 }
 
-// The driver's version is `crate::dlss::driver_version` (shared with Ray
-// Reconstruction's preset since vodka 07f9db8). The minimum follows the
-// Windows driver gate in OptiScaler-NR-PreSR-MFG #60. Forcing direct mode
-// on drivers without Feature 18 support can hang the GPU.
+// The driver's version is `crate::dlss::driver_version`. The minimum follows the Windows
+// driver gate in OptiScaler-NR-PreSR-MFG #60. Forcing direct mode on drivers without
+// Feature 18 support can hang the GPU.
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Capabilities {
@@ -407,10 +399,9 @@ impl Capabilities {
 enum Route {
     SignedNgx,
     OpenNrDirect,
-    /// NVIDIA's own signed model, loaded by us on an RTX 50 card whose NGX
-    /// core says nothing about feature 18. From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) ac7cda8, after @mfolofy (vodka #3219); 2026-12-22.
-    /// Before it such a card was refused: "NGX did not offer DLSS 5".
+    /// NVIDIA's own signed model, loaded by us on an RTX 50 card whose NGX core says
+    /// nothing about feature 18. Before it such a card was refused: "NGX did not offer
+    /// DLSS 5".
     SignedDirect,
 }
 
@@ -533,16 +524,15 @@ impl Evidence {
         )
     }
 
-    /// Whether openNR must pause: with the MFG Unlocker loaded, while DLSS
-    /// makes frames only the unlocker lets this card make (the two together
-    /// can hang the GPU, vodka #2435 and #3756). `generated`: how many it
-    /// makes, or is about to, to each of the title's.
+    /// Whether openNR must pause: with the MFG Unlocker loaded, while DLSS makes frames
+    /// only the unlocker lets this card make. `generated`: how many it makes, or is about
+    /// to, to each of the title's.
     fn conflict(&self, allow: bool, resident: bool, generated: impl FnOnce() -> u32) -> bool {
         if self.route != Route::OpenNrDirect || allow || !resident {
             return false;
         }
-        // An RTX 40 generates one frame natively even with the unlocker
-        // loaded (vodka #3790). Only higher counts need it.
+        // An RTX 40 generates one frame natively even with the unlocker loaded. Only
+        // higher counts need it.
         match self.card {
             Card::Legacy => generated() > 0,
             Card::Ada => generated() > 1,
@@ -617,7 +607,7 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
         return Err(UPDATE);
     }
     let caps = Parameters::new(ngx)?.probe();
-    // What NGX said, so a refusal can be read from the log (vodka ac7cda8).
+    // What NGX said, so a refusal can be read from the log.
     tracing::info!(
         ?card,
         ?driver,
@@ -682,8 +672,6 @@ pub(super) struct Calls {
 // retirement path with a drop recorder in place of the loaded module.
 pub(super) enum Backend<Owner = direct::Session> {
     SignedNgx(Calls),
-    // (Was `OpenNrDirect`: since vodka ac7cda8 it also holds NVIDIA's signed
-    // model loaded directly, 2026-12-22.)
     Direct(Calls, Owner),
 }
 
@@ -917,7 +905,6 @@ mod tests {
         assert_eq!(check_component(0x20, false, false), Ok(()));
     }
 
-    // The next four are vodka's, 15449c1.
     #[test]
     fn dlss_count_covers_both_sides_of_a_presenter_switch() {
         use crate::dlssfg::Generator::{Dlss, Fsr};
@@ -1219,10 +1206,9 @@ mod tests {
                 for caps in [Capabilities::default(), unsupported, init_error] {
                     let fallback = select(adapter, signed, Some(61088), caps);
                     match (expected, signed) {
-                        // Blackwell runs only the vendor-signed model: through
-                        // NGX when offered, directly only when NGX is silent,
-                        // never when NGX reports the feature unavailable
-                        // (vodka ac7cda8, 2026-12-22).
+                        // Blackwell runs only the vendor-signed model: through NGX when
+                        // offered, directly only when NGX is silent, never when NGX
+                        // reports the feature unavailable.
                         (Card::Blackwell, true) if caps.silent() => {
                             assert_eq!(fallback, Ok(Route::SignedDirect), "{name}")
                         }
@@ -1239,7 +1225,6 @@ mod tests {
         }
     }
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) ac7cda8, 2026-12-22.
     #[test]
     fn signed_direct_requires_a_known_driver_and_complete_ngx_silence() {
         let choose = |driver, caps| select(Card::Blackwell, true, driver, caps);
@@ -1395,7 +1380,6 @@ mod tests {
         }
     }
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 92f2070, 2026-12-22.
     #[test]
     fn model_pins_reject_a_file_as_a_directory_at_open_and_recheck() {
         let exe = std::env::current_exe().unwrap();
@@ -1471,8 +1455,6 @@ mod tests {
     }
 }
 
-/// The card's maker by its PCI vendor id: all neural rendering needs of
-/// vodka's `vendor` module (2026-12-19).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Vendor {
     Nvidia,

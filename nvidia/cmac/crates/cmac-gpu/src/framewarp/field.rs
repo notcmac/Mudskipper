@@ -1,10 +1,8 @@
-//! DLSS-G bidirectional distortion field for a rotation about the camera center.
-//! Adapted from tomk134/vodka-fw, fw4 (02792df2492a711c77b4903384f251dcb30741f6).
-//! Ported to cmac from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/framewarp/field.rs`, on 2026-12-20. Here it is recorded on the
-//! host's present list and tagged by `crate::slfg` (vodka records it on its own list).
-//! With no translation, the two clip transforms give both mappings directly at
-//! any depth. There is no depth SRV, inverse search or per-frame descriptor edit.
+//! DLSS-G bidirectional distortion field for a rotation about the camera center. Adapted
+//! from tomk134/vodka-fw, fw4 (02792df2492a711c77b4903384f251dcb30741f6). Here it is
+//! recorded on the host's present list and tagged by `crate::slfg`. With no translation,
+//! the two clip transforms give both mappings directly at any depth. There is no depth
+//! SRV, inverse search or per-frame descriptor edit.
 
 use std::mem::ManuallyDrop;
 

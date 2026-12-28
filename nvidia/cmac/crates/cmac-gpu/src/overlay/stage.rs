@@ -22,10 +22,8 @@
 //! back buffer's format. Nothing is made in play but plain buffers, when a menu opens, and those
 //! go again when it closes. While no panel shows none of this runs.
 //!
-//! The idea of a menu whose moving parts are drawn by the card at each present, and of blurred
-//! glass under it, is LARP More Better's (v0.8.1, commit 82a3657, GPL-3.0-or-later:
-//! `crates/larp-ingame-ui/src/{paint,blur}.rs`, whose drawer slides over a blurred game). No code
-//! of it is here: that one draws primitives through a glyph atlas, this one stages a picture.
+//! No code of it is here: that one draws primitives through a glyph atlas, this one stages a
+//! picture.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};

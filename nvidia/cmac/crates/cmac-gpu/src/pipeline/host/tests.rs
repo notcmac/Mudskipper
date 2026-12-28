@@ -371,7 +371,7 @@ fn hoisted_user_data_takes_the_first_root_indices_in_stage_order() {
 }
 
 // 2026-12-21. The title's bias on its 16-bit depth counts 24-bit steps on the host, whichever of
-// the two subobjects comes first; on a 24-bit depth of its own it stays (larp-more-better v0.8.1).
+// the two subobjects comes first; on a 24-bit depth of its own it stays.
 #[test]
 fn a_16_bit_depth_bias_counts_24_bit_steps_in_either_stream_order() {
     assert_eq!([0, 2, -4, i32::MAX, i32::MIN].map(d16_bias), [0, 512, -1024, i32::MAX, i32::MIN]);

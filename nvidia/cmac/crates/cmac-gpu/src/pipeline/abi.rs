@@ -3,8 +3,7 @@
 //! the hooks a dispatch runs by it ([`pipeline_difference`], the self-tuning's). And the making of one self-tuning
 //! sibling ([`tuned_sibling`], the learning plan's §5 B2).
 //!
-//! `ABI_FIELDS` and `abi_difference` came here from `super::raw` on 2026-12-23 (from LARP More Better v0.8.1,
-//! commit 82a3657, GPL-3.0-or-later, `pipeline/dual.rs`), unchanged, with their tests.
+//! `ABI_FIELDS` and `abi_difference` came here from `super::raw` on 2026-12-23, unchanged, with their tests.
 //!
 //! [`pipeline_difference`] (review B §3.4): a sibling whose root signature, views, heap flag, rectangle stage or
 //! vertex slots differ is refused, and so is one whose Ray Reconstruction roles, hair resolve or Beer RR part
@@ -22,8 +21,6 @@ use super::{Shader, Translated};
 
 type AbiField = (&'static str, fn(&Translated, &Translated) -> bool);
 
-/// What the bindings of a stage follow from, of its translation's record and of what vodka 0.7.7's translator says
-/// beside it (`crate::vodka077::More`).
 const ABI_FIELDS: [AbiField; 13] = [
     ("stage", |a, b| a.host.stage == b.host.stage),
     ("user_data", |a, b| a.host.user_data == b.host.user_data),

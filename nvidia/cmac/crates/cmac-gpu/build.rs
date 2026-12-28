@@ -13,16 +13,13 @@ fn main() {
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.h");
     println!("cargo:rerun-if-changed=d3d12ma/shim.cpp");
     println!("cargo:rerun-if-changed=d3d12ma/seh_guard.c");
-    // The tests' virtual heaps (LarpCity #3700, 2026-12-12, round 8).
+    // The tests' virtual heaps.
     println!("cargo:rerun-if-changed=d3d12ma/test_shim.cpp");
     println!("cargo:rerun-if-changed=../cmac-hle/src/weather/varied/guard.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // `test_shim.cpp`: the helpers of `texheap`'s allocator tests, on virtual blocks (no device). From
-    // LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6 (2026-12-12, round 8), which compiles it only
-    // under a test-only feature of the crate; here it is always compiled, as an object of its own in
-    // the static library, which a linker takes only where a symbol of it is named: by the tests alone.
+    // `test_shim.cpp`: the helpers of `texheap`'s allocator tests, on virtual blocks (no device).
     cc::Build::new()
         .cpp(true)
         .std("c++17")
@@ -35,8 +32,7 @@ fn main() {
         .flag_if_supported("/EHsc")
         .compile("cmac_d3d12ma");
     // The guard around the driver's compiler (`src/pipeline/seh.rs`, `CMAC_COMPILER_SEH`): plain
-    // C, for MSVC's `__try`/`__except`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later)
-    // fdfe2bd, by Gabriel (2026-12-10).
+    // C, for MSVC's `__try`/`__except`.
     cc::Build::new().file("d3d12ma/seh_guard.c").warnings(false).compile("cmac_seh_guard");
     // 2026-12-22. The varied weather's guarded calls into the title (`cmac-hle`'s `weather::varied`). Compiled here
     // because this crate under it compiles C already: a build step of its own would change `Cargo.lock`.

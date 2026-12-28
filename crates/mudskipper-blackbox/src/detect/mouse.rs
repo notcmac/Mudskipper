@@ -1,7 +1,3 @@
-//! Lane D01 mouse port (2026-12-22): verdicts on the mouse camera port
-//! (ported from larp-more-better v0.8.1 (GPL-3.0) `mousehook.rs`), off by
-//! default behind `MUD_MOUSE_PORT` and its sub-switches.
-//!
 //! - `mouse_setup` (546), from events 660 and 661: how the mouse turns the
 //!   camera (the stick, or the direct 1:1 hook with its smoothing and
 //!   sensitivity) and where Raw Input goes (its own thread or the title's

@@ -35,8 +35,8 @@ fn painted(v: &View, area: Rect) -> (Tables, Vec<String>) {
     })
 }
 
-/// What `draw` draws into `area`, off screen.
-fn drawn(area: Rect, draw: impl FnOnce(&mut Ui)) -> (Tables, Vec<String>) {
+/// What `draw` draws into `area`, off screen. (The Marketplace's tests use it too, 2026-12-28.)
+pub(in super::super) fn drawn(area: Rect, draw: impl FnOnce(&mut Ui)) -> (Tables, Vec<String>) {
     static GDIPLUS: std::sync::Once = std::sync::Once::new();
     GDIPLUS.call_once(|| {
         let mut token = 0;
@@ -144,13 +144,12 @@ fn every_state_is_painted_whole() {
 /// one of them (`shell::top_bar`'s own sum).
 fn tabs_fit(tag: &str) {
     drawn(super::super::PAGE, |ui| {
-        // (The Benchmark tab is its picture alone where they do not all fit, 2026-12-22.)
-        let width = |p: super::super::Page| match p {
-            super::super::Page::Benchmark => super::super::shell::SMALL_TAB_W,
-            p => 38 + ui.c.text_width(t(p.name()), 14, 600) + 14 + 8,
-        };
-        let names: i32 = super::super::Page::TABS.into_iter().map(width).sum();
+        // (Some tabs are their picture alone where they do not all fit, 2026-12-22.)
         let room = super::super::WIDTH - 3 * 46 - 12 - super::super::SIDE_W - 16;
+        let whole = |p: super::super::Page| 38 + ui.c.text_width(t(p.name()), 14, 600) + 14 + 8;
+        let small = super::super::shell::small_tabs(whole, room - 30);
+        let width = |p: super::super::Page| if small.contains(&p) { super::super::shell::SMALL_TAB_W } else { whole(p) };
+        let names: i32 = super::super::Page::TABS.into_iter().map(width).sum();
         eprintln!("{tag}: the tabs take {} of {room}", names + 30);
         assert!(names + 30 <= room, "{tag}: the tabs take {} of {room}: their names are cut", names + 30);
     });

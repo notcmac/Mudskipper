@@ -19,9 +19,8 @@
 //! tiles of issue #4 above Low) are untouched. The box list is bounded (+0x516e2d0 drops a box
 //! when the list is full), so more boxes cannot overrun it.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/hair.rs`, with its tests; its default (on) is kept. The issue numbers and the
-//! document named above are that project's. Ported 2026-12-22.
+//! Credits. The issue numbers and the document named above are that project's. Ported
+//! 2026-12-22.
 
 /// `cmp byte [rip+...], 0 ; je ; mov cl, [..c29] ; or cl, [..c28] ; mov eax, [rbp-10h] ;
 /// movzx ecx, cl ; and ecx, 1 ; shl ecx, 1Ch ; jmp +5`: bit 28 of the hair's draw flags from

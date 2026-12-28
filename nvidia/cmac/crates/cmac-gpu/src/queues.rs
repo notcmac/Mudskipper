@@ -214,8 +214,7 @@ pub(crate) const SEND_MIP_HANDLES: usize = 2;
 pub(crate) const SEND_OBJECT_TEXTURES: usize = 3;
 pub(crate) const SEND_COPIES: usize = 4;
 pub(crate) const SEND_TILES: usize = 5;
-/// The layer's passes over the picture the title presents (`crate::dlss::nr`,
-/// [`crate::host::Host::run_own_over_picture`]; vodka 0.7.7, 2026-12-19).
+/// The layer's passes over the picture the title presents.
 pub(crate) const SEND_LAYER_PASSES: usize = 6;
 
 /// Diagnostics, since the last report, per host queue: of its

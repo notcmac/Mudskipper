@@ -1,13 +1,9 @@
 //! Waits for the card that say when they are long and, when asked, end the
 //! run with the reason in place of standing for good (`CMAC_CARD_WAIT`).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, `host/cardwait.rs`,
-//! its port of GIMZZY's card wait; ported 2026-12-10.
-//!
-//! - unset, `0`, `off`: off, the waits are as they were. vodka's default is
-//!   the watchdog; here it is asked for, because its bound ends a run that
-//!   today goes on once the card answers, and that cannot be judged without
-//!   the title.
+//! - unset, `0`, `off`: off, the waits are as they were. Another port's default is the
+//!   watchdog; here it is asked for, because its bound ends a run that today goes on once
+//!   the card answers, and that cannot be judged without the title.
 //! - `report`: the wait is as before, and one that took a second or more is
 //!   said when it ends.
 //! - `1`, `on`, `watchdog`: the wait is made a second at a time. After each

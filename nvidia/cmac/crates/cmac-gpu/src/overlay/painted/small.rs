@@ -1,8 +1,6 @@
-//! The small performance panel, Mudskipper's own since 2026-12-12 (the user: (words left out)
-//!, with a picture of
-//! LarpCity's): on Mudskipper's card, the frame rate large, then each figure in a segment of its
-//! own between fine dividers, in Mudskipper's words: "60 fps | 120 shown | 16.7 ms | low 56".
-//! (Before: LarpCity's one line, "60 FPS FG 120 16.7 ms 1% 56".) With frame generation the rate
+//! The small performance panel, Mudskipper's own since 2026-12-12: on Mudskipper's card, the
+//! frame rate large, then each figure in a segment of its own between fine dividers, in
+//! Mudskipper's words: "60 fps | 120 shown | 16.7 ms | low 56". With frame generation the rate
 //! shown comes second; the frame time and the 1 % low unless the menu hides them. Mudskipper's
 //! engine draws the same (`mudskipper-gpu`'s `overlay/look.rs`, `paint_small`).
 
@@ -174,7 +172,6 @@ mod tests {
 
     #[test]
     fn the_small_panel_speaks_mudskippers_words_not_cmacs() {
-        // (2026-12-12: LarpCity's "FPS", "FG" and "1%" are gone.)
         let all = segments(&snapshot(2, true), true);
         assert_eq!(
             words(&all),

@@ -31,7 +31,6 @@
 //! EXPRESS OR IMPLIED.
 
 use std::sync::LazyLock;
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: the helper budget (2026-12-10).
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
@@ -501,11 +500,8 @@ impl Layout {
         };
         let slices = d.depth.next_multiple_of(block[2]);
         let three_d = d.dimension == Dimension::Tex3d;
-        // Padded mip depths of a 3D texture (a thin one stores each depth
-        // slice as a slice, but its mips still span them). From vodka 0.9.0
-        // (skuza-oss/vodka, GPL-3.0-or-later) 25f7ef9: with mips, a thin 3D
-        // texture's levels were reported one slice deep, and their sizes with
-        // it (`xg`, `mip_out`).
+        // Padded mip depths of a 3D texture (a thin one stores each depth slice as a
+        // slice, but its mips still span them).
         let mip_depth = |i: u32| if three_d { padded_dim(d.depth, i, 1) } else { 1 };
         let depth_of = |i: u32| if three_d { dim(d.depth, i, 1) } else { 1 };
         let (width, height) = (|i| dim(d.width, i, d.block), |i| dim(d.height, i, d.block));
@@ -967,11 +963,6 @@ impl Layout {
         let tile_rows = (m.height as usize).div_ceil(bh);
         let tile_cols = (m.width as usize).div_ceil(bw);
 
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b and 9b6eecb,
-        // after larpcity/larp #3635: one row of macro-tiles (`by`) of slice
-        // `z`, into or out of `dst`, whose first byte is linear offset
-        // `dst_at` (0: all of it), so a large detile can hand row bands of
-        // its linear rows to helper threads (2026-12-10).
         let tile_row = |src: &[u8], dst: &mut [u8], dst_at: usize, z: u32, by: usize| {
             let (s, inner) = self.split(first + z);
             let base = (u64::from(s) * self.slice_size + m.offset) as usize;
@@ -1000,15 +991,10 @@ impl Layout {
             }
         };
 
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b, after
-        // larpcity/larp #3635: a detile of 16 MiB or more of linear rows is
-        // split into bands of whole tile rows, each band written by one
-        // thread into its own part of `dst` (bands follow each other in
-        // `dst` only when each depth slice ends before the next begins:
-        // `ordered`). Up to 4 threads, at least 2 MiB each, with at most 3
-        // helpers at once over the process ([`DETILE_HELPERS`]). Tiling the
-        // other way, and smaller mips, run on the calling thread as before.
-        // `CMAC_DETILE_THREADS=0` turns it off (2026-12-10).
+        // Up to 4 threads, at least 2 MiB each, with at most 3 helpers at once over the
+        // process ([`DETILE_HELPERS`]). Tiling the other way, and smaller mips, run on
+        // the calling thread as before. `CMAC_DETILE_THREADS=0` turns it off
+        // (2026-12-10).
         const PARALLEL_MIN_BYTES: usize = 16 << 20;
         let units = depth as usize * tile_rows;
         let unit_at = |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
@@ -1063,10 +1049,6 @@ impl Layout {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: whether a large
-/// detile hands row bands to helper threads (`CMAC_DETILE_THREADS`, on
-/// unless `0`/`off`/`false`/`no`, as vodka, which has it always on)
-/// (2026-12-10).
 fn detile_threads() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
         std::env::var("CMAC_DETILE_THREADS")
@@ -1076,14 +1058,9 @@ fn detile_threads() -> bool {
     *ON
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: helper threads
-/// all large detiles at once may use together, and how many are taken
-/// (2026-12-10).
 const DETILE_HELPERS: usize = 3;
 static DETILE_HELPERS_BUSY: AtomicUsize = AtomicUsize::new(0);
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: helpers taken
-/// from a budget, given back when dropped (2026-12-10).
 struct Helpers<'a>(usize, &'a AtomicUsize);
 
 impl<'a> Helpers<'a> {
@@ -1639,11 +1616,6 @@ impl Texture {
 mod tests {
     use super::*;
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: tests of the
-    // row-band detile: large 2D and 3D mips with and without padded rows
-    // come out as the tiled bytes say and tile back the same, the helper
-    // budget holds over callers, and four large detiles at once share it
-    // (2026-12-10).
     fn verify_roundtrip(desc: Desc, mip: u32, slice: u32, extra_pitch: usize) {
         verify_roundtrip_after(desc, mip, slice, extra_pitch, &|| {});
     }
@@ -2041,7 +2013,6 @@ mod tests {
         }
     }
 
-    /// From vodka 0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 25f7ef9.
     #[test]
     fn thin_3d_mips_report_their_padded_depth() {
         // The XOR render and depth modes keep a 3D texture thin: one depth

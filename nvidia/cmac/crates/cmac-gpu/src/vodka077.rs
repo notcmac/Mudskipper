@@ -1,28 +1,17 @@
-//! 2026-12-18. vodka 0.7.7's translator as a second translator of this engine
+//! 2026-12-18. Another port's translator as a second translator of this engine
 //! (`CMAC_SHADER_TRANSLATOR=vodka077`; off unless set, and for NVIDIA cards alone).
 //!
-//! The translator is vodka's `larp-shader` crate as it is at v0.7.7 (skuza-oss/vodka,
-//! GPL-3.0-or-later, 6a4f304), kept whole and unedited in `crates/larp-shader`. This file is
-//! what stands between it and the layer: it gives that translator the host's facts as this
-//! tree's own has them, calls it the way vodka's shader cache does, and turns what it makes
-//! into the record the layer keeps of a translation (`cmac_shader::emit::HostShader`). What
-//! that record has no place for ([`More`]) is kept here, by the translation's code, and in
-//! the translation's cache entry.
+//! This file is what stands between it and the layer: it gives that translator the host's
+//! facts as this tree's own has them, calls it the way the shader cache does, and turns what
+//! it makes into the record the layer keeps of a translation
+//! (`cmac_shader::emit::HostShader`). What that record has no place for ([`More`]) is kept
+//! here, by the translation's code, and in the translation's cache entry.
 //!
-//! (2026-12-22: unedited but for one addition in its `emit/shader.rs`, which changes none of
-//! its translations: the test for a promoted root constant view read past any bound, from
-//! tequila, recompdev/tequila, GPL-3.0, a777eb6d4. The layer's guard that uses it is in
-//! `crate::shader_cache`, `CMAC_PROMOTED_CBV_BOUNDS`. And the Beer RR siblings, from LARP More
-//! Better v0.8.1, 82a3657, GPL-3.0-or-later: second translations of five programs, whose code is
-//! marked off there and changes neither a stock translation nor its key, [`translate_rr_raw`].)
+//! The layer's guard that uses it is in `crate::shader_cache`, `CMAC_PROMOTED_CBV_BOUNDS`.
 //!
 //! With the switch unset nothing here runs: every translation is this tree's own, under the
 //! keys it had. With it set every key is another (`crate::shader_cache`), so the two
 //! translators' entries never mix.
-//!
-//! A program the replacement folder has code for is not given to vodka's translator: a
-//! replacement is written against this tree's translation and takes its interface, so such
-//! a program keeps the translation it has without the switch.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -35,36 +24,31 @@ use larp_shader::emit as theirs;
 #[allow(dead_code)]
 pub(crate) const SHIFT_PACK_SHIFT: u32 = theirs::SHIFT_PACK_SHIFT;
 
-/// The first register of the buffer views of tables that vodka's translator binds as raw
-/// root views (`t128` on; this tree's own translator numbers its own from `t160`): a
-/// view's place in the stage's shifts dword is its register less this.
 pub(crate) const PROMOTED_SRV_BASE: u8 = theirs::PROMOTED_SRV_BASE;
 
-/// What vodka's translator says of a stage beyond the fields of this tree's record.
+/// What the translator says of a stage beyond the fields of this tree's record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct More {
     /// How many of the promoted table views, counted from the end of
-    /// `Promoted::table_srvs`, share one root descriptor table (vodka's
-    /// `HostShader::promoted_bundle`; fewer than two: none).
+    /// `Promoted::table_srvs`, share one root descriptor table.
     pub(crate) bundle: u8,
     /// The sampler tables bound as root descriptor tables: the first register `s<n>` in
     /// the promoted tables' space, the title's table root parameter, the first entry there
-    /// and the count (vodka's `HostShader::promoted_samplers`).
+    /// and the count.
     pub(crate) samplers: Vec<(u8, u8, u32, u8)>,
     /// How many raw table views lie ahead of the raw unordered-access views in the shifts
-    /// dword (vodka's `HostShader::raw_uav_shift_base`).
+    /// dword.
     pub(crate) raw_uav_shift_base: u8,
-    /// The stage reads a raw view's byte shift from the view's slot word
-    /// ([`SHIFT_PACK_SHIFT`]; vodka's `HostShader::packed_shifts`).
+    /// The stage reads a raw view's byte shift from the view's slot word.
     pub(crate) packed_shifts: bool,
     /// A mesh stage whose translation writes fewer outputs than the console program has:
-    /// the depth-only form vodka's translator makes of a mesh stage above the host's output
+    /// the depth-only form the translator makes of a mesh stage above the host's output
     /// limit. A pipeline with a pixel stage is made from the pair linked anew
     /// ([`link_mesh`], [`link_pixel`]).
     pub(crate) mesh_reduced: bool,
 }
 
-/// Whether `CMAC_SHADER_TRANSLATOR` names vodka 0.7.7's translator.
+/// Whether `CMAC_SHADER_TRANSLATOR` names the translator.
 pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| match std::env::var("CMAC_SHADER_TRANSLATOR").as_deref().map(str::trim) {
@@ -82,8 +66,7 @@ pub(crate) fn asked() -> bool {
     })
 }
 
-/// Whether programs are translated by vodka 0.7.7's translator in this run
-/// (`CMAC_SHADER_TRANSLATOR=vodka077` on an NVIDIA card). Asked once the host is known.
+/// Asked once the host is known.
 pub fn on() -> bool {
     if !asked() {
         return false;
@@ -98,9 +81,7 @@ pub fn on() -> bool {
     false
 }
 
-/// Whether the program of `container` is translated by vodka 0.7.7's translator: every
-/// program in a run with the switch ([`on`]) but one the replacement folder has code for. A
-/// replacement is written against this tree's translation and takes its interface as its
+/// A replacement is written against this tree's translation and takes its interface as its
 /// own (`crate::shader_replace::apply`), so that program keeps the translation it has
 /// without the switch, and its replacement fits as it did.
 pub fn translates(container: &[u8]) -> bool {
@@ -115,8 +96,8 @@ pub fn translates(container: &[u8]) -> bool {
 /// 2026-12-21. Whether the program of `container` is one of the two sun-tile compute
 /// programs that keep their form without promoted bindings
 /// (`cmac_shader::emit::UNPROMOTED`): promoted, they draw black 16x16 blocks in the sun's
-/// shadows (vodka #2122, #2171; seen on RTX 40 cards). vodka guards them in its layer
-/// (`sun_tile_lean_compute_guard`), not in the translator kept here, so the caller has to.
+/// shadows. Another port guards them in its layer (`sun_tile_lean_compute_guard`), not in
+/// the translator kept here, so the caller has to.
 pub(crate) fn keeps_unpromoted(container: &[u8]) -> bool {
     kept_unpromoted(&blake3::hash(container).to_hex()[..16])
 }
@@ -125,16 +106,14 @@ fn kept_unpromoted(hash: &str) -> bool {
     u64::from_str_radix(hash, 16).is_ok_and(|h| cmac_shader::emit::UNPROMOTED.contains(&h))
 }
 
-/// 2026-12-25. Programs translated with each half of a console wave as a wave of its own on a
-/// card of 32-lane waves (`larp_shader::emit::translate_own_waves`), after Yotikz 4.3
-/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later).
+/// 2026-12-25.
 ///
 /// `ptfx_CS_lightAtlas_Sprite` (64 x 1 x 1), the light on smoke and fire. Its wave-wide values
 /// only say which lights the wave walks together: the smallest and largest of the lanes' depth
 /// bounds, and the OR of the lanes' masks of lights, out of which each lane works at its own
 /// bits. A half's bounds hold those of each of its lanes; all it leaves out of the console
 /// wave's walk are lights of a lane's mask too near or too far to reach that lane. The form it
-/// had keeps the halves in step with a group barrier in every round of its loops. Yotikz
+/// had keeps the halves in step with a group barrier in every round of its loops. Another port
 /// compared both on the same inputs on an RTX 4060 (4,000 runs in town): the same 27,184
 /// texels with the same bits, 0.03 ms a frame instead of 0.47.
 const OWN_WAVES: [u64; 1] = [0x2561_af95_77c4_7289];
@@ -144,9 +123,9 @@ pub(crate) fn own_waves(container: &[u8]) -> bool {
     blake3::hash(container).as_bytes().first_chunk().is_some_and(|b| OWN_WAVES.contains(&u64::from_be_bytes(*b)))
 }
 
-/// Gives vodka's translator the host as this tree's translator has it: the vendor once, the
-/// wave size and the view heap's limits whenever they differ (they are set when the host and
-/// its view heap are made, which is before any translation).
+/// Gives the translator the host as this tree's translator has it: the vendor once, the wave
+/// size and the view heap's limits whenever they differ (they are set when the host and its
+/// view heap are made, which is before any translation).
 fn ready() {
     static FACTS: Once = Once::new();
     FACTS.call_once(|| {
@@ -154,8 +133,8 @@ fn ready() {
         theirs::set_host_nvidia(true);
         theirs::set_host_amd(false);
         theirs::set_host_rdna2(false);
-        // As vodka's `TranslatorPolicy::resolve` for an NVIDIA card on Windows. Its
-        // `promoted_cbv_shift` asks its layer for a way of binding this layer has not: off.
+        // Its `promoted_cbv_shift` asks its layer for a way of binding this layer has not:
+        // off.
         theirs::set_translator_facts(theirs::TranslatorFacts {
             wine: false,
             join_edges: set("LARP_JOIN_EDGES"),
@@ -198,26 +177,21 @@ fn their_strips(s: Strips) -> theirs::Strips {
     theirs::Strips { vignette: s.vignette, gradient: s.gradient, dof: s.dof, heat_haze: s.heat_haze }
 }
 
-/// The screen effects left out of the program of `container`, of those `asked`, as vodka's
-/// translator has them by program.
 pub(crate) fn strips(container: &[u8], asked: Strips) -> Strips {
     let s = theirs::postfx_strips_for(container, their_strips(asked));
     Strips { vignette: s.vignette, gradient: s.gradient, dof: s.dof, heat_haze: s.heat_haze }
 }
 
-/// vodka's `emit::rules_for`: the digest of its rules by hash for the program.
+/// `emit::rules_for`: the digest of its rules by hash for the program.
 pub(crate) fn rules_for(container: &[u8]) -> [u8; 32] {
     theirs::rules_for(container)
 }
 
-/// vodka's `emit::differs_by_diagnostics`.
+/// `emit::differs_by_diagnostics`.
 pub(crate) fn differs_by_diagnostics(container: &[u8]) -> bool {
     theirs::differs_by_diagnostics(container)
 }
 
-/// The translation of `container` by vodka's translator, called as its shader cache calls it
-/// (`translate_uncached`): the quad mask variant with `quad`, the form without promoted
-/// bindings with `unpromoted`, the screen effects `strips` left out.
 pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: Strips) -> Result<HostShader, String> {
     ready();
     let translate = || match quad {
@@ -233,10 +207,9 @@ pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: 
     Ok(ours(made, reduced))
 }
 
-/// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`
-/// (`cmac_shader::emit::RR_RAW`; LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; Beer RR by
-/// Beer, as credited by larp-more-better): the same title program with the same instructions
-/// changed as this tree's own translator changes for it. An error where one is missing.
+/// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`: the same
+/// title program with the same instructions changed as this tree's own translator changes for
+/// it. An error where one is missing.
 pub(crate) fn translate_rr_raw(
     container: &[u8],
     raw: cmac_shader::emit::RrRaw,
@@ -265,8 +238,8 @@ fn outputs(container: &[u8]) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
-/// vodka's `emit::link_mesh`: the mesh program of `original` translated anew for the pixel
-/// stage whose host code is `pixel`, where its translation `cached` is the reduced form
+/// `emit::link_mesh`: the mesh program of `original` translated anew for the pixel stage whose
+/// host code is `pixel`, where its translation `cached` is the reduced form
 /// ([`More::mesh_reduced`]); none where it is not. `lean`: the form without promoted bindings.
 pub(crate) fn link_mesh(original: &[u8], cached: &[u8], pixel: &[u8], lean: bool) -> Result<Option<HostShader>, String> {
     ready();
@@ -274,8 +247,8 @@ pub(crate) fn link_mesh(original: &[u8], cached: &[u8], pixel: &[u8], lean: bool
     Ok(linked.map(|shader| ours(shader, false)))
 }
 
-/// vodka's `emit::link_pixel`: the pixel program of `original` as the stage that follows a
-/// mesh stage linked by [`link_mesh`], with the screen effects `strips` left out as its
+/// `emit::link_pixel`: the pixel program of `original` as the stage that follows a mesh
+/// stage linked by [`link_mesh`], with the screen effects `strips` left out as its
 /// translation has them.
 pub(crate) fn link_pixel(original: &[u8], quad: bool, lean: bool, strips: Strips) -> Result<HostShader, String> {
     ready();
@@ -284,10 +257,9 @@ pub(crate) fn link_pixel(original: &[u8], quad: bool, lean: bool, strips: Strips
         .map_err(|e| e.to_string())
 }
 
-/// 2026-12-22. The record `make` derives from vodka's own record of the translation of `container` (its inline form,
-/// `crate::pipeline::inline_v1`), as this tree's, and what that has no place for. None where `make` makes none, and
-/// where the program's own translation is not `stock`, the code its stock pipeline runs (its unpromoted form, or one
-/// with screen effects left out): the form would not be that program's.
+/// 2026-12-22. None where `make` makes none, and where the program's own translation is not `stock`, the code its
+/// stock pipeline runs (its unpromoted form, or one with screen effects left out): the form would not be that
+/// program's.
 pub(crate) fn derived(
     container: &[u8],
     stock: &[u8],
@@ -319,7 +291,7 @@ fn stage(s: larp_shader::HwStage) -> cmac_shader::HwStage {
 }
 
 /// A user-data dword's source. The two translators number their sources alike but for the
-/// dword of the promoted raw views' shifts: vodka's `USER_PROMOTED_SRV_SHIFTS` has the number
+/// dword of the promoted raw views' shifts: the `USER_PROMOTED_SRV_SHIFTS` has the number
 /// this tree gave `USER_TABLE_WORD`, and this tree's is `USER_PROMOTED_SHIFTS`. The dword is
 /// the same thing in both: two bits a view, `(bias >> 2) & 3`.
 fn root(r: larp_shader::RootType) -> cmac_shader::RootType {
@@ -337,8 +309,8 @@ fn root(r: larp_shader::RootType) -> cmac_shader::RootType {
     }
 }
 
-/// vodka's record of a translation as this tree's, and what that has no place for kept by
-/// the translation's code ([`more_of`]).
+/// Record of a translation as this tree's, and what that has no place for kept by the
+/// translation's code ([`more_of`]).
 fn ours(t: theirs::HostShader, mesh_reduced: bool) -> HostShader {
     let more = More {
         bundle: t.promoted_bundle,
@@ -400,8 +372,6 @@ fn ours(t: theirs::HostShader, mesh_reduced: bool) -> HostShader {
     host
 }
 
-/// What is known beyond the record of each translation vodka's translator made or the cache
-/// gave back in this run, by the BLAKE3 of its host code.
 static MORE: Mutex<Option<HashMap<[u8; 32], Arc<More>>>> = Mutex::new(None);
 
 fn remember(dxil: &[u8], more: More) {
@@ -409,9 +379,9 @@ fn remember(dxil: &[u8], more: More) {
     MORE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, Arc::new(more));
 }
 
-/// [`More`] of the translation whose host code is `dxil`: none unless vodka's translator
-/// made it. Asked when the layer takes a translation in, never at a draw. (2026-12-22: also in
-/// a run by LMB's translator, whose fallback this one is.)
+/// [`More`] of the translation whose host code is `dxil`: none unless the translator made it.
+/// Asked when the layer takes a translation in, never at a draw. (2026-12-22: also in a run by
+/// LMB's translator, whose fallback this one is.)
 pub(crate) fn more_of(dxil: &[u8]) -> Option<Arc<More>> {
     if !asked() && !crate::lmb081::asked() {
         return None;
@@ -420,9 +390,9 @@ pub(crate) fn more_of(dxil: &[u8]) -> Option<Arc<More>> {
     MORE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&key).cloned()
 }
 
-/// Whether what vodka's translator says beyond the record of the translation whose host code
-/// is `dxil` is what it says of `t`, the reduced form's mark aside: a stage linked anew then
-/// has the bindings the pipeline is laid out for (vodka compares its whole record).
+/// Whether what the translator says beyond the record of the translation whose host code is
+/// `dxil` is what it says of `t`, the reduced form's mark aside: a stage linked anew then
+/// has the bindings the pipeline is laid out for.
 pub(crate) fn same_more(dxil: &[u8], t: &crate::pipeline::Translated) -> bool {
     let plain = |more: &More| More { mesh_reduced: false, ..more.clone() };
     match (more_of(dxil), t.vodka.as_deref()) {
@@ -498,9 +468,7 @@ pub(crate) fn packed_shifts(t: &crate::pipeline::Translated) -> bool {
     t.vodka.as_ref().is_some_and(|more| more.packed_shifts)
 }
 
-/// Whether the stage translated as `t` takes a table word as a view's slot whole: made by
-/// vodka's translator without packed shifts (`LARP_PACKED_SHIFTS=0`). Its table words are
-/// then fed without the shift bits this layer packs into them.
+/// Its table words are then fed without the shift bits this layer packs into them.
 pub(crate) fn plain_table_words(t: &crate::pipeline::Translated) -> bool {
     t.vodka.as_ref().is_some_and(|more| !more.packed_shifts)
 }
@@ -518,10 +486,10 @@ pub struct Offline {
     pub as_at_run_time: Option<bool>,
 }
 
-/// Every program of `container` translated the way vodka's offline `translate` command does
-/// (its `translate_programs`: each program built, structured, its resources tracked and its
-/// I/O raised, then emitted), so that what this tree's offline command writes with the switch
-/// set can be compared byte for byte with what vodka's own writes.
+/// Every program of `container` translated the way the offline `translate` command does (its
+/// `translate_programs`: each program built, structured, its resources tracked and its I/O
+/// raised, then emitted), so that what this tree's offline command writes with the switch set
+/// can be compared byte for byte with what the own writes.
 pub fn offline(container: &[u8]) -> Result<Vec<Offline>, String> {
     use larp_shader::{HwStage, ShaderError, io, resource, spill, structure};
     ready();

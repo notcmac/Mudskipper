@@ -2,10 +2,7 @@
 //! and after a call's structure builds name the buffers they are for, where each was one
 //! barrier over everything the card writes.
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0 (e71f45a), `crates/larp-gpu/src/rt.rs`
-//! (`scoped_rt_barriers`, `UavResources`, `scoped_uav_barriers`, `uav_barriers_or_global`,
-//! `rt_barriers`, `build_barriers`) with its tests. GPL-3.0-or-later. 2026-12-22. Vodka has
-//! it off unless `LARP_RT_SCOPED_BARRIERS=1`; on here by the owner's word of the same day.
+//! GPL-3.0-or-later. 2026-12-22.
 //!
 //! What is named: the structures' buffers, the layer's scratch, every host copy the call's
 //! jobs read or use as scratch (the title's scratch is among them, `super::COPIES`), and the
@@ -169,7 +166,7 @@ mod tests {
         assert_eq!(barriers.iter().map(target).collect::<Vec<_>>(), [0]);
     }
 
-    // vodka v0.9.0 `scoped_limit_counts_distinct_resources_only`.
+    // Another port `scoped_limit_counts_distinct_resources_only`.
     #[test]
     fn scoped_limit_counts_distinct_resources_only() {
         let Some(b) = buffers(MOST + 1) else { return };

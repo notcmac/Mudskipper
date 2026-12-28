@@ -2,14 +2,6 @@
 //! that Ray Reconstruction does not draw gets, and how long the Super
 //! Resolution feature that stands behind it is kept.
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0, commit e71f45a,
-//! `crates/larp-gpu/src/dlss.rs` (`RrPicture`, `rr_hold_frames`, `SrIdle`,
-//! `SrBackoff`, `SrMemory`, `keep_sr_room`, `prewarm_room`,
-//! `should_prewarm_sr`, `standby_request`, `LIVE_RR`), GPL-3.0-or-later;
-//! 2026-12-22. vodka keeps these in its feature slots; here they are a
-//! context's own ([`PerContext`]), beside the slots this file's caller keeps as
-//! they were.
-//!
 //! Nothing here acts while a Super Resolution feature is held: a dispatch Ray
 //! Reconstruction misses is then drawn by it, as before 2026-12-22. On a card
 //! with room (a budget of 10 GiB or more and 1 GiB of it free) the feature is
@@ -46,9 +38,8 @@ pub(super) struct PerContext {
     let_go: Mutex<Option<&'static str>>,
 }
 
-// ---------------------------------------------------------------------------
-// A dispatch Ray Reconstruction misses (vodka v0.9.0 `dispatch`, the rows A3
-// and A4 of the audit).
+// --------------------------------------------------------------------------- A dispatch
+// Ray Reconstruction misses.
 // ---------------------------------------------------------------------------
 
 /// How many dispatches in a row may keep the last Ray Reconstruction picture
@@ -178,9 +169,8 @@ impl PerContext {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The Super Resolution feature beside a running Ray Reconstruction (vodka
-// v0.9.0, the row A5 of the audit).
+// --------------------------------------------------------------------------- The Super
+// Resolution feature beside a running Ray Reconstruction.
 // ---------------------------------------------------------------------------
 
 /// `CMAC_DLSS_KEEP_SR`: `1`/`true`/`on`/`yes` keeps the Super Resolution
@@ -238,8 +228,7 @@ impl SrMemory {
         Self { figures: crate::cardmem::fresh_figures(), pressure: crate::cardmem::pressure_level() }
     }
 
-    /// The figures, where the system names a budget (vodka's
-    /// `cardmem::pressure_figures`).
+    /// The figures, where the system names a budget.
     fn valid(self) -> Option<crate::cardmem::Figures> {
         self.figures.filter(|f| f.budget != 0)
     }
@@ -304,7 +293,7 @@ struct SrIdle {
 }
 
 impl SrIdle {
-    // Brief fades can alternate RR and SR (Xmarc / @recompdev). Require
+    // Brief fades can alternate RR and SR. Require
     // both elapsed time and consecutive successes before querying DXGI.
     fn after_rr(
         &mut self,
@@ -365,10 +354,9 @@ fn should_prewarm_sr(memory: SrMemory, now: Instant, backoff: &Mutex<SrBackoff>)
 /// itself.
 pub(super) type Request = ([u32; 2], [u32; 2], bool);
 
-// Tequila 94e3ef8: RR can first succeed well after dispatch one. Prepare
-// SR on that creation if there's room and the fallback slot is vacant.
-// Check vacancy under the same lock as creation so a concurrent SR
-// evaluation can never lose its feature or its refusal history.
+// Prepare SR on that creation if there's room and the fallback slot is vacant. Check
+// vacancy under the same lock as creation so a concurrent SR evaluation can never lose
+// its feature or its refusal history.
 fn standby_request(rr: Request, resident: bool, refused: Option<Request>) -> Option<Request> {
     (!resident && refused != Some(rr)).then_some(rr)
 }
@@ -405,9 +393,8 @@ impl PerContext {
             && should_prewarm_sr(SrMemory::fresh(), Instant::now(), &SR_BACKOFF)
     }
 
-    /// A dispatch asks for the Super Resolution feature: the run of
-    /// dispatches without it ends (vodka's `ensure_feature`), and why the
-    /// last one was let go, for the line of one made now.
+    /// A dispatch asks for the Super Resolution feature: the run of dispatches without it
+    /// ends, and why the last one was let go, for the line of one made now.
     pub(super) fn sr_asked(&self) -> Option<&'static str> {
         *locked(&self.idle) = SrIdle::default();
         *locked(&self.let_go)
@@ -512,8 +499,7 @@ impl Dispatch<'_> {
 }
 
 /// Whether Ray Reconstruction's own textures (guides, its copies) are let go because the upscaler
-/// taken is not DLSS: only a DLSS dispatch would do it, and none comes (vodka f00685b;
-/// `CMAC_RR_FREE_GUIDES`, on unless `0`).
+/// taken is not DLSS: only a DLSS dispatch would do it, and none comes.
 pub(super) fn frees_guides(dlss: bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     !dlss && crate::perf_flags::env_bool(&ON, "CMAC_RR_FREE_GUIDES", "Ray Reconstruction's textures let go with another upscaler")
@@ -542,8 +528,7 @@ pub(super) fn released(rr: bool) {
     }
 }
 
-/// Whether a Ray Reconstruction feature is held and the setting asks for it
-/// (vodka v0.9.0 `rr_resident`, for the card memory's reserve).
+/// Whether a Ray Reconstruction feature is held and the setting asks for it.
 pub(super) fn rr_resident() -> bool {
     LIVE_RR.load(Relaxed) != 0 && crate::rr::ready()
 }
@@ -626,7 +611,7 @@ mod tests {
         }
     }
 
-    /// vodka's slot, as far as its tests go: the feature and the run.
+    /// Slot, as far as its tests go: the feature and the run.
     struct Slot<T> {
         feature: Option<Arc<T>>,
         idle: SrIdle,

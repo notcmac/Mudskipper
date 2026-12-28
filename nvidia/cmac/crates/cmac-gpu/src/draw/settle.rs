@@ -1,10 +1,7 @@
 //! A list that met the frame's pass over the view heap while it ran closes behind it.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/draw.rs`: `HeapPassGate` and
-//! `State::settle_before_close` (`LARP_HEAP_PASS_DEFER_WAIT`, on there), with the calls at the
-//! closes in `list.rs`. `CMAC_HEAP_PASS_SETTLE` here, on unless `0`; off, such a list closes
-//! whenever it is done, as before.
+//! `CMAC_HEAP_PASS_SETTLE` here, on unless `0`; off, such a list closes whenever it is done,
+//! as before.
 //!
 //! Programs that pick buffers from the view heap by an index of their own read slots that one
 //! pass a frame makes ready (`State::heap_buffers`). The first list of a frame that needs them
@@ -70,6 +67,8 @@ fn wait(completed: &AtomicU64, running: &Mutex<()>, owed: u64, longest: Duration
 impl State {
     /// Before a host list of this state closes: behind the pass it met, if that still runs.
     pub(crate) fn settle_before_close(&mut self) {
+        // (2026-12-28: nothing binds in it any more.)
+        self.give_back_kept();
         let owed = std::mem::take(&mut self.heap_pass_owed);
         if owed == 0 || COMPLETED.load(Acquire) >= owed {
             return;

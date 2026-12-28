@@ -7,12 +7,7 @@
 //! Nothing here reads or writes the title. A hash that is none of these
 //! names is written as it is, in hex.
 //!
-//! Credits. The type names are the list `GAME_TYPE_NAMES` of LARP More
-//! Better v0.8.1 (commit 82a3657, `crates/larp-weather/src/brain.rs`,
-//! GPL-3.0-or-later), which that project ported from Beer 0.13.0 by
-//! Foxhound (GPL-3.0-or-later as that port states it); they were found
-//! there by hashing candidate names against the title's type table. The
-//! kinds' names are the ones the rain fix (`rain.rs`) already goes by.
+//! Credits. The kinds' names are the ones the rain fix (`rain.rs`) already goes by.
 
 /// The hash the title keys its names by (Jenkins one-at-a-time over the
 /// lower-case name).

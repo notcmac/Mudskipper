@@ -1,6 +1,3 @@
-//! The warm pool, the off-lock decommits and the arena's lifecycle, ported with
-//! the code: vodka (skuza-oss/vodka), v0.9.0, commits a288e6c and 105418f over
-//! its 0.7.7 pool, crates/larp-gpu/src/pager.rs, GPL-3.0-or-later (2026-12-22).
 //! Changed for this tree: the counters' names, the cap with the switch off
 //! ([`WARM_CAP_OFF`]), and its block releases, which take whole pages.
 
@@ -1139,9 +1136,8 @@ fn closing_the_arena_leaves_a_finished_resting_slots_neighbor_committed() {
     assert!(!RETIRED_PAGES.lock().unwrap().contains(&arena.base));
 }
 
-/// The placed textures leave at the unmap (vodka v0.9.0 136d72f, dd7dc80):
-/// those of the map's GPU blocks and of the slots it gives back, not those of
-/// its CPU chunks or of a neighbour's slots.
+/// The placed textures leave at the unmap: those of the map's GPU blocks and of the slots
+/// it gives back, not those of its CPU chunks or of a neighbour's slots.
 #[test]
 fn unmap_detaches_gpu_blocks_and_only_the_returned_small_slots() {
     use crate::descriptor::stage;

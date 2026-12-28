@@ -28,10 +28,8 @@
 //! which only looks at its own DLL), and those of DLLs the title loads
 //! later; a Bink export looked up with `GetProcAddress` is not.
 //!
-//! Written by C-GDev (fork PR 613, 75fe122c; the idea from XCL PR #1053,
-//! code written anew for VIctory's loader), as carried in
-//! CuteBooty/victory-8gb and lobomfz/VIctory-xmem (0a4aadf, 25b1a09);
-//! the `VICTORY_` switches renamed `CMAC_` for this tree.
+//! Written by C-GDev, as carried in CuteBooty/victory-8gb and lobomfz/VIctory-xmem; the
+//! `VICTORY_` switches renamed `CMAC_` for this tree.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -262,13 +260,8 @@ fn paced(due: &mut Option<Instant>, now: Instant, frame: Duration) -> usize {
     }
 }
 
-/// `CMAC_BINK_SKIP_PACED` (on; `0` or `off`: a skipped looping movie's
-/// `BinkWait` answers "now" every time, as before). From larpcity/larp's open
-/// pull request by BeegSchmooze (branch `fix/bink-skipped-loop-paced`,
-/// 6668ffde, for its issue #3322; GPL-3.0-or-later), ported 2026-12-10: with
-/// `CMAC_SKIP_BINK=all` the title's movie worker spun through its frame loop
-/// holding one of the title's locks, and the watchdog ended the run. Every
-/// card.
+/// `CMAC_BINK_SKIP_PACED` (on; `0` or `off`: a skipped looping movie's `BinkWait` answers
+/// "now" every time, as before). Every card.
 fn skip_paced() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

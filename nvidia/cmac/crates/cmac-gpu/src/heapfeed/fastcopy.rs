@@ -1,16 +1,12 @@
 //! A large write into the fed heap's upload memory shared with helper threads.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/heapfeed/fastcopy.rs`: the pool, its rules
-//! and its tests (`LARP_HEAPFEED_FAST_COPY`, `_MIN`, `_THREADS`, `_SPIN_US`; off there).
-//! `CMAC_HEAPFEED_FAST_COPY` here, on unless `0`, with `CMAC_HEAPFEED_FAST_COPY_MIN`
-//! (bytes from which a write is shared, 256 KiB), `CMAC_HEAPFEED_FAST_COPY_THREADS` (helpers, 2)
-//! and `CMAC_HEAPFEED_FAST_COPY_SPIN_US` (how long a helper spins for the next one, 20).
+//! `CMAC_HEAPFEED_FAST_COPY` here, on unless `0`, with `CMAC_HEAPFEED_FAST_COPY_MIN` (bytes from
+//! which a write is shared, 256 KiB), `CMAC_HEAPFEED_FAST_COPY_THREADS` (helpers, 2) and
+//! `CMAC_HEAPFEED_FAST_COPY_SPIN_US` (how long a helper spins for the next one, 20).
 //!
-//! **Different from More Better**, whose helpers copy a batch of announcements into the heap in
-//! the card's memory. This feed writes upload memory, joins the small announcements itself, and
-//! has one large one a frame (the frame heap's flip, about 12 MiB, copied by one title thread):
-//! that one is cut into pieces ([`cut`]) and shared ([`share`]).
+//! This feed writes upload memory, joins the small announcements itself, and has one large one
+//! a frame (the frame heap's flip, about 12 MiB, copied by one title thread): that one is cut
+//! into pieces ([`cut`]) and shared ([`share`]).
 //!
 //! Nothing is remembered between two writes. What has to hold for each: the submission that
 //! takes the copy waits until the announcing thread lets its writer count go

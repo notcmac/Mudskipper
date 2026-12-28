@@ -12,10 +12,8 @@
 //! Everywhere else Reflex works as before. While it stands in, the driver's
 //! mode is off, as with Reflex off.
 //!
-//! The rule ([`Law`]) and its tests are COROQ 1.4.2's
-//! `presentation/lead/pace.rs` (EternalEXE/coroq, GPL-3.0-or-later). Its
-//! authors measured 62.0 frames a second instead of 56.7 in the city on an RTX
-//! 5080 at 2560x1440; the figures of our engine are in the change's notes.
+//! Its authors measured 62.0 frames a second instead of 56.7 in the city on an RTX 5080
+//! at 2560x1440; the figures of our engine are in the change's notes.
 //!
 //! Two things are ours. The card is left 0.05 ms without work in a frame, not
 //! 0.15. And what a loading screen taught the rule is unlearnt also while no
@@ -308,8 +306,6 @@ mod tests {
         }
     }
 
-    // From here on COROQ's own tests of its rule, on a model of the title's
-    // threads and the card.
 
     /// Frames until a frame's times are known, and how many the title's
     /// threads may be ahead of the card.

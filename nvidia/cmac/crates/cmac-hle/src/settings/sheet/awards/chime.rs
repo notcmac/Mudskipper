@@ -3,8 +3,8 @@
 //! beside the game's own sound (`PlaySoundW`, from memory, on a thread of its own); the "Sound"
 //! option of the achievements turns it off.
 //!
-//! That there is a sound, and that it is on unless turned off, is as in LARP More Better v0.8.1;
-//! the sound itself and this code are Mudskipper's own.
+//! That there is a sound, and that it is on unless turned off, is; the sound itself and this
+//! code are Mudskipper's own.
 
 use std::sync::OnceLock;
 

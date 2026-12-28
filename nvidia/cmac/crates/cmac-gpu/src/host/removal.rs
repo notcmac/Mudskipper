@@ -1,11 +1,8 @@
 //! The report of a lost card: written once, whole, with the reason last.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 166e067, 03bb7da
-//! and 2839869, `crates/larp-gpu/src/host.rs` (`DredGate`, `removal_reason`,
-//! `removal_text`), 2026-12-22. Several threads meet a lost card at once. The
-//! first to end the process cut off the report of the one that read the
-//! runtime's data, and each read that data on its own, which the driver
-//! serialises. A report only: no switch (vodka has none).
+//! Several threads meet a lost card at once. The first to end the process cut off the
+//! report of the one that read the runtime's data, and each read that data on its own,
+//! which the driver serialises. A report only: no switch.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -89,7 +86,7 @@ impl Gate {
     }
 }
 
-/// vodka's `removal_tests`, on ours.
+/// `removal_tests`, on ours.
 #[cfg(test)]
 mod tests {
     use super::*;

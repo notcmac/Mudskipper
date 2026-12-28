@@ -424,7 +424,7 @@ fn records_that_would_do_harm_are_refused() {
 fn other_files_are_not_packs() {
     let out = Dir::new("other");
     let file = out.0.join("shaders.data");
-    // More Better's own packfile header: its magic, version 1 and a scope.
+    // Own packfile header: its magic, version 1 and a scope.
     let mut theirs = b"larp packdata\0\0\0".to_vec();
     theirs.extend_from_slice(&1u32.to_le_bytes());
     theirs.extend_from_slice(&[7; 32]);

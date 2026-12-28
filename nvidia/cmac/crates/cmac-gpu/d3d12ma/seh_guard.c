@@ -1,10 +1,6 @@
 // Structured Exception Handling (SEH) guard around host D3D12 shader compiler
 // calls (`Create*PipelineState`). Compiled as plain C so MSVC table-based SEH
 // (`__try`/`__except`) does not conflict with C++ exception handling (`/EHsc`).
-//
-// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) fdfe2bd, by Gabriel (its
-// pull request 584), taken 2026-12-10 for `src/pipeline/seh.rs`
-// (`CMAC_COMPILER_SEH`).
 #include <stdint.h>
 #include <windows.h>
 

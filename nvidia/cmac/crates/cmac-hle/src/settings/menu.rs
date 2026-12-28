@@ -74,9 +74,7 @@ fn take_mouse() -> (Vec<(f32, f32, f32, f32)>, i32) {
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often at first and this often once it was held
-/// a while: a long list goes by faster the longer the key is down. (LARP More Better v0.8.1's
-/// times, 82a3657, GPL-3.0-or-later, `larp-ingame-ui/src/input.rs`; 350 and 90 ms and never
-/// faster until 2026-12-22.)
+/// a while: a long list goes by faster the longer the key is down.
 const REPEAT_AFTER: Duration = Duration::from_millis(320);
 const REPEAT_EVERY: Duration = Duration::from_millis(95);
 const REPEAT_FASTEST: Duration = Duration::from_millis(45);
@@ -373,7 +371,7 @@ pub(super) fn console_fixed() -> bool {
 
 /// The see-through choices of the new look's background, in percent.
 pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
-/// Darner's: a fifth of the game shows through.
+/// Another port's: a fifth of the game shows through.
 pub(super) const SEE_DEFAULT: u8 = 20;
 
 /// How much of the game shows through the new look, in percent.
@@ -431,14 +429,12 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
-/// Whether the menu leaves choice `index` (as [`index`] counts) of `def`
-/// out: Native / DLAA (a render size of the output's, 0.98 and over) while
-/// the run's console is a Series S (`series_s`), where the title asserts at
-/// a native render size and `cmac_gpu::dlss` answers it as Quality anyway.
-/// The choice the row is set to (`set`) is never left out, so the row shows
-/// what the file says until another is chosen. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 5fc8088 by Dal Cerro Enzo (endcerro), vodka PR #46,
-/// ported 2026-12-10. No switch: the layer never renders that choice there.
+/// Whether the menu leaves choice `index` (as [`index`] counts) of `def` out: Native /
+/// DLAA (a render size of the output's, 0.98 and over) while the run's console is a
+/// Series S (`series_s`), where the title asserts at a native render size and
+/// `cmac_gpu::dlss` answers it as Quality anyway. The choice the row is set to (`set`) is
+/// never left out, so the row shows what the file says until another is chosen. No
+/// switch: the layer never renders that choice there.
 ///
 /// Since 2026-12-11 (the user: (words left out)
 ///), the upscaler's and frame generator's choices are one maker's
@@ -485,9 +481,8 @@ impl Card {
     }
 }
 
-/// The choices of option `o` the menu offers, as [`index`] counts, in the
-/// order they are shown (the default first): all but those [`hidden_choice`] leaves
-/// out (vodka 5fc8088, 2026-12-10).
+/// The choices of option `o` the menu offers, as [`index`] counts, in the order they are
+/// shown (the default first): all but those [`hidden_choice`] leaves out.
 pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
     let opt = &s.opts[o];
     let series_s = crate::console::current() == crate::console::Console::SeriesS;
@@ -502,9 +497,9 @@ fn offered_of(def: &cmac_game::settings::Setting, set: usize, series_s: bool, ca
     std::iter::once(0).chain(order.into_iter().map(|n| n + 1)).filter(|&i| !hidden_choice(def, i, set, series_s, card)).collect()
 }
 
-/// The choice after `from` (`forward`) or before it among `offered`, going
-/// round; `from` itself where it is alone or none is offered. A `from` that
-/// is not offered counts as the first (vodka 5fc8088, 2026-12-10).
+/// The choice after `from` (`forward`) or before it among `offered`, going round; `from`
+/// itself where it is alone or none is offered. A `from` that is not offered counts as
+/// the first.
 pub(super) fn step_offered(offered: &[usize], from: usize, forward: bool) -> usize {
     let n = offered.len();
     if n == 0 {
@@ -517,7 +512,6 @@ pub(super) fn step_offered(offered: &[usize], from: usize, forward: bool) -> usi
 #[cfg(test)]
 #[test]
 fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
-    // From vodka 5fc8088 (Dal Cerro Enzo), 2026-12-10.
     let def = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").expect("the upscaler mode");
     let native = index(def.choices.iter().position(|c| c.value >= 0.98));
     assert_ne!(native, 0, "the row has a native choice");
@@ -1016,8 +1010,7 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        // Past the choices the menu leaves out (Native on a Series S: vodka
-        // 5fc8088, 2026-12-10).
+        // Past the choices the menu leaves out.
         let offered = offered(s, o);
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some(step_offered(&offered, e, false));
@@ -1292,9 +1285,8 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// to-do list: "fps cap, allow user input in f1 settings under frame rate cap
 /// in display").
 pub(super) const TYPED_CAP_KEY: &str = "frame_cap_typed";
-/// The caps that can be typed, in frames a second: from the lowest of the
-/// cap's choices (20, vodka 968eb93) to 500, under the title's own "no limit"
-/// of 1000 or more.
+/// The caps that can be typed, in frames a second: from the lowest of the cap's choices
+/// to 500, under the title's own "no limit" of 1000 or more.
 pub(super) const TYPED_CAPS: std::ops::RangeInclusive<u32> = 20..=500;
 
 /// A typed cap's text as a cap, if it is one ([`TYPED_CAPS`]).
@@ -1383,8 +1375,6 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     // A graphics preset changes the levels it covers, each as the menu
     // would (default: the console's own levels).
     if def.target == Target::GraphicsPreset {
-        // One of LARP More Better's presets put in, or what it changed taken back
-        // before cmac's own preset follows (2026-12-22, `super::lmb_presets`).
         let name = |p: Pick| p.map(|i| def.choices[i].text);
         super::lmb_presets::switched(s, name(was_pick), name(to));
         let v = to.map_or(2.0, |i| def.choices[i].value);
@@ -1394,9 +1384,8 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
             }
         }
     }
-    // With the TAA skip asked for (`CMAC_SKIP_GAME_TAA`), an upscaler changed
-    // in play sends a TAA left at its default again, so it follows the new
-    // upscaler (LarpCity upstream b76c36ced, 2026-12-07).
+    // With the TAA skip asked for (`CMAC_SKIP_GAME_TAA`), an upscaler changed in play
+    // sends a TAA left at its default again, so it follows the new upscaler.
     if def.target == Target::Upscaler
         && s.live
         && super::skip_game_taa()
@@ -1762,10 +1751,8 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
-/// The menu as it stands, shown from the next present: the new look, or
-/// the text panel where the new look cannot be painted (said once in the log).
-/// (`&mut`: the new look keeps where each page's list stands scrolled,
-/// upstream LarpCity #4408, taken 2026-12-10.)
+/// The menu as it stands, shown from the next present: the new look, or the text panel
+/// where the new look cannot be painted (said once in the log).
 pub(super) fn show(s: &mut State) {
     // (The playtime as it stands, for its line: upstream #3649, 2026-12-11.)
     s.menu.playtime = crate::playtime::minutes(Instant::now());

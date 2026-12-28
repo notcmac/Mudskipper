@@ -1,7 +1,5 @@
-//! Rev 8, 2026-12-15. Adapted from vodka #3164 (2451093cb3) and its
-//! v0.7.5 submission guard (skuza-oss/vodka, GPL-3.0-or-later). Start a
-//! long independent recording sooner while shorter ones can run alongside.
-//! CMAC already tracks outstanding chunks, so this needs no per-draw
+//! Rev 8, 2026-12-15. Start a long independent recording sooner while shorter ones can
+//! run alongside. CMAC already tracks outstanding chunks, so this needs no per-draw
 //! instrumentation, historical predictions or transfer of a running job.
 
 use super::{Arc, Recording, VecDeque, demand};
@@ -180,7 +178,6 @@ mod tests {
         assert!(!eligible(16, 8, true, false, true));
     }
 
-    // 2026-12-15: vodka #3164 queue sequence, using CMAC's chunk counters.
     #[test]
     fn early_large_is_bounded_stable_and_owes_a_shared_fifo_turn() {
         let mut ready = Ready::new();

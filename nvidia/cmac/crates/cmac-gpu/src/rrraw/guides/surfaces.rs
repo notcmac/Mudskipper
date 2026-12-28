@@ -3,8 +3,7 @@
 //! key of their frame, and read once, by the evaluation of that frame. A surface that is missing or
 //! unusable drops its layer for that frame, with a line in the log; nothing of another frame is read.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from larp-more-better v0.8.1,
-//! commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/rrraw/guides/surfaces.rs`; 2026-12-22.
+//! Beer RR by Beer, as credited.
 //!
 //! CMAC records the title's barriers as they come, so LMB's `barriers::flush` has nothing to do here.
 use std::cell::Cell;

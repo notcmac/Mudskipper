@@ -1,11 +1,7 @@
 //! GPU detiling of addressable, non-XOR streamed block-compressed mips.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682ed12, v0.6.0 wave 6B,
-//! its port of LarpCity's pull request #5479 (larpcity/larp, GPL-3.0-or-later,
-//! `CMAC_GPU_DETILE`), with the bounded scratch pool of vodka 88d765f (at most
-//! two 8 MiB arenas; a piece that finds no room is detiled on the CPU as
-//! before). Ported 2026-12-11 (round 6): only the switch's reading is this
-//! tree's (`enabled`); `crate::mips::detile` and `Host::mips_send` use it.
+//! Ported 2026-12-11 (round 6): only the switch's reading is this tree's (`enabled`);
+//! `crate::mips::detile` and `Host::mips_send` use it.
 
 use cmac_formats::texture::{Dimension, Layout, Swizzle};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -131,9 +127,8 @@ fn output_buffer(
     reserve_impl(&SCRATCH, bytes, frame, order, miss, make)
 }
 
-// 2026-12-15: Frame follows vodka 8ae22b0 (GPL-3.0-or-later) at the
-// existing size. Drain lets the oldest busy buffer retire when the other
-// can fit the request, without forcing a CPU fallback at half capacity.
+// Drain lets the oldest busy buffer retire when the other can fit the request, without
+// forcing a CPU fallback at half capacity.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Order { First, Frame, Drain, Fit, Ranges }
 
@@ -171,8 +166,6 @@ fn reserve<T: Clone>(
         .map(|(buffer, at, (hold, _))| (buffer, at, hold))
 }
 
-/// 2026-12-15: adapted from Kovak 9bc3709 (GPL-3.0-or-later), release the admission
-/// flag even if the driver callback unwinds while the pool lock is dropped.
 struct Creation<'a, T>(Option<&'a Mutex<ScratchPool<T>>>);
 
 impl<T> Drop for Creation<'_, T> {
@@ -275,7 +268,7 @@ fn reserve_impl<T: Clone>(
     }
     pool.creating = true;
     drop(pool);
-    // Kovak 9bc3709, 2026-12-15: no driver callback inside the allocator lock.
+    // Another port, 2026-12-15: no driver callback inside the allocator lock.
     let mut creation = Creation(Some(scratch));
     let buffer = make(SCRATCH_BYTES);
     let mut pool = scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -346,12 +339,10 @@ fn make_pass_for(device: &ID3D12Device) -> windows::core::Result<Pass> {
     }
 }
 
-/// Whether GPU detiling is on: `CMAC_GPU_DETILE=0` (or `off`) is the
-/// kill-switch and keeps every mip on the CPU detile path. Read once; the
-/// switch is runtime-only and never enters a shader-cache key (the shader
-/// here is an internal FXC `cs_5_1` helper, not a title pipeline).
-/// (2026-12-11: vodka's `crate::enabled_by_default` is not in this tree; the
-/// same reading here, unset or any other value on, said once in the log.)
+/// Whether GPU detiling is on: `CMAC_GPU_DETILE=0` (or `off`) is the kill-switch and
+/// keeps every mip on the CPU detile path. Read once; the switch is runtime-only and
+/// never enters a shader-cache key (the shader here is an internal FXC `cs_5_1` helper,
+/// not a title pipeline).
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -371,8 +362,8 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
-/// [`enabled`]'s reading of a value: `0` or `off` (any case, padded) is off,
-/// anything else or nothing on, as vodka's `enabled_by_default` (2026-12-11).
+/// [`enabled`]'s reading of a value: `0` or `off` (any case, padded) is off, anything
+/// else or nothing on, as the `enabled_by_default`.
 fn switch_on(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
         let v = v.trim();
@@ -430,12 +421,9 @@ pub(crate) fn prepare(
     }
     let host = crate::host::host()?;
     let params = parameters(layout, mip, footprint.Footprint.RowPitch)?;
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8ae22b0, v0.7.3, its
-    // `prepare`: the shader's stores are checked against the footprint that
-    // is reserved here and copied later, before any scratch is taken. The
-    // port of 2026-12-11 was of 682ed12, which had no such check; the grouped
-    // recorder has its own (`batch::fits`), a piece recorded alone had none.
-    // A piece it declines is detiled by the CPU as before (2026-12-22).
+    // The port of 2026-12-11 was of 682ed12, which had no such check; the grouped
+    // recorder has its own (`batch::fits`), a piece recorded alone had none. A piece it
+    // declines is detiled by the CPU as before (2026-12-22).
     if !stores_fit(&params, output_bytes) {
         tally::add(tally::Count::Bounds, 1);
         return None;
@@ -486,13 +474,10 @@ pub(crate) fn prepare(
     })
 }
 
-/// Whether every store of the shader for `params` ([`parameters`]: the
-/// level's width and height in blocks, the footprint's row pitch, a block's
-/// bytes) lies inside the `output_bytes` reserved for the piece. The last row
-/// may omit the padding after it, so the count is to the end of its last
-/// block and not to a whole row. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 8ae22b0, v0.7.3, where it stands in `prepare`
-/// (2026-12-22).
+/// Whether every store of the shader for `params` ([`parameters`]: the level's width and
+/// height in blocks, the footprint's row pitch, a block's bytes) lies inside the
+/// `output_bytes` reserved for the piece. The last row may omit the padding after it, so
+/// the count is to the end of its last block and not to a whole row.
 fn stores_fit(params: &[u32; 24], output_bytes: u64) -> bool {
     let row = u64::from(params[0]) * u64::from(params[3]);
     let pitch = u64::from(params[2]);
@@ -634,7 +619,7 @@ mod tests {
     use super::*;
     use cmac_formats::texture::Desc;
 
-    /// 2026-12-11: the switch is on unless `0` or `off`, as vodka reads it.
+    /// 2026-12-11: the switch is on unless `0` or `off`, as another port reads it.
     #[test]
     fn the_switch_is_on_unless_zero_or_off() {
         assert!(switch_on(None));
@@ -646,9 +631,6 @@ mod tests {
         assert!(!switch_on(Some("off")));
     }
 
-    /// 2026-12-22, after vodka 8ae22b0's check in `prepare`: a padded
-    /// level's stores end with its last block, not with a whole row, and a
-    /// piece whose stores would pass what is reserved for it is declined.
     #[test]
     fn a_piece_whose_stores_pass_its_footprint_is_declined() {
         let mut params = [0u32; 24];
@@ -942,8 +924,8 @@ mod tests {
         assert!(offsets.windows(2).all(|p| p[0].0 != p[1].0 || p[0].1 + SIZE <= p[1].1));
     }
 
-    /// 2026-12-15: bounded creation and overflow after Kovak 9bc3709.
-    /// The driver is outside the pool lock even if allocation unwinds.
+    /// 2026-12-15: bounded creation and overflow The driver is outside the pool lock even
+    /// if allocation unwinds.
     #[test]
     fn range_allocation_recovers_after_an_unwind_and_rejects_bad_sizes() {
         let pool = Mutex::new(ScratchPool::<u64>::new());

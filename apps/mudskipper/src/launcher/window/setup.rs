@@ -3,12 +3,7 @@
 //!): nine full-window steps in the
 //! launcher's own look, in the window itself, before Home is ever shown.
 //!
-//! That a launcher sets itself up in steps the first time, and that Play is
-//! not to be had before them, is LARP More Better's (LMB v0.8.1, commit
-//! 82a3657, GPL-3.0-or-later: `launcher/apps/larp-launcher/src/gui.rs`,
-//! `Page::Setup` and `finish_setup`, drawn in `gui/paint.rs`: the game, a
-//! preset by the card's memory, a last page with Steam). The steps, the
-//! drawing and the code here are our own.
+//! The steps, the drawing and the code here are our own.
 //!
 //! - **When**: `marker.rs`. A new PC goes through it, and goes on at the same
 //!   step after the launcher was closed; a player who had settings is offered
@@ -110,7 +105,8 @@ impl Step {
 // The setup's clickable places. From [`BASE`] on, so that a click is never a
 // page's own (`clicked`); what is under it is Ready Check's
 // (`page_checks::click`), whose rows two of the steps show.
-pub(super) const BASE: u32 = 1000;
+/// (Above every page's own: a Marketplace card has a number each, 2026-12-28.)
+pub(super) const BASE: u32 = 1_000_000;
 const NEXT: u32 = BASE;
 const BACK: u32 = BASE + 1;
 const CLOSE: u32 = BASE + 2;
@@ -836,9 +832,6 @@ pub(super) fn click(window: HWND, id: u32) {
 pub(super) fn keys(window: HWND, key: usize, l: LPARAM) -> bool {
     if !open() || hub::modal() || key == usize::from(VK_F11) {
         return false;
-    }
-    if OPENING.load(Ordering::Relaxed) != OPEN_IN {
-        return true;
     }
     let held = l & (1 << 30) != 0;
     match key {

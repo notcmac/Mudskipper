@@ -3,52 +3,40 @@ resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 
 [workspace.package]
-# 2.2.5-rc.3 since 2026-12-26: a test build for the owner, not published; textures that stay sharp at speed on 12 GB
-# cards, the F1 menu and presets by what they do, every pixel of the sun's shadows, the card's hang at a present.
-# 2.2.5-rc.1 since 2026-12-26 (the owner: (words left out)): faster on RTX 50, black shapes in
-# window reflections, purple smoke, video memory near its limit, first person on a controller, the new Settings page.
-# 2.2.4 since 2026-12-24 (the owner: (words left out)): the console presets Potato to Ultra with
-# Custom and Advanced, Tune my PC trying more variants and pixel shaders on Radeon, the learning library on by
-# default on Radeon.
-# 2.2.3 since 2026-12-24 (the owner: (words left out)): the Adaptive Engine (learning library,
-# Tune my PC), crash recording off by default on Radeon, the idle-gap measurements, and 2.2.2 merged in.
-# 2.2.2 since 2026-12-23: a repair of 2.2.1, whose launcher was built without the VISE mod menu and with 3 of the
-# 13 DLSS files. A release build now stops where one is missing.
-# 2.2.1 since 2026-12-23 (the owner: (words left out)): faster on Radeon
-# cards (split joins off before RDNA 4, trimmed shadow memory) and the AMD-held-back work that passed its tests.
-# 2.2.0 since 2026-12-23 (the owner: (words left out)): one engine
-# for every card, achievements, Beer RR, the new F1 and F3, the Benchmark page, the first setup, varied weather.
-# 2.1.3 since 2026-12-21 (the owner: (words left out)): the extras' two switches on Home.
-# 2.1.2 since 2026-12-21 (the owner: (words left out)): the guard for the two sun
-# shadow programs that can draw black blocks, NVIDIA engine.
-# 2.1.1 since 2026-12-21 (the owner: (words left out)): the ultrawide pause map and the
-# blocks in ray traced lamp shadows, NVIDIA engine.
-# 2.1.0 since 2026-12-19 (the owner: (words left out)): vodka 0.8.0 and 0.8.1's engine and launcher
-# ports, the tequila and vodka-rdna fixes, card-by-card recommended settings and the new Saves page.
-# 2.0.0 since 2026-12-18 evening (the owner: (words left out)): the AMD
-# F1 menu brought level with the NVIDIA engine's (its Effects page and hooked rows), on top of 1.6.
-# 1.6.0 since 2026-12-18 (the user: (words left out)
-#): the rebuilt launcher (Ready Check, Mods, Saves, Settings, Play settings, skins, VISE built in),
-# the rebuilt F1 menu, NVIDIA engine 1.6 with its promoted shaders on RTX cards, and the setup wizard.
-# 1.5.4 since 2026-12-14 (the user: (words left out), (words left out)): the
-# AMD first-start warm fix, the NVIDIA Ultrawide pool fix and the AMD car paint and shadow flicker fixes.
-# 1.5.1 to 1.5.3 (2026-12-13 and 14) were the AMD engine's updates. Every release raises this number.
-# 1.5.0 since 2026-12-13 (the user: (words left out), then "no were going to v1.5 like i
-# said earlier for full launch and post public release and official launch day bug fixes"): the launcher
-# shows v1.5. Its first test build is v1.5.0-rc.2: rc.1 was the CMAC Engine preview of 2026-12-12, whose
-# version became 1.4.1 (docs/release-notes/v1.5.0-rc.1.md). In it: the 22:38 speed pack back, the paced
-# commit valve, the launcher's start-screen hold and its fixed page file check.
-# 1.4.2 since 2026-12-12 late evening (the user: (words left out),
-# the public launch: the speed switches on, the frame generation hitch fix, the seat belt and auto repair,
-# the launcher's update check and GitHub link live). 1.4.1 since 2026-12-12 (the user: (words left out): the CMAC Engine, the
-# NVIDIA engine's new name, with its speed pack; the launcher shows v1.4.1; it was 1.5.0 for an hour
-# before that and 1.4.0 in the v1.5.0-rc.1 exe). 1.4.0 since 2026-12-11 (the user: (words left out): Mud's AMD engine upgrade with the
-# CMAC menus on it; CMAC for AMD removed before the release, the user: (words left out)
-#: AMD cards play Mudskipper's engine alone). 1.3.1 since 2026-12-11 (the user: (words left out): CMAC for AMD on cmac's own AMD
-# engine, the clothing and hitch fixes, newest cmac, MiniXS and vodka). 1.3.0 since 2026-12-10 (CMAC on AMD
-# cards, the Info tab, the best-settings sheet); the launcher shows v1.3. (1.1.1 since 2026-12-08 evening: "release 1.1.1", cmac's newest
-# code, the RAM and shader heap fixes; 1.1.0 earlier that day: "release 1.1"; 1.0.0 before: "change launcher to v1.0".)
-version = "2.2.5-rc.3"
+# 2.2.5-rc.7 since 2026-12-28: the engine's choice and quick settings back within reach, a Marketplace with a source, fewer hangs from memory.
+# 2.2.5-rc.6 since 2026-12-28: a test build for the owner, not published; the native engine's sixth part, the first with fps.
+# 2.2.5-rc.5 since 2026-12-28: a test build for the owner, not published; the mod menu takes its keys again, the phone's picture with ray tracing off.
+# 2.2.5-rc.4 since 2026-12-28: a test build for the owner, not published; the Marketplace page, no start-up, the choice of CMAC Windows (Native), the smoke in
+# clubs, F11. 2.2.5-rc.3 since 2026-12-26: a test build for the owner, not published; textures that stay sharp at speed on 12 GB cards, the F1 menu and
+# presets by what they do, every pixel of the sun's shadows, the card's hang at a present. 2.2.5-rc.1 since 2026-12-26 (the owner: (words left out)
+#): faster on RTX 50, black shapes in window reflections, purple smoke, video memory near its limit, first person on a controller, the new Settings
+# page. 2.2.4 since 2026-12-24 (the owner: (words left out)): the console presets Potato to Ultra with Custom and Advanced, Tune my PC trying
+# more variants and pixel shaders on Radeon, the learning library on by default on Radeon. 2.2.3 since 2026-12-24 (the owner: (words left out)):
+# the Adaptive Engine (learning library, Tune my PC), crash recording off by default on Radeon, the idle-gap measurements, and 2.2.2 merged in. 2.2.2 since
+# 2026-12-23: a repair of 2.2.1, whose launcher was built without the VISE mod menu and with 3 of the 13 DLSS files. A release build now stops where one is
+# missing. 2.2.1 since 2026-12-23 (the owner: (words left out)): faster on Radeon cards (split joins off before RDNA
+# 4, trimmed shadow memory) and the AMD-held-back work that passed its tests. 2.2.0 since 2026-12-23 (the owner: (words left out)
+#): one engine for every card, achievements, Beer RR, the new F1 and F3, the Benchmark page, the first setup, varied weather. 2.1.3
+# since 2026-12-21 (the owner: (words left out)): the extras' two switches on Home. 2.1.2 since 2026-12-21 (the owner: (words left out)
+#): the guard for the two sun shadow programs that can draw black blocks, NVIDIA engine. 2.1.1 since 2026-12-21 (the owner: (words left out)
+#): the ultrawide pause map and the blocks in ray traced lamp shadows, NVIDIA engine. 2.0.0 since 2026-12-18 evening (the owner: (words left out)
+#): the AMD F1 menu brought level with the NVIDIA engine's (its Effects page and hooked rows), on top of 1.6.
+# 1.6.0 since 2026-12-18 (the user: (words left out)): the rebuilt launcher (Ready Check, Mods,
+# Saves, Settings, Play settings, skins, VISE built in), the rebuilt F1 menu, NVIDIA engine 1.6 with its promoted shaders on RTX cards, and the setup wizard.
+# 1.5.4 since 2026-12-14 (the user: (words left out), (words left out)): the AMD first-start warm fix, the NVIDIA Ultrawide pool fix
+# and the AMD car paint and shadow flicker fixes. 1.5.1 to 1.5.3 (2026-12-13 and 14) were the AMD engine's updates. Every release raises this number. 1.5.0
+# since 2026-12-13 (the user: (words left out), then "no were going to v1.5 like i said earlier for full launch and post public release and
+# official launch day bug fixes"): the launcher shows v1.5. Its first test build is v1.5.0-rc.2: rc.1 was the CMAC Engine preview of 2026-12-12, whose version
+# became 1.4.1 (docs/release-notes/v1.5.0-rc.1.md). In it: the 22:38 speed pack back, the paced commit valve, the launcher's start-screen hold and its fixed
+# page file check. 1.4.2 since 2026-12-12 late evening (the user: (words left out), the public launch: the speed
+# switches on, the frame generation hitch fix, the seat belt and auto repair, the launcher's update check and GitHub link live). 1.4.1 since 2026-12-12 (the
+# user: (words left out): the CMAC Engine, the NVIDIA engine's new name, with its speed pack; the launcher shows v1.4.1; it was
+# 1.5.0 for an hour before that and 1.4.0 in the v1.5.0-rc.1 exe). 1.4.0 since 2026-12-11 (the user: (words left out): Mud's AMD engine
+# upgrade with the CMAC menus on it; CMAC for AMD removed before the release, the user: (words left out): AMD cards play
+# Mudskipper's engine alone). 1.3.1 since 2026-12-11. 1.3.0 since 2026-12-10 (CMAC on AMD cards, the Info tab, the best-settings sheet); the launcher shows
+# v1.3. (1.1.1 since 2026-12-08 evening: "release 1.1.1", cmac's newest code, the RAM and shader heap fixes; 1.1.0 earlier that day: "release 1.1"; 1.0.0
+# before: "change launcher to v1.0".)
+version = "2.2.5-rc.7"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -115,12 +103,9 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Whole-program fat LTO across the crates (2026-12-13, as vodka builds its
-# releases, GPL-3.0: its 0.3.0 notes measured fat LTO with one codegen unit
-# against thin LTO at +4.1 fps median and -0.5 ms CPU preparation, with PGO,
-# which is not used here). The CPU level (x86-64-v3) is not set here but by
-# `cargo build-release` (`.cargo/config.toml`), so the NVIDIA engine's own
-# workspace below, which reads that file too, is built as before.
+# Whole-program fat LTO across the crates. The CPU level (x86-64-v3) is not set here but
+# by `cargo build-release` (`.cargo/config.toml`), so the NVIDIA engine's own workspace
+# below, which reads that file too, is built as before.
 lto = "fat"
 codegen-units = 1
 

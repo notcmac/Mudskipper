@@ -69,25 +69,24 @@ pub(super) enum Action {
     TuneNow,
     LibraryReset,
     TuneReset,
-    /// 2026-12-19, vodka 0.8.0's transactional Undo: puts back what the
-    /// last preset or console profile changed.
+    /// 2026-12-19, the transactional Undo: puts back what the last preset or console
+    /// profile changed.
     Undo,
-    /// "Trim to fit" under the video memory bar (2026-12-19, vodka 0.8.0).
+    /// "Trim to fit" under the video memory bar.
     Trim,
     /// The shape of the output sizes shown (2026-12-22, `settings::output_sizes`).
     Shape(u8),
 }
 
-/// The presets, then Custom ([`CUSTOM`]); saved profiles follow. Since
-/// 2026-12-24 (the owner: (words left out)
+/// The presets, then Custom ([`CUSTOM`]); saved profiles follow. Since 2026-12-24 (the
+/// owner: (words left out)
 /// 
-///): each preset is its
-/// console ([`preset`]). Since 2026-12-25 they are named for what a player gets
-/// (Potato, Performance, Balanced, Quality, Best picture; the owner: (words left out)
-///, then "keep potatoe
-/// mode"), and every setting can be changed in each of them: Custom is no choice
-/// beside them any more, only what settings that are no preset's and no saved
-/// profile's are called.
+///): each preset is its console ([`preset`]). Since 2026-12-25 they are named for
+/// what a player gets (Potato, Performance, Balanced, Quality, Best picture; the owner:
+/// (words left out), then "keep potatoe
+/// mode"), and every setting can be changed in each of them: Custom is no choice beside
+/// them any more, only what settings that are no preset's and no saved profile's are
+/// called.
 pub(super) const CHOICES: [&str; 6] = [
     "launcher.preset.potato",
     "launcher.preset.low",
@@ -112,16 +111,12 @@ pub(super) const MEDIUM: usize = 2;
 pub(super) const HIGH: usize = 3;
 pub(super) const ULTRA: usize = 4;
 
-/// The PS5 Pro console profile (2026-12-19, vodka 0.8.0's `proDetail`,
-/// launcher/src/graphics-presets.ts, adapted from recompdev/tequila v0.3.0
-/// and LMB v0.6.3, skuza-oss/vodka, GPL-3.0-or-later): the Series X with
-/// these of the title's own levels, handed to cmac's `settings.ini` as the
-/// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
-/// where cmac plays only.
-/// (Without vodka's `volumetrics_raymarch_resolution_unclamped` on since 2026-12-26: the game's own
-/// is off, and players saw blocky bands in lamp light with it. `lmb_presets::LEFT_OUT`. And none of
-/// them below the game's own since the same day: vodka's table held people's clothes at `high` where
-/// the game has `ultra`, and shaded in larger blocks (`vrs_enabled`), which the game does not.)
+/// The PS5 Pro console profile: the Series X with these of the title's own levels, handed to cmac's
+/// `settings.ini` as the Experimental group's are (`ini.<key>`). (Without the
+/// `volumetrics_raymarch_resolution_unclamped` on since 2026-12-26: the game's own is off, and
+/// players saw blocky bands in lamp light with it. `lmb_presets::LEFT_OUT`. And none of them below
+/// the game's own since the same day: the table held people's clothes at `high` where the game has
+/// `ultra`, and shaded in larger blocks (`vrs_enabled`), which the game does not.)
 pub(in crate::launcher) const PRO: [(&str, &str); 44] = [
     ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"),
@@ -173,9 +168,8 @@ fn pro_key(key: &str) -> String {
     format!("{}{key}", cmac::experimental::PREFIX)
 }
 
-/// Whether the PS5 Pro profile is in use: the Series X where cmac plays
-/// with most of [`PRO`]'s levels (vodka's majority: a Pro with a level or
-/// two changed by hand is still the Pro).
+/// Whether the PS5 Pro profile is in use: the Series X where cmac plays with most of
+/// [`PRO`]'s levels.
 pub(in crate::launcher) fn pro_active(c: &Choices) -> bool {
     !c.series_s && PRO.iter().filter(|(k, v)| extra(c, &pro_key(k)) == Some(*v)).count() * 2 > PRO.len()
 }
@@ -239,14 +233,12 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // - Low: the Series S console mode (`--console series-s`), FSR or DLSS Balanced;
 // - Medium: the Series X console mode, the game's own, Balanced;
 // - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Quality;
-// - Ultra: LARP More Better's "PS5 Pro (More Better)" preset
-//   (`mudskipper_menu::lmb_presets`, `more_better::choose`), with Quality.
-// (2026-12-26, the owner: the upscaler's mode goes by the preset's name, (words left out)
-//, and Balanced, Quality and Best picture have "beer reflections and all
-// those nice reflections and crisp": [`fine_reflections`].)
-// The output, the window and the game's place are never a preset's.
-// (Until that day: CMAC, then vodka v0.8.1's Max FPS, Performance, Balanced
-// and Quality, which set draw distances, densities and levels of their own.)
+// - Ultra: another port's "PS5 Pro" preset (`mudskipper_menu::lmb_presets`,
+//   `more_better::choose`), with Quality. (2026-12-26, the owner: the upscaler's mode goes
+//   by the preset's name, (words left out), and Balanced, Quality and Best
+//   picture have "beer reflections and all those nice reflections and crisp":
+//   [`fine_reflections`].) The output, the window and the game's place are never a
+//   preset's.
 
 /// The Extra settings a preset takes off: each puts something over the game's
 /// own picture (a level of detail, a distance, a density, an effect, the ray
@@ -456,7 +448,6 @@ fn fine_sun_shadows(c: &mut Choices) {
 
 /// The console's own picture on this card: what every preset starts from.
 fn console_base(c: &mut Choices) {
-    // (One of LARP More Better's graphics presets takes its rows back first.)
     more_better::leave(c);
     let rtx = c.maker == Maker::NvidiaRtx;
     c.series_s = false;
@@ -529,7 +520,7 @@ fn fine_reflections(c: &mut Choices, crisp: bool) {
     }
 }
 
-/// The place in the graphics row of LARP More Better's "PS5 Pro (More Better)".
+/// The place in the graphics row of another port's "PS5 Pro".
 fn ultra_graphics() -> usize {
     mudskipper_menu::lmb_presets::FIRST + mudskipper_menu::lmb_presets::ALL.iter().position(|p| p.key == "ps5_pro").unwrap_or(0)
 }
@@ -708,8 +699,6 @@ impl Picture {
             graphics,
             anti,
         ] = self.fields;
-        // One of LARP More Better's graphics presets (2026-12-22) sets rows a
-        // profile does not carry: they are taken back with it, or set with it.
         let graphics = if graphics < more_better::offered(c) { graphics } else { super::super::choices::CONSOLE_GRAPHICS };
         let theirs = more_better::named(graphics).map(|_| match more_better::of(c) {
             Some(_) => c.before_preset.clone(),
@@ -849,10 +838,8 @@ fn bounds() -> [usize; 14] {
     [2, PROFILES.len(), 2, 2, 2, 7, REFLEX.len(), OUTPUTS.len(), SHARPEN.len(), 2, 2, RT_LEVELS.len(), GRAPHICS.len(), 2]
 }
 
-/// What a profile's file may hold, as [`Picture::decode`] reads it, each
-/// place with its name: for the reason a refused file is given
-/// (2026-12-22, `profile_check`, from vodka v0.9.0's import, which names the
-/// setting and what is wrong with it).
+/// What a profile's file may hold, as [`Picture::decode`] reads it, each place with its
+/// name: for the reason a refused file is given.
 fn layout(experimental: &dyn Fn(&str) -> Option<(&'static str, &'static [&'static str])>) -> super::super::profile_check::Layout<'_> {
     use super::super::profile_check::{Layout, Place};
     const FIELDS: [&str; 14] = [
@@ -890,14 +877,13 @@ struct Named {
     name: String,
     picture: Picture,
 }
-/// What a preset or the console profile changed, as it was before: the
-/// picture's fields and the PS5 Pro's levels (vodka 0.8.0's `presetUndo`:
-/// only what that action owns).
+/// What a preset or the console profile changed, as it was before: the picture's fields
+/// and the PS5 Pro's levels.
 struct Undo {
     picture: Picture,
     pro: Vec<String>,
-    /// What was there before one of LARP More Better's graphics presets, where
-    /// one was chosen (2026-12-22, `Choices::before_preset`).
+    /// What was there before one of the graphics presets, where one was chosen
+    /// (2026-12-22, `Choices::before_preset`).
     before: String,
     /// The profile in use before it ([`List::base`]).
     base: Option<String>,
@@ -1195,7 +1181,7 @@ pub(super) fn put_back(c: &mut Choices) {
 /// is asked, set up or running; the next [`REFRESH`] asks then.
 pub(super) fn renew(window: HWND) {
     let Some(index) = LIST.with_borrow(|l| l.renew) else { return };
-    let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) || OPENING.load(Ordering::Relaxed) != OPEN_IN;
+    let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire);
     if busy || ask::modal() || setup::open() {
         return;
     }
@@ -1278,11 +1264,9 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
     }
 }
 
-/// The presets, a card each (2026-12-25, the owner: (words left out)
-///, then "make it cleaner, easier to
-/// read"; plain names as in vodka and PengVIn): the name, how fast and how good it is in small
-/// bars, and the cards it is for. The one in use is lit, with its settings changed since or not.
-/// (None is marked as the recommended one: 2026-12-26, the owner.) Returns their height.
+/// The presets, a card each: the name, how fast and how good it is in small bars, and the cards
+/// it is for. The one in use is lit, with its settings changed since or not. (None is marked as
+/// the recommended one: 2026-12-26, the owner.) Returns their height.
 pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
     const BETWEEN: i32 = 10;
     const IN: i32 = 14;
@@ -1867,7 +1851,6 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Choose(id, n) => {
             let n = usize::from(n);
-            // (The console profile is one of Undo's, as in vodka 0.8.0.)
             if id == settings::Id::Row(What::Console) {
                 keep_for_undo(&c);
             }
@@ -2039,12 +2022,10 @@ fn tune_now(window: HWND, c: &Choices) {
     }
 }
 
-/// Settings > Launcher > Your colour (2026-12-22; `comfort::colour`, vodka
-/// v0.9.0's own accent colour): asks for the colour as hex digits, what is
-/// chosen now in the box's line, until it is one or the box is left. Nothing
-/// typed gives the theme's own accent back. What is wrong with what was
-/// typed stands under the line, and it stays in it (`ask::ask_text`, as a
-/// profile's name is asked).
+/// Settings > Launcher > Your colour: asks for the colour as hex digits, what is chosen
+/// now in the box's line, until it is one or the box is left. Nothing typed gives the
+/// theme's own accent back. What is wrong with what was typed stands under the line, and
+/// it stays in it (`ask::ask_text`, as a profile's name is asked).
 fn colour_asked(window: HWND) {
     let start = skin::own_text().unwrap_or_default();
     let wrong = |typed: &str| (!typed.is_empty() && super::super::comfort::colour(typed).is_none()).then(|| t("launcher.colour.bad").to_owned());
@@ -2110,9 +2091,9 @@ mod tests {
     }
 
     /// 2026-12-24, the owner: (words left out)
-    /// 
-    ///. Each is its console and nothing else, from whatever was there, on an
-    /// NVIDIA and an AMD card alike, each with the card's own upscaler and frame generation.
+    ///.
+    /// Each is its console and nothing else, from whatever was there, on an NVIDIA and an AMD card
+    /// alike, each with the card's own upscaler and frame generation.
     #[test]
     fn each_preset_is_its_console_and_nothing_else() {
         let list = List::default();
@@ -2126,8 +2107,6 @@ mod tests {
                 // The same, whatever was there before; never the player's own beside it.
                 assert_eq!(Picture::capture(&c), Picture::capture(&plain), "{maker:?} {n}");
                 assert_eq!((extra(&c, "SECRET"), extra(&c, "CMAC_VSYNC")), (Some("1"), Some("1")), "{maker:?} {n}: the player's own stay");
-                // (The frame pacing's sync interval stays; LARP More Better's preset puts every
-                // level of the game's back to its own, as in its source.)
                 assert_eq!(extra(&c, "ini.sync_interval"), (n != ULTRA).then_some("1"), "{maker:?} {n}");
                 assert_eq!((c.dlss, c.fsr4, c.xess_sr, c.sharpen, c.neural), (rtx, maker == Maker::Amd, false, 0, 0), "{maker:?} {n}");
                 assert_eq!((selected(&list, &c), look_word(&c)), (n, IDS[n]), "{maker:?} {n}");
@@ -2159,7 +2138,7 @@ mod tests {
                     assert_eq!(extra(&c, &pro_key(f.key)), pro.filter(|_| n == HIGH), "{maker:?} {n}: {}", f.key);
                 }
             }
-            // Ultra: LARP More Better's PS5 Pro preset, at DLSS or FSR Quality.
+            // Ultra: the PS5 Pro preset, at DLSS or FSR Quality.
             let mut c = layered(maker);
             preset(&mut c, ULTRA);
             assert_eq!(more_better::of(&c).map(|p| p.key), Some("ps5_pro"), "{maker:?}");
@@ -2171,9 +2150,9 @@ mod tests {
         }
     }
 
-    /// 2026-12-26: the PS5 Pro's levels are never below the game's own (vodka's table held
-    /// people's clothes at `high`, the game has `ultra`), and nothing is shaded in larger
-    /// blocks. (The two the game holds at a `custom` of its own have no place to compare.)
+    /// 2026-12-26: the PS5 Pro's levels are never below the game's own, and nothing is
+    /// shaded in larger blocks. (The two the game holds at a `custom` of its own have no
+    /// place to compare.)
     #[test]
     fn no_level_of_the_ps5_pro_is_below_the_games_own() {
         for (key, value) in PRO {
@@ -2825,7 +2804,7 @@ mod tests {
     }
 
     /// Check 3: Low is the Series S console mode, Medium the Series X, High the PS5 Pro console
-    /// profile, Ultra LARP More Better's PS5 Pro preset with its rows.
+    /// profile, Ultra the PS5 Pro preset with its rows.
     #[test]
     fn the_console_presets_reach_the_engine_as_their_consoles() {
         let dir = tempfile::tempdir().unwrap();
@@ -2861,8 +2840,8 @@ mod tests {
             }
             let sun = if c.maker == Maker::NvidiaRtx { "low" } else { "medium" };
             assert_eq!(row(&h, &["rt_directional_shadows"]), Some(sun), "{card:?}");
-            // Ultra: LARP More Better's PS5 Pro, its levels and rows; Ray Reconstruction and
-            // Beer RR only on an RTX card.
+            // Ultra: the PS5 Pro, its levels and rows; Ray Reconstruction and Beer RR only
+            // on an RTX card.
             let c = on(card, dir.path(), ULTRA);
             let h = handed(&c);
             let mb = more_better::of(&c).unwrap_or_else(|| panic!("{card:?}: no More Better preset"));
@@ -2916,11 +2895,26 @@ mod tests {
                         assert_eq!(row(&h, &[key]), None, "{what}: {key}");
                     }
                     assert_ne!(row(&h, &["neural_rendering"]), Some("on"), "{what}");
-                    // (A row of DLSS's set back to nothing, as More Better's preset does on every
-                    // card, is no DLSS.)
                     let dlss = |p: &&String| p.to_ascii_uppercase().contains("DLSS") && !p.ends_with('=') && !p.ends_with("=off");
                     assert!(!h.iter().any(|p| dlss(&p)), "{what}: {:?}", h.iter().filter(dlss).collect::<Vec<_>>());
                 }
+            }
+        }
+    }
+
+    /// By hand, to fly the presets as the launcher starts them: what each hands the engine on an RTX card.
+    #[test]
+    #[ignore = "prints only"]
+    fn what_each_preset_hands_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let dlss = dir.path().join(format!("{:?}", Card::Rtx4050WithDll));
+        fs::create_dir_all(&dlss).unwrap();
+        fs::write(dlss.join("nvngx_dlssd.dll"), b"x").unwrap();
+        for n in 0..CUSTOM {
+            let c = on(Card::Rtx4050WithDll, dir.path(), n);
+            println!("PRESET {}\tconsole={}", IDS[n], if c.series_s { "series-s" } else { "series-x" });
+            for p in handed(&c) {
+                println!("PRESET {}\t{p}", IDS[n]);
             }
         }
     }

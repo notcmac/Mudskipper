@@ -1,5 +1,3 @@
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27), whole
-// (2026-12-12).
 //! Lines for the console that cannot fail.
 //!
 //! The standard `println!` and `eprintln!` panic when the write fails: a

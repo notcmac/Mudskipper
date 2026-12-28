@@ -3,27 +3,13 @@
 //! notices) is left where it is in the generated frames instead of being
 //! moved with the scene behind it.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0,
-//! `larp-gpu/src/dlssfg.rs` `streamline_frame` and `sl_stretched` (the
-//! HUD-less copy at the back buffer's size and format) and `streamline.rs`
-//! `normalize_dlssg_formats` (vodka names larp-more-better v0.8.0, b72e757,
-//! GPL-3.0-or-later, as its source), ported 2026-12-22. The copy is recorded
-//! on the host's present list (`crate::host` `Host::present`), before the
-//! interface planes and our panel are drawn, and tagged for that present
-//! (`super::before_present`). `CMAC_SL_HUDLESS=0`: neither the copy nor the
-//! formats, as before.
+//! The copy is recorded on the host's present list (`crate::host` `Host::present`),
+//! before the interface planes and our panel are drawn, and tagged for that present
+//! (`super::before_present`). `CMAC_SL_HUDLESS=0`: neither the copy nor the formats, as
+//! before.
 //!
-//! Kept ours: the tag is valid until the present, as our other tags are, so
-//! Streamline makes no copy of its own (vodka's is valid at the tag only and
-//! copied).
-//!
-//! Ours beyond vodka, and off unless asked for (`CMAC_SL_HUDLESS=title`,
-//! [`Mode::Title`]; set so in review, 2026-12-22, until it has been seen in
-//! the game): where the title draws its interface into the picture it
-//! presents, with no plane of its own, the copy `crate::hudless` takes in
-//! front of that draw is given. Unset, that picture is given with the
-//! title's interface in it, as vodka's Streamline path gives it, and
-//! `crate::hudless` takes no copy and makes no texture for Streamline.
+//! Kept ours: the tag is valid until the present, as our other tags are, so Streamline
+//! makes no copy of its own.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -36,13 +22,13 @@ pub(crate) enum Mode {
     /// `0`, `off`, `false`, `no`: DLSS-G is given no such picture and told no
     /// formats, as before 2026-12-22.
     Off,
-    /// Unset, `1` and every other value: as vodka v0.9.0. What is laid over
-    /// the picture at the present is left out: interface planes, our panel,
-    /// card and notices. An interface the title drew into its picture is in.
+    /// Unset, `1` and every other value: What is laid over the picture at the present is
+    /// left out: interface planes, our panel, card and notices. An interface the title
+    /// drew into its picture is in.
     Standard,
-    /// `title` (or `clean`): also without the interface the title draws into
-    /// its picture ([`crate::hudless`]'s copy in front of that draw). Ours,
-    /// not vodka's; not yet seen in the game.
+    /// `title` (or `clean`): also without the interface the title draws into its picture
+    /// ([`crate::hudless`]'s copy in front of that draw). Ours, not another port's; not
+    /// yet seen in the game.
     Title,
 }
 
@@ -278,7 +264,7 @@ pub(super) fn null_kinds(on: bool, layer: bool) -> usize {
     }
 }
 
-/// Vodka's, unchanged (see the head of this file).
+/// Another port's, unchanged (see the head of this file).
 fn normalize_dlssg_formats(color: DXGI_FORMAT, mvec: DXGI_FORMAT, depth: DXGI_FORMAT) -> Formats {
     let color = match color {
         DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -314,13 +300,13 @@ fn normalize_dlssg_formats(color: DXGI_FORMAT, mvec: DXGI_FORMAT, depth: DXGI_FO
     }
 }
 
-/// Vodka's tests of its `normalize_dlssg_formats`.
+/// Tests of its `normalize_dlssg_formats`.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Unset is vodka's way; only `title` asks for ours, and only the off
-    /// values turn it off.
+    /// Unset is another port's way; only `title` asks for ours, and only the off values
+    /// turn it off.
     #[test]
     fn the_switch_is_standard_unless_it_says_off_or_title() {
         for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("standard"), Some("2"), Some("titel")] {

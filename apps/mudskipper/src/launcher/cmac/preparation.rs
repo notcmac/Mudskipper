@@ -1,6 +1,5 @@
-//! 2026-12-17. Ready Check and Play share a shader-only CMAC process.
-//! Inspired by vodka 0.7.7 (GPL-3.0-or-later). A background pass cannot
-//! execute the title, change the player's settings, or seed any saves.
+//! 2026-12-17. Ready Check and Play share a shader-only CMAC process. A background pass
+//! cannot execute the title, change the player's settings, or seed any saves.
 
 use super::{BTreeMap, Cmac, HWND, Mark, Path, Result};
 use crate::launcher::choices::Maker;

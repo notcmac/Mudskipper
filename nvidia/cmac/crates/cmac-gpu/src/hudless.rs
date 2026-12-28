@@ -73,20 +73,17 @@ fn off() -> bool {
     OFF.load(Ordering::Relaxed)
 }
 
-/// Whether the copy is taken for DLSS-G through Streamline, which generates
-/// `generated` frames to each: `title` is `CMAC_SL_HUDLESS=title`, asked only
-/// where the rest says yes. Unset (as vodka) and off, no copy is taken for
-/// Streamline, and with none taken no texture is made for one
-/// ([`hudless_texture`] has no other caller than the copy; apart in review,
+/// Whether the copy is taken for DLSS-G through Streamline, which generates `generated`
+/// frames to each: `title` is `CMAC_SL_HUDLESS=title`, asked only where the rest says
+/// yes. Unset and off, no copy is taken for Streamline, and with none taken no texture is
+/// made for one ([`hudless_texture`] has no other caller than the copy; apart in review,
 /// 2026-12-22, so that it is tested).
 fn for_streamline_wanted(generated: u32, own_plane: bool, title: impl FnOnce() -> bool) -> bool {
     generated != 0 && !own_plane && title()
 }
 
-/// Whether a present through Streamline has anything to do with this file:
-/// asked for (`title`) and not switched off (`off`, `CMAC_FG_HUDLESS=0`).
-/// Where not, [`for_streamline`] neither notes the presented texture, nor
-/// makes a texture, nor gives a copy: the present is vodka's.
+/// Whether a present through Streamline has anything to do with this file: asked for
+/// (`title`) and not switched off (`off`, `CMAC_FG_HUDLESS=0`).
 fn for_streamline_takes_part(title: bool, off: bool) -> bool {
     title && !off
 }
@@ -121,10 +118,9 @@ static OWN_PLANE: AtomicBool = AtomicBool::new(false);
 /// of ours made from `shown`, beside which the copy is not given (review,
 /// same day).
 ///
-/// Only with `CMAC_SL_HUDLESS=title` (review, same day): otherwise nothing,
-/// as vodka. Asked for, the four textures are made here, at a present, from
-/// the first one on: the start's pictures come long before the world's, so
-/// none is made at the first copy in play.
+/// Only with `CMAC_SL_HUDLESS=title` (review, same day): otherwise nothing. Asked for,
+/// the four textures are made here, at a present, from the first one on: the start's
+/// pictures come long before the world's, so none is made at the first copy in play.
 pub(crate) fn for_streamline(shown: &ID3D12Resource, own_plane: bool) -> Option<ID3D12Resource> {
     if !for_streamline_takes_part(crate::slfg::interface::title(), off()) {
         return None;

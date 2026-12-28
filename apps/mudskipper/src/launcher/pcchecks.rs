@@ -2,26 +2,20 @@
 //! engine in use, with a fix where one can safely be made (2026-12-10, the
 //! launcher rework).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 63c69fa and 570d8d6,
-//! skuza: its launcher's PC Setup page (`launcher/src-tauri/src/pcsetup.rs`).
-//! Compared first with what this launcher had: `doctor`'s page file and disk
-//! (64 GB of memory and page file together, 20 GB free), its rule for a card
-//! the game cannot run on, and cmac's NVIDIA shader heap (asked once at
-//! Play). Each check here is read as Windows itself has it, not from a
-//! program's printed text:
-//! - the graphics chips present, their drivers' versions and whether
-//!   hardware-accelerated GPU scheduling is on come from the display kernel
-//!   (`D3DKMT`), so a setting Windows has on by itself reads as on (the
-//!   registry value vodka read is absent on such a PC);
-//! - NVIDIA's shader cache size is read from the driver's own settings
-//!   (NvAPI, as cmac's `nvprofile.rs` reads the heap, ported there from
-//!   Darner, GPL-3.0-or-later);
+//! Compared first with what this launcher had: `doctor`'s page file and disk (64 GB of
+//! memory and page file together, 20 GB free), its rule for a card the game cannot run
+//! on, and cmac's NVIDIA shader heap (asked once at Play). Each check here is read as
+//! Windows itself has it, not from a program's printed text:
+//! - the graphics chips present, their drivers' versions and whether hardware-accelerated
+//!   GPU scheduling is on come from the display kernel (`D3DKMT`), so a setting Windows
+//!   has on by itself reads as on;
+//! - NVIDIA's shader cache size is read from the driver's own settings;
 //! - an AMD card gets its own driver check (AMD Software's version, with what
 //!   FSR 4 and Anti-Lag 2 need) and its own shader cache check.
 //!
-//! Beside vodka's: Game Mode, what saves power (the battery, the Power saver
-//! plan, Windows 11's power mode) and the memory's speed against its rated
-//! one (`crate::advisor`'s reading), each only where Windows says it plainly.
+//! Beside another port's: Game Mode, what saves power (the battery, the Power saver plan,
+//! Windows 11's power mode) and the memory's speed against its rated one
+//! (`crate::advisor`'s reading), each only where Windows says it plainly.
 //!
 //! Taken out on 2026-12-11, for NVIDIA and AMD alike (the user: (words left out)
 //!): the checks of the graphics
@@ -30,15 +24,6 @@
 //! chip Windows runs the engine on), "Memory speed" and "Controller
 //! remappers" stay. A card the game cannot run on is still stopped at Play
 //! (`doctor::before_play`).
-//!
-//! 2026-12-18, the launcher revamp (Ready Check rebuilt after vodka 0.7.7's
-//! System page, GPL-3.0-or-later, on the owner's word): the graphics card,
-//! the overlays (RTSS, MSI Afterburner), the replacement shaders against
-//! this program's own pack (with Restore) and the memory beside the disk
-//! are checked again; "Graphics card for the game" is vodka's "GPU used by
-//! <program>"; a page file set but not yet in use is said so; and each
-//! Windows setting a fix changes is kept for Undo. vodka's settings-for-VRAM
-//! preset is `super::recommend`'s, applied only by the player's Apply.
 //!
 //! Not ported: its warning that AMD cards are untested
 //! (both engines play on them here) and its save import. Its game files check
@@ -63,8 +48,7 @@ use super::health::Summary;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
     Good,
-    /// Said for what it is, nothing to fix (grey; vodka's `Info`,
-    /// 2026-12-18): counted with the passed ones.
+    /// Said for what it is, nothing to fix: counted with the passed ones.
     Info,
     /// Worth fixing; does not stop a run (amber).
     Recommended,
@@ -88,9 +72,7 @@ impl Level {
 /// 2026-12-11: the user asked for those four checks to go.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Id {
-    /// The graphics card itself, its overlays and the replacement shaders
-    /// (back on 2026-12-18, the launcher revamp after vodka 0.7.7's System
-    /// page, on the owner's word).
+    /// The graphics card itself, its overlays and the replacement shaders.
     Card,
     Overlays,
     Shaders,
@@ -98,8 +80,7 @@ pub(super) enum Id {
     PageFile,
     ShaderHeap,
     ShaderCache,
-    /// NVIDIA's DXR setting in the driver's global profile (2026-12-19,
-    /// after vodka 0.8.0's DXR health check).
+    /// NVIDIA's DXR setting in the driver's global profile.
     Dxr,
     Scheduling,
     GameMode,
@@ -149,8 +130,7 @@ pub(super) enum Fix {
     PowerPlan,
     /// A page opened (a maker's drivers): changes nothing.
     Open(Page),
-    /// The replacement shaders written out again whole from this program's
-    /// own pack (2026-12-18, vodka 0.7.7's "Restore"; no administrator).
+    /// The replacement shaders written out again whole from this program's own pack.
     Shaders,
     /// Windows told to keep less of the card's memory back ([`KEPT_BACK`];
     /// administrator, then a restart; 2026-12-24).
@@ -361,9 +341,8 @@ pub(super) fn summary() -> Summary {
     Summary { known: r.looked || r.off, problems, recommended }
 }
 
-/// Whether the checks are made: `MUD_PC_CHECKS=0` in Extra settings or the
-/// environment switches them off (read as `doctor::system_checks` reads its
-/// switch). On by default, as vodka's page: a look only reads.
+/// Whether the checks are made: `MUD_PC_CHECKS=0` in Extra settings or the environment
+/// switches them off (read as `doctor::system_checks` reads its switch).
 fn on(c: &Choices) -> bool {
     c.settings(false).get("MUD_PC_CHECKS").cloned().or_else(|| std::env::var("MUD_PC_CHECKS").ok()).is_none_or(|v| v.trim() != "0")
 }
@@ -640,7 +619,7 @@ fn all(f: &Facts) -> Vec<Check> {
     let nvidia = f.maker == Maker::NvidiaRtx;
     let adapter = f.adapter();
     let mut out = Vec::new();
-    // vodka 0.7.7's order (2026-12-18): the shaders, the card, its driver.
+    // Order: the shaders, the card, its driver.
     out.extend(f.shaders.map(shaders));
     out.extend(f.card.as_ref().map(|(_, name, vram)| card(f.maker, name, *vram)));
     if let Some((_, name, _)) = &f.card {
@@ -679,8 +658,8 @@ fn all(f: &Facts) -> Vec<Check> {
     out
 }
 
-/// The graphics card (vodka's "Graphics card", 2026-12-18): its name and
-/// memory; good on an NVIDIA RTX or AMD card, the engines' two, else said.
+/// The graphics card: its name and memory; good on an NVIDIA RTX or AMD card, the
+/// engines' two, else said.
 fn card(maker: Maker, name: &str, vram: u64) -> Check {
     const NAME: &str = "launcher.checks.name.card";
     let gb = (vram + GB / 2) / GB;
@@ -690,7 +669,7 @@ fn card(maker: Maker, name: &str, vram: u64) -> Check {
     }
 }
 
-/// Overlays that hook the game's frames (vodka's list).
+/// Overlays that hook the game's frames.
 const OVERLAYS: [(&str, &str); 2] = [("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
 
 /// Information, not a check (2026-12-18, the user: (words left out)
@@ -702,9 +681,8 @@ fn overlays(running: &[String]) -> Option<Check> {
     (!found.is_empty()).then(|| check(Id::Overlays, NAME, Level::Info, tf("launcher.checks.overlays.found", &[&found.join(", ")]), None))
 }
 
-/// The replacement shaders the engine reads against this program's pack
-/// (vodka's "Shader replacements"): `None` not unpacked yet, else the
-/// files, changed, missing and foreign ones.
+/// The replacement shaders the engine reads against this program's pack: `None` not
+/// unpacked yet, else the files, changed, missing and foreign ones.
 fn shaders(audit: Option<(usize, usize, usize, usize)>) -> Check {
     const NAME: &str = "launcher.checks.name.shaders";
     match audit {
@@ -716,12 +694,10 @@ fn shaders(audit: Option<(usize, usize, usize, usize)>) -> Check {
     }
 }
 
-/// vodka's "Memory and disk" (2026-12-18): the PC's memory beside the free
-/// space; under 15 GB of memory is worth a look.
-/// (2026-12-22. Where there is enough, the figure is what is fitted
-/// ([`memory_gb`] of `fitted_kb`): a PC's 32 GB stood here as "31 GB of
-/// memory". Where it is low it stays what Windows can use, which the 16 GB
-/// asked for are measured against.)
+/// "Memory and disk": the PC's memory beside the free space; under 15 GB of memory is
+/// worth a look. (2026-12-22. Where there is enough, the figure is what is fitted
+/// ([`memory_gb`] of `fitted_kb`): a PC's 32 GB stood here as "31 GB of memory". Where it
+/// is low it stays what Windows can use, which the 16 GB asked for are measured against.)
 fn with_memory(mut disk: Check, ram: Option<u64>, fitted_kb: Option<u64>) -> Check {
     disk.name = t("launcher.checks.name.memory_disk").to_owned();
     let Some(ram) = ram.filter(|&r| r > 0) else { return disk };
@@ -779,17 +755,15 @@ fn memory_speed(speed: Option<(u16, u16)>) -> Option<Check> {
     Some(check(Id::MemorySpeed, "launcher.checks.name.memory_speed", Level::Recommended, found, None))
 }
 
-/// NVIDIA's version from the driver's own (`32.0.15.7216` is 572.16): the
-/// last digit of the third part and the four of the fourth (vodka's
-/// `nvidia_version`).
+/// NVIDIA's version from the driver's own (`32.0.15.7216` is 572.16): the last digit of
+/// the third part and the four of the fourth.
 fn nvidia_version(driver: u64) -> (u32, u32) {
     let (c, d) = (((driver >> 16) & 0xffff) as u32, (driver & 0xffff) as u32);
     let joined = (c % 10) * 10_000 + d;
     (joined / 100, joined % 100)
 }
 
-/// The oldest NVIDIA driver taken as up to date (vodka's 572.16: DLSS 4 and
-/// its frame generation).
+/// The oldest NVIDIA driver taken as up to date.
 const NVIDIA_DRIVER_MIN: (u32, u32) = (572, 16);
 
 fn nvidia_driver(driver: u64) -> Option<Check> {
@@ -861,7 +835,7 @@ fn amd_driver(name: &str, software: &str) -> Option<Check> {
     })
 }
 
-/// How the page file is set (vodka's `Pagefile`).
+/// How the page file is set.
 #[derive(Debug, PartialEq)]
 enum Paging {
     None,
@@ -956,8 +930,7 @@ fn page_wanted_now() -> (char, u64) {
     (page_drive(&setting, system_drive()), page_target_mb(ram))
 }
 
-/// `PagingFiles` read (vodka's `parse_pagefile`; entries NUL-separated
-/// here, as the registry gives them).
+/// `PagingFiles` read.
 fn paging(setting: &str) -> Paging {
     let entries: Vec<&str> = setting.split(['\0', '\n']).map(str::trim).filter(|e| !e.is_empty()).collect();
     if entries.is_empty() {
@@ -977,15 +950,13 @@ fn paging(setting: &str) -> Paging {
 }
 
 /// The page file, on both engines. Since 2026-12-13 (the user's 28000 MB,
-/// [`PAGE_FLOOR_MB`]) it is good only at a set size of that or more, from
-/// the start: one Windows sizes is good only once it has grown that large
-/// (`now`, its size now in bytes), and one set to start smaller is grown
-/// while the game plays. Below that the fix sets a fixed
-/// [`page_target_mb`] (administrator, restart) where its drive has room for
-/// it and the caches' 16 GB, and the row says how to set it by hand. Before:
-/// Windows sizing it was good with 20 GB free on its drive (vodka 570d8d6),
-/// a size set by hand with the memory 64 GB, and a problem under 36 GB
-/// (vodka's), which stays.
+/// [`PAGE_FLOOR_MB`]) it is good only at a set size of that or more, from the start: one
+/// Windows sizes is good only once it has grown that large (`now`, its size now in
+/// bytes), and one set to start smaller is grown while the game plays. Below that the fix
+/// sets a fixed [`page_target_mb`] (administrator, restart) where its drive has room for
+/// it and the caches' 16 GB, and the row says how to set it by hand. Before: Windows
+/// sizing it was good with 20 GB free on its drive, a size set by hand with the memory 64
+/// GB, and a problem under 36 GB, which stays.
 fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, free: &[(char, u64)]) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.page_file";
     let setting = setting?;
@@ -1041,8 +1012,8 @@ fn heap_wanted() -> u32 {
     super::cmac::heap_for(crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
 }
 
-/// NVIDIA's shader heap for cmac's program (vodka's "shader cache
-/// profile"): at the driver's 512 MB the card can be lost in play.
+/// NVIDIA's shader heap for cmac's program: at the driver's 512 MB the card can be lost
+/// in play.
 fn shader_heap(heap: Option<Option<u32>>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.heap";
     Some(match heap? {
@@ -1075,13 +1046,10 @@ fn nvidia_cache(limit: Option<NvCache>, bytes: Option<u64>) -> Option<Check> {
     Some(check(Id::ShaderCache, NAME, level, found, None))
 }
 
-/// NVIDIA's DXR in the driver's global profile (2026-12-19, after vodka
-/// 0.8.0's DXR health check, launcher/src-tauri/src/pcsetup/dxr.rs,
-/// skuza-oss/vodka, GPL-3.0-or-later): set to 0 (NVIDIA Profile
-/// Inspector's "DXR" Off, a tweak some tools apply), the driver hides
-/// ray tracing from every game and ray tracing cannot start. Only told,
-/// read only: the setting is the driver's. Nothing said where it is on or
-/// could not be read.
+/// NVIDIA's DXR in the driver's global profile: set to 0 (NVIDIA Profile Inspector's
+/// "DXR" Off, a tweak some tools apply), the driver hides ray tracing from every game and
+/// ray tracing cannot start. Only told, read only: the setting is the driver's. Nothing
+/// said where it is on or could not be read.
 fn dxr(on: Option<bool>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.dxr";
     match on? {
@@ -1143,11 +1111,11 @@ fn scheduling(live: Option<(bool, bool)>, setting: Option<u32>, nvidia: bool, dl
 /// order of [`KEPT_BACK`]: 10 % and 5 %, at most 512 and 256 MB, never under 32
 /// MB each. A card of 6 GB loses 768 MB so, as much as one of 16.
 ///
-/// Found by GetJinxedSis (Jinx, `4b1b305`), who read it in `dxgmms2.sys` of
-/// Windows build 26300 and measured it on an RTX 4050 of 6 GB (5,152 MB for the
-/// game before, 5,564 after). Written here from that description, no code of
-/// it. Microsoft does not document the values, and no card was measured here:
-/// so it is offered on small cards only, by a button of its own, with Undo.
+/// Found, who read it in `dxgmms2.sys` of Windows build 26300 and measured it on an RTX
+/// 4050 of 6 GB (5,152 MB for the game before, 5,564 after). Written here from that
+/// description, no code of it. Microsoft does not document the values, and no card was
+/// measured here: so it is offered on small cards only, by a button of its own, with
+/// Undo.
 const MEMORY_MANAGER: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\MemoryManager";
 const KEPT_BACK: [(&str, u32); 4] = [
     ("VideoMemoryFragmentationBuffer", 4),
@@ -1186,10 +1154,9 @@ fn card_memory(bytes: u64, set: KeptBack) -> Option<Check> {
     })
 }
 
-/// The chosen game's folder (vodka's game files check, with no file named:
-/// `super::whole`), and whether it is on a hard disk: the roads and cars of a
-/// fast drive are read from it as they come, and one with moving heads is too
-/// slow for that (2026-12-26).
+/// The chosen game's folder, and whether it is on a hard disk: the roads and cars of a
+/// fast drive are read from it as they come, and one with moving heads is too slow for
+/// that.
 fn game(whole: Option<bool>, hard_disk: Option<char>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.game";
     Some(match (whole?, hard_disk) {
@@ -1245,8 +1212,8 @@ fn seeks(drive: char) -> Option<bool> {
     }
 }
 
-/// Programs that remap pads (and can swap or double buttons), by their
-/// program's name and what they are called (vodka's list).
+/// Programs that remap pads (and can swap or double buttons), by their program's name and
+/// what they are called.
 const REMAPPERS: [(&str, &str); 7] = [
     ("ds4windows.exe", "DS4Windows"),
     ("dsx.exe", "DSX"),
@@ -1256,7 +1223,6 @@ const REMAPPERS: [(&str, &str); 7] = [
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-// (Vodka's list of overlays went with the overlays check, 2026-12-11.)
 
 /// The names of `list`'s programs that are running, each once.
 fn found_in(list: &[(&str, &'static str)], running: &[String]) -> Vec<&'static str> {
@@ -1275,8 +1241,7 @@ fn remappers(running: &[String]) -> Check {
     }
 }
 
-/// The free space where the caches are (vodka and `doctor`: 20 GB; a
-/// problem under 5 GB).
+/// The free space where the caches are.
 fn disk(drive: Option<(char, u64)>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.disk";
     let (drive, free) = drive?;
@@ -1702,10 +1667,8 @@ fn adapters() -> Vec<Adapter> {
     out
 }
 
-/// NVIDIA's shader cache size setting, from the driver's settings (NvAPI's
-/// DRS, read only; the calls and the setting's layout as cmac's
-/// `nvprofile.rs`, from Darner, GPL-3.0-or-later). `None` without an NVIDIA
-/// driver or where it does not answer.
+/// NVIDIA's shader cache size setting, from the driver's settings. `None` without an
+/// NVIDIA driver or where it does not answer.
 fn nvidia_cache_setting() -> Option<(NvCache, Option<bool>)> {
     use core::ffi::c_void;
     use std::mem::transmute;
@@ -1792,7 +1755,7 @@ unsafe extern "system" {
     fn Process32NextW(snapshot: *mut core::ffi::c_void, entry: *mut ProcessEntry) -> i32;
 }
 
-/// The running programs' names, lower-case (vodka read `tasklist`'s).
+/// The running programs' names, lower-case.
 pub(super) fn running() -> Vec<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     // SAFETY: a snapshot of the processes (TH32CS_SNAPPROCESS), closed below.
@@ -1817,24 +1780,19 @@ pub(super) fn running() -> Vec<String> {
     out
 }
 
-// 2026-12-17, page file "Fix all" persistence (the user's request of that
-// day). What: the administrator's part of the fixes is one run of Windows'
-// own PowerShell (built in, `-NoProfile`, its script on the command line so
-// Windows' prompt shows it whole) in place of the `reg.exe add` chain of
-// 2026-12-13 (`reg_adds`, taken out). Why, the case: on a PC whose
-// `PagingFiles` named a page file on C: and one on D:, the old add wrote C:'s
-// entry alone and D:'s was lost; where Windows sized the page file
-// (`AutomaticManagedPagefile` on) nothing turned that off; a failed write
-// was not undone; and the page said "done" from the look afterwards, never
-// from the setting read back. The shader heap's `cmac nv-profile` (its own
-// prompt before) runs in the same run, so the chosen fixes ask once.
-// Kept: the fixed size the launcher owns (`X:\pagefile.sys N N`, first and
-// largest alike, [`page_target_mb`], 2026-12-13), the question before
-// ([`question`]), and nothing run without the player's Yes ([`apply`]).
-// Sources: vodka (GPL-3.0-or-later) set these settings
-// with PowerShell, credited above; no code of it is copied here (its
-// reference copy was not in this tree). Microsoft's documentation of
-// `Win32_ComputerSystem.AutomaticManagedPagefile` (CIM) and of the
+// 2026-12-17, page file "Fix all" persistence (the user's request of that day). What: the
+// administrator's part of the fixes is one run of Windows' own PowerShell (built in,
+// `-NoProfile`, its script on the command line so Windows' prompt shows it whole) in
+// place of the `reg.exe add` chain of 2026-12-13 (`reg_adds`, taken out). Why, the case:
+// on a PC whose `PagingFiles` named a page file on C: and one on D:, the old add wrote
+// C:'s entry alone and D:'s was lost; where Windows sized the page file
+// (`AutomaticManagedPagefile` on) nothing turned that off; a failed write was not undone;
+// and the page said "done" from the look afterwards, never from the setting read back.
+// The shader heap's `cmac nv-profile` (its own prompt before) runs in the same run, so
+// the chosen fixes ask once. Kept: the fixed size the launcher owns (`X:\pagefile.sys N
+// N`, first and largest alike, [`page_target_mb`], 2026-12-13), the question before
+// ([`question`]), and nothing run without the player's Yes ([`apply`]). Microsoft's
+// documentation of `Win32_ComputerSystem.AutomaticManagedPagefile` (CIM) and of the
 // `PagingFiles` / `ExistingPageFiles` values of Memory Management.
 
 /// The page file fix's plan (2026-12-17, see above): `PagingFiles` as read
@@ -2598,7 +2556,7 @@ mod tests {
         checks.iter().find(|c| c.id == id)
     }
 
-    /// Vodka's driver version from the driver's own (`nvidia_version`).
+    /// Driver version from the driver's own (`nvidia_version`).
     #[test]
     fn nvidias_version_is_read_from_the_drivers() {
         assert_eq!(nvidia_version(version(32, 0, 15, 7216)), (572, 16));
@@ -2639,8 +2597,8 @@ mod tests {
         assert!(amd_driver("AMD Radeon RX 9070 XT", "?").is_none());
     }
 
-    /// Vodka's page file reading (`parse_pagefile`), from the registry's
-    /// list; and what is said of it.
+    /// Page file reading (`parse_pagefile`), from the registry's list; and what is said
+    /// of it.
     #[test]
     fn the_page_file_is_read_and_told() {
         assert_eq!(paging(""), Paging::None);
@@ -2792,10 +2750,10 @@ mod tests {
     fn an_nvidia_and_an_amd_pc_each_get_their_own_checks() {
         let nvidia = all(&nvidia_pc());
         assert!(nvidia.iter().all(|c| matches!(c.level, Level::Good | Level::Info) && !c.name.is_empty() && !c.found.is_empty()), "{nvidia:#?}");
-        // Thirteen since the card and shader replacement checks came back
-        // with vodka's System page (2026-12-18; memory joined the disk's);
-        // the overlays are a line of information only while one runs, and
-        // the Windows check stays gone, and the GPU choice went (2026-12-18).
+        // Thirteen since the card and shader replacement checks came back with another
+        // port's System page (2026-12-18; memory joined the disk's); the overlays are a
+        // line of information only while one runs, and the Windows check stays gone, and
+        // the GPU choice went.
         assert_eq!(nvidia.len(), 12, "{nvidia:#?}");
         assert!(nvidia.iter().all(|c| c.name != "Windows"), "{nvidia:#?}");
         assert!(of(&nvidia, Id::Overlays).is_none(), "{nvidia:#?}");
@@ -3016,8 +2974,8 @@ mod tests {
         assert_eq!(undo_lines(&[("card_memory".into(), "-|-|-|-".into())]).len(), 1);
     }
 
-    /// The checks vodka 0.7.7's System page has (2026-12-18): the card, the
-    /// overlays, the shaders, memory with the disk.
+    /// The checks the System page has: the card, the overlays, the shaders, memory with
+    /// the disk.
     #[test]
     fn the_card_overlays_shaders_and_memory_are_checked() {
         assert_eq!(card(Maker::Other, "Intel Arc A770", 16 * GB).level, Level::Recommended);

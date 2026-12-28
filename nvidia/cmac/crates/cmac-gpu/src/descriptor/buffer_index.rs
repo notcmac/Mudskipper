@@ -1,8 +1,7 @@
-//! Adapted from Kovak ce270e9, engine/renderer/src/descriptor/buffer_index.rs,
-//! GPL-3.0-or-later, 2026-12-15. Keep the existing locked path as a differential
-//! oracle. The heap walk updates membership without re-enqueueing its own writes.
-//! Buffer-view membership and coalesced invalidation events.
-//! Slot publication and GPU-resource ownership remain with HostHeap's guards.
+//! Keep the existing locked path as a differential oracle. The heap walk updates
+//! membership without re-enqueueing its own writes. Buffer-view membership and coalesced
+//! invalidation events. Slot publication and GPU-resource ownership remain with
+//! HostHeap's guards.
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{

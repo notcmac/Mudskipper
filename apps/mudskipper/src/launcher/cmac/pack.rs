@@ -21,8 +21,6 @@ use anyhow::{Context, Result, bail};
 /// The pack `build.rs` wrote: `CMACPACK`, the number of files (u32), then for
 /// each its path with `/` (u16 length, UTF-8) and its bytes (u64 length).
 static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cmac-pack.bin"));
-// (LarpCity's official AMD release's pack, `AMD_PACK`, went with CMAC for AMD on
-// 2026-12-11, the user: (words left out).)
 /// NVIDIA's DLSS files, in the same format (`build.rs`'s `dlss_pack`).
 static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bin"));
 /// AMD's FidelityFX files, in the same format (`build.rs`'s `fsr_pack`,
@@ -168,9 +166,7 @@ pub(in crate::launcher) fn visit(name: &str, each: &mut dyn FnMut(&str, &[u8])) 
     Ok(())
 }
 
-/// How an unpacked folder of a pack compares with the pack (Ready Check's
-/// "Shader replacements", 2026-12-18, after vodka 0.7.7's shader audit,
-/// `pcsetup/shaders.rs`, GPL-3.0-or-later): under the path `under` (`""`:
+/// How an unpacked folder of a pack compares with the pack: under the path `under` (`""`:
 /// all), the files changed, missing and not the pack's (`foreign`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::launcher) struct Audit {

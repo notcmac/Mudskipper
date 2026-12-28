@@ -10,17 +10,11 @@
 //! HUD-less picture: the interface is kept out of the generated frames. Works with any upscaler of the layer's (FSR,
 //! XeSS, DLSS), not with the title's own (no dispatch of ours gives the inputs).
 //!
-//! From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) e1a7de8 and d4dbf22 by larp-amd-fix (there ported from
-//! MrEikka/jaxe, GPL-3.0, `crates/jaxe-gpu/src/xefg.rs`), 53134c9 by Not4Eric and 4dad2cf by nomfpv (its pull
-//! request 639: the tagged inputs held until the list has run). Taken 2026-12-10 as larp-amd's `origin/main` has it;
-//! what differs here is said where it differs. While its swap chain presents, the layer's own frame generation
-//! ([`crate::dlssfg`]) stays off: one generator. It is not started where Streamline's frame generation owns the swap
-//! chain (`crate::slfg`).
+//! While its swap chain presents, the layer's own frame generation ([`crate::dlssfg`]) stays off: one generator. It
+//! is not started where Streamline's frame generation owns the swap chain (`crate::slfg`).
 //!
-//! Off unless `CMAC_XESS_FG` is set, as in larp-amd since its 4.6.1 (on cards of 8 GB it cost more frames than it
-//! made: an RX 7600 fell from 22 to 8 fps). The two DLLs are Intel's, from the XeSS SDK (3.0 or later): the player puts
-//! them in a folder and names it in `CMAC_XESS_PATH`. Nothing is fetched: larp-amd's package downloads them from its
-//! launcher, which is not part of this port.
+//! The two DLLs are Intel's, from the XeSS SDK (3.0 or later): the player puts them in a folder and names it in
+//! `CMAC_XESS_PATH`.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -132,7 +126,7 @@ type Destroy = unsafe extern "C" fn(Handle) -> i32;
 
 /// A context a successful create handed us, destroyed unless the running state takes it over. SDK 3.0.2 releases
 /// the proxy's references, then FG, then XeLL: guards are made in the reverse order, so a failed startup frees what
-/// it made. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9, 2026-12-16.
+/// it made.
 struct Owned(Handle, Destroy);
 
 impl Owned {
@@ -190,8 +184,7 @@ pub(crate) fn presents() -> bool {
 }
 
 /// Where Intel's swap chain is in this run: asked for and not yet tried, presenting, or declined (the plain chain
-/// presents, and nothing tries again). From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9: a startup that
-/// fails at any step lands on the plain chain, and Reflex stays paused only while XeLL may own latency.
+/// presents, and nothing tries again).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Startup {
@@ -230,8 +223,7 @@ static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
 
 /// The multiplier XeSS FG runs at where it is below the one asked for (Intel caps cards of other makers at
-/// 2x); 0 otherwise. Set with the startup's outcome ([`activate`]; vodka 0.8.1, skuza-oss/vodka,
-/// GPL-3.0-or-later, 0e53bc9).
+/// 2x); 0 otherwise. Set with the startup's outcome.
 static CAPPED_TO: AtomicU32 = AtomicU32::new(0);
 
 /// If XeSS FG was clamped below the multiplier asked for: `(asked, running)`.
@@ -268,9 +260,7 @@ fn load() -> Result<Api, String> {
         // SAFETY: a loaded module and a terminated name.
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("no {}", name.to_string_lossy()))
     };
-    /// The export at `address` as the function pointer type the field it goes to has. (Ours,
-    /// 2026-12-10: larp-amd transmutes with the target type left to inference, which this tree's
-    /// code checker refuses.)
+    /// The export at `address` as the function pointer type the field it goes to has.
     ///
     /// # Safety
     /// `F` is a function pointer type and the export has that signature.
@@ -444,8 +434,7 @@ pub(crate) fn swap_chain(
 }
 
 /// With the startup lock held: the running state and the overlay's count are set before readers can see the
-/// final state, on success and on the plain fallback alike, with the multiplier it was capped to (vodka 0.8.1
-/// 0e53bc9).
+/// final state, on success and on the plain fallback alike, with the multiplier it was capped to.
 fn activate<C, R>(
     requested: u32,
     state: &AtomicU8,
@@ -671,7 +660,7 @@ pub(crate) fn tag(
 
 /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 fn sleep(api: &Api, r: &mut Running) {
-    // Claimed before the call: a failed wait is not tried again for the same id (vodka 0.8.1 0e53bc9).
+    // Claimed before the call: a failed wait is not tried again for the same id.
     if claim_sleep(&mut r.slept, r.id) {
         let started = std::time::Instant::now();
         // SAFETY: a live XeLL context.
@@ -721,8 +710,7 @@ pub(crate) fn before_present() {
 
 /// What the last present showed, for the panel's rate, and whether it is the first that showed a generated picture
 /// (for the line said once). A plain, failed or unreadable present clears the count: a present can be plain while
-/// the proxy stays enabled for the next frame, and the count of the last good one stood there before. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `xefg.rs` `record_present`, 2026-12-22.
+/// the proxy stays enabled for the next frame, and the count of the last good one stood there before.
 fn record_present(shown: &AtomicU32, generated: &AtomicU64, enabled: bool, code: i32, status: &PresentStatus) -> bool {
     let each = if enabled && code == SUCCESS && status.frame_gen_result >= 0 && status.frames_presented > 1 {
         status.frames_presented
@@ -751,7 +739,7 @@ pub(crate) fn after_present() {
     r.id = r.id.wrapping_add(1);
     let first = record_present(&SHOWN_EACH, &GENERATED, r.enabled, code, &status);
     if code != SUCCESS {
-        // Nothing is known of this present: neither counted nor taken for a failed generation (vodka v0.9.0).
+        // Nothing is known of this present: neither counted nor taken for a failed generation.
         sleep(api, r);
         return;
     }
@@ -777,7 +765,7 @@ pub(crate) fn after_present() {
 mod tests {
     use super::*;
 
-    /// Vodka v0.9.0's test of its `record_present` (2026-12-22).
+    /// Test of its `record_present`.
     #[test]
     fn last_multiplier_clears_on_plain_disabled_and_failed_presents_then_recovers() {
         for (enabled, code, result, frames) in [

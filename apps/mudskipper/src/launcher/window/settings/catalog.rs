@@ -1,9 +1,6 @@
-//! 2026-12-18, the launcher revamp. Every setting the Settings page shows,
-//! by group, with what each can be, which is its default, what it says
-//! for its value, and how a search finds it. The layout follows vodka
-//! 0.7.7's Settings page (launcher/src/pages/settings.ts and settings/*,
-//! skuza-oss/vodka, GPL-3.0-or-later): groups that open and close, a
-//! search, the settings changed from their defaults, each with a way back.
+//! 2026-12-18, the launcher revamp. Every setting the Settings page shows, by group, with
+//! what each can be, which is its default, what it says for its value, and how a search
+//! finds it.
 //!
 //! A setting is one of four sorts ([`Id`]): one of the window's own rows
 //! ([`What`]: its values, choice and switch as before); a `NAME=value` of
@@ -233,9 +230,8 @@ pub(in super::super) fn custom_group(section: u8) -> Group {
     }
 }
 
-/// What a setting does to the frame rate, roughly, for the main ones (2026-12-25, after
-/// PengVIn's "Performance" beside each setting; a catalog key): how much there is to gain or
-/// lose with it. Rough on purpose: it differs by card and by place.
+/// What a setting does to the frame rate, roughly, for the main ones: how much there is to
+/// gain or lose with it. Rough on purpose: it differs by card and by place.
 pub(in super::super) fn cost(id: Id) -> Option<&'static str> {
     Some(match id {
         Id::Row(What::Output | What::Fsr | What::FramegenLevel | What::RayTracing) => "launcher.cost.much",
@@ -285,7 +281,7 @@ pub(in super::super) enum Mine {
     Mode,
     /// Pipelines built on demand (`Choices::lazy_pipelines`).
     Lazy,
-    /// LARP More Better's one-click Beer RR (2026-12-22, `launcher::more_better`).
+    /// One-click Beer RR (2026-12-22, `launcher::more_better`).
     BeerRr,
     /// The prepared shaders saved into one file, and such a file read (two
     /// buttons; 2026-12-22, `cmac::cachepack`). Only where cmac has packs.
@@ -368,18 +364,13 @@ const DENSITY: &[(&str, &str)] = &[
 ];
 const LIGHTBAR: [&str; 6] = ["look.lightbar.blue", "look.lightbar.red", "look.lightbar.amber", "look.lightbar.magenta", "look.lightbar.white", "launcher.value.off"];
 
-/// Every `NAME=value` setting. (Values and labels were the profile bar's
-/// controls until 2026-12-18, `profiles.rs`; the Advanced ones are vodka
-/// 0.7.7's Advanced fields by cmac's names, `process/environment.rs`.)
+/// Every `NAME=value` setting.
 pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "Waits for the screen so the picture never tears.", values: OFF_ON },
     KeyRow { key: "CMAC_ULTRAWIDE", label: "Ultrawide", help: "Widens the picture for 21:9 and wider screens.", values: OFF_ON },
     // 2026-12-22: the black bars of cutscenes and the idle camera left out (cmac's
-    // `hooks::letterbox`). From vodka (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3, its
-    // Display toggle and its words; not set is the picture as it was.
+    // `hooks::letterbox`).
     KeyRow { key: "CMAC_NO_LETTERBOX", label: "look.start.no_letterbox.label", help: "Removes the black bars at the top and bottom of cutscenes and the idle camera.", values: OFF_ON },
-    // 2026-12-22: two rows of LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
-    // `larp-settings-core` `registry.rs`), the twins of F1's: not set is what cmac did before.
     // (Its 16x filtering and hair shadows are start rows, as all of `cmac::test_build`.)
     KeyRow {
         key: "CMAC_UNFOCUSED_FPS",
@@ -399,8 +390,6 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "launcher.texture_detail.help",
         values: &[("", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
     },
-    // (2026-12-19: every step cmac's F1 offers, `cmac-game` `DRAW_SCALE` and
-    // `DENSITY_SCALE`, as vodka 0.8.1's launcher offers its definitions' all.)
     KeyRow {
         key: "CMAC_DRAW_SCALE",
         label: "Draw distance",
@@ -424,13 +413,12 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "Blurs fast movement.", values: ON_OFF },
     KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "Softens what is out of focus.", values: ON_OFF },
     KeyRow { key: "CMAC_AIM_VIGNETTE", label: "Aim and speed vignette", help: "Darkens the corners while you aim or drive fast.", values: ON_OFF },
-    // 2026-12-19, vodka 0.8.1's Effects rows (cmac's switches since 2026-12-10).
+    // 2026-12-19, another port's Effects rows (cmac's switches since 2026-12-10).
     KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: ON_OFF },
     KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: ON_OFF },
-    // 2026-12-22: the game's own ray tracing tuned (cmac's `cmac_hle::rtguards`). From LARP
-    // More Better v0.8.1 (82a3657, GPL-3.0-or-later): its "Ray tracing quality" row with
-    // all its values, and the rest of the same module, a row each. Not set is Off or the
-    // source's default, nothing changed. In no preset: what they cost is not measured here.
+    // 2026-12-22: the game's own ray tracing tuned (cmac's `cmac_hle::rtguards`). Not set
+    // is Off or the source's default, nothing changed. In no preset: what they cost is not
+    // measured here.
     KeyRow {
         key: "CMAC_RT_QUALITY",
         label: "look.start.rt_quality.label",
@@ -473,12 +461,10 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "On: ultra Global illumination without Ultra ray-traced lighting is played at high. Off: ultra stays ultra, as you set it.",
         values: OFF_ON,
     },
-    // 2026-12-22: Beer RR (Raw Reflections) of LARP More Better v0.8.1 (82a3657,
-    // GPL-3.0-or-later), by Beer; needs Ray Reconstruction, whose row it stands under.
     // On by default (off there), as F1's row.
     KeyRow { key: "CMAC_RR_RAW", label: "look.start.rr_raw.label", help: "launcher.beer_rr.help", values: ON_OFF },
-    // 2026-12-19, vodka 0.8.1's Overlays, Controller and Advanced switches
-    // that cmac has: not set is the engine's own.
+    // 2026-12-19, another port's Overlays, Controller and Advanced switches that cmac
+    // has: not set is the engine's own.
     KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
     KeyRow { key: "CMAC_NO_TEARING", label: "Allow tearing", help: "Lower input delay. Turn it off if the screen tears.", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
     KeyRow { key: "CMAC_D3D12_DRED", label: "GPU crash details", help: "Logs extra crash details for bug reports. Slightly lowers the frame rate.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
@@ -505,9 +491,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
     KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
     KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: OFF_ON },
-    // 2026-12-22: varied weather (cmac's `cmac_hle::weather::varied`). From LARP More Better
-    // v0.8.1 (82a3657, GPL-3.0-or-later), its `LARP_WEATHER=varied` and the strengths of its
-    // `LARP_WEATHER_VARIANCE`; not set is High, as cmac has it since that day (the owner). In no preset.
+    // 2026-12-22: varied weather (cmac's `cmac_hle::weather::varied`). In no preset.
     KeyRow {
         key: "CMAC_VARIED_WEATHER",
         label: "setting.varied_weather.label",
@@ -536,8 +520,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     // 2026-12-22: the two parts of a DualSense's trigger feedback that are not the game's own
     // PS5 effects (cmac's `gameinput/playstation.rs`). The pull is cmac's own curve, which the
     // default RTX mode turns on: its row stands only there, where not set is On
-    // (`launcher::cmac::trial_pad_pull`); F1 has the row on every card. Trigger rumble's Off is
-    // LARP More Better v0.8.1's row (82a3657, GPL-3.0-or-later).
+    // (`launcher::cmac::trial_pad_pull`); F1 has the row on every card.
     KeyRow { key: "CMAC_DS_TRIGGER_PULL", label: "look.start.ds_trigger_pull.label", help: "A DualSense's triggers resist your pull where the game sets no effect of its own. Off leaves only the game's own effects.", values: ON_OFF },
     KeyRow { key: "CMAC_DS_TRIGGER_RUMBLE", label: "look.start.ds_trigger_rumble.label", help: "The game's trigger rumble, played as a vibration in a DualSense's triggers. Off leaves only the game's own effects.", values: ON_OFF },
     KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: ON_OFF },
@@ -563,7 +546,6 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: ON_OFF },
     KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: ON_OFF },
-    // (2026-12-19: vodka 0.8.1's presets, M to A; F1 takes each, `dlss_preset`.)
     KeyRow {
         key: "CMAC_DLSS_PRESET",
         label: "DLSS preset",
@@ -571,9 +553,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         // (Not set, or `auto` as the CMAC profile types it: by the mode and the card, 2026-12-22.)
         values: &[("", "look.start.dlss_preset.auto"), ("M", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
     },
-    // 2026-12-22: which translator writes the shaders on an RTX card (cmac's `lmb081.rs`): the
-    // usual one, or LARP More Better v0.8.1's (82a3657, GPL-3.0-or-later), a trial. Not set is
-    // the default mode's own, vodka 0.7.7's.
+    // Not set is the default mode's own, another port's.
     KeyRow {
         key: "CMAC_SHADER_TRANSLATOR",
         label: "look.start.shader_translator.label",
@@ -581,8 +561,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         values: &[("", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
     },
     KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
-    // 2026-12-22: F1's twin. Not set is the engine's own count (half the processors, 8 at most); LARP More Better
-    // v0.8.1 keeps to 4 on 16 processors.
+    // 2026-12-22: F1's twin. Not set is the engine's own count (half the processors, 8 at most); another port
+    // keeps to 4 on 16 processors.
     KeyRow {
         key: "CMAC_THIN_THREADS",
         label: "look.start.thin_threads.label",
@@ -650,8 +630,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
-            // DLSS 5's eight live controls under it, only while it is on
-            // (2026-12-22, as vodka 10616aa's launcher shows them).
+            // DLSS 5's eight live controls under it, only while it is on.
             if c.neural != 0 {
                 add(
                     Group::Upscaling,
@@ -667,12 +646,10 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
                     ],
                 );
             }
-            // DLSS Ray Reconstruction (2026-12-19, vodka 0.8.1's Image
-            // quality row): handed to cmac's settings.ini as F1's row. Around it, as in
-            // LARP More Better (2026-12-22): the one click above, Beer RR's own row below.
-            // (With the ray tracing rows on the Quality tab, below, since 2026-12-26.)
-            // Reflex 2 Frame Warp (vodka 0.8.1's Input delay row, 2026-12-19): RTX
-            // cards, greyed until Ready Check installs its runtime.
+            // DLSS Ray Reconstruction: handed to cmac's settings.ini as F1's row. Around
+            // it, as in another port: the one click above, Beer RR's own row below. (With
+            // the ray tracing rows on the Quality tab, below, since 2026-12-26.) Reflex 2
+            // Frame Warp: RTX cards, greyed until Ready Check installs its runtime.
             add(Group::Upscaling, &[Id::Ini("frame_warp"), Id::Ini("frame_warp_reach")]);
         }
         // The optional components' rows (2026-12-19, the components audit),
@@ -680,12 +657,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         // rows, then frame generation's backend, the unlocker and XeSS's.
         if rtx {
             add(Group::Upscaling, &[Row(What::Int8), Row(What::FgBackend), Row(What::MfgUnlocker)]);
-            // (2026-12-22, LARP More Better v0.8.1's.)
             add(Group::Upscaling, &[Key("CMAC_FG_CAMERA"), Id::Start("sl_hudless")]);
         }
         add(Group::Upscaling, &[Row(What::XessFg)]);
-        // (Sharpening's filter beside its strength, as vodka 0.8.1's Image
-        // quality has it; it was in Advanced.)
         add(Group::Upscaling, &[Key("CMAC_SHARPENER")]);
     } else {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Framegen), Row(What::FramegenTimes), Row(What::FramegenTarget), Row(What::Cap)]);
@@ -697,10 +671,8 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     add(Group::Display, &[Row(What::Console), Row(What::Output), Row(What::Borderless)]);
     if cmac {
         add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE"), Key("CMAC_NO_LETTERBOX"), Id::Ini("gamma")]);
-        // (2026-12-22, LARP More Better v0.8.1's.)
         add(Group::Display, &[Key("CMAC_UNFOCUSED_FPS"), Id::Start("frame_pacing")]);
-        // Overlays (vodka 0.8.1's Display > Overlays, 2026-12-19): the
-        // performance overlay moved here from Advanced.
+        // Overlays: the performance overlay moved here from Advanced.
         add(Group::Display, &[Row(What::PerfOverlay), Id::Ini("perf_alerts"), Key("CMAC_HIDE_PIPELINE_BANNER")]);
     }
     // Quality.
@@ -728,11 +700,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
                 Key("CMAC_AIM_VIGNETTE"),
                 Key("CMAC_DARK_EDGES"),
                 Key("CMAC_HEAT_HAZE"),
-                // (2026-12-22, LARP More Better v0.8.1's.)
                 Id::Start("aniso16"),
                 Id::Start("hair_tile_shadows"),
                 Id::Start("yellow_cast"),
-                // (2026-12-22: ray tracing quality and the rest of its module; LARP More Better v0.8.1's.)
                 Key("CMAC_RT_QUALITY"),
                 Id::Start("full_reflections"),
                 Key("CMAC_RT_GI_ULTRA"),
@@ -784,7 +754,6 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             &[
                 Key("CMAC_DS_TRIGGER_RUMBLE"),
                 Key("CMAC_DS_HAPTICS"),
-                // (2026-12-22, LARP More Better v0.8.1's PS5 controller work.)
                 Id::Start("ds_ps5_feel"),
                 Id::Start("ds_speaker"),
                 Id::Start("ds_speaker_gain"),
@@ -801,11 +770,8 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     } else {
         add(Group::Controller, &[Key("MUD_PROMPTS"), Key("MUD_DS_TRIGGERS"), Key("MUD_DS_LIGHTBAR")]);
     }
-    // Launcher.
-    // (Add to Steam beside the desktop shortcut, 2026-12-22: where LARP More
-    // Better's Tools page has its two.)
-    // (Your colour and Interface size under the theme, 2026-12-22.)
-    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Row(What::OpeningFilm), Row(What::ThemeTune), Id::Mine(Mine::Shortcut), Id::Mine(Mine::Steam), Id::Mine(Mine::Setup)]);
+    // Launcher. (Your colour and Interface size under the theme, 2026-12-22.)
+    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Id::Mine(Mine::Shortcut), Id::Mine(Mine::Steam), Id::Mine(Mine::Setup)]);
     // (An earlier version, last, 2026-12-22: where the launcher updates itself.)
     if launcher::update::LIVE {
         add(Group::Launcher, &[Id::Mine(Mine::Earlier)]);
@@ -1216,9 +1182,8 @@ pub(in super::super) fn has_value(id: Id) -> bool {
     matches!(kind(id), Kind::Step | Kind::Switch)
 }
 
-/// The words a search looks through: its name, what it does, its group
-/// and its values, lowercase (vodka's `matchesTerms` over the label,
-/// description and choices).
+/// The words a search looks through: its name, what it does, its group and its values,
+/// lowercase.
 pub(in super::super) fn haystack(e: &Entry, c: &Choices) -> String {
     let mut words = format!("{} {} {} ", label(e.id), help(e.id), e.group.name());
     if let Some(sub) = e.sub {
@@ -1236,8 +1201,7 @@ pub(in super::super) fn haystack(e: &Entry, c: &Choices) -> String {
     words.to_lowercase()
 }
 
-/// The search's words (vodka's `searchTerms`: lowercase, split on spaces,
-/// each once).
+/// The search's words.
 pub(in super::super) fn terms(query: &str) -> Vec<String> {
     let mut all: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     all.sort();
@@ -1331,7 +1295,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 format!("{} ray-traced shadows, about 0.8 GB more video memory.", RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)
             }
         }
-        // LARP More Better's five (2026-12-22): what each sets, in a line.
+        // Five: what each sets, in a line.
         Id::Row(What::MediumGraphics) if more_better::of(c).is_some() => t(match GRAPHICS[c.graphics].0 {
             "ps5_pro" => "launcher.graphics.ps5_pro",
             "series_x" => "launcher.graphics.series_x",
@@ -1351,8 +1315,8 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Why FSR 4 is not among the choices of an AMD card not made for it (2026-12-26).
         Id::Row(What::FsrVersion) if c.maker == Maker::Amd && !c.fsr4_offered() && !c.xess_sr => t("launcher.fsr_version.older").to_owned(),
-        // Intel XeSS as the upscaler (vodka 0.8.1's, 2026-12-19): offered
-        // with Ready Check's XeSS, else where to get it.
+        // Intel XeSS as the upscaler: offered with Ready Check's XeSS, else where to get
+        // it.
         Id::Row(What::FsrVersion) => {
             if launcher::addons::installed("xess").is_none() {
                 "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
@@ -1496,9 +1460,8 @@ fn learning_why(id: Id, c: &Choices, at: usize) -> Option<String> {
     })
 }
 
-/// What DLSS Ray Reconstruction lacks on `c` (2026-12-19, cmac `rr`, from
-/// vodka 0.8.1): a GeForce RTX card, DLSS as the upscaler, ray tracing on
-/// and Ready Check's component; `None` where it can run.
+/// What DLSS Ray Reconstruction lacks on `c`: a GeForce RTX card, DLSS as the upscaler,
+/// ray tracing on and Ready Check's component; `None` where it can run.
 pub(in super::super) fn ray_reconstruction_missing(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx {
         Some(t("launcher.rr.needs_rtx"))
@@ -1557,9 +1520,8 @@ pub(in super::super) fn beer_rr_missing(c: &Choices) -> Option<&'static str> {
     ray_reconstruction_missing(c).or_else(|| (!more_better::ray_reconstruction_on(c)).then(|| t("launcher.beer_rr.needs_rr")))
 }
 
-/// What the one click lacks on `c`: the card and the component, for it turns on
-/// the rest by itself (as LARP More Better's pill). On, it can always be turned
-/// off.
+/// What the one click lacks on `c`: the card and the component, for it turns on the rest
+/// by itself. On, it can always be turned off.
 pub(in super::super) fn beer_rr_once_missing(c: &Choices) -> Option<&'static str> {
     if more_better::beer_on(c) {
         None
@@ -1695,10 +1657,9 @@ mod tests {
         assert!(cmac && entries(&c, cmac).iter().any(|e| e.id == Id::Row(What::XessFg)));
     }
 
-    /// DLSS 5's eight controls (2026-12-22, from vodka 10616aa) stand under
-    /// its row only while it is on, in F1's order: each named and found by
-    /// "dlss 5", F1's default first, a value set read back, and nothing of
-    /// them kept in the Extra settings.
+    /// DLSS 5's eight controls stand under its row only while it is on, in F1's order:
+    /// each named and found by "dlss 5", F1's default first, a value set read back, and
+    /// nothing of them kept in the Extra settings.
     #[test]
     fn dlss_5s_controls_stand_only_while_it_is_on() {
         const ROWS: [What; 8] = [
@@ -1766,9 +1727,9 @@ mod tests {
         assert!(!changed.extra.contains("CMAC_VSYNC") && !changed.extra.contains("ini.water_reflection_quality"), "{}", changed.extra);
     }
 
-    /// The black bars' row (2026-12-22, vodka a5c12d3): in Display after Ultrawide where
-    /// cmac plays, on no card where Mudskipper does; not set is Off, the picture as it
-    /// was, and only On types its `CMAC_NO_LETTERBOX=1`, which Off takes away again.
+    /// The black bars' row: in Display after Ultrawide where cmac plays, on no card where
+    /// Mudskipper does; not set is Off, the picture as it was, and only On types its
+    /// `CMAC_NO_LETTERBOX=1`, which Off takes away again.
     #[test]
     fn the_black_bars_row_is_cmacs_and_off_until_chosen() {
         let id = Id::Key("CMAC_NO_LETTERBOX");
@@ -1795,9 +1756,6 @@ mod tests {
         assert_ne!(label(id), "look.start.no_letterbox.label");
     }
 
-    /// Two rows of LARP More Better v0.8.1 and the translator threads' (2026-12-22): where cmac plays and nowhere else, the
-    /// frame generation camera on RTX cards alone; not set is what cmac did before each row, no
-    /// default or preset types one, and the first value takes the switch away again.
     #[test]
     fn the_more_better_rows_are_cmacs_and_change_nothing_until_chosen() {
         let rows = [
@@ -1905,9 +1863,9 @@ mod tests {
         assert_eq!(options(rumble, &wall).1, 1);
     }
 
-    /// The varied weather row (2026-12-22, LARP More Better v0.8.1's): beside the weather fix
-    /// where cmac plays, on no card where Mudskipper does; High until chosen, and each other
-    /// strength, or Off, types its own word, which High takes away again.
+    /// The varied weather row: beside the weather fix where cmac plays, on no card where
+    /// Mudskipper does; High until chosen, and each other strength, or Off, types its own
+    /// word, which High takes away again.
     #[test]
     fn the_varied_weather_row_is_cmacs_and_high_until_chosen() {
         let id = Id::Key("CMAC_VARIED_WEATHER");
@@ -1934,10 +1892,10 @@ mod tests {
         assert!(options(id, &c).0.iter().all(|v| !v.contains('.')), "{:?}", options(id, &c).0);
     }
 
-    /// The rows beside ray tracing quality (2026-12-22, the rest of LARP More Better
-    /// v0.8.1's `rtultra.rs`): cmac's alone, each once, not set (off, or the source's
-    /// default) until chosen, each value typing its own switch and the first taking it
-    /// away again; the source's warning about the finer probes is in that row's help.
+    /// The rows beside ray tracing quality: cmac's alone, each once, not set (off, or the
+    /// source's default) until chosen, each value typing its own switch and the first
+    /// taking it away again; the source's warning about the finer probes is in that row's
+    /// help.
     #[test]
     fn the_other_ray_tracing_rows_are_cmacs_and_not_set_until_chosen() {
         for (key, values, word) in [
@@ -1969,10 +1927,9 @@ mod tests {
         }
     }
 
-    /// The ray tracing quality row (2026-12-22, LARP More Better v0.8.1's, with all its
-    /// values): among Quality where cmac plays, on no card where Mudskipper does; Crisp
-    /// by default, the CMAC profile's (2026-12-23); a chosen value types its
-    /// `CMAC_RT_QUALITY`, which Off takes away again. Its help says what it does and what it costs.
+    /// The ray tracing quality row: among Quality where cmac plays, on no card where Mudskipper
+    /// does; Crisp by default, the CMAC profile's; a chosen value types its `CMAC_RT_QUALITY`,
+    /// which Off takes away again. Its help says what it does and what it costs.
     #[test]
     fn the_ray_tracing_quality_row_is_cmacs_and_crisp_by_default() {
         let id = Id::Key("CMAC_RT_QUALITY");
@@ -2064,11 +2021,10 @@ mod tests {
         }
     }
 
-    /// Beer RR (2026-12-22, LARP More Better v0.8.1): its one click and its row
-    /// around Ray Reconstruction's on an RTX card where cmac plays, on no other;
-    /// both on by default (the click since the CMAC profile has all of it, 2026-12-23), and
-    /// nothing of their own typed; the row greyed with a reason until Ray Reconstruction
-    /// is usable and on.
+    /// Beer RR: its one click and its row around Ray Reconstruction's on an RTX card where
+    /// cmac plays, on no other; both on by default (the click since the CMAC profile has
+    /// all of it, 2026-12-23), and nothing of their own typed; the row greyed with a reason
+    /// until Ray Reconstruction is usable and on.
     #[test]
     fn beer_rrs_rows_stand_around_ray_reconstruction() {
         let (once, rr, row) = (Id::Mine(Mine::BeerRr), Id::Ini("ray_reconstruction"), Id::Key(BEER));
@@ -2145,9 +2101,8 @@ mod tests {
         RR_THERE.set(None);
     }
 
-    /// "Game graphics" ends with LARP More Better's five where cmac plays, each
-    /// saying in a line what it sets, and has the four as before on Mudskipper's
-    /// engine.
+    /// "Game graphics" ends with another port's five where cmac plays, each saying in a
+    /// line what it sets, and has the four as before on Mudskipper's engine.
     #[test]
     fn the_graphics_row_offers_more_betters_five_where_cmac_plays() {
         let id = Id::Row(What::MediumGraphics);
@@ -2201,9 +2156,9 @@ mod tests {
         }
     }
 
-    /// The shader translator's row (2026-12-22, LARP More Better v0.8.1's): on RTX cards where
-    /// cmac plays and nowhere else; not set is Standard, nothing typed; its other value types
-    /// `CMAC_SHADER_TRANSLATOR=lmb081`, which Standard takes away again.
+    /// The shader translator's row: on RTX cards where cmac plays and nowhere else; not set is
+    /// Standard, nothing typed; its other value types `CMAC_SHADER_TRANSLATOR=lmb081`, which
+    /// Standard takes away again.
     #[test]
     fn the_shader_translators_row_is_for_rtx_cards_and_standard_until_chosen() {
         let id = Id::Key("CMAC_SHADER_TRANSLATOR");

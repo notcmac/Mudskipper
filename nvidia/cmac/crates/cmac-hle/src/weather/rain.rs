@@ -1,17 +1,7 @@
-//! SPDX-License-Identifier: GPL-3.0-or-later
-//! 2026-12-18: port of vodka v0.7.7 (6a4f304) apps/larp/src/rain.rs
-//! and the matching larp-game/src/hooks.rs data, adapted to CMAC's existing
-//! weather update site. Restores missing free-roam rain unless switched
-//! off ([`DEFAULT_ON`]).
-//! Upstream rain work (#2326, originally #1652, GPL-3.0-or-later) based
-//! on Larp Universal Rain Fix (MIT, <https://github.com/KetcappDev/Larp-Universal-Rain-Fix>).
-//! (2026-12-22, compared file by file: the code below also has vodka's two
-//! later rain changes, 3f8b7d7 and 3bfdc0f, the rainy sky and the tags'
-//! strength. It is vodka's `rain.rs` as of 2c10381 but for three lines of
-//! vodka's log. Later on 2026-12-22 the default too: on, as vodka has it
-//! since 6cbc42c, "Enable free-roam Rain Fix by default and preserve
-//! launcher and F10 overrides"; a saved `rain_fix = off` still turns it
-//! off. Its line for the fix switched off in dry wet weather is the watch's
+//! (SPDX-License-Identifier: GPL-3.0-or-later 2026-12-18: port of vodka v0.7.7 (6a4f304)
+//! apps/larp/src/rain.rs and the matching larp-game/src/hooks.rs data, adapted to CMAC's
+//! existing weather update site. Restores missing free-roam rain unless switched off
+//! ([`DEFAULT_ON`]). Its line for the fix switched off in dry wet weather is the watch's
 //! `Dry::Off` here.)
 //!
 //! Only the two records being blended can affect this update. Re-read both
@@ -44,9 +34,9 @@ struct WeatherGlobals {
     override_type_idx: usize,
 }
 
-/// Whether the fix is on where the settings file says nothing. On since
-/// 2026-12-22, as vodka (6cbc42c) and LARP More Better have it: only a saved
-/// `rain_fix = off` (F1's row, or the launcher's) turns it off.
+/// Whether the fix is on where the settings file says nothing. On since 2026-12-22, as
+/// another port and another port have it: only a saved `rain_fix = off` (F1's row, or the
+/// launcher's) turns it off.
 pub(crate) const DEFAULT_ON: bool = true;
 
 static ENABLED: AtomicBool = AtomicBool::new(DEFAULT_ON);
@@ -1437,7 +1427,7 @@ extern "system" fn hook_update_dynamic() {
 pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> bool {
     let Some(globals) = supported(hash) else { return false };
     if !valid_image(base, size, &globals) {
-        // 2026-12-22: this said nothing (vodka's says "invalid weather image ranges").
+        // 2026-12-22: this said nothing.
         tracing::warn!(
             "rain fix: left out, nothing placed: the weather's globals are not inside the game's image as expected"
         );
@@ -1458,8 +1448,7 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> bool {
         return false;
     }
     let _ = SITE.set(Site { base, globals });
-    // 2026-12-22: one line that the hook is there and how the option stands
-    // (vodka's says "live toggle available").
+    // 2026-12-22: one line that the hook is there and how the option stands.
     tracing::info!(
         "rain fix: ready for build 1.0.2.1 (the weather update is hooked); rain_fix is {} as the run starts, and F1 changes it while playing",
         if wanted() { "on" } else { "off" }
@@ -1471,9 +1460,9 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> bool {
 mod tests {
     use super::*;
 
-    /// 2026-12-22, vodka 6cbc42c's `rain_fix_defaults_on_unless_explicitly_disabled`
-    /// for this option, which has no variable: on where nothing is chosen, off
-    /// only where off is chosen, and the settings name the same default.
+    /// 2026-12-22, the `rain_fix_defaults_on_unless_explicitly_disabled` for this option,
+    /// which has no variable: on where nothing is chosen, off only where off is chosen,
+    /// and the settings name the same default.
     #[test]
     fn the_rain_fix_is_on_unless_switched_off() {
         assert!(DEFAULT_ON);

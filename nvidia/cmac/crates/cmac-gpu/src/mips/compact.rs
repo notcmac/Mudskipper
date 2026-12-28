@@ -1,8 +1,5 @@
 //! Nearly empty texture heaps, packed (`CMAC_COMPACT_TEXTURES`, on unless `0`).
 //!
-//! From Darner (GPL-3.0-or-later) bfa34126 and 6eeac56c, `crates/darner-gpu/src/mips.rs`, after
-//! LarpCity pull request 5691 as vodka has it; ported 2026-12-25.
-//!
 //! A heap of the host textures' pools goes back to the system only when it is empty
 //! (`crate::texheap`), and a few long-lived textures keep a whole one: on a player's 12 GB card 410 to
 //! 860 MB of the streamed textures' heaps was free space that nothing could use, with the card 500 MB

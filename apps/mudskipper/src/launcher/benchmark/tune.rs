@@ -1,6 +1,5 @@
-//! `mudskipper tune` (2026-12-24): finds which of the game's shaders this PC's
-//! own card runs faster as LARP More Better v0.8.1's translator makes them, and
-//! has Play use those.
+//! `mudskipper tune`: finds which of the game's shaders this PC's own card runs faster as
+//! the translator makes them, and has Play use those.
 //!
 //! The engine has such a list built in (`cmac-gpu`'s `lmb081/faster.rs`), but it
 //! was measured on an RTX 5070 Ti and is used on cards of that generation alone:

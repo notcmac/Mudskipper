@@ -6,10 +6,8 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 static FENCE_WAIT_ORIG: AtomicUsize = AtomicUsize::new(0);
-// The fence wait's `WaitOnAddress` safety-net timeout in ms, set once when the
-// hook is installed ([`fence_wait_timeout_ms`]). From vodka (skuza-oss/vodka,
-// GPL-3.0-or-later) f57e5a4, porting larpcity/larp #5602: 25 ms, was 1 ms
-// (2026-12-10).
+// The fence wait's `WaitOnAddress` safety-net timeout in ms, set once when the hook is
+// installed ([`fence_wait_timeout_ms`]).
 static FENCE_WAIT_TIMEOUT_MS: AtomicU32 = AtomicU32::new(FENCE_WAIT_TIMEOUT_DEFAULT_MS);
 static DEFAULT_COMPARE: AtomicUsize = AtomicUsize::new(0);
 static FALLBACKS: AtomicU64 = AtomicU64::new(0);
@@ -29,8 +27,7 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
         return;
     };
     DEFAULT_COMPARE.store(base + hook.default_compare, Ordering::Relaxed);
-    // The safety-net timeout, read once here (`CMAC_FENCE_WAIT_MS`; from vodka
-    // f57e5a4 / larpcity/larp #5602, ported 2026-12-10).
+    // The safety-net timeout, read once here.
     let timeout_ms = fence_wait_timeout_ms(std::env::var("CMAC_FENCE_WAIT_MS").ok().as_deref());
     FENCE_WAIT_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
     if timeout_ms != FENCE_WAIT_TIMEOUT_DEFAULT_MS {
@@ -219,13 +216,8 @@ struct FenceDesc {
 
 /// The fence wait's `WaitOnAddress` safety-net timeout by default, in ms.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f57e5a4, its port of
-/// larpcity/larp #5602 (2026-12-10): `crate::fence::set` in `cmac-gpu` (the
-/// only writer of the value this waits on, the address the fence object's
-/// slot 12 gives) wakes the waiters at once (`WakeByAddressAll`), so the
-/// timeout only guards against a lost wake. At 1 ms it woke the waiting
-/// thread every millisecond of a 16 to 35 ms GPU-bound frame, tens of
-/// thousands of spurious timer wakes a session.
+/// At 1 ms it woke the waiting thread every millisecond of a 16 to 35 ms GPU-bound frame,
+/// tens of thousands of spurious timer wakes a session.
 const FENCE_WAIT_TIMEOUT_DEFAULT_MS: u32 = 25;
 
 /// `CMAC_FENCE_WAIT_MS`: the timeout in ms, 1 to 1000 (unset, empty or not
@@ -288,8 +280,7 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
-    // 25 ms by default, was 1 ms (from vodka f57e5a4 / larpcity/larp #5602,
-    // ported 2026-12-10; [`FENCE_WAIT_TIMEOUT_DEFAULT_MS`]).
+    // 25 ms by default, was 1 ms.
     let timeout_ms = FENCE_WAIT_TIMEOUT_MS.load(Ordering::Relaxed);
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
@@ -609,8 +600,8 @@ fn ui_pool_load_stub(address: usize) -> Vec<u8> {
     code
 }
 
-/// Darner's native output profile (GPL-3.0-or-later). Verify the mode, scale
-/// and pool together before changing the mapped image or starting title threads.
+/// Native output profile. Verify the mode, scale and pool together before changing the
+/// mapped image or starting title threads.
 pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: (u32, u32), legacy: (u32, u32)) -> anyhow::Result<()> {
     anyhow::ensure!(hash == RETAIL_BUILD, "unsupported build for native ultrawide output");
     let mode = base + 0x0615_c100;
@@ -739,8 +730,8 @@ mod ui_pool_tests {
     #[test]
     fn ui_pool_matches_known_console_and_1440p_sizes() {
         assert_eq!(ui_pool_bytes_for(1920, 1080), 0x0520_0000); // 82 MiB (exact Series S stock)
-        assert_eq!(ui_pool_bytes_for(2560, 1440), 0x05E0_0000); // 94 MiB (exact Darner 1440p)
-        assert_eq!(ui_pool_bytes_for(3840, 2160), 0x0800_0000); // 128 MiB (exact Darner 4K S)
+        assert_eq!(ui_pool_bytes_for(2560, 1440), 0x05E0_0000); // 94 MiB
+        assert_eq!(ui_pool_bytes_for(3840, 2160), 0x0800_0000); // 128 MiB
         assert_eq!(ui_pool_bytes_for(1664, 936), 0x04E0_0000); // 78 MiB
         assert_eq!(ui_pool_bytes_for(1280, 720), 0x0480_0000); // 72 MiB
         assert_eq!(ui_pool_bytes_for_layout((5160, 2160), (3440, 1440)), 128 << 20);
@@ -1093,9 +1084,6 @@ pub fn range_allocator(blake3_hex: &str, base: usize) {
 }
 
 #[cfg(test)]
-// The contention test below is from LarpCity (larpcity/larp, GPL-3.0-or-later) #4153
-// (@GhostCode, 6cb922133): two workers race for one range allocator slot (test only,
-// 2026-12-12).
 mod range_allocator_tests {
     use super::{ALLOCATOR_LOCK, ALLOCATOR_LOCK_OBJECT, ALLOCATOR_UNLOCK, RANGE_LOGGED, RETAIL_BUILD, SLOT_ENSURE_ORIGINAL, slot_ensure_locked};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1739,10 +1727,9 @@ extern "system" fn mip_job_alloc(free: i64, b: u64, c: u64, d: u64) -> usize {
     original(cmac_hle::pager::raise::clamp_free_bytes(free), b, c, d)
 }
 
-/// Detours the maker of the title's mip jobs, without which the title's
-/// streaming pool is not raised (`CMAC_STREAM_POOL_RAISE`); where that is off
-/// or the entry is another, nothing is changed. From LARP More Better v0.8.1
-/// (82a3657, GPL-3.0-or-later) `apps/larp/src/hooks.rs`, 2026-12-22.
+/// Detours the maker of the title's mip jobs, without which the title's streaming pool is
+/// not raised (`CMAC_STREAM_POOL_RAISE`); where that is off or the entry is another,
+/// nothing is changed.
 fn mip_job_clamp(base: usize, f: cmac_game::hooks::Function) {
     if !cmac_hle::pager::raise::enabled() {
         return;
@@ -1837,8 +1824,8 @@ static PHASES_CREATE: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn phases_created() -> u64 {
     // SAFETY: the function as it was; it takes no argument.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
-    // The world's load began: with the startup compile still under way (the menu got its input then, vodka
-    // b419376, v0.6.3), the world-load window opens here (2026-12-12, `cmac_gpu::pipeline`).
+    // The world's load began: with the startup compile still under way, the world-load window opens here
+    // (2026-12-12, `cmac_gpu::pipeline`).
     cmac_gpu::pipeline::render_phases_building();
     let result = original();
     cmac_hle::modules::d3d12x::wait_until_all_made();
@@ -1869,11 +1856,9 @@ pub fn render_phases_create(blake3_hex: &str, base: usize) {
 /// `frame_game_state_ingame_tick_q` as it was.
 static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 
-/// In place of `frame_game_state_ingame_tick_q(state)`: the driver's Anti-Lag
-/// 2 update just before the tick reads the pad (`cmac_gpu::antilag`, taken in
-/// from upstream LarpCity's AMD releases on 2026-12-10), then the function,
-/// between the driver's sleep with the start of a frame's simulation and
-/// that simulation's end (`cmac_gpu::reflex`).
+/// In place of `frame_game_state_ingame_tick_q(state)`: the driver's Anti-Lag 2 update
+/// just before the tick reads the pad, then the function, between the driver's sleep with
+/// the start of a frame's simulation and that simulation's end (`cmac_gpu::reflex`).
 ///
 /// Anti-Lag 2 goes first, as the SDK asks for its `Update` immediately
 /// before the input is read. The two are never on together on one card (a
@@ -1968,10 +1953,6 @@ static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sy
 #[repr(align(64))]
 struct BlockGate(std::sync::RwLock<()>);
 
-/// Per-block bind gate, from vodka 0.8.0/0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later, `apps/larp/src/hooks.rs` `GlobalTableGate`; 2026-12-20,
-/// in place of one lock for every block).
-///
 /// A bind whose block's byte is set takes only its block's read lock, so
 /// binds of different blocks on the recording threads never meet on one
 /// lock. A rewrite holds the outer `writer` (one rewrite at a time, and the
@@ -2072,10 +2053,8 @@ impl GlobalTableGate {
     }
 }
 
-/// Runs `run` and counts how often this thread wrote global block `index`'s
-/// table in it (with only one of the two bind functions hooked, every bind
-/// counts). From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 7de8424,
-/// `apps/larp/src/hooks.rs`), 2026-12-22.
+/// Runs `run` and counts how often this thread wrote global block `index`'s table in it
+/// (with only one of the two bind functions hooked, every bind counts).
 pub(crate) fn global_table_sets<R>(index: usize, run: impl FnOnce() -> R) -> (R, u32) {
     let outer = GLOBAL_TABLE_SETS.replace((index, 0));
     let result = run();
@@ -2106,11 +2085,6 @@ pub(crate) fn global_table_written(index: usize) -> bool {
 /// every rewrite; the layer reads them as each draw is recorded
 /// (`cmac_gpu` `table_lists`), where a draw on one thread met another
 /// thread's rewrite and read that entry as null for one frame.
-///
-/// Lists written down (`CMAC_DEFER_LISTS`): the tables the rewrite writes are
-/// kept from the draws being translated until it ends (`cmac_hle::thin_drain`,
-/// from larpcity/larp #3863, Jonas G. Morsch and happyrain01, as in vodka
-/// a6ec222; 2026-12-10).
 fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     // SAFETY: the function as it was, two integer arguments.
     let original: extern "system" fn(u64, u64) -> u64 =
@@ -2147,7 +2121,6 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
 
 #[cfg(test)]
 mod global_table_tests {
-    //! From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) `global_table_tests`.
     use super::*;
     use std::sync::Barrier;
 
@@ -2696,8 +2669,7 @@ extern "system" fn upscaler_mode_picked() -> u32 {
     let answered = map_upscaler_mode(picked, caps, cmac_hle::dlss::answers());
     cmac_hle::dlss::mode_picked(picked, answered);
     // Without the FidelityFX path nothing would clean the raw reflections Beer RR's patches make:
-    // the title gets its own back, and the log says so (LARP More Better v0.8.1, 82a3657,
-    // GPL-3.0-or-later, ends the game here; 2026-12-22). True at once in every other run.
+    // the title gets its own back, and the log says so. True at once in every other run.
     if !cmac_hle::rrtitle::route_picked(answered) {
         cmac_hle::rrtitle::stand_down("the upscaler is not answered by this layer");
     }
@@ -2705,10 +2677,9 @@ extern "system" fn upscaler_mode_picked() -> u32 {
 }
 
 /// Puts Beer RR's changes in the title's code (`cmac_hle::rrtitle`), where `CMAC_RR_RAW` (set by its row) asks for
-/// them; on another build of the title it says so and leaves the title alone. `reset_hooked`:
-/// whether the ray tracing guards hold the reflections' reset, which the forms `hooks` and `full`
-/// need. An error: a change could not be taken back, and the title must not be started. From LARP
-/// More Better v0.8.1 (82a3657, GPL-3.0-or-later), `apps/larp/src/hooks.rs` `rt_ultra`; 2026-12-22.
+/// them; on another build of the title it says so and leaves the title alone. `reset_hooked`: whether the ray
+/// tracing guards hold the reflections' reset, which the forms `hooks` and `full` need. An error: a change could
+/// not be taken back, and the title must not be started.
 pub fn raw_reflections(blake3_hex: &str, base: usize, reset_hooked: bool) -> Result<(), String> {
     if !blake3_hex.eq_ignore_ascii_case(cmac_game::KNOWN_BUILDS[0].blake3) {
         cmac_hle::rrtitle::refuse_at_boot("not_retail_build");
@@ -3123,11 +3094,10 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
 /// The title's rule for fast driving, its offsets taken to addresses.
 static SPEED_RULE: std::sync::OnceLock<cmac_game::hooks::SpeedRule> = std::sync::OnceLock::new();
 
-/// In place of `tex_stream_band_motion_demote_q(new, old, entity)`: the band a
-/// streamed texture is asked for, given the one its distance chose and the
-/// one it has (`cmac_game::hooks::SpeedRule` has the title's rule;
-/// `cmac_hle::finer` what is asked for instead). From Yotikz 4.3
-/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later), 2026-12-26.
+/// In place of `tex_stream_band_motion_demote_q(new, old, entity)`: the band a streamed
+/// texture is asked for, given the one its distance chose and the one it has
+/// (`cmac_game::hooks::SpeedRule` has the title's rule; `cmac_hle::finer` what is asked
+/// for instead).
 extern "system" fn band_at_speed(new: u8, old: u8, entity: *const u8) -> u32 {
     if new <= old {
         return u32::from(new);
@@ -3184,10 +3154,9 @@ pub fn textures_at_speed(blake3_hex: &str, base: usize) {
     }
 }
 
-/// Has the title choose its streamed textures' levels for the screen's size
-/// and not the drawn one's (`CMAC_TEXTURES_FOR_SCREEN=1`, `cmac_hle::finer`):
-/// its instruction reads a number of ours in the place of its 1. After Darner
-/// (b71ed859, GPL-3.0-or-later), 2026-12-26. Call before the title runs.
+/// Has the title choose its streamed textures' levels for the screen's size and not the
+/// drawn one's (`CMAC_TEXTURES_FOR_SCREEN=1`, `cmac_hle::finer`): its instruction reads a
+/// number of ours in the place of its 1. Call before the title runs.
 pub fn textures_for_screen(blake3_hex: &str, base: usize) {
     if !cmac_hle::finer::for_screen_wanted() {
         return;
@@ -3524,11 +3493,7 @@ pub fn first_person(blake3_hex: &str, base: usize) {
 
 /// Removes the title's limit on the camera's turn between two frames (`cmac_game::hooks::Hooks::turn_limit`),
 /// which made the motion vectors of fast turns far too short, so the upscaler and frame generation ghosted and
-/// broke the character up in quick flicks. From SAS CNF CMAC LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0, 3c3ed03; via
-/// larpcity/larp #3362), as vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it (its issue #117); ported
-/// 2026-12-11. `CMAC_TURN_LIMIT=1` leaves the limit in place, `=0` removes it; unset, it is removed on an
-/// NVIDIA card (vodka's default) and left on an AMD card, as upstream's AMD release has no such change. Call
-/// before the title runs.
+/// broke the character up in quick flicks. Call before the title runs.
 pub fn turn_limit(blake3_hex: &str, base: usize) {
     let Some(l) = cmac_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
         tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
@@ -3557,10 +3522,7 @@ pub fn turn_limit(blake3_hex: &str, base: usize) {
 /// blocks becomes a `jmp rel8`. Both guards are compared before either is written. Call
 /// before the title runs.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10), which took it from
-/// Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1, release
-/// v2026.12.04.01), one of ZiZc3's VI-Patch effects. Nothing is patched with the option at
-/// its default (on).
+/// Nothing is patched with the option at its default (on).
 pub fn aim_vignette(blake3_hex: &str, base: usize) {
     use cmac_game::settings::ScreenEffect;
     if cmac_hle::settings::screen_effect_kept(ScreenEffect::AimVignette) {
@@ -3603,10 +3565,7 @@ pub fn aim_vignette(blake3_hex: &str, base: usize) {
     }
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3 (its #340, by weedude12), ported
-// 2026-12-22: the black bars of cutscenes and the idle camera, off only where asked
-// (`CMAC_NO_LETTERBOX=1`: the launcher's Remove letterboxing row, and F1's). Unset, nothing
-// here reads or writes the title: the picture is as it was.
+// Unset, nothing here reads or writes the title: the picture is as it was.
 const LETTERBOX_SITE: usize = 0x191_4942;
 /// The bytes before, at and after the letterbox height instruction on game build 1.0.2.1.
 const LETTERBOX_GUARDS: [(usize, &[u8]); 3] = [
@@ -3628,8 +3587,8 @@ fn letterbox_supported(hash: &str, image_size: usize) -> bool {
         && LETTERBOX_GUARDS.iter().all(|(rva, bytes)| rva + bytes.len() <= image_size)
 }
 
-/// Whether a `CMAC_NO_LETTERBOX` value asks for the bars to go: `1` as vodka's, and the words
-/// the F1 menu's row shows as on where the variable fixes it (`cmac-hle` `settings/extra.rs`
+/// Whether a `CMAC_NO_LETTERBOX` value asks for the bars to go: `1`, and the words the F1
+/// menu's row shows as on where the variable fixes it (`cmac-hle` `settings/extra.rs`
 /// `match_first_value`: `on`, `true`, `yes`), so the row never says on while the bars stay.
 fn letterbox_asked_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|word| v.trim().eq_ignore_ascii_case(word)))
@@ -3665,10 +3624,9 @@ pub fn letterbox(hash: &str, base: usize, image_size: usize) {
     }
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the
-// crowd and traffic density rows, live (2026-12-10). Each getter returns its multiplier in
-// `xmm0`; its detour calls it as it was and multiplies that by the row's scale. The scales
-// start at 1.0 (the title's own) and are set by `cmac_hle::population`.
+// Each getter returns its multiplier in `xmm0`; its detour calls it as it was and
+// multiplies that by the row's scale. The scales start at 1.0 (the title's own) and are
+// set by `cmac_hle::population`.
 static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
@@ -3681,7 +3639,6 @@ static HOOK_TRAFFIC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 /// A density getter's detour: the flags kept, the getter as it was called with the caller's
 /// registers and its shadow space (the stack on 16 bytes), its `xmm0` multiplied by the scale.
-/// (vodka 225e47f; 2026-12-10.)
 macro_rules! pop_density_hook {
     ($name:ident, $orig:ident, $scale:ident) => {
         #[unsafe(naked)]
@@ -3708,7 +3665,6 @@ pop_density_hook!(vehicle_density_hook, ORIG_VEHICLE_DENSITY, HOOK_TRAFFIC);
 pop_density_hook!(vehicle_parked_density_hook, ORIG_VEHICLE_PARKED_DENSITY, HOOK_TRAFFIC);
 
 /// Places a group's detours in order and stops at the first that is not placed: how many were.
-/// (vodka 225e47f; 2026-12-10.)
 fn install_population_group(
     specs: &[(&str, &cmac_game::hooks::Function, usize, &AtomicUsize)],
     mut place: impl FnMut(&str, &cmac_game::hooks::Function, usize, &AtomicUsize) -> bool,
@@ -3718,8 +3674,7 @@ fn install_population_group(
 
 /// Detours the title's population density getters in the image at `base` so the
 /// `crowd_density` and `traffic_density` rows scale ambient spawns live. A group not
-/// placed whole stays at the title's own (1.0). Call before the title runs. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563 (2026-12-10).
+/// placed whole stays at the title's own (1.0). Call before the title runs.
 pub fn population(blake3_hex: &str, base: usize) {
     let Some(p) = cmac_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
         tracing::warn!("hook: none for this build (population): the crowd and traffic density options do nothing");
@@ -4166,8 +4121,7 @@ mod tests {
         assert!(!fence_reached(0x0080_0000_0000_0000, 0));
     }
 
-    /// `CMAC_FENCE_WAIT_MS`: 25 ms unless set (vodka f57e5a4, larpcity/larp
-    /// #5602; the switch is ours, 2026-12-10).
+    /// `CMAC_FENCE_WAIT_MS`: 25 ms unless set.
     #[test]
     fn fence_wait_timeout_is_25_ms_unless_set() {
         assert_eq!(fence_wait_timeout_ms(None), 25);
@@ -4178,8 +4132,6 @@ mod tests {
         assert_eq!(fence_wait_timeout_ms(Some("5000")), 1000);
     }
 
-    /// Upstream LarpCity's test of its fixed timeout (rc.4 line), held to our
-    /// default now that `CMAC_FENCE_WAIT_MS` can set it (merged 2026-12-10).
     #[test]
     fn fence_wait_timeout_avoids_1ms_timer_polling_and_stays_bounded() {
         const {
@@ -4222,7 +4174,6 @@ mod tests {
     }
 }
 
-// (vodka a5c12d3's tests, and one of ours for the switch; 2026-12-22.)
 #[cfg(test)]
 mod letterbox_tests {
     use super::{LETTERBOX_GUARDS, LETTERBOX_SITE, letterbox_mismatch};

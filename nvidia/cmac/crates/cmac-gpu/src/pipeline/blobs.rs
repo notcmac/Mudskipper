@@ -19,16 +19,13 @@
 //!   Each file has a header of ours (a tag, the blob's length and a hash
 //!   of it), then the host's blob. A file that is short, of another tag or
 //!   whose hash does not match is counted as damaged and taken as absent.
-//! - Entries are written once, by one writer thread below normal priority
-//!   fed by a channel, to a temporary name and renamed when complete: a
-//!   file under an entry's name is always whole. The one lock shared with
-//!   creation is the map of blobs still queued, held for a lookup, an
-//!   insert or a removal and never over a disk call. What the queue holds
-//!   when the process is killed is lost and compiled again by the next run.
-//!   The queue's bytes are bounded ([`ByteGate`], `CMAC_PIPELINE_BLOB_QUEUE_MB`;
-//!   from vodka 9ce1d88, its PR #153, 2026-12-10): a pipeline worker waits
-//!   for room before it takes the map, a title thread never waits and its
-//!   blob is then not kept.
+//! - Entries are written once, by one writer thread below normal priority fed by a
+//!   channel, to a temporary name and renamed when complete: a file under an entry's name
+//!   is always whole. The one lock shared with creation is the map of blobs still queued,
+//!   held for a lookup, an insert or a removal and never over a disk call. What the queue
+//!   holds when the process is killed is lost and compiled again by the next run. The
+//!   queue's bytes are bounded: a pipeline worker waits for room before it takes the map,
+//!   a title thread never waits and its blob is then not kept.
 //! - The host refuses a blob of another adapter, driver or vkd3d-proton
 //!   build (`D3D12_ERROR_ADAPTER_NOT_FOUND`, `D3D12_ERROR_DRIVER_VERSION_MISMATCH`,
 //!   also for a blob it finds damaged) or of another description
@@ -48,7 +45,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-// (`Condvar`: the writer's queue of bounded bytes, vodka 9ce1d88 PR #153, 2026-12-10.)
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -246,9 +242,6 @@ fn blobs_switch(value: Option<&str>) -> bool {
     !value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3518 (Zeref, 013de34b6): a blob from the
-// driver's GetCachedBlob with a null pointer, no size or one past isize::MAX reads as no blob
-// instead of an invalid slice (2026-12-12).
 /// Builds a byte slice from a raw blob pointer and length: empty when `ptr` is null, `len` is
 /// 0, or `len` is over `isize::MAX` (more than a slice may hold).
 ///
@@ -724,9 +717,8 @@ struct Counts {
     /// Entries in the writer's queue now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
-    /// The most bytes queued at once ([`QUEUED_BYTES`]); blobs not kept for
-    /// want of room; the workers' waits for room of a millisecond or more
-    /// (vodka 9ce1d88, PR #153; 2026-12-10).
+    /// The most bytes queued at once ([`QUEUED_BYTES`]); blobs not kept for want of room;
+    /// the workers' waits for room of a millisecond or more.
     queue_bytes_peak: AtomicU64,
     no_room: AtomicU64,
     room_wait: Timed,
@@ -802,13 +794,11 @@ pub(crate) fn pipeline(
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    // NVIDIA: a static sampler not primed in this run; made without a blob
-    // and none kept (`super::static_samplers`).
-    // Made again after the driver ran out of memory, on a small card with
-    // `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
-    // A fault of the driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is
-    // on (an AMD card): the creation then fails as a refusal does (`super::seh`; from larp-amd,
-    // iceboerg00/larp-amd, GPL-3.0-or-later, fdfe2bd by Gabriel; 2026-12-10).
+    // NVIDIA: a static sampler not primed in this run; made without a blob and none kept
+    // (`super::static_samplers`). Made again after the driver ran out of memory, on a small
+    // card with `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made. A fault of the
+    // driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is on (an AMD
+    // card): the creation then fails as a refusal does.
     let create = |cached: Option<&[u8]>| {
         crate::smallcard::retried(|| {
             let mode = if cached.is_some() { "load" } else { "make" };
@@ -918,8 +908,7 @@ fn pipeline_in<T>(
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);
     MADE.fetch_add(1, Relaxed);
-    // 2026-12-19: the driver may have mapped its grown cache again (vodka
-    // 0.8.1, GPL-3.0-or-later, `drivercache::uncached_pipeline_created`).
+    // 2026-12-19: the driver may have mapped its grown cache again.
     crate::drivercache::uncached_pipeline_created();
     crate::host::trail(|| {
         format!(
@@ -967,11 +956,9 @@ enum Job {
     Finish(Sender<bool>),
 }
 
-// The writer's queue, bounded by its bytes. From vodka (skuza-oss/vodka,
-// GPL-3.0-or-later) 9ce1d88, its PR #153 by NAJEMWEHBE (issues #149, #129),
-// ported 2026-12-10. Unbounded, the queue outgrew the writer: many compiling
-// workers against one writer, each blob held in memory until written, and
-// the commit charge rose with them (32 GB used up while pipelines compiled).
+// The writer's queue, bounded by its bytes. Unbounded, the queue outgrew the writer: many
+// compiling workers against one writer, each blob held in memory until written, and the
+// commit charge rose with them (32 GB used up while pipelines compiled).
 
 /// The bytes of the blobs handed to the writer and not written yet, and the
 /// creating threads waiting for room among them ([`keep`]).
@@ -1020,9 +1007,8 @@ impl ByteGate {
 /// The blobs' bytes queued for the writer ([`ByteGate`]).
 static QUEUED_BYTES: ByteGate = ByteGate::new();
 
-/// The most the queue holds when `CMAC_PIPELINE_BLOB_QUEUE_MB` is not set
-/// (vodka's 256 MiB), and the least an eighth of the commit headroom is
-/// taken for ([`queue_cap`]).
+/// The most the queue holds when `CMAC_PIPELINE_BLOB_QUEUE_MB` is not set, and the least
+/// an eighth of the commit headroom is taken for ([`queue_cap`]).
 const QUEUE_MB_DEFAULT: u64 = 256;
 const QUEUE_FLOOR: u64 = 16 << 20;
 
@@ -1067,9 +1053,6 @@ fn queue_cap(most: u64, headroom: Option<u64>) -> u64 {
     headroom.map_or(most, |h| (h / 8).clamp(QUEUE_FLOOR.min(most), most))
 }
 
-/// Windows' commit headroom now, by this tree's figure
-/// (`crate::host::system_commit`); vodka reads the same through
-/// `GlobalMemoryStatusEx`.
 fn commit_headroom() -> Option<u64> {
     crate::host::system_commit().map(|(used, limit)| limit.saturating_sub(used))
 }
@@ -1106,9 +1089,8 @@ fn room_for(len: u64, most: u64) -> bool {
 /// Publishes the blob for this process and, when scoped, for later runs;
 /// with no folder for them, retained in process within a cap ([`retain`]).
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
-    // Room in the writer's queue first, waited for before `pending` is
-    // taken so that the lookups of other creating threads go on meanwhile
-    // (vodka 9ce1d88, PR #153; 2026-12-10). Only where there is a writer.
+    // Room in the writer's queue first, waited for before `pending` is taken so that the
+    // lookups of other creating threads go on meanwhile. Only where there is a writer.
     let most = if store.entries.is_some() { queue_most_now() } else { 0 };
     let len = blob.len() as u64;
     if !room_for(len, most) {
@@ -1219,10 +1201,9 @@ pub(crate) fn queue_peak() -> u64 {
     COUNTS.queue_peak.load(Relaxed)
 }
 
-/// Removes a completed job's blob if a later job has not replaced it, and
-/// gives its bytes back to the queue ([`QUEUED_BYTES`]): by its own blob,
-/// which a replacement under the same name does not change (vodka 9ce1d88,
-/// PR #153; 2026-12-10).
+/// Removes a completed job's blob if a later job has not replaced it, and gives its bytes
+/// back to the queue ([`QUEUED_BYTES`]): by its own blob, which a replacement under the
+/// same name does not change.
 fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
     if queue_most_now() != 0 {
         QUEUED_BYTES.release(blob.len() as u64);
@@ -1241,8 +1222,7 @@ fn send(job: Job) -> bool {
         let (sender, jobs) = channel::<Job>();
         let spawned = std::thread::Builder::new().name("cmac-pipeline-blobs".into()).spawn(move || {
             // On the spare cores with `CMAC_CORES_BG=1` (nothing otherwise): the writer only
-            // writes files, nothing a frame waits on. From MiniXS (Androtim/MiniXS,
-            // GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its issue #607), 2026-12-11.
+            // writes files, nothing a frame waits on.
             crate::thread_hooks::background_thread();
             // Below the title's threads and ours that it waits for.
             // SAFETY: a plain call on our own thread.
@@ -1400,7 +1380,6 @@ fn say(at: &str) {
         no_blob_from_host = COUNTS.blob_failed.load(Relaxed),
         queue_now = COUNTS.queue.load(Relaxed),
         queue_peak = COUNTS.queue_peak.load(Relaxed),
-        // (The queue's bytes, bounded: vodka 9ce1d88, PR #153; 2026-12-10.)
         queue_peak_mb = format_args!("{:.1}", COUNTS.queue_bytes_peak.load(Relaxed) as f64 / 1e6),
         not_kept_no_room = COUNTS.no_room.load(Relaxed),
         waits_for_room = %COUNTS.room_wait.text(),
@@ -1428,8 +1407,7 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod gate_tests {
-    //! The writer's queue of bounded bytes. From vodka (skuza-oss/vodka,
-    //! GPL-3.0-or-later) 9ce1d88, its PR #153, ported 2026-12-10.
+    //! The writer's queue of bounded bytes.
     use super::*;
 
     const MIB: u64 = 1 << 20;
@@ -1557,7 +1535,7 @@ mod gate_tests {
         // A bound under the floor is the bound itself, whatever the headroom.
         assert_eq!(queue_cap(4 * MIB, Some(0)), 4 * MIB);
         assert_eq!(queue_cap(4 * MIB, Some(64 * GIB)), 4 * MIB);
-        // CMAC_PIPELINE_BLOB_QUEUE_MB: unset or not a number is vodka's 256 MiB, 0 is no bound.
+        // CMAC_PIPELINE_BLOB_QUEUE_MB: unset or not a number is the 256 MiB, 0 is no bound.
         assert_eq!(queue_most(None), 256 * MIB);
         assert_eq!(queue_most(Some("junk")), 256 * MIB);
         assert_eq!(queue_most(Some(" 64 ")), 64 * MIB);

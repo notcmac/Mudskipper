@@ -19,11 +19,8 @@
 //!   at; those are not there then. `CMAC_TEXTURES_FOR_SCREEN=1` has them loaded
 //!   for the screen, at most one level finer (off: it takes card memory).
 //!
-//! The rule for speed is after Yotikz 4.3 (Kosko4578/yotikz, 743854c,
-//! `crates/yotikz-gpu/src/cardmem.rs`), the scale for the screen after Darner's
-//! `native/crates/darner-pc/src/engine/finer.rs` (b71ed859); both
-//! GPL-3.0-or-later. Holding back while the pool refuses loads is ours.
-//! The hooks are `apps/cmac` `hooks.rs` `textures_at_speed` and `textures_for_screen`.
+//! Holding back while the pool refuses loads is ours. The hooks are `apps/cmac`
+//! `hooks.rs` `textures_at_speed` and `textures_for_screen`.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};

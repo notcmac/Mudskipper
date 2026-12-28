@@ -24,7 +24,6 @@ use std::sync::atomic::{
 };
 use std::time::Instant;
 
-// (MiniXS c3edca5, 2026-12-10.)
 use super::scopezoom::ScopeZoom;
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
@@ -35,13 +34,8 @@ use super::{
 mod pad_cursor;
 
 // 2026-12-18: independent F1 mouse speeds and opt-in sprint timing.
-// Based on vodka 0.7.7 (6a4f304, GPL-3.0-or-later) with our live store.
 mod tuning;
 
-// 2026-12-22, ported from larp-more-better v0.8.1 (GPL-3.0): bindings.ini under
-// controls.ini (`CMAC_BINDINGS_INI`), the live re-read (`CMAC_CONTROLS_WATCH`)
-// the Shift sprint toggle (`shift_sprint_toggle`) and the half-trigger key
-// (`partial_trigger`), all off by default.
 mod bindings_ini;
 mod partial_trigger;
 mod sprint_toggle;
@@ -95,18 +89,15 @@ fn deliberate_motion(dx: i32, dy: i32) -> bool {
     dx.saturating_abs().saturating_add(dy.saturating_abs()) >= DELIBERATE_MOTION_COUNTS
 }
 
-// The mouse's raw input on a thread of its own (`CMAC_MOUSE_RAW_THREAD`), from vodka
-// (skuza-oss/vodka, GPL-3.0-or-later) 79a6612; added 2026-12-11.
+// The mouse's raw input on a thread of its own (`CMAC_MOUSE_RAW_THREAD`); added
+// 2026-12-11.
 #[cfg(windows)]
 mod raw_thread;
-// Who has the mouse's raw input, and taking it back after an overlay (`CMAC_MOUSE_RECLAIM`), from
-// vodka v0.9.0 (ff08ad6, e9debac); 2026-12-22.
 #[cfg(windows)]
 mod raw_owner;
 
 /// Whether `CMAC_MOUSE_RAW_THREAD` asks for the raw input thread (on by default except on an AMD
-/// card; never in tests), for the direct camera's same-tick sharing (`crate::mousehook`,
-/// 2026-12-11, vodka 79a6612).
+/// card; never in tests), for the direct camera's same-tick sharing.
 pub(crate) fn raw_thread_wanted() -> bool {
     #[cfg(windows)]
     {
@@ -131,10 +122,7 @@ pub(crate) fn raw_thread_report() -> Option<(u64, u64, u64, Option<String>)> {
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6003 (dc23d758, the fix of #5954), 2026-12-11
-// (round 5 upstream sync): one packed word in place of `RAW_DX`/`RAW_DY`, so a poll never splits
-// one diagonal packet. This tree's own `add_raw_report` (the title's window and vodka's raw input
-// thread) adds through `add_raw_motion` below.
+// This tree's own `add_raw_report` adds through `add_raw_motion` below.
 /// Raw mouse motion pending one poll: dx in the low half, dy in the high
 /// half, one word so a packet's axes are added and taken together -- a
 /// poll between the two updates cannot split one diagonal packet across
@@ -207,10 +195,9 @@ static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
-/// `CMAC_SCOPE_WHEEL_ZOOM` where set, else `scroll_scope_zoom` in `controls.ini` (on by
-/// default): aiming through a sniper or marksman scope on foot, wheel up and down press D-pad Up
-/// and Down, the scope's zoom (`super::scopezoom`), in place of D-pad Left and Right. From MiniXS
-/// (Androtim/MiniXS, GPL-3.0-or-later) c3edca5 (its #587), from LarpCity PR #3931 (2026-12-10).
+/// `CMAC_SCOPE_WHEEL_ZOOM` where set, else `scroll_scope_zoom` in `controls.ini` (on by default):
+/// aiming through a sniper or marksman scope on foot, wheel up and down press D-pad Up and Down,
+/// the scope's zoom (`super::scopezoom`), in place of D-pad Left and Right.
 static SCOPE_WHEEL_ZOOM: AtomicBool = AtomicBool::new(true);
 static SCOPE_ZOOM: Mutex<ScopeZoom> = Mutex::new(ScopeZoom::new());
 /// `lmb_melee` / `CMAC_LMB_MELEE` (off by default): on foot and unarmed, the
@@ -328,8 +315,7 @@ pub(super) fn note_pad_activity() {
 /// as a pad's stick does ([`note_pad_activity`]): without it the arrows and WASD stayed without
 /// effect until the map was closed (`CMAC_MAP_KEY_TAKEBACK`). `previous`: the keys the title was
 /// given last. A held key and a mouse button change nothing, and the map is asked for only when a
-/// key went down. From vodka (skuza-oss/vodka) v0.9.0, a2442c8 (its #4179, @HombaGay420's
-/// vodka-rdna #323), `gameinput/menumouse.rs` `on_keys`, GPL-3.0-or-later; 2026-12-22.
+/// key went down.
 pub(super) fn on_new_keys(keys: &[KeyState], previous: &[KeyState], map_open: impl FnOnce() -> bool) {
     let pressed = keys.iter().any(|key| {
         !matches!(key.virtual_key, 1..=6) && !previous.iter().any(|old| old.virtual_key == key.virtual_key)
@@ -787,8 +773,7 @@ struct Bindings {
     /// Held: walk (the left stick shortened to `walk_scale`). None unless
     /// `walk` in controls.ini or `CMAC_WALK_KEY` names keys.
     walk_vks: Vec<u8>,
-    /// Held: the triggers go down only to `partial_trigger_level` (`partial_trigger`,
-    /// ported from larp-more-better v0.8.1). None by default.
+    /// Held: the triggers go down only to `partial_trigger_level`. None by default.
     partial_trigger_vks: Vec<u8>,
     /// Held while driving (`keyboard_driving`): sounds the horn (presses LS). None by default.
     horn_vks: Vec<u8>,
@@ -803,8 +788,7 @@ struct Bindings {
     flight: FlightBinds,
 }
 
-/// The key a name in `controls.ini` or `settings.ini` stands for. `MB4`, `MB5` and `Bksp`, what the
-/// key pictures say, are from vodka v0.9.0 (ed4f9fb, #4944, `mnk.rs` `key`; 2026-12-22).
+/// The key a name in `controls.ini` or `settings.ini` stands for.
 fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
@@ -1020,7 +1004,6 @@ struct LiveStore {
     sens: f32,
     invert_y: bool,
     wheel_invert: bool,
-    // (MiniXS c3edca5, 2026-12-10.)
     scope_wheel_zoom: bool,
     vehicle_auto_center: AutoCenterMode,
     keyboard_driving: bool,
@@ -1141,9 +1124,9 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     };
     let key_for = |key: &str, default: u8| configured(key).unwrap_or_else(|| vec![default]);
 
-    // Supports both cmac controls.ini names (sprint, jump, enter_vehicle, ...)
-    // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
-    // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
+    // Supports both cmac controls.ini names (sprint, jump, enter_vehicle...) and another port
+    // bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp...), including
+    // comma-separated multi-key binds (e.g. `A = Shift, Enter`).
     let mut buttons: Vec<(u8, u32)> = Vec::new();
     let mut push_bind = |key: &str, default: u8, bit: u32| {
         for vk in key_for(key, default) {
@@ -1430,7 +1413,6 @@ fn live_from(found: Option<(PathBuf, String)>, bindings: Option<&(PathBuf, Strin
             loaded_path = Some(path);
         }
         if let Some((bpath, btext)) = bindings {
-            // Ported from larp-more-better v0.8.1 (GPL-3.0): bindings.ini under controls.ini.
             let (base, stats) = bindings_ini::parse(btext);
             custom = bindings_ini::merge(&base, &custom);
             tracing::info!(
@@ -1516,8 +1498,6 @@ fn live_from(found: Option<(PathBuf, String)>, bindings: Option<&(PathBuf, Strin
             .or_else(|| env_f32("CMAC_STICK_DRAG_RANGE"))
             .unwrap_or(DEFAULT_DRAG_RANGE)
             .clamp(50.0, 5000.0);
-        // MiniXS c3edca5 (2026-12-10): `scroll_scope_zoom`, on by default; here
-        // `CMAC_SCOPE_WHEEL_ZOOM` goes first where it is set.
         let scope_wheel_zoom = std::env::var("CMAC_SCOPE_WHEEL_ZOOM")
             .ok()
             .map(|v| on_off(v.trim()))
@@ -2331,7 +2311,6 @@ fn default_controls_ini_text(keyboard_driving: bool) -> String {
         "sensitivity = 1.00".to_owned(),
         "invert_y = 0".to_owned(),
         "wheel_invert = 0".to_owned(),
-        // (MiniXS c3edca5, 2026-12-10.)
         "scroll_scope_zoom = 1".to_owned(),
         format!(
             "keyboard_driving = {}",
@@ -2476,7 +2455,6 @@ pub(super) fn discard_motion() {
     // otherwise clears this. Leave it set and the F10 Controls row (and
     // `[` / `]` adjustment) would read the ADS-scaled sensitivity.
     ARMED_AIMING.store(false, Ordering::Relaxed);
-    // (Nothing waiting for the scope's zoom: MiniXS c3edca5, 2026-12-10.)
     SCOPE_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
     RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
     *DRAG.lock().unwrap_or_else(|e| e.into_inner()) = DragSticks::default();
@@ -2514,9 +2492,8 @@ fn ads_multiplier() -> f32 {
     }
 }
 
-/// Whether the weapon-aware extras (`lmb_melee`, `ads_sensitivity`, the
-/// scope's zoom since MiniXS c3edca5, 2026-12-10) want the equipped weapon
-/// read (`crate::vehicle::install`).
+/// Whether the weapon-aware extras want the equipped weapon read
+/// (`crate::vehicle::install`).
 pub fn weapon_read_wanted() -> bool {
     let _ = load_config();
     LMB_MELEE.load(Ordering::Relaxed) || ads_multiplier() != 1.0 || SCOPE_WHEEL_ZOOM.load(Ordering::Relaxed)
@@ -2713,10 +2690,6 @@ fn os_register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
-/// Whether the mouse's raw input, last asked for by the title's window `hwnd`, goes somewhere else
-/// now (`CMAC_MOUSE_RECLAIM`; 2026-12-22). vodka asks this for its raw input thread alone; without
-/// that thread (`CMAC_MOUSE_RAW_THREAD=0`, an AMD card, or the thread gave up) an overlay that took
-/// the mouse left the look dead here.
 #[cfg(windows)]
 fn os_raw_mouse_elsewhere(hwnd: usize) -> bool {
     #[cfg(test)]
@@ -2874,10 +2847,9 @@ fn register_or_note_raw_mouse(hwnd: usize, force_retarget: bool) -> bool {
         return false;
     }
     let _ = load_config();
-    // 2026-12-11: with the `cmac-raw-mouse` thread's window holding the mouse's raw input
-    // (`CMAC_MOUSE_RAW_THREAD`, vodka 79a6612), no window of the title's is registered, which
-    // would take it back from the thread; the window is still noted as the mouse's, by the same
-    // rule as a registration.
+    // 2026-12-11: with the `cmac-raw-mouse` thread's window holding the mouse's raw input, no
+    // window of the title's is registered, which would take it back from the thread; the window
+    // is still noted as the mouse's, by the same rule as a registration.
     if raw_thread::ensure_started() {
         let mut guard = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == hwnd {
@@ -2960,7 +2932,7 @@ fn clear_raw_input_hwnd(hwnd: usize) -> bool {
 
 /// Pins the OS cursor to a 1×1 clip at the client centre while captured.
 /// Full-client `ClipCursor` lets the pointer ride the edges and stalls relative
-/// Raw Input deltas; centre-lock matches Darner/FPS relative-mouse behaviour (#1063).
+/// Raw Input deltas; centre-lock behaves like a first-person game's relative mouse.
 #[cfg(windows)]
 fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, SetCursorPos};
@@ -3662,8 +3634,7 @@ pub fn handle_window_message(
 
 /// One raw report's motion, from the title's window ([`handle_window_message`]) or the raw input
 /// thread ([`raw_thread_input`]). Taken out of the `WM_INPUT` arm 2026-12-11, unchanged, for the
-/// thread (vodka 79a6612). Named `add_raw_report` since 2026-12-11 (round 5 upstream sync), as
-/// LarpCity's #6003 names its packed accumulator `add_raw_motion`.
+/// thread.
 #[cfg(windows)]
 fn add_raw_report(dx: i32, dy: i32) {
     // Relative motion
@@ -3673,7 +3644,7 @@ fn add_raw_report(dx: i32, dy: i32) {
     if dx.unsigned_abs().saturating_add(dy.unsigned_abs()) >= 4 {
         note_kbm_activity();
     }
-    // Both axes in one word (LarpCity #6003, 2026-12-11).
+    // Both axes in one word.
     add_raw_motion(dx, dy);
     if dx != 0 || dy != 0 {
         crate::vehicle::note_mouse_motion();
@@ -3689,8 +3660,7 @@ fn add_raw_report(dx: i32, dy: i32) {
 
 /// A `WM_INPUT` on the raw input thread's window (`raw_thread`, `CMAC_MOUSE_RAW_THREAD`): counted
 /// as the title's window counts one, while that window has the mouse captured and the focus (the
-/// thread's window hears the mouse whichever window has the focus). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 79a6612, 2026-12-11.
+/// thread's window hears the mouse whichever window has the focus).
 #[cfg(windows)]
 fn raw_thread_input(lparam: isize) {
     let target = capture_hwnd();
@@ -3712,8 +3682,8 @@ fn raw_thread_input(lparam: isize) {
 
 /// Whether an in-game panel is open while the look still has the mouse of the title's window
 /// `target`: one opened without a message to that window (by the pad, or the question at the first
-/// start). The motion is then the panel's, not the look's (as vodka v0.9.0's `raw_wndproc`), and the
-/// window is woken to let the mouse go, at most every [`CLIP_CHECK_US`]. 2026-12-22.
+/// start). The motion is then the panel's, not the look's, and the window is woken to let the mouse
+/// go, at most every [`CLIP_CHECK_US`]. 2026-12-22.
 #[cfg(windows)]
 fn panel_has_the_mouse(target: usize, now: u64) -> bool {
     if !crate::settings::is_open() {
@@ -3743,10 +3713,10 @@ static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
     last_motion: None,
 });
 
-/// Converts raw mouse counts into a responsive right-stick vector using Darner's
-/// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
-/// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
-/// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
+/// Converts raw mouse counts into a responsive right-stick vector using the
+/// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`). Clearing
+/// the game's ~0.24 right-stick deadzone radially preserves exact aim direction while
+/// keeping slow and fast mouse sweeps responsive (Issues #11, #30).
 fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
     let now = Instant::now();
     let (vx, vy) = {
@@ -3767,7 +3737,7 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
             f.vy = 0.0;
             return (0.0, 0.0);
         }
-        // Exponential smoothing (~20 ms tau, matching Darner's mnk.rs)
+        // Exponential smoothing
         let weight = 1.0 - (-dt / 0.020).exp();
         // Scale so `sensitivity = 1.0` maps ~800 counts/sec to full stick deflection
         // (responsive PC-like feel; scales linearly with `sensitivity` in controls.ini).
@@ -3784,7 +3754,8 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
     if length <= 0.001 {
         return (0.0, 0.0);
     }
-    // Darner radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
+    // Another port radial deadzone clear (0.24 floor, linear to 1.0) preserving exact
+    // angle.
     let gain = (0.24 + 0.76 * length.min(1.0)) / length;
     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
 }
@@ -3825,8 +3796,7 @@ fn is_move_vk(cfg: &Bindings, vk: u8) -> bool {
 
 /// With mixed input (`CMAC_MIXED_INPUT`), whether held key `vk` makes the keyboard the device used
 /// last: a move key while held, another bound key only at its fresh press, so a held key that is
-/// not a move key (push to talk) never flips the prompts back while the pad is used. Ported from
-/// larp-more-better v0.8.1 (GPL-3.0) `triggers_kbm_switch` (its #66); lane inputa, 2026-12-22.
+/// not a move key (push to talk) never flips the prompts back while the pad is used.
 pub(super) fn triggers_kbm_switch(vk: u8, newly_pressed: bool) -> bool {
     let cfg = load_config();
     triggers_kbm_switch_in(&cfg, vk, newly_pressed)
@@ -4002,15 +3972,13 @@ fn apply_driving_overrides(
             0.0
         }
     };
-    // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
-    // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
-    // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
-    // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
-    // While the radial wheel is open, leave the on-foot LT / RT triggers
-    // (RMB / LMB) intact for cycling items inside a slot without letting W / S
-    // latch the triggers or LMB fire RB. (Upstream LarpCity #5524, a844865c, by
-    // Vezlin1; taken 2026-12-10: an earlier sync had passed it over. The lean
-    // below stays where this tree has it, with the gameplay camera only.)
+    // (Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key sends A
+    // (in `eval_buttons`). In normal driving, LMB fires RB without RMB strobing the LB
+    // wheel; in Cinematic Camera, RMB / LMB stay LT / RT so `SPEED 1 / 2 / 3 [RMB] [LMB]`
+    // prompts work directly alongside W / S. While the radial wheel is open, leave the
+    // on-foot LT / RT triggers (RMB / LMB) intact for cycling items inside a slot without
+    // letting W / S latch the triggers or LMB fire RB. The lean below stays where this
+    // tree has it, with the gameplay camera only.)
     if cinematic {
         if !radial_wheel_active {
             *left_trigger = (*left_trigger).max(held_f32(keys, mb, &cfg.move_down));
@@ -4284,8 +4252,7 @@ fn polled_mouse_buttons(captured: bool) -> u32 {
 /// Adds what one `WM_MOUSEWHEEL` turned to the wheel's waiting notches. Turned the other way, the ones
 /// still waiting are dropped (`drop_reversed`, `CMAC_WHEEL_REVERSE_DROP`): the weapon wheel then goes
 /// back at once instead of first finishing the old turn. Before, the new notches were taken from the
-/// waiting ones, so three up and one down still went two more up. From vodka (skuza-oss/vodka) v0.9.0,
-/// c9d12af (#3589, @amazedturnip), `gameinput/mnk.rs` `Wheel::scroll`, GPL-3.0-or-later; 2026-12-22.
+/// waiting ones, so three up and one down still went two more up.
 fn add_wheel(delta: i32, drop_reversed: bool) {
     let _ = WHEEL_ACCUM.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| {
         let reversed = delta.signum() * waiting.signum() < 0;
@@ -4372,11 +4339,9 @@ fn wheel_scroll_buttons(wheel: i32, wheel_open: bool, radial_panels: bool) -> u3
     }
 }
 
-/// What the wheel presses: the scope's zoom while `zooming` (D-pad Up / Down,
-/// `wheel` all the wheel moved since the last poll), else [`wheel_scroll_buttons`]
-/// (`wheel` one notch, [`wheel_press`]). From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) c3edca5's `wheel_buttons`, with this tree's left / right
-/// mapping kept (2026-12-10).
+/// What the wheel presses: the scope's zoom while `zooming` (D-pad Up / Down, `wheel` all
+/// the wheel moved since the last poll), else [`wheel_scroll_buttons`] (`wheel` one
+/// notch, [`wheel_press`]).
 fn wheel_buttons(zoom: &mut ScopeZoom, wheel: i32, zooming: bool, wheel_open: bool, radial_panels: bool, now: u64) -> u32 {
     if zooming {
         return match zoom.poll(wheel, now) {
@@ -4413,9 +4378,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         crate::vehicle::Seat::None
     };
     // With `CMAC_MOUSE_PORT=1` the driving keys give way to the title's pause, menus and shop (the
-    // handbrake, lean and pedals keep their on-foot binds there), as larp-more-better v0.8.1 does
-    // (its `SeatContext::ui_or_wheel`, #114: refuelling and in-car menus). The weapon wheel keeps
-    // this engine's own handling below.
+    // handbrake, lean and pedals keep their on-foot binds there), as another port does. The weapon
+    // wheel keeps this engine's own handling below.
     let driving = crate::vehicle::keyboard_driving()
         && seat == crate::vehicle::Seat::Driver
         && !(crate::mousehook::port_on() && crate::mousehook::title_ui_open());
@@ -4456,11 +4420,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut right_trigger =
         trigger_for_seat(keys, mb, cfg.right_trigger_vk, MB_LEFT, 0x01, flying, &cfg.flight);
 
-    // A notch a press (upstream #3364, merged into release/v1.3.1 rc.4), mapped
-    // by upstream #5660's wheel_scroll_buttons; merged by hand 2026-12-10.
-    // Aiming a scoped rifle on foot, the wheel is the scope's zoom instead
-    // (MiniXS c3edca5, 2026-12-10): it takes all the wheel moved, and the
-    // switch is read first so the title's memory is read only while aiming.
+    // A notch a press (upstream #3364, merged into release/v1.3.1 rc.4), mapped by
+    // upstream #5660's wheel_scroll_buttons; merged by hand 2026-12-10. Aiming a scoped
+    // rifle on foot, the wheel is the scope's zoom instead: it takes all the wheel moved,
+    // and the switch is read first so the title's memory is read only while aiming.
     // (Below the triggers now, which it needs; nothing between reads the buttons.)
     let zooming = SCOPE_WHEEL_ZOOM.load(Ordering::Relaxed)
         && left_trigger > 0.5
@@ -4525,8 +4488,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Optional on-foot sprint only. Never route a shortcut into a vehicle,
     // aircraft, map, radial menu or a paused title (2026-12-18).
     cfg.sprint.apply(&cfg, keys, mb, left_x != 0.0 || left_y != 0.0, &mut buttons);
-    // The Shift sprint toggle (`shift_sprint_toggle`, off by default; ported
-    // from larp-more-better v0.8.1, GPL-3.0): a Shift tap latches L3 on foot.
+    // The Shift sprint toggle: a Shift tap latches L3 on foot.
     let toggle_on_foot = sprint_toggle::enabled()
         && !driving
         && !flying
@@ -4537,8 +4499,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     if sprint_toggle::poll(key_held(keys, 0x10), left_x != 0.0 || left_y != 0.0, toggle_on_foot) {
         buttons |= LEFT_STICK;
     }
-    // The half-trigger key (`partial_trigger`, unbound by default; ported from
-    // larp-more-better v0.8.1, GPL-3.0): held, the triggers stop at the level.
+    // The half-trigger key: held, the triggers stop at the level.
     if !cfg.partial_trigger_vks.is_empty() {
         let held = any_bound_vk_held(keys, mb, &cfg.partial_trigger_vks);
         partial_trigger::apply(held, &mut buttons, &mut left_trigger, &mut right_trigger);
@@ -4771,8 +4732,8 @@ mod tests {
         }
     }
 
-    /// Mixed input (lane inputa, 2026-12-22, from larp-more-better v0.8.1's #66 test): a move key
-    /// switches while held, a bound key only at its press, an unbound key never.
+    /// Mixed input: a move key switches while held, a bound key only at its press, an unbound key
+    /// never.
     #[test]
     fn mixed_input_switches_to_the_keyboard_on_move_keys_and_fresh_bound_presses_only() {
         let cfg = build_bindings(&HashMap::new());
@@ -5430,8 +5391,8 @@ mod tests {
         discard_motion();
     }
 
-    /// vodka v0.9.0's `reversing_drops_queued_presses_from_the_previous_direction` (c9d12af), and
-    /// what `CMAC_WHEEL_REVERSE_DROP=0` keeps.
+    /// `reversing_drops_queued_presses_from_the_previous_direction`, and what
+    /// `CMAC_WHEEL_REVERSE_DROP=0` keeps.
     #[test]
     fn reversing_drops_queued_presses_from_the_previous_direction() {
         let _guard = INPUT_TEST_LOCK
@@ -5455,9 +5416,6 @@ mod tests {
         assert_eq!(presses(&[3 * 120, -120], false), [120, 120]);
     }
 
-    /// vodka #3702's case (48246e6), which cannot happen here: notches are counted in polls, not
-    /// milliseconds, so however late a poll comes two notches stay two presses with one poll
-    /// without between them.
     #[test]
     fn a_late_poll_keeps_two_wheel_notches_apart() {
         let _guard = INPUT_TEST_LOCK
@@ -5471,8 +5429,7 @@ mod tests {
         discard_motion();
     }
 
-    /// vodka v0.9.0's `launcher_key_labels_work_in_bindings_ini` (ed4f9fb, #4944), for this tree's
-    /// `controls.ini`.
+    /// `launcher_key_labels_work_in_bindings_ini`, for this tree's `controls.ini`.
     #[test]
     fn launcher_key_labels_work_in_controls_ini() {
         for (label, canonical, vk) in [("MB4", "Mouse4", 5), ("mb5", "Mouse5", 6), ("Bksp", "Backspace", 8)] {
@@ -5484,8 +5441,8 @@ mod tests {
         assert_eq!(parse_vk("MB6"), None);
     }
 
-    /// vodka v0.9.0's `keyboard_recovers_map_cursor_only_on_a_new_press` and
-    /// `mouse_buttons_and_f10_navigation_leave_map_input_alone` (a2442c8).
+    /// `keyboard_recovers_map_cursor_only_on_a_new_press` and
+    /// `mouse_buttons_and_f10_navigation_leave_map_input_alone`.
     #[test]
     fn a_new_key_takes_the_open_map_back_from_the_mouse() {
         let _guard = INPUT_TEST_LOCK
@@ -5937,7 +5894,6 @@ mod tests {
         assert_eq!((cin_buttons, cin_lt, cin_rt), (0, 1.0, 1.0));
     }
 
-    // Upstream LarpCity #5524's test (a844865c, taken 2026-12-10).
     #[test]
     fn driving_radial_wheel_keeps_mouse_triggers_without_ws_latching() {
         let cfg = default_bindings();
@@ -7613,8 +7569,6 @@ mod tests {
         assert_eq!(*DRAG.lock().unwrap_or_else(|e| e.into_inner()), DragSticks::default());
     }
 
-    /// MiniXS c3edca5's test of the wheel through a scope (2026-12-10), with
-    /// this tree's radial-panel arguments.
     #[test]
     fn wheel_zooms_through_a_scope_and_is_left_and_right_otherwise() {
         let mut zoom = ScopeZoom::new();

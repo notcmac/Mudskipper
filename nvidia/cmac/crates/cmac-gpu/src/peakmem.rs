@@ -1,11 +1,9 @@
-//! The most memory this run has held, for the launcher's "Last run" badge
-//! on its memory bar (from vodka 0.8.0's launcher, 2026-12-19). The card's
-//! own memory in use is kept from the looks the layer takes anyway (no
-//! query of its own); the PC's is the system's peak working set, asked once
-//! a frame-rate line. A line is said only when either grew by
-//! [`STEP`] or more since the last, so a run says a handful of them; the
-//! launcher reads the last after the game ends (it never asks during play).
-//! Mudskipper's own engine (`mudskipper-gpu`) says the same line.
+//! The most memory this run has held, for the launcher's "Last run" badge on its memory
+//! bar. The card's own memory in use is kept from the looks the layer takes anyway (no
+//! query of its own); the PC's is the system's peak working set, asked once a frame-rate
+//! line. A line is said only when either grew by [`STEP`] or more since the last, so a
+//! run says a handful of them; the launcher reads the last after the game ends (it never
+//! asks during play). Mudskipper's own engine (`mudskipper-gpu`) says the same line.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 

@@ -2,10 +2,9 @@
 //! `CMAC_INLINE_GRAPHICS_BIND`): which of a program's two pipelines a dispatch or a draw runs, and the words the inline
 //! one reads its views' slots from.
 //!
-//! After vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit e71f45ab581e2a6e4562e3dd4413ee72a29add5b,
-//! `crates/larp-gpu/src/draw/inline_bind.rs`, 2026-12-22. There the promoted views' own resolver makes a slot for each
-//! view at the bind; here the stage's table list has made it, as it has for a view bound as a table
-//! (`State::bind_promoted_tables`), and the word written is the slot that table would be pointed at.
+//! There the promoted views' own resolver makes a slot for each view at the bind; here the stage's table list has made
+//! it, as it has for a view bound as a table (`State::bind_promoted_tables`), and the word written is the slot that
+//! table would be pointed at.
 use super::*;
 use crate::pipeline::inline_v2::{self, InlinePlan, InlineView, Take};
 
@@ -218,9 +217,8 @@ impl State {
     }
 
     /// The slot of a raw view of the bytes the typed buffer view at slot `typed` shows, for a stage that takes it raw,
-    /// as a promoted table view has it (`State::raw_twin` in `promoted.rs`, after vodka 17b0a51): of a staged view the
-    /// one it has for all lists, of any other a single slot of this list's. None where there can be none: the typed
-    /// view stays.
+    /// as a promoted table view has it: of a staged view the one it has for all lists, of any other a single slot of
+    /// this list's. None where there can be none: the typed view stays.
     fn inline_twin(
         &mut self,
         host: &crate::descriptor::host::HostHeap,

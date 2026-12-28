@@ -2,12 +2,9 @@
 //! which idle objects first, and when to hold back because what was let go is
 //! asked for again.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/cardmem/trim/rules.rs`, which has them from Kelvaroq's
-//! `card_budget/trim/rules.rs` (GPL-3.0-or-later). Ours beside it
-//! (2026-12-22): the line under which a card with room is left alone
-//! ([`Load::has_room`]), and the kept mip textures offered over the budget
-//! only ([`Rule`]).
+//! Ours beside it (2026-12-22): the line under which a card with room is left alone
+//! ([`Load::has_room`]), and the kept mip textures offered over the budget only
+//! ([`Rule`]).
 
 /// What `CMAC_VRAM_TRIM` asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

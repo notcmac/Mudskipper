@@ -27,7 +27,6 @@ fn read_u30(bytes: &[u8], at: &mut usize) -> Option<u32> {
     read_u32(bytes, at).filter(|&value| value <= 0x3fff_ffff)
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6039 (0a0bc137, mihalij, with Pedro Castro): int and uint pool entries read as full 32-bit values, counts and indices still u30 (2026-12-11, round 6 upstream sync).
 /// ABC int and uint pool entries both use variable-length 32-bit encoding.
 fn read_u32(bytes: &[u8], at: &mut usize) -> Option<u32> {
     let mut value = 0u32;

@@ -1,11 +1,8 @@
 //! Where a list notes the copies it holds, so that [`super::HostList::hold_copy`] of one of
 //! them returns without the list's lock: 32 sets of two places, from 8 places of one.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/host.rs`: `HELD_LATELY`,
-//! `HELD_LATELY_LEGACY`, `held_lately_64` and the places of `HostList::hold_copy`
-//! (`LARP_HELD_LATELY_64`, on there). `CMAC_HELD_LATELY_64` here, on unless `0`; off, a
-//! copy has the one place of before, `(copy >> 6) % 8`, and the other 56 stay empty.
+//! `CMAC_HELD_LATELY_64` here, on unless `0`; off, a copy has the one place of before,
+//! `(copy >> 6) % 8`, and the other 56 stay empty.
 //!
 //! A list asks for the same few copies again and again: a table's entries once per list and
 //! view, but root views, vertex buffers and the heap pass at their every use. With 8 places

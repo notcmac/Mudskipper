@@ -174,7 +174,6 @@ fn run_writes(
     let runs: Vec<_> = lists.iter().collect();
     let behind = copyback::behind(host, &runs, number, &mut Vec::new()).expect("readback commands");
     let mut commands: Vec<_> = lists.iter().map(|l| Some(l.list.cast().unwrap())).collect();
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, Logan): submit scopes split at terminal texture accesses (2026-12-11, round 5 upstream sync).
     commands.push(Some(behind.list));
     gpu_finished(host, queue, &commands);
     after_gpu();

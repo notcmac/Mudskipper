@@ -2,13 +2,7 @@
 //! another one before it (a carrier, `crate::host`'s `carrying`): what
 //! [`State::reset`] is to a host list of its own, with no native call.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/draw.rs: `begin_segment`, `inherited_from`,
-//! `stale_defaults`, `restore_defaults`. vodka keeps the fixed-function state
-//! back until a draw; here the title's calls set it on the host list at once
-//! (`State::set_viewports` and the others), so only what a recording did not
-//! set is put right, before its first draw. SPDX-License-Identifier:
-//! GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
@@ -72,15 +66,15 @@ impl State {
     /// A title recording begins, with `pipeline` bound, in the open host list
     /// `list` behind another one.
     ///
-    /// What the title set goes, as at its reset: a title list begins with no
-    /// heaps, root arguments, input buffers, targets, viewports or scissors, and
-    /// with the blend factor, stencil reference and depth bounds at their
-    /// defaults. Of what the host list was given nothing is taken as set either:
-    /// the first bind sets the heaps, the root signature, the pipeline and every
-    /// root argument again, as in a list of its own. (vodka keeps those that
-    /// stayed the same. Here more than one part of the engine now remembers what a
-    /// list has bound, and the heap behind a title's heap may be another by then:
-    /// a set too many costs little, one too few draws with the wrong views.)
+    /// What the title set goes, as at its reset: a title list begins with no heaps, root
+    /// arguments, input buffers, targets, viewports or scissors, and with the blend
+    /// factor, stencil reference and depth bounds at their defaults. Of what the host
+    /// list was given nothing is taken as set either: the first bind sets the heaps, the
+    /// root signature, the pipeline and every root argument again, as in a list of its
+    /// own. (Another port keeps those that stayed the same. Here more than one part of
+    /// the engine now remembers what a list has bound, and the heap behind a title's heap
+    /// may be another by then: a set too many costs little, one too few draws with the
+    /// wrong views.)
     ///
     /// What is kept for the list's commands until it has run stays held: its
     /// dynamic slots, the views made at them, the objects held for it, its upload

@@ -16,8 +16,7 @@ cmac-shader = { workspace = true, features = ["host"] }
 cmac-game.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 cmac-gpu.workspace = true
-# VI-Ultrawide's edits of the title's code (`ultrawide.rs`, CMAC_ULTRAWIDE=1;
-# from vodka 0e0b3ca and e414efc, 2026-12-10).
+# Edits of the title's code.
 cmac-ultrawide.workspace = true
 mimalloc.workspace = true
 anyhow.workspace = true

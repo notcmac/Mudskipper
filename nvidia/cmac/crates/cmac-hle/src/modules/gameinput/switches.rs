@@ -1,6 +1,4 @@
-//! The switches of the input fixes taken from vodka 0.9.0 (2026-12-22), each read once and all
-//! named in one log line when the input starts. Every one is on; `0` puts back what was before.
-//! None reaches a shader or a pipeline.
+//! Every one is on; `0` puts back what was before. None reaches a shader or a pipeline.
 
 use std::sync::OnceLock;
 

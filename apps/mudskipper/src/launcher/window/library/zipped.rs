@@ -4,8 +4,7 @@
 //! mod is switched ([`set`]) or taken out ([`remove`]) as a whole later.
 //! `MUD_MOD_INSTALLER=0` turns it off (`library::installer_on`).
 //!
-//! The idea is the Jinx launcher's (`9cd1ceb`, see CREDITS.md); the code is
-//! Mudskipper's own. Its rules:
+//! Its rules:
 //!
 //! - Nothing that is in the folder already is written over: a file of the same
 //!   name, on or parked, refuses the whole ZIP.
@@ -23,6 +22,9 @@ use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::{PARKED, RUNTIMES, VISE_CORE, fresh, is64, mod_name, move_all, tidy, under};
+
+/// The Marketplace's installs (2026-12-28).
+pub(in crate::launcher) mod shop;
 
 const RECORDS: &str = "zip-mods";
 const REMOVED: &str = "removed-mods";
@@ -201,8 +203,8 @@ pub(super) fn check_free(plan: &Plan, mods: &Path) -> Result<()> {
 }
 
 /// Puts `plan`'s files into `mods`, all of them or none, with their record
-/// under `home`.
-pub(super) fn install(plan: &Plan, home: &Path, mods: &Path) -> Result<()> {
+/// under `home`, which it returns.
+pub(super) fn install(plan: &Plan, home: &Path, mods: &Path) -> Result<PathBuf> {
     check_free(plan, mods)?;
     let records = home.join(RECORDS);
     for dir in [&records, mods] {
@@ -230,7 +232,7 @@ pub(super) fn install(plan: &Plan, home: &Path, mods: &Path) -> Result<()> {
         tidy(mods, plan.files.iter().map(|(rel, _)| rel.as_str()));
         let _ = fs::remove_file(&record);
     }
-    done
+    done.map(|()| record)
 }
 
 /// Writes a file that is not there yet; `made` has it from the moment it is.

@@ -134,22 +134,19 @@ fn extract_entry_name(container: &[u8]) -> Option<&str> {
     std::str::from_utf8(&container[start..end]).ok()
 }
 
-/// 2026-12-20. Whether the hot flags are cached: a shared shader's
-/// translation published for a lone pointer read ([`Published`]), whether
-/// any pipeline is to be skipped in one byte, a list's recording state under
-/// one lock (`crate::host`), and the card zones' state in one byte.
-/// `CMAC_HOT_FLAGS_CACHE`, on unless `0`; read only when a cache is made,
-/// never on a hit. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-/// 8af762a's `LARP_HOT_FLAGS_CACHE`.
+/// 2026-12-20. Whether the hot flags are cached: a shared shader's translation published
+/// for a lone pointer read ([`Published`]), whether any pipeline is to be skipped in one
+/// byte, a list's recording state under one lock (`crate::host`), and the card zones'
+/// state in one byte. `CMAC_HOT_FLAGS_CACHE`, on unless `0`; read only when a cache is
+/// made, never on a hit.
 pub(crate) fn hot_flags_cache() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| !std::env::var_os("CMAC_HOT_FLAGS_CACHE").is_some_and(|v| v == "0"))
 }
 
-/// 2026-12-20. A pointer to a `OnceLock`'s result once it is made (a
-/// failure included), not owning it: only a cell that never moves and is
-/// never emptied may be published, as a shared shader's in [`SHADERS`]
-/// (never removed). From vodka 0.8.1 8af762a.
+/// 2026-12-20. A pointer to a `OnceLock`'s result once it is made (a failure included),
+/// not owning it: only a cell that never moves and is never emptied may be published, as
+/// a shared shader's in [`SHADERS`] (never removed).
 struct Published<T> {
     ptr: std::sync::atomic::AtomicPtr<Option<T>>,
     enabled: bool,
@@ -197,10 +194,9 @@ pub(crate) struct Shader {
     /// `translated` once made, for a lone pointer read ([`hot_flags_cache`];
     /// shared shaders only, which stay in [`SHADERS`] for good).
     translation: Published<Translated>,
-    /// The translation alone, without its replacement: made only when the
-    /// host refuses a pipeline that used the replacement
-    /// ([`Shader::unreplaced_translated`], `CMAC_REPLACE_FALLBACK`). From
-    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 490597c, ported 2026-12-10.
+    /// The translation alone, without its replacement: made only when the host refuses a
+    /// pipeline that used the replacement ([`Shader::unreplaced_translated`],
+    /// `CMAC_REPLACE_FALLBACK`).
     unreplaced: OnceLock<Option<Translated>>,
     /// The program's own translation made after it fell back from the translator overhaul
     /// ([`Shader::stock_translated`]; the next plan's scale-7, 2026-12-27): its stock form, made
@@ -208,9 +204,8 @@ pub(crate) struct Shader {
     stock: OnceLock<Option<Box<Translated>>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
-    /// Builds or consumes data in the title's culling chain: waited for in
-    /// full and never skipped (`crate::cullfirst`, `CMAC_CULL_FIRST`; from
-    /// vodka 64253c8, ported 2026-12-10).
+    /// Builds or consumes data in the title's culling chain: waited for in full and never
+    /// skipped.
     pub(crate) cull: bool,
 }
 
@@ -230,24 +225,13 @@ static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None)
 /// start's pipelines are made (`shed_dxil`, `CMAC_SHED_DXIL`).
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its #553), which
-// took it from Praisser 03ad2d8: the host code (DXIL) of the
-// translations is let go once the start's pipelines are made, and read back
-// from the shader cache on disk when a later pipeline needs it. Only
-// pipeline creation reads the code; what a draw reads (the bindings, the
-// resources used, the plan) stays. MiniXS counted 19,170 programs and 820 MB
-// let go after its warm-up, with no failed read back (2026-12-10).
+// Only pipeline creation reads the code; what a draw reads (the bindings, the resources
+// used, the plan) stays.
 //
-// Off unless asked for here, where MiniXS has it on: this tree lets most
-// pipelines go again after the start on a PC without a great deal of RAM
-// (`make`'s keeps) and makes them again at their first draw, so reading code
-// back is the common case in play, not the rare one, and each reading costs
-// a container read and a cache read on the thread that makes the pipeline.
 // What that does to hitches needs a run with the title.
 
-/// `CMAC_SHED_DXIL` (off unless `1`, `on`, `true` or `yes`; on in MiniXS):
-/// whether translations' host code is let go after the start's pipelines
-/// are made.
+/// `CMAC_SHED_DXIL`: whether translations' host code is let go after the start's
+/// pipelines are made.
 fn shed_dxil_enabled_from(val: Option<&str>) -> bool {
     val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
@@ -458,13 +442,11 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 persisted: std::sync::atomic::AtomicBool::new(false),
                 translated: OnceLock::new(),
                 translation: Published::new(hot_flags_cache()),
-                // (Made only after a refusal: vodka 490597c, 2026-12-10.)
                 unreplaced: OnceLock::new(),
                 // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
                 stock: OnceLock::new(),
                 quad: OnceLock::new(),
-                // The culling chain's programs, by the name the container
-                // carries (`CMAC_CULL_FIRST`; vodka 64253c8, 2026-12-10).
+                // The culling chain's programs, by the name the container carries.
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
             })
         })
@@ -498,26 +480,23 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
-    /// 2026-12-18. What vodka 0.7.7's translator says of the stage beyond `host`
-    /// (`crate::vodka077::More`, `CMAC_SHADER_TRANSLATOR=vodka077`): none for every translation of
-    /// this tree's translator.
+    /// 2026-12-18. What the translator says of the stage beyond `host` (`crate::vodka077::More`,
+    /// `CMAC_SHADER_TRANSLATOR=vodka077`): none for every translation of this tree's translator.
     pub(crate) vodka: Option<Arc<crate::vodka077::More>>,
     /// 2026-12-22. What LMB v0.8.1's translator says of the stage beyond `host`
     /// (`crate::lmb081::More`, `CMAC_SHADER_TRANSLATOR=lmb081`): none for every translation of
     /// the other two.
     pub(crate) lmb: Option<Arc<crate::lmb081::More>>,
-    /// Its host code (DXIL), taken out of `host.dxil` when the translation
-    /// is kept ([`Translated::store_dxil`]): let go after the start's
-    /// pipelines are made ([`shed_dxil`]) and read back from the shader
-    /// cache when asked for again ([`Shader::dxil_bytes`]). Readers go
-    /// through `dxil_bytes`, never `host.dxil`, which is empty from then on
-    /// (MiniXS 179d80e, 2026-12-10).
+    /// Its host code (DXIL), taken out of `host.dxil` when the translation is kept
+    /// ([`Translated::store_dxil`]): let go after the start's pipelines are made
+    /// ([`shed_dxil`]) and read back from the shader cache when asked for again
+    /// ([`Shader::dxil_bytes`]). Readers go through `dxil_bytes`, never `host.dxil`,
+    /// which is empty from then on.
     dxil: Mutex<Option<Arc<[u8]>>>,
 }
 
 impl Translated {
-    /// Moves `host.dxil` into the slot it can be let go from, and counts it
-    /// in [`KEPT`] (MiniXS 179d80e, 2026-12-10).
+    /// Moves `host.dxil` into the slot it can be let go from, and counts it in [`KEPT`].
     fn store_dxil(&mut self) {
         let bytes: Arc<[u8]> = Arc::from(std::mem::take(&mut self.host.dxil));
         let len = bytes.len() as u64;
@@ -627,12 +606,9 @@ fn a_stage_form_is_decided_once_from_typed_facts() {
 }
 
 impl Shader {
-    /// [`Shader::dxil_bytes`] for one making of a pipeline: with `fallback`, a
-    /// replaced program's own translation ([`Shader::unreplaced_translated`],
-    /// whose code is never let go), as `pipeline::host`'s `stage_translation`
-    /// picks it. (2026-12-10, the merge of MiniXS 179d80e, which reads every
-    /// stage's code through its slot, with vodka 490597c, which makes a refused
-    /// pipeline again from the translations: both kept.)
+    /// [`Shader::dxil_bytes`] for one making of a pipeline: with `fallback`, a replaced
+    /// program's own translation ([`Shader::unreplaced_translated`], whose code is never
+    /// let go), as `pipeline::host`'s `stage_translation` picks it.
     /// (Callers outside one pipeline's making pair it with [`Shader::translated`]: it never
     /// reads the overhaul's fallback state; a stage reads its own through [`Shader::dxil_bytes_of`].)
     pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool) -> Option<Arc<[u8]>> {
@@ -683,11 +659,10 @@ impl Shader {
         }
     }
 
-    /// The host code (DXIL) of its translation, or of its quad mask variant
-    /// with `quad`, for making a pipeline: the bytes held, or read back from
-    /// the shader cache once they were let go ([`shed_dxil`]; they are not
-    /// kept again). None if it does not translate, or its code cannot be
-    /// read back, which is said (MiniXS 179d80e, 2026-12-10).
+    /// The host code (DXIL) of its translation, or of its quad mask variant with `quad`,
+    /// for making a pipeline: the bytes held, or read back from the shader cache once
+    /// they were let go ([`shed_dxil`]; they are not kept again). None if it does not
+    /// translate, or its code cannot be read back, which is said.
     pub(crate) fn dxil_bytes(&self, quad: bool) -> Option<Arc<[u8]>> {
         let t = if quad { self.quad_translated()? } else { self.translated()? };
         if let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -722,12 +697,11 @@ impl Shader {
         }
     }
 
-    /// Lets go of the host code this shader's translation holds (its quad
-    /// mask variant's with `quad`) where [`Shader::dxil_bytes`] can read the
-    /// same bytes back: a program of the title's (it has a container), with
-    /// a shader cache on disk, whose code is the translation's and not a
-    /// replacement's (a replacement's bytes are not in the cache). The bytes
-    /// let go (MiniXS 179d80e, 2026-12-10).
+    /// Lets go of the host code this shader's translation holds (its quad mask variant's
+    /// with `quad`) where [`Shader::dxil_bytes`] can read the same bytes back: a program
+    /// of the title's (it has a container), with a shader cache on disk, whose code is
+    /// the translation's and not a replacement's (a replacement's bytes are not in the
+    /// cache). The bytes let go.
     pub(crate) fn shed_dxil_if_safe(&self, quad: bool) -> Option<u64> {
         if self.container_len == 0 || !shed_dxil_enabled() || !shader_cache_on_disk() {
             return None;
@@ -783,7 +757,6 @@ impl Shader {
             translated: OnceLock::new(),
             // (A test's shader is not in `SHADERS`: never published.)
             translation: Published::new(false),
-            // (Made only after a refusal: vodka 490597c, 2026-12-10.)
             unreplaced: OnceLock::new(),
             // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
             stock: OnceLock::new(),
@@ -860,9 +833,8 @@ impl Shader {
         }
     }
 
-    /// The translation, made on first use; a shader that does not
-    /// translate is logged once. Once made, a shared shader's is read
-    /// through one pointer ([`Published`]; vodka 0.8.1 8af762a, 2026-12-20).
+    /// The translation, made on first use; a shader that does not translate is logged
+    /// once. Once made, a shared shader's is read through one pointer.
     #[inline(always)]
     pub(crate) fn translated(&self) -> Option<&Translated> {
         if let Some(t) = self.translation.get() {
@@ -892,7 +864,6 @@ impl Shader {
                     return None;
                 };
                 let zone = cmac_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                // From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): a translator panic is caught and the shader taken as untranslated, so a pipeline worker is not lost (2026-12-12, round 8).
                 let mut done = catch_translation(self.stage, &self.hash, false, || translate(&container, false));
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
@@ -924,13 +895,8 @@ impl Shader {
                         shader_save::write(dir, &format!("{stem}.iface.txt"), text.as_bytes());
                     }
                 }
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10): a program
-                // translated with screen effects left out (`shader_cache::postfx_strips`, the
-                // screen effect rows) keeps that translation, as a replacement was written from
-                // the translation with them (a gradient left out of the local-exposure grid and
-                // not of the composite shows blocks the grid's size). One that does not
-                // translate and comes with its own interface (`without`) is still the
-                // replacement's, as it was. Nothing changes with every effect kept.
+                // One that does not translate and comes with its own interface (`without`) is
+                // still the replacement's, as it was. Nothing changes with every effect kept.
                 let stripped = !without
                     && done.is_ok()
                     && crate::shader_cache::postfx_strips(&container).any()
@@ -989,7 +955,7 @@ impl Shader {
                         );
                     }
                     // Its host code goes into the slot it can be let go from, counted
-                    // there as it was here (`CMAC_SHED_DXIL`; MiniXS 179d80e, 2026-12-10).
+                    // there as it was here.
                     t.store_dxil();
                 }
                 match &done {
@@ -1052,17 +1018,14 @@ impl Shader {
         out
     }
 
-    /// The translation of the console program alone, without its
-    /// replacement (`crate::shader_replace`), made on first use: what a
-    /// pipeline is made from once more when the host refused it with the
-    /// replacement (`host::HostPipeline::new`, `CMAC_REPLACE_FALLBACK`). A
-    /// replacement of another build of the layer or of a foreign pack can ask
-    /// for a root signature or bindings this host refuses (0x80070057), and
-    /// every draw of its pipelines was dropped: a black world. None where the
-    /// program does not translate (a replacement with an interface of its
-    /// own has nothing to fall back to). From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) 490597c, ported 2026-12-10; here the container is
-    /// read back from the created-shaders file when it was let go.
+    /// The translation of the console program alone, without its replacement
+    /// (`crate::shader_replace`), made on first use: what a pipeline is made from once
+    /// more when the host refused it with the replacement (`host::HostPipeline::new`,
+    /// `CMAC_REPLACE_FALLBACK`). A replacement of another build of the layer or of a
+    /// foreign pack can ask for a root signature or bindings this host refuses
+    /// (0x80070057), and every draw of its pipelines was dropped: a black world. None
+    /// where the program does not translate (a replacement with an interface of its own
+    /// has nothing to fall back to).
     pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
         timed(&self.unreplaced, || self.own_translation(false))
     }
@@ -1125,7 +1088,7 @@ impl Shader {
                 // 2026-12-20: a replaced pixel program's too, from the program's own code (the
                 // container), as an unreplaced one's: a stage keeps the translation it was made
                 // from (`pipeline::host::Stage::translated`, as `CMAC_REPLACE_FALLBACK` does).
-                // Without it, tequila's g-buffer and foliage replacements drew the title's quad
+                // Without it, the g-buffer and foliage replacements drew the title's quad
                 // masked draws whole: blocky light under a uv lamp in a southside house.
                 if self.stage != "pixel" {
                     return None;
@@ -1138,11 +1101,9 @@ impl Shader {
                     return None;
                 };
                 let zone = cmac_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                // (LarpCity #1586 cf0996a2b: a panic caught, 2026-12-12, round 8.)
                 let done = catch_translation(self.stage, &self.hash, true, || translate(&container, true));
                 drop(zone);
                 match done {
-                    // (`mut`: its host code goes into its slot below; MiniXS 179d80e, 2026-12-10.)
                     Ok(mut t) => {
                         let first = depth_first(&container);
                         let stores = t.stores || t.stores_images;
@@ -1242,8 +1203,7 @@ fn depth_first(container: &[u8]) -> bool {
 /// its first stage `first` (`cmac_shader::emit::quad_mask_ps`): it reads
 /// nothing of the title's and stores nothing.
 pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    // The first stage's code through its slot: held, or read back once let
-    // go (`CMAC_SHED_DXIL`; MiniXS 179d80e, 2026-12-10).
+    // The first stage's code through its slot: held, or read back once let go.
     let first_dxil = first.dxil_bytes(false)?;
     let mut host = match cmac_shader::emit::quad_mask_ps(&first_dxil) {
         Ok(host) => host,
@@ -1281,7 +1241,6 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         translated,
         // (A standalone stage can move: never published, 8af762a.)
         translation: Published::new(false),
-        // (Ours, never replaced: no fallback; vodka 490597c, 2026-12-10.)
         unreplaced: OnceLock::new(),
         // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
         stock: OnceLock::new(),
@@ -1304,8 +1263,6 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
     Some(native_half(host, programs))
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): a translation that
-// panics is logged and taken as failed instead of unwinding through a pipeline worker (2026-12-12, round 8).
 fn catch_translation<T>(
     stage: &str,
     hash: &str,
@@ -1404,7 +1361,6 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
     let vodka = crate::vodka077::more_of(&host.dxil);
     // (2026-12-22: and this by the record, `crate::lmb081::more_of`.)
     let lmb = crate::lmb081::more_of(&host);
-    // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
     Translated {
         host,
         used,
@@ -1558,12 +1514,6 @@ const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 /// with both programs.) Both read the same
 /// tables under the same root signature, a thread group for each tile of the
 /// same lists. While it is not made, the title's own choice runs.
-///
-/// From Yotikz (Kosko4578/yotikz, GPL-3.0-or-later, `2759c07`),
-/// `crates/yotikz-gpu/src/pipeline.rs` `HALF_SHADOWS`, `FULL_SHADOWS`, which
-/// measured the same card time for both on an RTX 4060; here, by turns within one
-/// flight (`crate::turns`) on an RTX 5070 Ti, a frame took as long with either, to
-/// four hundredths of a millisecond.
 mod full_sun {
     use super::{Arc, OnceLock, Shader, host, make};
 
@@ -1672,9 +1622,8 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
-    // pipeline.rs::bound). Avoid a write to the shared cache line on later
-    // binds. The atomic exchange still elects exactly one first caller.
+    // Rev 5, 2026-12-15. Avoid a write to the shared cache line on later binds. The
+    // atomic exchange still elects exactly one first caller.
     use std::sync::atomic::Ordering::Relaxed;
     if (crate::rev5::pso() && p.bound.load(Relaxed)) || p.bound.swap(true, Relaxed) {
         return;
@@ -1699,12 +1648,10 @@ pub(crate) fn hint(this: This) {
     }
 }
 
-/// The host pipeline of a title pipeline; `None` if one of its shaders does
-/// not translate, the host refuses it, or it is still being made (its first
-/// use starts that, see [`make`]).
-/// 2026-12-20. A process-local id for a host pipeline's name, for a list's
-/// reports: the name's address, a key only, never read through or kept on
-/// disk. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 8af762a.
+/// The host pipeline of a title pipeline; `None` if one of its shaders does not
+/// translate, the host refuses it, or it is still being made (its first use starts that,
+/// see [`make`]). 2026-12-20. A process-local id for a host pipeline's name, for a list's
+/// reports: the name's address, a key only, never read through or kept on disk.
 #[inline(always)]
 pub(crate) fn pipeline_id(name: &Arc<str>) -> u64 {
     name.as_ptr() as u64
@@ -1823,9 +1770,8 @@ fn left_out_amd_replacements_join_the_skip_list_once() {
 
 #[inline(always)]
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
-    // 2026-12-20. Whether no pipeline is to be skipped, in one byte (1 none,
-    // 2 some): the cell still orders every read of the hashes (vodka 0.8.1,
-    // skuza-oss/vodka, GPL-3.0-or-later, 8af762a).
+    // 2026-12-20. Whether no pipeline is to be skipped, in one byte (1 none, 2 some): the
+    // cell still orders every read of the hashes.
     static HAS_SKIPPED_SHADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     if HAS_SKIPPED_SHADERS.load(std::sync::atomic::Ordering::Relaxed) == 1 {
@@ -1841,8 +1787,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         }
         hashes
     });
-    // A pipeline of the culling chain is never skipped (`CMAC_CULL_FIRST`;
-    // from vodka 64253c8, ported 2026-12-10).
+    // A pipeline of the culling chain is never skipped.
     if hashes.is_empty() || shaders.iter().any(|shader| shader.cull) {
         return None;
     }
@@ -1854,7 +1799,6 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 
 #[test]
 fn hot_flags_follow_the_runtime_switch_and_preserve_terminal_results() {
-    // From vodka 0.8.1 8af762a (2026-12-20).
     let enabled = std::env::var_os("CMAC_HOT_FLAGS_CACHE").as_deref() != Some(std::ffi::OsStr::new("0"));
     assert_eq!(hot_flags_cache(), enabled);
     static SUCCESS: Option<u32> = Some(42);
@@ -1871,9 +1815,8 @@ fn hot_flags_follow_the_runtime_switch_and_preserve_terminal_results() {
     }
 }
 
-/// Whether `this` is one of the title's passes whose dispatches show Beer RR
-/// a water or glass surface. From larp-more-better v0.8.1 (82a3657,
-/// GPL-3.0-or-later), 2026-12-22.
+/// Whether `this` is one of the title's passes whose dispatches show Beer RR a water or
+/// glass surface.
 pub(crate) fn captures_rr_surfaces(this: This) -> bool {
     !this.is_null() && pipeline(this).shaders.first()
         .and_then(|shader| u64::from_str_radix(&shader.hash, 16).ok())
@@ -1965,8 +1908,7 @@ fn hand_out(
     out: *mut This,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline: created");
-    // Rev 6, 2026-12-15. From vodka #2946 (1f4f058, GPL-3.0-or-later).
-    // Share only the decoded graphics state, never the shaders or key.
+    // Rev 6, 2026-12-15. Share only the decoded graphics state, never the shaders or key.
     // The creation thread can also reuse the existing description text.
     let host = match graphics {
         Some(state) if crate::rev5::states() => {
@@ -2202,8 +2144,7 @@ pub(crate) fn blobs_dir() -> Option<&'static std::path::Path> {
 }
 mod canon;
 mod guard;
-// A fault of the driver's compiler in a creation, caught (`CMAC_COMPILER_SEH`; from larp-amd
-// fdfe2bd, 2026-12-10).
+// A fault of the driver's compiler in a creation, caught.
 mod seh;
 pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
@@ -2231,18 +2172,19 @@ pub(crate) use make::{before_world, entered_world, memory_freed, memory_wanted};
 // The self-tuning's siblings: their guarded maker and the commit headroom (`crate::tune::siblings`, 2026-12-23).
 pub(crate) use make::{SideJob, commit_headroom_now as commit_headroom, side_close, side_job};
 mod manifest;
-// A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
-// 2026-12-18).
+// A kept pipeline set once on a list of ours before play.
 mod firstbind;
 mod prebind;
-// Compute programs' inline table views (`CMAC_INLINE_COMPUTE_V2`, from vodka v0.9.0, 2026-12-22).
+// Compute programs' inline table views.
 mod inline_v1;
 pub(crate) mod inline_v2;
-// Beer RR's sibling pipelines (larp-more-better v0.8.1, 2026-12-22).
+// Beer RR's sibling pipelines.
 pub(crate) mod raw;
 // What a second pipeline of a program shares with the stock one; the self-tuning's siblings (2026-12-23).
 pub(crate) mod abi;
 pub(crate) mod samplers;
+// A pipeline the driver may never be done with (2026-12-28).
+mod stuck;
 
 /// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only
 /// with `CMAC_THIN_HITCH_MS`): [`prebind::bound`].
@@ -2326,10 +2268,9 @@ pub fn feed_watchdog_at(at: usize) {
     make::feed_watchdog_at(at);
 }
 
-/// Whether the title is kept at its menu while its pipelines are made
-/// (`make::holding_input`). Since 2026-12-12 (vodka b419376, v0.6.3) the input gate only: where the
-/// render phases' wait is placed the menu gets its input during the startup compile
-/// (`CMAC_STARTUP_INPUT`).
+/// Whether the title is kept at its menu while its pipelines are made (`make::holding_input`).
+/// Since 2026-12-12 the input gate only: where the render phases' wait is placed the menu gets its
+/// input during the startup compile (`CMAC_STARTUP_INPUT`).
 pub fn holding_input() -> bool {
     make::holding_input()
 }
@@ -2342,22 +2283,20 @@ pub fn start_pressed_while_held() {
     make::start_pressed_while_held();
 }
 
-/// Whether the startup compile is under way, whatever the input gate lets through
-/// (`make::startup_active`; vodka b419376, 2026-12-12).
+/// Whether the startup compile is under way, whatever the input gate lets through.
 pub(crate) fn startup_active() -> bool {
     make::startup_active()
 }
 
 /// The stack of a thread of ours that translates shaders and makes pipelines (`make::worker_stack`):
 /// the pipeline workers, the deferred lists' translators and `cmac translate`'s threads; `None`: the
-/// default. From vodka (skuza-oss/vodka, GPL-3.0-or-later) open pull request #905 (bc3e152, by
-/// rinsrevenge, its issue #481), 2026-12-12.
+/// default.
 pub fn worker_stack_size() -> Option<usize> {
     make::worker_stack()
 }
 
 /// The title begins building its render phases (`make::render_phases_building`): called by the
-/// detour before the title's own routine runs (2026-12-12, with vodka b419376's startup input).
+/// detour before the title's own routine runs.
 pub fn render_phases_building() {
     make::render_phases_building();
 }
@@ -2374,11 +2313,10 @@ pub fn wait_until_all_made() {
     make::wait_until_all_made();
 }
 
-/// How many of `max` threads that compile host pipelines may compile at
-/// once with Windows' commit headroom now (`make::effective_compile_slots`):
-/// for an offline warm of the cache (`cmac translate --pipelines`), by the
-/// same line a run's bulk compile is held at. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 9ce1d88, its PR #153 by NAJEMWEHBE; ported 2026-12-10.
+/// How many of `max` threads that compile host pipelines may compile at once with
+/// Windows' commit headroom now (`make::effective_compile_slots`): for an offline warm of
+/// the cache (`cmac translate --pipelines`), by the same line a run's bulk compile is
+/// held at.
 pub fn compile_slots(max: usize) -> usize {
     make::effective_compile_slots(max, make::commit_headroom_now())
 }
@@ -2670,7 +2608,6 @@ mod key_and_container_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // After MiniXS 179d80e (2026-12-10): `CMAC_SHED_DXIL`'s words (off unless set here).
     #[test]
     fn shed_dxil_flag_parser_defaults_off_and_accepts_on_values() {
         assert!(!shed_dxil_enabled_from(None));
@@ -2696,10 +2633,6 @@ mod key_and_container_tests {
         assert_eq!(untranslated.shed_dxil_if_safe(true), None);
     }
 
-    /// From MiniXS 179d80e (its `store_dxil_moves_host_dxil_into_sheddable_slot`,
-    /// 2026-12-10), with the read through `Shader::dxil_bytes` added: a kept
-    /// translation's host code leaves `host.dxil` for its slot, is counted,
-    /// and is what a pipeline's creation is given while it is held.
     #[test]
     fn a_kept_translations_host_code_moves_to_its_slot_and_is_read_from_it() {
         let host = cmac_shader::emit::HostShader {
@@ -2746,8 +2679,6 @@ mod key_and_container_tests {
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b: a panicked translation is kept as failed, once
-// (2026-12-12, round 8).
 #[cfg(test)]
 #[test]
 fn a_translation_panic_is_cached_as_a_failed_shader_once() {

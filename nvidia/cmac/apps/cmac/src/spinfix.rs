@@ -16,12 +16,8 @@
 //!
 //! Each site's bytes are compared first; one that differs is left alone, the other two still go in.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/hooks.rs` (`LARP_TTAS_SPINFIX`), with its addresses
-//! (`crates/larp-game/src/hooks.rs` `SpinFixes`), the processor test of
-//! `crates/larp-core/src/thread_policy.rs` and its tests; its default (on) is kept. Not taken: the
-//! opt-in spin floor (`LARP_CS_SPIN_FLOOR`). What it is worth in frame time or processor use was
-//! not measured here. Ported 2026-12-22.
+//! Credits. Not taken: the opt-in spin floor (`LARP_CS_SPIN_FLOOR`). What it is worth in frame
+//! time or processor use was not measured here. Ported 2026-12-22.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 

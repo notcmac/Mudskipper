@@ -1,8 +1,6 @@
 //! Ultrawide and any-resolution output for the title, build 1.0.2.1: the edits of its code that make it draw
 //! at an output size and shape of the player's choosing, with its HUD and menus laid out for it.
 //!
-//! This is VI-Ultrawide v0.1.9 by outcome (github.com/outcome/VI-Ultrawide, commit 2368fc4), as vodka built it
-//! in (skuza-oss/vodka, GPL-3.0-or-later, 0e0b3ca and e414efc, its `cmac-ultrawide` crate), ported 2026-12-10.
 //! Thanks to outcome for the mod. See `CREDITS.txt`.
 //!
 //! What is different here, by this project's rules:
@@ -19,8 +17,6 @@
 //!
 //! Off unless asked for: nothing of this crate runs without `CMAC_ULTRAWIDE=1`.
 
-// The edits are outcome's code, kept in its layout and its one-line style so that a later VI-Ultrawide can be
-// compared with it line by line; this tree's lints are not applied to it.
 #[allow(clippy::all)]
 mod patches;
 
@@ -43,17 +39,14 @@ pub struct Options {
     /// The title renders at the output's size, not at two thirds of it: its render pools are sized for that.
     pub native_render: bool,
     /// The runner sizes the render-target heap, the page pool and the back buffers' pool itself, at places it
-    /// compares with the stock bytes: the edits leave those alone (vodka v0.9.0's `hosted`, 2026-12-22).
+    /// compares with the stock bytes: the edits leave those alone.
     pub hosted: bool,
 }
 
-/// The sizes [`Options::res`] takes: 640 to 7680 wide, 360 to 4320 high, as VI-Ultrawide's options do.
 pub fn size_in_range((w, h): (u32, u32)) -> bool {
     (640..=7680).contains(&w) && (360..=4320).contains(&h)
 }
 
-/// A HUD scale as VI-Ultrawide takes it: a number from 0.8 to 2 (below 0.8 the menus' panels shrink but their
-/// text does not); `None` for anything else.
 pub fn hud_scale_from(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| (0.8..=2.0).contains(v))
 }

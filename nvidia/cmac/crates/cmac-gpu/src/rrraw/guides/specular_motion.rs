@@ -1,9 +1,8 @@
-//! Motion of what a reflection shows, for DLSS Ray Reconstruction. Off, as in larp-more-better:
-//! nothing there or here hands `Chain::motion` over, whatever `CMAC_RR_RAW_SPECMV` says
-//! (`rrraw.rs:1397` there), so the pass is not made either.
+//! Motion of what a reflection shows, for DLSS Ray Reconstruction. Off: nothing there or here
+//! hands `Chain::motion` over, whatever `CMAC_RR_RAW_SPECMV` says (`rrraw.rs:1397` there), so
+//! the pass is not made either.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from larp-more-better v0.8.1,
-//! commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/rrraw/guides/specular_motion.rs`; 2026-12-22.
+//! Beer RR by Beer, as credited.
 #![allow(dead_code)] // (The pass waits for a caller, there as here: `Chain::motion` is always none.)
 use std::sync::OnceLock;
 

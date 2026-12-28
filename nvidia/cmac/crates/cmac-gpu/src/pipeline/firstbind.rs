@@ -3,9 +3,9 @@
 //! With deferred lists several translation threads can set the same new pipeline at the same
 //! moment. On NVIDIA's driver two such first calls have crashed together (`nvwgf2umx.dll`
 //! reading 0x444 from a null pointer). D3D12 allows the overlap; the driver presumably
-//! finishes per-pipeline work on the first call. Later calls cost one load. From vodka
-//! 42d8d12 (#2624), skuza-oss/vodka, GPL-3.0-or-later. `CMAC_PSO_FIRST_BIND_LOCK=0` turns it
-//! off. (`super::prebind` sets a pipeline before any draw sees it, so it needs no turn.)
+//! finishes per-pipeline work on the first call. Later calls cost one load.
+//! `CMAC_PSO_FIRST_BIND_LOCK=0` turns it off. (`super::prebind` sets a pipeline before any
+//! draw sees it, so it needs no turn.)
 use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
 use std::sync::{Mutex, OnceLock};
 

@@ -57,23 +57,14 @@
 //! to a tick, an origin event or a present, so NVAPI is first called where
 //! the host device is sure to be there, and is not loaded at all while the
 //! mode stays off.
-//!
-//! 2026-12-22, from vodka v0.9.0's `reflex.rs` (skuza-oss/vodka, e71f45a,
-//! GPL-3.0-or-later): the simulation ends at the tick's first heap flip, with
-//! the tick's return only where there was none ([`sim_end_at_flip`]); the
-//! submission ends before a wait of ours and the present's markers stand tight
-//! around the swap chain's call ([`tight_present`], off unless set); and
-//! Streamline's sleep can be left out or given a limit ([`sl_sleep_now`],
-//! [`limit_now`]).
 
-// 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 // Separate driver samples from the normal and scored Reflex paths.
 mod samples;
-// 2026-12-20. The CPU-bound sleep policy (vodka 0.8.1, CMAC_REFLEX_CPU_SLEEP).
+// 2026-12-20. The CPU-bound sleep policy.
 mod cpubound;
-// 2026-12-22. No marker after an off, and no end without its start (vodka v0.9.0, CMAC_REFLEX_PAIRED_MARKS).
+// 2026-12-22. No marker after an off, and no end without its start.
 mod activation;
-// 2026-12-24. Our own wait in place of the driver's sleep (after COROQ 1.4.2, CMAC_TICK_PACE).
+// 2026-12-24. Our own wait in place of the driver's sleep.
 mod own;
 pub(crate) use own::stands_in as own_wait;
 pub(crate) use cpubound::{Load, frame_load};
@@ -184,7 +175,7 @@ static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const NONE: u8 = u8::MAX;
 
-// 2026-12-24. The boost by itself, from recompdev/tequila v0.6.0 (520ac57, GPL-3.0-or-later).
+// 2026-12-24.
 /// Whether the card is to be kept awake whatever the mode
 /// ([`crate::cardawake`]), and whether the driver was last told so.
 static LIFT: AtomicBool = AtomicBool::new(false);
@@ -247,8 +238,7 @@ fn wanted_now() -> u8 {
 
 /// The mode given to the driver for `wanted`, and whether Reflex is paused for XeLL: `reserved` while Intel's swap
 /// chain owns (or is starting to own) latency, `force` from `CMAC_REFLEX_WITH_XEFG=1`, `promote` while Streamline's
-/// frame generation needs Reflex. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9: once XeSS FG falls
-/// back to the plain chain, Reflex takes the latest request again.
+/// frame generation needs Reflex.
 fn effective(wanted: u8, reserved: bool, force: bool, promote: bool) -> (u8, bool) {
     if reserved && !force {
         (Mode::Off as u8, true)
@@ -269,8 +259,7 @@ fn effective_now() -> (u8, bool) {
     effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(), promote)
 }
 
-/// `CMAC_REFLEX_WITH_XEFG=1`: Reflex is not paused while XeSS frame generation runs ([`wanted_now`]). From vodka
-/// 79a6612 (2026-12-11).
+/// `CMAC_REFLEX_WITH_XEFG=1`: Reflex is not paused while XeSS frame generation runs ([`wanted_now`]).
 fn reflex_with_xefg() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CMAC_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
@@ -336,8 +325,8 @@ fn give(wanted: u8) {
             }
         }
     };
-    // 2026-12-20. Every mode given starts a new generation for the
-    // CPU-bound policy, with its pause lifted (vodka 0.8.1).
+    // 2026-12-20. Every mode given starts a new generation for the CPU-bound policy, with
+    // its pause lifted.
     cpubound::given(LAST.load(Relaxed));
     if pairs.is_some_and(|mut pairs| pairs.change(active, LAST.load(Relaxed))) {
         // Nothing on its way is of the time that begins now.
@@ -405,14 +394,11 @@ fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
     unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
 }
 
-// Streamline's sleep and its limit, from vodka v0.9.0 (12b4397, 2f8e90c),
-// 2026-12-22.
 
 /// The limit last given to Streamline, in microseconds (0: none).
 static GIVEN_LIMIT: AtomicU32 = AtomicU32::new(0);
 
-/// `CMAC_SL_REFLEX_LIMIT`: the shortest frame Streamline's Reflex allows. Off
-/// unless set, as in vodka.
+/// `CMAC_SL_REFLEX_LIMIT`: the shortest frame Streamline's Reflex allows. Off unless set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Limit {
     Off,
@@ -470,11 +456,10 @@ fn limit_now(wanted: u8) -> u32 {
 /// `CMAC_SL_REFLEX_SLEEP`: when `slReflexSleep` is called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlSleep {
-    /// Always, but for DLSS-G that runs through an unlocker (the MFG Unlocker
-    /// or the DLSS INT8 one) with no limit set. vodka measured on an RTX 4090
-    /// at 2x 17 to 20 stutters a lap without the sleep and 3.5 to 4 with it,
-    /// and on an RTX 3070 with an unlocker steadier frames without it. The
-    /// markers are given in every case.
+    /// Always, but for DLSS-G that runs through an unlocker (the MFG Unlocker or the DLSS
+    /// INT8 one) with no limit set. Another port measured on an RTX 4090 at 2x 17 to 20
+    /// stutters a lap without the sleep and 3.5 to 4 with it, and on an RTX 3070 with an
+    /// unlocker steadier frames without it. The markers are given in every case.
     Auto,
     Always,
     Off,
@@ -524,12 +509,7 @@ fn sim_end_at_flip() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_REFLEX_SIM_END", "Reflex: the simulation ends at the tick's first heap flip")
 }
 
-/// `CMAC_REFLEX_TIGHT_PRESENT`, on unless `0`, as in vodka (it changes what the
-/// driver paces by; no drive was measured with it here): the
-/// submission ends before the first blocking wait of the frame clock, and the
-/// present's markers stand tight around the swap chain's call, also with
-/// Streamline. Not where the layer's own frame generation presents: its
-/// markers stay where they were.
+/// Not where the layer's own frame generation presents: its markers stay where they were.
 fn tight_present() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -544,9 +524,9 @@ fn tight_present() -> bool {
 /// NVAPI's `nvapi_QueryInterface`.
 pub(crate) type Query = unsafe extern "C" fn(u32) -> *mut c_void;
 
-/// NVAPI (`nvapi64.dll`), loaded and initialised: its query export, for
-/// other callers (DLSS 5's driver check, `crate::dlss::nr`). `Err` where
-/// the library or its driver is not there. From vodka 0.7.7, 2026-12-19.
+/// NVAPI (`nvapi64.dll`), loaded and initialised: its query export, for other callers
+/// (DLSS 5's driver check, `crate::dlss::nr`). `Err` where the library or its driver is
+/// not there.
 pub(crate) fn interface() -> Result<Query, String> {
     static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
     QUERY
@@ -632,9 +612,9 @@ fn load() -> Result<Api, String> {
     if status != 0 {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
-    // 2026-12-15: LarpCity #6897. Missing telemetry must never turn off Reflex.
-    // 2026-12-22: also for the automatic sleep policy, which goes by these
-    // reports (`cpubound`): it had none outside a trial run.
+    // Missing telemetry must never turn off Reflex. 2026-12-22: also for the automatic
+    // sleep policy, which goes by these reports (`cpubound`): it had none outside a trial
+    // run.
     let get_latency = if crate::rev5::driver() || cpubound::policy() == cpubound::CpuSleep::Auto {
         find(0x1A58_7F9C, "NvAPI_D3D_GetLatency").ok().map(|f| {
             // SAFETY: the documented NVAPI function number and V1 signature.
@@ -788,9 +768,8 @@ pub fn tick_begin() {
         return;
     };
     let frame = number();
-    // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the
-    // driver's mode and skip its sleep (`CMAC_REFLEX_CPU_SLEEP`, vodka 0.8.1).
-    // (2026-12-22: Streamline's has a policy of its own, `sl_sleep_now`.)
+    // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the driver's mode and
+    // skip its sleep. (2026-12-22: Streamline's has a policy of its own, `sl_sleep_now`.)
     let paced = if api.streamline { sl_sleep_now() } else { cpubound::pace(api) };
     if sleep_enabled() && !paced {
         UNSLEPT.fetch_add(1, Relaxed);
@@ -808,7 +787,7 @@ pub fn tick_begin() {
             REFUSED.fetch_add(1, Relaxed);
         }
         let us = before.elapsed().as_micros() as u64;
-        // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        // The hitch line.
         crate::host::note_hitch_us(crate::host::HITCH_REFLEX, us);
         slept(us);
     }
@@ -906,10 +885,9 @@ fn layer_presents() -> bool {
     crate::dlssfg::generated_each() != 0
 }
 
-// 2026-12-15: adapted from LarpCity #6864 (1d24bd6, GPL-3.0-or-later).
-// Move the native trial's boundaries past composition. A skipped picture ends
-// submission without claiming a present. Keep the existing frame-generation
-// callbacks, tick rate and normal markers exactly where they were.
+// Move the native trial's boundaries past composition. A skipped picture ends submission
+// without claiming a present. Keep the existing frame-generation callbacks, tick rate and
+// normal markers exactly where they were.
 pub(crate) struct Presentation {
     frame: u64,
     deferred: bool,
@@ -954,8 +932,6 @@ pub(crate) fn present_begin() -> Presentation {
     let deferred = (crate::rev5::markers() || crate::rev5::boundaries())
         && crate::dlssfg::asked_count() == 0
         && !crate::slfg::live() && !crate::xefg::on();
-    // (2026-12-22, vodka v0.9.0: the submission ends here at the latest, and
-    // the present's start waits for the swap chain's call, [`tight_present`].)
     let tight = tight_present() && !layer_presents();
     if submitting && (tight || !deferred) {
         mark(api, frame, Kind::SubmitEnd);
@@ -1077,7 +1053,6 @@ mod tests {
 
     use super::parse_sleep_enabled;
 
-    // From vodka v0.9.0's tests, 2026-12-22.
     #[test]
     fn the_streamline_limit_follows_the_cap_and_only_where_one_is_set() {
         use super::{Limit, parse_limit, sl_limit_us};

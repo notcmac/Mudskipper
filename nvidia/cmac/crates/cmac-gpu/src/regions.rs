@@ -324,9 +324,6 @@ impl OwnedFast {
 /// it; it stays the last one for every end in `(start, through]`, the gap
 /// above it that was searched included. Good for the generation `seq` of the
 /// table only, and it names no part of the table.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit f154032,
-/// `crates/larp-gpu/src/regions.rs` (2026-12-22, `CMAC_OWNED_MEMO`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Predecessor {
     seq: u64,
@@ -341,9 +338,7 @@ thread_local! {
     static LAST_OWNED: std::cell::Cell<Option<Predecessor>> = const { std::cell::Cell::new(None) };
 }
 
-/// `CMAC_OWNED_MEMO` (default on, as vodka 0.9.0 has it with no switch; `0`:
-/// every lookup among several ranges takes the table's lock, as before
-/// 2026-12-22): a thread keeps the range the GPU owns that it found last.
+/// `CMAC_OWNED_MEMO`: a thread keeps the range the GPU owns that it found last.
 fn owned_memo_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_OWNED_MEMO", "a thread keeps the range the card owns that it found last")
@@ -463,11 +458,10 @@ impl OwnedIndex {
         meeting(&self.read().map, at, end).next().is_some()
     }
 
-    /// 2026-12-20. The taken-free gap holding `[address, address + len)`:
-    /// `(lo, hi)` with `lo <= address` and `address + len <= hi`, bounded by
-    /// the taken buffers around it (0 below the first, `usize::MAX` above the
-    /// last); `None` if the range itself touches a taken buffer. From vodka
-    /// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
+    /// 2026-12-20. The taken-free gap holding `[address, address + len)`: `(lo, hi)` with
+    /// `lo <= address` and `address + len <= hi`, bounded by the taken buffers around it
+    /// (0 below the first, `usize::MAX` above the last); `None` if the range itself
+    /// touches a taken buffer.
     fn taken_gap(&self, address: usize, len: usize) -> Option<(usize, usize)> {
         let end = address.saturating_add(len.max(1));
         let map = &self.read().map;
@@ -1004,16 +998,15 @@ pub(crate) fn touches_taken(at: usize, len: usize) -> bool {
     OWNED.touches_taken(at, len)
 }
 
-/// 2026-12-20. The number every ownership change moves (the fast table's
-/// seqlock): sampled before a [`taken_gap`] is looked up and compared at
-/// each reuse of it, so a gap kept across a take or release is not used.
-/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 75441f2.
+/// 2026-12-20. The number every ownership change moves (the fast table's seqlock):
+/// sampled before a [`taken_gap`] is looked up and compared at each reuse of it, so a gap
+/// kept across a take or release is not used.
 #[inline]
 pub(crate) fn taken_epoch() -> u64 {
     OWNED.fast.seq.load(Acquire)
 }
 
-/// [`OwnedIndex::taken_gap`] of the title's index (vodka 0.8.1 294efd7).
+/// [`OwnedIndex::taken_gap`] of the title's index.
 pub(crate) fn taken_gap(address: usize, len: usize) -> Option<(usize, usize)> {
     OWNED.taken_gap(address, len)
 }
@@ -1167,8 +1160,7 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
     // the card's memory (64 KiB steps).
     let mut buffers = [0u64; 4];
     let mut buffer_ranges = Vec::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("CMAC_ALIAS_POOL_DUMP").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")));
     let mut window_ranges = Vec::new();
     for &(from, to) in &pool {
@@ -2035,8 +2027,6 @@ pub(crate) fn log(frames: f64) {
 mod tests {
     use super::*;
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): a new placement at the same address
-    // (2026-12-12, round 8).
     /// The title places its pool at the same address again after a reset of
     /// its renderer: a new placement, though the reservation's range is
     /// held already (`crate::poolheap` lays the pool out anew for it).
@@ -2204,9 +2194,6 @@ mod tests {
         // untake buffers of their own meanwhile.)
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, f154032
-    /// (2026-12-22): the range kept answers only the ends it was proven for,
-    /// and none once another thread changed the table inside what it covers.
     #[test]
     fn the_range_kept_answers_only_proven_ends_and_ends_with_a_change() {
         let idx = OwnedIndex::new();
@@ -2808,7 +2795,6 @@ mod tests {
 
 #[test]
 fn taken_epoch_advances_and_gaps_are_bounded_by_taken_buffers() {
-    // 2026-12-20, from vodka 0.8.1 75441f2 / 294efd7.
     let base = usize::MAX - 0x40_0000;
     let mut epoch = taken_epoch();
     for start in [base, base + 0x2000] {

@@ -3,10 +3,8 @@
 //! own denoiser; seven more places are only compared, because they lead the title's upscaler pick to
 //! the FidelityFX path that this layer answers.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from LARP More Better v0.8.1 (commit
-//! 82a3657, `crates/larp-hle/src/rrtitle.rs`, GPL-3.0-or-later), tests included; 2026-12-22. Changed
-//! for this engine: the crates' names, the switches' prefix, and `crate::rtultra`, which is this
-//! crate's `rtguards`.
+//! Beer RR by Beer, as credited. Changed for this engine: the crates' names, the switches' prefix,
+//! and `crate::rtultra`, which is this crate's `rtguards`.
 //!
 //! Off unless `CMAC_RR_RAW` asks for it (the settings' Beer RR row, on by default, sets it at a start
 //! that has DLSS, Ray Reconstruction and ray tracing on, `settings::beer_rr`): then not one
@@ -855,10 +853,10 @@ fn undo_site(s: &Site, at: usize, placed: &[u8]) -> Result<(), String> {
 }
 
 /// Gives an armed title its own reflections back, `reason` in the log; whether all of it is back.
-/// Not in LARP More Better: this engine makes every program of the raw chain before the world starts,
-/// and one that could not be made is found at the render phases' fence, on a thread of the title's
-/// with the others running (`cmac_gpu::rrraw::state::on_stand_down`; 2026-12-22). It is also called
-/// at the title's frame reset, before the reflections' own, when Ray Reconstruction is gone for good.
+/// Not: this engine makes every program of the raw chain before the world starts, and one that could
+/// not be made is found at the render phases' fence, on a thread of the title's with the others
+/// running (`cmac_gpu::rrraw::state::on_stand_down`; 2026-12-22). It is also called at the title's
+/// frame reset, before the reflections' own, when Ray Reconstruction is gone for good.
 ///
 /// All or nothing: a place that cannot be put back has the others made raw again. The patched bytes
 /// change by one exchange each ([`cmac_loader::exchange_code`]), every place one instruction before and

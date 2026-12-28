@@ -1,12 +1,8 @@
 //! A table's constant view filled from title memory once a list, however often the list's
 //! draws ask for the same bytes.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/host.rs`: `HostList::table_constants_once`
-//! and the `table_constants` map of its `Deferred` (`LARP_CONSTANTS_ONCE`, on there), with its
-//! call in `crates/larp-gpu/src/draw.rs` `table_constants`. `CMAC_CONSTANTS_ONCE` here,
-//! on unless `0`; off, nothing is kept and every ask makes its own scratch memory and its
-//! own fill, as before.
+//! `CMAC_CONSTANTS_ONCE` here, on unless `0`; off, nothing is kept and every ask makes its own
+//! scratch memory and its own fill, as before.
 //!
 //! Where `super::table_constants` finds no place on the card to read a constant view from, it
 //! cuts scratch memory of the list, records a fill of it from title memory (done when the
@@ -15,12 +11,13 @@
 //! a material, bound by every draw's table): each ask cut new scratch memory and recorded
 //! one more fill of the same bytes.
 //!
-//! **What ends a kept answer.** In More Better the map is emptied where the list records a
-//! write of title memory (`defer_title_write`: `defer_copy` and `defer`) and at the list's
-//! reset. Here the answers are stamped with `HostList::refresh_key`, the list's number and
-//! its count of exactly those events, and all of them go when the stamp differs:
+//! **What ends a kept answer.** In another port the map is emptied where the list records
+//! a write of title memory (`defer_title_write`: `defer_copy` and `defer`) and at the
+//! list's reset. Here the answers are stamped with `HostList::refresh_key`, the list's
+//! number and its count of exactly those events, and all of them go when the stamp
+//! differs:
 //!
-//! | Event | In More Better | Here |
+//! | Event | In another port | Here |
 //! |---|---|---|
 //! | the list records a copy into title memory | `defer_copy` empties the map | `defer_copy` moves the count (`Step::Copy` is pushed nowhere else) |
 //! | the list records work that may write title memory | `defer` empties the map | `defer` moves the count (`Step::Run` is pushed nowhere else) |
@@ -38,10 +35,8 @@
 //! (`HostList::scratch_view`), and the tail of its 256 bytes was zeroed when it was cut
 //! (`super::constants_scratch`).
 //!
-//! **Stricter than More Better** in one place: an address inside a piece is never kept or
-//! answered from here. `HostList::defer_fill` resolves a piece's address to its system copy
-//! when the fill is recorded (`crate::pieces::readable`), and a later ask could resolve to
-//! another copy.
+//! `HostList::defer_fill` resolves a piece's address to its system copy when the fill is
+//! recorded (`crate::pieces::readable`), and a later ask could resolve to another copy.
 //!
 //! Only the last answer of `table_constants` is kept. The asks before it (the fed heap's
 //! heap view, the copy on the card, memory the card owns) are made every time, as before, so
@@ -279,7 +274,7 @@ mod tests {
         assert_eq!(k.find((5, 0), A, 256), Some((0, 0, 0)));
     }
 
-    /// The stamp moves at each event that ends an answer in More Better, and at ours.
+    /// The stamp moves at each event that ends an answer, and at ours.
     #[test]
     fn the_lists_stamp_moves_at_a_copy_at_work_that_may_write_and_at_a_copy_on_the_card() {
         let (list, _log) = crate::host::pix_test_support::mock_host_list();
@@ -291,7 +286,7 @@ mod tests {
         let source = [7u8; 256];
         list.defer_fill(scratch.as_mut_ptr(), source.as_ptr(), 256, crate::host::StepFrom::FillTable);
         assert_eq!(list.refresh_key(), start);
-        // More Better's two events.
+        // Two events.
         let mut title = [0u8; 16];
         list.defer_copy(title.as_mut_ptr(), source.as_ptr(), 16, crate::host::StepFrom::CopyRegion);
         let after_copy = list.refresh_key();

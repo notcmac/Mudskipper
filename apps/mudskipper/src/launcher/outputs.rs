@@ -1,8 +1,6 @@
-//! The output sizes the launcher offers ([`OUTPUTS`]): their shapes, what a
-//! size asks of the card, and where black bars stand on this screen
-//! (vodka v0.9.0's grouped sizes, skuza-oss/vodka, GPL-3.0-or-later;
-//! 2026-12-22). The first four places are as they were before; the rest are
-//! the engine's (`nvidia/cmac` `output_budget.rs`).
+//! The output sizes the launcher offers ([`OUTPUTS`]): their shapes, what a size asks of
+//! the card, and where black bars stand on this screen. The first four places are as they
+//! were before; the rest are the engine's (`nvidia/cmac` `output_budget.rs`).
 
 use super::choices::OUTPUTS;
 

@@ -1,6 +1,5 @@
-//! Play settings (2026-12-18, the launcher revamp): a button beside PLAY
-//! that opens a small menu over the bottom bar, modelled on vodka's launch
-//! menu (skuza-oss/vodka 0.7.7, GPL-3.0-or-later, `launcher/src/actionbar.ts`):
+//! Play settings (2026-12-18, the launcher revamp): a button beside PLAY that opens a
+//! small menu over the bottom bar, modelled on the launch menu:
 //!
 //! - **Prepare and play**: the compile-before-play path for this start
 //!   (`window::compile_first`), whatever "Always compile pipelines before
@@ -11,10 +10,7 @@
 //! - **Play without mods**: this start loads no mods, VISE plugins or
 //!   scripts (`CMAC_NO_MODS=1`), for this start only; nothing is moved or
 //!   saved.
-//! - **Mods**: the Mods page, to choose what loads (vodka's "Mods").
-//!
-//! (vodka's "Prepare shaders only" is Settings > Advanced's Translate and
-//! Warm, and its "Launch options" the launch overrides there.)
+//! - **Mods**: the Mods page, to choose what loads.
 //!
 //! Escape, a click outside it or a choice closes it; the arrows, Enter and a
 //! controller's d-pad and A reach every choice (`controls`), B closes it.

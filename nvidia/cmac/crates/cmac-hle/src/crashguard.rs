@@ -14,9 +14,7 @@
 //! base `0x140000000`; the image's BLAKE3 hash is checked, and the bytes of
 //! each site before anything is written.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/crashguard.rs`, with its tests; its default (on) is kept. Ported
-//! 2026-12-22.
+//! Credits. Ported 2026-12-22.
 
 /// The first 16 hex digits of the supported build's BLAKE3 hash.
 const KNOWN_BUILD: &str = "b99f876b74d4a77f";

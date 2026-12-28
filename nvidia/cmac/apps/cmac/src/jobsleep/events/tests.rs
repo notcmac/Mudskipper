@@ -1,10 +1,8 @@
-//! The source's tests of its `mod worker_events`, line for line: LARP More Better v0.8.1 (commit
-//! 82a3657, GPL-3.0-or-later), `apps/larp/src/hooks.rs`. Changed: the switches' names; the stand-in
-//! pool's path; the two names a child run of the test is told by (no switch of the layer's, so
-//! they do not start with its prefix); where the source's tests call its `sysdep_worker_wait` or
-//! `profiled_sysdep_wait` these call `worker_sleep`, which is that function (ours puts the count
-//! of time limits around it); and the test of the start reads the default through `wanted_mode`.
-//! Ported 2026-12-22.
+//! Changed: the switches' names; the stand-in pool's path; the two names a child run of the test is
+//! told by (no switch of the layer's, so they do not start with its prefix); where the source's
+//! tests call its `sysdep_worker_wait` or `profiled_sysdep_wait` these call `worker_sleep`, which
+//! is that function (ours puts the count of time limits around it); and the test of the start reads
+//! the default through `wanted_mode`. Ported 2026-12-22.
 
 use super::*;
 use super::super::policy::sysdep_fake::Worker;

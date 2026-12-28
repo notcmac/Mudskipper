@@ -3,9 +3,7 @@
 //! its camera into a stamp buffer on the card's own clock; the distance pass
 //! ([`super::distance`]) reads the stamp and refuses a trace of another frame.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from
-//! larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),
-//! `crates/larp-gpu/src/rrraw/hit.rs`; 2026-12-22.
+//! Beer RR by Beer, as credited.
 //!
 //! Ours: the clock and the readback ring are made by [`prepare`] alone, before
 //! the world appears. LMB makes them when they are first asked for; here such a

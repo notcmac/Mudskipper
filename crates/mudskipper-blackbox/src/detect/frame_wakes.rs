@@ -13,11 +13,9 @@
 //! The spin's bit is each wait's own (read as the wait slept), not the
 //! second's.
 //!
-//! Why: the frame cap's sleeps were recorded as wanted, never as slept, so
-//! a late wake (the system's timer 0.5-1.5 ms late now and then, as vodka
-//! found on processors of 8 cores and more) was not seen. The wait now
-//! sleeps to an absolute deadline; this tells whether its wakes keep it, and
-//! whether the spin is worth its core.
+//! Why: the frame cap's sleeps were recorded as wanted, never as slept, so a late wake
+//! was not seen. The wait now sleeps to an absolute deadline; this tells whether its
+//! wakes keep it, and whether the spin is worth its core.
 
 use super::{Severity, Verdict, View};
 use crate::payload::unpack_u32x2;

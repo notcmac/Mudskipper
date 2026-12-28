@@ -157,17 +157,14 @@ fn attach_terminal() {
     }
 }
 
-// A processor without AVX2 told before any AVX2 code runs (2026-12-19). The
-// release build is for x86-64-v3 (`.cargo/config.toml`), so the compiler may
-// use AVX2 anywhere in this program, `main`'s first lines and `run`'s own
-// check included: on such a processor it stopped at an illegal instruction
-// with no word. This entry (`/ENTRY:mud_entry`, `build.rs`) is written by
-// hand, uses none, and checks every feature x86-64-v3 asks for (AVX, AVX2,
-// FMA, F16C, MOVBE, BMI1/2, LZCNT and the system's saving of the AVX state)
-// before Windows' C runtime start and `main`. Missing one, it says so in a
-// message box and ends with 1; `MUD_SKIP_CPU_CHECK=1` starts anyway, as
-// `run`'s check has it. (vodka 0.8.0 tells it in its launcher, a program of
-// its own; ours is the same program as the game.)
+// A processor without AVX2 told before any AVX2 code runs (2026-12-19). The release build
+// is for x86-64-v3 (`.cargo/config.toml`), so the compiler may use AVX2 anywhere in this
+// program, `main`'s first lines and `run`'s own check included: on such a processor it
+// stopped at an illegal instruction with no word. This entry (`/ENTRY:mud_entry`,
+// `build.rs`) is written by hand, uses none, and checks every feature x86-64-v3 asks for
+// (AVX, AVX2, FMA, F16C, MOVBE, BMI1/2, LZCNT and the system's saving of the AVX state)
+// before Windows' C runtime start and `main`. Missing one, it says so in a message box
+// and ends with 1; `MUD_SKIP_CPU_CHECK=1` starts anyway, as `run`'s check has it.
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 std::arch::global_asm!(
     ".text",
@@ -243,13 +240,11 @@ std::arch::global_asm!(
 #[link(name = "user32")]
 unsafe extern "system" {}
 
-/// The launcher loads DLLs from System32 alone (2026-12-19, vodka 0.8.1's
-/// fix, skuza-oss/vodka, GPL-3.0-or-later): a mod's proxy DLL beside this
-/// program (`winmm.dll`, `dxgi.dll` of a language patch, an unlocker,
-/// ReShade ...) no longer loads into the launcher and crashes it. Those the
-/// program imports by name and mods replace are loaded at their first use
-/// (`/DELAYLOAD`, `build.rs`), after this. For this process alone: a play
-/// run is a process of its own and searches as before, so mods still load
+/// The launcher loads DLLs from System32 alone: a mod's proxy DLL beside this program
+/// (`winmm.dll`, `dxgi.dll` of a language patch, an unlocker, ReShade...) no longer loads
+/// into the launcher and crashes it. Those the program imports by name and mods replace
+/// are loaded at their first use (`/DELAYLOAD`, `build.rs`), after this. For this process
+/// alone: a play run is a process of its own and searches as before, so mods still load
 /// there.
 #[cfg(windows)]
 fn launcher_dlls_from_system32() {

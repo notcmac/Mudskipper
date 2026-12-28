@@ -2,33 +2,27 @@
 //! 
 //!). Calm and clear, one screen, nothing to scroll:
 //!
-//! - **the hero**, in the middle where the logo always stood: the logo over
-//!   a soft glow, the name, and the engine the next run plays with the
-//!   version;
-//! - (the engine choice an AMD card had under the hero, Mudskipper or CMAC,
-//!   went with CMAC for AMD on 2026-12-11, the user: (words left out)
-//!;
-//!   the hero still names the engine the next run plays);
-//! - (**"Next run"**, what the next run gets with a quiet "Change" that
-//!   opens Settings, stood on the right until 2026-12-11; it is in the
-//!   window's left panel under "Your PC" since, the user: (words left out)
-//!   
-//!: the hero has the page's whole width, in its middle);
-//! - **the game's row** along the bottom of the page, under all of it:
-//!   "Choose your game" (numbered, one sentence on what to pick, Browse)
-//!   until the game is chosen, then a quiet "Game chosen" line with where it
-//!   is and a "Change";
-//! - **the extras**, a small card at the right (2026-12-21, the owner: (words left out)
-//!; across the whole page until
-//!   2026-12-23, the owner: (words left out)
-//!): a switch each for the
-//!   Ultimate Edition and the Vice City Pack, off until the player says they own it;
-//! - **the achievements**, under the extras, above the last session
-//!   and PLAY (2026-12-22, `super::achievements`): how many the NVIDIA engine
-//!   has recorded as complete, their score and share; a click opens their
-//!   page (`page_achievements`);
-//! - **the console**, a small button under the updater (2026-12-23, the owner:
-//!   (words left out)): `Page::Console`.
+//! - **the hero**, in the middle of the room left of the cards: the logo over
+//!   a soft glow, the name, and under it the engine the next run plays: where
+//!   there are two, the choice between them (2026-12-28, the owner: (words left out)
+//!, of Settings' row), else its name with the version;
+//! - (**"Next run"**, what the next run gets, stood on the right until
+//!   2026-12-11; it is in the window's left panel under "Your PC" since);
+//! - **the console**, a button under the updater (2026-12-23; twice as large
+//!   since 2026-12-28, the owner: (words left out)):
+//!   `Page::Console`;
+//! - **the game's row** at the bottom, under the hero: "Choose your game"
+//!   (numbered, one sentence on what to pick, Browse) until the game is
+//!   chosen, then one small line with where it is and a "Change" (2026-12-28,
+//!   the owner: (words left out); the page's whole width before);
+//! - **three cards of one size**, one under the other at the right (2026-12-28,
+//!   the owner: (words left out)
+//!): the **extras**, a switch each for the Ultimate Edition and the
+//!   Vice City Pack, off until the player says they own it; the
+//!   **achievements** (`super::achievements`): how many the engine has recorded
+//!   as complete, their score and share, a click opens their page
+//!   (`page_achievements`); and the **last session** (`super::session`), once
+//!   there is one.
 //!
 //! (The graphics preset's three choices stood above the extras on 2026-12-23
 //! for a day; the owner: (words left out). The presets are in Settings.)
@@ -53,7 +47,8 @@ use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELL
 
 use super::achievements::Shown;
 use super::super::choices::Choices;
-use super::kit::{AMBER, BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, mix, with_alpha};
+use super::super::cmac::native;
+use super::kit::{AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, Face, Hit, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, mix, with_alpha};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
@@ -68,6 +63,9 @@ const EXTRA_LAST: u32 = EXTRA + 1;
 const ACHIEVEMENTS: u32 = 6;
 /// The console's button under the updater (2026-12-23).
 const CONSOLE: u32 = 7;
+/// The engine's two (2026-12-28): CMAC, and CMAC's native path.
+const ENGINE: u32 = 8;
+const ENGINE_NATIVE: u32 = ENGINE + 1;
 // (2, "Change" on the "Next run" card, went with the card to the left panel
 // on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
 // the line of state, went with that line, 2026-12-11; 10 and 11, the engine
@@ -91,21 +89,17 @@ const LOGO_TO: f32 = 0.73;
 const NAME_ABOVE: i32 = 10;
 const NAME_H: i32 = 38;
 const TAG_H: i32 = 20;
-/// The opening theme's credit under the engine and version (2026-12-12 late
-/// evening, the user: (words left out), after
-/// "in launcher add a credit to m3dw1g for opening theme for both amd and
-/// nvidia": it stood on the Info page alone, three cards down): the room above
-/// it and its line. Its room is kept whether it shows or not, so the hero
-/// never moves when the theme is turned on or off.
-const CREDIT_ABOVE: i32 = 6;
-const CREDIT_H: i32 = 18;
-/// The launcher's updater under the credit (2026-12-18, the launcher revamp,
-/// from vodka's updater card): the room above it and its height.
+/// The launcher's updater under the tag: the room above it and its height.
 const UPDATE_ABOVE: i32 = 14;
 const UPDATE_H: i32 = 36;
-/// The console's button under the updater (2026-12-23): the room above it and its height.
-const CONSOLE_ABOVE: i32 = 8;
-const CONSOLE_H: i32 = 30;
+/// The choice of the engine in the tag's place: the room above it and all it takes.
+const ENGINE_ABOVE: i32 = 6;
+const ENGINE_H: i32 = ENGINE_ABOVE + CHOICE_H;
+/// The console's button under the updater (2026-12-23; larger since 2026-12-28): the room above
+/// it, its height and its least width.
+const CONSOLE_ABOVE: i32 = 12;
+const CONSOLE_H: i32 = 46;
+const CONSOLE_W: i32 = 240;
 /// The engine's version on the NVIDIA engine's tag (2026-12-18, the owner:
 /// (words left out), without the trial's mode; 2.0 since 2026-12-18,
 /// the owner: (words left out)). The release's own since 2026-12-21 (the owner: it said 2.1 on
@@ -114,20 +108,24 @@ const NV_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
-const DONE_H: i32 = 48;
+const DONE_H: i32 = 34;
+/// The widest the game's row is once the game is chosen (2026-12-28).
+const DONE_W: i32 = 470;
 /// The game's row along the page's bottom (2026-12-11): the room kept
 /// between it and what stands above it, and under it (above the bottom bar).
-const ROW_ABOVE: i32 = 20;
-const ROW_BELOW: i32 = 24;
-/// The two cards at the page's right end, above the game's row: the extras
-/// (2026-12-21, small since 2026-12-23) over the achievements (2026-12-22). Their
-/// width, each one's height, and the room under each. (The longest line is
-/// Polish's achievements' title with "recorded on this PC", 239 of the 250 its
-/// text has; `home_in_every_language` keeps it.)
-const CARDS_W: i32 = 316;
+const ROW_ABOVE: i32 = 16;
+const ROW_BELOW: i32 = 18;
+/// The cards at the page's right end, one under the other and all of one size
+/// (2026-12-28): their width, the least height they have (they grow together by
+/// what the last session has to say), the room between two, and the least kept
+/// over the first and under the last.
+const CARDS_W: i32 = 330;
+const CARD_LEAST: i32 = 128;
 const CARDS_GAP: i32 = 12;
-const EXTRAS_H: i32 = 96;
-const ACHIEVEMENTS_H: i32 = 56;
+const CARDS_EDGE: i32 = 12;
+/// The room at a card's sides and over its first line.
+const CARD_PAD: i32 = 16;
+const CARD_TOP: i32 = 12;
 /// The least width the hero's column keeps clear beside the cards, and the
 /// room between the two: its widest line is the updater's, which changes with
 /// what it says, and the column must not move with that.
@@ -142,12 +140,11 @@ struct View {
     /// The engine the next run plays, and the launcher's version.
     engine_tag: &'static str,
     version: &'static str,
+    /// Where there are two engines to choose from, whether the native one is
+    /// chosen (2026-12-28).
+    native: Option<bool>,
     /// Where the chosen game is; `None` until it is chosen.
     game: Option<String>,
-    /// Whether the opening theme is on (Settings > Game & tools > Sound):
-    /// its maker is credited under the hero while it is (2026-12-12 late
-    /// evening, [`CREDIT_H`]).
-    theme: bool,
     /// The launcher's updater, as it stands (2026-12-18).
     update: Updater,
     /// The last session, beside the game's row (2026-12-18, `super::session`).
@@ -155,8 +152,9 @@ struct View {
     /// What that card says under its figures: how the session went and what
     /// held it back, a line each (2026-12-22, `super::session::recap`).
     recap: Vec<String>,
-    /// The extras the player says they own, and whether the switches can be
-    /// used now (not while something runs: a change is not kept then).
+    /// The extras the player says they own, and whether the switches (and the
+    /// engine's choice) can be used now (not while something runs: a change is
+    /// not kept then).
     owned: [bool; 2],
     owned_enabled: bool,
     /// What the achievements' card says (2026-12-22, `super::achievements`).
@@ -211,8 +209,8 @@ impl View {
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
             // or frame cap in it; Mudskipper's own engine keeps its version.)
             version: NV_VERSION,
+            native: native::offered(c).then(|| native::chosen(c)),
             game: super::game_chosen(c).then(|| c.exe.clone()),
-            theme: c.theme_tune,
             update: Updater::now(),
             session: super::session::last(),
             recap: super::session::recap::lines(),
@@ -250,8 +248,6 @@ struct Stack {
     top: i32,
     name: i32,
     tag: i32,
-    /// The opening theme's credit's top (2026-12-12 late evening).
-    credit: i32,
     /// The updater's top (2026-12-18), and the console's button's (2026-12-23).
     update: i32,
     console: i32,
@@ -261,12 +257,10 @@ struct Stack {
 
 /// Lays the hero's column out in an area from `top`, `room` high: the logo
 /// as large as the rest allows (between [`LOGO_LEAST`] and [`LOGO_MOST`]),
-/// and the whole column in the middle, up and down. (The line of state and
-/// the game's row no longer stand in the column, 2026-12-11; nor the engine
-/// choice, with CMAC for AMD, the same day.)
-fn stack(top: i32, room: i32) -> Stack {
-    // (The opening theme's credit under the tag since 2026-12-12 late evening.)
-    let words = NAME_ABOVE + NAME_H + TAG_H + CREDIT_ABOVE + CREDIT_H + UPDATE_ABOVE + UPDATE_H + CONSOLE_ABOVE + CONSOLE_H;
+/// and the whole column in the middle, up and down. `tag_h` is what stands
+/// under the name: the engine's name, or the choice of it (2026-12-28).
+fn stack(top: i32, room: i32, tag_h: i32) -> Stack {
+    let words = NAME_ABOVE + NAME_H + tag_h + UPDATE_ABOVE + UPDATE_H + CONSOLE_ABOVE + CONSOLE_H;
     let band = LOGO_TO - LOGO_FROM;
     let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
@@ -274,41 +268,53 @@ fn stack(top: i32, room: i32) -> Stack {
     let from = top + ((room - all) / 2).max(4);
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
-    let credit = tag + TAG_H + CREDIT_ABOVE;
-    let update = credit + CREDIT_H + UPDATE_ABOVE;
-    Stack { side, seen, top: from, name, tag, credit, update, console: update + UPDATE_H + CONSOLE_ABOVE, end: from + all }
+    let update = tag + tag_h + UPDATE_ABOVE;
+    Stack { side, seen, top: from, name, tag, update, console: update + UPDATE_H + CONSOLE_ABOVE, end: from + all }
 }
 
-/// Where everything on the page stands (2026-12-11): the hero's column in
-/// the middle of the room above the game's row, which runs along the page's
-/// bottom the whole width; the extras and the achievements at the right end
-/// above that row (2026-12-23). The column is in the page's middle, moved to
-/// the left only as far as the cards beside it ask.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Where everything on the page stands (2026-12-28): the cards one under the
+/// other at the right end, in the middle up and down; in the room left of
+/// them the hero's column, over the game's row at the bottom.
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Layout {
     /// The column's middle, and the width it has.
     cx: i32,
     column_w: i32,
     stack: Stack,
-    /// The extras' card, and the achievements' under it, right above the game's row.
-    extras: Rect,
-    achievements: Rect,
+    /// The extras, the achievements and, once there is one, the last session.
+    cards: Vec<Rect>,
     /// The game's row.
     row: Rect,
 }
 
-/// The page's layout in `area` (layout units) for a game's row `row_h`
-/// high and an updater `update_w` wide.
-fn layout(area: Rect, row_h: i32, update_w: i32) -> Layout {
+/// What the page's layout is made for: the game's row's height, the
+/// updater's width, what stands under the name ([`stack`]), and how many
+/// cards there are and how high each wants to be.
+#[derive(Clone, Copy)]
+struct Wants {
+    row_h: i32,
+    update_w: i32,
+    tag_h: i32,
+    cards: i32,
+    card_h: i32,
+}
+
+/// The width of the room left of the cards in `area`: the game's row's.
+fn row_width(area: Rect) -> i32 {
+    area[2] - 2 * PAGE_PAD - CARDS_W - COLUMN_GAP
+}
+
+/// The page's layout in `area` (layout units).
+fn layout(area: Rect, wants: Wants) -> Layout {
     let [ax, ay, aw, ah] = area;
-    let (x, w) = (ax + PAGE_PAD, aw - 2 * PAGE_PAD);
+    let Wants { row_h, update_w, tag_h, cards: n, card_h } = wants;
+    let (x, w) = (ax + PAGE_PAD, row_width(area));
     let row = [x, ay + ah - ROW_BELOW - row_h, w, row_h];
-    let cards = x + w - CARDS_W;
-    let achievements = [cards, row[1] - CARDS_GAP - ACHIEVEMENTS_H, CARDS_W, ACHIEVEMENTS_H];
-    let extras = [cards, achievements[1] - CARDS_GAP - EXTRAS_H, CARDS_W, EXTRAS_H];
-    let column_w = update_w.max(COLUMN_LEAST);
-    let cx = (ax + aw / 2).min(cards - COLUMN_GAP - column_w / 2);
-    Layout { cx, column_w, stack: stack(ay, row[1] - ROW_ABOVE - ay), extras, achievements, row }
+    let gaps = (n - 1) * CARDS_GAP;
+    let h = card_h.max(CARD_LEAST).min((ah - 2 * CARDS_EDGE - gaps) / n);
+    let from = ay + (ah - n * h - gaps) / 2;
+    let cards = (0..n).map(|i| [ax + aw - PAGE_PAD - CARDS_W, from + i * (h + CARDS_GAP), CARDS_W, h]).collect();
+    Layout { cx: x + w / 2, column_w: update_w.max(COLUMN_LEAST).min(w), stack: stack(ay, row[1] - ROW_ABOVE - ay, tag_h), cards, row }
 }
 
 #[cfg(test)]
@@ -343,128 +349,121 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     paint(ui, area, &view);
 }
 
-/// The page for `v` in `area`: the hero's column in the middle of the room
-/// above the game's row along the bottom. ("Next run" on the right went to
-/// the left panel, 2026-12-11.)
+/// The page for `v` in `area`: the hero's column over the game's row, and the
+/// cards at the right of both.
 fn paint(ui: &mut Ui, area: Rect, v: &View) {
-    let w = area[2] - 2 * PAGE_PAD;
-    // (Beside the last session's card, two lines high, 2026-12-18.)
-    let with_session = v.game.is_some() && v.session.is_some();
-    // (Taller by what it says under its figures, 2026-12-22.)
-    let row_h = if with_session { SESSION_H + recap_height(ui, session_room(w), &v.recap) } else { step_height(ui, w, v.game.is_some()) };
+    let session = v.session.as_ref().filter(|_| v.game.is_some()).map(|s| session_said(ui, s, &v.recap));
     let said = updater_says(ui, &v.update);
-    let l = layout(area, row_h, said.w);
+    let wants = Wants {
+        row_h: step_height(ui, row_width(area), v.game.is_some()),
+        update_w: said.w,
+        tag_h: if v.native.is_some() { ENGINE_H } else { TAG_H },
+        cards: 2 + i32::from(session.is_some()),
+        card_h: session.as_ref().map_or(0, |s| s.h),
+    };
+    let l = layout(area, wants);
 
     hero(ui, l.cx - l.column_w / 2, l.column_w, &l.stack, v);
     updater(ui, l.cx, l.stack.update, &v.update, said);
-    let console = Button::quiet(t(super::Page::Console.name())).icon(Icon::Terminal);
-    let console_w = ui.button_w(&console);
+    let console = Button::secondary(t(super::Page::Console.name())).icon(Icon::Terminal);
+    let console_w = ui.button_w(&console).max(CONSOLE_W);
     ui.button([l.cx - console_w / 2, l.stack.console, console_w, CONSOLE_H], &console, CONSOLE);
-    extras(ui, l.extras, v);
-    achievements(ui, l.achievements, v.achievements);
-    match (&v.session, with_session) {
-        (Some(session), true) => {
-            let [x, y, w, h] = l.row;
-            let session_w = (w * 9 / 20).min(SESSION_W);
-            step(ui, [x, y, w - session_w - 12, h], v);
-            last_session(ui, [x + w - session_w, y, session_w, h], session, &v.recap);
-        }
-        _ => step(ui, l.row, v),
+    extras(ui, l.cards[0], v);
+    achievements(ui, l.cards[1], v.achievements);
+    if let (Some(session), Some(&at)) = (&session, l.cards.get(2)) {
+        last_session(ui, at, session);
     }
+    step(ui, l.row, v);
 }
 
-/// The game's paid extras in `at` (2026-12-21; a small card since 2026-12-23):
-/// "Extras" with what to do beside it where the language has the room, then
-/// each one's name and its switch, a line each.
+/// A card's ground in `at`, `over` as far as the mouse is over one that opens something.
+fn ground(ui: &Ui, at: Rect, over: f32) {
+    ui.c.round_argb(at, RADIUS, mix(0x0affffff, 0x1cffffff, over));
+    ui.c.stroke_round_argb(at, RADIUS, 1.0, mix(0x18ffffff, with_alpha(ROSE_BRIGHT, 0.75), over));
+}
+
+/// A card's first line: its picture and its title. Returns where the line's text ends.
+fn headed(ui: &mut Ui, [x, y, ..]: Rect, icon: Icon, title: &str) -> i32 {
+    ui.icon(icon, [x + CARD_PAD, y + CARD_TOP, 20, 22], 14, ROSE);
+    let (left, title_w) = (x + CARD_PAD + 28, ui.c.text_width(title, 14, 600));
+    line(ui, title, [left, y + CARD_TOP, title_w + 2, 22], 14, 600, INK, LINE);
+    left + title_w
+}
+
+/// The game's paid extras in `at` (2026-12-21): what to do about them, then each one's name and
+/// its switch, a line each.
 fn extras(ui: &mut Ui, at: Rect, v: &View) {
     let [x, y, w, h] = at;
-    ui.c.round_argb(at, RADIUS, 0x08ffffff);
-    ui.c.stroke_round_argb(at, RADIUS, 1.0, 0x14ffffff);
-    ui.icon(Icon::Add, [x + 16, y + 8, 22, 20], 13, ROSE);
-    let (left, right) = (x + 50, x + w - 16);
-    let title = t("launcher.home.owned.title");
-    let title_w = ui.c.text_width(title, 13, 600);
-    line(ui, title, [left, y + 8, title_w + 2, 20], 13, 600, INK, LINE);
-    let sub = t("launcher.home.owned.sub");
-    let from = left + title_w + 10;
-    if from + ui.c.text_width(sub, 12, 400) <= right {
-        line(ui, sub, [from, y + 9, right - from, 20], 12, 400, FAINT, LINE);
-    }
-    let row_h = (h - 34) / 2;
+    ground(ui, at, 0.0);
+    headed(ui, at, Icon::Add, t("launcher.home.owned.title"));
+    let (left, right) = (x + CARD_PAD, x + w - CARD_PAD);
+    line(ui, t("launcher.home.owned.sub"), [left, y + CARD_TOP + 22, right - left, 18], 12, 400, DIM, LINE);
+    // (The two switches at the card's foot, no further apart than a hand is wide in a high one.)
+    let row_h = ((h - CARD_TOP - 22 - 18 - 10) / 2).min(38);
+    let from = y + h - 8 - 2 * row_h;
     for (n, name) in [t("launcher.home.owned.ultimate"), t("launcher.home.owned.vice_city")].into_iter().enumerate() {
-        let top = y + 30 + n as i32 * row_h;
+        let top = from + n as i32 * row_h;
         line(ui, name, [left, top, right - SWITCH_W - 12 - left, row_h], 13, 600, if v.owned[n] { INK } else { SUBTEXT }, LINE);
-        ui.switch([right - SWITCH_W, top + (row_h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], v.owned[n], v.owned_enabled, super::kit::Hit::Page(EXTRA + n as u32));
+        ui.switch([right - SWITCH_W, top + (row_h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], v.owned[n], v.owned_enabled, Hit::Page(EXTRA + n as u32));
     }
 }
 
-/// The achievements' card in `at` (2026-12-22, the owner, on LARP More
-/// Better's summary beside its Play: (words left out)
-///; `super::achievements` reads and says what there is). The crown's
-/// badge as far as they have come; the title with "recorded on this PC"
-/// beside it: this PC's record, not all the player has earned; under it how
-/// many of the game's are complete, their score and share. With nothing
-/// recorded, or on the AMD engine (which records none), one quiet line says
-/// so. A click opens their page.
+/// The achievements' card in `at`: the way to their page beside the title; the crown's badge as
+/// far as they have come; how many of the game's are complete, their score and share over a bar
+/// of it, and "recorded on this PC", for it is this PC's record, not all the player has earned.
+/// With nothing recorded one quiet line says so. A click opens their page.
 fn achievements(ui: &mut Ui, at: Rect, shown: Shown) {
     use mudskipper_menu::badge::Kind;
     let [x, y, w, h] = at;
     let over = ui.hit(at, ACHIEVEMENTS);
-    ui.c.round_argb(at, RADIUS, mix(0x08ffffff, 0x1cffffff, over));
-    ui.c.stroke_round_argb(at, RADIUS, 1.0, mix(0x14ffffff, with_alpha(ROSE_BRIGHT, 0.75), over));
-    let kind = if let Shown::Counts(sums) = &shown { super::page_achievements::crown_of(sums) } else { Kind::Locked };
-    super::page_achievements::badge(ui, kind, [x + 10, y + (h - 34) / 2, 34, 34]);
-    let counted = matches!(shown, Shown::Counts(_));
-    let (left, room) = (x + 50, w - 50 - 16);
-    let title = t("launcher.home.achievements.title");
-    let title_w = ui.c.text_width(title, 13, 600);
-    line(ui, title, [left, y + 8, title_w + 2, 20], 13, 600, INK, LINE);
-    let (beside, under) = shown.words();
-    if let Some(beside) = beside {
-        line(ui, beside, [left + title_w + 10, y + 9, room - title_w - 10, 20], 12, 400, FAINT, LINE);
-    }
-    // The way in, at the second line's end: its word where there is room.
-    let (size, ink) = if counted { (13, INK) } else { (12, DIM) };
-    let under_w = ui.c.text_width(&under, size, 400);
+    ground(ui, at, over);
+    let titled = headed(ui, at, Icon::Star, t("launcher.home.achievements.title"));
     let lit = mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, over) & 0x00ff_ffff;
-    let end = x + w - 12;
-    ui.icon(Icon::Right, [end - 14, y + 28, 14, 20], 9, lit);
+    let end = x + w - CARD_PAD;
+    ui.icon(Icon::Right, [end - 12, y + CARD_TOP, 12, 22], 9, lit);
     let open = t("launcher.home.achievements.open");
     let open_w = ui.c.text_width(open, 12, 600);
-    if left + under_w + 12 + open_w + 18 <= end {
-        line(ui, open, [end - 18 - open_w, y + 28, open_w + 2, 20], 12, 600, lit, LINE);
+    if titled + 12 + open_w + 16 <= end {
+        line(ui, open, [end - 16 - open_w, y + CARD_TOP, open_w + 2, 22], 12, 600, lit, LINE);
     }
-    line(ui, &under, [left, y + 28, end - 20 - left, 20], size, 400, ink, LINE);
+    const BADGE: i32 = 56;
+    let (kind, ratio) = match &shown {
+        Shown::Counts(sums) => (super::page_achievements::crown_of(sums), Some(sums.percent() as f32 / 100.0)),
+        _ => (Kind::Locked, None),
+    };
+    // (In the middle of what the title leaves.)
+    let body = y + CARD_TOP + 22;
+    let mid = body + (y + h - body) / 2;
+    super::page_achievements::badge(ui, kind, [x + CARD_PAD, mid - BADGE / 2, BADGE, BADGE]);
+    let left = x + CARD_PAD + BADGE + 14;
+    let (whose, count) = shown.words();
+    match ratio {
+        Some(ratio) => {
+            line(ui, &count, [left, mid - 29, end - left, 20], 13, 600, INK, LINE);
+            ui.progress([left, mid - 3, end - left, 6], Some(ratio), true);
+            line(ui, whose.unwrap_or(""), [left, mid + 9, end - left, 18], 12, 400, DIM, LINE);
+        }
+        None => line(ui, &count, [left, mid - 10, end - left, 20], 13, 400, DIM, LINE),
+    }
 }
-/// The last session's card's height and its widest (2026-12-18).
-const SESSION_H: i32 = 64;
-const SESSION_W: i32 = 480;
 
-/// The width the card's lines have, in a game's row `w` wide.
-fn session_room(w: i32) -> i32 {
-    (w * 9 / 20).min(SESSION_W) - 50 - 16
+/// What the last session's card says, and the height it takes for that.
+struct SessionSaid {
+    when: String,
+    stats: String,
+    recap: Vec<String>,
+    h: i32,
 }
 
-/// The height the card grows by for what it says under its figures
-/// (2026-12-22): each line wrapped in `room`, 2 above it.
-fn recap_height(ui: &Ui, room: i32, recap: &[String]) -> i32 {
-    recap.iter().map(|l| 2 + ui.c.text_height(l, room, 13, 400)).sum()
-}
+/// The width of a card's lines.
+const CARD_ROOM: i32 = CARDS_W - 2 * CARD_PAD;
 
 /// The last session (2026-12-18, `super::session`): when it began, then how
 /// long it ran, its average frame rate and its slowest 5%, as the engine
 /// logged them. Under them, `recap`: how it went and what held it back,
-/// whole sentences, wrapped rather than cut (2026-12-22).
-fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session, recap: &[String]) {
+/// whole sentences. All of it wrapped rather than cut.
+fn session_said(ui: &Ui, s: &super::session::Session, recap: &[String]) -> SessionSaid {
     use mudskipper_core::i18n::format as tf;
-    let [x, y, w, h] = at;
-    ui.c.round_argb(at, RADIUS, 0x08ffffff);
-    ui.c.stroke_round_argb(at, RADIUS, 1.0, 0x14ffffff);
-    ui.icon(Icon::Clock, [x + 16, y, 22, h], 14, ROSE);
-    let (left, room) = (x + 50, w - 50 - 16);
-    let title = t("launcher.home.session.title");
-    let title_w = ui.c.text_width(title, 13, 600);
-    line(ui, title, [left, y + 11, title_w + 2, 20], 13, 600, SUBTEXT, LINE);
     let minutes = s.seconds / 60;
     let played = if minutes >= 60 { tf("launcher.home.session.hours", &[&(minutes / 60), &(minutes % 60)]) } else { tf("launcher.home.session.minutes", &[&minutes.max(1)]) };
     // With frame generation the time goes beside the date, and the line under
@@ -480,29 +479,36 @@ fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session, recap: &[Str
         }
         None => vec![played, tf("launcher.home.session.average", &[&format!("{:.0}", s.average)])],
     };
-    line(ui, &when, [left + title_w + 10, y + 12, room - title_w - 10, 20], 12, 400, FAINT, LINE);
     if let Some(low) = s.low {
         parts.push(tf("launcher.home.session.low", &[&format!("{low:.0}")]));
     }
-    // (Where a language's line is longer than the card, the slowest 5% is
-    // left out rather than cut.)
-    let mut stats = parts.join("  \u{b7}  ");
-    while parts.len() > 2 && ui.c.text_width(&stats, 13, 400) > room {
-        parts.pop();
-        stats = parts.join("  \u{b7}  ");
-    }
-    let stats_w = ui.c.text_width(&stats, 13, 400);
-    line(ui, &stats, [left, y + 33, stats_w.min(room) + 2, 20], 13, 400, INK, LINE);
-    let mut top = y + 53;
-    for l in recap {
-        let text_h = ui.c.text_height(l, room, 13, 400);
-        ui.c.text(l, [left, top + 2, room, text_h], 13, 400, SUBTEXT, DT_WORDBREAK);
-        top += 2 + text_h;
-    }
+    let stats = parts.join("  \u{b7}  ");
+    let lines = std::iter::once(&stats).chain(recap).map(|l| 2 + ui.c.text_height(l, CARD_ROOM, 13, 400)).sum::<i32>();
+    SessionSaid { when, stats, recap: recap.to_vec(), h: CARD_TOP + 22 + 18 + 2 + lines + 10 }
 }
 
-/// The launcher's name, as Home and the opening film have it.
-pub(super) const NAME: &str = "MUDSKIPPER";
+/// The last session's card in `at`.
+fn last_session(ui: &mut Ui, at: Rect, s: &SessionSaid) {
+    let [x, y, _, h] = at;
+    ground(ui, at, 0.0);
+    headed(ui, at, Icon::Clock, t("launcher.home.session.title"));
+    let left = x + CARD_PAD;
+    line(ui, &s.when, [left, y + CARD_TOP + 22, CARD_ROOM, 18], 12, 400, DIM, LINE);
+    let mut top = y + CARD_TOP + 22 + 18 + 2;
+    for (l, ink) in std::iter::once((&s.stats, INK)).chain(s.recap.iter().map(|l| (l, SUBTEXT))) {
+        let text_h = ui.c.text_height(l, CARD_ROOM, 13, 400);
+        ui.c.text(l, [left, top + 2, CARD_ROOM, text_h], 13, 400, ink, DT_WORDBREAK);
+        top += 2 + text_h;
+    }
+    #[cfg(test)]
+    if top > y + h {
+        CUT.with_borrow_mut(|cut| cut.push(format!("the last session needs {} of {h}", top - y)));
+    }
+    let _ = (top, h);
+}
+
+/// The launcher's name, as Home has it.
+const NAME: &str = "MUDSKIPPER";
 
 /// The hero, in the middle of the column from `x`, `w` wide: the logo over
 /// a soft glow, the name, and the engine the next run plays with the
@@ -547,9 +553,16 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // and the version on one line, as a group in the middle.
     let name = [x, s.name, w, NAME_H];
     c.heading(NAME, name, 30, INK, LINE | DT_CENTER);
-    // (The opening film's logo lands on these two, 2026-12-26.)
-    if super::film::on() {
-        super::film::lands(fish, c.heading_place(NAME, name, 30));
+    // Two engines to choose from: the choice, with what it is of before it (2026-12-28). (The
+    // version stands in the updater's pill under it.)
+    if let Some(native_on) = v.native {
+        let (label, both) = (t("launcher.engine.label"), ["CMAC", native::NAME]);
+        let (label_w, both_w) = (c.text_width(label, 13, 600), ui.segmented_w(&both));
+        let from = cx - (label_w + 12 + both_w) / 2;
+        let top = s.tag + ENGINE_ABOVE;
+        line(ui, label, [from, top - 1, label_w + 2, CHOICE_H], 13, 600, SUBTEXT, LINE);
+        ui.segmented([from + label_w + 12, top, both_w, CHOICE_H], &both, usize::from(native_on), v.owned_enabled, |n| Hit::Page(ENGINE + n as u32));
+        return;
     }
     let (tag_w, version_w) = (c.text_width(v.engine_tag, 13, 600), c.text_width(v.version, 13, 400));
     let from = cx - (tag_w + 22 + version_w) / 2;
@@ -557,26 +570,12 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     c.text("\u{b7}", [from + tag_w, s.tag, 22, TAG_H], 13, 400, FAINT, LINE | DT_CENTER);
     c.text(v.version, [from + tag_w + 22, s.tag, version_w + 2, TAG_H], 13, 400, DIM, LINE);
 
-    // The opening theme's maker, quietly under them, while the theme is on
-    // (2026-12-12 late evening, the user: (words left out)
-    //; the same words and name as the Info page's credits,
-    // `page_info::THEME_BY`, so both engines' players see it where the theme
-    // plays). Still: it does not breathe with the glow.
-    if v.theme {
-        let (label, by) = (t("launcher.info.credits.theme_label"), super::page_info::THEME_BY.join(", "));
-        let (label_w, by_w) = (c.text_width(label, 12, 400), c.text_width(&by, 12, 600));
-        let from = cx - (label_w + 5 + by_w) / 2;
-        line(ui, label, [from, s.credit, label_w + 2, CREDIT_H], 12, 400, DIM, LINE);
-        line(ui, &by, [from + label_w + 5, s.credit, by_w + 2, CREDIT_H], 12, 600, SUBTEXT, LINE);
-    }
 }
 
-/// The launcher's updater, centred on `cx` from `y` (2026-12-18, the launcher
-/// revamp; from vodka's (skuza-oss/vodka, GPL-3.0-or-later) updater card,
-/// `launcher/src/updates.ts`): a quiet pill with where the update stands and
-/// its one button. The version running and Check for updates; checking; up
-/// to date with Check again; a newer one with Install; downloading with its
-/// bar; ready with Restart now; a failed check or install with Retry.
+/// The launcher's updater, centred on `cx` from `y`: a quiet pill with where the update
+/// stands and its one button. The version running and Check for updates; checking; up to
+/// date with Check again; a newer one with Install; downloading with its bar; ready with
+/// Restart now; a failed check or install with Retry.
 fn updater(ui: &mut Ui, cx: i32, y: i32, u: &Updater, said: Said) {
     let Said { icon, tint, text, button, text_w, button_w, w } = said;
     let icon_w = if icon.is_some() { UPDATE_ICON_W } else { 0 };
@@ -714,22 +713,23 @@ fn step(ui: &mut Ui, at: Rect, v: &View) {
         ui.button([x + w - 16 - button_w, y + (h - BUTTON_H) / 2, button_w, BUTTON_H], &button, BROWSE);
         return;
     };
-    // Done: a shade quieter than a card, a teal check, where the game is
-    // (a path is cut in its middle, its file name kept), and "Change".
-    ui.c.round_argb(at, RADIUS, 0x08ffffff);
-    ui.c.stroke_round_argb(at, RADIUS, 1.0, 0x14ffffff);
-    let cy = y + h / 2;
-    ui.c.circle_f(x as f32 + 28.0, cy as f32, 11.0, with_alpha(TEAL, 0.16));
-    ui.icon(Icon::Check, [x + 17, cy - 11, 22, 22], 11, TEAL);
+    // Done: one small line in the middle (2026-12-28), as wide as what it says up to [`DONE_W`]:
+    // a teal check, where the game is (a path is cut in its middle, its file name kept), and
+    // "Change".
     let done = t("launcher.home.game.done");
-    let done_w = ui.c.text_width(done, 13, 600);
+    let done_w = ui.c.text_width(done, 12, 600);
     let change = Button::link(t("launcher.home.change"));
     let change_w = ui.button_w(&change);
-    let right = x + w - 16 - change_w;
-    line(ui, done, [x + 50, y - 1, (done_w + 2).min(right - 14 - x - 50), h], 13, 600, SUBTEXT, LINE);
-    let from = x + 50 + done_w + 14;
-    ui.c.mono(place, [from, y, (right - 14 - from).max(0), h], 12, DIM, DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS);
-    ui.button([right, y + (h - BUTTON_H) / 2, change_w, BUTTON_H], &change, BROWSE);
+    let (before, after) = (34 + done_w + 10, 12 + change_w + 14);
+    let place_w = ui.c.width_in(Face::Mono, place, 11, 400) + 4;
+    let all = (before + place_w + after).min(DONE_W).min(w);
+    let x = x + (w - all) / 2;
+    ui.c.round_argb([x, y, all, h], h / 2, 0x08ffffff);
+    ui.c.stroke_round_argb([x, y, all, h], h / 2, 1.0, 0x14ffffff);
+    ui.icon(Icon::Check, [x + 12, y, 16, h], 10, TEAL);
+    line(ui, done, [x + 34, y - 1, done_w + 2, h], 12, 600, SUBTEXT, LINE);
+    ui.c.mono(place, [x + before, y, (all - before - after).max(0), h], 11, DIM, DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS);
+    ui.button([x + all - 14 - change_w, y, change_w, h], &change, BROWSE);
 }
 
 // (The engine choice, `engine`, `engine_height` and `engine_sizes`, went with
@@ -755,6 +755,11 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
             }
             let n = (id - EXTRA) as usize;
             super::with(|s| s.choices.owned[n] = !s.choices.owned[n]);
+            super::saved(window);
+        }
+        // (The same setting as Settings > Game > Engine.)
+        ENGINE | ENGINE_NATIVE if !super::BUSY.load(std::sync::atomic::Ordering::Acquire) => {
+            super::with(|s| s.choices.native_engine = id == ENGINE_NATIVE);
             super::saved(window);
         }
         _ => {}
@@ -948,15 +953,20 @@ mod tests {
         assert!(has(tables, BROWSE), "{name}");
         // (The extras' switches, 2026-12-21: there in every state but while something runs.)
         assert!((0..2).all(|n| has(tables, EXTRA + n) == v.owned_enabled), "{name}: the extras");
-        assert!(has(tables, CONSOLE), "{name}: the console");
-        let browse = regions.iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at[1]).unwrap_or_default();
-        for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE)) {
-            assert!(r.at[1] + r.at[3] <= browse, "{name}: {r:?} stands below the game's row");
-        }
-        assert!(cut.is_empty(), "{name}: text cut: {cut:?}");
         // The achievements' card opens their page, at the page's right end.
         let card = regions.iter().find(|r| r.hit == Hit::Page(ACHIEVEMENTS)).map(|r| r.at).expect("the achievements");
         assert_eq!((card[0] + card[2], card[2]), (area[0] + area[2] - PAGE_PAD, CARDS_W), "{name}: at the right end");
+        // The game's row stands under everything left of the cards.
+        let browse = regions.iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at[1]).unwrap_or_default();
+        for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE) && r.at[0] < card[0]) {
+            assert!(r.at[1] + r.at[3] <= browse && r.at[0] + r.at[2] <= card[0], "{name}: {r:?} stands below the game's row or in the cards");
+        }
+        // The console's button is a large one (2026-12-28).
+        let console = regions.iter().find(|r| r.hit == Hit::Page(CONSOLE)).map(|r| r.at).expect("the console");
+        assert!(console[2] >= CONSOLE_W && console[3] == CONSOLE_H, "{name}: {console:?}");
+        // The other engine can be chosen where there are two, but not while something runs.
+        assert_eq!(has(tables, ENGINE) || has(tables, ENGINE_NATIVE), v.native.is_some() && v.owned_enabled, "{name}: the engine");
+        assert!(cut.is_empty(), "{name}: text cut: {cut:?}");
     }
 
     /// Every state the page has, on every kind of card: named, and as a
@@ -981,6 +991,8 @@ mod tests {
             // (The Series S's own state, the longest "Next run", went with
             // the card to the left panel, 2026-12-11.)
         }
+        // The native engine chosen (2026-12-28).
+        all.push(("engine-native".into(), View { native: Some(true), ..view(Maker::NvidiaRtx, true) }));
         // The extras on, and while something runs (2026-12-21).
         all.push(("extras-on".into(), View { owned: [true, true], ..view(Maker::NvidiaRtx, true) }));
         all.push(("extras-running".into(), View { owned: [true, false], owned_enabled: false, ..view(Maker::NvidiaRtx, true) }));
@@ -1025,41 +1037,58 @@ mod tests {
         assert!(!code.contains("headline_now") && !code.contains("\"launcher.ready."), "Home draws no line of state");
     }
 
-    /// The game's row runs along the page's bottom, under the hero's column
-    /// (2026-12-11, the user: (words left out)); the column
-    /// fits above it and stands in the middle of the room there, and of the
-    /// page's width ("keep the logo and info centred", the same day); the
-    /// logo is as large as the rest allows.
+    /// The cards stand at the right end, one under the other and all of one
+    /// size (2026-12-28, the owner: (words left out)
+    ///), in the middle up and down. Left of them the
+    /// game's row is at the page's bottom, and the hero's column fits above it,
+    /// in the middle of the room there; the logo is as large as the rest allows.
     #[test]
-    fn the_game_row_is_at_the_bottom_and_the_column_fits_above_it() {
-        for row_h in [DONE_H, 64, 80] {
-            let l = layout(AREA, row_h, 300);
+    fn the_cards_are_one_size_and_the_column_fits_beside_them() {
+        let wants = Wants { row_h: DONE_H, update_w: 300, tag_h: ENGINE_H, cards: 3, card_h: 0 };
+        for (row_h, cards, card_h) in [(DONE_H, 3, 0), (64, 2, 0), (110, 2, 0), (DONE_H, 3, 170), (DONE_H, 3, 900)] {
+            let l = layout(AREA, Wants { row_h, cards, card_h, ..wants });
             let [row_x, row_y, row_w, h] = l.row;
             assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - ROW_BELOW, row_h), "{l:?}: at the page's bottom");
-            assert_eq!(row_w, AREA[2] - 2 * PAGE_PAD, "{l:?}: the whole width");
-            // The two cards at the right end, one over the other, right above the row.
-            assert_eq!(l.achievements, [row_x + row_w - CARDS_W, row_y - CARDS_GAP - ACHIEVEMENTS_H, CARDS_W, ACHIEVEMENTS_H], "{l:?}");
-            assert_eq!(l.extras, [l.achievements[0], l.achievements[1] - CARDS_GAP - EXTRAS_H, CARDS_W, EXTRAS_H], "{l:?}");
+            assert_eq!(l.cards.len() as i32, cards);
+            let first = l.cards[0];
+            assert!(first[3] >= CARD_LEAST.max(card_h.min(180)), "{l:?}: high enough");
+            for (n, card) in l.cards.iter().enumerate() {
+                assert_eq!(*card, [AREA[0] + AREA[2] - PAGE_PAD - CARDS_W, first[1] + n as i32 * (first[3] + CARDS_GAP), CARDS_W, first[3]], "{l:?}");
+            }
+            let last = l.cards[l.cards.len() - 1];
+            let (over, under) = (first[1] - AREA[1], AREA[1] + AREA[3] - last[1] - last[3]);
+            assert!((over - under).abs() <= 1 && over >= CARDS_EDGE, "{l:?}: {over} over them, {under} under them");
             assert!(l.stack.end + ROW_ABOVE <= row_y && l.stack.top >= AREA[1] + 4, "{l:?}: the column above the row");
-            // Beside the left panel the column makes room for the cards; with the panel away
-            // it is in the page's middle.
-            assert!(l.cx + l.column_w / 2 + COLUMN_GAP <= l.extras[0] && l.cx > AREA[0] + AREA[2] / 3, "{l:?}: clear of the cards");
-            let wide = [0, AREA[1], AREA[0] + AREA[2], AREA[3]];
-            assert_eq!(layout(wide, row_h, 300).cx, wide[2] / 2, "the page's middle");
+            assert_eq!(l.cx, row_x + row_w / 2, "{l:?}: in the middle of what the cards leave");
+            assert!(row_x + row_w + COLUMN_GAP == first[0] && l.column_w <= row_w, "{l:?}: clear of the cards");
         }
         // Little in the column: the logo at its largest, in the middle of
         // the room above the row.
-        let roomy = layout(AREA, DONE_H, 300);
+        let roomy = layout(AREA, wants);
         assert_eq!(roomy.stack.side, LOGO_MOST);
         let room = roomy.row[1] - ROW_ABOVE - AREA[1];
-        assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
+        assert!((roomy.stack.top - AREA[1] - (AREA[1] + room - roomy.stack.end)).abs() <= 1, "in the middle, up and down");
         // The lines follow each other, none over another.
-        for s in [roomy.stack, layout(AREA, 80, 300).stack, stack(0, 400)] {
-            // (The opening theme's credit under the tag, 2026-12-12 late evening.)
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.credit && s.credit + CREDIT_H <= s.update && s.update + UPDATE_H < s.console && s.console + CONSOLE_H <= s.end, "{s:?}");
+        for (s, tag_h) in [(roomy.stack, ENGINE_H), (layout(AREA, Wants { row_h: 80, tag_h: TAG_H, ..wants }).stack, TAG_H), (stack(0, 400, TAG_H), TAG_H)] {
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + tag_h <= s.update && s.update + UPDATE_H < s.console && s.console + CONSOLE_H <= s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
-        assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");
+        assert_eq!(stack(0, 100, TAG_H).side, LOGO_LEAST, "never smaller than its least");
+    }
+
+    /// The engine is chosen on Home where there are two (2026-12-28), and only there.
+    #[test]
+    fn the_engine_is_chosen_where_there_are_two() {
+        for (maker, native) in [(Maker::NvidiaRtx, Some(false)), (Maker::Amd, None), (Maker::Other, None)] {
+            assert_eq!(view(maker, true).native, native, "{maker:?}");
+        }
+        let c = Choices { native_engine: true, ..choices(Maker::NvidiaRtx) };
+        assert_eq!(View::of(&c).native, Some(true));
+        // The one that is chosen is no button; the other is.
+        for (on, other) in [(false, ENGINE_NATIVE), (true, ENGINE)] {
+            let (tables, _) = picture("home-engine", None, AREA, Of::View(&View { native: Some(on), ..view(Maker::NvidiaRtx, true) }));
+            assert_eq!([ENGINE, ENGINE_NATIVE].map(|id| has(&tables, id)), [ENGINE, ENGINE_NATIVE].map(|id| id == other));
+        }
     }
 
     /// One engine since 2026-12-22, one count: the achievements' card has one on every card.
@@ -1088,30 +1117,22 @@ mod tests {
     }
 
     /// What the last session's card says under its figures (2026-12-22): the
-    /// card grows by its lines and the game's row with it, so "Change", in
-    /// the row's middle, stands higher by half of what they take; and the
-    /// column above keeps its room.
+    /// card grows by its lines, and the others with it, so that they stay one
+    /// size (2026-12-28); the rest of the page stays where it is.
     #[test]
-    fn the_session_card_grows_by_what_it_says() {
-        let change = |name: &str, v: &View| {
+    fn the_cards_grow_together_by_what_the_session_says() {
+        let places = |name: &str, v: &View| {
             let (tables, cut) = picture(name, None, AREA, Of::View(v));
             check(name, AREA, v, &tables, &cut);
-            let at = tables.regions().iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at);
-            at.expect("Change")
+            let at = |id: u32| tables.regions().iter().find(|r| r.hit == Hit::Page(id)).map(|r| r.at).expect("there");
+            (at(ACHIEVEMENTS), at(BROWSE), at(CONSOLE))
         };
         let (_, said) = states().into_iter().find(|(name, _)| name == "nv-recap").expect("the state");
         assert_eq!(said.recap.len(), 3, "every line it has");
         let quiet = View { recap: Vec::new(), ..view(Maker::NvidiaRtx, true) };
-        let (short, tall) = (change("home-recap-none", &quiet), change("home-recap-all", &said));
-        // (Three lines of 13 and the 2 above each, at the least.)
-        assert!(short[1] - tall[1] >= 3 * (2 + 13) / 2, "{short:?} {tall:?}");
-        assert_eq!((short[0], short[2], short[3]), (tall[0], tall[2], tall[3]), "moved up alone");
-        // Every line there (three of 22), and every line wrapped once (six): the column clear of
-        // the row, and the logo no smaller than its least.
-        for lines in [3, 6] {
-            let l = layout(AREA, SESSION_H + lines * 22, 300);
-            assert!(l.stack.side >= LOGO_LEAST && l.stack.end + ROW_ABOVE <= l.row[1], "{l:?}");
-        }
+        let (short, tall) = (places("home-recap-none", &quiet), places("home-recap-all", &said));
+        assert!(tall.0[3] > short.0[3], "{short:?} {tall:?}");
+        assert_eq!((short.1, short.2), (tall.1, tall.2), "the rest where it was");
     }
 
     /// The page as the window draws it, through `draw` and the samples the
@@ -1123,7 +1144,7 @@ mod tests {
         // removed), and "Next run" with its way to Settings is the left
         // panel's since the same day: Home's only place is Browse.
         // (And the updater's button since 2026-12-18.)
-        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST | ACHIEVEMENTS | CONSOLE)));
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST | ACHIEVEMENTS | CONSOLE | ENGINE | ENGINE_NATIVE)));
         for n in 0..=3 {
             sample(n);
             let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));

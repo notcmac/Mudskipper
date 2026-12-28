@@ -62,8 +62,7 @@ struct Live {
 
 static LIVE: OnceLock<Live> = OnceLock::new();
 
-// 2026-12-15. Port the verified vodka 0.7.5 scheduler separately so
-// ordinary sessions retain CMAC's existing phase dispatch.
+// 2026-12-15.
 mod schedule;
 
 /// A global block's setter ran on this thread (`crate::hooks`): counted for
@@ -570,8 +569,8 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
     let _inside = crate::jobsleep::phases::inside(); // (one load with CMAC_JOB_FUTEX=0; 2026-12-22)
-    // 2026-12-20. The scheduler and its splits run by default, as in vodka
-    // 0.8.1; `schedule::run` does no extra work for a group not installed.
+    // 2026-12-20. The scheduler and its splits run by default; `schedule::run` does no
+    // extra work for a group not installed.
     if schedule::wanted() {
         return schedule::run(original, list, b, c, d);
     }
@@ -781,12 +780,9 @@ fn asked(most: usize, small: bool) -> Option<usize> {
     }
 }
 
-/// The recording threads when none are asked for: half the frame threads'
-/// processors, at least one more than the build's and at most `most` (8 on
-/// sixteen logical processors, 6 on twelve or fewer). From vodka 0.7.7
-/// (skuza-oss/vodka, GPL-3.0-or-later, `subrender.rs` `default_workers`),
-/// 2026-12-19: ours gave every processor `most`, 8 recording threads beside
-/// the translators on a six-core processor.
+/// The recording threads when none are asked for: half the frame threads' processors, at
+/// least one more than the build's and at most `most` (8 on sixteen logical processors, 6
+/// on twelve or fewer).
 fn default_workers(most: usize, logical_frame_threads: usize) -> Option<usize> {
     (most > BUILT).then(|| (logical_frame_threads / 2).clamp(BUILT + 1, most))
 }
@@ -973,7 +969,7 @@ mod tests {
             return;
         }
         assert_eq!(asked(8, true), None);
-        // The default by the frame threads' processors (vodka 0.7.7's, 2026-12-19).
+        // The default by the frame threads' processors.
         assert_eq!(default_workers(8, 16), Some(8));
         assert_eq!(default_workers(8, 12), Some(6));
         assert_eq!(default_workers(8, 8), Some(6));

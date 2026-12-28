@@ -1,13 +1,10 @@
 //! CMAC_DESCRIPTOR_STRIPES selects the mapping once per heap. The default is 2 since
-//! 2026-12-22, as in LARP More Better v0.8.1 (82a3657); `0` keeps the original 64
-//! low-bit locks. Modes 1 and 2 hash the slot into at most 1024 and
-//! 16384 cache-line-sized locks respectively (64 KiB and 1 MiB per large heap).
+//! 2026-12-22; `0` keeps the original 64 low-bit locks. Modes 1 and 2 hash the slot into
+//! at most 1024 and 16384 cache-line-sized locks respectively (64 KiB and 1 MiB per large
+//! heap).
 
-// Adapted from Darner 710852a (descriptor/host.rs), based on ReVIctory
-// 74ff043. The mapping is fixed for each heap's entire lifetime. Every
-// reader, writer, eviction check and try-lock must choose the same stripe.
-// LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-// (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+// The mapping is fixed for each heap's entire lifetime. Every reader, writer, eviction check
+// and try-lock must choose the same stripe. (2026-12-12).
 /// The mode `CMAC_DESCRIPTOR_STRIPES`'s value `value` asks for: the number
 /// it parses to, once its surrounding spaces are gone (cmd keeps the one
 /// after `set CMAC_DESCRIPTOR_STRIPES=1 && ...`, which would otherwise fail

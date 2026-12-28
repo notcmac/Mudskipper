@@ -206,10 +206,9 @@ pub mod scene;
 pub mod menu;
 // Three correctness fixes: packed index lengths, the disk shader cache, the title's range allocator (lane b-fix2, 2026-12-22).
 pub mod fix2;
-// Four title guards ported from larp-more-better v0.8.1 (lane r-title, 2026-12-22).
 pub mod titleguard;
-// Four ports from larp-more-better: the sampler census, the 16-bit depth bias, device-removed data, the out-of-memory
-// give-back (lane r-gpu, 2026-12-22).
+// Four ports: the sampler census, the 16-bit depth bias, device-removed data, the out-of-memory give-back (lane
+// r-gpu, 2026-12-22).
 pub mod rgpu;
 // MUD_FINALS_TAKE, finals remaps, probe P0 (window refresh split) and A0 (command allocators) (lane r-finals, 2026-12-22).
 pub mod finals_probe;
@@ -686,8 +685,8 @@ pub const DETECTORS: &[Detector] = &[
     // the driver's structure sizes kept by shape (623, MUD_RT_PREBUILD_MEMO).
     Detector { id: 507, name: "rt_heap_pieces", run: rt_heap::rt_heap_pieces },
     Detector { id: 508, name: "rt_prebuild_memo", run: rt_heap::rt_prebuild_memo },
-    // Lane r-title (2026-12-22): the title guards ported from larp-more-better v0.8.1: hair tile shadows (event 603), the
-    // job batch pool (604), the record pools (605), the pool-full return (606), the heap and alias pool sizes (607).
+    // Lane r-title: the title guards: hair tile shadows (event 603), the job batch pool (604), the record pools (605),
+    // the pool-full return (606), the heap and alias pool sizes (607).
     Detector { id: 489, name: "hair_tile_shadows", run: titleguard::hair_tile_shadows },
     Detector { id: 490, name: "job_pool", run: titleguard::job_pool },
     Detector { id: 491, name: "record_pools", run: titleguard::record_pools },

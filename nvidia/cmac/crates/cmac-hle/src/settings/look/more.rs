@@ -3,11 +3,10 @@
 //! for a restart said with its two answers.
 //!
 //! The search (`/`, live as it is typed, Esc leaves it) and the banner with "Restart now" and
-//! "Later" are LARP More Better v0.8.1's (commit 82a3657, GPL-3.0-or-later,
-//! `crates/larp-ingame-ui/src/shell.rs`), as is taking a change back, which that menu offers for
-//! its automatic fixes. No code was copied. Mudskipper's own: every change of the menu can be taken
-//! back, one after the other, for as long as it is open; a row found can be changed where it is
-//! found; Enter goes to it on its own page.
+//! "Later" are another port's, as is taking a change back, which that menu offers for its automatic
+//! fixes. No code was copied. Mudskipper's own: every change of the menu can be taken back, one
+//! after the other, for as long as it is open; a row found can be changed where it is found; Enter
+//! goes to it on its own page.
 //!
 //! Only with the menu's animations: the plain painter has no place to show any of it.
 
@@ -667,15 +666,17 @@ pub(super) fn waiting(s: &State) -> Option<Waiting> {
     })
 }
 
-/// The header's keys: none on a pad, which has no such keys.
+/// The header's own: the search's bar, always there to be clicked (2026-12-28), with its key; and
+/// the key that opens every group. (A pad has no such keys: the bar alone.)
 pub(super) fn tools(s: &State) -> Vec<Tool> {
-    if s.menu.look.pad {
-        return Vec::new();
-    }
     if finding(s) {
         return Vec::new();
     }
-    let mut out = vec![Tool { cap: "/", word: t("look.sheet.find").to_owned(), button: sheet::FIND }];
+    let pad = s.menu.look.pad;
+    let mut out = vec![Tool { cap: if pad { "" } else { "/" }, word: t("look.sheet.find").to_owned(), button: sheet::FIND }];
+    if pad {
+        return out;
+    }
     let pages = pages(s);
     if let Some(page) = pages.get(page_at(s, &pages)) {
         let all = groups(page);

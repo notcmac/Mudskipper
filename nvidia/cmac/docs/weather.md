@@ -46,12 +46,11 @@ Known limits of the weather fix, none changed on 2026-12-22 because none could b
 
 - A forced weather is let go of slowly: ten in-game minutes after a save made while it is forced, or after a whole
   in-game day (about 48 minutes) of the same type forced without a time skip. A new forced type, a load, a time skip
-  or a timed transition starts the count again. LARP More Better's fix (after sov87's) lets go after 15 real seconds
-  past a mission, 30 past a save, or 120 in free roam.
-- A weather that is frozen with no type forced is never let go of here (LARP More Better's lets go of a freeze too).
+  or a timed transition starts the count again. Fix lets go after 15 real seconds past a mission, 30 past a save, or
+  120 in free roam.
+- A weather that is frozen with no type forced is never let go of here.
 - A timed hold is cleared only when the title's own test says it is past. One set far in the future stays, and while
-  it stays neither a forced weather is let go of nor the season asked for (LARP More Better's also clears a hold
-  more than a day ahead).
+  it stays neither a forced weather is let go of nor the season asked for.
 - While the story flag table or the season sets cannot be read, nothing is done at all, the forced weather included.
 - The fix counts in-game minutes with 31-day months, so the day after the last day of a shorter month looks like a
   time skip: the forced weather's count starts again and the chapter's season is asked for again. The log says
@@ -85,9 +84,7 @@ nothing falls. `rain_fix` (F1 → Picture → *Restore rain*, or the launcher's 
 2026-12-22**, switchable while playing) lends such a type the data and the sky of the base rain type of its kind for
 as long as it is in the weather, and sets the title's rain override to the blend's rain amount. It stands back while
 the title's mission flag is set or a cutscene's atmosphere preset is on, and when the rain override is already set by
-the title or a mod. It is vodka's rain fix as of its commit `2c10381`, with vodka's default (on since its `6cbc42c`,
-as LARP More Better has it): only a chosen Off, which the settings file keeps as `rain_fix = off`, turns it off, and
-a file that already says so stays off.
+the title or a mod.
 
 ## When the rain is on but no drops fall
 
@@ -101,7 +98,7 @@ on the card, and that is the graphics layer's part (2026-12-22):
   `RWBuffer<uint>`), it is given a raw view of the same bytes (`descriptor/host.rs`, `raw_twin`). `play.log` says
   `promoted bindings: typed buffer views a stage takes raw` when that happens.
 
-Both are from vodka 0.7.4 (`17b0a51`) as LARP More Better v0.8.1 has them. Neither has a switch.
+Neither has a switch.
 
 ## Varied weather (`varied_weather`)
 
@@ -109,10 +106,9 @@ More kinds of weather, more often. **On by default, at high** (since 2026-12-22)
 or `CMAC_VARIED_WEATHER`; read once at start. The value is how much it varies: low, medium, high (the usual one) or
 extreme; `off` turns it off.
 
-It is LARP More Better v0.8.1's `LARP_WEATHER=varied` (commit `82a3657`, from Beer 0.13.0 by Foxhound), ported on
-2026-12-22 with its logic, times and defaults as they are. The weather comes in spells of 4 to 48 in-game hours. Fair
-spells, 40% of the time, are the title's own weather for the chapter reached; the others are clouds to storms and
-now and then a hurricane. Story missions keep their own weather.
+The weather comes in spells of 4 to 48 in-game hours. Fair spells, 40% of the time, are the title's own weather for
+the chapter reached; the others are clouds to storms and now and then a hurricane. Story missions keep their own
+weather.
 
 A weather picked in a mod menu stays (ours, 2026-12-22). In a run where a mod was started, varied weather stands aside
 as soon as another weather than its own is held in free roam, and goes on when that hold is let go of; a pick that
@@ -160,9 +156,5 @@ says what it sees and why it does nothing when it does nothing: see "Reading the
   the season each stands for.
 - [sov87/larp-weather-fix](https://github.com/sov87/larp-weather-fix) (GPL-3.0-or-later): the forward-only season
   and the release through the title's own function follow it.
-- Ports to this build: boludoz (PR 4458, from lowbit's), FIocker (PR 3744: the hook, the address checks, the season
-  through the title's own function), maxdoorman (PR 3715, from sov87's).
-- The rain fix: vodka's `apps/larp/src/rain.rs` (GPL-3.0-or-later; upstream work #2326 and #1652, based on Larp
-  Universal Rain Fix, MIT).
-- The weather type names in the log: LARP More Better v0.8.1 (commit `82a3657`, GPL-3.0-or-later), which ported
-  the list from Beer 0.13.0 by Foxhound.
+- Ports to this build: boludoz, FIocker, maxdoorman.
+- The rain fix: the `apps/larp/src/rain.rs`.

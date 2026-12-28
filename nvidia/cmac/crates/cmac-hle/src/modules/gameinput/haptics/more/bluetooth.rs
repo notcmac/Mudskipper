@@ -3,15 +3,10 @@
 //! HID report 0x32, 64 signed samples (32 stereo frames) every 10.7 ms, through a write handle of
 //! this file's own beside the pad reader's.
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later): `play_bluetooth` and `bluetooth_samples` of
-//! `crates/larp-hle/src/modules/gameinput/haptics.rs` and `BluetoothHaptics` of
-//! `crates/larp-hle/src/modules/gameinput/playstation.rs`, with their tests; 2026-12-22. The
-//! report's layout is, as More Better says, Sdore's SAxense research.
+//! The report's layout is, as another port says, Sdore's SAxense research.
 //!
-//! CMAC's own here: the pad is found by its HID device path (More Better takes it from its list
-//! of open pads, which CMAC's `playstation.rs` keeps to itself), and it is taken as there while
-//! a Bluetooth DualSense's reader has handed in a report within the last second.
+//! CMAC's own here: the pad is found by its HID device path, and it is taken as there while a
+//! Bluetooth DualSense's reader has handed in a report within the last second.
 //!
 //! Not tried on a controller: no PlayStation pad was connected to the PC this was written on.
 
@@ -195,8 +190,6 @@ pub(super) fn play(link: &Link) {
         if ticks.is_multiple_of(100) && !link.connected() {
             break;
         }
-        // More Better asks the title's vibration slider here; CMAC's haptics are on or off by
-        // `CMAC_DS_HAPTICS` and the F10 row (`ACTIVE`).
         let enabled = ACTIVE.load(Ordering::Acquire);
         BLUETOOTH_STREAMING.store(enabled, Ordering::Release);
         if !enabled {

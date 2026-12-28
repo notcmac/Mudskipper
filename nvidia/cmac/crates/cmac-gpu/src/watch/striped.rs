@@ -2,10 +2,7 @@
 //! the parent module, `crate::watch`, is the watch as it was and stays the
 //! default until this one has had a run with the title).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 and a89d025, by
-//! skuza, its port of MiniXS (Androtim/MiniXS, GPL-3.0-or-later) e7a8ae4 and
-//! b33d725 (its #482 and #501, by Androtim), which ported CaullenOmdahl/Boxon
-//! 19db553; ported here 2026-12-10. What it changes against the parent:
+//! What it changes against the parent:
 //!
 //! - **The journal** is 64 journals by 64 MiB address stripe, each under its
 //!   own lock, with the asking counter an atomic and the asked-ahead ranges
@@ -25,15 +22,8 @@
 //!   2 MiB chunk that moves with every write noted there, so a refresh passes
 //!   over chunks with no write since it last walked them
 //!   (`crate::shadow::cold_skip`).
-//! - **Waits bounded** (MiniXS #501, vodka a89d025): the two waits that spun
-//!   (an opening in flight off the lock, a journal note in flight) spin 64
-//!   times, yield 192 times, then sleep 50 us a turn.
-//!
-//! Vodka's file is taken and not MiniXS's: it stands on the same upstream
-//! state as the parent (#1587), and it numbers each kernel asking under its
-//! stripe lock, where MiniXS numbers a whole asking ahead before its kernel
-//! calls, so that a page another thread asked about and took in between could
-//! be noted with the older number and its write missed.
+//! - **Waits bounded**: the two waits that spun (an opening in flight off the lock, a
+//!   journal note in flight) spin 64 times, yield 192 times, then sleep 50 us a turn.
 //!
 //! What is the parent's and is used from there, unchanged: the spans that
 //! keep reads in place and changes of mapping apart, the counters, the
@@ -62,10 +52,9 @@ const FOUND_STALE_ASKS: u32 = 256;
 /// Incremented for only the block(s) touched whenever a guarded block is
 /// opened, remapped, written through a journal update, or aliased.
 ///
-/// Ours (2026-12-10): the counters start at 0 and are read as one more, where
-/// vodka's start at 1. The answers are the same, and a table of a million
-/// ones is 8 MiB of the executable's data where zeros cost nothing until a
-/// page of them is touched.
+/// Ours: the counters start at 0 and are read as one more, where another port's start at
+/// 1. The answers are the same, and a table of a million ones is 8 MiB of the
+/// executable's data where zeros cost nothing until a page of them is touched.
 const REGION_BUCKETS: usize = 1 << 20; // 64 GiB of 64 KiB blocks before two share a bucket
 static REGION_EPOCHS: [AtomicU64; REGION_BUCKETS] =
     [const { AtomicU64::new(0) }; REGION_BUCKETS];
@@ -249,8 +238,8 @@ fn journal_read_range_marked(
     out
 }
 
-/// [`journal_read_range_marked`] added to the caller's `out`, so a refresh
-/// reuses one list (vodka 0.8.0, skuza-oss/vodka#4270 by @Finesse9x).
+/// [`journal_read_range_marked`] added to the caller's `out`, so a refresh reuses one
+/// list.
 fn journal_read_range_into(
     first: usize,
     last: usize,
@@ -448,14 +437,13 @@ fn journal_record_range(first: usize, last: usize, now: u64) {
     }
 }
 
-// This tree's pruning of the journal (LarpCity PR #3896; the parent's
-// `prune_journal`), written again for 64 journals and the 4 KiB entries
-// beside them (ours, 2026-12-10). An entry is dropped once no copy can ask
-// for it again: its page was remapped after the write, or every copy over
-// the page took it at or after the write. Dropping never makes a page
-// stale, so the chunk marks stay as they are (`cold_skip`: a mark only has
-// to move when a page is noted written). A 4 KiB entry goes with its page's:
-// without it a refresh takes the whole 64 KiB page, which is always right.
+// This tree's pruning of the journal, written again for 64 journals and the 4 KiB entries
+// beside them (ours, 2026-12-10). An entry is dropped once no copy can ask for it again:
+// its page was remapped after the write, or every copy over the page took it at or after
+// the write. Dropping never makes a page stale, so the chunk marks stay as they are
+// (`cold_skip`: a mark only has to move when a page is noted written). A 4 KiB entry goes
+// with its page's: without it a refresh takes the whole 64 KiB page, which is always
+// right.
 
 /// Page ranges the runtime remapped since the last pruning, each with the
 /// asking that stood then.
@@ -743,8 +731,8 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
 }
 
 fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
-    // Known views would fail the asking of every run they are in: left to
-    // `writes`, which guards them (vodka v0.9.0 144e3aa, 2026-12-22).
+    // Known views would fail the asking of every run they are in: left to `writes`, which
+    // guards them.
     let mut pieces = super::watchable_pages(ranges, |first| known_view(first * PAGE));
     if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
         return Vec::new();
@@ -1068,10 +1056,9 @@ pub(crate) fn writes_marked(
     writes_marked_into(start, end, guarded, marks, &mut out).map(|now| (now, out))
 }
 
-/// [`writes_marked`] into the caller's `out` (cleared first), so refreshes
-/// reuse one list instead of allocating one per range asked (vodka 0.8.0,
-/// skuza-oss/vodka#4270 by @Finesse9x). `out` holds only this asking's
-/// pages on every way out, `None` included.
+/// [`writes_marked`] into the caller's `out` (cleared first), so refreshes reuse one list
+/// instead of allocating one per range asked. `out` holds only this asking's pages on
+/// every way out, `None` included.
 pub(crate) fn writes_marked_into(
     start: usize,
     end: usize,
@@ -1187,7 +1174,7 @@ pub(crate) fn writes_guarded_marked(
 }
 
 /// [`writes_guarded_marked`] into the caller's `out` (cleared first), as
-/// [`writes_marked_into`] (vodka 0.8.0, skuza-oss/vodka#4270).
+/// [`writes_marked_into`].
 pub(crate) fn writes_guarded_marked_into(
     start: usize,
     end: usize,
@@ -1248,8 +1235,8 @@ fn block_stripe(block: usize) -> usize {
     (block / STRIPE_BLOCKS) & (BLOCK_STRIPES - 1)
 }
 
-/// Bounded backoff replacing unbounded `spin_loop()` so 6-core CPUs never
-/// livelock waiting on a preempted thread (MiniXS #501).
+/// Bounded backoff replacing unbounded `spin_loop` so 6-core CPUs never livelock waiting
+/// on a preempted thread.
 #[inline]
 fn bounded_spin(spins: &mut u32) {
     let n = *spins;
@@ -2079,10 +2066,8 @@ fn faulted(g: &mut Guards, block: usize) {
     }
 }
 
-/// [`protect_run`] for the blocks of `[from, to)` that are a view or a
-/// hole; committed memory that is no view is left as it is. Upstream
-/// #5414 (14f5212c), as in the parent, carried over here (2026-12-10; MiniXS
-/// has it too since 179d80e, vodka not).
+/// [`protect_run`] for the blocks of `[from, to)` that are a view or a hole; committed
+/// memory that is no view is left as it is.
 fn protect_views(g: &mut Guards, from: usize, to: usize) {
     for (a, b, kind) in pieces(from, to) {
         if kind == Piece::Other {
@@ -2227,10 +2212,9 @@ pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
     if g.protected.range(first..last).copied().eq(first..last) {
         return 0;
     }
-    // As the parent answers, and MiniXS: 2 or 3. Vodka's fourth answer (4:
-    // every block known and none absent, for its own `safecopy`) is not
-    // taken; this tree's `safecopy` knows 0 to 3 (2026-12-10). A block in a
-    // covered run counts as known.
+    // Fourth answer (4: every block known and none absent, for its own `safecopy`) is not
+    // taken; this tree's `safecopy` knows 0 to 3. A block in a covered run counts as
+    // known.
     let known = |b: &usize| {
         g.protected.contains(b)
             || g.absent.contains(b)
@@ -2481,9 +2465,8 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
 /// unmapped).
 pub(super) fn title_memory_remapped(at: usize, len: usize) {
     crate::finals::remapped(at, len);
-    // This tree's, as in the parent (2026-12-10): placed resources and the
-    // title's texture events there are told, and the journal's entries
-    // there are queued for pruning (LarpCity PR #3896).
+    // This tree's, as in the parent: placed resources and the title's texture events
+    // there are told, and the journal's entries there are queued for pruning.
     crate::resource::placed_memory_remapped(at, len);
     crate::texevents::remapped(at, len);
     queue_remapped_pages(at, len);
@@ -2784,8 +2767,7 @@ fn unobserve(start: usize, end: usize) -> bool {
     !blocks.is_empty()
 }
 
-// Vodka's tests of this watch (7bb2154), and after them this tree's for
-// what it added (2026-12-10).
+// Tests of this watch, and after them this tree's for what it added.
 #[cfg(test)]
 mod watch_tests {
     use super::super::accessible;
@@ -3122,8 +3104,8 @@ mod watch_tests {
 
     #[test]
     fn a_reused_list_holds_only_the_writes_of_the_last_asking() {
-        // vodka 0.8.0 (skuza-oss/vodka#4270): every way an asking ends
-        // leaves in a reused list what it leaves in a new one.
+        // Another port: every way an asking ends leaves in a reused list what it leaves
+        // in a new one.
         const STALE: (usize, u64) = (usize::MAX, u64::MAX);
         let _guard = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         LIGHT_REFRESH_HERE.set(Some(true));
@@ -3449,13 +3431,11 @@ mod watch_tests {
         assert_eq!(region_epoch(start + PAGE, start + 2 * PAGE), 2);
     }
 
-    /// Against real write-watched memory (vodka's tests cover the guards
-    /// and the journals, not the kernel's write watch): the kernel's answer
-    /// is noted per 64 KiB page with its 4 KiB pages; a later asking names
-    /// the one before; under a submission's one asking the journals answer
-    /// and the kernel is left alone, so a write of the title's waits for
-    /// the next asking while a write of ours told to the journal counts at
-    /// once.
+    /// Against real write-watched memory: the kernel's answer is noted per 64 KiB page
+    /// with its 4 KiB pages; a later asking names the one before; under a submission's
+    /// one asking the journals answer and the kernel is left alone, so a write of the
+    /// title's waits for the next asking while a write of ours told to the journal counts
+    /// at once.
     #[test]
     fn write_watched_memory_is_asked_noted_and_answered_from_the_journals() {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, VirtualAlloc, VirtualFree};

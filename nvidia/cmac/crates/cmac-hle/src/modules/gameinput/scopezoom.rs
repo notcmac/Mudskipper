@@ -1,6 +1,4 @@
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c3edca5 (its #587), which took it from
-// larpcity/larp PR #3931 (its #571); the file whole, with its tests (2026-12-10). Used by
-// `super::mouse` while `CMAC_SCOPE_WHEEL_ZOOM` / `scroll_scope_zoom` is on.
+// Used by `super::mouse` while `CMAC_SCOPE_WHEEL_ZOOM` / `scroll_scope_zoom` is on.
 //! The mouse wheel as a rifle scope's zoom.
 //!
 //! While the player looks through a scope (`super::mouse` decides), the

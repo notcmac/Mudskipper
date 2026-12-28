@@ -4,7 +4,7 @@ name: CI
 # automatic runs on every push and pull request used up the account's free
 # Actions minutes and storage and GitHub stopped starting jobs at the spending
 # limit. The same checks (clippy, tests, release build) run on the developer's
-# PC before every build and push (CLAUDE.md, "Project commands"); a hand run on
+# PC before every build and push (the project guide's "Project commands"); a hand run on
 # main checks everything again and publishes a named release.
 on:
   workflow_dispatch:

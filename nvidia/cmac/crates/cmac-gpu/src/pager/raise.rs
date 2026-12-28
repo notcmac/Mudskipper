@@ -12,17 +12,12 @@
 //! Only up, and only the pool: no texture is asked for coarser than without
 //! it, and the title's budgets of its ten categories stay as it set them.
 //!
-//! The step is vodka's elastic budget (v0.9.0, skuza-oss/vodka,
-//! GPL-3.0-or-later, `crates/larp-gpu/src/pager.rs` `elastic_next`,
-//! `elastic_tick`; LarpCity PR #5691). How far, and for which PC, is LARP More
-//! Better's (v0.8.1, commit 82a3657, GPL-3.0-or-later,
-//! `crates/larp-gpu/src/pager.rs`, `LARP_STREAM_POOL_12G`), which raises the
-//! pool once and for good at the start: 14 GiB of card memory, 24 GiB of PC
-//! memory, at most 8 GiB on a 16 GB card and 12 GiB on a larger one, three
-//! fifths of the card, three quarters of the arena, and only with the title's
-//! count of free pages held to what it can store ([`clamp_free_bytes`]).
-//! Ours: no raise within the reserve of the card's target, nor while the PC is
-//! short of memory ([`PC_SPARE`]). 2026-12-22.
+//! The step is the elastic budget. How far, and for which PC, is another port's, which
+//! raises the pool once and for good at the start: 14 GiB of card memory, 24 GiB of PC
+//! memory, at most 8 GiB on a 16 GB card and 12 GiB on a larger one, three fifths of the
+//! card, three quarters of the arena, and only with the title's count of free pages held
+//! to what it can store ([`clamp_free_bytes`]). Ours: no raise within the reserve of the
+//! card's target, nor while the PC is short of memory ([`PC_SPARE`]). 2026-12-22.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -38,9 +33,7 @@ const CARD_LEAST: u64 = 14 * GIB;
 const CARD_LARGE: u64 = 19_968 << 20;
 /// The PC's memory it takes: streamed memory is held there too.
 const PC_LEAST: u64 = 24 * GIB;
-/// Both of the PC's memory and of what it can still promise stay free by this
-/// much (the title has loaded when the pool rises: half of what More Better
-/// keeps before it has).
+/// Both of the PC's memory and of what it can still promise stay free by this much.
 const PC_SPARE: u64 = 6 * GIB;
 
 /// The most free 64 KiB pages the title's mip job can store: it makes bytes of
@@ -70,9 +63,8 @@ pub fn clamp_installed() {
     CLAMPED.store(true, Relaxed);
 }
 
-/// The free bytes the title's mip job is told: as they are until the pool was
-/// raised once, from then on no more than it can store. (More Better's
-/// `clamp_mip_job_free_bytes`.)
+/// The free bytes the title's mip job is told: as they are until the pool was raised
+/// once, from then on no more than it can store.
 pub fn clamp_free_bytes(free: i64) -> i64 {
     if RAISED.load(Relaxed) { clamped(free) } else { free }
 }
@@ -117,10 +109,9 @@ pub(super) fn arm() {
     );
 }
 
-/// The budget after this frame: `budget` now between `base` and `most`, the
-/// pool's use `used`, `refused` for the budget this frame, `calm` frames
-/// without, whether card and PC have `room` for a step more, and the card is
-/// `over` its line. (vodka's `elastic_next`.)
+/// The budget after this frame: `budget` now between `base` and `most`, the pool's use
+/// `used`, `refused` for the budget this frame, `calm` frames without, whether card and
+/// PC have `room` for a step more, and the card is `over` its line.
 #[derive(Clone, Copy)]
 struct Frame {
     base: u64,
@@ -221,7 +212,7 @@ mod tests {
         assert_eq!(most(0, card16, None, arena), None);
     }
 
-    /// vodka's `the_elastic_budget_rises_for_a_scene_...`, with our words for the card.
+    /// `the_elastic_budget_rises_for_a_scene_...`, with our words for the card.
     #[test]
     fn it_rises_while_refused_and_goes_back_after_the_calm_never_under_the_use() {
         let base = 6236 * MB;

@@ -221,8 +221,8 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
             // (`crate::host::late`) the signal may be behind them: settle
             // them without holding `fence.waiters` before blocking.
             if crate::host::late() {
-                // `CMAC_SUBMIT_AHEAD`: what is queued for `cmac-submit-ahead`
-                // is sent first (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
+                // `CMAC_SUBMIT_AHEAD`: what is queued for `cmac-submit-ahead` is sent
+                // first.
                 crate::submitahead::drain(crate::submitahead::Drain::Fence);
                 crate::host::settle_for_fence();
             }
@@ -271,7 +271,6 @@ pub(crate) fn set(this: This, value: u64) {
 pub(crate) extern "system" fn signal(this: This, value: u64) -> HRESULT {
     set(this, value);
     // A queue may have waited for it: what it held runs now.
-    // (From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06, 2026-12-12, round 8: no `all` any more.)
     crate::queue::release_held(crate::queue::Releaser::Fence);
     S_OK
 }

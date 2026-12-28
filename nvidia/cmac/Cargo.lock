@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-blackbox"
-version = "2.2.5-rc.3"
+version = "2.2.5-rc.7"
 dependencies = [
  "windows-sys",
  "zlib-rs",

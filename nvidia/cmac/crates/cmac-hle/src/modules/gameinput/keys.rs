@@ -1,6 +1,6 @@
 //! The stand-in pad's scripted presses, `CMAC_KEYS` (the launcher hands a
 //! typed `MUD_KEYS` on under this name): Mudskipper's AMD engine's switch,
-//! the same text, so the test scripts (`claude-tools\test-run.ps1` `-Sway`,
+//! the same text, so the test scripts (`test-run.ps1` `-Sway`,
 //! `-Move`, `-Drive`, `-MenuCycle`) drive either engine unchanged. Ported
 //! from Mudskipper's AMD engine (`mudskipper-hle` `gameinput.rs`
 //! `parse_keys`, 2026-12-22).

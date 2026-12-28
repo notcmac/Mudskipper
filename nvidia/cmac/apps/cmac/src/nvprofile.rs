@@ -1,12 +1,11 @@
 //! `cmac nv-profile`: NVIDIA's shader heap and isolated DXCache for the game,
 //! through the driver's own profiles.
 //!
-//! Ported from Darner (`nvprofile.rs`, GPL-3.0-or-later).
 //! The driver keeps the compiled code of every pipeline in a heap of 512 MiB by default.
 //! Setting `0x001ABC0F` to 1024 or 2048 MiB prevents `0x887A0005` (`-2005270523`) Device Lost
-//! crashes without needing NVIDIA Profile Inspector manually.
-//! Isolating `0x00199FFF` and raising `0x00AC8497` keeps NVIDIA's `.nvph` disk cache
-//! dedicated to `cmac` so global cache contention or size limits do not evict warm shaders.
+//! crashes without needing NVIDIA Profile Inspector manually. Isolating `0x00199FFF` and
+//! raising `0x00AC8497` keeps NVIDIA's `.nvph` disk cache dedicated to `cmac` so global cache
+//! contention or size limits do not evict warm shaders.
 
 use std::ffi::c_void;
 

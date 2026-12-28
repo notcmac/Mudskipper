@@ -7,9 +7,7 @@
 //! where their pictures stand at a present, and the card draws them there (`super::stage`). At
 //! rest that is one picture in its place, as before.
 //!
-//! That a performance display slides in and grows from size to size on springs is LARP More
-//! Better's (v0.8.1, commit 82a3657, GPL-3.0-or-later, `crates/larp-ingame-ui/src/{shell,paint}.rs`,
-//! whose HUD drops in by 14 pixels and whose box morphs). No code was copied.
+//! No code was copied.
 
 use std::time::{Duration, Instant};
 

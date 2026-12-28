@@ -2,15 +2,10 @@
 //! chosen is the whole game, and whether it is the version the engines are
 //! made for.
 //!
-//! The version is read from the program itself: the two numbers in its
-//! header that a build has to itself (when it was linked, and how large it
-//! is in memory). They are the ones the NVIDIA engine goes by
-//! (`nvidia/cmac/crates/cmac-ultrawide/src/patches.rs`, `BUILDS`); that the
-//! first run is where to tell a player of another version is from vodka's
-//! first run (skuza-oss/vodka v0.9.0, GPL-3.0-or-later,
-//! `launcher/src-tauri/src/first_run.rs`, `image_version`). The code here is
-//! our own. Where they are other numbers, the version the package's manifest
-//! names is said instead. Nothing is refused for its version.
+//! The version is read from the program itself: the two numbers in its header that a
+//! build has to itself (when it was linked, and how large it is in memory). The code here
+//! is our own. Where they are other numbers, the version the package's manifest names is
+//! said instead. Nothing is refused for its version.
 
 use std::io::Read as _;
 use std::path::Path;

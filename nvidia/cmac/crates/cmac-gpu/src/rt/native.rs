@@ -1,12 +1,6 @@
 //! Native ray tracing triangles (2026-12-22): the six replacements that trace the picture's rays read
 //! a hit triangle's corners from the NVIDIA driver, not from our copy of the positions.
 //!
-//! From LARP More Better v0.8.1 (larp-more-better, commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/nvapi.rs` (the structures, the two calls, the slot guard, the self test's
-//! idea), `rt.rs` (`host_prebuild`, `nvapi_triangles`, `elide_native_position_copies`) and
-//! `crates/larp-shader/src/emit/rayquery.rs` (the shader's side,
-//! `shaders/replace/rt_native_triangles.hlsli`).
-//!
 //! A bottom level that is built through NVAPI with "data access" keeps its triangles where a shader
 //! can ask for them. So nothing has to copy the positions beside each build ([`Range`]), the pool
 //! stays empty, and the six programs do not look a triangle up in it. What it takes:

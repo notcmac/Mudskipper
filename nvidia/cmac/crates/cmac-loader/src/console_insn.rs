@@ -802,7 +802,6 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
                     wait_sites_refused = SITES_REFUSED.load(Relaxed),
                     wait_sites_full = SITES_FULL.load(Relaxed),
                     memory_queries = QUERIES.load(Relaxed),
-                    // LarpCity #4991's counts (startRED, 205179455; 2026-12-12).
                     resident_answers = RESIDENT_ANSWERS.load(Relaxed),
                     resident_misses = RESIDENT_MISSES.load(Relaxed),
                     zeroed_mib = ZEROED.load(Relaxed) >> 20,
@@ -1252,10 +1251,6 @@ fn writable_end(at: u64) -> Option<u64> {
     Some(end)
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4991 (startRED, 205179455): the zeroing
-// loops ask QueryWorkingSetEx about the pages first (microseconds) and only on a miss walk the
-// region with VirtualQuery (1 to 18 ms in the title's large blocks); the last resident run is
-// kept per thread (2026-12-12).
 /// Pages [`resident_writable_end`] asks about at once.
 #[cfg(windows)]
 const RESIDENT_ASK: usize = 64;

@@ -1,5 +1,4 @@
-// From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/rrraw/state.rs`;
-// 2026-12-22. Beer RR by Beer, as credited by larp-more-better.
+// Beer RR by Beer, as credited.
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -2063,7 +2062,6 @@ pub fn armed() -> bool {
 pub fn arm(report: ArmReport) -> bool {
     let armed = arm_when(requested(), report);
     if armed {
-        // (CMAC: the passes on a thread of their own from here, larp-more-better at the first present.)
         super::start_preparation();
     }
     armed
@@ -2096,11 +2094,11 @@ fn arm_when(asked: bool, report: ArmReport) -> bool {
     armed
 }
 
-// CMAC's own part, 2026-12-22 (absent in larp-more-better): everything Beer RR needs is made before
-// the world shows, never in play. larp-more-better makes its host passes at the first armed present
-// and a sibling when the title makes the stock pipeline, and a piece that is missing leaves the
-// title's raw state standing under stock programs. Here one fence decides, before the first frame of
-// the world: all there, or the run is stock and the title's state is put back.
+// CMAC's own part, 2026-12-22: everything Beer RR needs is made before the world shows, never in
+// play. Another port makes its host passes at the first armed present and a sibling when the title
+// makes the stock pipeline, and a piece that is missing leaves the title's raw state standing under
+// stock programs. Here one fence decides, before the first frame of the world: all there, or the run
+// is stock and the title's state is put back.
 /// Set at that fence: from then on nothing of Beer RR is made any more.
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
@@ -2169,9 +2167,8 @@ fn disarm(why: &'static str) -> bool {
     STAND_DOWN.get().is_some_and(|undo| undo(why))
 }
 
-/// Ray Reconstruction is gone for the rest of the run while the title is raw (larp-more-better ends the program
-/// there, `dlss.rs` `resetting`): the run is made stock and one line says so. False when the title's state could not
-/// be put back.
+/// Ray Reconstruction is gone for the rest of the run while the title is raw: the run is made stock and one line
+/// says so. False when the title's state could not be put back.
 pub(crate) fn lost_reconstruction() -> bool {
     if !boot_mode() {
         return true;

@@ -1,7 +1,4 @@
 //! The ExecuteCommandLists calls inside a submission's existing fence groups.
-//!
-//! From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, by Logan), taken 2026-12-11
-//! (round 5 upstream sync); [Scopes::shift] is this tree's, for CMAC_FOLD_SENDS.
 
 #[derive(Default)]
 pub(super) struct Scopes {
@@ -45,8 +42,7 @@ impl Scopes {
 
     /// Moves every cut `k` lists on. This tree's `CMAC_FOLD_SENDS` (`crate::foldsends`) puts the
     /// layer's sends held for a submission ahead of its lists after the scopes were planned; they
-    /// name no title texture, so they share the first scope. (Ours, 2026-12-11, round 5 upstream
-    /// sync of LarpCity #3330.)
+    /// name no title texture, so they share the first scope.
     pub(super) fn shift(&mut self, k: usize) {
         for cut in &mut self.cuts {
             *cut += k;

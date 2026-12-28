@@ -24,9 +24,6 @@
 //! - [`thread_name`]: names this thread in the profiler;
 //!   [`title_thread_name`] only if it has no name yet.
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
-// line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
-// (2026-12-12).
 /// `eprintln!` for this crate without the standard one's panic when the
 /// write fails (a closed pipe, a full disk): this crate runs in the
 /// title's process, where that panic ends the game. As `cmac_core::out`,
@@ -108,8 +105,7 @@ pub fn fine() -> bool {
         static FINE: AtomicU8 = AtomicU8::new(0);
         match FINE.load(Relaxed) {
             0 => {
-                // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-                // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+                // (2026-12-12).
                 let on = std::env::var_os("CMAC_TRACY_FINE").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1"));
                 FINE.store(if on { 2 } else { 1 }, Relaxed);
                 on

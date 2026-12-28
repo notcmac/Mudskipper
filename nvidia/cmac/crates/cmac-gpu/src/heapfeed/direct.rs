@@ -3,25 +3,13 @@
 //! `Host::uav_buffer_in_heap`), and an announcement written into it in place
 //! where that is as safe as the queued copy it replaces.
 //!
-//! On by itself since 2026-12-22 through `CMAC_REBAR_FED_HEAP`, More Better's
-//! switch for the same thing ([`rebar`]): then a range that a list on the card
-//! reads is queued too ([`names`]), small writes are gathered, and the first
-//! fill is written in place. With that switch at `0` this is vodka's, and off
-//! unless asked for.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0,
-//! `crates/larp-gpu/src/heapfeed/direct.rs` (eeed3cd and d1f9ef4 on its 0.7.7
-//! base, there after LarpCity #5707 and Nipeno's
-//! `RicerBoy/DropItLikeItsHot#289` design), 2026-12-22. Vodka ships it off:
-//! its older form, with every decision under one lock, measured slower, and
-//! the form here was not measured by it yet.
+//! With that switch at `0` this is another port's, and off unless asked for.
 //!
 //! Ours: only the shards' way is taken in, so it does nothing with
-//! `CMAC_OPT_FEED_UNLOCKED=0` or under the check of diagnostics builds (vodka
-//! keeps the older form for those). The heap's first fill goes up as a queued
-//! copy, as it always has. And the layer's own submissions, which are numbered
-//! with the title's (`Host::execute_own`), are cut too: else a write between
-//! two of the title's would be marked as first seen by one of ours, and its
+//! `CMAC_OPT_FEED_UNLOCKED=0` or under the check of diagnostics builds. The heap's first
+//! fill goes up as a queued copy, as it always has. And the layer's own submissions,
+//! which are numbered with the title's (`Host::execute_own`), are cut too: else a write
+//! between two of the title's would be marked as first seen by one of ours, and its
 //! stripe be free again while the title's still reads it.
 //!
 //! The queued copy (`Feed::queue`) puts the bytes up on the copy queue just
@@ -29,21 +17,17 @@
 //! queue (`Host::behind_copies`): much of the graphics queue's idle a frame
 //! is that wait. Written in place, the bytes need no copy and no wait.
 //!
-//! The cut. A queued copy goes with the first host submission that takes
-//! the feed's copies after it was queued (`heapfeed::send`, inside
-//! `Host::submit`, under the submission lock). Since submit-ahead the
-//! title's `ExecuteCommandLists` usually returns before that: its calls wait
-//! in submit-ahead's line or on a queue held at a wait for a memory value,
-//! and `Host::submit` runs later on the submit thread. So the moment that
-//! decides which submission sees a queued copy is the host submission's cut,
-//! not the title's call. Writes in place are numbered by the same moment:
-//! [`cut`] is called in every `Host::submit` just ahead of its last take of the
-//! feed's copies (vodka: right after it; what was announced between the two
-//! was seen in place by a submission its queued copy came too late for,
-//! 2026-12-22), under the submission lock, and it waits for the bytes of
-//! every write in place decided before it. A write in place decided
-//! before submission `n`'s cut is seen by `n` whole, exactly as a copy queued
-//! then would be.
+//! The cut. A queued copy goes with the first host submission that takes the feed's
+//! copies after it was queued (`heapfeed::send`, inside `Host::submit`, under the
+//! submission lock). Since submit-ahead the title's `ExecuteCommandLists` usually returns
+//! before that: its calls wait in submit-ahead's line or on a queue held at a wait for a
+//! memory value, and `Host::submit` runs later on the submit thread. So the moment that
+//! decides which submission sees a queued copy is the host submission's cut, not the
+//! title's call. Writes in place are numbered by the same moment: [`cut`] is called in
+//! every `Host::submit` just ahead of its last take of the feed's copies, under the
+//! submission lock, and it waits for the bytes of every write in place decided before it.
+//! A write in place decided before submission `n`'s cut is seen by `n` whole, exactly as
+//! a copy queued then would be.
 //!
 //! Per [`SPAN`]-byte stripe of the heap, or per smaller piece of one
 //! (`CMAC_HEAP_MARK_KIB`, ours, 2026-12-26: with whole stripes the title's many
@@ -654,14 +638,13 @@ static MARKS: OnceLock<Marks> = OnceLock::new();
 /// The newest host submission past its cut ([`cut`]).
 static CUT: AtomicU64 = AtomicU64::new(0);
 
-/// The newest host submission whose lists were handed to the card
-/// ([`executed`]). A write in place decided while `CUT > EXECUTED` would be
-/// marked `CUT + 1` ("first seen by the next one") yet land in card memory
-/// ahead of this one's reads, and tear across them; while the window is open
-/// every write falls back to its queued copy instead (LarpCity #5707). Where
-/// the lists say what they read ([`names`]), the window is over once this one's
-/// ranges are known: from then on a write that would tear across its reads is
-/// queued for that, and any other goes in place.
+/// The newest host submission whose lists were handed to the card ([`executed`]). A write
+/// in place decided while `CUT > EXECUTED` would be marked `CUT + 1` ("first seen by the
+/// next one") yet land in card memory ahead of this one's reads, and tear across them;
+/// while the window is open every write falls back to its queued copy instead. Where the
+/// lists say what they read ([`names`]), the window is over once this one's ranges are
+/// known: from then on a write that would tear across its reads is queued for that, and
+/// any other goes in place.
 static EXECUTED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether writes in place are in use (the heap is in card memory the CPU
@@ -700,10 +683,9 @@ pub(super) fn map(buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource)
     Some(data as usize)
 }
 
-/// The heap's first fill, `len` bytes of title memory at `title`, written in
-/// place at `map`, under the feed's lock and before any list knows the heap;
-/// false where it is to be queued as a copy (vodka's way). After More Better
-/// (`written_direct_all`).
+/// The heap's first fill, `len` bytes of title memory at `title`, written in place at
+/// `map`, under the feed's lock and before any list knows the heap; false where it is to
+/// be queued as a copy.
 pub(super) fn fill(map: usize, title: usize, len: usize) -> bool {
     if !rebar::on() {
         return false;

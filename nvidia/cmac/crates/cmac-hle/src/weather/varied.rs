@@ -1,13 +1,12 @@
 //! Varied weather (`varied_weather`, `CMAC_VARIED_WEATHER`; on at high unless chosen otherwise,
 //! since 2026-12-22): more, and more varied, weather for the Xbox Series build 1.0.2.1.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), its `LARP_WEATHER=varied`:
-//! `crates/larp-weather` and the choice in `apps/larp/src/weather.rs`. It ported that from Beer
-//! 0.13.0 by Foxhound (`crates/beer-weather`, GPL-3.0-or-later), which vendored GPL-3.0-or-later
-//! source at its version 0.1.1. Ported here on 2026-12-22 with its logic, its times and its
-//! defaults as they are. Different here: it is a module of this crate; one option holds both of
-//! the reference's variables (`LARP_WEATHER=varied` and `LARP_WEATHER_VARIANCE`), as its strength;
-//! and its C guard is compiled by `cmac-gpu`'s build script.
+//! It ported that from Beer 0.13.0 by Foxhound (`crates/beer-weather`, GPL-3.0-or-later), which
+//! vendored GPL-3.0-or-later source at its version 0.1.1. Ported here on 2026-12-22 with its
+//! logic, its times and its defaults as they are. Different here: it is a module of this crate;
+//! one option holds both of the reference's variables (`LARP_WEATHER=varied` and
+//! `LARP_WEATHER_VARIANCE`), as its strength; and its C guard is compiled by `cmac-gpu`'s build
+//! script.
 //!
 //! The weather comes in **spells**, timed on the game's clock: fair spells (40% of the time) let go,
 //! and the game plays its own weather for the chapter the save has reached; unsettled spells are

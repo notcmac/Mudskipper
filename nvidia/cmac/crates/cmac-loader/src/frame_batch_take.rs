@@ -3,11 +3,6 @@
 //! Resume the +0x8f65b0 take at its own free-list reload, so competing
 //! waiters still arbitrate through the title's compare-and-swap. Never skip
 //! the breakpoint or allocate a context from the exception handler.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) d0f2baa, 2026-12-21, and its
-//! counters and warnings (a wait is said in the log and in the hitch line, so a
-//! stop here is explained) from v0.9.0
-//! `crates/larp-loader/src/frame_batch_take.rs` (7ed0c86), 2026-12-22.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

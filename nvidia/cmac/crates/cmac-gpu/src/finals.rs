@@ -495,7 +495,6 @@ pub(crate) fn in_class(class: Class, at: usize) -> bool {
 /// The final ranges sharing a byte with `[from, to)`, in address order
 /// (diagnostics: the write-combined heap's refreshes are classified by
 /// them).
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6036 (ca83220c, mihalij): also built for the tests, which need the exact overlap (2026-12-11, round 6 upstream sync).
 #[cfg(any(feature = "diagnostics", test))]
 pub(crate) fn meeting(from: usize, to: usize) -> Vec<Arc<Final>> {
     if !touches(from, to) {
@@ -1080,8 +1079,7 @@ pub(crate) mod check {
                      lock of the title's is open on a final range, so a change is a write outside every lock seen",
                 ),
             };
-            // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-            // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+            // (2026-12-12).
             let on = std::env::var_os(variable).is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1"));
             if on {
                 tracing::debug!("{words}");

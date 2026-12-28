@@ -771,19 +771,32 @@ const TOOLS_END: f32 = LIST_X1 - 282.0;
 /// The middle of the header's second line.
 const SECOND: f32 = 75.0;
 
-/// Each tool's box, from the right one leftwards.
+/// The search's bar under a page's name, from its top to its bottom (2026-12-28, the owner: (words left out)
+///; a small "/" with a word beside it was all there was to see of it).
+const BAR: (f32, f32) = (57.0, 89.0);
+const BAR_MID: f32 = (BAR.0 + BAR.1) / 2.0;
+
+/// Each tool's box: the search's bar takes what the others, from the right leftwards, leave of
+/// the line under the page's name.
 fn tools(g: Geo, tools: &[Tool]) -> Vec<(f32, f32, f32, f32)> {
     let t = g.cap(1.1);
     let mut end = TOOLS_END;
-    tools
+    let mut out: Vec<_> = tools
         .iter()
         .map(|tool| {
+            if tool.button == FIND {
+                return (LIST_X0, BAR.0, TOOLS_END, BAR.1);
+            }
             let w = tool_cap(t, tool) + 7.0 + t.wide(true, 13.0, &tool.word);
-            let b = (end - w, SECOND - 12.0, end, SECOND + 12.0);
-            end = b.0 - 20.0;
+            let b = (end - w, BAR_MID - 12.0, end, BAR_MID + 12.0);
+            end = b.0 - 16.0;
             b
         })
-        .collect()
+        .collect();
+    if let Some(at) = tools.iter().position(|tool| tool.button == FIND) {
+        out[at].2 = end;
+    }
+    out
 }
 
 fn tool_cap(t: Geo, tool: &Tool) -> f32 {
@@ -1021,49 +1034,31 @@ fn header(c: &mut Canvas, g: Geo, s: &Scene, live: Option<&Live>) {
     let v = &s.view;
     let t = g.cap(1.2);
     let end = TOOLS_END;
-    if let Some(find) = &s.find {
-        // The search's field in the heading's place, with a glass in front.
-        let b = (LIST_X0 - 4.0, 24.0, end, 61.0);
-        c.round(g.b(b), g.s(10.0), Paint::Flat(INK), 0.62);
-        c.ring(g.b(b), g.s(10.0), g.s(1.6).max(1.0), FOCUS, 0.9);
-        let (x, y) = (b.0 + 20.0, 41.0);
-        c.ring(g.b((x - 7.0, y - 7.0, x + 6.0, y + 6.0)), g.s(6.5), g.s(2.0), PEACH, 1.0);
-        c.line((g.s(x + 4.5), g.s(y + 4.5)), (g.s(x + 9.0), g.s(y + 9.0)), g.s(2.2), PEACH, 1.0);
-        let left = b.0 + 40.0;
-        let room = b.2 - left - 16.0;
-        let caret = if find.text.is_empty() {
-            say(c, t, false, 17.0, left + 6.0, 43.0, At::Left, &t.fit(false, 17.0, &find.hint, room), DIM, 1.0);
-            left
-        } else {
-            // (The end of what was typed stays in sight.)
-            let mut from = 0;
-            while t.wide(true, 19.0, &find.text[from..]) > room
-                && let Some(next) = find.text[from..].chars().next()
-            {
-                from += next.len_utf8();
-            }
-            left + say(c, t, true, 19.0, left, 43.0, At::Left, &find.text[from..], WHITE, 1.0) + 2.0
-        };
-        c.rect(g.s(caret), g.s(31.0), g.s(caret) + g.s(2.0).max(1.0), g.s(54.0), FOCUS, 1.0);
-    } else {
-        say(c, t, true, 30.0, LIST_X0, 44.0, At::Left, &t.fit(true, 30.0, &v.heading, end - LIST_X0), WHITE, 1.0);
-    }
     let small = g.cap(1.1);
-    // (The picture's size. Which row of how many one was on stood here until 2026-12-26: the
-    // pages are short now, and the slider at the list's right says it.)
-    let mut under = live.filter(|l| l.output.0 > 0).map_or_else(String::new, |l| format!("{} \u{d7} {}", l.output.0, l.output.1));
-    if let Some(find) = &s.find {
-        // (With nothing found it is said in the list's place.)
-        under = if v.lines.is_empty() { String::new() } else { find.count.clone() };
+    let named = LIST_X0 + say(c, t, true, 28.0, LIST_X0, 35.0, At::Left, &t.fit(true, 28.0, &v.heading, end - LIST_X0), WHITE, 1.0) + 14.0;
+    // Beside the name, where there is room: the picture's size, or how much was found (with
+    // nothing found it is said in the list's place). (Which row of how many one was on stood
+    // here until 2026-12-26: the pages are short now, and the slider at the list's right says it.)
+    let beside = match &s.find {
+        Some(_) if v.lines.is_empty() => String::new(),
+        Some(find) => find.count.clone(),
+        None => live.filter(|l| l.output.0 > 0).map_or_else(String::new, |l| format!("{} \u{d7} {}", l.output.0, l.output.1)),
+    };
+    if named + small.wide(true, 13.5, &beside) <= end {
+        say(c, small, true, 13.5, named, 38.0, At::Left, &beside, DIM, 1.0);
     }
-    let boxes = tools(g, &s.tools);
-    let room = boxes.last().map_or(end, |b| b.0 - 14.0) - LIST_X0;
-    say(c, small, true, 13.5, LIST_X0, SECOND, At::Left, &small.fit(true, 13.5, &under, room), DIM, 1.0);
-    for (tool, b) in s.tools.iter().zip(boxes) {
+    if s.find.is_some() {
+        search(c, g, (LIST_X0, BAR.0, end, BAR.1), s.find.as_ref(), None);
+    }
+    for (tool, b) in s.tools.iter().zip(tools(g, &s.tools)) {
+        if tool.button == FIND {
+            search(c, g, b, None, Some(tool));
+            continue;
+        }
         let w = tool_cap(small, tool);
         let ink = cap(c, g, (b.0, b.1, b.0 + w, b.3), 0.0);
-        say(c, small, true, 12.5, b.0 + w / 2.0, SECOND, At::Middle, tool.cap, ink, 1.0);
-        say(c, small, true, 13.0, b.0 + w + 7.0, SECOND, At::Left, &tool.word, LILAC, 1.0);
+        say(c, small, true, 12.5, b.0 + w / 2.0, BAR_MID, At::Middle, tool.cap, ink, 1.0);
+        say(c, small, true, 13.0, b.0 + w + 7.0, BAR_MID, At::Left, &tool.word, LILAC, 1.0);
     }
     ruled(c, g);
     // The frame rate now, beside the line of the last frames (which the stage draws).
@@ -1079,6 +1074,48 @@ fn header(c: &mut Canvas, g: Geo, s: &Scene, live: Option<&Live>) {
         // (The title's own rate first and large; what frame generation shows after it, small.)
         say(c, t, true, 12.5, b[2] + 14.0, 67.0, At::Left, &format!("\u{2192} {shown}"), MINT, 1.0);
     }
+}
+
+/// The search's bar at `b` with a glass in front: `find` is what is typed while it is open;
+/// `tool`, its word and its key while it waits for a click.
+fn search(c: &mut Canvas, g: Geo, b: (f32, f32, f32, f32), find: Option<&Find>, tool: Option<&Tool>) {
+    let open = find.is_some();
+    let t = g.cap(1.15);
+    c.round(g.b(b), g.s(9.0), Paint::Flat(INK), if open { 0.62 } else { 0.42 });
+    let (edge, ink, much) = if open { (g.s(1.6).max(1.0), FOCUS, 0.9) } else { (1.0, IVORY, 0.20) };
+    c.ring(g.b(b), g.s(9.0), edge, ink, much);
+    let (x, y) = (b.0 + 18.0, BAR_MID - 1.5);
+    let glass = if open { PEACH } else { LILAC };
+    c.ring(g.b((x - 6.5, y - 6.5, x + 5.5, y + 5.5)), g.s(6.0), g.s(1.9), glass, 1.0);
+    c.line((g.s(x + 4.0), g.s(y + 4.0)), (g.s(x + 8.5), g.s(y + 8.5)), g.s(2.1), glass, 1.0);
+    let left = b.0 + 36.0;
+    if let Some(tool) = tool {
+        let mut room = b.2 - left - 12.0;
+        if !tool.cap.is_empty() {
+            let w = tool_cap(t, tool);
+            let key = (b.2 - 5.0 - w, BAR_MID - 11.0, b.2 - 5.0, BAR_MID + 11.0);
+            let ink = cap(c, g, key, 0.0);
+            say(c, t, true, 12.5, key.0 + w / 2.0, BAR_MID, At::Middle, tool.cap, ink, 1.0);
+            room = key.0 - left - 8.0;
+        }
+        say(c, t, false, 15.0, left, BAR_MID, At::Left, &t.fit(false, 15.0, &tool.word, room), LILAC, 1.0);
+    }
+    let Some(find) = find else { return };
+    let room = b.2 - left - 14.0;
+    let caret = if find.text.is_empty() {
+        say(c, t, false, 15.0, left + 6.0, BAR_MID, At::Left, &t.fit(false, 15.0, &find.hint, room - 6.0), DIM, 1.0);
+        left
+    } else {
+        // (The end of what was typed stays in sight.)
+        let mut from = 0;
+        while t.wide(true, 16.5, &find.text[from..]) > room
+            && let Some(next) = find.text[from..].chars().next()
+        {
+            from += next.len_utf8();
+        }
+        left + say(c, t, true, 16.5, left, BAR_MID, At::Left, &find.text[from..], WHITE, 1.0) + 2.0
+    };
+    c.rect(g.s(caret), g.s(BAR.0 + 7.0), g.s(caret) + g.s(2.0).max(1.0), g.s(BAR.1 - 7.0), FOCUS, 1.0);
 }
 
 /// The thin line between a page's header and its list.

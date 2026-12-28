@@ -2,17 +2,13 @@
 //! AVX-512 (and a second form for AVX2+FMA), build 1.0.2.1 only. Placed by
 //! `crate::recomp` (`CMAC_OCCLUSION_AVX512`, which says when and where).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-recomp/src/occlusion.rs`, with its tests
-//! (2026-12-22). The four routines, their constants, the 24-byte entries and
-//! every line of arithmetic are the source's, unchanged. What differs here:
-//! the routines are placed by `crate::recomp` through `cmac_loader::replace`
-//! (the source's own detour pool is not taken), all four or none; the source's
-//! per-call processor test is kept for the tests only (the placed entries are
-//! chosen once); its Linux-only test against the game's file is written for
-//! Windows (`occlusion/retail.rs`); and a plain reference with randomised
-//! tests is added (`occlusion/reference.rs`). The source's own description
-//! follows.
+//! Credits. The four routines, their constants, the 24-byte entries and every line of
+//! arithmetic are the source's, unchanged. What differs here: the routines are placed by
+//! `crate::recomp` through `cmac_loader::replace` (the source's own detour pool is not
+//! taken), all four or none; the source's per-call processor test is kept for the tests
+//! only (the placed entries are chosen once); its Linux-only test against the game's file
+//! is written for Windows (`occlusion/retail.rs`); and a plain reference with randomised
+//! tests is added (`occlusion/reference.rs`). The source's own description follows.
 //!
 //! Clean-room Rust AVX-512 (with AVX2+FMA fallback) surgical recompilation of
 //! `CPreScanGraph` (#12) CPU software occlusion rasterizer & triangle binner

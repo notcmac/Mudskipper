@@ -1,13 +1,11 @@
 //! Purple smoke with ray tracing on (`CMAC_LIGHT_SMOKE_CLEAN`, on unless `0`).
 //!
-//! Smoke, steam and see-through surfaces take the light around them from a
-//! volume the title's screen probes fill (`CS_SpatialFilterAlpha`, [`super::ALPHA`]).
-//! Cells of probes nothing has filled yet hold what their memory held, and that
-//! is mostly purple: green far under red and blue. With rays off the stand-in's
-//! `raise` drops exactly that ("magenta garbage probes", beloooo's
-//! VIctory-Belobug-AMD); with rays on nothing did, so a puff of smoke under a
-//! lamp was grey beside purple (a player's pictures, 2026-12-25: a workshop, and
-//! tyre smoke at night).
+//! Smoke, steam and see-through surfaces take the light around them from a volume the
+//! title's screen probes fill (`CS_SpatialFilterAlpha`, [`super::ALPHA`]). Cells of
+//! probes nothing has filled yet hold what their memory held, and that is mostly purple:
+//! green far under red and blue. With rays off the stand-in's `raise` drops exactly that;
+//! with rays on nothing did, so a puff of smoke under a lamp was grey beside purple (a
+//! player's pictures, 2026-12-25: a workshop, and tyre smoke at night).
 //!
 //! Here, with rays on, a pass follows that program. A purple cell takes the mean
 //! of the cells around it that are not; with none around, its green is raised to

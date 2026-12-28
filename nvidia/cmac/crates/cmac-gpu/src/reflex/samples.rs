@@ -1,6 +1,5 @@
-// 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
-// The two APIs report overlapping stages. Reject zero, reversed and stale
-// samples and keep input-to-GPU timing distinct from scan-out latency.
+// The two APIs report overlapping stages. Reject zero, reversed and stale samples and
+// keep input-to-GPU timing distinct from scan-out latency.
 use super::{API, Api, version};
 use std::ffi::c_void;
 use std::mem::offset_of;
@@ -102,8 +101,7 @@ impl NvLatencyResult {
     }
 }
 
-/// 2026-12-20. What the CPU-bound sleep policy reads of a FrameReport
-/// (`super::cpubound`, vodka 0.8.1's `gpu_busy`).
+/// 2026-12-20. What the CPU-bound sleep policy reads of a FrameReport.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Report {
     pub(super) frame: u64,

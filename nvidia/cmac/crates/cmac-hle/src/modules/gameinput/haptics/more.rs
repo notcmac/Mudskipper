@@ -1,5 +1,5 @@
-//! More of the DualSense than `haptics.rs` has: LARP More Better's later state of the same file,
-//! kept in files of its own beside it.
+//! More of the DualSense than `haptics.rs` has: the later state of the same file, kept in files
+//! of its own beside it.
 //!
 //! - `feel`: the PS5 build's haptic feel (`CMAC_DS_PS5_FEEL`).
 //! - `speaker`: the pad's speaker and the police radio on it (`CMAC_DS_SPEAKER`,
@@ -22,19 +22,14 @@
 //! [`install`] in `install`. `playstation.rs` (the pad reader, `host::read`): [`pad_input`],
 //! [`report_due`], [`shape_report`], [`report_written`], [`exit_report`].
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/modules/gameinput/haptics.rs` and the pad reader of
-//! `crates/larp-hle/src/modules/gameinput/playstation.rs`, with their tests; 2026-12-22. More
-//! Better credits the standalone "dualsense-ps5-compatibility" mod and "DualSense PS5 Parity"
-//! for the speaker and the feel, and Sdore's SAxense for the Bluetooth report.
+//! Left out: another port's `feedback.rs` (the title's vibration slider as a gate on all of
+//! this; CMAC's adaptive triggers left it out too), and its mod loader's word that the mod is
+//! planned.
 //!
-//! Left out: More Better's `feedback.rs` (the title's vibration slider as a gate on all of this;
-//! CMAC's adaptive triggers left it out too), and its mod loader's word that the mod is planned.
-//!
-//! CMAC's own here: the switches `CMAC_DS_RUMBLE_HUM` and `CMAC_DS_BT_HAPTICS` (More Better has
-//! none for these two), the per-pad state kept here rather than in the reader, the name of a
-//! site that did not match in the log, and a pad's reports go back to rumble emulation while
-//! haptics are switched off in F10 (`ACTIVE`).
+//! CMAC's own here: the switches `CMAC_DS_RUMBLE_HUM` and `CMAC_DS_BT_HAPTICS`, the per-pad
+//! state kept here rather than in the reader, the name of a site that did not match in the log,
+//! and a pad's reports go back to rumble emulation while haptics are switched off in F10
+//! (`ACTIVE`).
 //!
 //! Not tried on a controller: no PlayStation pad was connected to the PC this was written on.
 
@@ -91,8 +86,8 @@ fn fresh(at: u64, now: u64) -> bool {
     at != 0 && now.saturating_sub(at) < FRESH_MS
 }
 
-/// Whether a PlayStation pad is open now (More Better's `playstation::connected()`): one whose
-/// reader handed in a report within the last second.
+/// Whether a PlayStation pad is open now (the `playstation::connected`): one whose reader
+/// handed in a report within the last second.
 fn pad_open() -> bool {
     ARMED.load(Ordering::Relaxed) && fresh(PAD_SEEN.load(Ordering::Relaxed), now_ms())
 }
@@ -122,8 +117,7 @@ fn motors() -> (f32, f32) {
     motors_of(MOTORS.load(Ordering::Relaxed), fresh(MOTORS_AT.load(Ordering::Relaxed), now_ms()))
 }
 
-/// Still once the pad that asked has been gone for a second (More Better's reader stills them as
-/// it ends; CMAC's reader has no line of ours at its end).
+/// Still once the pad that asked has been gone for a second.
 fn motors_of(m: u32, fresh: bool) -> (f32, f32) {
     if !fresh {
         return (0.0, 0.0);
@@ -173,15 +167,14 @@ impl Hum {
     }
 }
 
-/// With the PS5 gain in the title, ours starts at 0 dB (More Better's `default_gain_db`): the
-/// linear gain to start with, `None` to leave what `haptics.rs` took from `CMAC_HAPTICS_GAIN_DB`
-/// or its own +8 dB.
+/// With the PS5 gain in the title, ours starts at 0 dB: the linear gain to start with, `None` to
+/// leave what `haptics.rs` took from `CMAC_HAPTICS_GAIN_DB` or its own +8 dB.
 fn start_gain(ps5_gain: bool, gain_set: bool) -> Option<f32> {
     (ps5_gain && !gain_set).then_some(1.0)
 }
 
-/// The same rule in dB (More Better's `default_gain_db`): what the actuators start with when
-/// `CMAC_HAPTICS_GAIN_DB` holds no number.
+/// The same rule in dB: what the actuators start with when `CMAC_HAPTICS_GAIN_DB` holds no
+/// number.
 fn start_gain_db_of(ps5_gain: bool) -> f32 {
     if ps5_gain { 0.0 } else { DEFAULT_GAIN_DB }
 }
@@ -489,7 +482,6 @@ impl Player {
                 None => *ring = Some(Ring::new(RING)),
             }
         }
-        // As in More Better, whether or not the hooks are in: without them nothing reads this.
         speaker::set_playing(true);
         tracing::info!(
             speaker_live = speaker::speaker_live(),
@@ -516,7 +508,7 @@ impl Player {
         let want = want.min(frames.len()).min(self.speaker.len());
         let got_haptics = got_haptics.min(want);
         // CMAC's own: haptics switched off or on in F10 while the stream plays. Route 6 goes back
-        // to the main output, or to the pad again, at once (More Better has no live switch).
+        // to the main output, or to the pad again, at once.
         let active = ACTIVE.load(Ordering::Relaxed);
         if active != self.active {
             self.active = active;
@@ -781,8 +773,8 @@ mod tests {
         assert_eq!(hum.t, 0);
     }
 
-    /// More Better's `set_motors_keeps_the_high_bytes_heavy_first`, on the packed value (the
-    /// process's own is other tests' too).
+    /// `set_motors_keeps_the_high_bytes_heavy_first`, on the packed value (the process's own
+    /// is other tests' too).
     #[test]
     fn set_motors_keeps_the_high_bytes_heavy_first() {
         let pack = |(heavy, light): (u16, u16)| u32::from(heavy >> 8) << 8 | u32::from(light >> 8);
@@ -826,7 +818,7 @@ mod tests {
         assert!(!dualsense_mod_loaded());
     }
 
-    /// More Better's player, for the tests below: its `interleave` of both pairs of channels.
+    /// Player, for the tests below: its `interleave` of both pairs of channels.
     fn more_better_interleave(haptics: &[[f32; 2]], speaker: &[[f32; 2]], gain: f32, speaker_gain: f32, channels: usize, out: &mut [f32]) {
         out.fill(0.0);
         if channels < 4 {
@@ -870,7 +862,7 @@ mod tests {
 
     #[test]
     fn speaker_off_mutes_channels_1_and_2_and_supports_plus_12db() {
-        // +12 dB speaker gain (More Better's #141): 10^(12/20) ~= 3.98107
+        // +12 dB speaker gain: 10^(12/20) ~= 3.98107
         let gain_12 = speaker::speaker_gain_from_text(Some("12"));
         assert!((gain_12 - 10f32.powf(12.0 / 20.0)).abs() < 1e-4, "got {gain_12}");
         let gain_plus12 = speaker::speaker_gain_from_text(Some("+12.0"));
@@ -907,14 +899,14 @@ mod tests {
 
     /// The hum fills what the stream asks for and comes out at its level whatever the gain; with
     /// the PS5 feel the frames pass the gain and the low-pass before they are played, exactly as
-    /// More Better's player has them.
+    /// the player has them.
     #[test]
     fn the_hum_and_the_low_pass_reach_the_actuators_as_in_more_better() {
         let (gain, want) = (2.0f32, 960);
         let haptics: Vec<[f32; 2]> = (0..100).map(|i| [(i as f32 * 0.07).sin() * 0.4, (i as f32 * 0.11).cos() * 0.3]).collect();
         let speaker = vec![[0.25f32, 0.25]; 40];
         for (motors, with_band) in [((1.0, 0.5), false), ((1.0, 0.5), true), ((0.0, 0.0), true)] {
-            // More Better's `play`, with its names.
+            // `play`, with its names.
             let mut theirs_frames = vec![[7.0f32; 2]; want];
             theirs_frames[..haptics.len()].copy_from_slice(&haptics);
             let humming = motors != (0.0, 0.0);

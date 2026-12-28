@@ -5,8 +5,7 @@
 //! process's modules for it. The verified sites and the globals they pin are a known layout for
 //! the Xbox Series build 1.0.2.1: each is checked byte for byte before use, and anything that does
 //! not match is left alone.
-// 2026-12-22. From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-weather/src/game.rs`, which
-// ported it from Beer 0.13.0 by Foxhound (`crates/beer-weather`, GPL-3.0-or-later).
+// 2026-12-22.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

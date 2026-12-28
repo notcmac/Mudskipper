@@ -220,12 +220,13 @@ pub fn start() {
 fn head(c: [u16; 7]) -> Vec<String> {
     let mut lines = vec![
         format!(
-            // ("NVIDIA (CMAC)" since 2026-12-12, the CMAC Engine; was "NVIDIA (cmac)".)
-            "Mudskipper recording · started {:04}-{:02}-{:02} {} · engine: NVIDIA (CMAC)",
+            // (The one that plays, by its own name, since 2026-12-28; "NVIDIA (CMAC)" before.)
+            "Mudskipper recording · started {:04}-{:02}-{:02} {} · engine: {}",
             c[0],
             c[1],
             c[2],
-            clock_text(c)
+            clock_text(c),
+            crate::engine_name()
         ),
         LEGEND.to_owned(),
     ];
@@ -482,8 +483,7 @@ impl Recording {
         let (t0, p0) = std::mem::replace(&mut self.presents, (now, presents));
         let shown = presents.saturating_sub(p0) as f64 / now.duration_since(t0).as_secs_f64().max(1e-3);
         let mut parts = Vec::new();
-        // The rate shown with any frame generation, Streamline's DLSS-G and XeSS's among it
-        // (MiniXS c057e8c, 2026-12-11; ours only before, where our presents count every frame).
+        // The rate shown with any frame generation, Streamline's DLSS-G and XeSS's among it.
         let (each, _, _, streamline) = super::perf::generation();
         parts.push(match super::perf::shown_fg_fps(f64::from(fps), Some(shown), each, streamline) {
             Some(shown) => format!("{shown:.1} fps ({fps:.1} real)"),
@@ -759,7 +759,7 @@ mod tests {
     fn the_head_names_the_engine_and_the_cmac_switches() {
         let head = head([2026, 12, 6, 7, 2, 5, 25]);
         assert!(head[0].starts_with("Mudskipper recording · started 2026-12-06 07:02:05.025"));
-        assert!(head[0].ends_with("engine: NVIDIA (CMAC)"));
+        assert!(head[0].ends_with(&format!("engine: {}", crate::engine_name())));
         assert!(head.iter().any(|l| l.starts_with("Switches given at launch: ")));
     }
 

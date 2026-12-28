@@ -571,14 +571,12 @@ fn keep_small(number: u64, (lease, list): Small, held: Vec<std::sync::Arc<crate:
     SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner()).push((number, Some(lease), list, held));
 }
 
-/// The readback objects `owned` were copied to in `list`, which is held for
-/// the submission's own call (`crate::foldsends`): each back to the common
-/// state. A copy promotes its destination to the copy state, which ends with
-/// the call and not with the list, so the submission's lists would find the
-/// buffer in a state they cannot read or write it in. Nothing where the list
-/// goes in a call of its own. `CMAC_READBACK_COMMON=0` leaves it as it was.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0,
-/// `crates/larp-gpu/src/host.rs` (`readback_up_send`), 2026-12-22.
+/// The readback objects `owned` were copied to in `list`, which is held for the
+/// submission's own call (`crate::foldsends`): each back to the common state. A copy
+/// promotes its destination to the copy state, which ends with the call and not with the
+/// list, so the submission's lists would find the buffer in a state they cannot read or
+/// write it in. Nothing where the list goes in a call of its own.
+/// `CMAC_READBACK_COMMON=0` leaves it as it was.
 fn readback_to_common(list: &ID3D12GraphicsCommandList, owned: &[crate::shadow::OwnedSend]) {
     static ON: OnceLock<bool> = OnceLock::new();
     if !crate::foldsends::holding()
@@ -686,10 +684,6 @@ pub(crate) struct CopyRef<'a> {
 #[derive(Default)]
 struct Spans(std::collections::BTreeMap<u64, u64>);
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2214 (gaoxin, ee0010673): the
-// clustered copy planner checks and inserts a range in one walk of the map
-// (`add_if_uncovered`, `try_add_disjoint`) instead of a check and a second insert;
-// the same runs, fewer map walks per copy (2026-12-12).
 impl Spans {
     /// Add the bytes only if later writes do not already cover all of them.
     /// Reuse the predecessor found by the coverage check. A touching range
@@ -768,38 +762,25 @@ impl Spans {
     }
 }
 
-/// Waits for the card that say when they are long and can end the run with
-/// the reason (`CMAC_CARD_WAIT`, off unless set; from vodka b766927, ported
-/// 2026-12-10).
+/// Waits for the card that say when they are long and can end the run with the reason.
 mod cardwait;
 mod vblanks;
 mod copy_stream;
-/// The places of a list's `held_lately` (`CMAC_HELD_LATELY_64`; from LARP More Better v0.8.1,
-/// 82a3657, GPL-3.0-or-later, ported 2026-12-22).
+/// The places of a list's `held_lately`.
 mod heldlately;
 pub(crate) mod preludesplit;
-/// The card copies' lists and the texture uploads inside a submission's own
-/// call (`CMAC_CARD_PRELUDE`, `CMAC_TEXTURE_ASYNC_UPLOAD`; from vodka v0.9.0,
-/// ported 2026-12-22).
+/// The card copies' lists and the texture uploads inside a submission's own call.
 mod ahead;
-/// Host lists that take several of the title's recordings (`CMAC_CARRIERS`; from
-/// vodka v0.9.0, ported 2026-12-22).
+/// Host lists that take several of the title's recordings.
 pub(crate) mod carrying;
-/// A submission's uploads recorded on the graphics queue, first in its own
-/// call (`CMAC_PRELUDE_UPLOADS`; from vodka v0.9.0, ported 2026-12-22).
+/// A submission's uploads recorded on the graphics queue, first in its own call.
 mod prelude;
-/// The report of a lost card (from vodka v0.9.0, ported 2026-12-22).
+/// The report of a lost card.
 mod removal;
-/// The fed heap's small copies made by a shader (`CMAC_HEAP_SCATTER`; from
-/// vodka v0.9.0, ported 2026-12-22).
+/// The fed heap's small copies made by a shader.
 pub(crate) mod scatter;
-/// A large title submission sent in groups as each is prepared
-/// (`CMAC_SEND_AS_PREPARED`; from vodka 64253c8 / GIMZZY, ported 2026-12-10).
+/// A large title submission sent in groups as each is prepared.
 pub(crate) mod sendprep;
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac): a submission's
-// `ExecuteCommandLists` calls are cut where a texture's barrier ends its execution scope
-// (SyncBefore/SyncAfter NONE, Debug Layer ID 1417), inside the fence groups (2026-12-11, round 5
-// upstream sync).
 mod scopes;
 /// The copy boundary's counts and AMD switches (`CMAC_AMD_COPY_POLL`,
 /// `CMAC_AMD_COPYBACK_ORDER`, `CMAC_AMD_BUDGET_QUIET`; lane idle2-copy, 2026-12-23).
@@ -843,12 +824,10 @@ struct CopySpan {
     to: u64,
 }
 
-/// The last copy to write each destination byte. `places` gives each copy's
-/// destination buffer, offset and length in the order taken; sources are
-/// staging memory no copy writes and destinations are buffers of their
-/// own. The spans write disjoint bytes in destination order, so one list
-/// carries them with no barrier ([`CopyBatch`]). (From vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 "single-flush CopyBatch".)
+/// The last copy to write each destination byte. `places` gives each copy's destination
+/// buffer, offset and length in the order taken; sources are staging memory no copy
+/// writes and destinations are buffers of their own. The spans write disjoint bytes in
+/// destination order, so one list carries them with no barrier ([`CopyBatch`]).
 fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<CopySpan> {
     let mut starts = Vec::with_capacity(places.len());
     starts.extend(
@@ -896,12 +875,10 @@ fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<C
     spans
 }
 
-/// One copy-queue list shared by the copies sent ahead of a submission:
-/// each record's own overlaps resolve to the last writer
-/// ([`copy_stream::plan`]); a record that writes a byte the open list
-/// writes already sends the list first, since copies in one list have no
-/// order. Sent by [`Host::flush_copies`]. (From vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 "single-flush CopyBatch".)
+/// One copy-queue list shared by the copies sent ahead of a submission: each record's own
+/// overlaps resolve to the last writer ([`copy_stream::plan`]); a record that writes a
+/// byte the open list writes already sends the list first, since copies in one list have
+/// no order. Sent by [`Host::flush_copies`].
 struct CopyBatch {
     open: Option<Small>,
     counts: [u64; 2 * COPY_CLASSES],
@@ -1006,9 +983,8 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
     COPY_RUNS_SCRATCH.with(|cell| {
         let (items, state, cluster_spans, run_map, scratch, gen_ctr) = &mut *cell.borrow_mut();
         items.clear();
-        // `reserve` counts from the cleared length and keeps the capacity it
-        // has: `n - capacity` grew it too little (vodka 0.8.0, skuza-oss/vodka,
-        // GPL-3.0-or-later, 68bff35, adapted from akaydesu's #4159; 2026-12-19).
+        // `reserve` counts from the cleared length and keeps the capacity it has: `n -
+        // capacity` grew it too little.
         items.reserve(n);
         let mut any_zero = false;
         for i in 0..n {
@@ -1172,7 +1148,6 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 
 #[cfg(test)]
 mod oversized_generation_tests {
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5999 (0c006d34, Yahia Kemari): the generation-warning gate behind a testable seam (2026-12-11, round 5 upstream sync).
     use super::{downscaled, fitting_size, generation_warning, oversized_generation_warning};
 
     fn close(a: f64, b: f64) -> bool {
@@ -1618,12 +1593,9 @@ fn total_physical_ram() -> Option<u64> {
     })
 }
 
-// From larpcity/larp's open pull request #5124 (liam-mcelhaney122, branch `pr/host-oom-retry`,
-// GPL-3.0-or-later), ported 2026-12-12 for the CMAC Engine: an `E_OUTOFMEMORY` from making a command
-// allocator or list, or from a list's reset, went straight to the caller, which for a host list's reopen
-// ended the run. It is tried again up to five times over about two seconds, the reset allocators kept for
-// reuse let go first ([`relieve`]). A crash fix with the source's tests, so on by default:
-// `CMAC_OOM_RETRY=0` (or `off`) makes each call once, as before ([`oom_retry`]).
+// It is tried again up to five times over about two seconds, the reset allocators kept for reuse let go
+// first ([`relieve`]). A crash fix with the source's tests, so on by default: `CMAC_OOM_RETRY=0` (or
+// `off`) makes each call once, as before ([`oom_retry`]).
 
 /// `CMAC_OOM_RETRY` (on; `0` or `off`: one try, as before). Not tied to a card maker.
 fn oom_retry() -> bool {
@@ -1710,7 +1682,7 @@ fn again_on_oom_with<T>(
     result
 }
 
-/// The source's tests of [gain_on_oom] (larpcity/larp #5124, 2026-12-12).
+/// The source's tests of [gain_on_oom].
 #[cfg(test)]
 mod oom_tests {
     use super::*;
@@ -1823,12 +1795,9 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     }
 }
 
-/// The least free physical RAM, in MiB, for making new card-side shadow copies.
-/// The default reserves one eighth of installed RAM, clamped to 768–4,096 MiB;
+/// The least free physical RAM, in MiB, for making new card-side shadow copies. The
+/// default reserves one eighth of installed RAM, clamped to 768–4,096 MiB;
 /// `CMAC_HOST_RAM_FLOOR_MB` overrides it and `0` turns the gate off.
-/// Ported from Kelvaroq's 0091 host RAM floor: a run there died
-/// `E_OUTOFMEMORY` with commit still showing 1,682 MB free but only
-/// 147 MB of RAM resident — commit charge is not the resource that ran out.
 fn host_ram_floor_mb() -> u64 {
     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *FLOOR.get_or_init(|| {
@@ -1861,9 +1830,8 @@ fn host_ram_floor_default(total_phys: Option<u64>) -> u64 {
         .map(|bytes| (bytes / (8 * (1 << 20))).clamp(MIN_MB, MAX_MB))
         .unwrap_or(MIN_MB)
 }
-/// Whether new card-side shadow copies may be made with `avail` bytes of free
-/// physical RAM: always when the floor is off or RAM could not be asked
-/// (an unanswerable host counts as room, as in Kelvaroq's gate).
+/// Whether new card-side shadow copies may be made with `avail` bytes of free physical
+/// RAM: always when the floor is off or RAM could not be asked.
 fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
     // `is_none_or` for `map_or(true, ..)` (clippy's own fix, the same behaviour; 2026-12-08).
     floor_mb == 0 || avail.is_none_or(|a| (a >> 20) >= floor_mb)
@@ -1877,25 +1845,17 @@ pub(crate) fn host_ram_ok() -> bool {
     host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
 }
 
-// From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 3c3cf77, its patch 0099 "split card and host room"
-// ("the upload gate answered one boolean for two unrelated questions"), adapted to the CMAC Engine
-// (2026-12-12, round 8): Kelvaroq's gate asked "has the card room" and "has the host room" as one
-// answer, so a host short of RAM held back the one move that does not add host memory, and its
-// card sat 90% empty while the load stalled. It split the two: the card side asks the card alone,
-// the host's floor gates only what adds host memory. Here the same mix sits in `crate::shadow`'s
-// `card_for`: a title buffer's copy in the PC's memory is made first either way (`mirrored`), so
-// refusing its card side under the floor gives no host memory back; it leaves every draw reading
-// that copy across the bus for as long as the title keeps the buffer (such a copy is not one the
-// placement mover takes later), which a 16 GB PC under a 2 GB floor meets all through a load.
-// Windows' card copies (`card_window_for`) already ask the card alone. Off by default at first (adapted,
-// and unproven without a game run); on since 2026-12-12 evening, the user: (words left out)
+// It split the two: the card side asks the card alone, the host's floor gates only what adds host memory.
+// Here the same mix sits in `crate::shadow`'s `card_for`: a title buffer's copy in the PC's memory is made
+// first either way (`mirrored`), so refusing its card side under the floor gives no host memory back; it
+// leaves every draw reading that copy across the bus for as long as the title keeps the buffer (such a
+// copy is not one the placement mover takes later), which a 16 GB PC under a 2 GB floor meets all through
+// a load. Windows' card copies (`card_window_for`) already ask the card alone. Off by default at first
+// (adapted, and unproven without a game run); on since 2026-12-12 evening, the user: (words left out)
 //.
 
-/// Whether a new card-side copy of a title buffer asks the card's room
-/// alone, not the host RAM floor too (`CMAC_CARD_ROOM_SPLIT`: on unless `0`,
-/// `off`, `false` or `no` since 2026-12-12 evening; read once, and said once whichever way, as a
-/// switch that never speaks cannot be told from a missing one: Kelvaroq's
-/// FINDINGS, 2026-12-12, round 8).
+/// Whether a new card-side copy of a title buffer asks the card's room alone, not the host RAM
+/// floor too.
 pub(crate) fn card_room_split() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1920,13 +1880,9 @@ fn switch_asked(value: Option<&str>) -> bool {
 }
 
 /// A card copy of a title buffer the host RAM floor kept in the PC's memory
-/// ([`host_ram_ok`], `crate::shadow`'s `card_for`): said the first time, then
-/// at most once a minute with the count since. From Kelvaroq
-/// (iamdarshg/kelvaroq, GPL-3.0) df6c087 ("let the RAM gate say when it is
-/// holding copies back"): its first RAM gate refused and said nothing, and a
-/// queue that stopped for it could not be told from one that stopped for its
-/// own reasons. Here the floor's refusals were as quiet; a line a minute at
-/// most changes nothing else (2026-12-12, round 8).
+/// ([`host_ram_ok`], `crate::shadow`'s `card_for`): said the first time, then at most
+/// once a minute with the count since. Here the floor's refusals were as quiet; a line a
+/// minute at most changes nothing else (2026-12-12, round 8).
 pub(crate) fn ram_floor_refused() {
     static SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static SAID_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1958,7 +1914,6 @@ fn say_refusals_now(said: u64, now: u64) -> bool {
 mod card_room_split_tests {
     use super::*;
 
-    // Kelvaroq 3c3cf77 / df6c087, adapted (2026-12-12, round 8).
     #[test]
     // (On unless turned off since 2026-12-12 evening, the user's word.)
     fn the_split_is_on_unless_turned_off() {
@@ -2105,20 +2060,15 @@ fn sweep() {
     split.mark(Step::CommitSample);
     crate::shadow::let_go_idle();
     split.mark(Step::ShadowLetGo);
-    // Idle copy slabs (`crate::ownedslab`; vodka 0.8.1 f6426ea).
+    // Idle copy slabs.
     crate::ownedslab::sweep();
     split.mark(Step::OwnedSlab);
-    // What is made ahead of need (`crate::madeahead`; LARP More Better v0.8.1, GPL-3.0-or-later,
-    // 82a3657: its `copyslab::warm()` here; 2026-12-22).
     crate::madeahead::second();
     split.mark(Step::MadeAhead);
-    // The ray tracing builds' spare temporaries, let go of under pressure (vodka 0.8.1,
-    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5; `CMAC_RT_TRANSIENT_POOL`, 2026-12-20).
+    // The ray tracing builds' spare temporaries, let go of under pressure.
     crate::rt::trim_transients();
     split.mark(Step::RtTrim);
-    // The card's idle spare heap of buffers, on a card under 10 GiB at the
-    // target (`CMAC_SPARE_TRIM`; from vodka (skuza-oss/vodka,
-    // GPL-3.0-or-later) 4880fc4, 2026-12-10).
+    // The card's idle spare heap of buffers, on a card under 10 GiB at the target.
     crate::heaps::trim_idle_card_spare();
     split.mark(Step::SpareTrim);
     crate::commit::valve();
@@ -2207,8 +2157,7 @@ pub(crate) fn d3d12_gbv_on() -> bool {
 /// logged as they are made and as they go ([`note_buffer`], [`note_texture`]).
 fn notes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     *ON.get_or_init(|| std::env::var_os("CMAC_NOTE_BUFFERS").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
 }
 
@@ -2520,11 +2469,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
 /// Bounded background reaper for release-only GPU objects (upload buffers,
 /// shadow Arcs) whose `Drop` performs only COM `Release()` / memory free —
 /// never completion side effects such as `rt::Remake`.
-// From LarpCity (larpcity/larp, GPL-3.0) #6195 fbb66d80a (ExzoTikStyle, after ZerefDragnee1l's #2886): the reaper
-// admits a batch only within an entry budget (4,096) as well as its byte budget, queues the fitting prefix of a
-// burst and drops the rest inline, and reuses its drain scratch, so a release burst can neither grow the
-// reaper's queue without bound nor stall the submit thread (2026-12-12, round 8). `CMAC_OPT_RELEASE_HELD=0`
-// still turns the reaper off.
+// `CMAC_OPT_RELEASE_HELD=0` still turns the reaper off.
 struct ReleaseEntry {
     at: u64,
     entries: usize,
@@ -2686,7 +2631,6 @@ pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
     retire_release_payload(1, bytes, [object]);
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6291 389ef4206: open to `crate::shadow`'s batched sweep (2026-12-12, round 8).
 /// Retire a release-only batch after in-flight submissions, charging each item to the reaper.
 pub(crate) fn retire_release_many<T: Send + 'static>(entries: usize, bytes: usize, object: Vec<T>) {
     debug_assert_eq!(entries, object.len());
@@ -3349,7 +3293,6 @@ pub(crate) fn log_removal_context() {
         return;
     }
     tracing::error!("device removal: {}", removal_context());
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the cmac tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
     crate::tdr::note_removal();
     // (2026-12-27, the next plan's scale-7: the overhaul's armed programs, named when any are.)
     crate::amd_speed::overhaul_fallback::note_removal();
@@ -3395,15 +3338,12 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// neither standing at a wait for the other (the card could run both); and
 /// per queue how long it stood at a wait for the other ([`card_clock_held`]).
 ///
-/// The clock watches the signals the sends already make ([`ClockMark`]):
-/// the host fences' submission signals, and the private fences of
-/// readbacks and the layer's own lists ([`Host::card_mark`]). Helper sends
-/// with no signal of their own (uploads sent ahead, held lists) share the
-/// next mark. A thread of the clock per queue waits for the newest mark and
-/// notes the moment the card reached it with nothing newer marked; the next
-/// mark on that queue ends that queue's idle stretch. (From vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 "CardClock (G2)": no extra
-/// signal per send.)
+/// The clock watches the signals the sends already make ([`ClockMark`]): the host fences'
+/// submission signals, and the private fences of readbacks and the layer's own lists
+/// ([`Host::card_mark`]). Helper sends with no signal of their own (uploads sent ahead,
+/// held lists) share the next mark. A thread of the clock per queue waits for the newest
+/// mark and notes the moment the card reached it with nothing newer marked; the next mark
+/// on that queue ends that queue's idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// Of the thread that holds the submission lock: the microseconds it has
@@ -3448,10 +3388,9 @@ struct CardClock {
     waits: [std::sync::Condvar; 2],
 }
 
-/// A point the card reaches on a queue once what was sent to it so far has
-/// run: a value of the queue's host fence ([`Host::fences`]), or of a
-/// private fence a readback or a list of the layer's own is signalled on.
-/// (From vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 294efd7.)
+/// A point the card reaches on a queue once what was sent to it so far has run: a value
+/// of the queue's host fence ([`Host::fences`]), or of a private fence a readback or a
+/// list of the layer's own is signalled on.
 #[derive(Clone, PartialEq)]
 enum ClockMark {
     Host(u64),
@@ -4043,16 +3982,12 @@ pub fn on_frame_thread(start: fn()) {
     let _ = ON_FRAME_THREAD.set(start);
 }
 
-// Hitch diagnostics (`CMAC_HITCH_MS`) and the translator threads' power
-// setting, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 360e65a, its
-// adaptation of recompdev/tequila b1bafc74 (GPL-3.0); ported 2026-12-11
-// (round 6). A frame whose interval reaches the threshold (65 ms unless set;
-// `0` turns it off) is said at warn with what its threads spent their time
-// in since the last present. The samples overlap across threads and nested
-// waits: they cannot be summed or taken from the frame's time.
+// A frame whose interval reaches the threshold (65 ms unless set; `0` turns it off) is
+// said at warn with what its threads spent their time in since the last present. The
+// samples overlap across threads and nested waits: they cannot be summed or taken from
+// the frame's time.
 
-/// Opts the current thread out of Windows 11's EcoQoS execution-speed
-/// throttling (vodka 360e65a, 2026-12-11).
+/// Opts the current thread out of Windows 11's EcoQoS execution-speed throttling.
 // 2026-12-15: verify the same power request in every translator comparison.
 pub(crate) fn disable_thread_power_throttling() -> bool {
     // SAFETY: plain call on our own thread; `state` outlives the call.
@@ -4075,7 +4010,7 @@ pub(crate) fn disable_thread_power_throttling() -> bool {
     }
 }
 
-/// The hitch line's slots (vodka 360e65a, 2026-12-11).
+/// The hitch line's slots.
 pub(crate) const HITCH_PRESENT: usize = 0;
 pub(crate) const HITCH_DLSSFG: usize = 1;
 pub(crate) const HITCH_PREP: usize = 2;
@@ -4089,9 +4024,7 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Adds `us` microseconds to the hitch line's `slot`. Vodka 360e65a,
-/// 2026-12-11. (2026-12-20: counted with the line off too, as vodka 0.8.1
-/// does: `crate::reflex::frame_load` reads the frame's waits.)
+/// Adds `us` microseconds to the hitch line's `slot`. Another port, 2026-12-11.
 #[inline]
 pub(crate) fn note_hitch_us(slot: usize, us: u64) {
     if us > 0 {
@@ -4100,8 +4033,8 @@ pub(crate) fn note_hitch_us(slot: usize, us: u64) {
 }
 
 /// What smooth frame pacing added to the title's flips since the last present
-/// (`crate::frame::framepace`), apart from the clock's own waits, which
-/// Reflex's policy takes for a frame cap (vodka v0.9.0, 2026-12-22).
+/// (`crate::frame::framepace`), apart from the clock's own waits, which Reflex's policy
+/// takes for a frame cap.
 static SMOOTH_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn note_smooth_us(us: u64) {
@@ -4110,8 +4043,8 @@ pub(crate) fn note_smooth_us(us: u64) {
     }
 }
 
-/// `CMAC_HITCH_MS` in microseconds (65 ms unless set; `0`: no hitch line).
-/// Vodka 360e65a, 2026-12-11.
+/// `CMAC_HITCH_MS` in microseconds (65 ms unless set; `0`: no hitch line). Another port,
+/// 2026-12-11.
 fn hitch_threshold_us() -> u64 {
     static THRESH: OnceLock<u64> = OnceLock::new();
     *THRESH.get_or_init(|| hitch_threshold_us_of(std::env::var("CMAC_HITCH_MS").ok().as_deref()))
@@ -4129,9 +4062,8 @@ fn submissions_flying() -> u64 {
     STARTED.load(Ordering::Relaxed).saturating_sub(finished)
 }
 
-/// At a present at `now` after one at `before`: the counters since are
-/// taken, and said at warn if the interval reached the threshold, outside the
-/// menu's hold (vodka 360e65a, 2026-12-11).
+/// At a present at `now` after one at `before`: the counters since are taken, and said at
+/// warn if the interval reached the threshold, outside the menu's hold.
 fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     // 2026-12-15: collect streaming and translator timing even with hitch lines disabled.
     // 2026-12-15: the adaptive policy still sees stalls if warning logs are disabled.
@@ -4160,8 +4092,7 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     // black box's record, which reads the noted copy; nothing on another card. 2026-12-23.)
     let stream = crate::blackbox::storage::take_frame(now);
     crate::blackbox::storage::note(&stream);
-    // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy
-    // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later; `CMAC_REFLEX_CPU_SLEEP`).
+    // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy.
     if before.is_some() {
         crate::reflex::frame_load(crate::reflex::Load {
             gpu_wait_us: h_us[HITCH_GPU_WAIT],
@@ -4185,12 +4116,10 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
     let Some(before) = before else { return };
     let dt_us = now.saturating_duration_since(before).as_micros().min(u128::from(u32::MAX)) as u64;
-    // (Not during the startup compile, whatever the input gate lets through: vodka b419376, 2026-12-12.)
     if dt_us < thresh || crate::pipeline::startup_active() {
         return;
     }
     let ms = |us: u64| format!("{:.1}", us as f64 / 1e3);
-    // (Since the last hitch line; vodka v0.9.0, 2026-12-22.)
     let (batch_recovers, batch_wait_us) = FRAME_BATCH_STATS.get().map_or((0, 0), |take| take());
     // (The streaming at the hitch, only where it is measured: AMD. 2026-12-23.)
     let ds = crate::blackbox::storage::active().then_some(stream);
@@ -4230,9 +4159,7 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
 /// batch (`cmac_loader::enable_frame_batch_take`).
 static FRAME_BATCH_STATS: std::sync::OnceLock<fn() -> (u64, u64)> = std::sync::OnceLock::new();
 
-/// Has the hitch line say the title's waits for a frame batch. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `crates/larp-gpu/src/host.rs`
-/// (7ed0c86), 2026-12-22.
+/// Has the hitch line say the title's waits for a frame batch.
 pub fn on_frame_batch_stats(take: fn() -> (u64, u64)) {
     let _ = FRAME_BATCH_STATS.set(take);
 }
@@ -4240,7 +4167,6 @@ pub fn on_frame_batch_stats(take: fn() -> (u64, u64)) {
 #[cfg(test)]
 #[test]
 fn the_hitch_threshold_is_65_ms_unless_set() {
-    // 2026-12-11 (vodka 360e65a).
     assert_eq!(hitch_threshold_us_of(None), 65_000);
     assert_eq!(hitch_threshold_us_of(Some(" 100 ")), 100_000);
     assert_eq!(hitch_threshold_us_of(Some("0")), 0);
@@ -4266,7 +4192,7 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
 }
 
 /// [`fail`] for a call that answered `code`, or a fence that reads its highest value: either can
-/// tell of a lost card before the device itself does. (vodka v0.9.0 166e067, 2026-12-22.)
+/// tell of a lost card before the device itself does.
 #[cold]
 pub(crate) fn fail_hr(code: windows::core::HRESULT, what: std::fmt::Arguments) -> ! {
     fail_with(code, what.to_string(), None)
@@ -4276,8 +4202,7 @@ pub(crate) fn fail_hr(code: windows::core::HRESULT, what: std::fmt::Arguments) -
 /// whole, with the reason last ([`removal`]).
 #[cold]
 fn fail_with(code: windows::core::HRESULT, text: String, runs: Option<&[&HostList]>) -> ! {
-    // The run ends here: nothing is released into the failed device from now
-    // on (`crate::releases`; vodka v0.9.0, 6f7d9d7, 2026-12-22).
+    // The run ends here: nothing is released into the failed device from now on.
     crate::releases::stop();
     // (Never makes the device, or waits for its making, from here.)
     let host = host_if_initialized();
@@ -4287,12 +4212,9 @@ fn fail_with(code: windows::core::HRESULT, text: String, runs: Option<&[&HostLis
     static REPORT: removal::Gate = removal::Gate::new();
     let collect = || match runs {
         Some(runs) => host.removal_data(runs),
-        // A copy/upload/view thread can discover the removal before a
-        // submitting thread does. Collect DRED here too, or that first
-        // failure loses the fault address and command-list breadcrumbs.
-        // (With the lists of the flights still in the line: from MiniXS
-        // (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur, its
-        // #566; 2026-12-10. It was `removal_data(&[])`.)
+        // (A copy/upload/view thread can discover the removal before a submitting thread
+        // does. Collect DRED here too, or that first failure loses the fault address and
+        // command-list breadcrumbs. It was `removal_data(&[])`.)
         None if dred_hw_on() => host.removal_data_in_line(),
         None => String::new(),
     };
@@ -4398,10 +4320,7 @@ fn release_buffers(buffers: impl IntoIterator<Item = ID3D12Resource>) {
     crate::releases::release_each(last, |b| upload_allocation(unsafe { b.GetDesc() }.Width));
 }
 
-/// The host memory a committed buffer of `size` bytes takes: whole steps of
-/// 64 KiB. From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, a165752,
-/// `host.rs` (2026-12-22): a list's 2,048 uploads of 4 KiB are 8 MiB of bytes
-/// in 128 MiB of memory.
+/// The host memory a committed buffer of `size` bytes takes: whole steps of 64 KiB.
 const fn upload_allocation(size: u64) -> u64 {
     if size == 0 { 64 << 10 } else { size.next_multiple_of(64 << 10) }
 }
@@ -4434,14 +4353,7 @@ fn take_early_skips() -> [u64; 2] {
     total
 }
 
-/// From LarpCity (larpcity/larp, GPL-3.0) #6200 7b84ad193 (ExzoTikStyle, after MrHumanRebel's #5695): once
-/// 512 KiB of fed-heap copies are queued, a title thread that announced them sends them to the copy queue at
-/// once (only while no earlier submission is still running, so the copy queue never waits on graphics work
-/// that waits on it), instead of all with the next submission, where a frame's 22-25 MB made the graphics
-/// queue wait about 5 ms a frame on a 6 GB card. On unless `CMAC_HEAP_FEED_EARLY=0` since 2026-12-12 evening
-/// (the user: (words left out); LarpCity has it on too). It was off at first, as it is
-/// adapted to this tree's sharded feed (`heapfeed::written_sharded`), which LarpCity does not have (2026-12-12,
-/// round 8).
+/// On unless `CMAC_HEAP_FEED_EARLY=0` since 2026-12-12 evening.
 pub(crate) fn heap_early() {
     if !heap_early_on() {
         return;
@@ -4796,9 +4708,6 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6116 (vanya890, 99f056396): a run that stops
-// for no usable D3D12 device, or for a setup step that failed after the device was made, says
-// which and what to check (2026-12-12).
 /// The text a run stopped for having no usable D3D12 device: `error` is the
 /// last adapter's refusal (`create`).
 fn no_device_refusal(error: &str, wine: bool) -> String {
@@ -4866,7 +4775,6 @@ fn a_run_without_a_device_says_why_and_what_to_check() {
     assert!(no_device_refusal("x", true).contains("vkd3d-proton"));
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #5437 (2de369b2, Imontlaji): console pixel-shader waterfall loops kept on Windows AMD RDNA 1 (2026-12-11, round 5 upstream sync).
 /// Whether [`cmac_shader::emit::ps_keep_waterfall_enabled`] defaults on:
 /// only on Windows AMD GPUs without native `SV_Barycentrics` (RDNA 1 / RX 5000),
 /// where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
@@ -5617,9 +5525,8 @@ fn create() -> windows::core::Result<Host> {
                 }
             }
         }
-        // Device-removed data (the command that faulted, the faulting
-        // address), read when the device is removed. (With
-        // `CMAC_D3D12_DRED=hw` too: vodka a446760, 2026-12-11.)
+        // Device-removed data (the command that faulted, the faulting address), read when
+        // the device is removed.
         if dred_hw_on() {
             let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             if D3D12GetDebugInterface(&mut dred).is_ok()
@@ -5723,9 +5630,8 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        // An AMD card (VendorId 0x1002): the translator's AMD workarounds (taken in from
-        // upstream LarpCity's AMD releases on 2026-12-10 for cmac on an AMD card, the
-        // Mudskipper launcher's Engine choice); nothing changes for another vendor's card.
+        // An AMD card (VendorId 0x1002): the translator's AMD workarounds; nothing changes
+        // for another vendor's card.
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
         // 2026-12-22 (one engine for both makers): an AMD host's translator passes default to
@@ -5805,13 +5711,11 @@ fn create() -> windows::core::Result<Host> {
         } else {
             tracing::info!(passes = format!("{passes:#x}"), amd = is_amd, "translator passes (CMAC_SHADER_OPT; an AMD host's default 0x7f)");
         }
-        // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
-        // larp-amd-fix (2026-12-10). The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the
-        // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
-        // by what the driver lacks: byte offset views
-        // (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see `crate::byteviews`). An
-        // RX 9000 card with an old driver lacks them too. Nothing changes for another vendor's
-        // card.
+        // The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the card's generation, its PCI
+        // device id (`crate::amdgen`), where the table knows it; else by what the driver lacks:
+        // byte offset views (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see
+        // `crate::byteviews`). An RX 9000 card with an old driver lacks them too. Nothing
+        // changes for another vendor's card.
         let generation = ids.filter(|_| is_amd).and_then(|(_, device)| crate::amdgen::generation(device));
         let byte_offset_views = is_amd && {
             let mut options = [0i32; 4];
@@ -6169,14 +6073,10 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         })
 }
 
-/// Places of a list's `held_lately`: 64 since 2026-12-22 (`heldlately`, More Better's
-/// `HELD_LATELY`), of which `CMAC_HELD_LATELY_64=0` uses the 8 of before.
+/// Places of a list's `held_lately`: 64 since 2026-12-22, of which
+/// `CMAC_HELD_LATELY_64=0` uses the 8 of before.
 const HELD_LATELY: usize = heldlately::PLACES;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: sets of a
-/// list's `used_lately` ([`HostList::uses`]), and the set of a copy there
-/// (2026-12-10); 64 sets of two ways since 2026-12-20 (vodka 0.8.1
-/// 294efd7 `UsedSet`), from 8 places of one.
 const USED_LATELY_SETS: usize = 64;
 
 #[inline(always)]
@@ -6184,11 +6084,9 @@ fn used_lately_set(copy: usize) -> usize {
     ((copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize
 }
 
-/// 2026-12-20. Two ways of `used_lately`: a copy's last use, never two for
-/// one copy. A use that is not kept forgets only that copy's, so a
-/// colliding copy's stays. Written under `named`'s lock; read without it,
-/// the copy checked on both sides of the use (vodka 0.8.1, skuza-oss/vodka,
-/// GPL-3.0-or-later, 294efd7).
+/// 2026-12-20. Two ways of `used_lately`: a copy's last use, never two for one copy. A
+/// use that is not kept forgets only that copy's, so a colliding copy's stays. Written
+/// under `named`'s lock; read without it, the copy checked on both sides of the use.
 #[derive(Default)]
 struct UsedSet {
     copy: [std::sync::atomic::AtomicUsize; 2],
@@ -6230,10 +6128,6 @@ impl UsedSet {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882: whether
-/// [`Host::mips_send`] puts the barriers of ops in a row into one call
-/// (`CMAC_MIPS_WAVES`, on unless `0`/`off`/`false`/`no`, as vodka)
-/// (2026-12-10).
 pub(crate) fn mips_waves() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -6243,10 +6137,6 @@ pub(crate) fn mips_waves() -> bool {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: whether
-/// [`HostList::uses`] answers a use the same as the list's last of the
-/// texture from `used_lately` without its lock (`CMAC_USES_MRU`, on unless
-/// `0`/`off`/`false`/`no`, as vodka) (2026-12-10).
 fn uses_mru() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -6263,15 +6153,12 @@ fn list_touched() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_LIST_TOUCHED", "a list's reset passes over what its recording never locked")
 }
 
-// 2026-12-20. A list's recording state: under one lock with
-// `CMAC_HOT_FLAGS_CACHE` on (its default), a field's access then one lock
-// of the same line where it was a lock a field; else a lock each, each
-// emptied at a reset only if taken since ([`Touched`]), as before. From
-// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab (`Recording`).
-// A field's guard is never held while another field is taken (audited at
-// the port: the card constants' guard is let go before the card reads),
-// and the list's `deferred` keeps a lock of its own: steps it runs under
-// its guard call into the list.
+// 2026-12-20. A list's recording state: under one lock with `CMAC_HOT_FLAGS_CACHE` on
+// (its default), a field's access then one lock of the same line where it was a lock a
+// field; else a lock each, each emptied at a reset only if taken since ([`Touched`]), as
+// before. A field's guard is never held while another field is taken (audited at the
+// port: the card constants' guard is let go before the card reads), and the list's
+// `deferred` keeps a lock of its own: steps it runs under its guard call into the list.
 macro_rules! recording_fields {
     ($($(#[$doc:meta])* $field:ident: $ty:ty,)*) => {
         #[derive(Default)]
@@ -6436,10 +6323,9 @@ impl Recording {
     }
 }
 
-/// The pipelines a list binds, by id ([`crate::pipeline::pipeline_id`]),
-/// one u64 a bind; layers of ours (not made pipelines) kept apart at their
-/// places. Names are looked up only for a report. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab (2026-12-20).
+/// The pipelines a list binds, by id ([`crate::pipeline::pipeline_id`]), one u64 a bind;
+/// layers of ours (not made pipelines) kept apart at their places. Names are looked up
+/// only for a report.
 #[derive(Default)]
 struct PipelineIds {
     ids: Vec<u64>,
@@ -6482,15 +6368,9 @@ impl PipelineIds {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, its `HostList`
-/// dirty mask, by another means: a lock of a list's that notes it was
-/// taken, so that [`HostList::clear`] passes over what a recording never
-/// locked (a list is reset for every recording and most recordings touch
-/// few of these). vodka sets a bit at every writer of a field; this tree's
-/// list has other writers, and one missed would leave a reset list with
-/// what its last recording put there. Here the note is made by the lock
-/// itself, while it is held, so no writer can be missed; a reader notes it
-/// too, which costs one emptying more (`CMAC_LIST_TOUCHED`) (2026-12-10).
+/// Here the note is made by the lock itself, while it is held, so no writer can be
+/// missed; a reader notes it too, which costs one emptying more (`CMAC_LIST_TOUCHED`)
+/// (2026-12-10).
 pub(crate) struct Touched<T> {
     inner: Mutex<T>,
     /// Locked since [`Touched::if_touched`] last gave the lock out: changed
@@ -6571,11 +6451,9 @@ mod touched_tests {
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
-    /// The D3D12 list, which knows whether anything but state was recorded
-    /// into it (`crate::rec`); as `ID3D12GraphicsCommandList7` for its
-    /// `Barrier` (`crate::barriers`) through [`crate::rec::Rec::list7`]. LarpCity #2416 62cdad99f
-    /// (Artemiy, vanya890) also records `DispatchMesh` and `WriteBufferImmediate` through that
-    /// list7, cast once, instead of a cast each call (2026-12-12, round 8).
+    /// The D3D12 list, which knows whether anything but state was recorded into it
+    /// (`crate::rec`); as `ID3D12GraphicsCommandList7` for its `Barrier` (`crate::barriers`)
+    /// through [`crate::rec::Rec::list7`].
     pub(crate) list: crate::rec::Rec,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
@@ -6590,12 +6468,9 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the last
-    /// uses [`HostList::uses`] noted, by the copy's place: the copy (0
-    /// none) and the states asked. Written under `named`'s lock, the copy
-    /// set to 0 before the states change, so a look without the lock that
-    /// finds the copy before and after the states finds them its own; the
-    /// copy is held in `named` until [`HostList::clear`] empties both
+    /// Written under `named`'s lock, the copy set to 0 before the states change, so a
+    /// look without the lock that finds the copy before and after the states finds them
+    /// its own; the copy is held in `named` until [`HostList::clear`] empties both
     /// (2026-12-10).
     used_lately: [UsedSet; USED_LATELY_SETS],
     /// Upload memory for data the list's draws make (expanded vertices),
@@ -7481,13 +7356,12 @@ mod twin_copy_indices_tests {
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // `hw` is the runtime's data alone ([`dred_hw_on`]): not this (vodka a446760, 2026-12-11).
+    // `hw` is the runtime's data alone ([`dred_hw_on`]): not this.
     *ON.get_or_init(|| !dred_hw_asked() && cmac_core::switch::on("CMAC_D3D12_DRED"))
 }
 
-/// Whether a `CMAC_D3D12_DRED` value is the word `hw` (trimmed, one pair of
-/// double quotes taken off, any case). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) a446760, v0.6.0 wave 8.1 (2026-12-11).
+/// Whether a `CMAC_D3D12_DRED` value is the word `hw` (trimmed, one pair of double quotes
+/// taken off, any case).
 fn dred_hw_word(value: Option<&std::ffi::OsStr>) -> bool {
     value
         .and_then(|v| v.to_str())
@@ -7498,18 +7372,16 @@ fn dred_hw_word(value: Option<&std::ffi::OsStr>) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("hw"))
 }
 
-/// `CMAC_D3D12_DRED=hw` (vodka a446760, 2026-12-11): read once.
+/// `CMAC_D3D12_DRED=hw`: read once.
 fn dred_hw_asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| dred_hw_word(std::env::var_os("CMAC_D3D12_DRED").as_deref()))
 }
 
-/// Whether the runtime keeps device-removed data (breadcrumbs, page faults,
-/// objects' names): with `CMAC_D3D12_DRED` on ([`dred_on`]), or with
-/// `CMAC_D3D12_DRED=hw`, which asks for the runtime's data alone, without
-/// this layer's notes of every command or program ([`HostList::note_op`],
-/// [`HostList::note_program`]) and what they cost. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) a446760, v0.6.0 wave 8.1 (2026-12-11).
+/// Whether the runtime keeps device-removed data (breadcrumbs, page faults, objects'
+/// names): with `CMAC_D3D12_DRED` on ([`dred_on`]), or with `CMAC_D3D12_DRED=hw`, which
+/// asks for the runtime's data alone, without this layer's notes of every command or
+/// program ([`HostList::note_op`], [`HostList::note_program`]) and what they cost.
 pub(crate) fn dred_hw_on() -> bool {
     dred_on() || dred_hw_asked()
 }
@@ -7600,7 +7472,6 @@ pub(crate) fn names_on() -> bool {
         // (and never warned on an unknown word) when `dred_on` or Aftermath
         // already named objects.
         let named = cmac_core::switch::on("CMAC_NAME_OBJECTS");
-        // (`CMAC_D3D12_DRED=hw` names them too: vodka a446760, 2026-12-11.)
         dred_hw_on() || aftermath_wanted() || named
     })
 }
@@ -7684,9 +7555,6 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6050 (vanya890, 7605b3868): a
-// list's scratch grows 256 KiB, then 1 MiB, then 4 MiB chunks, so a list that needs a
-// little more than 256 KiB no longer takes a whole 4 MiB chunk (2026-12-12).
 const SCRATCH_MIDDLE: u64 = 1 << 20;
 
 /// A list can grow through one intermediate chunk before taking full-sized
@@ -7798,9 +7666,8 @@ fn table_words_pack_between_aligned_scratch_views() {
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
 
-/// 2026-12-17. Adapt vodka v0.7.7 host.rs (6a4f304, GPL-3.0-or-later)
-/// for this shared pool. Only already retired scratch can be dropped. Never
-/// change allocations requested for a live list, textures, or card budgets.
+/// 2026-12-17. Only already retired scratch can be dropped. Never change allocations
+/// requested for a live list, textures, or card budgets.
 fn bind_idle_limit(room: Option<u64>) -> u64 {
     match room {
         Some(bytes) if bytes <= 256 << 20 => 32 << 20,
@@ -7809,9 +7676,8 @@ fn bind_idle_limit(room: Option<u64>) -> u64 {
     }
 }
 
-/// `CMAC_BIND_SPARE_TRIM`: idle Bind scratch is trimmed (on; `0` or `off`:
-/// kept up to [`SPARE_MOST`] as before). On by default since vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later), whose `LARP_BIND_SPARE_TRIM` is.
+/// `CMAC_BIND_SPARE_TRIM`: idle Bind scratch is trimmed (on; `0` or `off`: kept up to
+/// [`SPARE_MOST`] as before).
 fn bind_spare_trim() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_BIND_SPARE_TRIM", "idle Bind scratch trim")
@@ -7835,8 +7701,8 @@ fn trial_idle_limit() -> u64 {
     bind_idle_limit(crate::cardmem::last_figures().map(|f| f.target().saturating_sub(f.used)))
 }
 
-/// vodka 0.8.1 (f226c2b): calm, only what stayed cold two windows goes, the
-/// last cold one kept, above the floor; under pressure one window will do.
+/// Another port: calm, only what stayed cold two windows goes, the last cold one kept,
+/// above the floor; under pressure one window will do.
 #[test]
 fn cold_bind_spares_go_after_two_calm_windows_or_one_under_pressure() {
     const MIB: u64 = 1 << 20;
@@ -7958,12 +7824,10 @@ impl<T> Spare<T> {
         Some(thing)
     }
 
-    /// Once a window has passed: the things no list took in it (calm: in it
-    /// and the one before) go from the cold end, the last of them kept, at
-    /// most 16 MiB a window and never under a floor of 16 MiB (8 MiB over
-    /// the budget). Returned for the caller to free outside the lock. From
-    /// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f226c2b and
-    /// 6cf4b1b (two-window cold Bind trim).
+    /// Once a window has passed: the things no list took in it (calm: in it and the one
+    /// before) go from the cold end, the last of them kept, at most 16 MiB a window and
+    /// never under a floor of 16 MiB (8 MiB over the budget). Returned for the caller to
+    /// free outside the lock.
     fn trim_cold(&mut self, frame: u64, level: TrimPressure) -> Vec<(T, u64)> {
         let pressure = level != TrimPressure::Calm;
         let window = if pressure { PRESSURE_WINDOW } else { CALM_WINDOW };
@@ -8086,12 +7950,9 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
 // ---------------------------------------------------------------------------
 // The lists' constants on the card, from one pool.
 //
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 6f7d9d7 and c694c8a
-// (`crates/larp-gpu/src/host.rs`, `CardConstPool`), 2026-12-22: a list's first
-// buffer is small, and every buffer goes back at the list's reset for the next
-// list that needs one. A list had one of 1 MiB of its own for as long as it
-// lived, used or not. Ours keeps the spares with [`Spare`]'s cold trim in place
-// of vodka's two pools, and holds none back beyond its bound.
+// A list had one of 1 MiB of its own for as long as it lived, used or not. Ours keeps the
+// spares with [`Spare`]'s cold trim in place of another port's two pools, and holds none
+// back beyond its bound.
 
 /// A list's first buffer for constants on the card, and every one after it.
 const CARD_CONST_FIRST: u64 = 256 << 10;
@@ -8259,8 +8120,7 @@ pub(crate) fn about_bytes(resource: &ID3D12Resource) -> u64 {
 /// The one copy of [`Host::read_now`] at a time. Where the signal or the wait behind it fails, the
 /// texture and the buffer are kept (and the list not opened again) until the fence says that the
 /// copy has run: let go at once, as before, the card could still have been writing the buffer. A
-/// fence that never comes stops further reads, and nothing piles up behind it. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, 2757e8c (#4841, @harkis123), 2026-12-22.
+/// fence that never comes stops further reads, and nothing piles up behind it.
 struct ReadNow<T> {
     sent: u64,
     pending: Option<(T, T)>,
@@ -8796,10 +8656,7 @@ enum Step {
     Exact(std::sync::Arc<crate::shadow::Shadow>, usize, usize, Ask),
 }
 
-// From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),
-// `crates/larp-gpu/src/host.rs`: `QueueFence`, `HostList::after_signal`,
-// `HostList::mark_work` and `capture_completed`, which the passes of Beer RR
-// (`crate::rrraw`) are built on. 2026-12-22.
+// 2026-12-22.
 /// A successful signal behind a set of host lists on their actual execution queue.
 #[derive(Clone, Copy)]
 pub(crate) struct QueueFence {
@@ -8852,7 +8709,6 @@ struct Deferred {
     /// The objects of `kept`, by interface pointer: each is kept once
     /// however often the list's commands name it.
     kept_ids: FastSet<usize>,
-    // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): first binds of a pipeline (2026-12-12, round 8).
     /// Host pipeline pointers (`ID3D12PipelineState`) bound on this list:
     /// kept separate from `kept_ids` so an earlier [`HostList::keep`] on a
     /// pipeline cannot suppress [`HostList::used_pipeline`] in hang reports.
@@ -8873,9 +8729,8 @@ struct Deferred {
     writes: Vec<(usize, crate::queue::Written, usize)>,
     /// Textures read back (texture to buffer copies), done once the list
     /// has run: the host buffer the list copies the texels into, the title
-    /// memory they go to, the bytes of a row, the rows, the title's row
-    /// pitch.
-    backs: Vec<(ID3D12Resource, usize, [usize; 3])>,
+    /// memory they go to, and how the rows lie in both.
+    backs: Vec<(ID3D12Resource, usize, crate::resource::Landing)>,
     /// For `crate::copyback`: the textures the list moved into a write
     /// state, by resource, with their host copies.
     wrote: FastMap<usize, std::sync::Arc<crate::resource::HostTexture>>,
@@ -8955,8 +8810,6 @@ impl Deferred {
 
     /// The uploads out of the list, and the bytes they take: for
     /// [`crate::releases::release_later`], once no lock of the list's is held.
-    /// (From vodka v0.9.0, 93d865d: a list's own upload buffers are in no pool,
-    /// so its reset is their last reference; GPL-3.0-or-later, 2026-12-22.)
     fn take_uploads(&mut self) -> (Vec<ID3D12Resource>, u64) {
         if self.uploads.is_empty() {
             return (Vec::new(), 0);
@@ -9095,8 +8948,6 @@ impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): a submission's set of objects sent, kept per thread
-// rather than made each submission (2026-12-12, round 8).
 thread_local! {
     /// Per-thread scratch set for deduplicating open buffer-object uses across
     /// the lists of one submission ([`Host::submit`]).
@@ -10424,11 +10275,9 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
     }
 }
 
-// Rev 8, 2026-12-15. Based on vodka v0.7.5 (skuza-oss/vodka, GPL-3.0-or-later),
-// host.rs CardStep, SubmitCopies and blocked_by_steps. CMAC already builds
-// this view of each closed list for the card planner. Keep it only through
-// write-watch rechecking, to avoid reacquiring every list's deferred mutex
-// for each flight check and for both passes over the refreshes.
+// Rev 8, 2026-12-15. CMAC already builds this view of each closed list for the card
+// planner. Keep it only through write-watch rechecking, to avoid reacquiring every list's
+// deferred mutex for each flight check and for both passes over the refreshes.
 #[derive(Clone, Copy)]
 struct CardStep {
     list: usize,
@@ -10524,8 +10373,8 @@ fn extend_refresh(stale: &mut (usize, usize), ask: &mut Option<(usize, usize)>, 
     }
 }
 
-// 2026-12-15: as in vodka v0.7.5, keep the first list index if a repeated
-// fill falls back to the CPU. All occurrences name the same upload bytes.
+// 2026-12-15:, keep the first list index if a repeated fill falls back to the CPU. All
+// occurrences name the same upload bytes.
 fn plan_cpu_fill(plan: &mut FastMap<usize, Planned>, step: &CardStep) {
     let entry = plan.entry(step.at).or_insert(Planned::Wait(step.list, step.from, step.to));
     if let Planned::Fill(.., first, from, to) = *entry {
@@ -10537,8 +10386,7 @@ fn plan_cpu_fill(plan: &mut FastMap<usize, Planned>, step: &CardStep) {
 mod overlap_tests {
     use super::*;
 
-    // Rev 8, 2026-12-15: adapt vodka v0.7.5's repeated-list and Exact
-    // cases (GPL-3.0-or-later). Recheck the same inputs after a plan change.
+    // Recheck the same inputs after a plan change.
     #[test]
     fn repeated_list_preserves_the_first_cpu_wait() {
         let steps = [Step::Fill(80, 12, 8, StepFrom::FillTable)];
@@ -11039,10 +10887,8 @@ fn touches_other(
             .any(|&(owner, a, b)| owner != copy && a < to && b > from)
 }
 
-// Rev 8, 2026-12-15: adapted from vodka v0.7.5 host.rs join_ranges
-// and join_copy_ranges (GPL-3.0-or-later). Compact sorted ranges in
-// place while updating flights or checking group boundaries. Untouched
-// gaps and distinct owners must stay separate for the readback checks.
+// Compact sorted ranges in place while updating flights or checking group boundaries.
+// Untouched gaps and distinct owners must stay separate for the readback checks.
 fn compact_ranges(ranges: &mut Vec<(usize, usize)>) {
     ranges.dedup_by(|next, prev| {
         if next.0 > prev.1 {
@@ -11143,10 +10989,6 @@ fn coalesce_steps_blocked(
 /// (`CMAC_QUEUE_COALESCE`, `crate::queue`): the CPU prepares all of a submission
 /// before the card runs any of it, so what `earlier` writes would not be there
 /// yet where `next` reads it. ([`late_blocked`] sees only what is in the air.)
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
-/// crates/larp-gpu/src/host.rs (773405c, QuantumOracle's #4089), ported
-/// 2026-12-22; the shaders' writes are taken from the steps here.
 pub(crate) fn coalesce_blocked<'a>(
     earlier: impl Iterator<Item = &'a HostList>,
     next: impl Iterator<Item = &'a HostList>,
@@ -11163,9 +11005,10 @@ pub(crate) fn coalesce_blocked<'a>(
             for &(at, _, bytes) in &deferred.writes {
                 ranges.push((at, at.saturating_add(bytes)));
             }
-            for &(_, at, [row, rows, pitch]) in &deferred.backs {
-                if row > 0 && rows > 0 {
-                    ranges.push((at, at.saturating_add((rows - 1).saturating_mul(pitch).saturating_add(row))));
+            for &(_, at, landing) in &deferred.backs {
+                let span = landing.span();
+                if span > 0 {
+                    ranges.push((at, at.saturating_add(span)));
                 }
             }
             for writes in &deferred.readbacks {
@@ -11187,8 +11030,6 @@ pub(crate) fn coalesce_blocked<'a>(
     })
 }
 
-/// From vodka 773405c's `coalesce_steps_blocks_overlapping_reads_and_opaque_run_but_allows_disjoint`
-/// (GPL-3.0-or-later, 2026-12-22).
 #[cfg(test)]
 #[test]
 fn coalesce_is_refused_where_a_later_part_reads_what_an_earlier_one_writes() {
@@ -11241,9 +11082,8 @@ fn late_blocked(runs: &[&HostList], cached: Option<&SubmitCopies>) -> Option<usi
     blocked_by(&written, &by_copy, runs, cached, true)
 }
 
-// Rev 8, 2026-12-15: adapted from vodka v0.7.5 host.rs blocked_by_steps
-// (GPL-3.0-or-later). Only the recorded reads are immutable. Recheck the
-// current plan and flight ranges on every wake and after write-watch changes.
+// Only the recorded reads are immutable. Recheck the current plan and flight ranges on
+// every wake and after write-watch changes.
 fn blocked_by_items(
     written: &[(usize, usize)],
     by_copy: &[(usize, usize, usize)],
@@ -11581,9 +11421,8 @@ pub(crate) fn settle_now(why: usize) {
     if !late() {
         return;
     }
-    // Until the device is made no caller can have submitted flights, so a
-    // CPU fence wait must not start (or wait on) the device's making. From
-    // vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f (2026-12-11).
+    // Until the device is made no caller can have submitted flights, so a CPU fence wait
+    // must not start (or wait on) the device's making.
     let Some(host) = host_if_initialized() else {
         return;
     };
@@ -11621,24 +11460,14 @@ pub(crate) fn set_line_landing(landing: bool) {
 /// microseconds from a flight's landing to the reset of its lists.
 static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-// The relay's and the lander's priority (`CMAC_MMCSS_RELAY`). From vodka
-// (skuza-oss/vodka, GPL-3.0-or-later): the dynamic `avrt.dll` MMCSS "Games"
-// boost of 7bb2154 (v0.3.2, its Boxon/MiniXS #482 pack), made opt-in in
-// a89d025 after MiniXS #501's livelocks on 6-core processors, and settled in
-// f57e5a4 (0.5.1): MMCSS "Games" above 12 logical processors, above normal at
-// 12 or fewer, after dropping both threads to normal showed frame-pacing
-// stutter. Ported 2026-12-10. The same on every card (a processor matter).
-// vodka f66e98a (v0.6.0 wave 7) makes above normal the default on every
-// processor; that default is not taken here (2026-12-11, the existing default
-// stays; `CMAC_MMCSS_RELAY=0` gives it; [`relay_boost_for`] says why).
+// The relay's and the lander's priority (`CMAC_MMCSS_RELAY`). Ported 2026-12-10.
 
 /// `AvSetMmThreadCharacteristicsW`.
 type AvSetMmThreadCharacteristicsW = unsafe extern "system" fn(*const u16, *mut u32) -> *mut std::ffi::c_void;
 /// `AvRevertMmThreadCharacteristics`.
 type AvRevertMmThreadCharacteristics = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
 
-/// The two MMCSS calls of `avrt.dll`, loaded on first use so it is never a
-/// static import (vodka 7bb2154, 2026-12-10).
+/// The two MMCSS calls of `avrt.dll`, loaded on first use so it is never a static import.
 struct Avrt {
     set: AvSetMmThreadCharacteristicsW,
     revert: AvRevertMmThreadCharacteristics,
@@ -11668,8 +11497,7 @@ fn avrt() -> Option<&'static Avrt> {
     .as_ref()
 }
 
-/// A thread's MMCSS registration, taken back when dropped (vodka 7bb2154,
-/// 2026-12-10).
+/// A thread's MMCSS registration, taken back when dropped.
 #[must_use]
 struct MmcssGuard(Option<*mut std::ffi::c_void>);
 
@@ -11693,19 +11521,13 @@ enum RelayBoost {
     Unchanged,
 }
 
-/// `CMAC_MMCSS_RELAY`: `1`/`on` MMCSS, `0`/`off` above normal (vodka's two),
-/// `none` as before (ours, for an A/B); unset or another value, by
-/// `logical` processors: MMCSS above 12, above normal at 12 or fewer.
+/// `CMAC_MMCSS_RELAY`: `1`/`on` MMCSS, `0`/`off` above normal, `none` as before (ours,
+/// for an A/B); unset or another value, by `logical` processors: MMCSS above 12, above
+/// normal at 12 or fewer.
 ///
-/// 2026-12-11 (round 6): vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a,
-/// v0.6.0 wave 7 (credited there to Xmarc / recompdev), makes above normal
-/// the default everywhere: MMCSS "Games" lifts the threads into the
-/// real-time range, where they can starve the title's threads they wait on
-/// (priority inversion, worst on hybrid processors). That default is NOT
-/// taken here: the user's rule keeps an existing default until they say
-/// otherwise, and a tester's 9800X3D (16 logical, not hybrid) had our best
-/// lows of the three engines with MMCSS on. `CMAC_MMCSS_RELAY=0` gives
-/// vodka 0.6.0's behaviour; vodka f57e5a4's rule stays the default.
+/// That default is NOT taken here: the user's rule keeps an existing default until they
+/// say otherwise, and a tester's 9800X3D (16 logical, not hybrid) had our best lows of
+/// the three engines with MMCSS on.
 fn relay_boost_for(value: Option<&str>, logical: usize) -> RelayBoost {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("1" | "on" | "true") => RelayBoost::Mmcss,
@@ -11738,8 +11560,8 @@ pub(crate) fn relay_boost_code() -> u8 {
     }
 }
 
-/// Raises the calling thread (the relay, the lander) as [`relay_boost`]
-/// says, for as long as the guard lives (vodka 7bb2154/f57e5a4, 2026-12-10).
+/// Raises the calling thread (the relay, the lander) as [`relay_boost`] says, for as long
+/// as the guard lives.
 fn boost_relay_thread() -> MmcssGuard {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
     let boost = relay_boost();
@@ -11763,14 +11585,13 @@ fn boost_relay_thread() -> MmcssGuard {
     MmcssGuard(None)
 }
 
-/// `CMAC_MMCSS_RELAY` (vodka f57e5a4's rule; `none` is ours; 2026-12-10).
+/// `CMAC_MMCSS_RELAY`.
 #[cfg(test)]
 mod relay_boost_tests {
     use super::{RelayBoost, relay_boost_for};
 
-    // 2026-12-11: the existing default is kept (vodka f66e98a's above
-    // normal everywhere is `CMAC_MMCSS_RELAY=0`): MMCSS above 12 logical
-    // processors, above normal at 12 or fewer.
+    // 2026-12-11: the existing default is kept: MMCSS above 12 logical processors, above
+    // normal at 12 or fewer.
     #[test]
     fn mmcss_above_12_logical_processors_above_normal_at_12_or_fewer() {
         assert_eq!(relay_boost_for(None, 12), RelayBoost::AboveNormal);
@@ -11803,8 +11624,7 @@ mod relay_boost_tests {
 /// process ends it.
 fn lander() {
     frame_thread();
-    // Above the translating and streaming threads (`CMAC_MMCSS_RELAY`; from
-    // vodka 7bb2154/f57e5a4, 2026-12-10).
+    // Above the translating and streaming threads.
     let _boost = boost_relay_thread();
     loop {
         let landed = {
@@ -11838,7 +11658,6 @@ fn late_helper() {
             line.poke = false;
         }
         let _zone = cmac_tracy::zone!("queues looked at after a landing");
-        // (From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06, 2026-12-12, round 8: no `all` any more.)
         crate::queue::release_held(crate::queue::Releaser::Helper);
     }
 }
@@ -11897,7 +11716,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
         copylane::most_settled();
     }
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
-    // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
+    // The hitch line.
     note_hitch_us(HITCH_GPU_WAIT, us);
 }
 
@@ -11923,8 +11742,7 @@ struct RelayFetch {
 /// [`late_helper`].
 fn relay_worker() {
     frame_thread();
-    // Above the translating and streaming threads (`CMAC_MMCSS_RELAY`; from
-    // vodka 7bb2154/f57e5a4, 2026-12-10).
+    // Above the translating and streaming threads.
     let _boost = boost_relay_thread();
     let Some(host) = host() else {
         return;
@@ -11961,8 +11779,7 @@ fn relay_worker() {
                 if completed.contains(&u64::MAX) {
                     // A lost card's fences read so: nothing lands, or what the card never wrote
                     // would go into title memory. The lists stay held here, and the line is not
-                    // while the runtime is asked and the report written. (vodka v0.9.0 03bb7da,
-                    // 2026-12-22.)
+                    // while the runtime is asked and the report written.
                     line.settling = true;
                     let items = std::mem::take(&mut line.line);
                     drop(line);
@@ -12411,16 +12228,16 @@ fn read_backs(list: &HostList) {
     if !readback_backs.is_empty() {
         crate::copyback::readbacks::land(readback_backs);
     }
-    for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
+    for (buffer, at, landing) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
         // run; the title's destination holds every row (checked when the
         // copy was recorded).
         unsafe {
             if buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
-                let from = data.cast::<u8>().cast_const();
-                for line in 0..*rows {
-                    std::ptr::copy_nonoverlapping(from.add(line * row.next_multiple_of(256)), (*at as *mut u8).add(line * pitch), *row);
+                let ours = data.cast::<u8>().cast_const();
+                for (from, to) in landing.rows() {
+                    std::ptr::copy_nonoverlapping(ours.add(from), (*at as *mut u8).add(to), landing.row);
                 }
                 buffer.Unmap(0, None);
             }
@@ -12580,8 +12397,7 @@ impl Host {
     #[track_caller]
     fn own_pair(&self) -> Option<Prelude> {
         crate::made::at("allocator and list", 0);
-        // SAFETY: plain object creation. Tried again while the host is short of memory (larpcity/larp
-        // #5124, `CMAC_OOM_RETRY`, 2026-12-12).
+        // SAFETY: plain object creation. Tried again while the host is short of memory.
         let made: windows::core::Result<Prelude> = again_on_oom(|| unsafe {
             (|| {
                 let allocator: ID3D12CommandAllocator =
@@ -12646,7 +12462,6 @@ impl Host {
                 fed_names: Default::default(), lent: Default::default(),
                 // (64 places: an array that long has no `Default`, 2026-12-22.)
                 held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
                 used_lately: std::array::from_fn(|_| UsedSet::default()),
                 record: Recording::new(crate::pipeline::hot_flags_cache()),
                 has_away: std::sync::atomic::AtomicBool::new(false),
@@ -13196,9 +13011,8 @@ impl Host {
         // Overlapping runs in one list with global enhanced barriers between them only where
         // `CMAC_COPY_ENHANCED_BARRIER` allows: not on AMD cards unless asked, where each run
         // goes in a list and `ExecuteCommandLists` of its own (the fallback below). AMD's copy
-        // engine (SDMA) hung the device (0x887A0006) on the global barriers. 2026-12-11, from
-        // MiniXS (Androtim/MiniXS, GPL-3.0-or-later) ccf6498 (#567, Androtim), after
-        // larpcity/larp #2593. NVIDIA and Intel: as before.
+        // engine (SDMA) hung the device (0x887A0006) on the global barriers. NVIDIA and Intel:
+        // as before.
         if opt && count > 1 && copy_enhanced_barrier_enabled(self.is_amd()) {
             let Some((lease, list)) = self.copy_list() else {
                 fail(format_args!("no list for the copy queue"));
@@ -13283,9 +13097,8 @@ impl Host {
         }
     }
 
-    /// `copies` into `batch`'s open list (opened if none), sent first if
-    /// they write a byte it writes already, and sent after them where it
-    /// holds [`EARLY_COPY_BYTES`] (vodka 0.8.1, 294efd7).
+    /// `copies` into `batch`'s open list (opened if none), sent first if they write a
+    /// byte it writes already, and sent after them where it holds [`EARLY_COPY_BYTES`].
     fn record_copies(&self, batch: &mut CopyBatch, number: u64, copies: &[CopyRef<'_>]) {
         if copies.is_empty() {
             return;
@@ -13413,16 +13226,13 @@ impl Host {
     /// submission from this one on goes behind them
     /// ([`Host::behind_copies`]).
     ///
-    /// A piece's memory is a chunk of a reserved buffer, mapped on the
-    /// graphics queue (`crate::sparse`): the mappings of every chunk taken
-    /// so far go out first here, which holds those of every copy taken (a
-    /// piece takes its chunks before its bytes are queued), and the copy
-    /// queue goes behind them ([`Host::copies_behind_tiles`]).
-    /// Ahead of submission `number`'s uploads and lists: the clears of
-    /// reused copy slots (`crate::ownedslab`), on the copy queue in a send
-    /// of their own, so an upload into the slot sent after them lands on
-    /// the cleared bytes. From vodka 0.8.1 (skuza-oss/vodka,
-    /// GPL-3.0-or-later), f6426ea (copy slabs' GPU zero-fill).
+    /// A piece's memory is a chunk of a reserved buffer, mapped on the graphics queue
+    /// (`crate::sparse`): the mappings of every chunk taken so far go out first here,
+    /// which holds those of every copy taken (a piece takes its chunks before its bytes
+    /// are queued), and the copy queue goes behind them ([`Host::copies_behind_tiles`]).
+    /// Ahead of submission `number`'s uploads and lists: the clears of reused copy slots
+    /// (`crate::ownedslab`), on the copy queue in a send of their own, so an upload into
+    /// the slot sent after them lands on the cleared bytes.
     fn slab_zeros_send(&self, number: u64) {
         if !crate::ownedslab::zeros_waiting() {
             return;
@@ -13554,7 +13364,6 @@ impl Host {
                 .filter(|(h, _)| h.ready())
                 .map(|(_, texture)| transition(texture, read, D3D12_RESOURCE_STATE_COPY_DEST))
                 .collect();
-            // (`CMAC_TEXTURE_ASYNC_UPLOAD`, from vodka v0.9.0 74d9a04, 2026-12-22.)
             let private = ahead::private_batch(
                 ahead::async_textures(),
                 to_copy.is_empty() && seen.len() == textures.len(),
@@ -13613,12 +13422,7 @@ impl Host {
         retire_unique_upload_buffers(
             drained.uploads.into_iter().filter_map(|upload| upload.buffer()),
         );
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #939
-        // and MiniXS #469/#471: with the placed views' padding normalized, a view of
-        // a texture placed where one of the same shape was has that view's record,
-        // so a mirror takes the slot for unchanged and keeps the old texture's copy,
-        // which the old texture's release then makes null (black squares). The
-        // drain's slots are made again whatever their record (`CMAC_DRAIN_REMAKE`,
+        // The drain's slots are made again whatever their record (`CMAC_DRAIN_REMAKE`,
         // default on; `0` mirrors them as before) (2026-12-10).
         let remake = crate::descriptor::drain_remake();
         for handle in drained.mirrors {
@@ -13628,8 +13432,6 @@ impl Host {
                 crate::descriptor::mirror_now(handle);
             }
         }
-        // (`CMAC_FILLED_LEVELS`, vodka 840466e: the slots whose texture's first
-        // level with bytes changed are made again after its copy, 2026-12-10.)
         for handle in drained.remakes {
             crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
@@ -13669,9 +13471,6 @@ impl Host {
             state: D3D12_RESOURCE_STATES,
         }
         // (A texture the host had no memory for has no copy and no state.)
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882, after
-        // larpcity/larp #4404: found by the `Hosted`'s address in a map in
-        // place of a scan of every texture seen (2026-12-10).
         fn find(seen: &mut Vec<Seen>, seen_at: &mut FastMap<usize, usize>, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
             let key = std::sync::Arc::as_ptr(hosted) as usize;
             if let Some(&i) = seen_at.get(&key) {
@@ -13693,16 +13492,10 @@ impl Host {
         let mut seen_at: FastMap<usize, usize> = FastMap::default();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
-        // The GPU detiles' scratch outputs with their arenas' holds
-        // (`CMAC_GPU_DETILE`; vodka 682ed12, GPL-3.0-or-later, 2026-12-11).
+        // The GPU detiles' scratch outputs with their arenas' holds.
         let mut gpu_holds = Vec::new();
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882: each op's
-        // textures found once, in the queued order, before any recording
-        // (an op with a texture that has no copy is left out, as before)
-        // (2026-12-10).
         enum Resolved {
             Upload { op: usize, into: usize },
-            // (A piece detiled on the card: vodka 682ed12, 2026-12-11.)
             GpuUpload { op: usize, into: usize },
             Copy { op: usize, from: usize, into: usize },
         }
@@ -13726,9 +13519,8 @@ impl Host {
                         tally::left_out("an upload");
                     }
                 }
-                // Its tiled bytes' upload memory is held as an upload's
-                // buffer is, its scratch output with its arena below (vodka
-                // 682ed12, 2026-12-11).
+                // Its tiled bytes' upload memory is held as an upload's buffer is, its
+                // scratch output with its arena below.
                 Op::GpuUpload { into, prepared, .. } => {
                     buffers.push(prepared.raw.clone());
                     gpu_holds.push((prepared.output.clone(), prepared.scratch_hold()));
@@ -13760,7 +13552,6 @@ impl Host {
                 }
             }
         }
-        // (`CMAC_TEXTURE_ASYNC_UPLOAD`, from vodka v0.9.0 74d9a04, 2026-12-22.)
         let private = ahead::private_batch(
             ahead::async_textures(),
             complete && !resolved.is_empty() && resolved.len() + shows.len() == ops.len(),
@@ -13786,15 +13577,10 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 let mut barriers = Vec::new();
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882: ops
-                // in a row whose textures each want one copy state are a
-                // wave: the wave's barriers go in one call, then its copies
-                // in the queued order. A texture wanted in another state
-                // than the wave has it ends the wave first, so every copy
-                // still runs behind the barriers of the ops before it. A
-                // copy within one texture is a wave of its own, its texture
-                // moved as before (`CMAC_MIPS_WAVES`; off: every op a wave)
-                // (2026-12-10).
+                // A texture wanted in another state than the wave has it ends the wave
+                // first, so every copy still runs behind the barriers of the ops before
+                // it. A copy within one texture is a wave of its own, its texture moved
+                // as before (`CMAC_MIPS_WAVES`; off: every op a wave) (2026-12-10).
                 let mut wave_state: Vec<Option<D3D12_RESOURCE_STATES>> = vec![None; seen.len()];
                 let mut wave_touched: Vec<usize> = Vec::new();
                 let mut wave_ops: Vec<&Resolved> = Vec::new();
@@ -13835,11 +13621,9 @@ impl Host {
                                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            // The compute pass detiles into the scratch
-                            // output, which is copied into the texture and
-                            // left in the common state for its arena's next
-                            // piece (vodka 682ed12, GPL-3.0-or-later, after
-                            // LarpCity's #5479; 2026-12-11).
+                            // The compute pass detiles into the scratch output, which is
+                            // copied into the texture and left in the common state for
+                            // its arena's next piece.
                             Resolved::GpuUpload { op, into: i } => {
                                 let Op::GpuUpload { prepared, subresource, .. } = &ops[op] else { continue };
                                 // Rev 7, 2026-12-15: disjoint writes share
@@ -13913,8 +13697,6 @@ impl Host {
                 };
                 for r in &resolved {
                     match *r {
-                        // (A piece detiled on the card wants its texture as
-                        // an upload does: vodka 682ed12, 2026-12-11.)
                         Resolved::Upload { into, .. } | Resolved::GpuUpload { into, .. } => {
                             if !fits(&wave_state, into, D3D12_RESOURCE_STATE_COPY_DEST) {
                                 flush(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
@@ -13998,12 +13780,10 @@ impl Host {
         crate::amd_speed::mips::list_sent(number, w0_list, &ops, resolved.len());
         // Until this submission has finished (it is counted started).
         retire_unique_upload_buffers(buffers);
-        // The GPU detiles' scratch outputs, each arena once: the hold beside
-        // each buffer keeps its arena alive until this submission has
-        // finished, as the upload buffers above (vodka 682ed12 and 88d765f,
-        // GPL-3.0-or-later; 2026-12-11).
-        // 2026-12-15: each streaming range has its own owner. Even if two
-        // ranges share a resource, neither may be recycled before this fence.
+        // The GPU detiles' scratch outputs, each arena once: the hold beside each buffer
+        // keeps its arena alive until this submission has finished, as the upload buffers
+        // above. 2026-12-15: each streaming range has its own owner. Even if two ranges
+        // share a resource, neither may be recycled before this fence.
         // p15-a3: each piece's range retired with this submission whenever the ranges order is on.
         if crate::rev5::stream() || crate::detile_gpu::grouping_alone() {
             if !gpu_holds.is_empty() {
@@ -14090,11 +13870,10 @@ impl Host {
                     crate::cardzones::layer_mark(&list, crate::amd_speed::texture_upload::OBJECT_BACK_ROW);
                 }
                 crate::barriers::record_textures(&list, &back);
-                // 2026-12-22, from vodka v0.9.0 (`Host::object_send`, 74d9a04). A
-                // subresource in a layout that holds a copy's write has no barrier
-                // above. In a call of its own the end of the call made the copies
-                // seen; held for the submission's call, the title's lists behind it
-                // may read the texture before they have landed.
+                // A subresource in a layout that holds a copy's write has no barrier
+                // above. In a call of its own the end of the call made the copies seen;
+                // held for the submission's call, the title's lists behind it may read
+                // the texture before they have landed.
                 let held = crate::foldsends::holding();
                 if held {
                     crate::barriers::scoped::upload_wait(&list, uploads.iter().flat_map(|u| u.copies.iter().map(move |&(sub, _)| (&*u.host, sub))));
@@ -14125,24 +13904,21 @@ impl Host {
         }
     }
 
-    /// A list of the layer's own for the graphics queue ahead of a
-    /// submission's lists: held for the submission's own call while this
-    /// thread prepares one with `CMAC_FOLD_SENDS` (`crate::foldsends`), else
-    /// sent now. (From wizardslop ca05808, ported 2026-12-10.)
+    /// A list of the layer's own for the graphics queue ahead of a submission's lists:
+    /// held for the submission's own call while this thread prepares one with
+    /// `CMAC_FOLD_SENDS` (`crate::foldsends`), else sent now.
     fn send_ahead(&self, list: ID3D12CommandList) {
         if let Some(list) = crate::foldsends::hold(list) {
-            // SAFETY: a closed list and our queue. Under the graphics queue's
-            // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            // SAFETY: a closed list and our queue. Under the graphics queue's lock.
             crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&[Some(list)]) });
         }
     }
 
 
-    /// Before other work this thread sends the graphics queue: the lists
-    /// held for a submission's call (`crate::foldsends`) go first, in a call
-    /// of their own; `why` (`crate::foldsends::n`) counts it. (From
-    /// wizardslop ca05808, ported 2026-12-10.)
+    /// Before other work this thread sends the graphics queue: the lists held for a
+    /// submission's call (`crate::foldsends`) go first, in a call of their own; `why`
+    /// (`crate::foldsends::n`) counts it.
     fn send_held(&self, why: usize) {
         self.send_held_lists(crate::foldsends::flush(why));
     }
@@ -14156,9 +13932,7 @@ impl Host {
         self.send_held_lists(lists);
     }
 
-    /// Held lists sent to the graphics queue in one call of their own. (From
-    /// wizardslop ca05808, ported 2026-12-10; the mip handles told sent
-    /// after it, `crate::foldsends::held_sent`, are ours.)
+    /// Held lists sent to the graphics queue in one call of their own.
     fn send_held_lists(&self, lists: Vec<ID3D12CommandList>) {
         if lists.is_empty() {
             return;
@@ -14171,8 +13945,7 @@ impl Host {
             order
         });
         crate::submitzones::host(|| {
-            // SAFETY: closed lists and our queue. Under the graphics queue's
-            // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            // SAFETY: closed lists and our queue. Under the graphics queue's lock.
             crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&lists) });
         });
@@ -14185,12 +13958,10 @@ impl Host {
         self.card_mark(queue, ClockMark::Host(fence));
     }
 
-    /// Lists sent to host queue `queue` are covered by `mark`, a signal
-    /// already on the queue: the clock watches it, and that queue's idle
-    /// stretch, if one was under way, ends here, with the card's if the
-    /// other queue was idle too ([`CARD_CLOCK_US`]). No signal of the
-    /// clock's own. (From vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-    /// 294efd7 "CardClock (G2)".)
+    /// Lists sent to host queue `queue` are covered by `mark`, a signal already on the
+    /// queue: the clock watches it, and that queue's idle stretch, if one was under way,
+    /// ends here, with the card's if the other queue was idle too ([`CARD_CLOCK_US`]). No
+    /// signal of the clock's own.
     fn card_mark(&self, queue: usize, mark: ClockMark) {
         let Some(clock) = self.card_clock() else {
             return;
@@ -14418,9 +14189,8 @@ impl Host {
         for (shadow, _) in &declared {
             if shadow.card_make_before(|size| {
                 // Placed in a 4 MiB heap of small card buffers where it is small enough and there
-                // is room, committed as before where not (`crate::card_pool`, `CMAC_CARD_POOL`;
-                // LARP More Better v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22). A placed buffer
-                // is not zeroed: one made now is filled whole before the lists run (`whole`).
+                // is room, committed as before where not. A placed buffer is not zeroed: one made
+                // now is filled whole before the lists run (`whole`).
                 let bytes = crate::shadow::card_hash_bytes(size);
                 let before = crate::card_pool::buffer(&self.device, Pool::Copies, bytes).or_else(|| self.uav_buffer(Pool::Copies, bytes))?;
                 name(&before, || "title buffer on the card, hashes of its pieces".into());
@@ -14916,11 +14686,9 @@ impl Host {
                 Ok((list.cast::<ID3D12CommandList>()?, texture.clone(), buffer))
             };
             o.copy.run(|| fence.GetCompletedValue(), record, |cmd, sent| {
-                // What this thread holds for its submission first (`crate::foldsends`;
-                // from wizardslop ca05808, ported 2026-12-10).
+                // What this thread holds for its submission first.
                 self.send_held(crate::foldsends::n::FLUSH_OWN);
-                // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
-                // taken 2026-12-10; `send_held` takes it itself, before).
+                // Under the graphics queue's lock.
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
                     crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&[Some(cmd)]);
@@ -15081,11 +14849,9 @@ impl Host {
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
                     crate::queues::WHY_SEND,
                 );
-                // What this thread holds for its submission first (`crate::foldsends`;
-                // from wizardslop ca05808, ported 2026-12-10).
+                // What this thread holds for its submission first.
                 self.send_held_under(crate::foldsends::n::FLUSH_FETCH, &mut order);
-                // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
-                // taken 2026-12-10; `send_held_under` takes it itself, before).
+                // Under the graphics queue's lock.
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
                     crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&lists);
@@ -15541,11 +15307,9 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    // What this thread holds for its submission first (`crate::foldsends`;
-                    // from wizardslop ca05808, ported 2026-12-10).
+                    // What this thread holds for its submission first.
                     self.send_held(crate::foldsends::n::FLUSH_FETCH);
-                    // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
-                    // taken 2026-12-10).
+                    // Under the graphics queue's lock.
                     let cmd: ID3D12CommandList = list.cast()?;
                     crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
@@ -15746,7 +15510,6 @@ impl Host {
     fn execute_scoped(&self, queue: usize, lists: &[Option<ID3D12CommandList>], scopes: &scopes::Scopes, base: usize) {
         // 2026-12-15: count real lists per queue before the execution scopes split them.
         crate::rev4::queued(queue, lists.len());
-        // `CMAC_SUBMIT_SCOPES=0`: one call, as before LarpCity #3330 (ours, 2026-12-11).
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
@@ -15831,16 +15594,11 @@ impl Host {
         ends: &[usize],
         scopes: &scopes::Scopes,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
-        // A group no list is left in (its lists were left out of the
-        // submission: a title list of state and a value write alone) is not
-        // sent as a call of no lists, and it takes the signal behind the
-        // group before it, which is reached at the same moment: nothing ran
-        // in between (`CMAC_REUSE_MARKS`, on unless `0`). From vodka
-        // (skuza-oss/vodka, GPL-3.0-or-later) 7a943dd, `plan_group_actions`;
-        // ported 2026-12-10. Under the graphics queue's lock as before.
-        // (2026-12-11, round 5 upstream sync: each group's lists go through
-        // LarpCity #3330's `execute_scoped`, cut at the submission's scope ends,
-        // with the group's start as the scopes' base.)
+        // A group no list is left in (its lists were left out of the submission: a title
+        // list of state and a value write alone) is not sent as a call of no lists, and
+        // it takes the signal behind the group before it, which is reached at the same
+        // moment: nothing ran in between (`CMAC_REUSE_MARKS`, on unless `0`). Under the
+        // graphics queue's lock as before.
         if crate::perf_flags::reuse_marks() {
             let mut marks = Vec::with_capacity(ends.len());
             let mut start = 0;
@@ -15885,11 +15643,6 @@ impl Host {
     /// (`Host::card_before`) goes to the queue in an `ExecuteCommandLists`
     /// call of its own: on an AMD card, or with `CMAC_COMPARE_OWN_CALL=1` on
     /// any card; `0` keeps it in the lists' call. Read once.
-    ///
-    /// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 2d92bfd, by
-    /// larp-amd-fix, there from MrEikka/jaxe v2026.12.06.14 (GPL-3.0), where
-    /// it is on every card with no switch; the switch and the AMD-only default
-    /// are ours, so another card sends as before (2026-12-10).
     fn compare_own_call(&self) -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
@@ -15922,7 +15675,6 @@ impl Host {
     /// so far ([`Host::order`]). `None` if there are none.
     fn flights<R>(&self, of: usize, floor: u64, f: impl FnOnce(&[(u64, Option<&Touch>)], u64) -> R) -> Option<R> {
         let latest = self.signalled[of].load(Ordering::Acquire);
-        // (Before the lock and the fence's query: Darner 153c8863, 2026-12-25.)
         if latest <= floor {
             return None;
         }
@@ -15979,10 +15731,8 @@ impl Host {
         if !self.sends_made.swap(false, Ordering::Relaxed) || !late {
             return;
         }
-        // Sends held for the submission's own call (`crate::foldsends`):
-        // the value is the one behind the group of its lists that holds
-        // them, given at its send. (From wizardslop ca05808, ported
-        // 2026-12-10.)
+        // Sends held for the submission's own call (`crate::foldsends`): the value is the
+        // one behind the group of its lists that holds them, given at its send.
         if crate::foldsends::owe_signal() {
             return;
         }
@@ -16012,11 +15762,9 @@ impl Host {
             || self.graphics_send(crate::queues::SEND_TILES, |_| false),
             || self.sends_made.store(true, Ordering::Relaxed),
             || {
-                // Ahead of the mappings, as they were made (`crate::foldsends`;
-                // from wizardslop ca05808, ported 2026-12-10).
+                // Ahead of the mappings, as they were made.
                 self.send_held(crate::foldsends::n::FLUSH_TILES);
-                // Under the graphics queue's lock (upstream LarpCity #5673,
-                // 278c8452, taken 2026-12-10).
+                // Under the graphics queue's lock.
                 crate::submitzones::host(|| self.with_queue(crate::queues::GRAPHICS, send))
             },
         );
@@ -16038,11 +15786,9 @@ impl Host {
         send();
     }
 
-    /// The graphics queue goes behind every copy sent to the copy queue so
-    /// far, before tile mappings of the pieces' buffers, which the copy queue
-    /// writes (`crate::sparse::send`, under the submission lock). From
-    /// larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by
-    /// larp-amd-fix (2026-12-10; `CMAC_TILES_AFTER_COPIES`).
+    /// The graphics queue goes behind every copy sent to the copy queue so far, before
+    /// tile mappings of the pieces' buffers, which the copy queue writes
+    /// (`crate::sparse::send`, under the submission lock).
     pub(crate) fn tiles_behind_copies(&self) {
         self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Tiles);
     }
@@ -16236,18 +15982,14 @@ impl Host {
         let _releases = crate::releases::ReleaseScope::enter();
         let n_lists = order.len();
         drop(self.execute_late_group(lists, order, queue, after, None));
-        // Upstream LarpCity's 2x frame generation pacing (#5629, rc.4 line), with
-        // the submission lock let go above (merged 2026-12-10).
         if queue == crate::queues::GRAPHICS {
             crate::dlssfg::graphics_submitted(self, n_lists);
         }
     }
 
-    /// [`Host::execute_late`] for one group of a title submission sent in
-    /// groups ([`sendprep`]): `submitted`, the submission lock if the caller
-    /// holds it, is used and handed back, so no other submission goes
-    /// between the groups. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-    /// 64253c8, GIMZZY's send-as-prepared, ported 2026-12-10.
+    /// [`Host::execute_late`] for one group of a title submission sent in groups
+    /// ([`sendprep`]): `submitted`, the submission lock if the caller holds it, is used
+    /// and handed back, so no other submission goes between the groups.
     fn execute_late_group<'a>(
         &'a self,
         lists: Vec<crate::list::Detached>,
@@ -16428,14 +16170,13 @@ impl Host {
         } else {
             LINE_MOVED.notify_one();
         }
-        // (The lists of landed flights are reset by the lander, which each
-        // landing wakes: not here, on the thread the frame waits for, nor
-        // on the relay, whose landings every settle waits for.)
-        // The lock back to the caller, which lets it go or sends the next
-        // group under it (`sendprep`; vodka 64253c8, 2026-12-10). Upstream's
-        // frame generation hook (`crate::dlssfg::graphics_submitted`, which
-        // must run with no lock held) is called by the callers once the lock
-        // is let go: `execute_late` and `sendprep` (merged 2026-12-10).
+        // (The lists of landed flights are reset by the lander, which each landing wakes:
+        // not here, on the thread the frame waits for, nor on the relay, whose landings
+        // every settle waits for.) The lock back to the caller, which lets it go or sends
+        // the next group under it. Upstream's frame generation hook
+        // (`crate::dlssfg::graphics_submitted`, which must run with no lock held) is
+        // called by the callers once the lock is let go: `execute_late` and `sendprep`
+        // (merged 2026-12-10).
         Some(submitted)
     }
 
@@ -16458,9 +16199,8 @@ impl Host {
     /// frame-generation pacer thread cannot race `IDXGISwapChain::Present`
     /// against concurrent `ExecuteCommandLists`/`Signal` on `queues[GRAPHICS]`.
     pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
-        // Interval 0 with the tearing flag, or `CMAC_VSYNC`'s interval 1
-        // ([`present_params`]; from vodka 9ce1d88, ported 2026-12-10).
-        // (Frame generation's present, `crate::dlssfg`: the only caller.)
+        // Interval 0 with the tearing flag, or `CMAC_VSYNC`'s interval 1. (Frame
+        // generation's present, `crate::dlssfg`: the only caller.)
         self.present_locked(swap_chain, present_params(tearing), PRESENT_FRAME_GEN)
     }
 
@@ -16484,12 +16224,10 @@ impl Host {
         hr
     }
 
-    /// [`Host::present_swap_chain`] for a swap chain made on a queue of its
-    /// own (`crate::present_queue`): the call has nothing to do with the
-    /// graphics queue, so it is not made under that queue's lock; the caller
-    /// holds the present queue's turn (`PresentQueue::present`), which is
-    /// what keeps two presents apart there. (LARP More Better v0.8.1, 82a3657,
-    /// GPL-3.0-or-later; 2026-12-22.)
+    /// [`Host::present_swap_chain`] for a swap chain made on a queue of its own
+    /// (`crate::present_queue`): the call has nothing to do with the graphics queue, so
+    /// it is not made under that queue's lock; the caller holds the present queue's turn
+    /// (`PresentQueue::present`), which is what keeps two presents apart there.
     pub(crate) fn present_on_its_queue(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
         let (sync_interval, flags) = present_params(tearing);
         let asked = std::time::Instant::now();
@@ -16500,38 +16238,32 @@ impl Host {
         hr
     }
 
-    /// The graphics queue waits for `value` of `fence` before it runs what
-    /// is sent to it from here on: before a list of frame generation's that
-    /// writes pictures a list on the present queue still reads
-    /// (`crate::present_queue::wait_before`). `value` is one whose signal
-    /// was sent. Under the graphics queue's lock, as every call on it.
-    /// (LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; 2026-12-22.)
+    /// The graphics queue waits for `value` of `fence` before it runs what is sent to it
+    /// from here on: before a list of frame generation's that writes pictures a list on
+    /// the present queue still reads (`crate::present_queue::wait_before`). `value` is
+    /// one whose signal was sent. Under the graphics queue's lock, as every call on it.
     pub(crate) fn graphics_waits_for(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: our queue and the caller's live fence.
         self.with_queue(crate::queues::GRAPHICS, |queue| unsafe { queue.Wait(fence, value) })
     }
 
-    /// The adapter this device runs on, never the title's emulated one
-    /// (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+    /// The adapter this device runs on, never the title's emulated one.
     pub(crate) fn nr_adapter(&self) -> Option<windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1> {
         // SAFETY: a live DXGI adapter.
         unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
     }
 
-    /// The graphics queue's timestamp frequency in Hz (`crate::dlss::nr`'s
-    /// timing; vodka 0.7.7).
+    /// The graphics queue's timestamp frequency in Hz.
     pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
         // SAFETY: the live graphics queue.
         unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 
-    /// [`Host::run_own`] for a list of the layer's that reads the picture
-    /// the title presents and what its lists made for it (on either host
-    /// queue), and writes only private textures (`crate::dlss::nr`): the
-    /// graphics queue goes behind every compute flight in the air first, and
-    /// the send is marked so later compute submissions go behind it. Under
-    /// the submission lock, as the layer's other sends are (vodka 0.7.7,
-    /// 2026-12-19).
+    /// [`Host::run_own`] for a list of the layer's that reads the picture the title
+    /// presents and what its lists made for it (on either host queue), and writes only
+    /// private textures (`crate::dlss::nr`): the graphics queue goes behind every compute
+    /// flight in the air first, and the send is marked so later compute submissions go
+    /// behind it. Under the submission lock, as the layer's other sends are.
     pub(crate) fn run_own_over_picture(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
         let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -16541,12 +16273,10 @@ impl Host {
     }
 
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
-        // SAFETY: a closed list, our queue and the caller's fence.
-        // What this thread holds for its submission first (`crate::foldsends`;
-        // from wizardslop ca05808, ported 2026-12-10).
+        // SAFETY: a closed list, our queue and the caller's fence. What this thread holds
+        // for its submission first.
         self.send_held(crate::foldsends::n::FLUSH_OWN);
-        // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
-        // taken 2026-12-10; `send_held` takes it itself, before).
+        // Under the graphics queue's lock.
         self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
             queue.ExecuteCommandLists(&[Some(list.cast()?)]);
             queue.Signal(fence, value)
@@ -16696,8 +16426,6 @@ impl Host {
         relay_wait(why, |line| line.line.is_empty() && !line.settling);
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): the heaps of a replaced alias pool
-    // layout leave the card after an in-game upscaler change (CMAC_POOL_LET_GO, 2026-12-12, round 8).
     /// Has the heaps of the alias pool's layouts the title replaced let go
     /// (`crate::poolheap` `replaced_due`): the view slots that still show a
     /// resource placed there are made again from their records. The flights
@@ -16736,12 +16464,10 @@ impl Host {
         own: bool,
         queue: usize,
         after: [u64; 2],
-        // The submission lock, when a caller sending a title submission in
-        // groups holds it (`sendprep`; from vodka 64253c8, 2026-12-10).
+        // The submission lock, when a caller sending a title submission in groups holds
+        // it.
         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
-        // (`CMAC_SEND_AS_PREPARED`'s timing hooks here and below: vodka
-        // 64253c8, 2026-12-10.)
         sendprep::begin();
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
@@ -16764,16 +16490,12 @@ impl Host {
         crate::copystat::submission_begins();
         // Diagnostics: the phases of the submission (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
-        // One submission at a time from preparation to copy-back: snapshots
-        // and the ranges shaders write are per host copy, not per submission.
-        // (Or the caller's, held across a title submission's groups:
-        // `sendprep`, vodka 64253c8, 2026-12-10.)
+        // One submission at a time from preparation to copy-back: snapshots and the
+        // ranges shaders write are per host copy, not per submission.
         let mut submitted = submitted.unwrap_or_else(|| self.submitted.lock().unwrap_or_else(|e| e.into_inner()));
-        // (In every build since vodka 360e65a's hitch line; 2026-12-11.)
         let locked = std::time::Instant::now();
         // Under the submission lock, before this flight is planned: copies that fell back to
-        // the PC's memory move to the card where it has room again (`CMAC_PLACE_MOVE`, off by
-        // default; vodka 64253c8, GIMZZY's placeline, 2026-12-10).
+        // the PC's memory move to the card where it has room again.
         crate::cardmem::placeline::mover();
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
@@ -16809,8 +16531,6 @@ impl Host {
             }
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
-        // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): a replaced alias pool's slots
-        // looked at, at the cost of three loads while there is none (2026-12-12, round 8).
         // (By the clock as this submission's `sweep` moved it.)
         self.let_replaced_pools_go(&mut submitted, COARSE_MS.load(Ordering::Relaxed));
         let behind = late && flying();
@@ -16847,9 +16567,8 @@ impl Host {
         if setup && queue == crate::queues::GRAPHICS {
             self.order(crate::queues::GRAPHICS, submitted[crate::queues::COMPUTE], crate::queues::WHY_SETUP);
         }
-        // `CMAC_FOLD_SENDS`: the layer's sends ahead of a graphics queue
-        // submission go as the first lists of its own call
-        // (`crate::foldsends`; from wizardslop ca05808, ported 2026-12-10).
+        // `CMAC_FOLD_SENDS`: the layer's sends ahead of a graphics queue submission go as
+        // the first lists of its own call.
         let folding = late && queue == crate::queues::GRAPHICS && crate::foldsends::on();
         if folding {
             let (left, owed) = crate::foldsends::open();
@@ -16882,7 +16601,7 @@ impl Host {
         // (For the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace: the copies of
         // title memory counted before this submission's. 2026-12-18.)
         let copied_before = timing16.on().then(|| (PREPARING[0].load(Ordering::Relaxed), PREPARING[1].load(Ordering::Relaxed)));
-        // The hitch line's time from the lock to here (vodka 360e65a, 2026-12-11).
+        // The hitch line's time from the lock to here.
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
@@ -17133,12 +16852,9 @@ impl Host {
                 thin.end();
             }
         }
-        // Copies of the textures the title reads by raw address
-        // (`crate::copyback`), behind the lists that wrote them; every
-        // host texture's layouts are as the lists leave them.
-        // (Tidied for the code checker, 2026-12-07: same behaviour. 2026-12-11, round 5 upstream
-        // sync: LarpCity #3330 (3bd694ac) puts the copyback list in its own execution scope where
-        // a texture it reads ended the one before.)
+        // Copies of the textures the title reads by raw address (`crate::copyback`), behind the
+        // lists that wrote them; every host texture's layouts are as the lists leave them.
+        // (Tidied for the code checker, 2026-12-07: same behaviour.
         if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
             scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
         }
@@ -17295,14 +17011,13 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(runs, &back, flown);
-        // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 2d92bfd, by larp-amd-fix, there
-        // from MrEikka/jaxe v2026.12.06.14 (GPL-3.0); 2026-12-10. On an AMD card the compare
-        // list goes in an ExecuteCommandLists call of its own (`Host::compare_own_call`,
-        // `CMAC_COMPARE_OWN_CALL`): it reads a card copy's buffer as a root SRV with no barrier,
-        // and a buffer that an earlier list of the same call wrote (promoted to a write state,
-        // which lasts to the end of the call) is then in a state that read cannot take (debug
-        // layer id 538). RDNA 2 lost the device at it right after entering the world (an
-        // RX 6750 XT in jaxe). In a call of its own the buffer starts in the common state again.
+        // On an AMD card the compare list goes in an ExecuteCommandLists call of its own
+        // (`Host::compare_own_call`, `CMAC_COMPARE_OWN_CALL`): it reads a card copy's buffer as
+        // a root SRV with no barrier, and a buffer that an earlier list of the same call wrote
+        // (promoted to a write state, which lasts to the end of the call) is then in a state
+        // that read cannot take (debug layer id 538). RDNA 2 lost the device at it right after
+        // entering the world (an RX 6750 XT in jaxe). In a call of its own the buffer starts in
+        // the common state again.
         let mut check_at = None;
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             if self.compare_own_call() && !lists.is_empty() {
@@ -17370,11 +17085,9 @@ impl Host {
         };
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
-            // The sends held for this submission (`crate::foldsends`) are
-            // its first lists, in its first group. (From wizardslop
-            // ca05808, ported 2026-12-10.)
-            // (2026-12-22, `CMAC_ASYNC_PRELUDE_SPLIT`: they end a group of their own while the title
-            // uses its compute queues, `preludesplit`.)
+            // The sends held for this submission (`crate::foldsends`) are its first lists, in its
+            // first group. (2026-12-22, `CMAC_ASYNC_PRELUDE_SPLIT`: they end a group of their own
+            // while the title uses its compute queues, `preludesplit`.)
             let mut sends_apart = false;
             let owed = folding && {
                 let (held, owed) = crate::foldsends::close();
@@ -17384,7 +17097,7 @@ impl Host {
                     for end in ends.iter_mut() {
                         *end += k;
                     }
-                    // The scope cuts move with the lists (LarpCity #3330's scopes, 2026-12-11).
+                    // The scope cuts move with the lists.
                     scopes.shift(k);
                     sends_apart = preludesplit::cut(&mut ends, k, lists.len(), owed);
                 }
@@ -17427,10 +17140,6 @@ impl Host {
             for work in signalled_work {
                 work(QueueFence { queue, value: fence });
             }
-            // (`crate::foldsends`: the owed signal behind the sends is the
-            // value behind the first group, from wizardslop ca05808; the mip
-            // handles whose uploads went in it are told sent, ours; ported
-            // 2026-12-10.)
             if owed {
                 let behind = marks.first().copied().unwrap_or(fence);
                 self.sends_at.store(behind, Ordering::Release);
@@ -17461,15 +17170,15 @@ impl Host {
                 // Each write counts from the signal behind its list's group.
                 let mark = marks.get(group).copied().unwrap_or(fence);
                 let deferred = list.deferred();
-                // 2026-12-15: MiniXS 4265fff, GPL-3.0-or-later. Reserve actual
-                // writes and readbacks on demand, avoiding empty-list allocations.
+                // Reserve actual writes and readbacks on demand, avoiding empty-list
+                // allocations.
                 if crate::rev5::packets() {
                     writes.reserve(deferred.writes.len());
                     backs.reserve(deferred.backs.len());
                 }
-                for &(_, at, [row, rows, pitch]) in &deferred.backs {
-                    if row > 0 && rows > 0 {
-                        let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+                for &(_, at, landing) in &deferred.backs {
+                    let span = landing.span();
+                    if span > 0 {
                         backs.push((at, at.saturating_add(span)));
                     }
                 }
@@ -17477,7 +17186,6 @@ impl Host {
                     writes.push((at, what, bytes, mark));
                 }
             }
-            // (And the hitch line's: vodka 360e65a, 2026-12-11.)
             let prep_us = (prepared - started).saturating_sub(settled).as_micros() as u64;
             SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
             note_hitch_us(HITCH_PREP, prep_us);
@@ -17513,8 +17221,7 @@ impl Host {
                 .map(|(&a, &b)| &lists[a..b])
                 .collect()
         } else {
-            // The compare list in a call of its own (`check_at` above; larp-amd 2d92bfd,
-            // 2026-12-10).
+            // The compare list in a call of its own.
             call_groups(&lists, check_at)
         };
         #[cfg(not(feature = "diagnostics"))]
@@ -17549,14 +17256,12 @@ impl Host {
                 match waited {
                     Ok(()) => {
                         working(false);
-                        // `CMAC_CARD_WAIT=report` or `watchdog` (off unless
-                        // set): this wait too is said when long, and under
-                        // the watchdog a removed device or a card that does
-                        // not answer ends the run with the reason; after 5 s
-                        // a diagnostics build lists what the submission
-                        // holds, as below. From vodka (skuza-oss/vodka,
-                        // GPL-3.0-or-later) b766927, ported 2026-12-10. With
-                        // the switch off the wait below is as it was.
+                        // `CMAC_CARD_WAIT=report` or `watchdog` (off unless set): this
+                        // wait too is said when long, and under the watchdog a removed
+                        // device or a card that does not answer ends the run with the
+                        // reason; after 5 s a diagnostics build lists what the submission
+                        // holds, as below. With the switch off the wait below is as it
+                        // was.
                         let watched = cardwait::mode() != cardwait::Mode::Off;
                         if watched {
                             let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
@@ -17658,7 +17363,6 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::SeqCst);
         let gpu = prepared.elapsed();
-        // (And the hitch line's: vodka 360e65a, 2026-12-11.)
         let (prep_us, gpu_us) = ((prepared - started).as_micros() as u64, gpu.as_micros() as u64);
         SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
@@ -17749,13 +17453,11 @@ impl Host {
         None
     }
 
-    /// [`Host::removal_data`] for a thread that finds the removal outside a
-    /// submission ([`fail`]): the lists are those of the flights still in
-    /// the line, so a list that stopped is matched to its markers. Without
-    /// them every list read `None` and every command `no marker`. Not
-    /// waited for if another thread holds the line: no list is named then.
-    /// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur
-    /// (its #566), 2026-12-10. A report only: no switch.
+    /// [`Host::removal_data`] for a thread that finds the removal outside a submission
+    /// ([`fail`]): the lists are those of the flights still in the line, so a list that
+    /// stopped is matched to its markers. Without them every list read `None` and every
+    /// command `no marker`. Not waited for if another thread holds the line: no list is
+    /// named then. A report only: no switch.
     fn removal_data_in_line(&self) -> String {
         let line = match LINE.try_lock() {
             Ok(line) => Some(line),
@@ -17779,7 +17481,6 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            // (`dred_hw_on`: `CMAC_D3D12_DRED=hw` asked for it too; vodka a446760, 2026-12-11.)
             return if dred_hw_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
         };
         let mut text = String::new();
@@ -17787,9 +17488,6 @@ impl Host {
         // SAFETY: the outputs are the runtime's, valid while the device
         // lives; nodes are walked as linked, histories have their counts.
         unsafe {
-            // (A call that fails, or a fence at its highest value, can come before the runtime has
-            // its data: asked once more where it has neither. vodka v0.9.0 03bb7da, 2839869,
-            // 2026-12-22.)
             let mut fault = dred.GetPageFaultAllocationOutput1();
             let mut crumbs = dred.GetAutoBreadcrumbsOutput();
             if dred_hw_on()
@@ -17843,9 +17541,8 @@ impl Host {
             // back without stopped lists on this host.
             let crumbs = match crumbs {
                 Ok(crumbs) => crumbs,
-                // Without the settings the runtime answers DXGI_ERROR_UNSUPPORTED
-                // (0x887A0004), which reads like the removal's reason: it is not.
-                // (`dred_hw_on`: `hw` turns the runtime's data on too; vodka a446760, 2026-12-11.)
+                // Without the settings the runtime answers DXGI_ERROR_UNSUPPORTED (0x887A0004),
+                // which reads like the removal's reason: it is not.
                 Err(_) if !dred_hw_on() => {
                     text.push_str(
                         "; no breadcrumbs: device-removed data is off (CMAC_D3D12_DRED=1 records the command \
@@ -18309,20 +18006,14 @@ impl HostList {
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
         crate::query::reset(self);
         self.zones.reset();
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: each of
-        // the list's locks below is taken and emptied only if the last
-        // recording took it ([`Touched`]) (2026-12-10).
-        // 2026-12-20: all of them under one lock when the recording state
-        // is grouped ([`Recording`], vodka 0.8.1 ab4dbab).
+        // 2026-12-20: all of them under one lock when the recording state is grouped.
         let mut chunks = Vec::new();
         let mut slabs = Vec::new();
         self.record.reset(RecordReset {
             last: &mut last,
             named: &mut |named| {
                 named.clear();
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the
-                // last uses go with the copies `named` held (2026-12-10). (They
-                // are noted under `named`'s lock: none where it was not taken.)
+                // (They are noted under `named`'s lock: none where it was not taken.)
                 for set in &self.used_lately {
                     set.clear();
                 }
@@ -18359,10 +18050,8 @@ impl HostList {
         self.pix_depth.store(0, Ordering::Relaxed);
     }
 
-    /// What the list's last submission noted of copies on the card goes with
-    /// the rest of a reset, not only at the list's next submission: it held
-    /// those copies until then. (After vodka v0.9.0's `clear_card_holds`,
-    /// c694c8a, GPL-3.0-or-later, 2026-12-22.)
+    /// What the list's last submission noted of copies on the card goes with the rest of
+    /// a reset, not only at the list's next submission: it held those copies until then.
     fn clear_card_holds(&self, last: &mut LastHolds) {
         if !crate::releases::on() {
             return;
@@ -18413,9 +18102,8 @@ impl HostList {
         if crate::rtq::beside_only(self.list.phases()) { Run::Beside } else { Run::Behind(Behind::Phase) }
     }
 
-    /// 2026-12-20. How many ray-tracing writes the list has noted: a
-    /// consumer compares it to tell a structure write since (vodka 0.8.1,
-    /// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 `rt_write_epoch`).
+    /// 2026-12-20. How many ray-tracing writes the list has noted: a consumer compares it
+    /// to tell a structure write since.
     #[inline(always)]
     #[allow(dead_code)]
     pub(crate) fn rt_write_epoch(&self) -> u64 {
@@ -18464,10 +18152,7 @@ impl HostList {
             crate::bakeprobe::written(copy.texture.as_raw() as usize);
         }
         let legal = legal_for(copy.flags(), wanted);
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: a use the
-        // same as the one this list last noted of the copy changes nothing
-        // below and answers false; found without `named`'s lock. Not for a
-        // copy of the layer's own (`own_use`), a use that writes for the
+        // Not for a copy of the layer's own (`own_use`), a use that writes for the
         // copy-back, or diagnostics builds (2026-12-10).
         let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
         let cacheable = !cfg!(feature = "diagnostics") && uses_mru() && copy.rest().is_none() && !crate::copyback::writes(legal);
@@ -18499,8 +18184,6 @@ impl HostList {
             let new = n.seen & wanted != wanted || wanted == 0 && before != class;
             n.seen |= wanted;
             n.write |= write;
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: noted
-            // as the copy's last use, under the lock (2026-12-10).
             set.update(copy_ptr, cacheable.then_some(wanted));
             (before, new)
         };
@@ -18568,8 +18251,7 @@ impl HostList {
             n.none[1] |= terminal;
         }
         let mut layout = barrier.layout[1];
-        // 2026-12-22, for the guides of Beer RR (larp-more-better v0.8.1,
-        // GPL-3.0-or-later, `HostList::stated_all`); nothing changes without it.
+        // 2026-12-22, for the guides of Beer RR; nothing changes without it.
         if crate::rrraw::armed() {
             layout = crate::barriers::stated_layout(barrier.layout);
             if layout != crate::barriers::LAYOUT_KEEP && crate::barriers::subresource_in_range(copy.shape(), barrier.sub, 0) {
@@ -18597,7 +18279,6 @@ impl HostList {
         if copy.shape() != [1, 1, 1] {
             return None;
         }
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
         self.layout_of_now(copy, 0)
     }
 
@@ -18618,9 +18299,7 @@ impl HostList {
         crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)
     }
 
-    // From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),
-    // `crates/larp-gpu/src/host.rs`, on CMAC's `record.entries()`: the next
-    // four, for the guides of Beer RR (`crate::rrraw`) only. 2026-12-22.
+    // 2026-12-22.
     /// [`HostList::layout_of_now`] from the layout `prefix` in place of the
     /// submitted one, where there is one.
     pub(crate) fn layout_from(
@@ -19305,9 +18984,8 @@ impl HostList {
             && self.record.named().is_empty()
     }
 
-    /// Notes a pipeline the list binds: its id alone, its name looked up
-    /// only for a report (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-    /// ab4dbab, 2026-12-20).
+    /// Notes a pipeline the list binds: its id alone, its name looked up only for a
+    /// report.
     pub(crate) fn used_pipeline(&self, name: &std::sync::Arc<str>) {
         self.record.pipelines().used(name);
     }
@@ -19391,7 +19069,6 @@ impl HostList {
     /// zeros up to `need` bytes: what a raw root view reads where the code reads past the
     /// view's last byte. The GPU address of the first byte.
     ///
-    /// After vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `card_srv_padded`.
     /// (Lost in the 2.1.0 rebuild, back on 2026-12-22.)
     pub(crate) fn card_padded(&self, shadow: &crate::shadow::Shadow, address: u64, len: u64, need: u64) -> Option<u64> {
         let (buffer, at) = self.card_copy_padded(shadow, address, len, need)?;
@@ -19434,16 +19111,15 @@ impl HostList {
                 (buffer, 0, false)
             }
         };
-        // 2026-12-22. What shaders wrote to the copy is waited for by name, and so are this
+        // (2026-12-22. What shaders wrote to the copy is waited for by name, and so are this
         // copy's bytes by what reads them: as a constant buffer (a root view) and through a raw
         // view (a table's constants). A legacy unordered-access barrier stood here, which no copy
-        // waits for: the weather's particle count was read as it was before its dispatch, and
-        // the falling rain was not drawn (`crate::barriers::card_copy_before`). What the copy's
-        // buffer is named as goes by what it was made as, which the copy keeps: a barrier that
-        // names an access its buffer was not made for makes D3D12 refuse the whole list.
-        // (Merged 2026-12-22 with the pool of these buffers, vodka v0.9.0's: the place comes from
-        // the pool's slabs above, the barriers stay these. A slab is made as the list's one buffer
-        // was (`take_card_constants`: `Host::uav_buffer`), so what the barriers name still holds.)
+        // waits for: the weather's particle count was read as it was before its dispatch, and the
+        // falling rain was not drawn (`crate::barriers::card_copy_before`). What the copy's buffer
+        // is named as goes by what it was made as, which the copy keeps: a barrier that names an
+        // access its buffer was not made for makes D3D12 refuse the whole list. A slab is made as
+        // the list's one buffer was (`take_card_constants`: `Host::uav_buffer`), so what the
+        // barriers name still holds.)
         let writers = shadow.copy_writers();
         crate::barriers::card_copy_before(self, &shadow.buffer, writers, &buffer, readable);
         // SAFETY: an open list; both buffers are live and the ranges inside
@@ -19599,12 +19275,12 @@ impl HostList {
             .push(Step::GpuWrite(shadow.clone(), address, len));
     }
 
-    /// A read back: once the list has run, `rows` rows of `row` bytes go
-    /// from `buffer` (rows 256-byte pitched, see `PlacedFootprint::host_rows`)
-    /// to title memory at `dst`, pitched `pitch`. The buffer lives until
-    /// the list is reset.
-    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, [row, rows, pitch]: [usize; 3]) {
-        self.deferred().backs.push((buffer, dst as usize, [row, rows, pitch]));
+    /// A read back: once the list has run, the rows of `landing` go from
+    /// `buffer` (where they lie packed, see `PlacedFootprint::read_back`)
+    /// to title memory from `dst` on. The buffer lives until the list is
+    /// reset.
+    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, landing: impl Into<crate::resource::Landing>) {
+        self.deferred().backs.push((buffer, dst as usize, landing.into()));
     }
 
     /// For `crate::copyback`: the textures the list moved into a write
@@ -19863,9 +19539,8 @@ impl HostList {
     /// a card of its own each of them crosses the bus.
     fn make_card_budget(&self) -> Option<ID3D12Resource> {
         // Placed in a 4 MiB heap of small card buffers where there is room, committed as before
-        // where not (`crate::card_pool`, `CMAC_CARD_POOL`; LARP More Better v0.8.1,
-        // GPL-3.0-or-later, 82a3657; 2026-12-22). A placed buffer is not zeroed: the list zeroes
-        // the words it uses before its first clamp (`zero_card_budget`).
+        // where not. A placed buffer is not zeroed: the list zeroes the words it uses before its
+        // first clamp (`zero_card_budget`).
         let host = host()?;
         let buffer = crate::card_pool::buffer(&host.device, Pool::Bind, 256).or_else(|| host.uav_buffer(Pool::Bind, 256))?;
         name(&buffer, || "indirect budget".to_owned());
@@ -19885,12 +19560,9 @@ impl HostList {
             Dest: at + offset,
             Value: 0,
         });
-        // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): the zeroing through the list7 cast once
-        // (2026-12-12, round 8).
-        // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList2); the
-        // buffer is the list's own and in the common state at the start of
-        // every recording, or in unordered access where a recording before
-        // this one in the native list left it there (`unordered`).
+        // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList2); the buffer is the list's own and in the common state
+        // at the start of every recording, or in unordered access where a recording before this one in the native list left
+        // it there (`unordered`).
         let before = copylane::budget_before_zeroing(unordered);
         unsafe {
             self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
@@ -19955,10 +19627,8 @@ impl HostList {
         self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(_, cap)| *cap)
     }
 
-    /// Takes the list's indirect-argument buffer if it is larger than `hot`
-    /// bytes, for the caller to free outside its locks; the next clamp makes
-    /// a buffer again. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-    /// f226c2b (idle indirect trims).
+    /// Takes the list's indirect-argument buffer if it is larger than `hot` bytes, for
+    /// the caller to free outside its locks; the next clamp makes a buffer again.
     pub(crate) fn take_oversized_indirect(&self, hot: u64) -> Option<(ID3D12Resource, u64)> {
         let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|(_, cap)| *cap > hot) { slot.take() } else { None }
@@ -20118,7 +19788,6 @@ impl HostList {
         }
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): (2026-12-12, round 8).
     /// Keeps `pso` and `root` alive until the list is reset under one lock on
     /// `deferred`, and reports whether `pso` is being bound on this list for
     /// the first time since reset.
@@ -20769,15 +20438,13 @@ fn fill_at_recording_preserves_recorded_rows_after_source_reuse() {
 /// them (tiled memory, page mappings), which read as zeros here; a title
 /// destination (`title_dst`) that is not all mapped is left alone.
 ///
-/// The source is read through the kernel (`ReadProcessMemory`), which
-/// reports an unmapped page instead of faulting. Asking `VirtualQuery` first
-/// cost about 2 ms per copy in the title's big pools (it walks the page
-/// tables to the region's end), which made copies run at 100-200 MB/s.
-/// 2026-12-20. The taken-free gap the last copy step's source lay in, with
-/// the ownership epoch it was found at ([`crate::regions::taken_epoch`]):
-/// a run of copies from one place asks the taken table once, not each.
-/// Emptied at every step that is not a copy or fill. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) 294efd7 and 75441f2.
+/// The source is read through the kernel (`ReadProcessMemory`), which reports an unmapped
+/// page instead of faulting. Asking `VirtualQuery` first cost about 2 ms per copy in the
+/// title's big pools (it walks the page tables to the region's end), which made copies
+/// run at 100-200 MB/s. 2026-12-20. The taken-free gap the last copy step's source lay
+/// in, with the ownership epoch it was found at ([`crate::regions::taken_epoch`]): a run
+/// of copies from one place asks the taken table once, not each. Emptied at every step
+/// that is not a copy or fill.
 #[derive(Default)]
 struct TakenGap(Option<(u64, usize, usize)>);
 
@@ -21031,9 +20698,8 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
 /// when a wait for the card does not end ([`wait_card`]).
 #[cfg(feature = "diagnostics")]
 fn unfinished_flights() {
-    // Not waited for: the thread that holds the line may be the one whose
-    // wait for the card does not end (from vodka b766927, 2026-12-10; a
-    // poisoned lock is read as before).
+    // Not waited for: the thread that holds the line may be the one whose wait for the
+    // card does not end.
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -21050,11 +20716,8 @@ fn unfinished_flights() {
     say_flights(&flights, "unfinished", 1, false);
 }
 
-/// Diagnostics: the lists of submission `submission` the card has not
-/// finished after 5 s, each with its pipelines and noted commands. (The
-/// lines the synchronous submission's wait said in place; a function since
-/// 2026-12-10 so that the card wait of `CMAC_CARD_WAIT` says them too, as in
-/// vodka b766927.)
+/// Diagnostics: the lists of submission `submission` the card has not finished after 5 s,
+/// each with its pipelines and noted commands.
 #[cfg(feature = "diagnostics")]
 fn say_unfinished(held: &[&HostList], submission: u64) {
     tracing::warn!(lists = held.len(), submission, "host submission: not finished after 5 s; its lists follow");
@@ -21174,10 +20837,9 @@ fn wait_long(event: HANDLE, what: &str) {
 /// device or wait failure ends the run.
 fn wait_card(event: HANDLE, what: &'static str) {
     let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
-    // `CMAC_CARD_WAIT=report` or `watchdog` (off unless set): the wait is
-    // said when long, and under the watchdog a removed device or a card that
-    // does not answer ends the run with the reason (`cardwait`). From vodka
-    // (skuza-oss/vodka, GPL-3.0-or-later) b766927, ported 2026-12-10.
+    // `CMAC_CARD_WAIT=report` or `watchdog` (off unless set): the wait is said when long,
+    // and under the watchdog a removed device or a card that does not answer ends the run
+    // with the reason (`cardwait`).
     if cardwait::mode() != cardwait::Mode::Off {
         cardwait::wait(event, what, || {
             #[cfg(feature = "diagnostics")]
@@ -21302,9 +20964,7 @@ mod card_wait_tests {
     }
 }
 
-/// What [`Host::send_groups`] does at one group boundary
-/// (`CMAC_REUSE_MARKS`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// 7a943dd; ported 2026-12-10.
+/// What [`Host::send_groups`] does at one group boundary (`CMAC_REUSE_MARKS`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GroupAction {
     /// Send `lists[start..end]` and signal a new fence value behind them.
@@ -21315,13 +20975,11 @@ enum GroupAction {
     SignalEmpty,
 }
 
-/// The calls and signals for the group boundaries `ends` (places in the
-/// submission's lists, rising): a boundary no list was sent since the last
-/// (the lists between were left out of the submission) is not a call of no
-/// lists and a signal of its own. From vodka 7a943dd; ported 2026-12-10.
-/// Rev 7, 2026-12-15: adapt vodka v0.7.5 (GPL-3.0-or-later) to produce
-/// each action as needed. Avoid a temporary vector inside the queue lock
-/// while still assigning one fence mark per boundary, even for empty runs.
+/// The calls and signals for the group boundaries `ends` (places in the submission's
+/// lists, rising): a boundary no list was sent since the last (the lists between were
+/// left out of the submission) is not a call of no lists and a signal of its own. Avoid a
+/// temporary vector inside the queue lock while still assigning one fence mark per
+/// boundary, even for empty runs.
 fn plan_group_actions(ends: &[usize]) -> impl ExactSizeIterator<Item = GroupAction> + '_ {
     let mut start = 0;
     ends.iter().enumerate().map(move |(group, &end)| {
@@ -21341,7 +20999,7 @@ fn plan_group_actions(ends: &[usize]) -> impl ExactSizeIterator<Item = GroupActi
 mod group_plan_tests {
     use super::*;
 
-    /// vodka's test (7a943dd), updated for its v0.7.5 iterator on 2026-12-15.
+    /// Test, updated for its v0.7.5 iterator on 2026-12-15.
     #[test]
     fn skipped_noop_lists_collapse_duplicate_write_marks_and_preserve_leading_signal() {
         // Two write-ending lists separated by skipped no-op lists collapse to one signal.
@@ -21495,14 +21153,11 @@ pub(crate) fn on_wine() -> bool {
 /// Whether overlapping runs on the copy queue go in one list with global enhanced barriers
 /// between them ([`Host::copy_send_refs`]). `CMAC_COPY_ENHANCED_BARRIER=1|0` (also
 /// `on`/`off`, `true`/`false`, `yes`/`no`) decides; unset, off on AMD cards and on elsewhere.
-/// 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later) ccf6498 (#567, Androtim):
-/// AMD's copy engine (SDMA) hung the device (0x887A0006) on Windows AMD drivers
-/// (larpcity/larp #2593); one list and submission per run there instead.
 fn copy_enhanced_barrier_enabled_for(asked: Option<bool>, is_amd: bool) -> bool {
     asked.unwrap_or(!is_amd)
 }
 
-/// [`copy_enhanced_barrier_enabled_for`] with the switch read once (2026-12-11, MiniXS ccf6498).
+/// [`copy_enhanced_barrier_enabled_for`] with the switch read once.
 fn copy_enhanced_barrier_enabled(is_amd: bool) -> bool {
     static ASKED: OnceLock<Option<bool>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -21516,7 +21171,6 @@ fn copy_enhanced_barrier_enabled(is_amd: bool) -> bool {
     copy_enhanced_barrier_enabled_for(asked, is_amd)
 }
 
-/// MiniXS ccf6498's test of the default (2026-12-11; Androtim/MiniXS, GPL-3.0-or-later).
 #[cfg(test)]
 mod copy_enhanced_barrier_tests {
     use super::copy_enhanced_barrier_enabled_for;
@@ -21845,9 +21499,8 @@ mod present_block_tests {
     }
 }
 
-/// Three also without frame generation since 2026-12-22, as vodka v0.9.0 (its
-/// f189c66): with two, a present waits for the screen to let one go.
-/// `CMAC_SWAP_BUFFERS=2` is as before.
+/// Three also without frame generation since 2026-12-22, as another port: with two, a
+/// present waits for the screen to let one go. `CMAC_SWAP_BUFFERS=2` is as before.
 const BUFFERS: u32 = 3;
 
 /// The swap chain's buffers while frame generation of the layer's presents
@@ -21857,16 +21510,7 @@ const BUFFERS_GENERATING: u32 = 3;
 /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
 /// frame generation owns it (`crate::slfg::buffers`).
 ///
-/// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b4cab91, by
-/// missionaryj (its pull request 384), 2026-12-10: `CMAC_SWAP_BUFFERS` (2 to
-/// 4) names the count. With frame generation two pictures or more are
-/// presented to each of the title's, and with two buffers a present waited
-/// for a buffer to come free, under the presenting side's lock, which the
-/// title's present waits for (here also under the graphics queue's lock,
-/// which every submission takes). larp-amd makes three for every run; here
-/// unset is three only while the layer's own frame generation or XeSS's is
-/// asked for when the swap chain is made or resized, and two as before
-/// without. (Its other half, only the pacer presenting, is not ported: this
+/// 4) names the count. (Its other half, only the pacer presenting, is not ported: this
 /// tree's pacer is a later one.) (2026-12-22: three without it too, [`BUFFERS`].)
 fn buffers() -> u32 {
     if crate::slfg::owns_chain() {
@@ -21928,8 +21572,8 @@ mod swap_buffers_tests {
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-// 2026-12-11: `OVERSIZED_SWAPCHAIN` removed with its one reader, the borderless
-// window's 1 px trim (vodka 79a6612, PR #196 by endcerro, vodka issue #207).
+// 2026-12-11: `OVERSIZED_SWAPCHAIN` removed with its one reader, the borderless window's
+// 1 px trim.
 
 /// The swap chain's window (its `HWND`), 0 before the swap chain is made.
 static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -22066,8 +21710,8 @@ pub(crate) fn frames_generated() {
     }
 }
 
-// 2026-12-15: LarpCity #103, 1d24bd6, GPL-3.0-or-later. Capture the flags
-// of this actual chain once, including proxies. Do not query another presenter.
+// Capture the flags of this actual chain once, including proxies. Do not query another
+// presenter.
 pub(crate) fn chain_tearing(chain: &IDXGISwapChain3) -> Option<bool> {
     crate::rev5::chain().then(|| {
         // SAFETY: a live chain held by its presenter. No flags on query failure.
@@ -22099,17 +21743,15 @@ fn present_flags(tearing: Option<bool>) -> DXGI_PRESENT {
     if tearing.unwrap_or_else(|| TEARING.load(Ordering::Relaxed)) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
 }
 
-/// Whether a `CMAC_VSYNC` value asks for VSync: `1`, `on` or `true`, as
-/// vodka reads it (9ce1d88; 2026-12-10).
+/// Whether a `CMAC_VSYNC` value asks for VSync: `1`, `on` or `true`, as another port
+/// reads it.
 fn vsync_switch(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
 }
 
-/// Whether explicit VSync was asked for (`CMAC_VSYNC=1`, off by default):
-/// every present then waits for the screen's refresh and never tears, in a
-/// window and borderless alike, whatever the tearing choice
-/// (`CMAC_NO_TEARING`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// 9ce1d88, its issue #145 (thanks there to thesedperson), ported 2026-12-10.
+/// Whether explicit VSync was asked for (`CMAC_VSYNC=1`, off by default): every present
+/// then waits for the screen's refresh and never tears, in a window and borderless alike,
+/// whatever the tearing choice (`CMAC_NO_TEARING`).
 pub(crate) fn vsync_requested() -> bool {
     match VSYNC.load(Ordering::Relaxed) {
         VSYNC_OFF => false,
@@ -22136,9 +21778,9 @@ const VSYNC_OFF: u8 = 1;
 const VSYNC_ON: u8 = 2;
 
 /// VSync on or off from the next present on (the F1 menu's VSync row,
-/// `cmac_hle::settings`): the swap chain stays as it is, only the presents'
-/// interval and flags change ([`present_params`]). Vodka reads `CMAC_VSYNC`
-/// once; the row here applies at once (2026-12-10).
+/// `cmac_hle::settings`): the swap chain stays as it is, only the presents' interval and
+/// flags change ([`present_params`]). Another port reads `CMAC_VSYNC` once; the row here
+/// applies at once.
 pub fn set_vsync(on: bool) {
     let to = if on { VSYNC_ON } else { VSYNC_OFF };
     if VSYNC.swap(to, Ordering::Relaxed) != to {
@@ -22146,12 +21788,11 @@ pub fn set_vsync(on: bool) {
     }
 }
 
-/// The sync interval and flags of a present: `(0, [`present_flags`])` as
-/// before, or with VSync asked for and `refused` not true `(1, none)` (the
-/// tearing flag is only allowed at interval 0). `refused`: Streamline's
-/// DLSS-G presents and says it cannot hold to the refresh on this driver or
-/// display; the present then stays at interval 0 without tearing, as vodka
-/// does. From vodka 9ce1d88, ported 2026-12-10.
+/// The sync interval and flags of a present: `(0, [`present_flags`])` as before, or with
+/// VSync asked for and `refused` not true `(1, none)` (the tearing flag is only allowed
+/// at interval 0). `refused`: Streamline's DLSS-G presents and says it cannot hold to the
+/// refresh on this driver or display; the present then stays at interval 0 without
+/// tearing.
 fn present_params_for(vsync: bool, refused: bool, tearing: DXGI_PRESENT) -> (u32, DXGI_PRESENT) {
     match (vsync, refused) {
         (false, _) => (0, tearing),
@@ -22160,7 +21801,7 @@ fn present_params_for(vsync: bool, refused: bool, tearing: DXGI_PRESENT) -> (u32
     }
 }
 
-/// [`present_params_for`] as the run stands (vodka 9ce1d88, 2026-12-10).
+/// [`present_params_for`] as the run stands.
 fn present_params(tearing: Option<bool>) -> (u32, DXGI_PRESENT) {
     if !vsync_requested() {
         return (0, present_flags(tearing));
@@ -22178,9 +21819,6 @@ fn present_params(tearing: Option<bool>) -> (u32, DXGI_PRESENT) {
     present_params_for(true, refused, present_flags(tearing))
 }
 
-// From vodka v0.9.0 (skuza-oss/vodka, e71f45a, GPL-3.0-or-later, its
-// `host.rs`), 2026-12-22: `present_vblanks`, `drain_flips` and the limit of
-// presents in flight, with their tests, on this tree's names.
 
 /// `CMAC_VSYNC_CAPS` (on; `0`: with VSync every present waits for one
 /// refresh, whatever the cap, as before 2026-12-22).
@@ -22341,7 +21979,6 @@ mod present_max_inflight_tests {
 #[cfg(test)]
 #[test]
 fn vsync_presents_at_interval_one_without_the_tearing_flag() {
-    // From vodka 9ce1d88 (2026-12-10).
     let tearing = DXGI_PRESENT_ALLOW_TEARING;
     assert_eq!(present_params_for(false, false, tearing), (0, tearing), "off: as before");
     assert_eq!(present_params_for(false, true, tearing), (0, tearing));
@@ -22367,12 +22004,10 @@ fn presenter_tearing_is_local_to_each_chain() {
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
-    /// The queue the swap chain was made on, where that is not the graphics
-    /// queue (`crate::present_queue`, `CMAC_PRESENT_QUEUE`: a plain swap
-    /// chain made while the layer's own frame generation is on; never
-    /// Streamline's or Intel's). Fixed for the swap chain's life, and let go
-    /// after it. None: everything is as before that module. (LARP More Better
-    /// v0.8.1, 82a3657, GPL-3.0-or-later; 2026-12-22.)
+    /// The queue the swap chain was made on, where that is not the graphics queue
+    /// (`crate::present_queue`, `CMAC_PRESENT_QUEUE`: a plain swap chain made while the
+    /// layer's own frame generation is on; never Streamline's or Intel's). Fixed for the
+    /// swap chain's life, and let go after it. None: everything is as before that module.
     present_queue: Option<std::sync::Arc<crate::present_queue::PresentQueue>>,
     tearing: Option<bool>,
     width: u32,
@@ -22619,8 +22254,7 @@ impl Meter {
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
-        // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, GPL-3.0-or-later,
-        // after recompdev/tequila; 2026-12-11).
+        // The hitch line.
         hitch_line(self.presented, now);
         if self.presented.is_some() {
             crate::cardawake::presented(crate::draw::drawn(), now);
@@ -22645,8 +22279,6 @@ impl Meter {
         crate::copystat::presented();
         self.frames += 1;
         self.line_frames += 1;
-        // (`CMAC_DEFER_LISTS=auto` counts its frames here; nothing otherwise.
-        // larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
         crate::list::thin_frame(now);
         self.plots.frame();
         crate::overlay::perf::frame();
@@ -22797,7 +22429,6 @@ impl Meter {
         // and the listing for what it armed. One load each with the tuning off.
         crate::tune::second(fps, gpu, draws);
         crate::tune::siblings::second(fps, gpu);
-        // (Once a minute when changed: the render targets placed, LarpCity #3285, 2026-12-12, round 8.)
         crate::placedrt::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
@@ -22879,8 +22510,7 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
-            // `CMAC_SUBMIT_AHEAD`'s line, over the frames since the last
-            // (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
+            // `CMAC_SUBMIT_AHEAD`'s line, over the frames since the last.
             crate::submitahead::line(line_frames);
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -23027,7 +22657,7 @@ impl Meter {
             }
             crate::peakmem::line();
             crate::reflex::line();
-            // `CMAC_OPT_RECORD_PRIORITY=ab`'s line (larpcity/larp #3751, 2026-12-12).
+            // `CMAC_OPT_RECORD_PRIORITY=ab`'s line.
             crate::list::record_priority_line();
             crate::cardzones::report();
             crate::rtstate::report();
@@ -23040,8 +22670,6 @@ impl Meter {
             crate::twinreaders::report();
             crate::amd_speed::twin_frame::rt_post_window();
             crate::barriercut::report();
-            // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
-            // 2026-12-10.)
             crate::foldsends::report();
             crate::amd_speed::pieces_host::tiles_first::say();
             // (`CMAC_ASYNC_COMPUTE=report`'s counts, `crate::computecheck`;
@@ -23075,7 +22703,9 @@ impl Meter {
         //); the figures after it as before. "CMAC"
         // since 2026-12-12 (the user: (words left out)
         //).
-        let text = format!("Mudskipper \u{00d7} CMAC | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        // (The engine's own name since 2026-12-28, the owner: (words left out)
+        //.)
+        let text = format!("Mudskipper \u{00d7} {} | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", crate::engine_name());
         let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -23400,8 +23030,6 @@ mod meter_tests {
     /// machine ones that make host objects, send lists and take the card's
     /// clock, bumps the process-wide counters a Meter reads while it runs.
     fn alone(name: &str, body: impl FnOnce()) {
-        // LarpCity #6123 (Logan, 88394f664): one run-alone helper for the host's tests (test only,
-        // 2026-12-12).
         super::alone_in_process::alone(module_path!(), name, &[], body);
     }
 
@@ -23764,7 +23392,6 @@ mod meter_tests {
         assert!(used > 0 && used <= limit, "{used} of {limit}");
     }
 
-    // Upstream LarpCity #3130's test (03ef5596, taken 2026-12-10), beside this tree's two above.
     #[test]
     fn the_card_clock_line_says_each_figure_in_its_place() {
         let text = card_clock_text([2.5, 1.3, 30.0, 4.0, 0.5, 0.0], 95.4);
@@ -26079,11 +25706,8 @@ impl Host {
             // IsWindow alone can succeed for a recycled handle.
             && (SHOWN_IN.load(Ordering::Acquire) != p.hwnd.0 as usize || !window_alive(p.hwnd))
         {
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #121 (2026-12-10):
-            // a window destroyed from outside (a forced close, a session change) with no window
-            // of the title's left ends the process instead of running on headless in a window
-            // of ours. A window of the title's that comes within a few seconds (#1325's swap at
-            // start) is taken as before. `CMAC_EXIT_ON_LOST_WINDOW=0` keeps the old way.
+            // A window of the title's that comes within a few seconds (#1325's swap at start)
+            // is taken as before. `CMAC_EXIT_ON_LOST_WINDOW=0` keeps the old way.
             if lost_window_ends(title_window().is_some()) {
                 return None;
             }
@@ -26154,7 +25778,7 @@ impl Host {
             if !present_queue_idle(p.present_queue.as_deref(), frame, Some((width, height))) {
                 return None;
             }
-            // Frame Warp's textures of the old size go too (vodka 0.8.1).
+            // Frame Warp's textures of the old size go too.
             crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -26193,22 +25817,17 @@ impl Host {
                 }
             }
         }
-        // DLSS 5 neural rendering on the picture before frame generation,
-        // a read-back or the present itself take it; the title keeps its
-        // own picture and history (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+        // DLSS 5 neural rendering on the picture before frame generation, a read-back or
+        // the present itself take it; the title keeps its own picture and history.
         let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
-        // The yellow-cast reduction on the picture shown (off unless asked
-        // for; vodka v0.9.0, 2026-12-22, `crate::color_filter`).
+        // The yellow-cast reduction on the picture shown.
         let corrected = p.filter.present(self, enhanced.as_deref().unwrap_or(shown), [own.0, own.1], format);
         let selected = corrected.or(enhanced);
-        // Streamline's DLSS-G is told what is interface (`crate::slfg::interface`,
-        // vodka v0.9.0, 2026-12-22). Only where asked for (`CMAC_SL_HUDLESS=title`,
-        // ours and not vodka's; otherwise this is `None` and nothing is done
-        // for it): the title's picture before it drew its interface into it,
-        // where that is no plane of its own. Not beside a picture of ours
-        // (DLSS 5's, the corrected one), which has the interface in it.
-        // (In review, same day: a picture of ours counts as a plane does, so
-        // that the title's lists stop taking a copy no present uses, a whole
+        // Streamline's DLSS-G is told what is interface. Only where asked for: the
+        // title's picture before it drew its interface into it, where that is no plane of
+        // its own. Not beside a picture of ours (DLSS 5's, the corrected one), which has
+        // the interface in it. (In review, same day: a picture of ours counts as a plane
+        // does, so that the title's lists stop taking a copy no present uses, a whole
         // picture a frame, while DLSS 5 or the correction is on.)
         let apart_from = if crate::slfg::live() {
             crate::hudless::for_streamline(texture, !over.is_empty() || selected.is_some())
@@ -26216,26 +25835,23 @@ impl Host {
             None
         };
         let shown = selected.as_deref().unwrap_or(shown);
-        // 2026-12-22: DLSS 5's picture is the one shown, as in vodka (v0.9.0
-        // `present`): the copy to the back buffer below still took the title's.
         let texture = &shown.texture;
-        // Frame generation shows the frame itself, behind the frames it
-        // generates before it, unless the frame is read back at once.
-        // A Photo Mode picture that waits for a frame takes this one (vodka
-        // 0baee1c, 2026-12-22): read back at once as well, so it is the frame
-        // the title drew and not one sent ahead or shown behind generated ones.
+        // Frame generation shows the frame itself, behind the frames it generates before
+        // it, unless the frame is read back at once. A Photo Mode picture that waits for
+        // a frame takes this one: read back at once as well, so it is the frame the title
+        // drew and not one sent ahead or shown behind generated ones.
         let photo = crate::capture::photo::claim_pending();
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame) || photo.is_some();
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; cmac's own stays out.
         let streamline = crate::slfg::live();
-        // Reflex 2 Frame Warp (vodka 0.8.1, 2026-12-19): the last direct warp's GPU time,
-        // and its textures let go once it is turned off.
+        // Reflex 2 Frame Warp: the last direct warp's GPU time, and its textures let go
+        // once it is turned off.
         crate::framewarp::finish_direct(self);
         crate::framewarp::trim_disabled();
         crate::sharpen::trim_disabled();
-        // The hitch line's frame generation (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        // The hitch line's frame generation.
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !streamline
             && crate::dlssfg::present(
@@ -26251,8 +25867,8 @@ impl Host {
             );
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
-            // Frame Warp does not warp under the layer's own (FSR-style)
-            // frame generation, as in vodka 0.8.1: it pauses, and F1 says why.
+            // Frame Warp does not warp under the layer's own (FSR-style) frame
+            // generation: it pauses, and F1 says why.
             crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
             crate::frame::hold_to_vblanks(None);
             p.meter.frame(p.hwnd);
@@ -26264,19 +25880,16 @@ impl Host {
             let Ok(buffer) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
-            // A swap chain on a queue of its own (`crate::present_queue`;
-            // LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; 2026-12-22):
-            // a list on the graphics queue must never write its buffers. The
-            // frame is drawn into a texture as the buffer is (`staging`), and
-            // a list on the present queue copies that into the buffer at the
-            // present, below. First the graphics queue waits for the last
-            // present there, which read the same texture. None of this where
-            // the swap chain is on the graphics queue: `back` is the buffer.
+            // A swap chain on a queue of its own: a list on the graphics queue must never
+            // write its buffers. The frame is drawn into a texture as the buffer is
+            // (`staging`), and a list on the present queue copies that into the buffer at
+            // the present, below. First the graphics queue waits for the last present
+            // there, which read the same texture. None of this where the swap chain is on
+            // the graphics queue: `back` is the buffer.
             let staged = match p.present_queue.as_deref() {
                 Some(own) => {
-                    // A present whose signal could not be sent: once the
-                    // queue is known to have run everything, on it goes
-                    // (ours; More Better leaves it for the next resize).
+                    // A present whose signal could not be sent: once the queue is known
+                    // to have run everything, on it goes.
                     if own.is_quarantined() {
                         let _ = own.idle();
                     }
@@ -26304,9 +25917,8 @@ impl Host {
             let mut air = 0;
             let slot = if late() && !read_now {
                 let mut finished = FINISHED.load(Ordering::Acquire);
-                // At most so many before the card (vodka v0.9.0, 2026-12-22):
-                // without Reflex and frame generation nothing else keeps the
-                // title from running ahead of it.
+                // At most so many before the card: without Reflex and frame generation
+                // nothing else keeps the title from running ahead of it.
                 let limit = present_max_inflight();
                 while let Some(oldest) = oldest_excess_flight(&p.ahead, finished, limit) {
                     // The relay publishes FINISHED before waking us; the wait
@@ -26330,8 +25942,8 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
-            // A picture of ours is let go of only once this list has run: the
-            // next present may be of another size or without it (vodka v0.9.0).
+            // A picture of ours is let go of only once this list has run: the next
+            // present may be of another size or without it.
             if let Some(scene) = selected.as_ref() {
                 copy.hold(Box::new(scene.clone()));
             }
@@ -26339,14 +25951,11 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            // Reflex 2 Frame Warp's direct path (vodka 0.8.1, skuza-oss/vodka,
-            // GPL-3.0-or-later; 2026-12-19): the HUD-less picture turned toward the
-            // newest mouse or stick aim, before the interface planes go over it
-            // unwarped. Not under Intel's frame generation, nor when the picture
-            // is drawn scaled to the window. Under Streamline's DLSS-G the warp
-            // goes into the picture DLSS-G generates from, with the distortion
-            // field tagged beside the frame's inputs (vodka 0.8.1's
-            // `streamline_frame` path, adapted to `crate::slfg`; 2026-12-20).
+            // Reflex 2 Frame Warp's direct path: the HUD-less picture turned toward the
+            // newest mouse or stick aim, before the interface planes go over it unwarped.
+            // Not under Intel's frame generation, nor when the picture is drawn scaled to
+            // the window. Under Streamline's DLSS-G the warp goes into the picture DLSS-G
+            // generates from, with the distortion field tagged beside the frame's inputs.
             let warped = if crate::framewarp::active() {
                 let dlssg = streamline && crate::dlssfg::asked() != 0;
                 if crate::xefg::presents() {
@@ -26357,8 +25966,8 @@ impl Host {
                     None
                 } else if dlssg {
                     let refused = crate::slfg::field_refused();
-                    // No plane over the picture: the HUD is in it, and a warp would shift it
-                    // (from vodka d266345, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22).
+                    // No plane over the picture: the HUD is in it, and a warp would shift
+                    // it.
                     match crate::framewarp::generation_path(!over.is_empty(), refused) {
                         None => {
                             crate::framewarp::note(if over.is_empty() {
@@ -26430,17 +26039,13 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            // Intel's XeSS frame generation (`crate::xefg`, where its swap
-            // chain presents; from larp-amd, iceboerg00/larp-amd,
-            // GPL-3.0-or-later, e1a7de8, 53134c9 by Not4Eric and 4dad2cf by
-            // nomfpv, 2026-12-10). Intel's swap chain is told the HUD-less
-            // picture's state as a legacy one (COPY_SOURCE) and moves it with
-            // legacy barriers from that state and back, so the picture must
-            // be in exactly the COPY_SOURCE layout: `read` leaves subresources
-            // whose layout merely allows a copy (COMMON, GENERIC_READ, the
-            // direct queue's) where they are, and a legacy barrier from a
-            // state the texture is not in is undefined (on AMD it can leave
-            // compression metadata wrong). Taken there for the tag and back
+            // Intel's XeSS frame generation. Intel's swap chain is told the HUD-less
+            // picture's state as a legacy one (COPY_SOURCE) and moves it with legacy
+            // barriers from that state and back, so the picture must be in exactly the
+            // COPY_SOURCE layout: `read` leaves subresources whose layout merely allows a
+            // copy (COMMON, GENERIC_READ, the direct queue's) where they are, and a
+            // legacy barrier from a state the texture is not in is undefined (on AMD it
+            // can leave compression metadata wrong). Taken there for the tag and back
             // with `unread`.
             let xess = crate::xefg::presents();
             let exact: Vec<[crate::barriers::Texture; 2]> = if whole && xess {
@@ -26480,10 +26085,8 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            // For Streamline's DLSS-G, the same picture once more without what
-            // goes over it from here on: the interface planes and our own panel,
-            // card and notices (`crate::slfg::interface`, tagged in
-            // `slfg::before_present`; vodka v0.9.0, 2026-12-22).
+            // For Streamline's DLSS-G, the same picture once more without what goes over
+            // it from here on: the interface planes and our own panel, card and notices.
             let apart = if streamline { crate::slfg::interface::target([width, height], format) } else { None };
             let cut_apart = apart.is_some();
             if whole {
@@ -26543,8 +26146,8 @@ impl Host {
                     }
                 })
                 .flatten();
-            // The Photo Mode picture: the whole picture as it is shown, read
-            // before the layer's own panel goes over it (vodka 0baee1c).
+            // The Photo Mode picture: the whole picture as it is shown, read before the
+            // layer's own panel goes over it.
             let photo_frame = photo.as_ref().and_then(|_| {
                 if let Some((_, next)) = photo_read_transition(state) {
                     to(&mut state, next);
@@ -26659,17 +26262,12 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height], format, &p.swap_chain);
                 }
-                // (XeSS frame generation: the frame's id handed to Intel's
-                // swap chain before the call, and what it showed read after
-                // it; nothing where it does not present. larp-amd e1a7de8,
-                // 2026-12-10.)
                 crate::xefg::before_present();
-                // With VSync, the refreshes a frame cap holds this frame for
-                // (vodka v0.9.0, `vblanks`, 2026-12-22).
+                // With VSync, the refreshes a frame cap holds this frame for.
                 let (base, flags) = present_params(p.tearing);
                 let held = present_vblanks(p.hwnd, base, flags);
                 let sync_interval = vblanks::effective_sync(base, held);
-                // The hitch line's present (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
+                // The hitch line's present.
                 let present_t0 = std::time::Instant::now();
                 // 2026-12-15: direct trial measures composition separately from the native call.
                 let accepted = match (p.present_queue.as_deref(), buffer.as_ref()) {
@@ -26786,8 +26384,8 @@ impl Host {
                     false
                 }
             };
-            // 2026-12-11: `oversized` no longer reaches the borderless window's
-            // height (vodka 79a6612, PR #196 by endcerro); it only drops tearing.
+            // 2026-12-11: `oversized` no longer reaches the borderless window's height;
+            // it only drops tearing.
             PRESENT_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
             OUTPUT_SIZE.store(
                 u64::from(width) << 32 | u64::from(height),
@@ -26812,11 +26410,9 @@ impl Host {
                 Flags: swap_chain_flags(crate::rev5::chain().then_some(can_tear)).0 as u32,
                 ..Default::default()
             };
-            // Intel's XeSS frame generation swap chain where it is asked for
-            // and can be made (`crate::xefg`, `CMAC_XESS_FG`), in place of a
-            // plain one; not where Streamline's frame generation owns the
-            // swap chain. From larp-amd (iceboerg00/larp-amd,
-            // GPL-3.0-or-later) e1a7de8, 2026-12-10.
+            // Intel's XeSS frame generation swap chain where it is asked for and can be
+            // made (`crate::xefg`, `CMAC_XESS_FG`), in place of a plain one; not where
+            // Streamline's frame generation owns the swap chain.
             let xess = if crate::slfg::ready() {
                 None
             } else {
@@ -26831,11 +26427,9 @@ impl Host {
                     proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
                 })
             };
-            // The queue of its own a plain swap chain is made on, where it
-            // gets one (`crate::present_queue`, `CMAC_PRESENT_QUEUE`; LARP
-            // More Better v0.8.1, 82a3657, GPL-3.0-or-later; 2026-12-22).
-            // Intel's and Streamline's swap chains never do, as in More
-            // Better; nor a plain one made because Streamline's could not be.
+            // The queue of its own a plain swap chain is made on, where it gets one.
+            // Intel's and Streamline's swap chains never do; nor a plain one made because
+            // Streamline's could not be.
             let mut present_queue = None;
             let swap_chain = match (xess, proxied) {
                 (Some(swap_chain), _) => swap_chain,
@@ -26936,7 +26530,6 @@ impl Host {
                 height,
                 format = format.0,
                 tearing = can_tear,
-                // (`CMAC_VSYNC`: vodka 9ce1d88, 2026-12-10.)
                 vsync = vsync_requested(),
                 "swap chain: presenting to a window"
             );
@@ -26962,13 +26555,11 @@ impl Host {
     }
 }
 
-/// Before a swap chain's buffers are made again (`size`: the new one) or the
-/// swap chain is let go (none): whether its own queue, if it has one
-/// (`crate::present_queue`), has run everything sent to it. Waits for that
-/// for at most 2 s. False: the caller leaves the swap chain as it is and
-/// tries again at the next present; said where it happens, as it costs a
-/// frame each time. True at once for a swap chain on the graphics queue.
-/// (LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later, `drained`; 2026-12-22.)
+/// Before a swap chain's buffers are made again (`size`: the new one) or the swap chain
+/// is let go (none): whether its own queue, if it has one (`crate::present_queue`), has
+/// run everything sent to it. Waits for that for at most 2 s. False: the caller leaves
+/// the swap chain as it is and tries again at the next present; said where it happens, as
+/// it costs a frame each time. True at once for a swap chain on the graphics queue.
 fn present_queue_idle(own: Option<&crate::present_queue::PresentQueue>, frame: u64, size: Option<(u32, u32)>) -> bool {
     let Some(own) = own else { return true };
     let drain = own.idle();
@@ -27015,12 +26606,11 @@ fn present_queue_skips(why: &'static str) {
     }
 }
 
-/// The swap chain's window is gone: whether to skip this present while the
-/// title has no visible window (`title_has_one` false) and, once that has
-/// lasted [`LOST_WINDOW_GRACE`], end the process (`CMAC_EXIT_ON_LOST_WINDOW`,
-/// on by default). False with a window of the title's, or with the switch
-/// off: the swap chain is then made again as before (#1325). From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #121 (2026-12-10).
+/// The swap chain's window is gone: whether to skip this present while the title has no
+/// visible window (`title_has_one` false) and, once that has lasted
+/// [`LOST_WINDOW_GRACE`], end the process (`CMAC_EXIT_ON_LOST_WINDOW`, on by default).
+/// False with a window of the title's, or with the switch off: the swap chain is then
+/// made again as before (#1325).
 fn lost_window_ends(title_has_one: bool) -> bool {
     static SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -27032,11 +26622,6 @@ fn lost_window_ends(title_has_one: bool) -> bool {
     }
     let first = *since.get_or_insert_with(std::time::Instant::now);
     if first.elapsed() >= LOST_WINDOW_GRACE {
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385, 0b59cf6 by rinsrevenge and ecda75f by
-        // Anon0ne, vodka issue #267 (2026-12-12, round 8): the run ends through the title's own ending (its
-        // suspend routines, the pipeline cache saved, the process terminated) instead of
-        // `std::process::exit`, whose DLL teardown ran while DLSS frame generation's threads still used what
-        // it tore down (an access violation in the frame generation library after the window closed).
         // Once; the presents meanwhile show nothing. `CMAC_WINDOW_GONE_SUSPEND=0` exits as before.
         if window_gone_suspends() {
             window_gone();
@@ -27056,18 +26641,17 @@ fn lost_window_ends(title_has_one: bool) -> bool {
 
 /// What ends the run when the window the picture is shown in is gone ([`window_gone`]): the runtime's
 /// (`cmac-hle` lifecycle: the title suspended as the console ends it, the pipeline cache saved, the process
-/// terminated). From vodka PR #385 (0b59cf6, rinsrevenge; issue #267), 2026-12-12, round 8.
+/// terminated).
 static ON_WINDOW_GONE: OnceLock<fn()> = OnceLock::new();
 
 /// Sets what ends the run when the window the picture is shown in is gone, or when our own window is
-/// closed (vodka PR #385, 2026-12-12, round 8).
+/// closed.
 pub fn on_window_gone(end: fn()) {
     let _ = ON_WINDOW_GONE.set(end);
 }
 
 /// Whether a lost or closed window ends the run through the title's ending ([`window_gone`]) rather than
-/// `std::process::exit` (`CMAC_WINDOW_GONE_SUSPEND`, on unless `0`, `off`, `false` or `no`; vodka has it with
-/// no switch). Read once. From vodka PR #385 (0b59cf6, ecda75f; issue #267), 2026-12-12, round 8.
+/// `std::process::exit`. Read once.
 fn window_gone_suspends() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| lost_window_switch(std::env::var("CMAC_WINDOW_GONE_SUSPEND").ok().as_deref()))
@@ -27076,10 +26660,9 @@ fn window_gone_suspends() -> bool {
 /// The window the picture is shown in is gone (a session change, a close that reached the title's own
 /// procedure, with no window of the title's in its place): the run ends rather than going on as a headless
 /// process, not through `std::process::exit`, whose DLL teardown runs while the frame generation threads
-/// still use what it tears down (vodka issue #267): the runtime's ending ([`on_window_gone`]) suspends the
-/// title and terminates the process; with none set, the pipeline cache is saved and the process terminated
-/// here. Once; returns at once. From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385, 0b59cf6 by
-/// rinsrevenge (2026-12-12, round 8).
+/// still use what it tears down: the runtime's ending ([`on_window_gone`]) suspends the title and
+/// terminates the process; with none set, the pipeline cache is saved and the process terminated here.
+/// Once; returns at once.
 fn window_gone() {
     static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if GONE.swap(true, Ordering::AcqRel) {
@@ -27115,7 +26698,7 @@ fn lost_window_switch(value: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod lost_window_tests {
-    /// On unless switched off (vodka f12cd37, issue #121; 2026-12-10).
+    /// On unless switched off.
     #[test]
     fn a_lost_window_ends_the_process_unless_switched_off() {
         assert!(super::lost_window_switch(None));
@@ -27126,8 +26709,6 @@ mod lost_window_tests {
     }
 }
 
-/// vodka PR #385's test (ecda75f, Anon0ne), with this tree's names (2026-12-12, round 8): in a process of its
-/// own, so the process-wide callback and the shown window stay private to it.
 #[cfg(test)]
 mod window_gone_tests {
     use super::*;
@@ -27175,16 +26756,9 @@ fn window_alive(hwnd: HWND) -> bool {
 
 /// The visible top-level window of this process the swap chain shows in.
 ///
-/// Native mods run in this process too and may make top-level windows of
-/// their own (a trainer's 1x1 menu or ESP overlay). From vodka 0.8.0
-/// (skuza-oss/vodka, GPL-3.0-or-later, 9d732b4, port of #3996 by
-/// @HombaGay420, fixes #3989; 2026-12-19): the title's windows (those the HLE
-/// `CreateWindowEx` hook subclassed, [`note_title_window`]) win; another
-/// window is only taken if it could be a game window (not a tool, see-through
-/// or no-activate window, not tiny), and only while the title has made no
-/// window at all: if the title's window exists but is not shown yet, the
-/// layer makes its own window, as it does without mods. `CMAC_TITLE_WINDOW=0`
-/// takes the first shown window of the process, as before.
+/// Native mods run in this process too and may make top-level windows of their own (a
+/// trainer's 1x1 menu or ESP overlay). `CMAC_TITLE_WINDOW=0` takes the first shown window
+/// of the process, as before.
 fn title_window() -> Option<HWND> {
     if !prefer_title_window() {
         return first_shown_window();
@@ -27259,8 +26833,7 @@ fn first_shown_window() -> Option<HWND> {
     found
 }
 
-/// Whether [`title_window`] prefers the title's own windows
-/// (`CMAC_TITLE_WINDOW`, on unless `0`/`off`; vodka 0.8.0 ships it on).
+/// Whether [`title_window`] prefers the title's own windows.
 fn prefer_title_window() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -27325,7 +26898,6 @@ fn window_candidate(hooked: bool, ex_style: u32, width: i32, height: i32) -> Win
 mod title_window_tests {
     use super::*;
 
-    // vodka 0.8.0's tests of #3996 (9d732b4).
     #[test]
     fn a_mod_window_is_never_presented_to() {
         assert_eq!(window_candidate(false, 0, 1, 1), WindowCandidate::No);
@@ -27645,8 +27217,7 @@ impl Host {
     }
 
     /// The generation of the host's AMD card by its PCI device id (`crate::amdgen`): `None`
-    /// on another vendor's card and for an id the table does not know. (For
-    /// `CMAC_AMD_LEAVE_OUT`, larp-amd a8ec6b5 and 9e3068f; 2026-12-10.)
+    /// on another vendor's card and for an id the table does not know.
     pub(crate) fn amd_generation(&self) -> Option<crate::amdgen::AmdGen> {
         if !self.is_amd() {
             return None;
@@ -27897,14 +27468,11 @@ impl Host {
         matches!(self.mapped_kind(), Some(MappedKind::GpuUpload))
     }
 
-    /// A 4 MiB-class slab of card memory the CPU maps for
-    /// `crate::directslab`, which shaders may write: made with the enhanced
-    /// barrier API (`CreateCommittedResource3`, no layout for a buffer), so
-    /// one copy may read and write two disjoint ranges of it (two copies
-    /// packed in the same slab). Only in a `GPU_UPLOAD` heap and on an
-    /// `ID3D12Device10`; `None` elsewhere. From vodka 0.8.1
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 82200c5, its `direct_slab_buffer`
-    /// (2026-12-20).
+    /// A 4 MiB-class slab of card memory the CPU maps for `crate::directslab`, which
+    /// shaders may write: made with the enhanced barrier API (`CreateCommittedResource3`,
+    /// no layout for a buffer), so one copy may read and write two disjoint ranges of it
+    /// (two copies packed in the same slab). Only in a `GPU_UPLOAD` heap and on an
+    /// `ID3D12Device10`; `None` elsewhere.
     pub(crate) fn direct_slab_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         self.mapped_buffer(Pool::Copies, size, true, true)
     }
@@ -28119,8 +27687,7 @@ impl Host {
             ..Default::default()
         };
         let mut buffer: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation of a device-local buffer. (Once more where refused for want of memory:
-        // `CMAC_COMMIT_GIVE_BACK`, LARP More Better v0.8.1, 2026-12-22.)
+        // SAFETY: plain creation of a device-local buffer.
         let made = crate::cardmem::commit::again("a card buffer", size, || unsafe {
             let _making = crate::releases::making();
             self.device.CreateCommittedResource(
@@ -28204,9 +27771,8 @@ impl Host {
         }
     }
 
-    /// [`Host::owned_title_buffer`]'s buffer reserved, its memory the tiles
-    /// its caller maps (`crate::poolheap::map`; `CMAC_ALIAS_TILED`, from
-    /// vodka 0.7.7, larpcity/larp #5693).
+    /// [`Host::owned_title_buffer`]'s buffer reserved, its memory the tiles its caller
+    /// maps.
     pub(crate) fn owned_title_buffer_reserved(&self, size: u64) -> Option<ID3D12Resource> {
         let device = self.device.cast::<ID3D12Device10>().ok()?;
         let desc = crate::poolheap::buffer_desc(size);
@@ -28255,10 +27821,9 @@ impl Host {
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
         };
         let mut heap: Option<ID3D12Heap> = None;
-        // `CMAC_HEAP_DIRECT`: the fed heap in card memory the CPU maps, where
-        // the host has it (`crate::heapfeed`; from vodka v0.9.0,
-        // `uav_buffer_in_mapped_heap`, 2026-12-22). In the card's own memory
-        // as before where it does not or the heap cannot be made there.
+        // `CMAC_HEAP_DIRECT`: the fed heap in card memory the CPU maps, where the host
+        // has it. In the card's own memory as before where it does not or the heap cannot
+        // be made there.
         if pool == Pool::FedHeap && crate::heapfeed::direct_wanted() && self.gpu_upload_heaps() {
             let mut mapped = desc;
             mapped.Properties.Type = D3D12_HEAP_TYPE_GPU_UPLOAD;
@@ -28428,14 +27993,9 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
     }
 }
 
-/// The commands that may have been running where a list stopped at
-/// command `done`: those between the barriers around it (work between
-/// barriers overlaps on the GPU; a barrier of either kind, as the host
-/// lists record the newer one: MiniXS 398c650, 2026-12-10, before which
-/// the older kind alone bounded them and the range ran far past the
-/// barriers around the stop), by kind, and what the markers just
-/// before them say (`HostList::note_op`, `HostList::note_program`: with
-/// device-removed data on).
+/// The commands that may have been running where a list stopped at command `done`: those
+/// between the barriers around it, by kind, and what the markers just before them say
+/// (`HostList::note_op`, `HostList::note_program`: with device-removed data on).
 fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], done: usize) -> String {
     let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| {
         *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER || *op == D3D12_AUTO_BREADCRUMB_OP_BARRIER
@@ -28571,12 +28131,10 @@ extern "system" fn window_proc(
     if message == WM_NCDESTROY {
         window_destroyed(hwnd.0);
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385, ecda75f by Anon0ne (2026-12-12, round 8): this
-    // window is ours, so the title's window hook (`cmac-hle` lifecycle) never sees its close. A close (the
-    // close button, Alt+F4, a `WM_CLOSE` from another program) ends the title as a close of the title's own
-    // window does, and the window stays until the process ends, so the swap chain keeps it while the title
-    // suspends. Before, the window was destroyed and the run ended by `std::process::exit` five seconds later
-    // ([`lost_window_ends`]). `CMAC_WINDOW_GONE_SUSPEND=0` keeps that.
+    // A close (the close button, Alt+F4, a `WM_CLOSE` from another program) ends the title as a close of the
+    // title's own window does, and the window stays until the process ends, so the swap chain keeps it while
+    // the title suspends. Before, the window was destroyed and the run ended by `std::process::exit` five
+    // seconds later ([`lost_window_ends`]). `CMAC_WINDOW_GONE_SUSPEND=0` keeps that.
     if message == windows::Win32::UI::WindowsAndMessaging::WM_CLOSE
         && window_gone_suspends()
         && let Some(end) = ON_WINDOW_GONE.get()
@@ -28650,9 +28208,8 @@ pub(crate) fn shown_window_in_front() -> bool {
 }
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
-    // The window is on another screen, or the screen has another rate: read
-    // anew at the next present that needs it (`crate::outputrate`; vodka
-    // v0.9.0, 2026-12-22).
+    // The window is on another screen, or the screen has another rate: read anew at the
+    // next present that needs it.
     if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
         use windows::Win32::UI::WindowsAndMessaging as wm;
         if matches!(message, wm::WM_DISPLAYCHANGE | wm::WM_DPICHANGED) {
@@ -28810,14 +28367,11 @@ static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 struct Borderless {
     /// `CMAC_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// `CMAC_BORDERLESS_COMPOSED`: only on request. A window a pixel short
-    /// shows the taskbar along the bottom row and squeezes the frame one row,
-    /// so neither `CMAC_NO_TEARING` (flip presents without `ALLOW_TEARING`
-    /// never tear, Independent Flip included) nor a swap chain bigger than
-    /// the monitor (DWM composes it anyway when it cannot scale it in
-    /// hardware) turns it on. (2026-12-11: from vodka, skuza-oss/vodka,
-    /// GPL-3.0-or-later, 79a6612, its PR #196 by endcerro, vodka issue #207;
-    /// before, either of those two made the window 1 px short.)
+    /// `CMAC_BORDERLESS_COMPOSED`: only on request. A window a pixel short shows the
+    /// taskbar along the bottom row and squeezes the frame one row, so neither
+    /// `CMAC_NO_TEARING` (flip presents without `ALLOW_TEARING` never tear, Independent
+    /// Flip included) nor a swap chain bigger than the monitor (DWM composes it anyway
+    /// when it cannot scale it in hardware) turns it on.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -28838,10 +28392,7 @@ impl Borderless {
 /// Restored windowed style: takes the saved style but preserves the window's
 /// live `WS_VISIBLE` state so exiting borderless never hides a visible window.
 ///
-/// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4195 (54dff60f, by Aimar), its Windows part,
-/// taken 2026-12-11 (round 5 upstream sync): a style saved before the window was shown
-/// (`CMAC_DISPLAY_MODE=borderless` at the start) hid the window at Alt+Enter. Its Wine-only
-/// `WS_POPUP` on the borderless style is not taken.
+/// Its Wine-only `WS_POPUP` on the borderless style is not taken.
 fn restored_style(saved: isize, current: isize) -> isize {
     let visible = WS_VISIBLE.0 as isize;
     (saved & !visible) | (current & visible)
@@ -28856,7 +28407,7 @@ fn switch_borderless(hwnd: HWND) {
     // SAFETY: our caller's window, on its own thread; plain calls on it.
     unsafe {
         if let Some(was) = was.filter(|w| w.hwnd == hwnd.0 as usize) {
-            // The live WS_VISIBLE kept (LarpCity #4195, 2026-12-11).
+            // The live WS_VISIBLE kept.
             let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
             SetWindowLongPtrW(hwnd, GWL_STYLE, restored_style(was.style, current));
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, was.ex_style);
@@ -28888,13 +28439,11 @@ fn switch_borderless(hwnd: HWND) {
         let m = monitor.rcMonitor;
         // Only trim 1px off borderless height when asked (CMAC_BORDERLESS_COMPOSED=1),
         // keeping full monitor height otherwise (avoids Windows 11 taskbar auto-hide
-        // regressions). Opt out with CMAC_BORDERLESS_EXACT=1.
-        // Never under Wine, where the trim stops the window counting as full-screen
-        // ([`Borderless::stays_short`]); the two switches are then ignored.
-        // 2026-12-11: a swap chain bigger than the monitor and CMAC_NO_TEARING no
-        // longer make the window 1 px short (vodka 79a6612, its PR #196 by endcerro,
-        // vodka issue #207): the taskbar showed along the bottom row and the frame
-        // was squeezed a row.
+        // regressions). Opt out with CMAC_BORDERLESS_EXACT=1. Never under Wine, where the
+        // trim stops the window counting as full-screen ([`Borderless::stays_short`]);
+        // the two switches are then ignored. 2026-12-11: a swap chain bigger than the
+        // monitor and CMAC_NO_TEARING no longer make the window 1 px short: the taskbar
+        // showed along the bottom row and the frame was squeezed a row.
         let env_on = |name: &str| {
             std::env::var(name)
                 .ok()
@@ -28997,7 +28546,6 @@ mod alt_enter_tests {
 mod presenter_window_proc_tests {
     use std::ffi::c_void;
     use std::sync::Mutex;
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098, Yahia Kemari): the frame-generation size warning names a size CMAC_RESOLUTION takes (2026-12-11, round 5 upstream sync).
     use std::sync::atomic::Ordering;
 
     use super::{
@@ -29286,8 +28834,9 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             WINDOW_EX_STYLE(0),
             CLASS,
             // ("CMAC" since 2026-12-11, the user's name for it; "CMAC" since
-            // 2026-12-12, the user: (words left out).)
-            w!("Mudskipper \u{00d7} CMAC"),
+            // 2026-12-12, the user: (words left out); the
+            // engine that plays since 2026-12-28.)
+            &windows::core::HSTRING::from(format!("Mudskipper \u{00d7} {}", crate::engine_name())),
             // 2026-12-17. The one-time discovery stage has no player
             // interaction. Keep its fallback presenter hidden too.
             if std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("discovery") {
@@ -30117,7 +29666,6 @@ pub(crate) mod pix_test_support {
             deferred: Mutex::default(),
             fed_names: Default::default(), lent: Default::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
             used_lately: std::array::from_fn(|_| UsedSet::default()),
             record: Recording::new(crate::pipeline::hot_flags_cache()),
             has_away: std::sync::atomic::AtomicBool::new(false),
@@ -30290,10 +29838,8 @@ pub(crate) mod pix_test_support {
         assert!(!fence.reached(|_| u64::MAX), "D3D12's word for a removed device");
     }
 
-    // On the card: from larp-more-better v0.8.1's `rrraw.rs`
-    // `rrraw_submission_runs_fence_hooks_with_compaction_off` (GPL-3.0-or-later),
-    // without its compaction part, which CMAC has none of. In a process of its own:
-    // a real submission moves the counters that `execute_own_retirement_tests` sets.
+    // In a process of its own: a real submission moves the counters that
+    // `execute_own_retirement_tests` sets.
     #[test]
     fn a_submission_runs_a_lists_signal_work_with_a_fence_that_is_then_reached() {
         let name = "a_submission_runs_a_lists_signal_work_with_a_fence_that_is_then_reached";
@@ -30314,8 +29860,6 @@ pub(crate) mod pix_test_support {
         });
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): tests of the pipeline keep and the sent set
-    // (2026-12-12, round 8).
     #[repr(C)]
     struct MockUnknown {
         vtbl: *const [*const (); 3],
@@ -30530,9 +30074,8 @@ pub(crate) mod pix_test_support {
     }
 }
 
-/// [`Host::compare_own_call`] of the switch's value on a card that is AMD's
-/// (`amd`) or not: `1` on, `0` off, anything else the card's default.
-/// (larp-amd 2d92bfd; the switch is ours, 2026-12-10.)
+/// [`Host::compare_own_call`] of the switch's value on a card that is AMD's (`amd`) or
+/// not: `1` on, `0` off, anything else the card's default.
 fn compare_own_call_for(value: Option<&str>, amd: bool) -> bool {
     match value.map(str::trim) {
         Some("1") => true,
@@ -30541,10 +30084,9 @@ fn compare_own_call_for(value: Option<&str>, amd: bool) -> bool {
     }
 }
 
-/// Makes the list at `at` of a submission's lists begin a group
-/// ([`Host::send_groups`]): an end at `at`, unless it is the first list or
-/// a group ends there already. `ends` rises and holds nothing past `at`.
-/// (For the compare list's own call, larp-amd 2d92bfd, 2026-12-10.)
+/// Makes the list at `at` of a submission's lists begin a group ([`Host::send_groups`]):
+/// an end at `at`, unless it is the first list or a group ends there already. `ends`
+/// rises and holds nothing past `at`.
 fn end_group_before(ends: &mut Vec<usize>, at: usize) {
     debug_assert!(ends.last().is_none_or(|&end| end <= at));
     if at > 0 && ends.last() != Some(&at) {
@@ -30552,9 +30094,8 @@ fn end_group_before(ends: &mut Vec<usize>, at: usize) {
     }
 }
 
-/// A synchronous submission's lists as the calls they go to the queue in:
-/// one, or two where the list at `own_at` is to begin a call of its own.
-/// (For the compare list's own call, larp-amd 2d92bfd, 2026-12-10.)
+/// A synchronous submission's lists as the calls they go to the queue in: one, or two
+/// where the list at `own_at` is to begin a call of its own.
 fn call_groups<T>(lists: &[T], own_at: Option<usize>) -> Vec<&[T]> {
     match own_at {
         Some(at) if at > 0 && at < lists.len() => vec![&lists[..at], &lists[at..]],
@@ -30785,9 +30326,6 @@ fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4195 (54dff60f): its test of the restored
-// style (2026-12-11, round 5 upstream sync; the Wine borderless test and the live window test,
-// which needs a desktop, are not taken).
 #[cfg(test)]
 mod fullscreen_tests {
     use super::*;
@@ -30844,7 +30382,6 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
 mod taken_gap_tests {
     use super::TakenGap;
 
-    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
     #[test]
     fn deferred_gap_needs_matching_epoch_and_contained_range() {
         let mut gap = TakenGap::default();
@@ -30878,8 +30415,6 @@ mod last_holds_tests {
         assert_eq!(std::sync::Arc::strong_count(&shared), 1);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, a165752
-    /// (`upload_backlog_is_charged_by_allocation`, 2026-12-22).
     #[test]
     fn an_upload_is_counted_by_its_allocation() {
         const KIB: u64 = 1 << 10;
@@ -30888,9 +30423,6 @@ mod last_holds_tests {
         assert_eq!(2048 * upload_allocation(4 * KIB), 128 << 20);
     }
 
-    /// After vodka v0.9.0's `card_constant_slabs_past_the_cap_are_parked_reused_and_released_unlocked`
-    /// (c694c8a, GPL-3.0-or-later, 2026-12-22): ours parks none, so the pool's
-    /// bound is the whole of what is kept.
     #[test]
     fn constant_slabs_past_the_cap_leave_with_the_pool_unlocked() {
         let pool = Mutex::new(Spare::new());
@@ -30921,8 +30453,8 @@ mod last_holds_tests {
 mod recording_tests {
     use super::{RecordReset, Recording};
 
-    // 2026-12-20 (vodka 0.8.1 ab4dbab): both forms keep each field, and a
-    // reset empties them all; with one lock, fields are taken in turn.
+    // 2026-12-20: both forms keep each field, and a reset empties them all; with one
+    // lock, fields are taken in turn.
     #[test]
     fn grouped_and_split_recording_keep_fields_and_reset() {
         for single in [true, false] {
@@ -30955,7 +30487,6 @@ mod recording_tests {
 mod used_lately_tests {
     use super::{UsedSet, used_lately_set};
 
-    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
     #[test]
     fn used_lately_keeps_two_colliding_reads_and_invalidates_only_the_writer() {
         let a = 0x1000;
@@ -30981,7 +30512,6 @@ mod pipeline_ids_tests {
     use super::PipelineIds;
     use std::sync::Arc;
 
-    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab.
     #[test]
     fn pipeline_ids_resolve_only_for_reports_and_keep_static_label_positions() {
         let a: Arc<str> = "[vertex abc]".into();
@@ -31067,9 +30597,7 @@ mod graphics_queue_lock_tests {
     }
 }
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur (its
-// #566), 2026-12-10.
-/// vodka 2757e8c (#4841, @harkis123), 2026-12-22.
+/// Another port, 2026-12-22.
 #[cfg(test)]
 mod read_now_tests {
     use super::ReadNow;
@@ -31163,8 +30691,8 @@ mod in_flight_tests {
     }
 }
 
-/// `CMAC_D3D12_DRED=hw` (vodka, skuza-oss/vodka, GPL-3.0-or-later, a446760, 2026-12-11): the word
-/// read as the switch's values are spelled (trimmed, quoted, any case); no other value is it.
+/// `CMAC_D3D12_DRED=hw`: the word read as the switch's values are spelled (trimmed, quoted, any
+/// case); no other value is it.
 #[cfg(test)]
 mod dred_hw_tests {
     use std::ffi::OsStr;

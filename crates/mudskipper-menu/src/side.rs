@@ -1,7 +1,6 @@
-//! In-game F1 on both engines. Rebuilt 2026-12-18 to keep the scene visible
-//! while adjusting settings. F3 and F5 use their own painters.
-//! The control audit used vodka v0.7.7 F10 (settings/menu.rs, GPL-3.0-or-later).
-//! Layout, symbols and rendering here are Mudskipper's own.
+//! In-game F1 on both engines. Rebuilt 2026-12-18 to keep the scene visible while
+//! adjusting settings. F3 and F5 use their own painters. Layout, symbols and rendering
+//! here are Mudskipper's own.
 
 use crate::input::{Hits, Rect};
 use crate::paint::{
@@ -87,12 +86,9 @@ pub struct SideView {
     pub heading: String,
     pub lines: Vec<SideLine>,
     pub picked: usize,
-    /// How far the list stood scrolled before, in reference pixels: the
-    /// engine keeps it per page ([`side_scroll`]) and the painter moves it only
-    /// as far as the picked line needs. 0 lays the list out anew each time, as
-    /// before. From upstream LarpCity #4408 (5cfdc250, by Altroo): moving back up
-    /// from the bottom moves the highlight inside the list instead of dragging
-    /// the list with it (2026-12-10).
+    /// How far the list stood scrolled before, in reference pixels: the engine keeps it
+    /// per page ([`side_scroll`]) and the painter moves it only as far as the picked line
+    /// needs. 0 lays the list out anew each time, as before.
     pub scroll: f32,
     pub help_title: String,
     pub help_text: String,
@@ -199,10 +195,8 @@ fn indented(lines: &[SideLine]) -> Vec<bool> {
 /// How far the list is scrolled so the line picked (and the heading or group
 /// over it) is in sight, starting from where it stood (`previous`).
 ///
-/// From upstream LarpCity #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
-/// where it was unless the picked line would leave the sight, so moving back
-/// up from the bottom moves the highlight inside the list. With `previous` 0
-/// it is the rule as it was (the picked line at the bottom edge when below it).
+/// With `previous` 0 it is the rule as it was (the picked line at the bottom edge when
+/// below it).
 fn scroll_for(
     lines: &[SideLine],
     ys: &[(f32, f32)],
@@ -233,10 +227,9 @@ fn scroll_for(
     scroll.clamp(0.0, most)
 }
 
-/// Where a page's list stands scrolled for `picked`, having stood at
-/// `previous`: for an engine to keep per page and hand back in
-/// [`SideView::scroll`] (upstream LarpCity #4408, 2026-12-10). The painter applies
-/// the same rule, so a value from here is painted as it is.
+/// Where a page's list stands scrolled for `picked`, having stood at `previous`: for an
+/// engine to keep per page and hand back in [`SideView::scroll`]. The painter applies the
+/// same rule, so a value from here is painted as it is.
 pub fn side_scroll(lines: &[SideLine], picked: usize, previous: f32) -> f32 {
     let (ys, end) = heights(lines);
     scroll_for(lines, &ys, end, picked, previous)
@@ -1438,7 +1431,6 @@ mod tests {
         assert_eq!(ys[2].0, ys[1].1);
     }
 
-    /// Upstream LarpCity #4408's tests (5cfdc250), for this look's list (2026-12-10).
     #[test]
     fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
         let lines: Vec<SideLine> = (0..40)

@@ -1,9 +1,5 @@
-// Ported from LARP More Better v0.8.1 (commit 82a3657), GPL-3.0-or-later:
-// `launcher/apps/larp-launcher/src/gui/beer_rr.rs` (the "Beer RR (Crisp Reflections)" pill: its needs,
-// what one click sets) and `crates/larp-settings-core/src/presets.rs` (`apply_preset`). "Beer RR (Raw
-// Reflections)" is by Beer, as credited by larp-more-better.
-//! LARP More Better's five graphics presets and its one-click Beer RR in the
-//! launcher (2026-12-22).
+// "Beer RR (Raw Reflections)" is by Beer, as credited.
+//! Five graphics presets and its one-click Beer RR in the launcher.
 //!
 //! What a preset sets is the shared table's (`mudskipper_menu::lmb_presets`),
 //! which cmac's F1 menu reads too; here it becomes the launcher's own choices.

@@ -34,9 +34,6 @@ pub(crate) const NEVER: usize = 2;
 pub(crate) const MISSING: usize = 3;
 pub(crate) const OBJ_FED: usize = 4;
 pub(crate) const OBJ_MISSING: usize = 5;
-/// (`NEVER_READ` and `NONE_THERE` are defined in `crate::texevents`, as
-/// `CMAC_FILLED_LEVELS` reads them in every build: from vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10.)
 pub(crate) use crate::texevents::{NEVER_READ, NONE_THERE};
 
 /// Not a kind of its own: a registry view whose first level is finer than

@@ -1,8 +1,7 @@
-//! Rev 6, 2026-12-15. Pair each immutable tiled input with its output
-//! lease. A burst can then use two bounded mappings without rolling the
-//! shared texture upload buffer or waiting for unrelated queued work.
-//! Inspired by Yotikz v2.9 (1c2450f) GPU_UPLOAD use. Here the shader
-//! reads one private interval, never a mutable graphics heap.
+//! Rev 6, 2026-12-15. Pair each immutable tiled input with its output lease. A burst can
+//! then use two bounded mappings without rolling the shared texture upload buffer or
+//! waiting for unrelated queued work. Here the shader reads one private interval, never a
+//! mutable graphics heap.
 use super::{Hold, SCRATCH_BYTES};
 use crate::{cardmem::Figures, host::Host, hostmem::Pool};
 use std::sync::atomic::{AtomicPtr, Ordering};

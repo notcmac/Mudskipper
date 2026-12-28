@@ -15,17 +15,9 @@
 //! the game is making sound and out again when it is quiet, the time is up or
 //! the game has ended ([`heard`]): the glow is its breath again then.
 //!
-//! The launcher's opening tune (2026-12-12, the user: (words left out)
-//! 
-//! 
-//!): [`theme`] decodes it with
-//! Windows' Media Foundation, plays it about 10 dB under its master with
-//! `PlaySound`, and the glow follows its own samples in time with the sound,
-//! on a fixed scale so the tune's volume automation (the user's screenshot of
-//! it) shows: dim at the quiet start, rising with it, bright with the beat
-//! while it holds, fading with it. A PLAY ends it.
+//! (The launcher's opening tune, of 2026-12-12, went on 2026-12-28 with the
+//! rest of the opening: the launcher makes no sound of its own.)
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -91,9 +83,6 @@ fn smooth(x: f32) -> f32 {
 struct Shape {
     /// The loudest of late, dB.
     top: f32,
-    /// The top stays where it was set ([`Shape::fixed`], the opening tune's):
-    /// the level then follows the sound's own rise and fall.
-    fixed: bool,
     /// The level, 0.0 to 1.0.
     level: f32,
     /// How long the sound has been quiet, ms.
@@ -102,26 +91,14 @@ struct Shape {
 
 impl Shape {
     fn new() -> Shape {
-        Shape { top: TOP_FLOOR_DB, fixed: false, level: 0.0, quiet: f32::INFINITY }
-    }
-
-    /// A shape measured from `top` (dB) always: for a sound whose loudest is
-    /// known (the opening tune, 2026-12-12).
-    fn fixed(top: f32) -> Shape {
-        Shape { top, fixed: true, ..Shape::new() }
+        Shape { top: TOP_FLOOR_DB, level: 0.0, quiet: f32::INFINITY }
     }
 
     /// The level after a meter's `peak` (0.0 to 1.0) read `dt` ms after the
     /// last.
     fn next(&mut self, peak: f32, dt: f32) -> f32 {
         let db = if peak > 1e-5 { 20.0 * peak.log10() } else { -100.0 };
-        self.top = if self.fixed {
-            self.top
-        } else if db > self.top {
-            db
-        } else {
-            (self.top - TOP_FALLS_DB * dt / 1000.0).max(TOP_FLOOR_DB)
-        };
+        self.top = if db > self.top { db } else { (self.top - TOP_FALLS_DB * dt / 1000.0).max(TOP_FLOOR_DB) };
         let to = ((db - (self.top - RANGE_DB)) / RANGE_DB).clamp(0.0, 1.0);
         let tau = if to > self.level { ATTACK_MS } else { RELEASE_MS };
         self.level += (to - self.level) * (1.0 - (-dt / tau).exp());
@@ -135,11 +112,10 @@ impl Shape {
     }
 }
 
-/// `mix` eased toward `to` over `dt` ms: in over `ease_in` ms ([`EASE_IN_MS`]
-/// for the game, [`THEME_EASE_IN_MS`] for the opening tune), out over
+/// `mix` eased toward `to` over `dt` ms: in over [`EASE_IN_MS`], out over
 /// [`EASE_OUT_MS`], at an even pace.
-fn ease(mix: f32, to: f32, dt: f32, ease_in: f32) -> f32 {
-    if to > mix { (mix + dt / ease_in).min(to) } else { (mix - dt / EASE_OUT_MS).max(to) }
+fn ease(mix: f32, to: f32, dt: f32) -> f32 {
+    if to > mix { (mix + dt / EASE_IN_MS).min(to) } else { (mix - dt / EASE_OUT_MS).max(to) }
 }
 
 /// `root` and every process started from it, by `(process, parent)` pairs.
@@ -244,26 +220,25 @@ pub(super) fn listen(pid: u32) {
 
 /// Follows a sound for the glow (2026-12-12): `peak` gives its peak now (0.0
 /// to 1.0), `None` once it is over; the level and the weight go to [`heard`]
-/// until the glow has eased back. It goes on from where the glow is (a PLAY
-/// during the opening tune hands over without a jump). `true` where a newer
-/// listening took over.
-fn follow(generation: u64, mut shape: Shape, ease_in: f32, mut peak: impl FnMut() -> Option<f32>) -> bool {
-    let mut last = Instant::now();
+/// until the glow has eased back, or a newer listening takes over. It goes on
+/// from where the glow is.
+fn follow(generation: u64, mut peak: impl FnMut() -> Option<f32>) {
+    let (mut shape, mut last) = (Shape::new(), Instant::now());
     let mut mix = f32::from_bits(MIX.load(Ordering::Relaxed));
     shape.level = f32::from_bits(LEVEL.load(Ordering::Relaxed));
     loop {
         if GENERATION.load(Ordering::Acquire) != generation {
-            return true;
+            return;
         }
         let now = peak();
         let dt = last.elapsed().as_secs_f32() * 1000.0;
         last = Instant::now();
         let level = shape.next(now.unwrap_or(0.0), dt);
-        mix = ease(mix, if now.is_some() && shape.sounding() { 1.0 } else { 0.0 }, dt, ease_in);
+        mix = ease(mix, if now.is_some() && shape.sounding() { 1.0 } else { 0.0 }, dt);
         LEVEL.store(level.to_bits(), Ordering::Relaxed);
         MIX.store(mix.to_bits(), Ordering::Relaxed);
         if now.is_none() && mix <= 0.0 {
-            return false;
+            return;
         }
         std::thread::sleep(READ_EVERY);
     }
@@ -281,10 +256,9 @@ fn run(pid: u32, generation: u64) {
     let game = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     let ended = || !game.is_null() && unsafe { WaitForSingleObject(game, 0) } == WAIT_OBJECT_0;
     {
-        // (Through `follow` since 2026-12-12, shared with the opening tune.)
         let mut meters = Meters::new();
         let (began, mut looked) = (Instant::now(), None::<Instant>);
-        follow(generation, Shape::new(), EASE_IN_MS, || {
+        follow(generation, || {
             if began.elapsed() >= Duration::from_millis(LISTEN_MS) || ended() {
                 return None;
             }
@@ -305,175 +279,6 @@ fn run(pid: u32, generation: u64) {
             CoUninitialize();
         }
     }
-}
-
-/// The launcher's opening tune (2026-12-12): nine seconds made for
-/// Mudskipper, as its 320 kbps MP3 (a ninth of its WAV's size, and as good
-/// to the ear), its tag taken off (`docs/asset-policy.md`).
-const THEME: &[u8] = include_bytes!("../../assets/launcher-theme.mp3");
-/// How loud it plays: about 10 dB under its master, whose peaks reach
-/// -0.8 dBFS and loudest stretch -11 dB RMS (the user: (words left out)
-///).
-// (0.32 until the owner, 2026-12-26: (words left out).)
-const THEME_GAIN: f32 = 0.16;
-/// The tune's top for the glow, dB: about its loudest peaks. Measured from
-/// it and not from the loudest of late, the glow follows the tune's own
-/// volume automation.
-const THEME_TOP_DB: f32 = -2.0;
-/// How long the glow takes to go over to the tune, ms.
-const THEME_EASE_IN_MS: f32 = 400.0;
-/// From a sample handed to Windows to its sound, about, ms: the glow is that
-/// far behind the samples.
-const THEME_LATENCY_MS: u64 = 60;
-/// The tune's peaks are kept for each this many ms.
-const BLOCK_MS: u64 = 10;
-/// The tune as a WAV in memory, which Windows plays from: made once, kept
-/// for the life of the launcher.
-static THEME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
-
-/// Decoded sound: 16-bit samples, the channels interleaved.
-struct Pcm {
-    rate: u32,
-    channels: u16,
-    samples: Vec<i16>,
-}
-
-/// Plays the opening tune ([`THEME`]) as the launcher opens, on a thread of
-/// its own, the glow following it (2026-12-12). A PLAY ([`listen`]) ends it.
-pub(super) fn theme() {
-    let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let _ = std::thread::Builder::new().name("launcher theme".into()).spawn(move || play_theme(generation));
-}
-
-/// The opening tune's thread ([`theme`]): nothing plays where Windows cannot
-/// decode it (an N edition without its media pack).
-fn play_theme(generation: u64) {
-    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FLAGS, SND_MEMORY, SND_NODEFAULT};
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-    use windows::core::PCWSTR;
-    // SAFETY: COM for this thread while the tune is decoded, ended here.
-    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let pcm = decode(THEME);
-    if com {
-        // SAFETY: as above; `decode` has let go of its interfaces.
-        unsafe { CoUninitialize() };
-    }
-    let Some(pcm) = pcm else { return };
-    let peaks = block_peaks(&pcm);
-    let wav = THEME_WAV.get_or_init(|| wav_of(&pcm, THEME_GAIN));
-    if GENERATION.load(Ordering::Acquire) != generation {
-        return;
-    }
-    // SAFETY: a WAV in memory that lives as long as the launcher
-    // ([`THEME_WAV`]), played as it plays a sound of its own.
-    let playing = unsafe { PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_FLAGS(SND_MEMORY.0 | SND_ASYNC.0 | SND_NODEFAULT.0)) };
-    if !playing.as_bool() {
-        return;
-    }
-    let began = Instant::now();
-    let taken = follow(generation, Shape::fixed(THEME_TOP_DB), THEME_EASE_IN_MS, || {
-        peak_at(&peaks, (began.elapsed().as_millis() as u64).saturating_sub(THEME_LATENCY_MS))
-    });
-    if taken {
-        // SAFETY: stops the sound the launcher plays (the game is starting).
-        unsafe {
-            let _ = PlaySoundW(PCWSTR::null(), None, SND_FLAGS(0));
-        }
-    }
-}
-
-/// `mp3` decoded by Windows' Media Foundation to 16-bit samples; `None`
-/// where it cannot be. COM must be started on the thread.
-fn decode(mp3: &[u8]) -> Option<Pcm> {
-    use windows::Win32::Media::MediaFoundation::{
-        IMFAttributes, IMFSample, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-        MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_PCM, MFCreateMFByteStreamOnStream, MFCreateMediaType, MFCreateSourceReaderFromByteStream, MFMediaType_Audio, MFSTARTUP_LITE, MFShutdown,
-        MFStartup,
-    };
-    use windows::Win32::UI::Shell::SHCreateMemStream;
-    // SAFETY: Media Foundation started and ended here, its interfaces let go
-    // inside (`read` returns before `MFShutdown`); each buffer is read while
-    // locked, for the length it gives.
-    unsafe {
-        MFStartup(MF_VERSION, MFSTARTUP_LITE).ok()?;
-        let read = || -> Option<Pcm> {
-            let stream = SHCreateMemStream(Some(mp3))?;
-            let bytes = MFCreateMFByteStreamOnStream(&stream).ok()?;
-            let reader = MFCreateSourceReaderFromByteStream(&bytes, None::<&IMFAttributes>).ok()?;
-            let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-            let want = MFCreateMediaType().ok()?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).ok()?;
-            want.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ok()?;
-            reader.SetCurrentMediaType(audio, None, &want).ok()?;
-            let got = reader.GetCurrentMediaType(audio).ok()?;
-            let rate = got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).ok()?;
-            let channels = got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).ok()?;
-            if got.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).ok()? != 16 || rate == 0 || !(1..=8).contains(&channels) {
-                return None;
-            }
-            let mut raw = Vec::new();
-            loop {
-                let (mut flags, mut sample) = (0u32, None::<IMFSample>);
-                reader.ReadSample(audio, 0, None, Some(&raw mut flags), None, Some(&raw mut sample)).ok()?;
-                if let Some(sample) = sample {
-                    let buffer = sample.ConvertToContiguousBuffer().ok()?;
-                    let (mut at, mut len) = (std::ptr::null_mut(), 0u32);
-                    buffer.Lock(&mut at, None, Some(&raw mut len)).ok()?;
-                    if !at.is_null() {
-                        raw.extend_from_slice(std::slice::from_raw_parts(at, len as usize));
-                    }
-                    let _ = buffer.Unlock();
-                }
-                // (A minute of sound at most: the tune is nine seconds.)
-                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || raw.len() > (rate * channels * 2 * 60) as usize {
-                    break;
-                }
-            }
-            let samples: Vec<i16> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-            (!samples.is_empty()).then_some(Pcm { rate, channels: channels as u16, samples })
-        };
-        let pcm = read();
-        let _ = MFShutdown();
-        pcm
-    }
-}
-
-/// The loudest sample of every [`BLOCK_MS`] of `pcm`, 0.0 to 1.0.
-fn block_peaks(pcm: &Pcm) -> Vec<f32> {
-    let each = ((pcm.rate as u64 * BLOCK_MS / 1000) as usize * usize::from(pcm.channels)).max(1);
-    pcm.samples.chunks(each).map(|block| block.iter().map(|&s| f32::from(s).abs() / 32768.0).fold(0.0, f32::max)).collect()
-}
-
-/// The tune's peak `ms` into it (the last two blocks: a read every 16 ms
-/// misses none), `None` past its end.
-fn peak_at(peaks: &[f32], ms: u64) -> Option<f32> {
-    let i = (ms / BLOCK_MS) as usize;
-    let now = *peaks.get(i)?;
-    Some(now.max(peaks[i.saturating_sub(1)]))
-}
-
-/// `pcm` as a 16-bit WAV file in memory, each sample times `gain`.
-fn wav_of(pcm: &Pcm, gain: f32) -> Vec<u8> {
-    let data = (pcm.samples.len() * 2) as u32;
-    let align = pcm.channels * 2;
-    let mut out = Vec::with_capacity(44 + data as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&pcm.channels.to_le_bytes());
-    out.extend_from_slice(&pcm.rate.to_le_bytes());
-    out.extend_from_slice(&(pcm.rate * u32::from(align)).to_le_bytes());
-    out.extend_from_slice(&align.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
-    for &s in &pcm.samples {
-        out.extend_from_slice(&((f32::from(s) * gain).round() as i16).to_le_bytes());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -536,14 +341,13 @@ mod tests {
     fn the_mix_eases_in_quickly_and_out_slowly() {
         let mut mix = 0.0;
         for _ in 0..(EASE_IN_MS as u32 / 16 + 1) {
-            mix = ease(mix, 1.0, 16.0, EASE_IN_MS);
+            mix = ease(mix, 1.0, 16.0);
         }
         assert_eq!(mix, 1.0);
-        mix = ease(mix, 0.0, EASE_IN_MS, EASE_IN_MS);
+        mix = ease(mix, 0.0, EASE_IN_MS);
         assert!(mix > 0.5, "out is slower than in: {mix}");
-        mix = ease(mix, 0.0, EASE_OUT_MS, EASE_IN_MS);
+        mix = ease(mix, 0.0, EASE_OUT_MS);
         assert_eq!(mix, 0.0);
-        assert_eq!(ease(0.0, 1.0, THEME_EASE_IN_MS, THEME_EASE_IN_MS), 1.0, "the tune's own ease in");
         assert_eq!(smooth(0.0), 0.0);
         assert_eq!(smooth(1.0), 1.0);
         assert!((smooth(0.5) - 0.5).abs() < 1e-6);
@@ -558,71 +362,6 @@ mod tests {
         all.sort_unstable();
         assert_eq!(all, [10, 11, 12, 13]);
         assert_eq!(tree(99, &pairs), [99], "a game already gone is only itself");
-    }
-
-    #[test]
-    fn the_tunes_shape_follows_its_own_rise_and_fall() {
-        // A quiet start at about -30 dB stays dim on the tune's fixed scale
-        // (the game's shape would lift it to its loudest of late), the hold
-        // at about -4 dB is bright, and the fade dims it again.
-        let (mut tune, mut game) = (Shape::fixed(THEME_TOP_DB), Shape::new());
-        let quiet = (feed(&mut tune, 0.03, 1_500), feed(&mut game, 0.03, 1_500));
-        assert!(quiet.0 < 0.25 && quiet.1 > 0.6, "quiet start: tune {}, game {}", quiet.0, quiet.1);
-        let hold = feed(&mut tune, 0.6, 1_000);
-        assert!(hold > 0.85, "{hold}");
-        let fade = feed(&mut tune, 0.01, 1_000);
-        assert!(fade < 0.1, "{fade}");
-    }
-
-    #[test]
-    fn the_tune_becomes_a_quieter_wav_and_its_peaks_are_found_in_time() {
-        // 4 ms of stereo at 1 kHz: then 10 ms blocks hold 20 samples.
-        let pcm = Pcm { rate: 1_000, channels: 2, samples: (0..60).map(|i| if i == 25 { -32_768 } else if i < 20 { 1_000 } else { 0 }).collect() };
-        let wav = wav_of(&pcm, 0.5);
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..16], b"WAVEfmt ");
-        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 36 + 120);
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 2, "channels");
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 1_000, "rate");
-        assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), 4_000, "bytes a second");
-        assert_eq!(&wav[36..40], b"data");
-        assert_eq!(wav.len(), 44 + 120);
-        assert_eq!(i16::from_le_bytes([wav[44], wav[45]]), 500, "half as loud");
-        let peaks = block_peaks(&pcm);
-        assert_eq!(peaks.len(), 3);
-        assert!((peaks[0] - 1_000.0 / 32_768.0).abs() < 1e-6 && peaks[1] == 1.0 && peaks[2] == 0.0);
-        assert_eq!(peak_at(&peaks, 0), Some(peaks[0]));
-        assert_eq!(peak_at(&peaks, 25), Some(1.0), "the block before counts too");
-        assert_eq!(peak_at(&peaks, 30), None, "past the end");
-    }
-
-    #[test]
-    fn the_opening_tune_decodes_to_nine_seconds_that_rise_hold_and_fade() {
-        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-        // SAFETY: COM for this test's thread, ended below.
-        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let pcm = decode(THEME);
-        if com {
-            // SAFETY: as above.
-            unsafe { CoUninitialize() };
-        }
-        // (A Windows without Media Foundation, as some servers are, plays no
-        // tune: nothing to look at then.)
-        let Some(pcm) = pcm else {
-            eprintln!("Media Foundation could not decode the tune here");
-            return;
-        };
-        let seconds = pcm.samples.len() as f32 / pcm.channels as f32 / pcm.rate as f32;
-        assert!((8.9..9.3).contains(&seconds) && pcm.channels == 2, "{seconds} s, {} channels", pcm.channels);
-        // Its volume automation: quiet in its first half second, loud from
-        // about 2.5 s to 6 s, faded out by 8 s.
-        let peaks = block_peaks(&pcm);
-        let loudest = |from: f32, to: f32| peaks[(from * 100.0) as usize..(to * 100.0) as usize].iter().copied().fold(0.0, f32::max);
-        assert!(loudest(0.0, 0.5) < 0.2 && loudest(2.5, 6.0) > 0.6 && loudest(8.0, 8.9) < 0.05, "{} {} {}", loudest(0.0, 0.5), loudest(2.5, 6.0), loudest(8.0, 8.9));
-        // Played about 16 dB under (half as loud as before 2026-12-26): its loudest sample near a sixth.
-        let wav = wav_of(&pcm, THEME_GAIN);
-        let top = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
-        assert!((4_000..6_000).contains(&top), "{top}");
     }
 
     #[test]

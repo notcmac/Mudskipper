@@ -1,28 +1,13 @@
-//! Ready Check's components (2026-12-18, the launcher revamp): the runtimes
-//! vodka 0.7.7's System page lists, each verified by its SHA-256, installed
-//! from its maker's own release where asked, and removed again.
-//!
-//! Ported from vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later):
-//! `launcher/src-tauri/src/runtimes.rs` (its packages, their sources and
-//! SHA-256 pins, the download and member limits, verify before keep) and
-//! `launcher/src/runtimePlan.ts` (which are recommended for a card). The
-//! code is this launcher's own: WinHTTP for the download, Windows' BCrypt
-//! for SHA-256, a small zip reader with `zlib-rs` for the archives.
+//! The code is this launcher's own: WinHTTP for the download, Windows' BCrypt for
+//! SHA-256, a small zip reader with `zlib-rs` for the archives.
 //!
 //! Two places, said as they are:
 //! - **Built in**: a component this `mudskipper.exe` carries in its packs
 //!   (`cmac::pack`) with the pinned hash is the copy the engine loads. Its
 //!   unpacked files are compared with the pin; Repair writes the pack out
 //!   again from this program (nothing is downloaded).
-//! - **Installed**: anything else goes into its own folder under
-//!   `%LOCALAPPDATA%\mudskipper\components` (vodka's layout), downloaded over
-//!   HTTPS from the source vodka pins, each file kept only where its SHA-256
-//!   matches. A recommended one this program does not carry goes where the
-//!   engine looks for it instead (beside `mudskipper.exe`).
-//!
-//! Each row says which engine loads it, if any: several of vodka's optional
-//! components are loaded by neither engine here, and the rows say so rather
-//! than pretend.
+//! - A recommended one this program does not carry goes where the engine looks for it
+//!   instead (beside `mudskipper.exe`).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -36,10 +21,10 @@ use windows_sys::Win32::Foundation::HWND;
 
 use super::choices::Maker;
 
-/// Vodka's limits: a download, and a file taken out of an archive.
+/// Limits: a download, and a file taken out of an archive.
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
-/// Vodka's higher limits for the pinned Neural Rendering archive alone.
+/// Higher limits for the pinned Neural Rendering archive alone.
 const NR_ARCHIVE_SIZE: u64 = 745_405_590;
 const NR_MAX_MEMBER: u64 = 276_162_560;
 const NR_DLL: &str = "nvngx_dlssnr.dll";
@@ -60,7 +45,7 @@ const fn m(name: &'static str, in_archive: &'static str, sha256: &'static str) -
 /// Where a component comes from.
 #[derive(Debug)]
 enum Source {
-    /// One archive; `pin` its SHA-256 where vodka pins it.
+    /// One archive; `pin` its SHA-256 where another port pins it.
     Archive { url: &'static str, pin: Option<&'static str> },
     /// Each file at `base/<name>`.
     Files { base: &'static str },
@@ -83,9 +68,9 @@ pub(super) enum Uses {
 pub(super) struct Package {
     pub(super) id: &'static str,
     pub(super) title: &'static str,
-    /// vodka's own line of what it is.
+    /// Own line of what it is.
     pub(super) detail: &'static str,
-    /// Its folder under the components folder (vodka's).
+    /// Its folder under the components folder.
     folder: &'static str,
     source: Source,
     pub(super) members: &'static [Member],
@@ -114,7 +99,7 @@ const NR_ARCHIVE: Source = Source::Archive {
     pin: Some("ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4"),
 };
 
-/// Vodka 0.7.7's packages, in its order, with its sources and pins.
+/// Packages, in its order, with its sources and pins.
 pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "agility",
@@ -163,8 +148,7 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlssd.dll", "", "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee")],
         nvidia: true,
-        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `rr`, from
-        // vodka 0.8.1; its folder named as `CMAC_RR_PATH`).
+        // Loaded by the NVIDIA engine since 2026-12-19.
         uses: Uses::Engine,
     },
     Package {
@@ -175,8 +159,8 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7" },
         members: &[m("nvngx_latewarp.dll", "", "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2")],
         nvidia: true,
-        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `framewarp`, from
-        // vodka 0.8.1), its folder named as `CMAC_LATEWARP_PATH`.
+        // Loaded by the NVIDIA engine since 2026-12-19, its folder named as
+        // `CMAC_LATEWARP_PATH`.
         uses: Uses::Engine,
     },
     Package {
@@ -211,7 +195,7 @@ pub(super) const PACKAGES: &[Package] = &[
             pin: Some("032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860"),
         },
         members: &[
-            // vodka's private name, so Windows loads it only when asked.
+            // Private name, so Windows loads it only when asked.
             m("dlssg_sm86.dll", "version.dll", "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"),
             m("dlssg_sm86/backend/sm86_backend.dll", "dlssg_sm86/backend/sm86_backend.dll", "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"),
             m("dlssg_sm86/kernels/fg_kernels.dll", "dlssg_sm86/kernels/fg_kernels.dll", "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"),
@@ -223,8 +207,7 @@ pub(super) const PACKAGES: &[Package] = &[
             m("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.txt", "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"),
         ],
         nvidia: true,
-        // Loaded by the NVIDIA engine on RTX 20 and 30 cards since 2026-12-19
-        // (`cmac-gpu` `streamline::load_dlss_int8`, from vodka 0.7.7).
+        // Loaded by the NVIDIA engine on RTX 20 and 30 cards since 2026-12-19.
         uses: Uses::Engine,
     },
     Package {
@@ -297,9 +280,8 @@ pub(super) const PACKAGES: &[Package] = &[
         },
         members: &[m("MFGUnlocker.dll", "MFGUnlocker.dll", "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c")],
         nvidia: true,
-        // A third-party program, loaded by the NVIDIA engine with Streamline's
-        // frame generation where the player turns it on (since 2026-12-19, as
-        // vodka 0.7.7 loads it; before, CMAC looked only for `winmm.dll`).
+        // A third-party program, loaded by the NVIDIA engine with Streamline's frame
+        // generation where the player turns it on.
         uses: Uses::Engine,
     },
 ];
@@ -308,11 +290,10 @@ fn package(id: &str) -> Option<&'static Package> {
     PACKAGES.iter().find(|p| p.id == id)
 }
 
-/// Vodka's runtime plan for a card, read for this launcher: the components
-/// the engine playing on it loads (NVIDIA RTX: cmac with the Agility SDK,
-/// SDL3 and DLSS; another NVIDIA or an Intel card: cmac with the Agility
-/// SDK, SDL3 and FidelityFX; AMD: Mudskipper's engine with FidelityFX), then
-/// every other one that engine loads on this card, as optional.
+/// Runtime plan for a card, read for this launcher: the components the engine playing on
+/// it loads (NVIDIA RTX: cmac with the Agility SDK, SDL3 and DLSS; another NVIDIA or an
+/// Intel card: cmac with the Agility SDK, SDL3 and FidelityFX; AMD: Mudskipper's engine
+/// with FidelityFX), then every other one that engine loads on this card, as optional.
 ///
 /// (2026-12-19, the components audit: an AMD card was offered the Agility
 /// SDK, SDL3 and XeSS, and another card the first two, as optional. Nothing
@@ -345,7 +326,7 @@ fn loaded_on(p: &Package, maker: Maker) -> bool {
     }
 }
 
-/// A component's state (vodka's `State`).
+/// A component's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Status {
     /// Every file there, each with its pinned SHA-256.
@@ -390,7 +371,7 @@ pub(super) struct Row {
 }
 
 impl Row {
-    /// The state word (vodka's badge).
+    /// The state word.
     pub(super) fn word(&self) -> &'static str {
         match (&self.job, self.status) {
             (Some(Job::Working(..)), _) => t("launcher.parts.state.working"),
@@ -458,8 +439,7 @@ impl View {
         (self.recommended.iter().filter(|r| r.status == Status::Verified).count(), self.recommended.len())
     }
 
-    /// The recommended rows "Install recommended" fixes (vodka's bulk: only
-    /// those missing or of another hash, never one at work).
+    /// The recommended rows "Install recommended" fixes.
     pub(super) fn to_install(&self) -> Vec<&'static str> {
         self.recommended.iter().filter(|r| r.status != Status::Verified && !matches!(r.job, Some(Job::Working(..)))).map(|r| r.id).collect()
     }
@@ -607,8 +587,8 @@ fn classify(file: &Path, member: &'static Member, missing: &mut Vec<&'static str
     }
 }
 
-/// vodka's: missing where a file is not there, else in need of repair where
-/// one has another hash, else verified.
+/// Another port's: missing where a file is not there, else in need of repair where one
+/// has another hash, else verified.
 fn state_of(missing: &[&str], mismatched: &[&str]) -> Status {
     if !missing.is_empty() {
         Status::Missing
@@ -781,11 +761,10 @@ fn uninstall(p: &Package, dir: &Path) -> Result<usize> {
     Ok(n)
 }
 
-/// vodka's install: from an archive, downloaded once (its pin checked where
-/// it has one) with each member taken out and verified; or each file
-/// downloaded and verified. A file is kept only where its SHA-256 is the
-/// pinned one, written beside its place first and moved there after.
-/// How many files were written.
+/// Install: from an archive, downloaded once (its pin checked where it has one) with each
+/// member taken out and verified; or each file downloaded and verified. A file is kept
+/// only where its SHA-256 is the pinned one, written beside its place first and moved
+/// there after. How many files were written.
 fn install(p: &Package, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<usize> {
     std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
     let mut written = 0;
@@ -843,7 +822,7 @@ fn install(p: &Package, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) 
     Ok(written)
 }
 
-/// vodka's check of a hash.
+/// Check of a hash.
 fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     ensure!(actual.eq_ignore_ascii_case(expected), "SHA-256 mismatch for {file}: expected {expected}, received {actual}");
     Ok(())
@@ -881,8 +860,10 @@ fn unpack(zip: &mut (impl Read + Seek), to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The most files a mod's ZIP may hold.
+/// The most files a mod's ZIP may hold, and the most bytes (2026-12-28: a mod
+/// with models and pictures is larger than a component).
 const MAX_ZIP_FILES: usize = 4_000;
+const MAX_MOD: u64 = 1 << 30;
 
 /// Every file of the ZIP at `path` with its bytes, for the Mods page
 /// (2026-12-24, `super::window::library`): each read whole and compared with
@@ -891,13 +872,13 @@ const MAX_ZIP_FILES: usize = 4_000;
 /// whether they are safe to write is the caller's to ask.
 pub(super) fn read_zip(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let mut zip = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut left = MAX_UNPACKED;
+    let mut left = MAX_MOD;
     let mut files = Vec::new();
     for entry in zip_entries(&mut zip)?.iter().filter(|e| !e.name.ends_with('/')) {
         ensure!(!entry.locked, "{} is locked with a password", entry.name);
         ensure!(files.len() < MAX_ZIP_FILES, "the archive holds more files than are allowed");
         left = left.checked_sub(entry.size).context("the archive unpacks to more than is allowed")?;
-        let bytes = if entry.size == 0 { Vec::new() } else { zip_read(&mut zip, entry, MAX_UNPACKED)? };
+        let bytes = if entry.size == 0 { Vec::new() } else { zip_read(&mut zip, entry, MAX_MOD)? };
         ensure!(bytes.len() as u64 == entry.size && crate::ziplogs::crc32(&bytes) == entry.crc, "{} is damaged in the archive", entry.name);
         files.push((entry.name.clone(), bytes));
     }
@@ -1078,14 +1059,14 @@ impl Drop for Sha256 {
     }
 }
 
-fn sha256_of(bytes: &[u8]) -> Result<String> {
+pub(super) fn sha256_of(bytes: &[u8]) -> Result<String> {
     let mut sha = Sha256::new()?;
     sha.update(bytes)?;
     sha.finish()
 }
 
-/// SHA-256 of what `source` gives, refused past `limit` bytes (vodka's).
-fn sha256_read(mut source: impl Read, limit: u64) -> Result<String> {
+/// SHA-256 of what `source` gives, refused past `limit` bytes.
+pub(super) fn sha256_read(mut source: impl Read, limit: u64) -> Result<String> {
     let mut sha = Sha256::new()?;
     let mut buffer = vec![0u8; 1 << 20];
     let mut total = 0u64;
@@ -1103,7 +1084,7 @@ fn sha256_read(mut source: impl Read, limit: u64) -> Result<String> {
 
 // ---- HTTPS (WinHTTP) ---------------------------------------------------
 
-/// The hosts vodka's sources are on, and where GitHub sends its downloads.
+/// The hosts the sources are on, and where GitHub sends its downloads.
 fn allowed(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
@@ -1123,15 +1104,37 @@ impl Drop for Handle {
 
 /// GET `url` over HTTPS, giving `each` the bytes as they come with the whole
 /// length where said; at most `limit` bytes. Redirects followed (HTTPS to
-/// HTTPS) and where they end checked too.
+/// HTTPS), each only where it leads to one of the sources too.
 fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<()> {
+    web_get(url, limit, &allowed, each)
+}
+
+/// The most redirects followed for one address.
+const HOPS: usize = 8;
+
+/// [`http_get`] for the addresses `rule` lets through (2026-12-28, the
+/// Marketplace asks the sites the player names). Every address on the way is
+/// asked of `rule` before anything is sent to it.
+pub(super) fn web_get(url: &str, limit: u64, rule: &dyn Fn(&str) -> bool, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<()> {
+    let mut at = url.to_owned();
+    for _ in 0..HOPS {
+        ensure!(rule(&at), "not an address the launcher asks: {at}");
+        match one_get(&at, limit, each)? {
+            None => return Ok(()),
+            Some(to) => at = super::market::join(&at, &to).with_context(|| format!("the download was sent elsewhere: {to}"))?,
+        }
+    }
+    bail!("{url} was sent on too many times")
+}
+
+/// One request; where it is answered with another address, that.
+fn one_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> Result<()>) -> Result<Option<String>> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Networking::WinHttp::*;
     let error = || {
         // SAFETY: no arguments.
         unsafe { GetLastError() }
     };
-    ensure!(allowed(url), "not one of the sources' addresses: {url}");
     let rest = url.strip_prefix("https://").context("not HTTPS")?;
     let (host, path) = rest.find('/').map_or((rest, "/"), |at| (&rest[..at], &rest[at..]));
     let wide = super::wide;
@@ -1149,20 +1152,26 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     // SAFETY: our connection and NUL-terminated texts.
     let request = Handle(unsafe { WinHttpOpenRequest(connect.0, verb.as_ptr(), object.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE) });
     ensure!(!request.0.is_null(), "{host} could not be asked (Windows error {})", error());
+    // (WinHTTP follows no redirect by itself: `web_get` asks its rule first.)
+    let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: our request; the value is ours and of the size said.
+    let held = unsafe { WinHttpSetOption(request.0, WINHTTP_OPTION_REDIRECT_POLICY, (&raw const never).cast(), 4) };
+    ensure!(held != 0, "{host} could not be asked (Windows error {})", error());
     // SAFETY: our request; no extra headers or body.
     let sent = unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0 && WinHttpReceiveResponse(request.0, std::ptr::null_mut()) != 0 };
     ensure!(sent, "{host} could not be reached (Windows error {})", error());
-    let mut buffer = vec![0u16; 4096];
-    let mut size = (buffer.len() * 2) as u32;
-    // SAFETY: our request; the buffer and its size in bytes are ours.
-    if unsafe { WinHttpQueryOption(request.0, WINHTTP_OPTION_URL, buffer.as_mut_ptr().cast(), &mut size) } != 0 {
-        let ended = String::from_utf16_lossy(&buffer[..(size as usize / 2).min(buffer.len())]).trim_end_matches('\0').to_owned();
-        ensure!(allowed(&ended), "the download was sent elsewhere: {ended}");
-    }
     let mut status = 0u32;
     let mut size = 4u32;
     // SAFETY: our request; the value and its size are ours.
     unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&raw mut status).cast(), &mut size, std::ptr::null_mut()) };
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let mut buffer = vec![0u16; 8192];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: our request; the buffer and its size in bytes are ours.
+        let said = unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, std::ptr::null(), buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut()) } != 0;
+        ensure!(said, "{host} answered HTTP {status} without an address");
+        return Ok(Some(String::from_utf16_lossy(&buffer[..(size as usize / 2).min(buffer.len())]).trim_end_matches('\0').to_owned()));
+    }
     // (451 is what GitHub answers for a project it was made to block, 404 and 410 for one
     // that is gone: trying again does not help, and nothing on this PC is at fault.)
     ensure!(!matches!(status, 404 | 410 | 451), "{host} no longer has this file (HTTP {status}); everything else works without it");
@@ -1192,7 +1201,7 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     if let Some(length) = length {
         ensure!(total == length, "the download was cut short ({total} of {length} bytes)");
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Opens the components folder in Explorer (made first).
@@ -1285,6 +1294,29 @@ pub(super) mod samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The components' own way to their files, with real ones: one sent on to
+    /// another host, and one that is not there (2026-12-28). Run it by hand:
+    /// `cargo test -p mudskipper over_the_net -- --ignored`.
+    #[test]
+    #[ignore = "asks the network"]
+    fn a_component_is_fetched_over_the_net() {
+        let get = |url: &str, limit: u64| {
+            let (mut bytes, mut whole) = (Vec::new(), None);
+            http_get(url, limit, &mut |chunk, all| {
+                bytes.extend_from_slice(chunk);
+                whole = all;
+                Ok(())
+            })
+            .map(|()| (bytes, whole))
+        };
+        let zip = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip";
+        let (bytes, whole) = get(zip, 64 << 20).unwrap();
+        assert!(bytes.starts_with(b"PK") && whole.is_none_or(|all| all == bytes.len() as u64), "{} of {whole:?}", bytes.len());
+        assert!(get(zip, 1000).is_err(), "more than was allowed");
+        assert!(get("https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/not-there.zip", 1 << 20).is_err());
+        assert!(get("https://example.com/", 1 << 20).is_err(), "no source of the components");
+    }
 
     /// A stored zip of `files` (method 0), as PKWARE's note has it.
     fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -1398,7 +1430,6 @@ mod tests {
         assert!(verify("AB", "ab", "x").is_ok() && verify("ab", "cd", "x").is_err());
     }
 
-    /// vodka's pins, every one SHA-256's length, from the sources vodka has.
     #[test]
     fn every_package_is_pinned_and_from_its_source() {
         for p in PACKAGES {

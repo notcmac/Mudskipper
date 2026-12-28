@@ -41,11 +41,11 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
-// Vodka v0.9.0's two changes to the parts below, `CMAC_INDIRECT_ADAPTIVE_SPLIT` and `CMAC_CLAMP_HOIST` (2026-12-22).
+// Two changes to the parts below, `CMAC_INDIRECT_ADAPTIVE_SPLIT` and `CMAC_CLAMP_HOIST`.
 mod adaptive;
 pub(crate) mod hoist;
 pub(crate) use adaptive::{TileList, adaptive_split_enabled, decal_groups, gather_groups};
-// Darner's list of the reflections' programs and the sizes that bound them (`CMAC_SPLIT_REFLECTIONS`, 2026-12-25).
+// List of the reflections' programs and the sizes that bound them (`CMAC_SPLIT_REFLECTIONS`, 2026-12-25).
 mod sized;
 pub(crate) use sized::{BySize, SCENE_DEPTH};
 // And its `PipelineFlags` (`CMAC_PIPELINE_FLAGS`, 2026-12-22).
@@ -353,15 +353,13 @@ pub(crate) fn own_pipeline_tried() -> bool {
 fn clamp() -> Option<&'static Clamp> {
     CLAMP
         .get_or_init(|| {
-            // 2026-12-22. Timed and said once. It was made on the thread that records the
-            // first clamped indirect execution, in the first 3D scene, and no log had what
-            // it costs there (vodka 0a38d9b made its own early for a freeze at that scene;
-            // here the first 3D frame took 688 and 1047 ms in two starts, not shown to be this).
-            // Since the warm-map of the driver's cache (`crate::drivercache::warm_at_startup`, the
-            // same day) it is made on that thread, "cmac-cache-probe", at the render phases'
-            // fence, as vodka 0a38d9b does; with `CMAC_DRIVER_CACHE_WARM=0`, or on a card that
-            // is not NVIDIA's, at its first use as before. The line's wording is kept for its
-            // readers: `thread` says which it was.
+            // 2026-12-22. Timed and said once. It was made on the thread that records the first
+            // clamped indirect execution, in the first 3D scene, and no log had what it costs
+            // there. Since the warm-map of the driver's cache
+            // (`crate::drivercache::warm_at_startup`, the same day) it is made on that thread,
+            // "cmac-cache-probe", at the render phases' fence; with `CMAC_DRIVER_CACHE_WARM=0`, or
+            // on a card that is not NVIDIA's, at its first use as before. The line's wording is
+            // kept for its readers: `thread` says which it was.
             let began = std::time::Instant::now();
             let made = make();
             let thread = std::thread::current();
@@ -663,13 +661,10 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("ff6fdf23ce0b9048", Bound::Screen), // SpatialFilter
 ];
 
-/// More programs whose indirect dispatches are executed in parts, from vodka
-/// 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, 9eaebdc, port of #4224 by
-/// @Vukolak, @CoverRat and @mirjomi; 2026-12-19): the trail map asks 65,536
-/// groups at any render size (#2652) and both scattering passes pass 65,535
-/// at high render sizes. Without the split the groups past the limit were
-/// clamped away. On unless `CMAC_SPLIT_MORE=0` (vodka ships it on). By hash,
-/// in order.
+/// More programs whose indirect dispatches are executed in parts: the trail map asks
+/// 65,536 groups at any render size and both scattering passes pass 65,535 at high render
+/// sizes. Without the split the groups past the limit were clamped away. On unless
+/// `CMAC_SPLIT_MORE=0`. By hash, in order.
 const OVER_V081: &[&str] = &[
     "0f303afc7d91c03a", // TrailMapBlitBlurCombineFade_indirect: 65,536 at any size
     "1a90e86251be0059", // IndirectApplyDiffusionInScattering: 58,320 at 2160p Quality, ~130,000 native
@@ -1508,8 +1503,6 @@ mod tests {
 
     #[test]
     fn oversized_scattering_and_trail_passes_split_in_parts() {
-        // vodka 0.8.0 #4224: the trail map asks 65,536 groups at any size;
-        // both scattering passes can pass 65,535 in x at high render sizes.
         assert!(OVER_V081.windows(2).all(|pair| pair[0] < pair[1]));
         for hash in OVER_V081 {
             assert!(OVER.binary_search(hash).is_err(), "{hash} is in both lists");
