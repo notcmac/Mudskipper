@@ -983,6 +983,41 @@ fn replacements() {
             }
         }
     }
+    // 2026-12-28 (translator plan phase 3). The AMD-only hand programs (`shaders/amd-hand`,
+    // `<hash>.<stage>.hlsl` with optional `.views` / `.interface` beside them and `.hlsli` parts,
+    // which `shader_inputs` counts as includes): each compiled as 39f0's, for both heaps, no define,
+    // into `amd-hand/` and its `heap-2097152/`, with its sidecars copied beside both builds; never
+    // into the folder itself, which only an AMD card with `CMAC_AMD_HAND` reads (`cmac-gpu`
+    // `shader_replace`). An output whose source is gone is removed, so no old build is taken. An
+    // empty folder (or none) builds nothing.
+    let hand_out = out.join(shader_sources::AMD_HAND_DIR);
+    let hand_dirs = [(hand_out.clone(), 1_000_000), (hand_out.join("heap-2097152"), 2_097_152)];
+    let hand_sources = shader_sources::hand_sources(&shaders.join(shader_sources::AMD_HAND_DIR));
+    for (name, why) in &hand_sources.bad {
+        failed.push(format!("{}: {why}", shaders.join(shader_sources::AMD_HAND_DIR).join(name).display()));
+    }
+    for (dir, size) in &hand_dirs {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for stale in shader_sources::hand_stale(dir, &hand_sources.outputs) {
+            let _ = std::fs::remove_file(dir.join(stale));
+        }
+        for (stem, profile) in &hand_sources.programs {
+            let src = shaders.join(shader_sources::AMD_HAND_DIR).join(format!("{stem}.hlsl"));
+            let from = modified(&src);
+            let to = dir.join(format!("{stem}.dxil"));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((src, to, *profile, Some(*size), "-O3", None));
+            }
+        }
+        for sidecar in &hand_sources.sidecars {
+            let (src, to) = (shaders.join(shader_sources::AMD_HAND_DIR).join(sidecar), dir.join(sidecar));
+            if std::fs::read(&src).ok() != std::fs::read(&to).ok()
+                && let Err(e) = std::fs::copy(&src, &to)
+            {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+        }
+    }
     // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
     // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
     // more from its source with the driver's answer in place of our copy (`build_support/
@@ -1066,6 +1101,18 @@ fn replacements() {
     if hand_39f0_src.is_file() {
         for dir in [hand_39f0_out.clone(), hand_39f0_out.join("heap-2097152")] {
             let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if to.is_file()
+                && let Err(e) = fmad_unmark::unmark_file(&to)
+            {
+                failed.push(e);
+            }
+        }
+    }
+    // 2026-12-28 (translator plan phase 3). The hand programs' builds likewise (an output with no marked
+    // FMad is not written): their FMads fuse as the translation's do.
+    for (dir, _) in &hand_dirs {
+        for (stem, _) in &hand_sources.programs {
+            let to = dir.join(format!("{stem}.dxil"));
             if to.is_file()
                 && let Err(e) = fmad_unmark::unmark_file(&to)
             {

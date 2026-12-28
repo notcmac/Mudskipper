@@ -367,6 +367,9 @@ mod tests {
     /// speed plan's AMD defaults (`amd_speed::AMD_DEFAULT_ON`).
     const AMD_SWITCHES: &[(&str, &str)] = &[
         ("CMAC_AMD_39F0_HAND", "1"),
+        // (2026-12-28, translator plan phase 3: the hand programs and the replacements left out by name.)
+        ("CMAC_AMD_HAND", "all"),
+        ("CMAC_AMD_REPLACE_SKIP", "7c1419b5888b6d38"),
         ("CMAC_AMD_39F0_HOIST_BOUND", "1"),
         ("CMAC_AMD_39F0_NO_COPY", "1"),
         ("CMAC_AMD_6D7F_HEAP_MERGE", "1"),

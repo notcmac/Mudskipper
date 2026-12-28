@@ -809,6 +809,20 @@ pub(crate) fn identity() -> [u8; 32] {
     if crate::amd_speed::shader_replace::composite_fma() {
         hash.update(b"amd-fma-7c64-v1");
     }
+    // (2026-12-28, translator plan phase 3: and the hand programs `CMAC_AMD_HAND` names, an AMD card
+    // with it set; likewise only then. The builds' bytes are in the folder's identity, [`AMD_HAND_DIR`].)
+    if !crate::amd_speed::shader_replace::hand::hand().is_off() {
+        hash.update(b"amd-hand-v1");
+        hash.update(crate::amd_speed::shader_replace::hand::hand().words().as_bytes());
+    }
+    // (2026-12-28: and the replacements `CMAC_AMD_REPLACE_SKIP` leaves out, an AMD card with it set;
+    // likewise only then.)
+    if !crate::amd_speed::shader_replace::hand::replace_skip().is_empty() {
+        hash.update(b"amd-replace-skip-v1");
+        for h in crate::amd_speed::shader_replace::hand::replace_skip() {
+            hash.update(h.as_bytes());
+        }
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -920,6 +934,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_39F0_DIR, AMD_39F0_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::hand_39f0()))
     // 2026-12-28 (X16). The composite's fused builds, likewise only where they are read.
     .chain([AMD_FMA_7C64_DIR, AMD_FMA_7C64_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::composite_fma()))
+    // 2026-12-28 (translator plan phase 3). The hand programs, likewise only where they are read.
+    .chain([AMD_HAND_DIR, AMD_HAND_WIDE_DIR].into_iter().filter(|_| !crate::amd_speed::shader_replace::hand::hand().is_off()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -963,6 +979,16 @@ struct Interface {
 
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
+    // 2026-12-28 (translator plan phase 3). A hand program taken (`CMAC_AMD_HAND`, an AMD card): its
+    // own build, past the filters below, which are for the folder's own set. One load without it.
+    if hand_taken(hash, stage) {
+        return files().get(&(ReplacementHash::parse(hash)?, stage));
+    }
+    // 2026-12-28. A program `CMAC_AMD_REPLACE_SKIP` names (an AMD card): its translation runs. Off,
+    // one load (the list read once, empty).
+    if crate::amd_speed::shader_replace::hand::skips(hash) {
+        return None;
+    }
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later): its own compute replacements, on an NVIDIA
     // host only (see `NATIVE`), 2026-12-10.
     if !native_allowed(hash, stage) {
@@ -1001,6 +1027,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
 /// A replacement was handed out for use (`apply`, `without_translation`; never a lookup): risk-3,
 /// `CMAC_AMD_SOAK` (AMD), the last one for a lost card's note. Off, one load.
 fn handed_out(hash: &str, stage: &str) {
+    // (2026-12-28, translator plan phase 3: a hand program's first hand-out, `CMAC_AMD_HAND`; one load
+    // without it.)
+    if hand_taken(hash, stage) {
+        crate::amd_speed::shader_replace::hand::handed_out(hash, stage);
+    }
     if crate::amd_speed::soak::on() {
         crate::amd_speed::soak::replacement(hash, stage);
     }
@@ -2165,6 +2196,201 @@ fn composite_fma_choice(
     (CompositeFma::Taken, taken_wide)
 }
 
+/// 2026-12-28 (translator plan phase 3, `crate::amd_speed::shader_replace::hand`). The generic AMD
+/// hand programs: sources in `shaders/amd-hand/` (`<hash>.<stage>.hlsl`, optional `.views` /
+/// `.interface` beside them), built for both heaps into these two folders (`apps/cmac/build.rs`)
+/// with their sidecars copied beside each build; never in the folder's own set.
+const AMD_HAND_DIR: &str = "amd-hand";
+const AMD_HAND_WIDE_DIR: &str = "amd-hand/heap-2097152";
+
+/// The hand programs taken in this run (hash, stage): set once at the folder's reading, only on an
+/// AMD card with `CMAC_AMD_HAND`; unset (one load) on every other run.
+static HAND_TAKEN: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+
+/// Whether program `hash` of `stage` runs its hand build (`CMAC_AMD_HAND`).
+fn hand_taken(hash: &str, stage: &str) -> bool {
+    HAND_TAKEN.get().is_some_and(|taken| taken.iter().any(|(h, s)| h == hash && *s == stage))
+}
+
+/// On an AMD card with `CMAC_AMD_HAND` ([`crate::amd_speed::shader_replace::hand::hand`]): each
+/// build in [`AMD_HAND_DIR`] the switch names (or all) becomes its program's replacement, with its
+/// wide heap's build ([`AMD_HAND_WIDE_DIR`], both or neither), in place of the folder's own where
+/// there is one. Said per program (log, event 733, meta `amd.hand`). Off: nothing is read, logged
+/// or recorded.
+fn take_amd_hand(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::hand;
+    let ask = hand::hand();
+    if ask.is_off() {
+        return;
+    }
+    let outcomes = hand_choice(dir, ask, files, refused);
+    let taken = outcomes
+        .iter()
+        .filter(|o| o.why == hand::Why::Taken)
+        .map(|o| (o.hash.clone(), o.stage))
+        .collect();
+    let _ = HAND_TAKEN.set(taken);
+    hand::note(ask, &outcomes);
+}
+
+/// The hand builds' names in `dir`'s [`AMD_HAND_DIR`] (hash, stage), sorted.
+fn hand_builds(dir: &Path) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = std::fs::read_dir(dir.join(AMD_HAND_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().to_str().and_then(|n| key(n, ".dxil")).map(|(h, s, _)| (h, s)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The work of [`take_amd_hand`], whatever the switch and the card: what became of each program
+/// asked for.
+fn hand_choice(
+    dir: &Path,
+    ask: &crate::amd_speed::shader_replace::hand::Ask,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> Vec<crate::amd_speed::shader_replace::hand::Outcome> {
+    use crate::amd_speed::shader_replace::hand::{Ask, Outcome, Why};
+    let builds = hand_builds(dir);
+    let mut outcomes = Vec::new();
+    if let Ask::List(list) = ask {
+        for h in list.iter().filter(|h| !builds.iter().any(|(b, _)| b == *h)) {
+            outcomes.push(Outcome { hash: h.clone(), stage: "", why: Why::NotInFolder, wide: false, over: false, blake: 0, more: String::new() });
+        }
+    }
+    for (hash, stage) in builds.into_iter().filter(|(h, _)| ask.takes(h)) {
+        let mut o = Outcome { hash: hash.clone(), stage, why: Why::Refused, wide: false, over: false, blake: 0, more: String::new() };
+        let name = format!("{hash}.{stage}");
+        let (narrow, wide) = (dir.join(AMD_HAND_DIR).join(format!("{name}.dxil")), dir.join(AMD_HAND_WIDE_DIR).join(format!("{name}.dxil")));
+        if !wide.is_file() {
+            o.why = Why::NoBuild;
+            outcomes.push(o);
+            continue;
+        }
+        let mut file = match load(&narrow) {
+            Ok((_, file)) => file,
+            Err(why) => {
+                *refused += 1;
+                o.more = format!("{}: {why}", narrow.display());
+                outcomes.push(o);
+                continue;
+            }
+        };
+        // The sidecars, in the folder's formats ([`views`], [`read_interface`]).
+        let views_path = dir.join(AMD_HAND_DIR).join(format!("{name}.views"));
+        if views_path.is_file() {
+            match views(&views_path) {
+                Ok((v, heap)) => {
+                    file.views = v;
+                    file.heap = heap;
+                }
+                Err(why) => {
+                    *refused += 1;
+                    o.more = format!("{}: {why}", views_path.display());
+                    outcomes.push(o);
+                    continue;
+                }
+            }
+        }
+        let interface_path = dir.join(AMD_HAND_DIR).join(format!("{name}.interface"));
+        if interface_path.is_file() {
+            match read_interface(&interface_path) {
+                Ok(i) => file.interface = Some(i),
+                Err(why) => {
+                    *refused += 1;
+                    o.more = format!("{}: {why}", interface_path.display());
+                    outcomes.push(o);
+                    continue;
+                }
+            }
+        }
+        let Some(w) = load_variant(&wide, &file, "AMD hand wide", refused) else {
+            o.more = format!("{}: its wide heap's build does not load", wide.display());
+            outcomes.push(o);
+            continue;
+        };
+        file.wide = Some(Box::new(w));
+        o.blake = u32::from_le_bytes(blake3::hash(&file.bytes).as_bytes()[..4].try_into().expect("4 bytes"));
+        o.over = files.insert((hash, stage), file).is_some();
+        o.why = Why::Taken;
+        o.wide = true;
+        outcomes.push(o);
+    }
+    outcomes
+}
+
+// 2026-12-28 (translator plan phase 3). Off (the default, and on every card that is not AMD's)
+// nothing is taken and the folder's identity reads no amd-hand folder; the choice takes both heaps'
+// builds or none, by name or all, reads the sidecars, refuses what does not load, and takes the
+// place of the folder's own replacement.
+#[cfg(test)]
+#[test]
+fn amd_hand_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::hand::{Ask, HAND, Why, hand};
+    let root = std::env::temp_dir().join(format!("cmac-amd-hand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    if std::env::var_os(HAND).is_none() {
+        assert!(hand().is_off());
+        let before = folder_identity(&root);
+        std::fs::create_dir_all(root.join(AMD_HAND_WIDE_DIR)).unwrap();
+        std::fs::write(root.join(AMD_HAND_DIR).join("0873f80dd84a3c5c.compute.dxil"), b"x").unwrap();
+        assert_eq!(folder_identity(&root), before);
+        let mut files = HashMap::new();
+        let mut refused = 0;
+        take_amd_hand(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0 && HAND_TAKEN.get().is_none());
+        assert!(!hand_taken("0873f80dd84a3c5c", "compute"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_HAND_WIDE_DIR)).unwrap();
+    let (a, b) = ("0873f80dd84a3c5c", "39f0e9aeb156a61c");
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    // Nothing in the folder: a named program is not in it; `all` has nothing to say.
+    let list = Ask::List(vec![a.to_owned()]);
+    let got = hand_choice(&root, &list, &mut files, &mut refused);
+    assert_eq!(got.iter().map(|o| o.why).collect::<Vec<_>>(), [Why::NotInFolder]);
+    assert!(hand_choice(&root, &Ask::All, &mut files, &mut refused).is_empty());
+    // The narrow build alone: not taken.
+    std::fs::write(root.join(AMD_HAND_DIR).join(format!("{a}.compute.dxil")), b"no").unwrap();
+    std::fs::write(root.join(AMD_HAND_DIR).join(format!("{b}.pixel.dxil")), b"no").unwrap();
+    std::fs::write(root.join(AMD_HAND_DIR).join("README.md"), b"names nothing").unwrap();
+    let got = hand_choice(&root, &list, &mut files, &mut refused);
+    assert_eq!(got.iter().map(|o| (o.stage, o.why)).collect::<Vec<_>>(), [("compute", Why::NoBuild)]);
+    // Both, not containers: refused (with the file named), nothing taken; `all` asks for both programs.
+    std::fs::write(root.join(AMD_HAND_WIDE_DIR).join(format!("{a}.compute.dxil")), b"no").unwrap();
+    let got = hand_choice(&root, &Ask::All, &mut files, &mut refused);
+    assert_eq!(got.iter().map(|o| (o.hash.as_str(), o.why)).collect::<Vec<_>>(), [(a, Why::Refused), (b, Why::NoBuild)]);
+    assert!(got[0].more.contains(&format!("{a}.compute.dxil")));
+    assert!(files.is_empty() && refused == 1);
+    // A list that names neither: nothing asked, nothing read.
+    assert!(hand_choice(&root, &Ask::List(vec!["0000000000000001".to_owned()]), &mut files, &mut refused)[0].why == Why::NotInFolder);
+    assert_eq!(hand_builds(&root), [(a.to_owned(), "compute"), (b.to_owned(), "pixel")]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-28 (translator plan phase 3). The app build's outputs (whatever the helpers put in
+// `shaders/amd-hand/`): every hand build loads with its wide heap's and its sidecars, and none is
+// in the folder's own set by its folder (they are read only from `amd-hand/`).
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_hand_builds_load_with_both_heaps() {
+    use crate::amd_speed::shader_replace::hand::{Ask, Why};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    for o in hand_choice(&root, &Ask::All, &mut files, &mut refused) {
+        assert_eq!(o.why, Why::Taken, "{o:?}");
+    }
+    assert_eq!(refused, 0);
+}
+
 // 2026-12-28 (X16). Off (the default, and on every card that is not AMD's) nothing is taken and the
 // folder's identity reads no amd-fma-7c64 folder; the choice swaps only a replacement the folder
 // has, takes both heaps' builds or none, and refuses a file that is not a container.
@@ -2781,13 +3007,22 @@ pub(crate) enum TwinRefusal {
 pub(crate) fn p05s3_twin_form(hash: &str, host: &HostShader, translation: &[u8]) -> Result<TwinForm, TwinRefusal> {
     let dir = folder().map_err(TwinRefusal::Refused)?;
     let wide_heap = cmac_shader::emit::view_heap_limit() == (1 << 21) - 1;
-    twin_form_in(&dir, hash, host, translation, wide_heap, crate::host::native_16bit_ops())
+    twin_form_in(&dir, (P05S3_TWIN_DIR, P05S3_TWIN_WIDE_DIR), hash, host, translation, wide_heap, crate::host::native_16bit_ops())
 }
 
-/// [`p05s3_twin_form`] in folder `dir`, the heap (`wide_heap`) and the device's native 16-bit
-/// answer (`device_16bit`) given.
+/// 2026-12-28 (translator plan phase 3, `CMAC_AMD_HAND_TWIN`): [`p05s3_twin_form`] for program
+/// `hash`'s compute hand build in [`AMD_HAND_DIR`] (both heaps), with the same checks.
+pub(crate) fn hand_twin_form(hash: &str, host: &HostShader, translation: &[u8]) -> Result<TwinForm, TwinRefusal> {
+    let dir = folder().map_err(TwinRefusal::Refused)?;
+    let wide_heap = cmac_shader::emit::view_heap_limit() == (1 << 21) - 1;
+    twin_form_in(&dir, (AMD_HAND_DIR, AMD_HAND_WIDE_DIR), hash, host, translation, wide_heap, crate::host::native_16bit_ops())
+}
+
+/// [`p05s3_twin_form`] in folder `dir` (its two heaps' subfolders `subs`), the heap (`wide_heap`)
+/// and the device's native 16-bit answer (`device_16bit`) given.
 fn twin_form_in(
     dir: &Path,
+    subs: (&str, &str),
     hash: &str,
     host: &HostShader,
     translation: &[u8],
@@ -2796,7 +3031,7 @@ fn twin_form_in(
 ) -> Result<TwinForm, TwinRefusal> {
     let refuse = |why: String| Err(TwinRefusal::Refused(why));
     let name = format!("{hash}.compute.dxil");
-    let (narrow, wide) = (dir.join(P05S3_TWIN_DIR).join(&name), dir.join(P05S3_TWIN_WIDE_DIR).join(&name));
+    let (narrow, wide) = (dir.join(subs.0).join(&name), dir.join(subs.1).join(&name));
     if !narrow.is_file() || !wide.is_file() {
         return Err(TwinRefusal::NoBuild);
     }
@@ -2868,7 +3103,7 @@ fn p05s3_twin_takes_both_heaps_or_nothing_and_only_the_translation_s_views() {
     let root = std::env::temp_dir().join(format!("cmac-p05s3-twin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(P05S3_TWIN_WIDE_DIR)).unwrap();
-    let form = |wide| twin_form_in(&root, hash, &host, &[], wide, None).map(|f| f.wide);
+    let form = |wide| twin_form_in(&root, (P05S3_TWIN_DIR, P05S3_TWIN_WIDE_DIR), hash, &host, &[], wide, None).map(|f| f.wide);
     assert_eq!(form(false), Err(TwinRefusal::NoBuild));
     // One heap's build alone: none.
     let name = format!("{hash}.compute.dxil");
@@ -3210,6 +3445,10 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_39f0(dir, &mut files, &mut refused);
     // 2026-12-28 (X16). On an AMD card with CMAC_AMD_COMPOSITE_FMA, the composite's fused build ([`AMD_FMA_7C64_DIR`]).
     take_amd_composite_fma(dir, &mut files, &mut refused);
+    // 2026-12-28 (translator plan phase 3). On an AMD card with CMAC_AMD_HAND, the hand programs it names ([`AMD_HAND_DIR`]).
+    take_amd_hand(dir, &mut files, &mut refused);
+    // 2026-12-28. On an AMD card with CMAC_AMD_REPLACE_SKIP, the replacements it leaves out, said.
+    crate::amd_speed::shader_replace::hand::note_replace_skip(&files.keys().map(|(h, s)| (h.clone(), *s)).collect::<Vec<_>>());
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

@@ -22697,6 +22697,8 @@ impl Meter {
         // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's checks read back, its window line.
         // One load without it, on every card.)
         crate::amd_speed::shader_replace::p05s3_twin::frame();
+        // (Translator plan phase 3, `CMAC_AMD_HAND_TWIN`: likewise for the hand twin; one load without it.)
+        crate::amd_speed::shader_replace::hand_twin::frame();
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinreaders::frame();

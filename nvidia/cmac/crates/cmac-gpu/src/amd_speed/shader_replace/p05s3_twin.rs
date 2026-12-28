@@ -168,7 +168,7 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
-    fn of(t: &check::Tally) -> Self {
+    pub(crate) fn of(t: &check::Tally) -> Self {
         Counts {
             matched: t.matched,
             differed: t.differed,

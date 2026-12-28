@@ -613,3 +613,50 @@ fn both_39f0_attempts_store_the_cell_search_start_by_role() {
         want([["a.a42", "px", "a.a43"], ["a.a42", "py", "a.a45"], ["a.a47", "pz", "a.a48"]])
     );
 }
+
+// 2026-12-28 (translator plan phase 3). The hand programs' folder: programs and sidecars by name,
+// a sidecar without its source and a misnamed file refused, includes and notes left alone, and an
+// output whose source is gone found stale.
+#[test]
+fn hand_sources_take_programs_and_sidecars_by_name() {
+    let names: Vec<String> = [
+        "0873f80dd84a3c5c.compute.hlsl",
+        "0873f80dd84a3c5c.compute.views",
+        "1111111111111111.pixel.hlsl",
+        "1111111111111111.pixel.interface",
+        "2222222222222222.mesh.views",
+        "common.hlsli",
+        "README.md",
+        ".gitkeep",
+        "XYZ.compute.hlsl",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let got = shader_sources::hand_sources_of(&names);
+    assert_eq!(
+        got.programs,
+        [("0873f80dd84a3c5c.compute".to_owned(), "cs_6_6"), ("1111111111111111.pixel".to_owned(), "ps_6_6")]
+    );
+    assert_eq!(got.sidecars, ["0873f80dd84a3c5c.compute.views", "1111111111111111.pixel.interface"]);
+    assert_eq!(got.bad.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["2222222222222222.mesh.views", "XYZ.compute.hlsl"]);
+    assert_eq!(shader_sources::hand_profile("0873f80dd84a3c5c.vertex"), Some("vs_6_6"));
+    assert_eq!(shader_sources::hand_profile("0873F80DD84A3C5C.vertex"), None);
+    // An empty or missing folder: nothing.
+    assert_eq!(shader_sources::hand_sources_of(&[]), shader_sources::HandSources::default());
+    let dir = std::env::temp_dir().join(format!("cmac-hand-sources-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(shader_sources::hand_sources(&dir), shader_sources::HandSources::default());
+    std::fs::create_dir_all(dir.join("heap-2097152")).unwrap();
+    std::fs::write(dir.join("0873f80dd84a3c5c.compute.dxil"), b"x").unwrap();
+    std::fs::write(dir.join("9999999999999999.compute.dxil"), b"x").unwrap();
+    assert_eq!(shader_sources::hand_stale(&dir, &got.outputs), ["9999999999999999.compute.dxil"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The repository's own folder builds: its names are all right (it may hold no program at all).
+#[test]
+fn the_repository_s_hand_folder_reads_clean() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders").join(shader_sources::AMD_HAND_DIR);
+    assert!(dir.is_dir(), "shaders/amd-hand is kept (README.md)");
+    assert!(shader_sources::hand_sources(&dir).bad.is_empty());
+}

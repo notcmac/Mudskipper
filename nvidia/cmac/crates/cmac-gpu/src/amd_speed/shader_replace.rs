@@ -17,6 +17,14 @@ pub mod rgp_marks;
 /// its translation on live inputs (B3's shadow check reused; diagnostic only, off by default).
 pub mod p05s3_twin;
 
+/// Translator plan phase 3 (2026-12-28): `CMAC_AMD_HAND`, the generic AMD-only hand programs
+/// (`shaders/amd-hand/`), off by default.
+pub mod hand;
+
+/// Translator plan phase 3 (2026-12-28): `CMAC_AMD_HAND_TWIN`, the p05-s3 twin made general for a
+/// compute hand program of `shaders/amd-hand/` (diagnostic only, off by default).
+pub mod hand_twin;
+
 /// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
 /// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
 #[cfg(test)]

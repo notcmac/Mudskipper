@@ -837,6 +837,9 @@ pub mod reserved_events {
         (841..849, "speed plan: descriptors"),
         (764..772, "speed plan: pieces-host"),
         (772..780, "speed plan: shader-replace"),
+        // (2026-12-28, translator plan phase 3: the hand programs, their twin and the replacements left
+        // out by name; 733-736.)
+        (733..737, "speed plan: shader-replace"),
         (742..750, "speed plan: cache-async"),
         (750..758, "speed plan: loader-title"),
         (721..729, "speed plan: translator-tune"),
@@ -4963,6 +4966,25 @@ event_kinds! {
     /// armed (once), 1 a program fused; the program's hash, its `FMad`s made `Fma`, programs fused |
     /// made `Fma` in all << 32, runs so far.
     AmdTtFmaFuse = 725, "amd_tt_fma_fuse", ["program", "fused", "programs_fused_all", "runs"];
+    /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
+    /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both
+    /// heaps' builds, 3 refused, 4 named with no build); the program's hash; its stage (0 compute,
+    /// 1 pixel, 2 vertex, 3 mesh); `pack_u32x2(taken, wide heap's build taken)`; `pack_u32x2(over the
+    /// folder's own replacement, the first 4 bytes of the build's blake3)`.
+    AmdHand = 733, "amd.hand", ["program", "stage", "taken_wide", "over_blake3"];
+    /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`): a taken hand program's
+    /// build first handed out (once per program). `aux` 1; the hash; the stage; programs so far.
+    AmdHandOut = 734, "amd.hand.out", ["program", "stage", "so_far", ""];
+    /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND_TWIN`, diagnostic, AMD
+    /// only): the twin of a compute hand program against its translation, the layout of 738
+    /// `amd.p05s3.twin` (`aux` phase, why, wide, PSV0 bits; the program; `pack_u32x2(same, differ)`;
+    /// `pack_u32x2(first differing output + 1, its words)`; `pack_u32x2(first word, xor)`).
+    AmdHandTwin = 735, "amd.hand.twin", ["program", "same_differ", "out_words", "first_xor"];
+    /// Speed plan shader-replace (`CMAC_AMD_REPLACE_SKIP`, AMD only; 2026-12-28): the folder's own
+    /// replacements of the programs named left out (their translation runs), at the folder's
+    /// reading. `aux` programs named; the first three named (hash); `pack_u32x2(named with a
+    /// replacement, named without one)`.
+    AmdReplaceSkip = 736, "amd.replace_skip", ["first", "second", "third", "with_without"];
     /// Speed plan registry spare 737 for mips sc-streaming-07 (`CMAC_AMD_W0_COUNTERS`,
     /// `CMAC_AMD_FILLED_FAST`), once a minute with the flicker line: `aux` 1 with the fast watch on;
     /// `pack_u32x2(watch passes, entries looked at)`, the watch's level tests, `pack_u32x2(watch µs,
@@ -5704,7 +5726,8 @@ mod tests {
             }
         }
         // 15 lanes of 8, the registry's 8, its 20 spares, two overflows of 7 and 8.
-        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8);
+        // (And shader-replace's second range, 733-736, translator plan phase 3, 2026-12-28.)
+        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8 + 4);
         assert_eq!(speed_plan_lane(975), None);
         assert_eq!(speed_plan_lane(729), None);
     }
