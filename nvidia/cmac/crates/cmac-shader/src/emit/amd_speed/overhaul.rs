@@ -190,6 +190,11 @@ pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'s
 /// ([`hand_off`]), then the hand transforms switched on, but those the run cannot take
 /// ([`runnable`]). They take effect only in an armed program.
 pub fn transforms_now(hash: u64) -> Vec<&'static str> {
+    // (2026-12-28, to-do 11 K3: inside a tuned scope with the overhaul knob, its set alone, in
+    // place of the row and the hand switches; AMD only, `tune::overhaul_here`)
+    if let Some(tuned) = crate::emit::tune::overhaul_here(hash) {
+        return runnable(tuned, super::super::loop_report());
+    }
     let table = table_without(transforms_for(hash), &hand_off());
     runnable(transforms_with(&table, &hand_on()), super::super::loop_report())
 }
@@ -212,6 +217,11 @@ pub fn takes(name: &str) -> bool {
     let hash = crate::emit::by_hash::current_hash();
     if hash == 0 {
         return false;
+    }
+    // (2026-12-28, to-do 11 K3: a tuned scope's knob first; its key never touches [`KEYED_HERE`],
+    // so a stock translation after it takes the stock set)
+    if crate::emit::tune::overhaul_here(hash).is_some() {
+        return transforms_now(hash).contains(&name);
     }
     KEYED_HERE.with_borrow(|(h, t)| if *h == hash { t.contains(&name) } else { armed(hash) && transforms_now(hash).contains(&name) })
 }
@@ -521,12 +531,21 @@ pub fn fallen_back() -> Vec<u64> {
 
 /// The overhaul's part of `hash`'s key in this process: `Some` only for an armed program.
 pub fn overhaul_key_for(hash: u64) -> Option<[u8; 32]> {
-    key_for(armed(hash), hash)
+    // (2026-12-28, to-do 11 K3: a tuned scope's knob keys the program as armed with its set)
+    key_for(armed(hash) || crate::emit::tune::overhaul_here(hash).is_some(), hash)
 }
 
 /// The rules digest of `hash` (`by_hash::rules_for`): the tag and [`overhaul_key_for`] for an
 /// armed program; nothing (the digest as it was) for every other.
 pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bool {
+    // (2026-12-28, to-do 11 K3: a tuned key names the knob's set in its key and leaves
+    // [`KEYED_HERE`] as it was; [`takes`] reads the knob itself inside the scope)
+    if crate::emit::tune::overhaul_here(hash).is_some() {
+        let Some(key) = overhaul_key_for(hash) else { return false };
+        f.u64(TAG);
+        f.bytes(&key);
+        return true;
+    }
     let Some(key) = overhaul_key_for(hash) else {
         KEYED_HERE.replace((hash, Vec::new()));
         return false;

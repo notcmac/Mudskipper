@@ -7,4 +7,5 @@
 # moves them again adds a line under its own version. `none`: nothing is armed by default.
 2.2.4 none
 # 2.2.5: the C11 winners (2026-12-27): 15c3 (shared_bounds + loop_caps), 17af and 4cde (shared_bounds).
-2.2.5 24dcbc19fba0a63e26bec91b13ab7150b38bf21bafd1f4072b9877dc6499c99f
+# (2026-12-28, to-do 11: the part knobs' tuned-scope hooks in overhaul.rs moved the code digest once more, still 2.2.5)
+2.2.5 f359f834824bcaee27b67adeff3084769c99de593b6b377249f6a9ac690b18b5

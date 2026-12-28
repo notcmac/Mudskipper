@@ -267,6 +267,10 @@ pub fn armed_for(amd: bool, switch: &Switch) -> bool {
 
 /// The form the program `hash` is translated with, if the switch takes it ([`armed`]).
 pub fn takes(hash: u64) -> Option<u8> {
+    // (2026-12-28, to-do 11: a tuned scope's guard-select knob for this program, AMD only)
+    if let Some(form) = crate::emit::tune::guard_form_here(hash) {
+        return form;
+    }
     if hash == 0 || !armed() {
         return None;
     }

@@ -149,6 +149,10 @@ pub fn armed_for(amd: bool, switch: &Switch) -> bool {
 /// Whether the program `hash` is translated with first-lane scalar reads ([`armed`], and the
 /// switch names it).
 pub fn takes(hash: u64) -> bool {
+    // (2026-12-28, to-do 11: a tuned scope's uniform-reads knob for this program, AMD only)
+    if let Some(on) = crate::emit::tune::scalar_reads_here(hash) {
+        return on;
+    }
     hash != 0 && armed() && switch().names(hash)
 }
 

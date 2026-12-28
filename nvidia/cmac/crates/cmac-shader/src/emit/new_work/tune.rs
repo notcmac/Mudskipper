@@ -401,6 +401,7 @@ impl PassKnobs {
             Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop = self.sampler_waterfall_drop,
             Knob::IntervalScan => p.interval_scan = self.interval_scan,
             Knob::DeclaredWave | Knob::SplitJoins | Knob::LdsFloor | Knob::OptSet => {}
+            Knob::HalfForms | Knob::GuardForm | Knob::OverhaulTransforms | Knob::OneExit | Knob::UniformReads => {}
         }
         p
     }
@@ -446,6 +447,220 @@ pub enum SplitJoins {
     Widened,
 }
 
+// ---- the part knobs (2026-12-28, to-do item 11; AMD only, "Tune my PC" only) ----
+//
+// The translator's per-program AMD parts that a list switch names today (`CMAC_AMD_HALF_ALU`,
+// `CMAC_AMD_HALF_VALUE`, `CMAC_AMD_GUARD_SELECTS`, `CMAC_AMD_OVERHAUL`'s transforms,
+// `CMAC_AMD_ONE_EXIT`, `CMAC_AMD_SCALAR_READS`, `CMAC_AMD_HELPER_OWN`) offered one program at a time
+// as knobs: inside a tuned scope for the program each part's `takes` answers the knob's form
+// ([`half_alu_here`] and the rest) in place of its switch's, so the part's own code, key feed and
+// note follow; outside one nothing changes. No default list moves and nothing is forced in play:
+// a part knob is a "Tune my PC" candidate (`cmac-gpu`'s `tune::part_candidates`), checked by B3
+// like every other knob before it may run live.
+//
+// Word: the knob word had no free bit left (bit 31 is [`HOIST_VIEWS_BIT`]), but the group-memory
+// floor's 14 bits (6-19) never hold a value over [`MAX_LDS_FLOOR_DWORDS`] (8192, bit 19 alone).
+// A word with bit 19 ([`PART_FLAG_BIT`]) and any of bits 6-18 set was refused before
+// ([`Refusal::Reserved`]); it now carries the part knobs in bits 6-18 ([`PartKnobs::bits`]) and no
+// floor. Every word an older build wrote keeps its meaning, so `cmac-gpu`'s `KNOBS_VERSION` stays;
+// `VariantId` (and its `spare`, which B2's search chains use), the tuning file and event 875 carry
+// the word as before. A vector with both a floor and a part knob has no word: it is refused
+// ([`Refusal::Reserved`]) before any translation.
+
+/// The knob word's bit that, with any of bits 6-18 set, makes them the part knobs ([`PartKnobs`])
+/// in place of a group-memory floor (8192 alone is still the floor's top).
+pub const PART_FLAG_BIT: u32 = 1 << 19;
+
+/// The knob word's bits 6-18: the part knobs' (with [`PART_FLAG_BIT`]).
+pub const PART_BITS: u32 = 0x1fff << 6;
+
+/// The part knobs' bits of the `keep_rolled` form (to-do 11 K5: an opaque trip bound that keeps a
+/// counted loop rolled; `PartKnobs::bits` 9-10): reserved until its offline RGA gate (fd46 or
+/// 3811) shows the driver does not fold the bound; [`AmdKnobs::from_word`] refuses them.
+pub const PART_KEEP_ROLLED_BITS: u32 = 3 << 9;
+
+/// The black box's knob kind of a part knob ([`Knob::kind`]; `payload::learning::knob::PART`).
+pub const KIND_PART: u8 = 14;
+
+/// The half-forms knob (to-do 11 K1): native 16-bit add, subtract and multiply
+/// (`CMAC_AMD_HALF_ALU`), the 16-bit value form (`CMAC_AMD_HALF_VALUE`), or both. Never the fused
+/// form (`HALF_ALU_FMA`, not exact) nor `dot2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HalfForm {
+    Alu,
+    Value,
+    Both,
+}
+
+impl HalfForm {
+    pub const fn alu(self) -> bool {
+        matches!(self, HalfForm::Alu | HalfForm::Both)
+    }
+
+    pub const fn value(self) -> bool {
+        matches!(self, HalfForm::Value | HalfForm::Both)
+    }
+}
+
+/// The guard-select form knob (to-do 11 K2), in place of `CMAC_AMD_GUARD_SELECTS`' form for the
+/// program. `gs` alone is the pass set's guard side ([`OptSet::GuardSide`]) already, so the knob
+/// offers the if-regions and the off form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GuardForm {
+    /// None: the program without the part (a default program's own form taken away).
+    Off,
+    /// Same-guard if-regions alone (`if`).
+    If,
+    /// The guard side and the if-regions (`gs+if`).
+    GsIf,
+}
+
+impl GuardForm {
+    /// The part's form (`guard_sel`'s form bits; `None`: not taken).
+    pub fn form(self) -> Option<u8> {
+        use super::bitcode::opt::guard_sel::{FORM_GS, FORM_IF};
+        match self {
+            GuardForm::Off => None,
+            GuardForm::If => Some(FORM_IF),
+            GuardForm::GsIf => Some(FORM_GS | FORM_IF),
+        }
+    }
+}
+
+/// The one-exit form knob (to-do 11 K4), in place of `CMAC_AMD_ONE_EXIT`'s form for the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExitForm {
+    Exit,
+    Loop,
+    All,
+}
+
+impl ExitForm {
+    /// The part's form (`one_exit::FORM_*`).
+    pub fn form(self) -> u8 {
+        use super::one_exit::{FORM_ALL, FORM_EXIT, FORM_LOOP};
+        match self {
+            ExitForm::Exit => FORM_EXIT,
+            ExitForm::Loop => FORM_LOOP,
+            ExitForm::All => FORM_ALL,
+        }
+    }
+}
+
+/// The uniform-reads knob (to-do 11 K6): first-lane scalar reads (`CMAC_AMD_SCALAR_READS`), the
+/// helper-lane fold (`CMAC_AMD_HELPER_OWN`), or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UniformReads {
+    ScalarReads,
+    HelperOwn,
+    Both,
+}
+
+impl UniformReads {
+    pub const fn scalar_reads(self) -> bool {
+        matches!(self, UniformReads::ScalarReads | UniformReads::Both)
+    }
+
+    pub const fn helper_own(self) -> bool {
+        matches!(self, UniformReads::HelperOwn | UniformReads::Both)
+    }
+}
+
+/// The overhaul-transforms knob's bits (to-do 11 K3, [`PartKnobs::overhaul`]): the program's whole
+/// `CMAC_AMD_OVERHAUL` transform set, in place of its [`TRANSFORMS`](super::amd_speed::overhaul::TRANSFORMS) row.
+pub const OVERHAUL_LOOP_CAPS: u8 = 1;
+pub const OVERHAUL_SHARED_BOUNDS: u8 = 2;
+pub const OVERHAUL_SCALAR_WRAP: u8 = 4;
+
+/// The transforms' names by bit (`overhaul`'s names, in its key's order).
+pub fn overhaul_names(bits: u8) -> Vec<&'static str> {
+    use super::amd_speed::overhaul::{LOOP_CAPS, SCALAR_WRAP, SHARED_BOUNDS};
+    [(OVERHAUL_SHARED_BOUNDS, SHARED_BOUNDS), (OVERHAUL_LOOP_CAPS, LOOP_CAPS), (OVERHAUL_SCALAR_WRAP, SCALAR_WRAP)]
+        .into_iter()
+        .filter(|(b, _)| bits & b != 0)
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// The part knobs of one program (to-do item 11). Every field off = the parts as their switches
+/// have them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PartKnobs {
+    pub half: Option<HalfForm>,
+    pub guard: Option<GuardForm>,
+    /// [`OVERHAUL_LOOP_CAPS`] | [`OVERHAUL_SHARED_BOUNDS`] | [`OVERHAUL_SCALAR_WRAP`] (0: inherit).
+    pub overhaul: u8,
+    pub one_exit: Option<ExitForm>,
+    pub uniform: Option<UniformReads>,
+}
+
+impl PartKnobs {
+    pub const NONE: PartKnobs = PartKnobs { half: None, guard: None, overhaul: 0, one_exit: None, uniform: None };
+
+    pub fn is_empty(&self) -> bool {
+        *self == PartKnobs::NONE
+    }
+
+    /// Their 13 bits (the knob word's 6-18 shifted down): 0-1 half (1 alu, 2 value, 3 both), 2-3
+    /// guard (1 off, 2 if, 3 gs+if), 4-6 overhaul ([`OVERHAUL_LOOP_CAPS`] and the rest), 7-8 one
+    /// exit (1 exit, 2 loop, 3 all), 9-10 keep rolled (reserved, [`PART_KEEP_ROLLED_BITS`]), 11-12
+    /// uniform reads (1 scalar reads, 2 helper own, 3 both).
+    pub fn bits(&self) -> u32 {
+        let half = match self.half {
+            None => 0,
+            Some(HalfForm::Alu) => 1,
+            Some(HalfForm::Value) => 2,
+            Some(HalfForm::Both) => 3,
+        };
+        let guard = match self.guard {
+            None => 0,
+            Some(GuardForm::Off) => 1,
+            Some(GuardForm::If) => 2,
+            Some(GuardForm::GsIf) => 3,
+        };
+        let exit = match self.one_exit {
+            None => 0,
+            Some(ExitForm::Exit) => 1,
+            Some(ExitForm::Loop) => 2,
+            Some(ExitForm::All) => 3,
+        };
+        let uniform = match self.uniform {
+            None => 0,
+            Some(UniformReads::ScalarReads) => 1,
+            Some(UniformReads::HelperOwn) => 2,
+            Some(UniformReads::Both) => 3,
+        };
+        half | guard << 2 | u32::from(self.overhaul & 7) << 4 | exit << 7 | uniform << 11
+    }
+
+    /// The part knobs of [`PartKnobs::bits`]; [`Refusal::Reserved`] for the keep-rolled bits.
+    pub fn of_bits(bits: u32) -> Result<PartKnobs, Refusal> {
+        if bits & PART_KEEP_ROLLED_BITS != 0 || bits >> 13 != 0 {
+            return Err(Refusal::Reserved);
+        }
+        let half = [None, Some(HalfForm::Alu), Some(HalfForm::Value), Some(HalfForm::Both)][(bits & 3) as usize];
+        let guard = [None, Some(GuardForm::Off), Some(GuardForm::If), Some(GuardForm::GsIf)][(bits >> 2 & 3) as usize];
+        let one_exit = [None, Some(ExitForm::Exit), Some(ExitForm::Loop), Some(ExitForm::All)][(bits >> 7 & 3) as usize];
+        let uniform =
+            [None, Some(UniformReads::ScalarReads), Some(UniformReads::HelperOwn), Some(UniformReads::Both)][(bits >> 11 & 3) as usize];
+        Ok(PartKnobs { half, guard, overhaul: (bits >> 4 & 7) as u8, one_exit, uniform })
+    }
+
+    /// The vector of `knob` alone (empty for a knob that is not a part knob or not set).
+    fn only(&self, knob: Knob) -> PartKnobs {
+        let mut p = PartKnobs::NONE;
+        match knob {
+            Knob::HalfForms => p.half = self.half,
+            Knob::GuardForm => p.guard = self.guard,
+            Knob::OverhaulTransforms => p.overhaul = self.overhaul,
+            Knob::OneExit => p.one_exit = self.one_exit,
+            Knob::UniformReads => p.uniform = self.uniform,
+            _ => {}
+        }
+        p
+    }
+}
+
 /// One program's knob vector. Every field `None` = the stock translation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AmdKnobs {
@@ -457,6 +672,9 @@ pub struct AmdKnobs {
     pub passes: PassKnobs,
     /// The program's whole pass word from the fixed list, in place of the process word (wave 5).
     pub opt_set: Option<OptSet>,
+    /// 2026-12-28 (to-do item 11). The program's own forms of the translator's AMD parts; never
+    /// with a floor (they share its bits, [`PART_FLAG_BIT`]).
+    pub parts: PartKnobs,
 }
 
 impl AmdKnobs {
@@ -483,6 +701,9 @@ impl AmdKnobs {
         };
         let floor = u32::from(self.lds_floor_dwords.unwrap_or(0).min(MAX_LDS_FLOOR_DWORDS));
         let set = self.opt_set.map_or(0, OptSet::index);
+        // (2026-12-28, to-do 11: the part knobs in the floor's bits, with the flag; a vector with
+        // both keeps the floor here and is refused before any translation, `refused_before`)
+        let floor = if floor == 0 && !self.parts.is_empty() { PART_FLAG_BIT >> 6 | self.parts.bits() } else { floor };
         wave | split << 3 | floor << 6 | self.passes.word() | set << 29
     }
 
@@ -516,14 +737,17 @@ impl AmdKnobs {
             _ => return Err(Refusal::Reserved),
         };
         let floor = word >> 6 & 0x3fff;
-        if floor > u32::from(MAX_LDS_FLOOR_DWORDS) {
-            return Err(Refusal::Reserved);
-        }
+        // (2026-12-28, to-do 11: over the floor's top, the part knobs, [`PART_FLAG_BIT`])
+        let (floor, parts) = if floor > u32::from(MAX_LDS_FLOOR_DWORDS) {
+            (0, PartKnobs::of_bits((word & PART_BITS) >> 6)?)
+        } else {
+            (floor, PartKnobs::NONE)
+        };
         let lds_floor_dwords = (floor != 0).then_some(floor as u16);
         let passes = PassKnobs::from_word(word)?;
         // (index 0 none; 1-3 are every other value bits 29-30 hold)
         let opt_set = OptSet::of_index(word >> 29 & 3);
-        Ok(AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes, opt_set })
+        Ok(AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes, opt_set, parts })
     }
 
     /// The knobs it sets.
@@ -541,6 +765,11 @@ impl AmdKnobs {
             Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop,
             Knob::IntervalScan => p.interval_scan,
             Knob::OptSet => self.opt_set.is_some(),
+            Knob::HalfForms => self.parts.half.is_some(),
+            Knob::GuardForm => self.parts.guard.is_some(),
+            Knob::OverhaulTransforms => self.parts.overhaul != 0,
+            Knob::OneExit => self.parts.one_exit.is_some(),
+            Knob::UniformReads => self.parts.uniform.is_some(),
         })
     }
 }
@@ -560,10 +789,20 @@ pub enum Knob {
     IntervalScan,
     /// The pass set (wave 5): one of [`OPT_SETS`] in place of the process word.
     OptSet,
+    /// 2026-12-28 (to-do 11, the part knobs, [`PartKnobs`]): K1 the half forms.
+    HalfForms,
+    /// K2 the guard-select form.
+    GuardForm,
+    /// K3 the overhaul's transforms.
+    OverhaulTransforms,
+    /// K4 the one-exit form.
+    OneExit,
+    /// K6 the uniform reads.
+    UniformReads,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 11] = [
+    pub const ALL: [Knob; 16] = [
         Knob::DeclaredWave,
         Knob::SplitJoins,
         Knob::LdsFloor,
@@ -575,7 +814,16 @@ impl Knob {
         Knob::SamplerWaterfallDrop,
         Knob::IntervalScan,
         Knob::OptSet,
+        Knob::HalfForms,
+        Knob::GuardForm,
+        Knob::OverhaulTransforms,
+        Knob::OneExit,
+        Knob::UniformReads,
     ];
+
+    /// The part knobs ([`PartKnobs`]), in [`TuneOutcome::parts`]' order (2026-12-28).
+    pub const PARTS: [Knob; PART_KNOBS] =
+        [Knob::HalfForms, Knob::GuardForm, Knob::OverhaulTransforms, Knob::OneExit, Knob::UniformReads];
 
     /// The pass knobs ([`PassKnobs`]), in [`TuneOutcome::passes`]' order.
     pub const PASSES: [Knob; PASS_KNOBS] = [
@@ -601,6 +849,11 @@ impl Knob {
             Knob::SamplerWaterfallDrop => "sampler waterfall drop",
             Knob::IntervalScan => "interval scan",
             Knob::OptSet => "pass set",
+            Knob::HalfForms => "half forms",
+            Knob::GuardForm => "guard-select form",
+            Knob::OverhaulTransforms => "overhaul transforms",
+            Knob::OneExit => "one-exit form",
+            Knob::UniformReads => "uniform reads",
         }
     }
 
@@ -609,12 +862,19 @@ impl Knob {
         Knob::PASSES.iter().position(|k| *k == self)
     }
 
+    /// Its place in [`Knob::PARTS`], for a part knob (2026-12-28).
+    pub fn part_index(self) -> Option<usize> {
+        Knob::PARTS.iter().position(|k| *k == self)
+    }
+
     /// The process pass bits it sets or clears (0 for the knobs that are not passes, and for the
     /// pass set, which replaces the whole word).
     pub const fn pass_bits(self) -> u32 {
         use super::bitcode::opt::{DOM_LOADS, FOUR_LANE, HOIST, NARROW, PLACE, RAW_READS, SCAN, WAVE_UNIFORM, WIDE};
         match self {
             Knob::DeclaredWave | Knob::SplitJoins | Knob::LdsFloor | Knob::OptSet => 0,
+            // (the part knobs change a part's form, not the pass word)
+            Knob::HalfForms | Knob::GuardForm | Knob::OverhaulTransforms | Knob::OneExit | Knob::UniformReads => 0,
             Knob::WaveUniform => WAVE_UNIFORM,
             Knob::HoistInvariant => HOIST,
             Knob::PlaceDescriptors => PLACE | FOUR_LANE,
@@ -691,6 +951,26 @@ impl Knob {
                 "every pass of the set is exact by its own argument, but AMD's compiler has never run these sets on \
                  live drivers, and 0x500E08FF has changed results on an AMD card before"
             }
+            Knob::HalfForms => {
+                "native 16-bit add, subtract and multiply and the 16-bit value form give the same bits for every \
+                 non-NaN input (exhaustive 2^32 tests), but a NaN's payload is not proven"
+            }
+            Knob::GuardForm => {
+                "the if-regions keep every operand and only split the block, exact by argument; the shape is new to \
+                 AMD's compiler on the programs not in the part's default"
+            }
+            Knob::OverhaulTransforms => {
+                "each transform is exact by its argument (the caps' single exit, one bound a view, the wrap as a \
+                 compare), but the sign and the registers differ by program and the driver has refused one before"
+            }
+            Knob::OneExit => {
+                "the mask branches made wave-wide are exact by argument (the loop limit counts rounds only on data \
+                 that already hangs the console), but the form has run slower than stock on a program before"
+            }
+            Knob::UniformReads => {
+                "first-lane reads of values the alike analysis proves the same in every lane; the proof is the \
+                 analysis's own, and the scalar registers it adds can cost occupancy"
+            }
         }
     }
 
@@ -704,6 +984,7 @@ impl Knob {
             // (WAVES_PER_UNIT: "group memory floor / waves a unit")
             Knob::LdsFloor => 5,
             Knob::OptSet => KIND_OPT_SET,
+            Knob::HalfForms | Knob::GuardForm | Knob::OverhaulTransforms | Knob::OneExit | Knob::UniformReads => KIND_PART,
             _ => KIND_PASS,
         }
     }
@@ -711,6 +992,9 @@ impl Knob {
 
 /// How many pass knobs there are.
 pub const PASS_KNOBS: usize = 7;
+
+/// How many part knobs there are (2026-12-28).
+pub const PART_KNOBS: usize = 5;
 
 /// The black box's knob kind of every pass knob ([`Knob::kind`]).
 pub const KIND_PASS: u8 = 11;
@@ -790,10 +1074,19 @@ pub enum Refusal {
     /// wave of 32 lanes, so another size would split the group memory it shares without
     /// barriers across waves.
     GroupOverWave,
+    /// 2026-12-28 (to-do 11). The half forms on a card without native 16-bit shader operations
+    /// (or not known to have them).
+    No16BitOps,
+    /// A part knob's form is the one the part's switch gives the program already (its stock code
+    /// under another name).
+    SameAsDefault,
+    /// The overhaul's transforms on a program the driver refused a pipeline for in this process
+    /// (`overhaul::fall_back`).
+    FellBack,
 }
 
 /// How many refusals there are.
-pub const REFUSALS: usize = 23;
+pub const REFUSALS: usize = 26;
 
 impl Refusal {
     pub const ALL: [Refusal; REFUSALS] = [
@@ -820,6 +1113,9 @@ impl Refusal {
         Refusal::SameAsDeclared,
         Refusal::WaveDependent,
         Refusal::GroupOverWave,
+        Refusal::No16BitOps,
+        Refusal::SameAsDefault,
+        Refusal::FellBack,
     ];
 
     /// Its code in event 875's `refusal` lane: 1.. by [`Refusal::ALL`]'s order (0 none).
@@ -852,6 +1148,9 @@ impl Refusal {
             Refusal::SameAsDeclared => "the wave size the program declares already",
             Refusal::WaveDependent => "a declared wave size the code depends on",
             Refusal::GroupOverWave => "a declared wave size whose group fills more than one wave of 32",
+            Refusal::No16BitOps => "half forms without native 16-bit shader operations",
+            Refusal::SameAsDefault => "the form the part's switch gives the program already",
+            Refusal::FellBack => "overhaul transforms on a program whose pipeline the driver refused",
         }
     }
 }
@@ -874,6 +1173,8 @@ pub struct TuneOutcome {
     pub passes: [Applied; PASS_KNOBS],
     /// What became of the pass set (wave 5).
     pub opt_set: Applied,
+    /// What became of each part knob, by [`Knob::PARTS`]' order (2026-12-28).
+    pub parts: [Applied; PART_KNOBS],
     /// The process pass word and the program's own ([`PassKnobs::apply`]); both 0 when no pass
     /// knob was asked.
     pub pass_base: u32,
@@ -887,6 +1188,7 @@ impl TuneOutcome {
             Knob::SplitJoins => &mut self.split_joins,
             Knob::LdsFloor => &mut self.lds_floor,
             Knob::OptSet => &mut self.opt_set,
+            k if k.part_index().is_some() => &mut self.parts[k.part_index().expect("a part knob")],
             _ => &mut self.passes[knob.pass_index().expect("a pass knob")],
         }
     }
@@ -898,6 +1200,7 @@ impl TuneOutcome {
             Knob::SplitJoins => self.split_joins,
             Knob::LdsFloor => self.lds_floor,
             Knob::OptSet => self.opt_set,
+            k if k.part_index().is_some() => self.parts[k.part_index().expect("a part knob")],
             _ => self.passes[knob.pass_index().expect("a pass knob")],
         }
     }
@@ -953,6 +1256,18 @@ impl TuneNote {
         const { assert!(PASS_KNOBS < 8) };
         let set = std::iter::once((7, &self.outcome.opt_set));
         self.outcome.passes.iter().enumerate().chain(set).fold(0, |m, (i, a)| match a {
+            Applied::Done => m | 1 << i,
+            Applied::Refused => m | 1 << (8 + i),
+            Applied::NotAsked => m,
+        })
+    }
+
+    /// 2026-12-28 (to-do 11). The part knobs for the black box: bit `i` = part knob `i`
+    /// ([`Knob::PARTS`]) done, bit `8 + i` refused (their forms are in the knob word, bits 6-18
+    /// with [`PART_FLAG_BIT`]).
+    pub fn part_lanes(&self) -> u16 {
+        const { assert!(PART_KNOBS <= 8) };
+        self.outcome.parts.iter().enumerate().fold(0, |m, (i, a)| match a {
             Applied::Done => m | 1 << i,
             Applied::Refused => m | 1 << (8 + i),
             Applied::NotAsked => m,
@@ -1018,6 +1333,7 @@ thread_local! {
             refusals: 0,
             passes: [Applied::NotAsked; PASS_KNOBS],
             opt_set: Applied::NotAsked,
+            parts: [Applied::NotAsked; PART_KNOBS],
             pass_base: 0,
             pass_word: 0,
         })
@@ -1492,6 +1808,9 @@ fn refused_before(knobs: &AmdKnobs, on: bool, amd: bool, key_read: bool, pre_rdn
         Some(Refusal::WidenedOnRdna4)
     } else if knobs.split_joins == Some(SplitJoins::Widened) && per_lane_host {
         Some(Refusal::SplitJoinsSwitch)
+    } else if knobs.lds_floor_dwords.is_some() && !knobs.parts.is_empty() {
+        // (2026-12-28: the part knobs share the floor's bits, [`PART_FLAG_BIT`]: no word holds both)
+        Some(Refusal::Reserved)
     } else {
         None
     }
@@ -1538,6 +1857,15 @@ fn tuned_with(container: &[u8], knobs: AmdKnobs, key_read: bool) -> Result<Tuned
         }
         o
     };
+    // The part knobs (2026-12-28, to-do 11), decided before any translation against what the
+    // parts' switches give the program now (outside the scope).
+    let mut passes = passes;
+    if !knobs.parts.is_empty() {
+        part_outcome(&knobs.parts, &PartStock::of(program), native_16bit(), &mut passes);
+        if let Some(why) = passes.refusal {
+            return refuse(why, passes, None);
+        }
+    }
     let was = OUTCOME.replace(passes);
     let made = with_scope(program, knobs, || super::translate(container));
     let outcome = OUTCOME.replace(was);
@@ -1588,6 +1916,160 @@ pub(in crate::emit) fn floor_in_scope() -> bool {
     current().is_some_and(|k| k.lds_floor_dwords.is_some())
 }
 
+// ---- the part knobs' hooks (2026-12-28, to-do item 11) ----
+//
+// Each part's `takes` asks here first: inside a tuned scope for `hash` (the tuning's part on, an
+// AMD host, [`scoped`]) whose vector sets that part's knob, the knob's form; `None` everywhere
+// else after one thread-local read, so the part's switch answers as before, for every other
+// program, every stock translation and every NVIDIA card.
+
+/// The part knobs in force for `hash` here (none outside its tuned scope).
+fn parts_here(hash: u64) -> Option<PartKnobs> {
+    if hash == 0 {
+        return None;
+    }
+    scoped(hash).map(|k| k.parts).filter(|p| !p.is_empty())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's answer for the host's native 16-bit operations (else: present).
+    static TEST_NATIVE_16BIT: Cell<Option<Option<bool>>> = const { Cell::new(None) };
+}
+
+/// Whether the host runs native 16-bit shader operations (`half_alu::host_native_16bit`; in tests
+/// present unless a test says otherwise).
+fn native_16bit() -> bool {
+    #[cfg(test)]
+    {
+        TEST_NATIVE_16BIT.get().unwrap_or(Some(true)) == Some(true)
+    }
+    #[cfg(not(test))]
+    {
+        super::half_alu::host_native_16bit() == Some(true)
+    }
+}
+
+/// `half_alu::takes`' answer for `hash` here: `Some(true)` where the half-forms knob asks for the
+/// native ALU form on a host with native 16-bit operations; else the switch's.
+pub(in crate::emit) fn half_alu_here(hash: u64) -> Option<bool> {
+    parts_here(hash).and_then(|p| p.half).filter(|h| h.alu() && native_16bit()).map(|_| true)
+}
+
+/// `half_value::takes`' answer for `hash` here, as [`half_alu_here`] for the value form.
+pub(in crate::emit) fn half_value_here(hash: u64) -> Option<bool> {
+    parts_here(hash).and_then(|p| p.half).filter(|h| h.value() && native_16bit()).map(|_| true)
+}
+
+/// `guard_sel::takes`' answer for `hash` here: `Some(form)` (`Some(None)`: not taken) where the
+/// guard-select knob is set.
+pub(in crate::emit) fn guard_form_here(hash: u64) -> Option<Option<u8>> {
+    parts_here(hash).and_then(|p| p.guard).map(GuardForm::form)
+}
+
+/// `overhaul`'s transforms for `hash` here: the knob's whole set where the overhaul knob is set
+/// (the program is then keyed and transformed as armed with that set alone).
+pub(crate) fn overhaul_here(hash: u64) -> Option<Vec<&'static str>> {
+    parts_here(hash).map(|p| p.overhaul).filter(|b| *b != 0).map(overhaul_names)
+}
+
+/// `one_exit::takes`' answer for `hash` here.
+pub(in crate::emit) fn one_exit_here(hash: u64) -> Option<u8> {
+    parts_here(hash).and_then(|p| p.one_exit).map(ExitForm::form)
+}
+
+/// `scalar_reads::takes`' answer for `hash` here.
+pub(in crate::emit) fn scalar_reads_here(hash: u64) -> Option<bool> {
+    parts_here(hash).and_then(|p| p.uniform).filter(|u| u.scalar_reads()).map(|_| true)
+}
+
+/// `helper_own::takes`' answer for `hash` here.
+pub(in crate::emit) fn helper_own_here(hash: u64) -> Option<bool> {
+    parts_here(hash).and_then(|p| p.uniform).filter(|u| u.helper_own()).map(|_| true)
+}
+
+/// What the parts' switches give `program` today (outside any scope): the stock forms a part
+/// knob is weighed against.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PartStock {
+    half_alu: bool,
+    half_value: bool,
+    guard: Option<u8>,
+    /// The overhaul's transforms (empty: not armed), and whether the program fell back.
+    overhaul: Vec<&'static str>,
+    fell_back: bool,
+    one_exit: Option<u8>,
+    scalar_reads: bool,
+    helper_own: bool,
+}
+
+impl PartStock {
+    fn of(program: u64) -> PartStock {
+        use super::amd_speed::overhaul;
+        PartStock {
+            half_alu: super::half_alu::takes(program),
+            half_value: super::bitcode::opt::half_value::takes(program),
+            guard: super::bitcode::opt::guard_sel::takes(program),
+            overhaul: if overhaul::armed(program) { overhaul::transforms_now(program) } else { Vec::new() },
+            fell_back: overhaul::fell_back(program),
+            one_exit: super::one_exit::takes(program),
+            scalar_reads: super::scalar_reads::takes(program),
+            helper_own: super::bitcode::opt::helper_own::takes(program),
+        }
+    }
+}
+
+/// What becomes of the part knobs of `parts` before any translation, against `stock` (the parts'
+/// own answers for the program), on a host with native 16-bit operations or not (`native16`):
+/// each one's [`Applied`] in `o`, and its refusals. A form the switch gives the program already is
+/// refused ([`Refusal::SameAsDefault`]); a form that finds nothing to do ends as
+/// [`Refusal::NothingApplied`] after the translation (its bytes are the stock ones).
+fn part_outcome(parts: &PartKnobs, stock: &PartStock, native16: bool, o: &mut TuneOutcome) {
+    for knob in Knob::PARTS {
+        let only = parts.only(knob);
+        if only.is_empty() {
+            continue;
+        }
+        let why = match knob {
+            Knob::HalfForms => {
+                let h = only.half.expect("set");
+                if !native16 {
+                    Some(Refusal::No16BitOps)
+                } else if (!h.alu() || stock.half_alu) && (!h.value() || stock.half_value) {
+                    Some(Refusal::SameAsDefault)
+                } else {
+                    None
+                }
+            }
+            Knob::GuardForm => (only.guard.expect("set").form() == stock.guard).then_some(Refusal::SameAsDefault),
+            Knob::OverhaulTransforms => {
+                let mut want = overhaul_names(only.overhaul);
+                let mut have = stock.overhaul.clone();
+                want.sort_unstable();
+                have.sort_unstable();
+                if stock.fell_back {
+                    Some(Refusal::FellBack)
+                } else {
+                    (want == have).then_some(Refusal::SameAsDefault)
+                }
+            }
+            Knob::OneExit => (stock.one_exit == Some(only.one_exit.expect("set").form())).then_some(Refusal::SameAsDefault),
+            Knob::UniformReads => {
+                let u = only.uniform.expect("set");
+                ((!u.scalar_reads() || stock.scalar_reads) && (!u.helper_own() || stock.helper_own)).then_some(Refusal::SameAsDefault)
+            }
+            _ => None,
+        };
+        match why {
+            Some(why) => {
+                *o.of(knob) = Applied::Refused;
+                o.refuse(why);
+            }
+            None => *o.of(knob) = Applied::Done,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1596,9 +2078,9 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     const W32: AmdKnobs =
-        AmdKnobs { declared_wave: Some(DeclaredWave::W32), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE, opt_set: None };
+        AmdKnobs { declared_wave: Some(DeclaredWave::W32), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE, opt_set: None, parts: PartKnobs::NONE };
     const W64: AmdKnobs =
-        AmdKnobs { declared_wave: Some(DeclaredWave::W64), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE, opt_set: None };
+        AmdKnobs { declared_wave: Some(DeclaredWave::W64), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE, opt_set: None, parts: PartKnobs::NONE };
     /// The program hash the tests' scopes are bound to.
     const HASH: u64 = 0x7e57_0000_0000_b001;
 
@@ -1613,7 +2095,7 @@ mod tests {
                 for lds_floor_dwords in [None, Some(1), Some(640), Some(MAX_LDS_FLOOR_DWORDS)] {
                     for passes in some_passes() {
                         for opt_set in [None, Some(OptSet::Wide), Some(OptSet::GuardSide)] {
-                            let k = AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes, opt_set };
+                            let k = AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes, opt_set, parts: PartKnobs::NONE };
                             assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
                         }
                     }
@@ -1640,7 +2122,8 @@ mod tests {
         assert_eq!(AmdKnobs::from_word(3 << 22).map(|k| k.passes.place), Ok(Some(Place::FirstLane)));
         assert_eq!(AmdKnobs::from_word(1 << 31 | 1 << 20).map(|k| k.passes.hoist), Ok(Some(Hoist::AllViews)));
         assert_eq!(AmdKnobs::from_word(0x8050_0000).map(|k| (k.passes.hoist, k.passes.place)), Ok((Some(Hoist::AllViews), Some(Place::OneDword))));
-        for bad in [MERGE_ATOMICS_BIT, MERGE_ATOMICS_BIT | 1 << 20, 1 << 31, 1 << 31 | 2 << 20, 1 << 31 | 3 << 20, 1 << 31 | 1 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
+        // (2026-12-28, to-do 11: a floor over 8192 is the part knobs since; only their keep-rolled bits stay reserved)
+        for bad in [MERGE_ATOMICS_BIT, MERGE_ATOMICS_BIT | 1 << 20, 1 << 31, 1 << 31 | 2 << 20, 1 << 31 | 3 << 20, 1 << 31 | 1 << 22, 3, 3 << 3, PART_FLAG_BIT | PART_KEEP_ROLLED_BITS << 6] {
             assert_eq!(AmdKnobs::from_word(bad), Err(Refusal::Reserved), "{bad:#x}");
         }
         // The word stays B1's 32 bits: `cmac-gpu`'s `VariantId` puts the replacement beside it.
@@ -1656,7 +2139,10 @@ mod tests {
             assert!(k.needs_check(), "{k:?}: B1 has no knob exact by construction");
             assert!(!k.why().is_empty());
         }
-        assert_eq!(Knob::ALL.map(Knob::kind), [2, 1, 5, 11, 11, 11, 11, 11, 11, 11, KIND_OPT_SET]);
+        assert_eq!(
+            Knob::ALL.map(Knob::kind),
+            [2, 1, 5, 11, 11, 11, 11, 11, 11, 11, KIND_OPT_SET, KIND_PART, KIND_PART, KIND_PART, KIND_PART, KIND_PART]
+        );
         let codes: Vec<u16> = Refusal::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(codes, (1..=REFUSALS as u16).collect::<Vec<u16>>());
         // The wave 2 codes keep their numbers.
@@ -2268,7 +2754,8 @@ mod tests {
         assert_eq!(o.refusal, Some(Refusal::AlreadyDeclared));
         let bit = |r: Refusal| 1u32 << (r.code() - 1);
         assert_eq!(o.refusals, bit(Refusal::AlreadyDeclared) | bit(Refusal::OwnBarriers));
-        assert_eq!(Refusal::GroupOverWave.code(), REFUSALS as u16, "a new refusal goes last");
+        assert_eq!(Refusal::FellBack.code(), REFUSALS as u16, "a new refusal goes last");
+        assert_eq!(Refusal::GroupOverWave.code(), 23, "the codes before stay (2026-12-28)");
         assert_eq!(Refusal::SameAsProcess.code(), 20, "the codes before stay");
         OUTCOME.set(TuneOutcome::default());
     }
@@ -2475,6 +2962,208 @@ mod tests {
             assert_eq!(host(true, false, || tuned_with(&[], set(s), true)).unwrap_err().refusal, Refusal::PartOff);
             assert_eq!(host(false, true, || rules_for_amd_tuned(&[], set(s))), Err(Refusal::NotAmd));
         }
+    }
+
+    // ---- the part knobs (2026-12-28, to-do item 11) ----
+
+    /// Every part knob vector.
+    fn all_parts() -> Vec<PartKnobs> {
+        let mut all = Vec::new();
+        for half in [None, Some(HalfForm::Alu), Some(HalfForm::Value), Some(HalfForm::Both)] {
+            for guard in [None, Some(GuardForm::Off), Some(GuardForm::If), Some(GuardForm::GsIf)] {
+                for overhaul in 0..8u8 {
+                    for one_exit in [None, Some(ExitForm::Exit), Some(ExitForm::Loop), Some(ExitForm::All)] {
+                        for uniform in [None, Some(UniformReads::ScalarReads), Some(UniformReads::HelperOwn), Some(UniformReads::Both)] {
+                            all.push(PartKnobs { half, guard, overhaul, one_exit, uniform });
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    fn parts(p: PartKnobs) -> AmdKnobs {
+        AmdKnobs { parts: p, ..AmdKnobs::default() }
+    }
+
+    const GUARD_IF: PartKnobs = PartKnobs { guard: Some(GuardForm::If), ..PartKnobs::NONE };
+
+    /// The part knobs ride in the floor's bits over its top with the flag; every older word keeps
+    /// its meaning (the floor's top 8192 too), the keep-rolled bits stay reserved, and a vector
+    /// with a floor and a part knob is refused before any translation.
+    #[test]
+    fn the_part_knobs_round_trip_in_the_floors_spare_values() {
+        for p in all_parts() {
+            for other in [AmdKnobs::default(), W32, set(OptSet::GuardSide), AmdKnobs { passes: pass(Knob::DomLoads), ..AmdKnobs::default() }] {
+                let k = AmdKnobs { parts: p, ..other };
+                let w = k.word();
+                assert_eq!(AmdKnobs::from_word(w), Ok(k), "{k:?}");
+                if !p.is_empty() {
+                    assert_eq!(w & PART_FLAG_BIT, PART_FLAG_BIT, "{p:?}");
+                    assert_ne!(w & PART_BITS, 0, "{p:?}");
+                    assert!(w >> 6 & 0x3fff > u32::from(MAX_LDS_FLOOR_DWORDS), "{p:?}: a value the floor never had");
+                }
+                assert_eq!(k.knobs().filter(|n| n.part_index().is_some()).count(), Knob::PARTS.iter().filter(|n| !p.only(**n).is_empty()).count());
+            }
+        }
+        // The floor's top is still the floor; every other floor too.
+        for f in [1, 640, MAX_LDS_FLOOR_DWORDS] {
+            let k = AmdKnobs { lds_floor_dwords: Some(f), ..AmdKnobs::default() };
+            assert_eq!(AmdKnobs::from_word(k.word()), Ok(k));
+        }
+        // The keep-rolled bits (K5, gated): refused.
+        for kr in [1u32, 2, 3] {
+            assert_eq!(AmdKnobs::from_word(PART_FLAG_BIT | kr << (9 + 6)), Err(Refusal::Reserved), "{kr}");
+        }
+        assert_eq!(PART_BITS & PART_FLAG_BIT, 0);
+        // A floor and a part knob: no word, refused.
+        let both = AmdKnobs { lds_floor_dwords: Some(64), parts: GUARD_IF, ..AmdKnobs::default() };
+        assert_eq!(refused_before(&both, true, true, true, true, false), Some(Refusal::Reserved));
+        assert_eq!(refused_before(&parts(GUARD_IF), true, true, true, true, false), None);
+    }
+
+    /// Each part's `takes` gives the knob's form inside the tuned scope of its program alone, with
+    /// the part on and an AMD host; the switch's answer everywhere else (here: off).
+    #[test]
+    fn a_part_knob_takes_effect_in_its_programs_scope_alone_on_amd() {
+        use crate::emit::amd_speed::overhaul;
+        use crate::emit::bitcode::opt::{guard_sel, half_value, helper_own};
+        use crate::emit::{half_alu, one_exit, scalar_reads};
+        let all = PartKnobs {
+            half: Some(HalfForm::Both),
+            guard: Some(GuardForm::GsIf),
+            overhaul: OVERHAUL_SHARED_BOUNDS | OVERHAUL_SCALAR_WRAP,
+            one_exit: Some(ExitForm::Loop),
+            uniform: Some(UniformReads::Both),
+        };
+        let seen = || {
+            (
+                half_alu::takes(HASH),
+                half_value::takes(HASH),
+                guard_sel::takes(HASH),
+                overhaul::transforms_now(HASH),
+                overhaul::overhaul_key_for(HASH).is_some(),
+                one_exit::takes(HASH),
+                scalar_reads::takes(HASH),
+                helper_own::takes(HASH),
+            )
+        };
+        let stock = seen();
+        assert_eq!(stock, (false, false, None, Vec::new(), false, None, false, false), "the tests' switches are off");
+        for (amd, on) in [(true, true), (true, false), (false, true), (false, false)] {
+            host(amd, on, || {
+                with_scope(HASH, parts(all), || {
+                    let want = (
+                        true,
+                        true,
+                        Some(guard_sel::FORM_GS | guard_sel::FORM_IF),
+                        vec![overhaul::SHARED_BOUNDS, overhaul::SCALAR_WRAP],
+                        true,
+                        Some(one_exit::FORM_LOOP),
+                        true,
+                        true,
+                    );
+                    assert_eq!(seen(), if amd && on { want } else { stock.clone() }, "amd {amd} on {on}");
+                    // Another program in the scope: its switch's answers.
+                    assert_eq!(guard_sel::takes(HASH + 1), None);
+                    assert!(!half_alu::takes(HASH + 1));
+                });
+                assert_eq!(seen(), stock, "out of the scope");
+            });
+        }
+        // The off form takes a program the switch names out of it, in its scope alone.
+        let off = PartKnobs { guard: Some(GuardForm::Off), ..PartKnobs::NONE };
+        let named = guard_sel::Switch::Programs(vec![(HASH, guard_sel::FORM_GS)]);
+        guard_sel::with_switch(named, || {
+            host(true, true, || {
+                assert_eq!(guard_sel::takes(HASH), Some(guard_sel::FORM_GS));
+                with_scope(HASH, parts(off), || assert_eq!(guard_sel::takes(HASH), None));
+            })
+        });
+        // No native 16-bit operations: the half forms take nothing.
+        let half = PartKnobs { half: Some(HalfForm::Both), ..PartKnobs::NONE };
+        crate::scope::with_cell(&TEST_NATIVE_16BIT, Some(Some(false)), || {
+            host(true, true, || with_scope(HASH, parts(half), || assert!(!half_alu::takes(HASH) && !half_value::takes(HASH))))
+        });
+    }
+
+    /// A part knob is refused before any translation where its form is the switch's already, the
+    /// half forms without native 16-bit operations, and the overhaul on a program that fell back.
+    #[test]
+    fn a_part_knob_is_refused_where_it_is_the_default_or_cannot_run() {
+        let at = |p: PartKnobs, stock: &PartStock, native16: bool| {
+            let mut o = TuneOutcome::default();
+            part_outcome(&p, stock, native16, &mut o);
+            o
+        };
+        let none = PartStock::default();
+        let p = |f: fn(&mut PartKnobs)| {
+            let mut k = PartKnobs::NONE;
+            f(&mut k);
+            k
+        };
+        // Done against a part that takes nothing today.
+        for k in all_parts().into_iter().filter(|k| !k.is_empty() && k.guard != Some(GuardForm::Off)) {
+            let o = at(k, &none, true);
+            assert_eq!(o.refusal, None, "{k:?}");
+            for knob in Knob::PARTS {
+                let want = if k.only(knob).is_empty() { Applied::NotAsked } else { Applied::Done };
+                assert_eq!(o.applied(knob), want, "{k:?} {knob:?}");
+            }
+        }
+        // The off form against a part that takes nothing: the stock form.
+        assert_eq!(at(p(|k| k.guard = Some(GuardForm::Off)), &none, true).refusal, Some(Refusal::SameAsDefault));
+        // The default's form already.
+        let gs_if = PartStock { guard: Some(GuardForm::GsIf.form().unwrap()), ..PartStock::default() };
+        assert_eq!(at(p(|k| k.guard = Some(GuardForm::GsIf)), &gs_if, true).refusal, Some(Refusal::SameAsDefault));
+        assert_eq!(at(p(|k| k.guard = Some(GuardForm::If)), &gs_if, true).refusal, None);
+        let exit = PartStock { one_exit: Some(ExitForm::Exit.form()), ..PartStock::default() };
+        assert_eq!(at(p(|k| k.one_exit = Some(ExitForm::Exit)), &exit, true).refusal, Some(Refusal::SameAsDefault));
+        assert_eq!(at(p(|k| k.one_exit = Some(ExitForm::Loop)), &exit, true).refusal, None);
+        let alu = PartStock { half_alu: true, ..PartStock::default() };
+        assert_eq!(at(p(|k| k.half = Some(HalfForm::Alu)), &alu, true).refusal, Some(Refusal::SameAsDefault));
+        assert_eq!(at(p(|k| k.half = Some(HalfForm::Both)), &alu, true).refusal, None, "the value form is new");
+        assert_eq!(at(p(|k| k.half = Some(HalfForm::Alu)), &none, false).refusal, Some(Refusal::No16BitOps));
+        let sr = PartStock { scalar_reads: true, ..PartStock::default() };
+        assert_eq!(at(p(|k| k.uniform = Some(UniformReads::ScalarReads)), &sr, true).refusal, Some(Refusal::SameAsDefault));
+        assert_eq!(at(p(|k| k.uniform = Some(UniformReads::Both)), &sr, true).refusal, None);
+        // The overhaul: the same set in another order is the default; a fallen-back program never.
+        use crate::emit::amd_speed::overhaul::{LOOP_CAPS, SHARED_BOUNDS};
+        let row = PartStock { overhaul: vec![SHARED_BOUNDS, LOOP_CAPS], ..PartStock::default() };
+        let both = p(|k| k.overhaul = OVERHAUL_LOOP_CAPS | OVERHAUL_SHARED_BOUNDS);
+        assert_eq!(at(both, &row, true).refusal, Some(Refusal::SameAsDefault));
+        assert_eq!(at(p(|k| k.overhaul = OVERHAUL_SHARED_BOUNDS), &row, true).refusal, None, "loop caps taken out");
+        let fell = PartStock { fell_back: true, ..PartStock::default() };
+        assert_eq!(at(p(|k| k.overhaul = OVERHAUL_SHARED_BOUNDS), &fell, true).refusal, Some(Refusal::FellBack));
+        // Every refusal is kept, and the black box's lanes say which knob.
+        let o = at(PartKnobs { half: Some(HalfForm::Alu), guard: Some(GuardForm::Off), ..PartKnobs::NONE }, &none, false);
+        let bit = |r: Refusal| 1u32 << (r.code() - 1);
+        assert_eq!(o.refusals, bit(Refusal::No16BitOps) | bit(Refusal::SameAsDefault));
+        let note = TuneNote { program: HASH, knobs: 0, amd: true, failed: true, outcome: o };
+        assert_eq!(note.part_lanes(), 1 << 8 | 1 << 9);
+        let done = at(GUARD_IF, &none, true);
+        assert_eq!(TuneNote { outcome: done, ..note }.part_lanes(), 1 << 1);
+    }
+
+    /// The part knobs are refused off AMD and with the part off, and their key is never the stock
+    /// one: a program's key inside its scope names the knob, and outside it is the stock key.
+    #[test]
+    fn a_part_knob_is_refused_off_amd_and_keys_its_program_alone() {
+        for p in [GUARD_IF, PartKnobs { overhaul: OVERHAUL_SCALAR_WRAP, ..PartKnobs::NONE }] {
+            assert_eq!(host(false, true, || tuned_with(&[], parts(p), true)).unwrap_err().refusal, Refusal::NotAmd);
+            assert_eq!(host(true, false, || tuned_with(&[], parts(p), true)).unwrap_err().refusal, Refusal::PartOff);
+            assert_eq!(host(false, true, || rules_for_amd_tuned(&[], parts(p))), Err(Refusal::NotAmd));
+        }
+        // The rules digest's feed (`feed`) carries the scope's word, flag and all, for its program
+        // alone.
+        host(true, true, || {
+            assert_eq!(scoped(HASH), None, "no scope");
+            with_scope(HASH, parts(GUARD_IF), || {
+                assert_eq!(scoped(HASH).map(|k| k.word() & PART_FLAG_BIT), Some(PART_FLAG_BIT));
+                assert_eq!(scoped(HASH + 1), None, "another program");
+            });
+        });
     }
 }
 // cmac-key:new-work-end

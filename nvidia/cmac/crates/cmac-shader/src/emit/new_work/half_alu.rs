@@ -265,6 +265,10 @@ pub fn armed() -> bool {
 
 /// Whether the program `hash` is taken ([`armed`], and the switch names it).
 pub(crate) fn takes(hash: u64) -> bool {
+    // (2026-12-28, to-do 11: a tuned scope's half-forms knob for this program, AMD only)
+    if let Some(on) = super::tune::half_alu_here(hash) {
+        return on;
+    }
     armed() && switch().takes(hash)
 }
 
