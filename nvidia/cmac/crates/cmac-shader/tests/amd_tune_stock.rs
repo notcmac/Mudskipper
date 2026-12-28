@@ -102,7 +102,9 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // (PO-K8, the atomic merge across lanes: its module line in opt.rs, 2026-12-25)
         // (2026-12-28 uniform-1, `CMAC_AMD_HELPER_OWN`: its module line in opt.rs and its hook in shader.rs;
         // its exports in mod.rs)
-        ("emit/bitcode/opt.rs", 14),
+        // (2026-12-28 xr1 helper gate: `CMAC_AMD_HELPER_OWN`'s joins that meet again, four hooks in
+        // `wave_uniform_set`, read only while its fold asks)
+        ("emit/bitcode/opt.rs", 18),
         ("emit/shader.rs", 4),
     ] {
         let text = src(name);

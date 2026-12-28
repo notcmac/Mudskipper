@@ -8353,6 +8353,14 @@ impl Module {
         }
         // (ours, 2026-12-10: the loops and what they make that is read outside them)
         let loops = tree.as_ref().map(|t| self.set_b_loop_escapes(t)).unwrap_or_default();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, xr1 helper gate: while `CMAC_AMD_HELPER_OWN`'s fold asks, a lane branch whose
+        // arms meet again at its post-dominator inside a join's region, before any way out of
+        // it, does not make the join a lane value; nothing for any other caller, `helper_own::rejoins`.)
+        let rejoin = helper_own::rejoin_tree(self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let op_uniform = |id: u32, uni: &[bool]| -> bool {
             let is_u = |v: V| match v {
                 V::Const(_) | V::Global(_) | V::Func(_) => true,
@@ -8442,6 +8450,18 @@ impl Module {
                                 continue;
                             }
                             if x == pred || x == stop {
+                                // cmac-key:sibling-begin
+                                // cmac-key:new-work-begin tune
+                                // (a loop's own header only: the branch at a join's dominator
+                                // or at the way in stays a lane choice of the way in)
+                                if x != pred
+                                    && stop == b
+                                    && helper_own::rejoins(self, rejoin.as_deref(), &visited, x, [t, f], [stop, pred, b])
+                                {
+                                    continue;
+                                }
+                                // cmac-key:new-work-end
+                                // cmac-key:sibling-end
                                 return false;
                             }
                             if !visited[t]
@@ -8450,6 +8470,13 @@ impl Module {
                                 || can_escape[t]
                                 || can_escape[f]
                             {
+                                // cmac-key:sibling-begin
+                                // cmac-key:new-work-begin tune
+                                if helper_own::rejoins(self, rejoin.as_deref(), &visited, x, [t, f], [stop, pred, b]) {
+                                    continue;
+                                }
+                                // cmac-key:new-work-end
+                                // cmac-key:sibling-end
                                 return false;
                             }
                         }
@@ -8499,6 +8526,15 @@ impl Module {
                     {
                         args.iter().skip(1).all(|&a| is_u(a))
                     } else {
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin tune
+                        // (2026-12-28, xr1 helper gate: the legacy half conversions are a value of
+                        // their operand alone, for `CMAC_AMD_HELPER_OWN`'s fold only)
+                        if rejoin.is_some() && helper_own::pure_call(short) {
+                            return args.iter().skip(1).all(|&a| is_u(a));
+                        }
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         false
                     }
                 }

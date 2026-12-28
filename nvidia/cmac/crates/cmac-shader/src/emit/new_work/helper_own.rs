@@ -210,7 +210,9 @@ pub(super) fn fold(m: &mut Module) -> HelperOwnCounts {
     if found.is_empty() {
         return counts;
     }
-    let uni = m.wave_uniform_set();
+    // (2026-12-28, xr1 helper gate: the proof with joins behind lane branches that meet again,
+    // [`rejoins`]; for this fold alone)
+    let uni = with_rejoin(|| m.wave_uniform_set());
     let is_u = |v: V| match v {
         V::Const(_) | V::Global(_) | V::Func(_) => true,
         V::Inst(i) => uni[i as usize],
@@ -248,6 +250,181 @@ pub(in crate::emit) fn run_scoped(m: &mut Module) {
     }
     let counts = fold(m);
     survey(hash, counts);
+}
+
+// ---- the proof's joins behind lane branches that meet again (2026-12-28, xr1 helper gate) ----
+//
+// The offline gate found the fold's main target, the TL family's light loop, kept: the loop's
+// word and bit counters are alike in every lane, but a lane test inside the loop (does this
+// pixel's tile hold the light) sits between the loop's way in and its back edge, and
+// `wave_uniform_set` takes any lane branch there whose arms can still reach a way out of the
+// loop as a lane-chosen leaving, so the counters' joins, and every select over them, count as
+// lane values (1cd9: 22 of 28 kept).
+//
+// Here, for the fold alone ([`with_rejoin`]), such a branch is let through when its arms meet
+// again first: every block reachable from its arms before its post-dominator `J` lies in the
+// join's region, is none of the region's ends (the join's block, the way in, the stop), and
+// branches only within those blocks and `J`; `J` lies in the region and is not the stop. Every
+// lane that takes the branch then reaches `J` before it can leave the region or come round to
+// the join: the lanes go on together from `J` as they came to the branch, so which way they come
+// to the join is not a lane choice. What the arms compute is still judged by its own operands and
+// joins (a join at `J` behind the branch has the branch as its dominator's choice, never let
+// through), and a value of a loop with a lane branch read outside it stays a lane value
+// (`set_b_loop_escapes`), so nothing else is called alike that was not.
+//
+// Every other caller of `wave_uniform_set` (the clean-up's own uniform folds, NVIDIA's included)
+// sees the analysis as before: the flag is this thread's and set only around the fold's call.
+
+thread_local! {
+    static REJOIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with [`rejoins`] in force on this thread (the fold's call of `wave_uniform_set`).
+fn with_rejoin<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REJOIN.set(self.0);
+        }
+    }
+    let _reset = Reset(REJOIN.replace(true));
+    f()
+}
+
+/// For `wave_uniform_set`: each block's immediate post-dominator (`n` = the way out, a `ret`;
+/// `usize::MAX` = none: no way out), while [`with_rejoin`] is in force; else `None` and the
+/// analysis is the stock one.
+pub(in crate::emit) fn rejoin_tree(m: &Module) -> Option<Vec<usize>> {
+    REJOIN.get().then(|| post_idoms(m))
+}
+
+/// Each block's immediate post-dominator over the blocks (Cooper, Harvey and Kennedy's iteration on
+/// the reversed graph, with one way out `n` after every block that ends the program).
+fn post_idoms(m: &Module) -> Vec<usize> {
+    let n = m.blocks.len();
+    let exit = n;
+    let succs = |b: usize| -> Vec<usize> {
+        if b == exit {
+            return Vec::new();
+        }
+        super::super::successors(m.blocks[b].term).iter().copied().filter(|&s| s < n).collect()
+    };
+    // the reversed graph's edges: from the way out to each block that ends, from a block to its
+    // predecessors
+    let mut rpreds: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    let mut rsuccs: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    for b in 0..n {
+        let s = succs(b);
+        if s.is_empty() {
+            rsuccs[exit].push(b);
+            rpreds[b].push(exit);
+        }
+        for &t in &s {
+            rsuccs[t].push(b);
+            rpreds[b].push(t);
+        }
+    }
+    let mut seen = vec![false; n + 1];
+    let mut post = Vec::new();
+    let mut stack = vec![(exit, 0usize)];
+    seen[exit] = true;
+    while let Some(top) = stack.last_mut() {
+        let (b, k) = *top;
+        top.1 += 1;
+        match rsuccs[b].get(k) {
+            Some(&s) if !seen[s] => {
+                seen[s] = true;
+                stack.push((s, 0));
+            }
+            Some(_) => {}
+            None => {
+                post.push(b);
+                stack.pop();
+            }
+        }
+    }
+    post.reverse();
+    let order = post;
+    let mut number = vec![usize::MAX; n + 1];
+    for (k, &b) in order.iter().enumerate() {
+        number[b] = k;
+    }
+    let mut ipdom = vec![usize::MAX; n + 1];
+    ipdom[exit] = exit;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &order[1..] {
+            let mut new = usize::MAX;
+            for &p in &rpreds[b] {
+                if ipdom[p] == usize::MAX {
+                    continue;
+                }
+                if new == usize::MAX {
+                    new = p;
+                    continue;
+                }
+                let (mut x, mut y) = (p, new);
+                while x != y {
+                    while number[x] > number[y] {
+                        x = ipdom[x];
+                    }
+                    while number[y] > number[x] {
+                        y = ipdom[y];
+                    }
+                }
+                new = x;
+            }
+            if ipdom[b] != new {
+                ipdom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    ipdom.truncate(n);
+    ipdom
+}
+
+/// For `wave_uniform_set` while [`rejoin_tree`] gives a tree: a `dx.op` call (its name without the
+/// `dx.op.` and with its overload, `short`) whose value is its operands' alone, so alike in every
+/// lane where they are: the legacy half conversions (`legacyF16ToF32`, opcode 131;
+/// `legacyF32ToF16`, 130), which the light records' half-packed values go through (1cd9: 541
+/// such calls behind the selects the gate kept). Plain arithmetic, no lane, no memory.
+pub(in crate::emit) fn pure_call(short: &str) -> bool {
+    matches!(short.split('.').next(), Some("legacyF16ToF32" | "legacyF32ToF16"))
+}
+
+/// Whether the lane branch at `x` (arms `arms`) meets again before it can leave the join's region
+/// (`region`: the blocks between the join's way in and its stop) or come round to it; `ends` =
+/// the stop, the way in and the join's block. Always false without [`rejoin_tree`]'s tree.
+pub(in crate::emit) fn rejoins(m: &Module, tree: Option<&[usize]>, region: &[bool], x: usize, arms: [usize; 2], ends: [usize; 3]) -> bool {
+    let Some(ipdom) = tree else { return false };
+    let n = m.blocks.len();
+    let Some(&j) = ipdom.get(x) else { return false };
+    let [stop, _, b] = ends;
+    if j >= n || j == x || j == stop || j == b || !region[j] {
+        return false;
+    }
+    let mut seen = vec![false; n];
+    let mut stack: Vec<usize> = arms.to_vec();
+    while let Some(d) = stack.pop() {
+        if d == j {
+            continue;
+        }
+        if d >= n || seen[d] {
+            continue;
+        }
+        seen[d] = true;
+        if !region[d] || ends.contains(&d) || d == 0 {
+            return false;
+        }
+        let s = super::super::successors(m.blocks[d].term);
+        if s.is_empty() {
+            return false;
+        }
+        stack.extend(s.iter().copied());
+    }
+    true
 }
 
 // ---- the black box ----
@@ -348,7 +525,7 @@ fn survey(program: u64, counts: HelperOwnCounts) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{Attr, Term, Ty};
+    use super::super::super::{Attr, Term, Ty, pred};
     use super::*;
 
     #[test]
@@ -541,6 +718,155 @@ mod tests {
         assert_eq!(k.stored(), vec![s], "off by default");
         with_switch(Switch::All, || run_scoped(&mut k.m));
         assert_eq!(k.stored(), vec![own]);
+    }
+
+    /// How the lane test in [`light_loop`] goes on.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Arm {
+        /// Its arm meets the other again before the loop's way out (the light loop's shape).
+        Meets,
+        /// Its arm leaves the loop (lanes leave in different rounds).
+        Leaves,
+        /// Its arm goes round to the loop's head on its own (lanes run different rounds).
+        GoesRound,
+    }
+
+    /// The TL family's light loop in small: a head whose counter `i` starts alike in every lane
+    /// (a wave reduction) and goes on from the helper select over it, a lane test (a per-lane
+    /// read) in the head, its arm `arm`, a join, a way out on the counter (alike in every lane)
+    /// and a latch. Returns the module, the counter's join and the helper select.
+    fn light_loop(arm: Arm) -> (Module, V, V) {
+        let mut k = kit();
+        let (entry, i32t) = (k.b, k.i32t);
+        let i1 = k.m.int(1);
+        let (k0, k1, k8) = (k.m.i32(0), k.m.i32(1), k.m.i32(8));
+        let x = k.lane_value(1);
+        let w = k.m.emit_dx_op(entry, "waveActiveOp.i32", Attr::NoUnwind, i32t, 119, &[x, k0]);
+        let (hdr, then, join, latch, exit) = (k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block());
+        k.m.terminate(entry, Term::Br(hdr));
+        let i = k.m.phi(hdr, i32t);
+        let f = k.m.emit_dx_op(hdr, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[i]);
+        let h = k.m.emit_dx_op(hdr, "isHelperLane.i1", Attr::ReadOnly, i1, 221, &[]);
+        let s = k.m.select(hdr, h, i, f);
+        let mine = k.m.emit_dx_op(hdr, "bufferLoad.i32", Attr::ReadOnly, i32t, 68, &[s]);
+        let lit = k.m.cmp(hdr, pred::EQ, mine, s);
+        k.m.terminate(hdr, Term::CondBr(lit, then, join));
+        k.m.call(then, k.store, vec![k0, s]);
+        k.m.terminate(
+            then,
+            Term::Br(match arm {
+                Arm::Meets => join,
+                Arm::Leaves => exit,
+                Arm::GoesRound => latch,
+            }),
+        );
+        let next = k.m.bin(join, crate::emit::bitcode::Bin::Add, s, k1);
+        let done = k.m.cmp(join, pred::IUGE, next, k8);
+        k.m.terminate(join, Term::CondBr(done, exit, latch));
+        let carried = if arm == Arm::GoesRound {
+            let p = k.m.phi(latch, i32t);
+            k.m.set_phi(p, vec![(next, join), (s, then)]);
+            p
+        } else {
+            next
+        };
+        k.m.terminate(latch, Term::Br(hdr));
+        k.m.set_phi(i, vec![(w, entry), (carried, latch)]);
+        k.m.terminate(exit, Term::Ret);
+        (k.m, i, s)
+    }
+
+    /// The gate's light loop: with the lane test's arm meeting the other again before the way
+    /// out, the counter is alike in every lane and its helper select folds; the stock analysis
+    /// every other caller sees still calls it a lane value. An arm that leaves the loop or goes
+    /// round on its own keeps it a lane value, and the select stays.
+    #[test]
+    fn a_light_loop_whose_lane_test_meets_again_folds() {
+        for arm in [Arm::Meets, Arm::Leaves, Arm::GoesRound] {
+            let (m, i, s) = light_loop(arm);
+            let (V::Inst(i), V::Inst(s)) = (i, s) else { unreachable!() };
+            let stock = m.wave_uniform_set();
+            assert!(!stock[i as usize] && !stock[s as usize], "{arm:?}: the stock analysis as before");
+            assert!(!REJOIN.get(), "the flag is off outside the fold");
+            let with = with_rejoin(|| m.wave_uniform_set());
+            assert!(!REJOIN.get(), "and off again after it");
+            assert_eq!(with[i as usize], arm == Arm::Meets, "{arm:?}: the counter");
+
+            let (mut m, _, sv) = light_loop(arm);
+            let c = fold(&mut m);
+            let expect = if arm == Arm::Meets {
+                HelperOwnCounts { sites: 1, folded: 1, not_uniform: 0, other: 0 }
+            } else {
+                HelperOwnCounts { sites: 1, folded: 0, not_uniform: 1, other: 0 }
+            };
+            assert_eq!(c, expect, "{arm:?}");
+            let V::Inst(sv) = sv else { unreachable!() };
+            let kept = m.blocks.iter().any(|blk| blk.body.contains(&sv));
+            assert_eq!(kept, arm != Arm::Meets, "{arm:?}: the select");
+        }
+    }
+
+    /// A half widened from a value alike in every lane is alike too, for the fold only: its
+    /// helper select folds, the stock analysis still calls the widen a lane value, and a widen of
+    /// a per-lane value keeps its select.
+    #[test]
+    fn a_legacy_half_widen_of_an_alike_value_folds() {
+        let mut k = kit();
+        let (b, i32t) = (k.b, k.i32t);
+        let f32t = k.m.float();
+        let x = k.lane_value(1);
+        let a = k.alike(x);
+        let wide = k.m.emit_dx_op(b, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[a]);
+        let bits = k.m.cast(b, crate::emit::bitcode::Cast::Bitcast, wide, i32t);
+        let f = k.first(bits);
+        let s = k.helper_select(bits, f);
+        k.keep(s);
+        let y = k.lane_value(2);
+        let wide_l = k.m.emit_dx_op(b, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[y]);
+        let bits_l = k.m.cast(b, crate::emit::bitcode::Cast::Bitcast, wide_l, i32t);
+        let f_l = k.first(bits_l);
+        let s_l = k.helper_select(bits_l, f_l);
+        k.keep(s_l);
+        k.m.terminate(b, Term::Ret);
+        let V::Inst(w) = wide else { unreachable!() };
+        assert!(!k.m.wave_uniform_set()[w as usize], "the stock analysis as before");
+        assert!(with_rejoin(|| k.m.wave_uniform_set())[w as usize]);
+        let c = fold(&mut k.m);
+        assert_eq!(c, HelperOwnCounts { sites: 2, folded: 1, not_uniform: 1, other: 0 });
+        assert_eq!(k.stored(), vec![bits, s_l]);
+        assert!(pure_call("legacyF32ToF16") && pure_call("legacyF16ToF32") && !pure_call("quadOp.i32") && !pure_call("bufferLoad.i32"));
+    }
+
+    /// The lane test's own meeting point stays a lane choice with the relaxed proof on: a join at
+    /// the block where its arms meet (a different constant from each arm) is a lane value, and so
+    /// is a counter carried through it; the head's counter, behind the same test, is alike.
+    #[test]
+    fn a_join_where_the_lane_test_meets_again_stays_a_lane_value() {
+        let (mut m, i, _) = light_loop(Arm::Meets);
+        // blocks: 0 entry, 1 head, 2 then, 3 join, 4 latch, 5 exit
+        let i32t = m.int(32);
+        let (k0, k1) = (m.i32(0), m.i32(1));
+        let p = m.phi(3, i32t);
+        m.set_phi(p, vec![(k0, 2), (k1, 1)]);
+        let V::Inst(pi) = p else { unreachable!() };
+        let V::Inst(ii) = i else { unreachable!() };
+        let stock = m.wave_uniform_set();
+        assert!(!stock[pi as usize], "the stock analysis: a lane value");
+        let with = with_rejoin(|| m.wave_uniform_set());
+        assert!(!with[pi as usize], "the join where the lane test's arms meet: still a lane value");
+        assert!(with[ii as usize], "the head's counter, behind the same test: alike");
+    }
+
+    /// The post-dominators of a diamond in a loop: the head's is the join, the join's the way
+    /// out; the way out and a block with no way out have none in the blocks.
+    #[test]
+    fn post_dominators_of_the_light_loop() {
+        let (m, _, _) = light_loop(Arm::Meets);
+        // blocks: 0 entry, 1 head, 2 then, 3 join, 4 latch, 5 exit
+        let p = post_idoms(&m);
+        assert_eq!(p, vec![1, 3, 3, 5, 1, 6]);
+        let (m, _, _) = light_loop(Arm::Leaves);
+        assert_eq!(post_idoms(&m)[1], 5, "an arm that leaves: the head meets again only at the way out");
     }
 
     /// The survey counts a program once and replaces its numbers when it is lowered again.
