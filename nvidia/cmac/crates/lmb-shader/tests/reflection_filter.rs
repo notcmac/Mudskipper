@@ -270,10 +270,11 @@ fn a_texel_is_stored_at_its_pixels() {
 /// texels, and the program's two ends.
 #[test]
 fn a_group_is_a_tile_and_four_passes() {
-    for (fnv, table, early, last) in [(STD, 64, 0x29c, 0x14dc), (FULL, 76, 0x2a8, 0x376c)] {
+    // (2026-12-28: behind them the rule of 26 December that shoots twice the rays.)
+    for (fnv, table, early, last, rays) in [(STD, 64, 0x29c, 0x14dc, 0x6e8), (FULL, 76, 0x2a8, 0x376c, 0x264c)] {
         let rules = tile_rules(fnv);
         let at: Vec<usize> = rules.iter().map(|r| r.0).collect();
-        assert_eq!(at, [0x0, 0x64, 0xf0, early, last], "{fnv}");
+        assert_eq!(at, [0x0, 0x64, 0xf0, early, last, rays], "{fnv}");
         assert_eq!(
             rules[0].1,
             [

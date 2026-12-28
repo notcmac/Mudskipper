@@ -8,6 +8,10 @@
 //! `key_baseline.rs` holds the code hashed with every later switch off; here it is what is
 //! hashed with one of them on, as in every profile that promotes bindings.
 //!
+//! (2026-12-28: three programs taken anew. Their rules were changed on purpose on 25 and 26
+//! December: soft light forgets sooner on what moves, `34992f2b65a789a5`, and the reflections'
+//! filter shoots twice the rays, `63381c3250b287fa` and `ff6fdf23ce0b9048`.)
+//!
 //! The programs are the player's own (`larp-shader`'s `tests/title_corpus.rs`); without them
 //! only the source code is checked.
 
