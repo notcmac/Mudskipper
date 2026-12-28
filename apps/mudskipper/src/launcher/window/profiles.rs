@@ -1264,24 +1264,27 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
     }
 }
 
-/// The presets, a card each: the name, how fast and how good it is in small bars, and the cards
-/// it is for. The one in use is lit, with its settings changed since or not. (None is marked as
-/// the recommended one: 2026-12-26, the owner.) Returns their height.
+/// The presets, a card each, one under the other (2026-12-28, the owner: (words left out)): the
+/// name, how fast and how good it is in small bars, and the cards it is for. The one in use is lit,
+/// with its settings changed since or not. (None is marked as the recommended one: 2026-12-26, the
+/// owner.) Returns their height.
 pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
-    const BETWEEN: i32 = 10;
+    const BETWEEN: i32 = 8;
     const IN: i32 = 14;
     let count = CUSTOM as i32;
-    let card_w = (w - (count - 1) * BETWEEN) / count;
-    let text_w = card_w - 2 * IN;
+    let text_w = w - 2 * IN;
     let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
     // (Every card as high as the one with the most lines.)
     let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
-    let h = 14 + 22 + 10 + 16 + 4 + 16 + 10 + for_h + 12;
-    if !ui.visible(y, h) {
-        return h;
-    }
+    // (So that the five end where the Quick setup's twelve rows beside them do.)
+    let h = 12 + 22 + 5 + 16 + 3 + 16 + 6 + for_h + 10;
+    let all = count * h + (count - 1) * BETWEEN;
     for n in 0..CUSTOM {
-        let at = [x + n as i32 * (card_w + BETWEEN), y, card_w, h];
+        let at = [x, y + n as i32 * (h + BETWEEN), w, h];
+        let y = at[1];
+        if !ui.visible(y, h) {
+            continue;
+        }
         let lit = n == now;
         let hover = if enabled { ui.hit(at, own(Action::Pick(n))) } else { 0.0 };
         if lit {
@@ -1294,16 +1297,16 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
         let tx = at[0] + IN;
         // A tick on the one in use, a pencil once it is changed.
         let name_w = if lit { text_w - 22 } else { text_w };
-        ui.c.text(t(CHOICES[n]), [tx, y + 14, name_w, 22], 16, 700, INK, kit::LINE);
+        ui.c.text(t(CHOICES[n]), [tx, y + 12, name_w, 22], 16, 700, INK, kit::LINE);
         if lit {
-            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 16, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
+            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 14, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
         }
         let (fast, good) = METERS[n];
-        meter(ui, [tx, y + 46, text_w], "FPS", fast, kit::TEAL);
-        meter(ui, [tx, y + 66, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
-        ui.c.text(t(ABOUT[n]), [tx, y + 92, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
+        meter(ui, [tx, y + 39, text_w], "FPS", fast, kit::TEAL);
+        meter(ui, [tx, y + 58, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
+        ui.c.text(t(ABOUT[n]), [tx, y + 80, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
     }
-    h
+    all
 }
 
 /// The height of [`tools`]' row.

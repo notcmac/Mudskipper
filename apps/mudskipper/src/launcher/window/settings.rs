@@ -709,32 +709,40 @@ const QUICK: [Id; 12] = [
     Id::Key("CMAC_DEPTH_OF_FIELD"),
     Id::Row(What::PerfOverlay),
 ];
-/// A quick setting's name over its control, and the room under it.
-const QUICK_NAME_H: i32 = 22;
-const QUICK_H: i32 = QUICK_NAME_H + CHOICE_H + 14;
+/// A quick setting's row, and the room over the first and under the last.
+const QUICK_H: i32 = 46;
+const QUICK_EDGE: i32 = 5;
 
 /// The quick settings (2026-12-28, the owner: (words left out)
-///): three
-/// beside each other, each its name and under it its values, side by side where they fit (off on
-/// the left, on on the right), else one between two arrows. The same settings as on their own
-/// pages. Returns their height.
+///, and "just a
+/// vertical row"): one list, a row each, its name on the left and on the right its values, side by
+/// side where they fit (off on the left, on on the right), else one between two arrows. Every
+/// row's control is as wide as the others'. The same settings as on their own pages. Returns the
+/// list's height.
 fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
-    const ACROSS: usize = 3;
-    const BETWEEN: i32 = 16;
+    const IN: i32 = 16;
     let c = &s.choices;
     let there = entries_in(View::All, c);
     let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
-    let cell = (w - (ACROSS as i32 - 1) * BETWEEN) / ACROSS as i32;
+    let tall = mine.len() as i32 * QUICK_H + 2 * QUICK_EDGE;
+    ui.c.round_argb([x, y, w, tall], kit::RADIUS, kit::CARD_ARGB);
+    ui.c.stroke_round_argb([x, y, w, tall], kit::RADIUS, 1.0, kit::CARD_EDGE_ARGB);
+    // (The controls take what the longest name leaves, on a wide page no more than they need.)
+    let name_w = mine.iter().map(|&id| ui.c.text_width(catalog::label(id), 14, 600)).max().unwrap_or(0) + 4;
+    let cell = (w - name_w - IN * 3 / 2 - 10).clamp(220, 400);
     for (n, &id) in mine.iter().enumerate() {
-        let (cx, cy) = (x + (n % ACROSS) as i32 * (cell + BETWEEN), y + (n / ACROSS) as i32 * QUICK_H);
+        let cy = y + QUICK_EDGE + n as i32 * QUICK_H;
         if !ui.visible(cy, QUICK_H) {
             continue;
+        }
+        if n > 0 {
+            ui.hairline(x + IN, cy, w - 2 * IN);
         }
         let on = can_change(s, id, enabled);
         let (all, chosen) = catalog::options(id, c);
         let labels: Vec<&str> = all.iter().map(String::as_str).collect();
-        ui.c.text(catalog::label(id), [cx + 2, cy, cell - 2, QUICK_NAME_H], 13, 600, if on { INK } else { FAINT }, LINE);
-        let place = [cx, cy + QUICK_NAME_H, cell, CHOICE_H];
+        ui.c.text(catalog::label(id), [x + IN, cy, w - cell - IN * 3 / 2 - 10, QUICK_H], 14, 600, if on { INK } else { FAINT }, LINE);
+        let place = [x + w - IN / 2 - cell, cy + (QUICK_H - CHOICE_H) / 2, cell, CHOICE_H];
         let pick = |n: usize| match id {
             Id::Row(what) if is_switch(id) => Hit::Own(Own::Toggle(what)),
             Id::Row(what) => Hit::Own(Own::Pick(what, n as u8)),
@@ -758,26 +766,35 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
             ui.hit([place[0] + CHOICE_H, place[1], place[2] - 2 * CHOICE_H, place[3]], fwd);
         }
     }
-    mine.len().div_ceil(ACROSS) as i32 * QUICK_H
+    tall
 }
 
-/// The Quick setup (2026-12-25): the five presets, and under them the settings everyone uses
-/// ([`quick`], 2026-12-28; the presets alone from 2026-12-26). Every setting stands on its own page
-/// too. Between the two only what there is to do: a changed preset put back or its changes kept,
-/// and Undo; at the end the video memory where the settings ask for more than there is. Returns
-/// its height.
+/// The Quick setup (2026-12-25): the five presets one under the other, and beside them the settings
+/// everyone uses in one list ([`quick`], 2026-12-28; the presets alone from 2026-12-26), or under
+/// them where the page is narrow. Every setting stands on its own page too. Over the list only what
+/// there is to do: a changed preset put back or its changes kept, and Undo; at the end the video
+/// memory where the settings ask for more than there is. Returns its height.
 fn start(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
+    const PRESETS_W: i32 = 250;
+    const BETWEEN: i32 = 24;
+    // (A head's line, as high as the buttons beside the list's, and the room under it.)
+    const HEAD_H: i32 = profiles::TOOLS_H + 8;
     let c = &s.choices;
-    let mut at = y;
-    ui.c.text(t("launcher.settings.start.lead"), [x, at, w, 24], 17, 700, INK, LINE);
-    at += 24 + 10;
-    at += profiles::cards(ui, c, [x, at, w], enabled) + 10;
-    if ui.visible(at, profiles::TOOLS_H) {
-        profiles::tools(ui, c, [x, at, w], enabled);
+    let beside = w >= 720;
+    let presets_w = if beside { PRESETS_W } else { w };
+    let head = |ui: &mut Ui, x: i32, y: i32, w: i32, said: &str| {
+        ui.c.text(said, [x, y, w, profiles::TOOLS_H], 17, 700, INK, LINE);
+        ui.c.text_width(said, 17, 700)
+    };
+    head(ui, x, y, presets_w, t("launcher.heading.presets"));
+    let presets_h = HEAD_H + profiles::cards(ui, c, [x, y + HEAD_H, presets_w], enabled);
+    let (lx, ly, lw) = if beside { (x + presets_w + BETWEEN, y, w - presets_w - BETWEEN) } else { (x, y + presets_h + 14, w) };
+    if ui.visible(ly, profiles::TOOLS_H) {
+        let said_w = head(ui, lx, ly, lw, t("launcher.settings.quick")) + 18;
+        profiles::tools(ui, c, [lx + said_w, ly, lw - said_w], enabled);
     }
-    at += profiles::TOOLS_H;
-    at += ui.section(x, at, w, t("launcher.settings.quick"));
-    at += quick(ui, s, [x, at, w], enabled);
+    let list_h = HEAD_H + quick(ui, s, [lx, ly + HEAD_H, lw], enabled);
+    let mut at = (y + presets_h).max(ly + list_h);
     if card_mb(s).is_some_and(|card| !super::super::memory::plan(c, card, 0).fits) {
         at += 14;
         memory_bar(ui, s, [x + 12, at, w - 24]);
