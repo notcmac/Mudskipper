@@ -43,7 +43,7 @@ second. (Measured 2026-12-26 on a Ryzen 7 9800X3D held to four cores.)
 | Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | right, no fps alone |
 | Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | right, no fps alone |
 | Repeats | `CMAC_NATIVE_REPEATS` | Telling, looking up and building a table that says record for record what the last one at that root parameter said. The thread that fills it compares the two and writes down that the parameter keeps what it has. | right, no fps alone; 4.4 % of the tables are such repeats |
-| Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. 55 in 100 stages bound have a root argument for each of their views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | written, not measured |
+| Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. Such a stage has a root argument for each of its views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | right, no fps alone; reaches 3 in 100 of the binds |
 
 ### Measured
 
@@ -74,6 +74,11 @@ What a table changes (the street, 2026-12-28, 33.5 million tables told): 4 in 10
 entry, most often constants, 11 two or three, 13 more, 38 have another layout than the last table at
 that parameter. Of 36.1 million stages bound 35 in 100 are the first after a change of root
 signature; the words of 7 in 100 were sent for the place of a list no code reads.
+
+Parts 1 to 5, the same day and settings, South with four cores, off / on / on / off: 36.20, 37.56,
+36.49, 37.10. No gain again. Part 5 was expected to reach half the binds and reaches 3 in 100
+(1.1 of 34.6 million): of the others 19.5 million do read a list, 10.7 million read one as
+constants, and the rest have a view that is written to or made on the spot.
 
 ## Next
 
