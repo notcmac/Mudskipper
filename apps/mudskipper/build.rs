@@ -38,8 +38,6 @@ fn main() {
         // 2026-12-14, went with that engine on 2026-12-22: cmac carries its own.)
         // VISE's stock kit joins them (2026-12-18): the mod menu ready to use.
         s.spawn(vise_pack);
-        // The second engine's files (2026-12-26).
-        s.spawn(native_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -382,44 +380,6 @@ fn vise_pack() {
     write_pack(&out, &files);
 }
 
-/// CMAC Windows (Native), the second engine, packed into `OUT_DIR/native-pack.bin` (2026-12-26): its starter, the engine's library, the program that
-/// makes the game's, Direct3D's runtime and the list of pipelines, from the folder `MUD_NATIVE_PACK_DIR` names, else `engines/cmac-windows/kit`
-/// (`engines/cmac-windows/build.ps1` fills it; kept out of git). Without them, or with `MUD_NATIVE_PACK=0`, the pack is empty, the launcher has no
-/// setting for the engine and CMAC plays; a release build then has to say so with that switch.
-fn native_pack() {
-    println!("cargo:rerun-if-env-changed=MUD_NATIVE_PACK");
-    println!("cargo:rerun-if-env-changed=MUD_NATIVE_PACK_DIR");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("native-pack.bin");
-    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let dir = std::env::var_os("MUD_NATIVE_PACK_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| here.join("..").join("..").join("engines").join("cmac-windows").join("kit"));
-    let mut files: Vec<(String, PathBuf)> = ["cmacw.exe", "cmacw_native.dll", "cmacw-maker.exe", "D3D12/D3D12Core.dll", "render.pipelines"]
-        .into_iter()
-        .map(|name| (name.to_owned(), name.split('/').fold(dir.clone(), |p, s| p.join(s))))
-        .collect();
-    for (_, path) in &files {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    if std::env::var("MUD_NATIVE_PACK").is_ok_and(|v| v.trim() == "0") {
-        files.clear();
-    }
-    // (The list of pipelines alone may be missing: the first session stutters without it.)
-    if files.last().is_some_and(|(_, list)| !list.is_file()) && files.iter().rev().skip(1).all(|(_, p)| p.is_file()) {
-        stop_a_release("CMAC Windows' list of pipelines", &dir, "render.pipelines", "MUD_NATIVE_PACK");
-        println!("cargo:warning=no render.pipelines in {}: a first session with CMAC Windows will stutter", dir.display());
-        files.pop();
-    }
-    let missing: Vec<&str> = files.iter().filter(|(_, p)| !p.is_file()).map(|(name, _)| name.as_str()).collect();
-    if !missing.is_empty() {
-        stop_a_release("The files of CMAC Windows, the second engine,", &dir, &missing.join(", "), "MUD_NATIVE_PACK");
-        println!("cargo:warning=no {} in {}: mudskipper.exe is built without CMAC Windows (CMAC is its only engine)", missing.join(", "), dir.display());
-        files.clear();
-    }
-    write_pack(&out, &files);
-}
-
 /// AMD's FidelityFX files (MIT licence, `bin/fidelityfx-2.4.0`) packed into
 /// `OUT_DIR/fsr-pack.bin` (2026-12-08). They were four `include_bytes!` in
 /// `src/launcher.rs`, 83 MB carried uncompressed; as a pack they are
@@ -530,7 +490,7 @@ fn cache_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Keeps the ten newest packs in the cache (each pack's latest version,
+/// Keeps the eight newest packs in the cache (each pack's latest version,
 /// with room for an older cmac build); the rest are only build output.
 fn trim_cache(dir: &std::path::Path) {
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
@@ -543,7 +503,7 @@ fn trim_cache(dir: &std::path::Path) {
         .collect();
     // Newest first.
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
-    for (_, old) in kept.into_iter().skip(10) {
+    for (_, old) in kept.into_iter().skip(8) {
         let _ = std::fs::remove_file(old);
     }
 }

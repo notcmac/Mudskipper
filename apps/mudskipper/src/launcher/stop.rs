@@ -297,98 +297,19 @@ fn line(shown: Shown) -> Option<String> {
     }
 }
 
-/// A game that plays: one started here, or a process CMAC Windows' starter started ([`Process`], 2026-12-26).
-pub(super) trait Runs {
-    fn id(&self) -> u32;
-    fn handle(&self) -> HANDLE;
-    /// How it ended, once it has.
-    fn ended(&mut self) -> std::io::Result<Option<ExitStatus>>;
-    /// Ends it by force.
-    fn end(&mut self) -> std::io::Result<()>;
-}
-
-impl Runs for Child {
-    fn id(&self) -> u32 {
-        Child::id(self)
-    }
-    fn handle(&self) -> HANDLE {
-        use std::os::windows::io::AsRawHandle as _;
-        self.as_raw_handle() as HANDLE
-    }
-    fn ended(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.try_wait()
-    }
-    fn end(&mut self) -> std::io::Result<()> {
-        self.kill()
-    }
-}
-
-/// A process another program started, by its number.
-pub(super) struct Process {
-    id: u32,
-    handle: usize,
-}
-
-impl Process {
-    pub(super) fn open(id: u32) -> std::io::Result<Process> {
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
-        // SAFETY: a plain call; the handle is ours until this is dropped.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, id) };
-        if handle.is_null() { Err(std::io::Error::last_os_error()) } else { Ok(Process { id, handle: handle as usize }) }
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        // SAFETY: ours, open until now.
-        unsafe { CloseHandle(self.handle as HANDLE) };
-    }
-}
-
-impl Runs for Process {
-    fn id(&self) -> u32 {
-        self.id
-    }
-    fn handle(&self) -> HANDLE {
-        self.handle as HANDLE
-    }
-    fn ended(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        use std::os::windows::process::ExitStatusExt as _;
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-        // SAFETY: the handle is open, and may be waited for and asked.
-        unsafe {
-            if WaitForSingleObject(self.handle(), 0) != 0 {
-                return Ok(None);
-            }
-            let mut code = 0;
-            if GetExitCodeProcess(self.handle(), &mut code) == 0 { Err(std::io::Error::last_os_error()) } else { Ok(Some(ExitStatus::from_raw(code))) }
-        }
-    }
-    fn end(&mut self) -> std::io::Result<()> {
-        // SAFETY: the handle may end it. (Ended already is as good.)
-        let done = unsafe { windows_sys::Win32::System::Threading::TerminateProcess(self.handle(), 1) } != 0;
-        if done || matches!(self.ended(), Ok(Some(_))) { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-}
-
 /// Waits for the game `child` (the CMAC Engine's process) to end, for as long
 /// as it plays, and closes it when Stop is pressed: its exit code, or
 /// [`super::CANCELLED_CODE`] where it was ended by force (no crash: nothing is
 /// to be explained). What a stop did goes to the run's output `out`. `data`:
 /// the folder the engine keeps the saves in (`CMAC_DATA_DIR`), looked at
 /// before the game is ended by force ([`saving_now`]).
-pub(super) fn wait(child: &mut impl Runs, out: &mut impl Write, window: HWND, data: &Path) -> Result<u32> {
+pub(super) fn wait(child: &mut Child, out: &mut impl Write, window: HWND, data: &Path) -> Result<u32> {
     let control = match Control::new() {
         Ok(control) => Arc::new(control),
         // No Stop for this run, which plays all the same.
         Err(why) => {
             tracing::warn!("{why:#}");
-            return loop {
-                if let Some(status) = child.ended()? {
-                    break Ok(status.code().unwrap_or(-1) as u32);
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            };
+            return Ok(child.wait()?.code().unwrap_or(-1) as u32);
         }
     };
     struct Known;
@@ -454,7 +375,7 @@ fn saving_now(data: &Path, fresh: Duration) -> bool {
 /// [`wait`] with everything it reaches for given. `saving`: whether the game
 /// writes a save now ([`saving_now`]).
 fn until_it_ends(
-    child: &mut impl Runs,
+    child: &mut Child,
     control: &Control,
     mut stop: Stop,
     mut close: impl FnMut() -> bool,
@@ -462,9 +383,10 @@ fn until_it_ends(
     mut tell: impl FnMut(Shown),
     out: &mut impl Write,
 ) -> Result<(ExitStatus, Ended)> {
-    let process = child.handle();
+    use std::os::windows::io::AsRawHandle as _;
+    let process = child.as_raw_handle() as HANDLE;
     loop {
-        if let Some(status) = child.ended()? {
+        if let Some(status) = child.try_wait()? {
             let how = stop.ended(Instant::now());
             if let Ended::Closed(after) = how {
                 let _ = writeln!(out, "stop           the game closed by itself {:.1} s after it was asked", after.as_secs_f64());
@@ -492,13 +414,13 @@ fn until_it_ends(
                 // game simply plays.
                 let began = Instant::now();
                 let mut held = false;
-                while began.elapsed() < stop.hold && child.ended()?.is_none() && saving() {
+                while began.elapsed() < stop.hold && child.try_wait()?.is_none() && saving() {
                     held = true;
                     control.wait(process, Some(SAVE_LOOK));
                 }
                 if held {
                     let _ = writeln!(out, "stop           the game was writing a save: it was left alone for {:.1} s more", began.elapsed().as_secs_f64());
-                    if child.ended()?.is_some() {
+                    if child.try_wait()?.is_some() {
                         // It ended by itself meanwhile: not by force.
                         stop.forced = None;
                         continue;
@@ -508,7 +430,7 @@ fn until_it_ends(
                     Forced::NoWindow => writeln!(out, "stop           Stop was pressed and the game has no window to ask yet: ended"),
                     Forced::Late => writeln!(out, "stop           the game did not close within {} s: ended by force", stop.grace.as_secs_f32()),
                 };
-                child.end().context("The game could not be ended")?;
+                child.kill().context("The game could not be ended")?;
             }
         }
     }

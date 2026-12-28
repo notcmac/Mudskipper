@@ -218,10 +218,6 @@ fn play_now() -> bool {
 /// `None` where there are too few pipelines to ask about: cmac's list
 /// against its blobs on disk (`cmac::to_compile`).
 fn compile_question(c: &Choices) -> Option<compile::Question> {
-    // (The second engine makes its own, with its own bar, 2026-12-26.)
-    if cmac::native::chosen(c) {
-        return None;
-    }
     let home = home().ok()?;
     let engine = cmac::find(&here()).ok()?;
     let missing = cmac::to_compile(&engine, c, &home);
@@ -243,9 +239,6 @@ fn probe_cache(window: HWND, c: Choices) {
 
 /// The CMAC Engine's own cache (`cmac::cache_health`).
 fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
-    if cmac::native::chosen(c) {
-        return Ok(cmac::native::health(&home()?));
-    }
     let engine = cmac::find(&here()).map_err(|why| anyhow::anyhow!(why))?;
     Ok(cmac::cache_health(&engine, c, &home()?))
 }
@@ -589,32 +582,13 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
         anyhow::bail!(why);
     }
     let engine = cmac::find(&here).map_err(|why| anyhow::anyhow!("The CMAC engine's files were not found: {why}"))?;
-    // The engine chosen in Settings (2026-12-26, `cmac::native`).
-    let native = cmac::native::chosen(c);
     match job {
         Job::Play => {
-            // (Saves the other engine still has, after a start that was cut short.)
-            if let Some(line) = cmac::native::before_any_play(&home)? {
-                console::note(console::Level::Plain, &format!("saves: {line}"));
-            }
             back_up_saves(c, &home);
             // The saves choice after the backup (2026-12-12, `saves`).
             choose_saves(c, &home)?;
-            let instead = if native {
-                match cmac::native::play(&engine, c, game, &home, &log_path, window)? {
-                    cmac::native::Played::Ended(code) => return Ok(code),
-                    cmac::native::Played::CouldNotStart(why) => {
-                        tracing::warn!("{} did not start: {why}", cmac::native::NAME);
-                        window::toast(window, &mudskipper_core::i18n::format("launcher.engine.fell_back", &[&cmac::native::NAME, &why]));
-                        Some(why)
-                    }
-                }
-            } else {
-                None
-            };
-            cmac::play(&engine, c, game, &home, &log_path, window, instead.as_deref())
+            cmac::play(&engine, c, game, &home, &log_path, window)
         }
-        Job::Warm | Job::WarmAll if native => cmac::native::ready(&engine, c, game, &home, &log_path, window),
         // Warm Used and Warm All make cmac's own pipelines ahead (its
         // preload passes, without the game) since 2026-12-08.
         Job::Warm | Job::WarmAll => cmac::warm(&engine, c, game, &home, &log_path, window),
@@ -1345,7 +1319,7 @@ pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bo
         Some("cmac") => c.native_engine = false,
         Some("native") => {
             c.native_engine = true;
-            anyhow::ensure!(cmac::native::chosen(&c), "{} cannot play here: it needs an NVIDIA RTX card and a launcher that has it", cmac::native::NAME);
+            anyhow::ensure!(cmac::native::chosen(&c), "{} cannot play here: it needs an NVIDIA RTX card", cmac::native::NAME);
         }
         Some(other) => anyhow::bail!("no such engine: {other} (there are cmac and native)"),
     }

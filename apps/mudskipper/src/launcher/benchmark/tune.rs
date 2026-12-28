@@ -341,8 +341,6 @@ impl Flights<'_> {
         let dir = self.dir.join(format!("{:02} {what}", self.made));
         std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
         let mut c = applied(self.c, &Variant::default(), true);
-        // (What is tuned are the shaders CMAC translates: it flies, whichever engine plays.)
-        c.native_engine = false;
         c.extra = with_switches(&c.extra, NO_GENERATION);
         c.extra = with_typed(&c.extra, ONLY, list.map(|l| l.to_string_lossy()).as_deref());
         let file = dir.join("card-times.tsv");
@@ -351,7 +349,7 @@ impl Flights<'_> {
             c.extra = with_typed(&c.extra, "CMAC_CARD_TIMES_FILE", Some(&file.to_string_lossy()));
         }
         let plan = Plan { how: How::Track(self.track), repeats: 1, seconds: 0, warm: false, uncapped: true, variants: Vec::new() };
-        tool::fly(&c, self.track, &plan, &dir, entry, &|_| (), std::ptr::null_mut())?;
+        tool::fly(&c, self.track, &plan, &dir, entry, &|_| ())?;
         if stopping() {
             bail!("stopped");
         }

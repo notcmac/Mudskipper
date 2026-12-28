@@ -407,8 +407,8 @@ pub(super) struct Choices {
     pub prepare_mode: u8,
     /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
     pub lazy_pipelines: bool,
-    /// The engine that plays: CMAC, or CMAC Windows (Native) (2026-12-26, `cmac::native`), which
-    /// only an RTX card is offered.
+    /// The engine that plays: CMAC, or CMAC Windows (Native), the same program with its native
+    /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered.
     pub native_engine: bool,
     /// The launcher's opening tune every time it opens, the fish's glow
     /// following it (2026-12-12, the user: (words left out)

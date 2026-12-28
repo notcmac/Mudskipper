@@ -561,8 +561,7 @@ fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(b
 /// Check installed it. None in the tests, as [`installed`].
 pub(super) fn ray_reconstruction() -> Option<PathBuf> {
     if cfg!(test) {
-        // (The start that is run by hand names it: `cmac::native`'s tests.)
-        return std::env::var_os("MUD_TEST_RR").map(PathBuf::from);
+        return None;
     }
     crate::launcher::pc::dlss::folder().filter(|d| d.join("nvngx_dlssd.dll").is_file()).or_else(|| installed("dlss-rr"))
 }

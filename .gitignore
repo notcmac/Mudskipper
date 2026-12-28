@@ -88,16 +88,6 @@
 /nvidia/cmac/target/
 /nvidia/cmac/crates/cmac-formats/src/bcpack-tables.bin
 
-# CMAC Windows (Native), the second engine (2026-12-26): built from its source here
-# (engines/cmac-windows/build.ps1). Its build output and what the launcher packs stay out; its own
-# shaders compiled ahead and the outlines of its keycaps' letters are part of the source
-# (xtask/src/policy.rs says what else may lie there).
-/engines/cmac-windows/kit/
-/engines/cmac-windows/target/
-/engines/cmac-windows/native/target/
-!/engines/cmac-windows/native/crates/cmacw-pc/shaders/**/*.dxil
-!/engines/cmac-windows/native/truekeys/assets/keycaps/glyphs.bin
-
 # Editor / OS noise
 .vs/
 .idea/

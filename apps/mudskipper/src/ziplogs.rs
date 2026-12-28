@@ -326,12 +326,10 @@ fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>)
     // 2026-12-22. The NVIDIA engine's crash log too: it keeps its titles in
     // `cmac\data` (where `launcher::crash` reads it for the crash box), which
     // was not looked in here, so its crashes were in no bug report.
-    // (And the native engine's, 2026-12-27.)
-    for engine in ["cmac", "cmac-windows"] {
-        let Ok(read) = fs::read_dir(home.join(engine).join("data")) else { continue };
+    if let Ok(read) = fs::read_dir(home.join("cmac").join("data")) {
         for title in read.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
             let id = title.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            wanted.push((format!("{engine}/data/{id}/crashes.log"), title.join("crashes.log")));
+            wanted.push((format!("cmac/data/{id}/crashes.log"), title.join("crashes.log")));
             if title.join("dumps").is_dir() {
                 dumps.push(title.join("dumps"));
             }
@@ -573,9 +571,6 @@ mod tests {
         let title = home.path().join("cmac").join("data").join("0000ABCD");
         fs::create_dir_all(&title).unwrap();
         fs::write(title.join("crashes.log"), "unhandled exception").unwrap();
-        let native = home.path().join("cmac-windows").join("data").join("0000ABCD");
-        fs::create_dir_all(&native).unwrap();
-        fs::write(native.join("crashes.log"), "the native engine's").unwrap();
         let text_of = |entries: &[(String, Vec<u8>)], name: &str| {
             entries.iter().find(|(n, _)| n == name).map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
         };
@@ -583,7 +578,6 @@ mod tests {
         assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("a shader pass, after the crash"));
         assert_eq!(text_of(&entries, "logs/run-2026-12-22_01-14-32-play.txt").as_deref(), Some("the game crashed here"));
         assert_eq!(text_of(&entries, "cmac/data/0000ABCD/crashes.log").as_deref(), Some("unhandled exception"));
-        assert_eq!(text_of(&entries, "cmac-windows/data/0000ABCD/crashes.log").as_deref(), Some("the native engine's"));
         fs::remove_file(&shaders).unwrap();
         let (entries, _) = collect(home.path(), MOST, None, None);
         assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("the game crashed here"));

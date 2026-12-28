@@ -67,7 +67,7 @@ const PROFILE: usize = 5;
 /// A5 and §0b: a tester's off run and on run). On uses the saved tuning (`saved`): the on run
 /// measures the choices made, never tunes during it.
 const LEARNING: usize = 6;
-/// Which engine plays (2026-12-27): offered where the launcher has both ([`cmac::native::offered`]).
+/// Which engine plays (2026-12-27): asked where the card has both ([`cmac::native::offered`]).
 pub(super) const ENGINE: usize = 7;
 const LEARNING_OFF: &str = "CMAC_ADAPTIVE=0;CMAC_LIBRARY=0;CMAC_TUNE=0;CMAC_CONST_LEARN=0;CMAC_LDS_AUTO_TRIM=0";
 const LEARNING_ON: &str = "CMAC_ADAPTIVE=1;CMAC_NVIDIA_NEW_WORK=1;CMAC_LIBRARY=1;CMAC_TUNE=saved;CMAC_CONST_LEARN=1;CMAC_LDS_AUTO_TRIM=1";
@@ -156,7 +156,6 @@ fn applied(c: &Choices, variant: &Variant, uncapped: bool) -> Choices {
 /// each field (a catalog key) and its value, `variant`'s in place of the
 /// launcher's.
 pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, String)> {
-    let native = if variant[ENGINE] > 0 { variant[ENGINE] == 2 } else { cmac::native::chosen(c) };
     let set = |field: usize| -> String {
         match field {
             OUTPUT => super::outputs::size(c.output_in_effect()).map_or_else(|| "3840 \u{d7} 2160".to_owned(), |(w, h)| format!("{w} \u{d7} {h}")),
@@ -173,10 +172,8 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
             },
             FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
             FRAME_GENERATION => t("launcher.value.off").to_owned(),
-            // (Learning is CMAC's alone.)
-            LEARNING if native => "\u{2013}".to_owned(),
             4 | LEARNING => t("launcher.bench.as_set").to_owned(),
-            ENGINE => (if native { cmac::native::NAME } else { "CMAC" }).to_owned(),
+            ENGINE => (if cmac::native::chosen(c) { cmac::native::NAME } else { "CMAC" }).to_owned(),
             _ => (if c.series_s { "Series S" } else { "Series X" }).to_owned(),
         }
     };
@@ -185,7 +182,6 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
         .enumerate()
         .map(|(field, name)| {
             let picked = usize::from(variant[field]).checked_sub(1).and_then(|at| choices(field).get(at).map(|(shown, _)| (*shown).to_owned()));
-            let picked = picked.filter(|_| field != LEARNING || !native);
             (*name, picked.unwrap_or_else(|| set(field)))
         })
         .collect()
@@ -500,11 +496,6 @@ pub(super) fn stopping() -> bool {
     STOP.load(Ordering::Acquire)
 }
 
-/// Whether a series under way was told to stop: also while the game is made ready for it.
-pub(super) fn stopped() -> bool {
-    RUNNING.load(Ordering::Acquire) && stopping()
-}
-
 fn now(window: usize, to: Now) {
     let mut held = NOW.lock().unwrap_or_else(|e| e.into_inner());
     if *held != Some(to) {
@@ -618,7 +609,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
         let went = match plan.how {
             How::Here => here(window, choices, plan, &dir, &mut entry, &say),
-            How::Track(at) => tool::fly(&choices, at, plan, &dir, &mut entry, &say, window as HWND),
+            How::Track(at) => tool::fly(&choices, at, plan, &dir, &mut entry, &say),
         };
         if let Err(e) = &went {
             entry.status = Status::Failed;
@@ -850,10 +841,10 @@ mod tests {
         let native = Choices { native_engine: true, ..nvidia };
         other[ENGINE] = 1;
         assert!(cmac::native::chosen(&applied(&native, &Variant::default(), false)) && !cmac::native::chosen(&applied(&native, &other, false)));
-        // (Learning is not in the new engine: nothing is said to be on.)
+        // (Both learn.)
         let mut learns = Variant::default();
         learns[LEARNING] = 2;
-        assert_eq!(settings(&native, &learns)[LEARNING].1, "\u{2013}");
+        assert_eq!(settings(&native, &learns)[LEARNING].1, t("launcher.value.on"));
         let amd = Choices { maker: Maker::Amd, native_engine: true, ..Choices::default() };
         assert!(engine(&amd, &Variant::default()).is_none() && !cmac::native::chosen(&amd));
     }

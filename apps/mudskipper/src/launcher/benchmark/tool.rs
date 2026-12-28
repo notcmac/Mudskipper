@@ -9,7 +9,6 @@
 //! `launcher/src-tauri/src/benchmark.rs`), with our engine's switches in place
 //! of its own. 2026-12-22.
 
-use std::ffi::OsString;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -208,23 +207,22 @@ impl Drop for Taken {
     }
 }
 
-/// How the tool begins the engine that is measured.
-struct Start {
-    program: PathBuf,
-    env: Vec<(OsString, OsString)>,
-    /// The run's own copy of the engine's settings: the player's are only read.
-    /// (A folder with none in it is refused by the tool.)
-    title: Option<PathBuf>,
-    cache: PathBuf,
-    args: Vec<String>,
-    /// What the names of its variables begin with.
-    prefix: &'static str,
-}
-
-/// CMAC with the choices `c`, as Play begins it.
-fn with_cmac(engine: &cmac::Cmac, c: &Choices, game: &Path, home: &Path, dir: &Path) -> Result<Start> {
-    let play = cmac::play_command(engine, c, game, home)?;
+/// Flies the track `at` with the choices `c`: the warm-up, then the runs,
+/// each a start of the game by the tool. The figures go to `entry`.
+pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
+    let package = place().context("the scene tool is not installed")?;
+    let name = TRACKS[at.min(TRACKS.len() - 1)];
+    let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
+    ensure!(track.is_file(), "the track is not there: {}", track.display());
+    let _taken = Taken::take()?;
+    // (Another launcher's game, or one started by hand: both would be measured.)
+    ensure!(!super::super::pcchecks::running().iter().any(|p| p == "cmac.exe"), "{}", t("launcher.bench.busy"));
+    let home = super::super::home()?;
+    let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
+    let game = PathBuf::from(&c.exe);
+    let play = cmac::play_command(&engine, c, &game, &home)?;
     let own = home.join("cmac");
+    // The run's own copy of the engine's settings: the player's are only read.
     // (In a folder named as the game's own is: the tool copies it under that
     // name into the run's data, and the engine reads no other. It was named
     // `settings` until 2026-12-23, so a flight played with none of the
@@ -236,41 +234,6 @@ fn with_cmac(engine: &cmac::Cmac, c: &Choices, game: &Path, home: &Path, dir: &P
     if let Some(ini) = &own_settings {
         std::fs::copy(ini, title.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
     }
-    Ok(Start {
-        program: engine.exe.clone(),
-        env: play.get_envs().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))).collect(),
-        title: own_settings.is_some().then_some(title),
-        cache: own.join("cache"),
-        args: engine_args(play.get_args().map(|a| a.to_string_lossy().into_owned())),
-        prefix: "CMAC_",
-    })
-}
-
-/// Flies the track `at` with the choices `c`: the warm-up, then the runs,
-/// each a start of the game by the tool. The figures go to `entry`. `window`
-/// is told what is made before, where the engine needs something.
-pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step), window: HWND) -> Result<()> {
-    let package = place().context("the scene tool is not installed")?;
-    let name = TRACKS[at.min(TRACKS.len() - 1)];
-    let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
-    ensure!(track.is_file(), "the track is not there: {}", track.display());
-    let _taken = Taken::take()?;
-    // (Another launcher's game, or one started by hand: both would be measured.)
-    ensure!(!super::super::pcchecks::running().iter().any(|p| p == "cmac.exe" || p == cmac::native::PROGRAM), "{}", t("launcher.bench.busy"));
-    let home = super::super::home()?;
-    let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
-    let game = PathBuf::from(&c.exe);
-    let native = cmac::native::chosen(c);
-    let start = if native {
-        cmac::native::for_the_tool(&engine, c, &game, &home, dir, window)
-            .map(|s| Start { program: s.program, env: s.env, title: Some(s.title), cache: s.cache, args: Vec::new(), prefix: "CMACW_" })
-    } else {
-        with_cmac(&engine, c, &game, &home, dir)
-    };
-    let start = match start {
-        Err(_) if stopping() => return Ok(()),
-        other => other?,
-    };
     // (One folder for all: the tool puts its own mod there for a run.)
     let mods = home.join("benchmark-mods");
     for run in u32::from(!plan.warm)..=plan.repeats {
@@ -284,19 +247,19 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
         std::fs::create_dir_all(&runs)?;
         let mut tool = Command::new(package.join("virage.exe"));
         // Play's environment, the player's mods left out (`CMAC_MODS_DIR_ONLY`).
-        let its = |name: &str| format!("{}{name}", start.prefix);
-        tool.env_clear().envs(start.env.iter().map(|(name, value)| (name, value)));
-        for name in [its("NO_MODS"), its("NO_OWN_MODS"), its("VISE_DIR"), "BENCHMARK_BOOT_FALLBACK".to_owned(), "VIRAGE_SCOUT".to_owned()] {
+        tool.env_clear().envs(play.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        for name in ["CMAC_NO_MODS", "CMAC_VISE_DIR", "BENCHMARK_BOOT_FALLBACK", "VIRAGE_SCOUT"] {
             tool.env_remove(name);
         }
-        tool.env(its("MODS_DIR"), &mods).env(its("MODS_DIR_ONLY"), "1");
-        tool.arg("--track").arg(&track).arg("--executable").arg(&start.program).arg("--game").arg(&game);
-        if let Some(title) = &start.title {
-            tool.arg("--title-settings").arg(title);
+        tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
+        tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
+        // (A folder with no settings in it is refused by the tool.)
+        if own_settings.is_some() {
+            tool.arg("--title-settings").arg(&title);
         }
-        tool.arg("--runs").arg(&runs).arg("--cache").arg(&start.cache).arg("--mods-dir").arg(&mods);
-        tool.args(["--env-prefix", start.prefix, "--startup-timeout", "900"]);
-        tool.args(&start.args);
+        tool.arg("--runs").arg(&runs).arg("--cache").arg(own.join("cache")).arg("--mods-dir").arg(&mods);
+        tool.args(["--env-prefix", "CMAC_", "--startup-timeout", "900"]);
+        tool.args(engine_args(play.get_args().map(|a| a.to_string_lossy().into_owned())));
         tool.current_dir(&package).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
         tool.stdout(std::fs::File::create(runs.join("runner.log"))?).stderr(std::fs::File::create(runs.join("runner-errors.log"))?);
         let code = supervise(tool)?;
@@ -313,7 +276,7 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
             // to be so with the program's name (the warm-up's tells nothing).
             Some(f) if disturbed || (report.status == Status::Complete && code == 0) => {
                 entry.runs.push(Figures { run, ..f });
-                if !native && let Err(e) = cmac::learning::ended_by_tool(&start.cache) {
+                if let Err(e) = cmac::learning::ended_by_tool(&own.join("cache")) {
                     tracing::warn!("the tuner's note of the flight was not changed: {e:#}");
                 }
                 if disturbed && run > 0 {
