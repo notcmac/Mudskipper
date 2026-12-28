@@ -3,9 +3,6 @@
 //! that follows the streaming's backlog is on unless `0`; both only with
 //! `CMAC_REV9`'s `demand` (which marks a submission's lists as asked for).
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs: `Reserve`, `Room`, `Look`,
-//! `look`, `Phase` and `AdaptiveShed` (3dc4401, 5f33dae, 3db3959, 4cfa97b).
 //! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
 //! A translator kept from the queue by the limit sleeps with no time limit, so
@@ -28,12 +25,10 @@ use super::{IDLE, Mutex, READY, Recording, WORK, demand, early, held, send, spin
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, OnceLock};
 
-/// `CMAC_THIN_BACKGROUND_MAX` (unset or 0: off; vodka's
-/// `LARP_THIN_BACKGROUND_MAX`): the most translators at work while one of them
-/// begins, or goes on with, a recording nothing asks for yet: the title still
-/// records it, or has closed it and not submitted it. Each of those takes a
-/// processor from the title's own threads. Every translator is still there for
-/// what is asked for, whatever the limit.
+/// `CMAC_THIN_BACKGROUND_MAX`: the most translators at work while one of them begins, or
+/// goes on with, a recording nothing asks for yet: the title still records it, or has
+/// closed it and not submitted it. Each of those takes a processor from the title's own
+/// threads. Every translator is still there for what is asked for, whatever the limit.
 pub(super) fn background_max() -> usize {
     static MAX: OnceLock<usize> = OnceLock::new();
     *MAX.get_or_init(|| background_max_from(std::env::var("CMAC_THIN_BACKGROUND_MAX").ok().as_deref(), crate::rev9::demand()))
@@ -44,10 +39,8 @@ fn background_max_from(asked: Option<&str>, marked: bool) -> usize {
     if marked { max } else { 0 }
 }
 
-/// `CMAC_THIN_BACKGROUND_PHASE=1` (off unless set; vodka's
-/// `LARP_THIN_BACKGROUND_PHASE`): the limit holds only while the title's
-/// threads record and no submission waits. Until the hook that tells is placed,
-/// it always holds.
+/// `CMAC_THIN_BACKGROUND_PHASE=1`: the limit holds only while the title's threads record
+/// and no submission waits. Until the hook that tells is placed, it always holds.
 pub(super) struct Phase {
     recording: AtomicUsize,
     submitting: &'static AtomicUsize,
@@ -99,9 +92,8 @@ pub fn enter_recording_task() -> Option<impl Drop> {
     PHASE.get().map(|phase| phase.enter(wake_takers))
 }
 
-/// `CMAC_THIN_ADAPTIVE_SHED` (on unless `0`, and not with
-/// `CMAC_THIN_SCHEDULER=cmac`; off in vodka, its `LARP_THIN_ADAPTIVE_SHED`): while the streaming has a backlog, one and then
-/// two translators fewer translate ahead. On a processor of any size.
+/// `CMAC_THIN_ADAPTIVE_SHED`: while the streaming has a backlog, one and then two translators fewer translate ahead. On a
+/// processor of any size.
 pub(super) fn adaptive_shed() -> Option<&'static AdaptiveShed> {
     static SHED: OnceLock<Option<AdaptiveShed>> = OnceLock::new();
     SHED.get_or_init(|| {

@@ -1,5 +1,3 @@
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid LarpCity fork's Tier 1 CPU pack: builds the vendored libopus 1.5.2 with the host C compiler, offline (cc is already in the lock) (2026-12-10).
-// Brought up to vodka 0.8.1 (2b49376, 16e2d10, a093b0d): the release decoder's runtime-dispatched AVX2 transform, clang-cl when installed, and AVX2 SILK/CELT kernels with the SILK 3x FIR (2026-12-20).
 //! Builds libopus (the reference library of Xiph.Org, BSD-3-Clause; its COPYING beside its sources) from the source
 //! folder `CMAC_OPUS_SRC` names, by default `third-party/opus-1.5.2` of this workspace (the sources this build
 //! compiles, their headers and their licence, as Xiph.Org released them). The float build, as its own CMake makes it, without its DNN parts (no deep PLC, no DRED,

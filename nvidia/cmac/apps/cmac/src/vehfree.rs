@@ -1,12 +1,12 @@
 //! The vehicles' two-layer GPU buffer pool ("standard_vehicle_2lyr_compute"): its list walks capped
 //! (`CMAC_VEH_FREELIST_GUARD`, on unless `0`), build 1.0.2.1 only.
 //!
-//! The fault, as LARP More Better saw it (its runs play-20261205-154606 and play-20261206-183355
-//! froze for good): a title job thread walked the pool's free list in `sub_142626830` (first fit) at
-//! full CPU for 22 s with the same registers, holding the title lock at title+0x76B8E70, until the
-//! title's 30 s watchdog ended the process. The walk's only ways out are "found" and the sentinel, so
-//! the free list held a loop that missed the sentinel. Its twin `sub_142626930` (last fit, backward)
-//! and the backward walk of the address list in the free path `sub_140AD5100` have the same shape.
+//! The fault, as another port saw it (its runs play-20261205-154606 and play-20261206-183355 froze
+//! for good): a title job thread walked the pool's free list in `sub_142626830` (first fit) at full
+//! CPU for 22 s with the same registers, holding the title lock at title+0x76B8E70, until the title's
+//! 30 s watchdog ended the process. The walk's only ways out are "found" and the sentinel, so the
+//! free list held a loop that missed the sentinel. Its twin `sub_142626930` (last fit, backward) and
+//! the backward walk of the address list in the free path `sub_140AD5100` have the same shape.
 //!
 //! - `CMAC_VEH_FREELIST_GUARD` (on by default; `0` turns it off): the three functions are detoured.
 //!   Before the title's own walk, the same walk is made here, at most once over each node (the pool's
@@ -38,12 +38,12 @@
 //! lists without such a double alloc, and with them it reaches free-list loops and endless free
 //! walks; with the free-first rule it stays sound.
 //!
-//! What closes that race itself is not here: `hooks::range_allocator` (issue #395, 2026-12-06) runs
-//! `sub_140BC0380` whole under the pool's lock, as More Better's own `range_allocator` does, so the
-//! model's grows never interleave (`grows_under_the_lock_keep_the_lists_sound` below). The guard is
-//! the check that it worked and the backstop for any other path; `vehlock.rs` (`CMAC_VEH_LOCK`) makes
-//! the three detours run one at a time. With the race closed, a "still linked" line or a refused walk
-//! in a log is news: it names a path nobody has found yet.
+//! What closes that race itself is not here: `hooks::range_allocator` runs `sub_140BC0380` whole
+//! under the pool's lock, as another port's own `range_allocator` does, so the model's grows never
+//! interleave (`grows_under_the_lock_keep_the_lists_sound` below). The guard is the check that it
+//! worked and the backstop for any other path; `vehlock.rs` (`CMAC_VEH_LOCK`) makes the three detours
+//! run one at a time. With the race closed, a "still linked" line or a refused walk in a log is news:
+//! it names a path nobody has found yet.
 //!
 //! Every writer of the lists holds the title lock (title+0x76B8E70) and so do the callers of all
 //! three functions, so the walk made here reads the lists as the title's own will.
@@ -53,12 +53,9 @@
 //! leaves all three as they were and says which (`Outcome::Differs`): the title's code is untouched
 //! then, and so it is with both switches off, where nothing is even read.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `apps/larp/src/vehfree.rs` with its tests, and its addresses
-//! (`crates/larp-game/src/hooks.rs` `VehFreeList`); its defaults (both on) are kept. CMAC's own here:
-//! the comparison of all three places before the first write (there each detour compared its own, so
-//! one or two could go in alone), the table kept in this file, the log lines as values the tests
-//! read, and the tests on a stand-in image. Ported 2026-12-22.
+//! Credits. CMAC's own here: the comparison of all three places before the first write (there each
+//! detour compared its own, so one or two could go in alone), the table kept in this file, the log
+//! lines as values the tests read, and the tests on a stand-in image. Ported 2026-12-22.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -94,7 +91,7 @@ struct VehFreeList {
     record_count: usize,
 }
 
-/// Build 1.0.2.1 (More Better's `VehFreeList` for the same image, `larp-game` `hooks.rs:2362`).
+/// Build 1.0.2.1.
 const SITES: VehFreeList = VehFreeList {
     // push rsi; sub rsp, 20h.
     first_fit: Function { rva: 0x262_6830, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },

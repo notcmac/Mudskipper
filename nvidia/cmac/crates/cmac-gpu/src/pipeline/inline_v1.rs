@@ -7,13 +7,9 @@
 //! with those, and takes the table lists (`t252`) out of the result, so the raw views and the lists' reads go inline
 //! too. It is all or nothing for a program.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit e71f45ab581e2a6e4562e3dd4413ee72a29add5b, the module
-//! `inline_cs` of `crates/larp-gpu/src/pipeline.rs` (`LARP_INLINE_COMPUTE_BIND`) and the version 1 part of `InlinePlan`
-//! in its `pipeline/host.rs`, 2026-12-22. It works on the programs of vodka's translator alone
-//! (`CMAC_SHADER_TRANSLATOR=vodka077`), through what that translator's crate gives out: no file of either translator is
-//! changed, and so no translation's key. From `candidates` to `lower` and from `Bits` to `fold_lists` the code is
-//! vodka's as it is there; the switch, the record's change into this tree's ([`crate::vodka077::derived`]), the entry on
-//! disk and the plan are CMAC's. As version 2's, the form is a sibling beside the stock pipeline.
+//! It works on the programs of the translator alone (`CMAC_SHADER_TRANSLATOR=vodka077`), through what that translator's
+//! crate gives out: no file of either translator is changed, and so no translation's key. As version 2's, the form is a
+//! sibling beside the stock pipeline.
 use std::sync::OnceLock;
 
 use cmac_shader::emit::HostShader as Record;
@@ -1057,7 +1053,6 @@ fn fold_lists(dxil: &[u8], first: u32, count: usize, list: usize) -> Option<Vec<
     Some(bytes)
 }
 
-// From vodka v0.9.0's own tests of this pass (those that need no cache of vodka's and no console program).
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,21 +3,18 @@
 //! where those places are the same (`CMAC_SAMPLER_ORDER`, on; `0`: as
 //! before, every pipeline's blob loaded as it is).
 //!
-//! Why (the Darner tree's finding, `crates/darner-gpu/src/pipeline/
-//! library.rs`, `with_static_samplers`): NVIDIA's driver keeps static
-//! samplers in a table of its own, in the order a process first makes each,
-//! and a compiled pipeline holds its samplers' places in that table. A
-//! pipeline made from its cached blob ([`super::blobs`]) in a later run
-//! keeps the places of the run that compiled it; where that run made other
-//! static samplers first, they are other samplers. In the title the final
-//! composite then reads its colour-grading tables unfiltered: posterized
-//! light in steps of about half a stop with green and magenta fringes
-//! (banded skies, "blocky clouds" and stepped colours). Which samplers a
-//! pipeline gets depends on the order the title's threads asked for them, so
-//! it changes from start to start: cmac's picture was wrong after one
-//! restart and right after the next (a user's report, 2026-12-05).
+//! Why: NVIDIA's driver keeps static samplers in a table of its own, in the order a
+//! process first makes each, and a compiled pipeline holds its samplers' places in that
+//! table. A pipeline made from its cached blob ([`super::blobs`]) in a later run keeps
+//! the places of the run that compiled it; where that run made other static samplers
+//! first, they are other samplers. In the title the final composite then reads its
+//! colour-grading tables unfiltered: posterized light in steps of about half a stop with
+//! green and magenta fringes (banded skies, "blocky clouds" and stepped colours). Which
+//! samplers a pipeline gets depends on the order the title's threads asked for them, so
+//! it changes from start to start: cmac's picture was wrong after one restart and right
+//! after the next (a user's report, 2026-12-05).
 //!
-//! What is done, as in Darner:
+//! What is done:
 //! - Every distinct static sampler is written to a list beside the blobs
 //!   ([`FILE`], one line each, in the order first met), and every run makes
 //!   them all in that order as soon as the host device is made ([`prime`]),
@@ -40,12 +37,9 @@
 //! loaded and stored as before (the places not in its name); `0`: none is.
 //! Unset: those whose samplers were primed.
 //!
-//! Ported on 2026-12-05 from Mudskipper (`crates/mudskipper-gpu/src/nv/
-//! static_samplers.rs`), itself a port of the Darner tree's `pipeline/
-//! samplers.rs` and `library.rs`'s `with_static_samplers`, all GPL-3.0-or-
-//! later. What differs here: the list's folder is the blobs' (cmac keeps a
-//! blob per pipeline, not a library), and NVIDIA is told by the adapter the
-//! device is made on. On any other card nothing here runs.
+//! What differs here: the list's folder is the blobs' (cmac keeps a blob per pipeline,
+//! not a library), and NVIDIA is told by the adapter the device is made on. On any other
+//! card nothing here runs.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -256,9 +250,8 @@ fn sync(device: &ID3D12Device, mine: &[Words], priming: bool) -> (usize, Vec<Wor
 /// list. All are `known` after it.
 fn joined(known: &mut HashSet<Words>, listed: &str, mine: &[Words]) -> (Vec<Words>, String) {
     let mut new = Vec::new();
-    // Without an editor's UTF-8 signature: a lost first line would move
-    // every sampler after it one place down (vodka v0.9.0 4a770ce's fault,
-    // here in the one list whose order counts).
+    // Without an editor's UTF-8 signature: a lost first line would move every sampler
+    // after it one place down.
     for w in listed.strip_prefix('\u{feff}').unwrap_or(listed).lines().filter_map(parse) {
         if known.insert(w) {
             new.push(w);

@@ -1,13 +1,9 @@
 //! Barriers put together in one `Barrier` call, and one wait made narrower. Both are on unless `0`.
 //!
-//! From LARP More Better v0.8.1 (larp-more-better/larp-more-better, 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/barriers.rs` (`record_buffers_and_textures`, `clamp_after`), `copyback.rs`
-//! and `copyback/readbacks.rs` (the grouped copy-back list); 2026-12-22.
-//!
-//! Different here: More Better ends the copied buffers in NO_ACCESS with no sync. That closes the
-//! buffer for the rest of the `ExecuteCommandLists` call, and a list behind the copies that reads
-//! or writes it without a barrier of its own would then read a closed buffer. Here they go back to
-//! any access, as the buffers of a copy on the card do ([`super::card_copy_after`]).
+//! That closes the buffer for the rest of the `ExecuteCommandLists` call, and a list behind the
+//! copies that reads or writes it without a barrier of its own would then read a closed buffer.
+//! Here they go back to any access, as the buffers of a copy on the card do
+//! ([`super::card_copy_after`]).
 
 use std::sync::OnceLock;
 

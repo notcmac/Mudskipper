@@ -2,12 +2,11 @@
 //! (`CMAC_COMPILER_SEH`): the pipeline is named in the log and not made, and the run goes on,
 //! instead of the process ending.
 //!
-//! From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) fdfe2bd, by Gabriel (its pull request
-//! 584), taken 2026-12-10. There it is `CMAC_COMPILER_GUARD`, on by default on AMD cards; that
-//! name is this tree's other guard (`super::guard`), so this one has a name of its own, with the
-//! source's default: on with an AMD card, `1` on for any card, `0` off. Caught live there on an
-//! RX 9070 XT (the driver's compiler at +0x861b9f, compute program c1eee35dbc50a9ef): play went
-//! on and 9,677 pipelines were made after it.
+//! There it is `CMAC_COMPILER_GUARD`, on by default on AMD cards; that name is this tree's other
+//! guard (`super::guard`), so this one has a name of its own, with the source's default: on with
+//! an AMD card, `1` on for any card, `0` off. Caught live there on an RX 9070 XT (the driver's
+//! compiler at +0x861b9f, compute program c1eee35dbc50a9ef): play went on and 9,677 pipelines
+//! were made after it.
 //!
 //! What it takes: an access violation, an in-page error, an illegal or privileged instruction,
 //! a divide by zero, a bounds or alignment fault, and a C++ exception that escapes the driver
@@ -190,8 +189,8 @@ mod tests {
         assert_eq!(caught(|| vec![1u8, 2, 3]).ok(), Some(vec![1, 2, 3]));
     }
 
-    /// A null read below a Rust closure and a call, as the driver's compiler has done (larp-amd
-    /// fdfe2bd's test, through the closure path the creations take): caught, with the address.
+    /// A null read below a Rust closure and a call, as the driver's compiler has done: caught,
+    /// with the address.
     #[cfg(target_env = "msvc")]
     #[test]
     fn a_null_read_in_a_creation_is_caught() {

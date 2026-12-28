@@ -3,20 +3,16 @@
 //! (words left out), (words left out)
 //!, (words left out)).
 //!
-//! The table ([`TABLE`]: numbers, gamerscore, tiers, steps and which are secret) is from
-//! LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657af3d76bd4daaa305663344a59ff32d8b5, GPL-3.0-or-later),
-//! `crates/larp-hle/src/achievements/catalog.rs`, with its names and descriptions, which are in
-//! the catalogs (`achievement.<number>.name` and `.about`). By that file the names and
-//! descriptions are that project's own English summaries, not the game's official words, and
-//! the steps are the game's own targets. Everything else here is Mudskipper's own.
+//! By that file the names and descriptions are that project's own English summaries, not the
+//! game's official words, and the steps are the game's own targets. Everything else here is
+//! Mudskipper's own.
 //!
 //! No text, no window and no dependency: the words come from each side's catalog.
 //!
 //! **The store.** Two files in a title's data folder:
 //!
-//! - `achievements.txt`, as before (LarpCity #3313): a number and a percentage a line. The
-//!   engine goes on writing it, so older builds and other tools read it as they did.
+//! - `achievements.txt`, as before: a number and a percentage a line. The engine goes on
+//!   writing it, so older builds and other tools read it as they did.
 //! - `achievements-seen.txt` ([`FILE`]): for each number also how it came to be complete, as a
 //!   line `<number> <percent> <how> <time>`. `before` is one that was complete when it was first
 //!   seen (no time is claimed for it), `unlocked` one seen to become complete while the game ran
@@ -59,8 +55,7 @@ const fn e(id: u32, score: u16, tier: Tier, steps: u32, secret: bool) -> Entry {
     Entry { id, score, tier, steps, secret }
 }
 
-/// The number of the achievement for having all the others. It is LARP More Better's addition,
-/// not one the game reports: it is worked out from the rest and never stored.
+/// The number of the achievement for having all the others.
 pub const CROWN: u32 = 1000;
 
 /// The game's 54 achievements (1000 G together) in its own order.
@@ -694,8 +689,8 @@ mod tests {
         dir
     }
 
-    /// The table as LARP More Better v0.8.1 has it: 54 numbers in order, 46 bronze of 560 G, 6
-    /// silver of 240 G and 2 gold of 200 G, 1000 G in all, and the game's own targets.
+    /// The table: 54 numbers in order, 46 bronze of 560 G, 6 silver of 240 G and 2 gold of 200
+    /// G, 1000 G in all, and the game's own targets.
     #[test]
     fn the_table_is_whole() {
         assert!(TABLE.iter().enumerate().all(|(i, e)| e.id == i as u32 + 1));

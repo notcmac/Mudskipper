@@ -1,9 +1,5 @@
 //! The screen's exact refresh rate, for VSync: a rounded desktop rate loses the
 //! 1000/1001 distinction.
-//!
-//! From vodka v0.9.0 (skuza-oss/vodka, e71f45a, GPL-3.0-or-later, its
-//! `crates/larp-gpu/src/outputrate.rs`), which adapted it from
-//! larp-more-better v0.8.0 (b72e757d06, GPL-3.0-or-later); 2026-12-22.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};

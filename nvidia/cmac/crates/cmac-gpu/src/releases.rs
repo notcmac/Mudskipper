@@ -1,18 +1,11 @@
 //! Last references to host memory, let go away from the frame's threads and
 //! away from the creations of others.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, `crates/larp-gpu/src/host.rs`,
-//! commits 6f7d9d7, 93d865d, 48490e3 and c694c8a: the release thread, its bounded
-//! backlog and the scope that keeps a refused batch until the outer lock is gone.
 //! Ported 2026-12-22. The gate below ([`making`], [`turn`]) is ours.
 //!
-//! The last reference to a buffer, a texture or a heap is the driver's destroy
-//! path: unmap, free the address, destroy the allocation. It runs under a driver
-//! lock that every creation on any thread takes too. vodka caught one frame of
-//! 79 ms in the city: the landing thread 64.8 ms in the destroy, and all six
-//! recording threads waiting 36 ms each for that lock inside
-//! `CreateCommittedResource`. No lock of theirs was held; the two calls only
-//! must not meet. So:
+//! The last reference to a buffer, a texture or a heap is the driver's destroy path:
+//! unmap, free the address, destroy the allocation. No lock of theirs was held; the two
+//! calls only must not meet. So:
 //!
 //! - what may be the last reference goes on a thread of its own ([`release_later`],
 //!   [`release_each`], and `crate::host`'s reaper), never on the thread that
@@ -27,14 +20,15 @@
 //!   by its caller, as before.
 //!
 //! `CMAC_RELEASE_LATER=0`: everything is let go by its caller, as before.
-//! `CMAC_RELEASE_GATE=1`: the release threads wait for creations. Off unless
-//! asked for (review, 2026-12-22): the wait is ours, vodka's release thread has
-//! none, and nobody has seen it in the game. While creations follow each other
-//! without a pause it holds each batch of the reaper back for up to 20 ms, and a
-//! reaper that falls behind hands its batches back to the landing thread.
+//! `CMAC_RELEASE_GATE=1`: the release threads wait for creations. Off unless asked for
+//! (review, 2026-12-22): the wait is ours, another port's release thread has none, and
+//! nobody has seen it in the game. While creations follow each other without a pause it
+//! holds each batch of the reaper back for up to 20 ms, and a reaper that falls behind
+//! hands its batches back to the landing thread.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -45,8 +39,8 @@ pub(crate) fn on() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_RELEASE_LATER", "last references to host memory go on the release thread")
 }
 
-/// `CMAC_RELEASE_GATE=1` (or `on`): a release waits for a creation under way.
-/// Off unless asked for, as in vodka, which has no such wait ([`gate_asked`]).
+/// `CMAC_RELEASE_GATE=1` (or `on`): a release waits for a creation under way. Off unless
+/// asked for, which has no such wait ([`gate_asked`]).
 fn gate_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -97,13 +91,35 @@ pub(crate) struct Gate {
 
 /// A creation under way ([`making`]), until dropped.
 #[must_use]
-pub(crate) struct Making<'a>(&'a Gate);
+pub(crate) struct Making<'a> {
+    gate: &'a Gate,
+    from: Instant,
+    /// Who makes it, for the log.
+    at: &'static Location<'static>,
+}
 
 impl Drop for Making<'_> {
     fn drop(&mut self) {
-        self.0.ended.store(Gate::now(), Ordering::Relaxed);
-        self.0.making.fetch_sub(1, Ordering::Release);
+        self.gate.ended.store(Gate::now(), Ordering::Relaxed);
+        self.gate.making.fetch_sub(1, Ordering::Release);
+        let took = self.from.elapsed();
+        if took >= SLOW {
+            slow_making(took, self.at);
+        }
     }
+}
+
+/// A creation that took as long as a release the log names ([`Release::end`]). 2026-12-28: the
+/// two wait for the same lock of the driver's, and which one held it is seen only with both
+/// there: the one that began first.
+#[cold]
+fn slow_making(took: Duration, at: &Location) {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) >= SLOW_SAID {
+        return;
+    }
+    let file = at.file().rsplit(['/', '\\']).next().unwrap_or("?");
+    tracing::warn!(ms = took.as_secs_f64() * 1e3, file, line = at.line(), "a slow creation of host memory");
 }
 
 impl Gate {
@@ -117,9 +133,10 @@ impl Gate {
         START.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1_000_000
     }
 
+    #[track_caller]
     fn making(&self) -> Making<'_> {
         self.making.fetch_add(1, Ordering::AcqRel);
-        Making(self)
+        Making { gate: self, from: Instant::now(), at: Location::caller() }
     }
 
     /// No creation under way, and none ended within `quiet`.
@@ -157,7 +174,8 @@ static GATE: Gate = Gate::new();
 
 /// Around each creation of a buffer, a texture or a heap: while it lives, the
 /// release threads hold their objects back ([`Timing`]). Two atomic counts and
-/// a clock read; it never waits.
+/// two clock reads; it never waits.
+#[track_caller]
 pub(crate) fn making() -> Making<'static> {
     GATE.making()
 }
@@ -218,11 +236,17 @@ pub(crate) struct Release {
     /// The bytes of the streamed textures' heaps: fewer behind it, and the
     /// last texture of a heap took the heap with it.
     heaps: Option<u64>,
+    /// The creations under way when it began.
+    making: u32,
 }
 
 impl Release {
     pub(crate) fn begin() -> Self {
-        Self { heaps: crate::texheap::bytes().map(|[heaps, _]| heaps), from: Instant::now() }
+        Self {
+            heaps: crate::texheap::bytes().map(|[heaps, _]| heaps),
+            making: GATE.making.load(Ordering::Relaxed),
+            from: Instant::now(),
+        }
     }
 
     /// It is over: `what` was let go, of a batch of `batch` bytes.
@@ -243,6 +267,8 @@ impl Release {
             what,
             batch_kib = batch >> 10,
             texture_heaps_gone_mb = heaps_gone >> 20,
+            making_at_start = self.making,
+            making_at_end = GATE.making.load(Ordering::Relaxed),
             "a slow release of host memory: threads that make some meanwhile wait for it"
         );
     }
@@ -320,6 +346,19 @@ struct One<T>(Option<T>);
 impl<T: Send> Gone for One<T> {
     fn release_one(&mut self) -> bool {
         self.0.take().is_some()
+    }
+}
+
+/// One object with a name of its own for the log ([`release_named`]).
+struct Named<T>(Option<T>, &'static str);
+
+impl<T: Send> Gone for Named<T> {
+    fn release_one(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    fn what(&self) -> &'static str {
+        self.1
     }
 }
 
@@ -537,6 +576,13 @@ pub(crate) fn release_one<T: Send + 'static>(gone: T, bytes: u64) {
     }
 }
 
+/// [`release_one`] of an object the log is to call `what` if it takes long.
+pub(crate) fn release_named<T: Send + 'static>(gone: T, bytes: u64, what: &'static str) {
+    if on() {
+        release_batches(release_queue(), [(Named(Some(gone), what), bytes)]);
+    }
+}
+
 fn release_queue() -> Option<&'static ReleaseQueue> {
     static QUEUE: OnceLock<Option<ReleaseQueue>> = OnceLock::new();
     QUEUE
@@ -641,8 +687,6 @@ mod tests {
         assert!(first.elapsed() < calm * 5, "each object waited anew: {:?}", first.elapsed());
     }
 
-    /// The wait for creations is ours, not vodka's: off unless asked for by
-    /// name (review, 2026-12-22).
     #[test]
     fn the_wait_for_creations_is_off_unless_asked_for() {
         for off in [None, Some(""), Some("0"), Some("off"), Some("2"), Some("yes"), Some("true")] {
@@ -653,8 +697,8 @@ mod tests {
         }
     }
 
-    /// Without the wait (the default, vodka's way) a release goes at once on
-    /// the release thread, a creation under way or not.
+    /// Without the wait a release goes at once on the release thread, a creation under
+    /// way or not.
     #[test]
     fn without_the_gate_a_release_does_not_wait_for_a_creation() {
         let gate = leaked(Gate::new());
@@ -710,7 +754,7 @@ mod tests {
         }
     }
 
-    // The rest are vodka's (`host.rs` of v0.9.0), for this queue.
+    // The rest are another port's (`host.rs` of v0.9.0), for this queue.
 
     #[test]
     fn release_later_lets_go_on_the_release_thread() {

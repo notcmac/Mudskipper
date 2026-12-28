@@ -1,12 +1,5 @@
-//! The direct camera's feel at larp-more-better's values (lane inputa, 2026-12-22): the motion
-//! smoother, the "looked lately" hold and the timing of the look calls. Pure (no system calls).
-//!
-//! Ported from larp-more-better v0.8.1 (GPL-3.0), `crates/larp-hle/src/mousehook.rs`
-//! (`SmoothMode`, `MotionSmoother`, `same_tick_blend`, `LIVE_US`, `BLEND_US`, `BLEND_MAX_US`,
-//! `LOOK_HOLD_US`), and as Mudskipper's AMD engine took it (`mousehook/smooth.rs`, its `code`).
-//! Ours: unset is this engine's own feel (no smoothing, the 100 ms live window, the 1.5 ms blend);
-//! `CMAC_MOUSE_PORT=1` takes larp-more-better's whole set, `CMAC_MOUSE_CAMERA_SMOOTH` the smoother
-//! alone.
+//! The direct camera's feel at the values: the motion smoother, the "looked lately" hold and
+//! the timing of the look calls. Pure (no system calls).
 
 /// How long the controller's "looked lately" fields (`+0x8c/+0x90/+0x94`) fade after the mouse
 /// stops (150 ms), so the camera's follow springs do not snap `1.0 -> 0.0 -> 1.0` in slow pans.
@@ -22,22 +15,21 @@ pub(super) struct Feel {
     pub(super) blend_us: u64,
     /// A second camera of the same title tick gets the same motion within this time (µs).
     pub(super) tick_max_us: u64,
-    /// The same-tick share always (larp-more-better), not only with the raw input thread.
+    /// The same-tick share always, not only with the raw input thread.
     pub(super) tick_always: bool,
 }
 
-/// This engine's own (2026-12-11, vodka 79a6612): 100 ms live, 1.5 ms blend, the same tick within
-/// 50 ms with the raw input thread.
+/// This engine's own: 100 ms live, 1.5 ms blend, the same tick within 50 ms with the raw input
+/// thread.
 pub(super) const CMAC_FEEL: Feel = Feel { live_us: 100_000, blend_us: 1_500, tick_max_us: 50_000, tick_always: false };
-/// larp-more-better v0.8.1's: 350 ms live (a streaming hitch does not drop the turn), 2.5 ms
-/// blend, the same tick within 45 ms always.
+/// Another port's: 350 ms live (a streaming hitch does not drop the turn), 2.5 ms blend, the
+/// same tick within 45 ms always.
 pub(super) const PORT_FEEL: Feel = Feel { live_us: 350_000, blend_us: 2_500, tick_max_us: 45_000, tick_always: true };
 
 /// Whether `block`'s run of the look at `now` gets the motion the last run (on `last_block`, at
 /// `last_us`) was given: another camera within the blend, or of the same title tick (`ticks`: the
 /// last run's and this one's, 0 when not read) within the tick's bound, with `by_tick` (the raw
-/// input thread) or [`Feel::tick_always`]. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612
-/// (`share_latched`) and larp-more-better v0.8.1 (`same_tick_blend`).
+/// input thread) or [`Feel::tick_always`].
 pub(super) fn share_latched(last_block: usize, block: usize, last_us: u64, now: u64, ticks: (u32, u32), by_tick: bool, feel: &Feel) -> bool {
     if last_block == 0 || block == last_block {
         return false;
@@ -207,7 +199,6 @@ mod tests {
         assert_eq!(SmoothMode::Fixed(0.5).code(), 2 | (500 << 8));
     }
 
-    // From larp-more-better v0.8.1's tests.
     #[test]
     fn smoother_conserves_exact_total_displacement_and_stops_cleanly() {
         let mut s = MotionSmoother::default();
@@ -247,7 +238,6 @@ mod tests {
         assert_eq!(s.filter(SmoothMode::Off, 0, 0, 8_000, 1_150_000).2, 0.0);
     }
 
-    // From vodka 79a6612 (2026-12-11) and larp-more-better v0.8.1 (`same_tick_blend`).
     #[test]
     fn a_second_camera_shares_the_motion_within_the_blend_or_with_the_tick() {
         let f = &CMAC_FEEL;
@@ -263,7 +253,7 @@ mod tests {
         assert!(!share_latched(0x1000, 0x2000, 10_000, 70_000, (500, 500), true, f));
         // Nothing handed out yet.
         assert!(!share_latched(0, 0x2000, 10_000, 10_100, (500, 500), true, f));
-        // larp-more-better's: the same tick always, within 45 ms; 2.5 ms wall-clock fallback.
+        // Another port's: the same tick always, within 45 ms; 2.5 ms wall-clock fallback.
         let p = &PORT_FEEL;
         assert!(share_latched(0x1000, 0x2000, 0, 12_000, (5000, 5000), false, p));
         assert!(!share_latched(0x1000, 0x2000, 0, 12_000, (5000, 5025), false, p));

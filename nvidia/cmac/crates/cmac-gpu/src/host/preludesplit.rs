@@ -1,10 +1,6 @@
 //! `CMAC_ASYNC_PRELUDE_SPLIT`, off unless `1`: the layer's sends ahead of a graphics submission
 //! are signalled apart from the title's lists while the title uses its compute queues.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/queues.rs` (`split_async_prelude`) and
-//! `host.rs` (`cut_after_prelude`, `submission_marks`; `LARP_ASYNC_PRELUDE_SPLIT`, on there).
-//!
 //! With `CMAC_FOLD_SENDS` those sends (uploads into textures, readback objects' bytes) are the
 //! first lists of the title's own call, and the value that tells they have run is the one behind
 //! the first group of the title's lists. Every compute submission goes behind that value, so it

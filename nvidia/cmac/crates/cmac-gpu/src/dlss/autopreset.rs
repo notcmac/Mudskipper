@@ -4,16 +4,10 @@
 //! computes M and L without FP8 (RTX 20 and 30), where they cost more than the
 //! lower render size gains.
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0, commit e71f45a,
-//! `crates/larp-gpu/src/dlss.rs` (`sr_preset`) and
-//! `crates/larp-gpu/src/overlay/advisor.rs` (`architecture`, `without_fp8`),
-//! GPL-3.0-or-later; 2026-12-22.
-//!
-//! As in vodka this is what a run gets that asks for no preset, or for `auto`.
-//! `CMAC_DLSS_PRESET_AUTO=0`: such a run asks M in every mode, as it did from
-//! 2026-12-11 to 2026-12-22 (`nvidia/cmac-port-notes.md`, "DLSS preset"). A
-//! preset asked by its letter or number holds in every mode and on every card,
-//! as before (the launcher's CMAC profile types K).
+//! `CMAC_DLSS_PRESET_AUTO=0`: such a run asks M in every mode, as it did from 2026-12-11
+//! to 2026-12-22 (`nvidia/cmac-port-notes.md`, "DLSS preset"). A preset asked by its
+//! letter or number holds in every mode and on every card, as before (the launcher's CMAC
+//! profile types K).
 
 use std::sync::OnceLock;
 
@@ -142,8 +136,8 @@ mod tests {
     use super::*;
     use crate::dlss::{perf_quality, preset_name};
 
-    /// vodka's `the_default_preset_follows_the_mode_and_the_card`, with this
-    /// engine's reading of the variable in front of it.
+    /// `the_default_preset_follows_the_mode_and_the_card`, with this engine's reading of
+    /// the variable in front of it.
     #[test]
     fn the_auto_preset_follows_the_mode_and_the_card() {
         let name = |asked: Option<u32>, without_fp8, scale| preset_name(sr_preset(asked, without_fp8, perf_quality(scale)));

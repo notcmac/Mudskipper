@@ -2,11 +2,8 @@
 //! texture's whole image repairs ([`read_levels`], [`record_pieces`]), and
 //! what stays as it was.
 //!
-//! Re-fitted from vodka (skuza-oss/vodka, GPL-3.0-or-later) 65c272d's
-//! `crates/larp-gpu/src/mips/allocation_tests.rs` (in v0.8.0 and v0.8.1; a
-//! port of skuza-oss/vodka#4020 by @Htaie): its fixtures and the tests of the
-//! repair. Its tests of a texture the host refused, and of an incomplete
-//! change that shows nothing, are of parts cmac does not have. 2026-12-22.
+//! Its tests of a texture the host refused, and of an incomplete change that shows
+//! nothing, are of parts cmac does not have. 2026-12-22.
 
 use super::*;
 
@@ -162,11 +159,10 @@ fn without_the_repair_a_growth_copies_the_hole_on() {
     }
 }
 
-/// vodka 65c272d's `full_read_repairs_an_incomplete_initial_texture_at_the_expected_base`:
-/// the same growth with the repair. The read of the whole image is taken
-/// for every level the texture holds; while a piece of them is missing the
-/// change keeps its own levels; with them all, it keeps nothing, no card copy
-/// is made, and the texture is whole and the store's.
+/// `full_read_repairs_an_incomplete_initial_texture_at_the_expected_base`: the same growth
+/// with the repair. The read of the whole image is taken for every level the texture
+/// holds; while a piece of them is missing the change keeps its own levels; with them all,
+/// it keeps nothing, no card copy is made, and the texture is whole and the store's.
 #[test]
 fn full_read_repairs_an_incomplete_first_texture() {
     for mut r in [texture_2d(), texture_array()] {
@@ -249,11 +245,10 @@ fn a_whole_texture_is_grown_as_before() {
     }
 }
 
-/// vodka's conditions (`full_read_can_bridge_a_failed_growth_only_after_every_piece_lands`,
-/// its `read_levels` part): only a read from the image's start to its end,
-/// of an in-place 2D texture that is not shifted, for a change that brings
-/// and keeps levels and was not answered from the store, is taken for more
-/// than the change brings.
+/// Conditions (`full_read_can_bridge_a_failed_growth_only_after_every_piece_lands`, its
+/// `read_levels` part): only a read from the image's start to its end, of an in-place 2D
+/// texture that is not shifted, for a change that brings and keeps levels and was not
+/// answered from the store, is taken for more than the change brings.
 #[test]
 fn only_a_whole_read_of_an_unshifted_in_place_2d_texture_repairs() {
     let mut store = Store::default();
@@ -299,11 +294,11 @@ fn only_a_whole_read_of_an_unshifted_in_place_2d_texture_repairs() {
     assert_eq!(read_levels(&r, &r.changes[1], &shape, 0, bytes), (0, levels));
 }
 
-/// vodka's `extra_detiled_levels_never_substitute_for_the_requested_level`,
-/// its `record_pieces` part: the levels a repair adds do not stand in for a
-/// level the change itself brings. With that level's piece missing the change
-/// brings its own levels and keeps the others by a card copy, as before, and
-/// its texture is not whole; nor is one slice of an array's levels enough.
+/// `extra_detiled_levels_never_substitute_for_the_requested_level`, its `record_pieces`
+/// part: the levels a repair adds do not stand in for a level the change itself brings.
+/// With that level's piece missing the change brings its own levels and keeps the others
+/// by a card copy, as before, and its texture is not whole; nor is one slice of an
+/// array's levels enough.
 #[test]
 fn extra_detiled_levels_never_stand_in_for_a_level_the_change_brings() {
     let mut store = Store::default();
@@ -333,12 +328,6 @@ fn extra_detiled_levels_never_stand_in_for_a_level_the_change_brings() {
     assert_eq!(c.new, delta, "the array's second slice is missing");
 }
 
-/// After vodka's `queued_array_recovery_waits_for_incomplete_growth`: a
-/// growth whose read of the whole image lands while the growth before it
-/// still waits for a read is taken for every level, completes only after
-/// that one, in order, and does not depend on it: the earlier growth ends
-/// with a piece missing, and the later one's texture is whole all the same,
-/// with no card copy.
 #[test]
 fn a_whole_read_behind_a_growth_on_its_way_does_not_depend_on_it() {
     let mut store = Store::default();
@@ -391,14 +380,11 @@ fn a_whole_read_behind_a_growth_on_its_way_does_not_depend_on_it() {
     assert!(Arc::ptr_eq(&store.by_name[&name].hosted, &recovery));
 }
 
-// 2026-12-22, the audit of the order in which a piece is counted and
-// written: a change counts its levels where their writes are queued, and a
-// drain that could not make a host texture leaves the writes out
-// (`Host::mips_send`). The drain now says so of the texture a card copy of
-// kept levels was for (`Hosted::set_left_out`), and the handles take its word
-// with their count ([`shown_holds_all`]). CMAC's own; vodka 0585b40 (v0.7.1)
-// meets the same case by making a change's texture before the change
-// completes.
+// 2026-12-22, the audit of the order in which a piece is counted and written: a change
+// counts its levels where their writes are queued, and a drain that could not make a host
+// texture leaves the writes out (`Host::mips_send`). The drain now says so of the texture
+// a card copy of kept levels was for (`Hosted::set_left_out`), and the handles take its
+// word with their count ([`shown_holds_all`]).
 
 /// `r` shows a whole texture of [`BASE`] and grows by one level, whose
 /// texture keeps the base's levels by a card copy that a drain then leaves
@@ -456,10 +442,9 @@ fn a_growth_from_a_texture_a_drain_left_out_is_not_whole() {
     assert!(store.by_name.is_empty());
 }
 
-/// The same handle, with a read of the whole image for its next growth: the
-/// read is taken for every level, as for a texture that is not whole by its
-/// count (vodka 65c272d's repair, above), no level is copied from the texture
-/// that lacks them, and the new texture is whole and the store's.
+/// The same handle, with a read of the whole image for its next growth: the read is taken
+/// for every level, as for a texture that is not whole by its count, no level is copied
+/// from the texture that lacks them, and the new texture is whole and the store's.
 #[test]
 fn a_whole_read_rebuilds_a_texture_a_drain_left_out() {
     let mut store = Store::default();

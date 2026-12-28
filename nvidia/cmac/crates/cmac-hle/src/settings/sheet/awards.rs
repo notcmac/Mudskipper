@@ -33,8 +33,8 @@ use super::{NOWHERE, Sign, Work, lead, place, sheet, sooner};
 
 pub(crate) use toast::announce;
 
-/// The options' keys in the menu's own file, whether each is on when nothing is set (as
-/// LARP More Better v0.8.1 has them), and their words' key.
+/// The options' keys in the menu's own file, whether each is on when nothing is set, and
+/// their words' key.
 const OPTIONS: [(&str, bool, &str); 3] =
     [("achievement_popup", true, "popup"), ("achievement_sound", true, "sound"), ("achievement_notes", false, "notes")];
 

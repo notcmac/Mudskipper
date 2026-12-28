@@ -1,10 +1,5 @@
 //! Who has the mouse's raw input, and when `cmac-raw-mouse` ([`super::raw_thread`]) takes it back.
 //!
-//! From vodka (skuza-oss/vodka), v0.9.0, ff08ad6 and e9debac (#4069, #4921; credit @Gaetarra),
-//! `crates/larp-hle/src/mouselook.rs` (`MouseOwner`, `OwnerAction`, `ReclaimState`,
-//! `registered_raw_devices`, `check_raw_mouse_owner`), GPL-3.0-or-later; ported 2026-12-22 for
-//! `CMAC_MOUSE_RECLAIM` (on; `0`: registered once and never looked at again, as before).
-//!
 //! Windows keeps one raw mouse target per process. An overlay in the game's process (NVIDIA's
 //! `nvspcap64.dll` on Alt+Z, for one) registers the mouse for a window of its own, or for the
 //! game's. The thread's window then heard nothing any more, and since it still counted as the one
@@ -13,13 +8,9 @@
 //! window of someone else's has it (the title's window takes the reports, as without the thread),
 //! and takes it back once the game is in front and that window let go.
 //!
-//! Different from vodka, on purpose:
+//! Different, on purpose:
 //! - A mouse nobody has (an overlay opened and closed between two checks) is taken back too, not
 //!   given up for good: nobody is there to be fought.
-//! - Where the overlay keeps its window but the title's window has had the mouse for
-//!   [`WINDOW_HELD_CHECKS`] checks, the overlay no longer uses it: the thread takes it from the
-//!   title's window, at most [`LIVE_RECLAIMS`] times a run. vodka stays on the title's window, with
-//!   its once-a-frame reports, for as long as that overlay window lives.
 
 use windows_sys::Win32::UI::Input::RAWINPUTDEVICE;
 
@@ -220,8 +211,8 @@ pub(super) mod tests {
         assert_eq!(mouse_owner(&[dev(0x02, 0)], ours), MouseOwner::Other(0));
     }
 
-    /// vodka's `reclaim_state_recovers_game_window_and_ephemeral_foreign_takeover`, but for its last
-    /// line: a mouse nobody has is taken back here ([`an_unregistered_mouse_is_taken_back`]).
+    /// `reclaim_state_recovers_game_window_and_ephemeral_foreign_takeover`, but for its last line: a
+    /// mouse nobody has is taken back here ([`an_unregistered_mouse_is_taken_back`]).
     #[test]
     fn reclaim_state_recovers_game_window_and_ephemeral_foreign_takeover() {
         let game = 0x2000usize;

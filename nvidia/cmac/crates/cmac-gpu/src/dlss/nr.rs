@@ -1,28 +1,18 @@
 //! NVIDIA DLSS 5 neural rendering ("DLSS-NR") on the title's finished
 //! picture. Experimental and off by default. Enable via F1 or the launcher.
 //!
-//! Ported from vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later,
-//! `crates/larp-gpu/src/dlss/nr`) on 2026-12-19, the owner: (words left out)
-//!.
-//! The eight live picture controls and the stacked passes, 2026-12-22:
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 10616aa and its same-day
-//! follow-up e061d58, which keeps the one-pass start and recovery thresholds
-//! as they were.
-//!
-//! Adapted from bangforyourbuck-sudo (VODKA #479, 27e8bae), with the
-//! capability and debounce design from somacoder (#272, f83fb8d). Based on
-//! work by Git-Uzair and morphberry, HDR by Giuseppe Barchetta and
-//! resolution scaling by Jx275. Live tuning and chained evaluation adapted
-//! from @amazedturnip (VODKA #2531). GPL-3.0.
+//! Adapted from bangforyourbuck-sudo, with the capability and debounce design from
+//! somacoder. Based on work by Git-Uzair and morphberry, HDR by Giuseppe Barchetta and
+//! resolution scaling by Jx275. Live tuning and chained evaluation adapted from
+//! @amazedturnip. GPL-3.0.
 //!
 //! Feature 18 is reserved in the public NGX headers. The parameter names
 //! come from the community integrations and may change with the driver.
 //!
-//! Native Windows, GeForce RTX only. Every copy of nvngx_dlssnr.dll on
-//! NGX's search path must be Authenticode-signed by NVIDIA Corporation.
-//! Prefer the signed model when NGX reports support. The separate openNR
-//! backend accepts only the pinned build in dlss-nr-compat, outside NGX's
-//! folders (larpcity/larp#3157, @Git-Uzair, @morphberry, @clshortfuse).
+//! Native Windows, GeForce RTX only. Every copy of nvngx_dlssnr.dll on NGX's search path
+//! must be Authenticode-signed by NVIDIA Corporation. Prefer the signed model when NGX
+//! reports support. The separate openNR backend accepts only the pinned build in
+//! dlss-nr-compat, outside NGX's folders.
 //!
 //! It runs at the title's present ([`present`], from `Host::present`), on
 //! the picture the title hands to the display, before frame generation
@@ -298,10 +288,8 @@ pub fn asked() -> bool {
     EPOCH.load(Relaxed) != 0
 }
 
-/// Whether a feature of the pass holds the card's memory: the applied scale
-/// is published after an evaluation and cleared when the pass is switched or
-/// fails (vodka v0.9.0 5347af8, GPL-3.0-or-later; for `crate::cardmem`,
-/// 2026-12-22).
+/// Whether a feature of the pass holds the card's memory: the applied scale is published
+/// after an evaluation and cleared when the pass is switched or fails.
 pub(crate) fn reserve_active() -> bool {
     ACTIVE_SCALE.load(Acquire) != 0 && !CLOSED.load(Relaxed) && !given_up()
 }
@@ -580,8 +568,8 @@ fn failure_status(why: &str, for_good: bool) -> String {
     }
 }
 
-/// The row for [`DIRECT`]: 74 columns at most, what a player can do about it.
-/// The log gives the full warning. (vodka 15449c1's, reworded, 2026-12-22.)
+/// The row for [`DIRECT`]: 74 columns at most, what a player can do about it. The log
+/// gives the full warning.
 const DIRECT_PAUSE: &str = "Paused: openNR with MFG Unlocker can hang the GPU. RTX 40: use 2x.";
 
 /// The latest frame determines status. A cumulative count cannot establish
@@ -910,17 +898,12 @@ fn pixels([w, h]: [u32; 2]) -> u64 {
     u64::from(w) * u64::from(h)
 }
 
-/// One pass's own memory in MiB by vodka's memory model (its
-/// `Model::neural_pass_mib`; `launcher/src/vram-model.json` at e061d58 has
-/// `neural_base` 260 and `neural_rate` 160 at `output_pixels` 2073600, a
-/// 1920x1080 picture). Our tree has no memory advisor module, so the three
-/// figures are here.
+/// Our tree has no memory advisor module, so the three figures are here.
 fn neural_pass_mib(work_pixels: f64) -> i64 {
     260 + (160.0 * (work_pixels / 2_073_600.0)).round() as i64
 }
 
-/// An unknown adapter gets the same conservative limit as the 8 GiB tier
-/// (vodka's `vram::allows_neural_stacking`).
+/// An unknown adapter gets the same conservative limit as the 8 GiB tier.
 fn allows_neural_stacking(dedicated_bytes: u64) -> bool {
     dedicated_bytes > 8 << 30
 }

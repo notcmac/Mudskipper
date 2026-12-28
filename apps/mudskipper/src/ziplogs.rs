@@ -1,8 +1,5 @@
-//! `mudskipper zip-logs`: the newest logs, recordings and settings in one
-//! `.zip` for a bug report, with the Windows user and computer names taken
-//! out of every file. Ported from larp (cnf-amd 2026.12.05-amd-4.2,
-//! `apps/larp/src/ziplogs.rs`, GPL-3.0-or-later), for Mudskipper's user
-//! folder (`%LOCALAPPDATA%\mudskipper`).
+//! `mudskipper zip-logs`: the newest logs, recordings and settings in one `.zip` for a
+//! bug report, with the Windows user and computer names taken out of every file.
 //!
 //! In the zip: `support.txt` (the last run in numbers and fixed words only,
 //! with its Observe markers: `crate::support`, 2026-12-06),

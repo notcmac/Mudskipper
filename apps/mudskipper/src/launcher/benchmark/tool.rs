@@ -1,13 +1,6 @@
-//! The scene tool vodka's benchmark page uses, as an extra of ours: VIrage by
-//! The VIrage Team (github.com/VIrage-bench/VIrage, GPL-3.0-or-later), which
-//! starts the game itself and flies a fixed track through it.
-//!
-//! It is not part of this program. Nothing of it is downloaded until the
-//! player presses its button, which says what it is, how large, and from
-//! where (its makers' own release since 2026-12-23: vodka's copy of it is gone
-//! from GitHub); the archive is kept only where its SHA-256 is the pinned one. How it is started is vodka's (skuza-oss/vodka, GPL-3.0-or-later,
-//! `launcher/src-tauri/src/benchmark.rs`), with our engine's switches in place
-//! of its own. 2026-12-22.
+//! It is not part of this program. Nothing of it is downloaded until the player presses its button, which says what it is, how large, and from
+//! where; the archive is kept only where its SHA-256 is the pinned one. How it is started is another port's, with our engine's switches in
+//! place of its own. 2026-12-22.
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -142,7 +135,6 @@ fn fetch(window: usize) -> Result<()> {
     if complete(&to) {
         return Ok(());
     }
-    // (vodka's: a half one is the player's to look at, never written over.)
     ensure!(!to.exists(), "{} is there but not whole: remove it and try again", to.display());
     let staging = tools.join(format!(".{PACKAGE}.new"));
     let _ = std::fs::remove_dir_all(&staging);

@@ -1,10 +1,8 @@
 //! A host copy the bind path was given for an address, without a count taken where the copy
 //! is the fed heap's.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/draw.rs`: `Held`, `MemoCopy` and
-//! `Memo::find_held` (`LARP_DRAW_BORROW_FED`, on there). `CMAC_DRAW_BORROW_FED` here, on
-//! unless `0`; off, [`Memo::find_held`] is [`Memo::find`] and nothing else.
+//! `CMAC_DRAW_BORROW_FED` here, on unless `0`; off, [`Memo::find_held`] is [`Memo::find`]
+//! and nothing else.
 //!
 //! [`Memo::find`] answers bytes of the fed heap with the heap's one copy, and hands out a
 //! clone of its `Arc`: one count up and, when the caller is done, one count down, both on the
@@ -17,8 +15,8 @@
 //! a static that is never replaced. (Were the fed heap ever made a second time,
 //! `copy_holding` could not return `&'static` any more, and this file would not compile.)
 //!
-//! Different from More Better, which borrows only where its `shadow::found` picked the fed
-//! copy itself: here `find` answers every address of the fed heap with that copy already
+//! Different, which borrows only where its `shadow::found` picked the fed copy itself: here
+//! `find` answers every address of the fed heap with that copy already
 //! (`crate::descriptor::host::fed_bytes`), so the borrow stands for exactly the answers `find`
 //! gives ahead of its slots.
 

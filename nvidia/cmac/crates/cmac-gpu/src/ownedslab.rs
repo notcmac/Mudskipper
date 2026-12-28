@@ -9,24 +9,18 @@
 //! microseconds. A copy larger than [`LARGEST`] is committed as before, and
 //! so is one whose heap or placement the host refuses.
 //!
-//! **Reuse** (`CMAC_COPY_SLAB_REUSE`, on). A copy's range is a slot of a
-//! reusable heap: a private COM tag on its buffer gives the slot back on the
-//! buffer's final release, once every submission running then has finished
-//! (`crate::host::retire`). A slot handed out again is cleared on the copy
-//! queue (from `Host::zeros`) ahead of any upload or read of that
-//! submission ([`take_pending_zeros`]), so a copy still starts zeroed as a
-//! committed buffer did. Heaps are 8 MiB (4 MiB on a card under 10 GiB); an
-//! empty heap goes when another is empty too, or when a tight card is over
-//! its budget, or after it stayed empty a while ([`sweep`]). From vodka
-//! 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f6426ea (4 MiB reusable copy
-//! slabs with GPU zero-fill) and 41441a0 (F1, retire freed slab slots).
+//! **Reuse** (`CMAC_COPY_SLAB_REUSE`, on). A copy's range is a slot of a reusable heap: a
+//! private COM tag on its buffer gives the slot back on the buffer's final release, once
+//! every submission running then has finished (`crate::host::retire`). A slot handed out
+//! again is cleared on the copy queue (from `Host::zeros`) ahead of any upload or read of
+//! that submission ([`take_pending_zeros`]), so a copy still starts zeroed as a committed
+//! buffer did. Heaps are 8 MiB (4 MiB on a card under 10 GiB); an empty heap goes when
+//! another is empty too, or when a tight card is over its budget, or after it stayed
+//! empty a while ([`sweep`]).
 //!
-//! **Bump placement** (`CMAC_COPY_SLAB_REUSE=0`). A copy is placed at the
-//! next free offset of the heap placed in last, and a range is never placed
-//! twice: a heap is zeroed when it is made. With `CMAC_COPY_SLAB_BINS=1`
-//! (opt-in, as in vodka) copies are placed in heaps binned by their size,
-//! each heap holding 2 to 8 of them, never past 2 MiB; vodka 0.8.1 f5377c8,
-//! adapted from likecrank-dotcom's #2008.
+//! **Bump placement** (`CMAC_COPY_SLAB_REUSE=0`). A copy is placed at the next free
+//! offset of the heap placed in last, and a range is never placed twice: a heap is zeroed
+//! when it is made.
 //!
 //! **What heaps keep.** The bytes of the copies alive (`Counts::live`) and
 //! of the heaps (`Counts::kept`, and `Counts::reserved` with those still
@@ -131,9 +125,8 @@ impl Kind {
         }
     }
 
-    /// A new heap's capacity for copies of `bytes`: a binned heap holds
-    /// fewer of them as the heaps' slack over the copies alive grows. From
-    /// vodka 0.8.1 f5377c8, adapted from likecrank-dotcom (#2008).
+    /// A new heap's capacity for copies of `bytes`: a binned heap holds fewer of them as
+    /// the heaps' slack over the copies alive grows.
     fn capacity(self, bytes: u64, slack: u64) -> u64 {
         if self == Self::Legacy {
             return HEAP;
@@ -180,12 +173,9 @@ impl<H> Slabs<H> {
     }
 }
 
-/// A bump placement of `size` bytes in a heap of `kind`'s bin, made by
-/// `make` (with the capacity) if the bin's does not hold it and `allow` and
-/// [`may_grow`] let one be made. The heap is made, and a heap let go
-/// released, outside the lock: both can wait in the driver (from LarpCity
-/// (larpcity/larp, GPL-3.0) #6276 134918fa5 by Yahia Kemari, and vodka
-/// #1644). A reservation lost to another thread's heap rolls back.
+/// A bump placement of `size` bytes in a heap of `kind`'s bin, made by `make` (with the
+/// capacity) if the bin's does not hold it and `allow` and [`may_grow`] let one be made.
+/// A reservation lost to another thread's heap rolls back.
 fn allocate<H: Clone + Send + 'static>(
     slabs: &Mutex<Slabs<H>>,
     size: u64,
@@ -218,8 +208,6 @@ fn allocate<H: Clone + Send + 'static>(
         Book { counts, capacity, published: false }
     });
     drop(locked);
-    // (A heap no copy lives in goes on the release thread, `crate::releases`: this may be a
-    // recording thread. vodka v0.9.0, c694c8a, `ownedslab.rs`; 2026-12-22, and as such below.)
     if let Some(gone) = gone {
         crate::releases::release_one(gone, HEAP);
     }
@@ -330,9 +318,9 @@ fn reuse_capacity(tight: bool) -> u64 {
     if tight { 4 << 20 } else { 8 << 20 }
 }
 
-/// Whether a heap may be made: only `CMAC_COPY_SLAB_BUDGET=1` asks the
-/// card's budget. Refusing one commits each copy on its own, which can cost
-/// more than the heap even on a tight card (vodka 0.8.1, 41441a0 A1).
+/// Whether a heap may be made: only `CMAC_COPY_SLAB_BUDGET=1` asks the card's budget.
+/// Refusing one commits each copy on its own, which can cost more than the heap even on a
+/// tight card.
 fn growth_allowed(explicit: bool, cap: u64, may_grow: impl FnOnce(u64) -> bool) -> bool {
     !explicit || may_grow(cap)
 }
@@ -571,11 +559,10 @@ fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) -> Vec<Now<
     gone
 }
 
-/// Once a second (`crate::host` sweep): at or over the card's target, empty
-/// heaps idle 2 s and 60 frames go; on a card under 10 GiB, those idle 10 s
-/// and 300 frames; over the budget every empty reusable heap. A copy alive
-/// keeps its heap by its slot tag or `crate::poolheap::hold`. From vodka
-/// 0.8.1, f6426ea.
+/// Once a second (`crate::host` sweep): at or over the card's target, empty heaps idle 2
+/// s and 60 frames go; on a card under 10 GiB, those idle 10 s and 300 frames; over the
+/// budget every empty reusable heap. A copy alive keeps its heap by its slot tag or
+/// `crate::poolheap::hold`.
 pub(crate) fn sweep() {
     let Some(f) = crate::cardmem::figures().filter(|f| f.budget != 0) else { return };
     let (ms, frames) = if f.used > f.target() {
@@ -586,8 +573,7 @@ pub(crate) fn sweep() {
         return;
     };
     let idle = |stamp| crate::host::long_ago(stamp, ms, frames);
-    // (The heaps on the release thread, and not here, where the title submits: vodka v0.9.0,
-    // c694c8a, `ownedslab.rs`; 2026-12-22. Their share of the counts is given back at once.)
+    // (Their share of the counts is given back at once.)
     let gone: Vec<(ID3D12Heap, u64)> = if reuse_enabled() {
         REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp)).into_iter().map(|h| (h.heap, h.size)).collect()
     } else {
@@ -603,7 +589,7 @@ fn reuse_enabled() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_COPY_SLAB_REUSE", "reuse freed copy-slab slots")
 }
 
-/// `CMAC_COPY_SLAB_BINS=1`: bump heaps binned by size (opt-in, as in vodka).
+/// `CMAC_COPY_SLAB_BINS=1`: bump heaps binned by size.
 fn bins_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -613,8 +599,8 @@ fn bins_enabled() -> bool {
     })
 }
 
-/// `CMAC_COPY_SLAB_BUDGET=1`: a heap is made only where the card's target
-/// has room for it (opt-in, as in vodka).
+/// `CMAC_COPY_SLAB_BUDGET=1`: a heap is made only where the card's target has room for
+/// it.
 fn budget_gate_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -686,9 +672,8 @@ fn make(capacity: u64) -> Option<ID3D12Heap> {
     };
     crate::hostmem::heap(crate::hostmem::Pool::Copies, &heap);
     // At the committed shader-writable buffers' priority, with `CMAC_RESIDENCY_PLACED_HEAPS=1`
-    // (`crate::residency::placed_heaps`, off by default). From LarpCity (larpcity/larp, GPL-3.0)
-    // #3288 cfd3e7c4 (2026-12-12, round 8).
-    // (After every target since 2026-12-25: `crate::residency::copies_heap`.)
+    // (`crate::residency::placed_heaps`, off by default). (After every target since 2026-12-25:
+    // `crate::residency::copies_heap`.)
     if crate::residency::placed_heaps() {
         crate::residency::set_heap(&host.device, &heap, crate::residency::copies_heap());
     }
@@ -750,8 +735,8 @@ mod tests {
         assert_eq!((c.kept.load(Relaxed), c.reserved.load(Relaxed)), (0, 0));
     }
 
-    /// vodka 0.8.1 (f5377c8, #2008): binned heaps hold 2 to 8 copies of
-    /// their size, never past 2 MiB, fewer as the slack grows.
+    /// Another port: binned heaps hold 2 to 8 copies of their size, never past 2 MiB,
+    /// fewer as the slack grows.
     #[test]
     fn binned_heaps_hold_a_few_copies_of_their_size() {
         assert_eq!(Kind::Legacy.capacity(ALIGN, 0), HEAP);
@@ -769,8 +754,8 @@ mod tests {
         assert!(allocate(&s, 3 * ALIGN, Kind::Binned, 0, |_| false, |_| unreachable!()).is_none());
     }
 
-    /// vodka 0.8.1 (f6426ea): a slot handed out again waits for a clear; a
-    /// range never handed out does not.
+    /// Another port: a slot handed out again waits for a clear; a range never handed out
+    /// does not.
     #[test]
     fn reused_slot_queues_zero_and_virgin_slot_does_not() {
         let slabs = reusable(|| false);
@@ -794,8 +779,6 @@ mod tests {
         assert_eq!((split.heap_id, split.offset, split.needs_zero), (id, ALIGN, true));
     }
 
-    /// vodka 0.8.1 (f6426ea, 41441a0 F1): a slot comes back on the tag's
-    /// last release, merged with its neighbours; empty heaps go on a sweep.
     #[test]
     fn slot_only_returns_after_last_ref_drop_and_coalesces() {
         let slabs = reusable(|| false);

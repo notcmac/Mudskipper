@@ -3,9 +3,7 @@
 //! once using five otherwise unused b0 constants. This keeps the ordinary
 //! tables live and never caches a descriptor across dispatches.
 //!
-//! The entries correspond to skuza-oss/vodka v0.7.5 (GPL-3.0-or-later,
-//! Whiskey direct bindings), 2dc364df5d3278b8, 34fb51b8a0312e82 and 940c2635dc1312f4
-//! .cbvs/.tsrvs. The encoding here is CMAC's own, shared with gi_slots.hlsli.
+//! The encoding here is CMAC's own, shared with gi_slots.hlsli.
 
 use super::{Placed, Source, State};
 use crate::shader_replace::Gi;

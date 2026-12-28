@@ -3,29 +3,22 @@
 //! 
 //!).
 //!
-//! Until 2026-12-19 this was vodka 0.7.7's "Settings for your VRAM"
-//! (skuza-oss/vodka, GPL-3.0-or-later, `pcsetup.rs` `recommended_preset`):
-//! only lower settings by the card's memory, the Series S profile on every
-//! card under 11 GB. Series S is the console's lower profile: shorter
-//! detail distances (trees, cars and props popping in), coarser shadows and
-//! water. An RTX 4070 player saw exactly that.
+//! Series S is the console's lower profile: shorter detail distances (trees, cars and
+//! props popping in), coarser shadows and water. An RTX 4070 player saw exactly that.
 //!
-//! Now every card gets a whole set, by its maker, its generation, whether it
-//! is a slower card of its generation (an xx50 or xx60) and its memory:
-//! the console profile, the output, the upscaler, ray tracing, frame
-//! generation, the detail distance, the streaming budget and the textures.
-//! 10 to 13 GB cards keep Series X with the game's own streaming budget, as
-//! vodka 0.7.7 runs them (it lowers nothing on a card of 10 GiB or more).
-//! (A budget of 3000 MB was given here for a few hours on 2026-12-19. The
-//! Series X profile's 6236 MB is the title's total pool, its bookkeeping of
-//! the arena; what it streams is held by its ten category budgets, 2618 MB
-//! together, and 3000 MB scaled those to 48%, the textures' from 1855 to
-//! 892 MB: coarser textures where a 12 GB card has the room. Measured on
-//! the rig as a 12 GB card, Series X at 1440p, DLSS Quality, rays Low and
-//! the detail distance High: 8.5 GB of the card in use, vodka 8.3 GB.)
-//! Only 8 GB cards and less keep Series S, with full textures and the
-//! detail distance at High. Textures go down only under 7 GB (vodka's fix
-//! for black textures there; one level since 2026-12-24, two before).
+//! Now every card gets a whole set, by its maker, its generation, whether it is a slower
+//! card of its generation (an xx50 or xx60) and its memory: the console profile, the
+//! output, the upscaler, ray tracing, frame generation, the detail distance, the
+//! streaming budget and the textures. 10 to 13 GB cards keep Series X with the game's own
+//! streaming budget, as another port runs them (it lowers nothing on a card of 10 GiB or
+//! more). (A budget of 3000 MB was given here for a few hours on 2026-12-19. The Series X
+//! profile's 6236 MB is the title's total pool, its bookkeeping of the arena; what it
+//! streams is held by its ten category budgets, 2618 MB together, and 3000 MB scaled
+//! those to 48%, the textures' from 1855 to 892 MB: coarser textures where a 12 GB card
+//! has the room. Measured on the rig as a 12 GB card, Series X at 1440p, DLSS Quality,
+//! rays Low and the detail distance High: 8.5 GB of the card in use, another port GB.)
+//! Only 8 GB cards and less keep Series S, with full textures and the detail distance at
+//! High. Textures go down only under 7 GB.
 //!
 //! 2026-12-24, an RTX 5070 Ti taken for smaller cards (`CMAC_CARD_LIKE_MB`),
 //! Series S at 1080p, a city flight: as an RTX 4060 (7,188 MB for the game)
@@ -35,9 +28,8 @@
 //! real card of that size has been measured, and no AMD one: those of 8 GB
 //! keep rays Off until one has.
 //!
-//! Since 2026-12-23 it agrees with the presets on a card of 10 GB or more: the
-//! console's detail distances (they pay for Ray Reconstruction with raw reflections, as in
-//! LARP More Better's presets) and Ray Reconstruction where the card is quick enough for it
+//! Since 2026-12-23 it agrees with the presets on a card of 10 GB or more: the console's
+//! detail distances and Ray Reconstruction where the card is quick enough for it
 //! ([`ray_reconstruction_suits`]). Frame generation is no longer recommended to anyone: the
 //! owner's word of that day, (words left out); whoever has it on keeps it.
 //!
@@ -189,17 +181,14 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Stream(None),
             Set::Textures(0),
         ]),
-        // 10 to 13 GB: Series X with the game's own streaming budget (it
-        // fits: module comment), rays at Low on every card, as vodka
-        // 0.7.7 always runs them: with Off every ray misses, and shop
-        // windows lose their reflections and lit signs their glow
-        // (2026-12-19, the rig as a 12 GB card: Low cost about 3 of 57 fps
-        // and fit, 8.5 GB of the card at 1440p).
+        // 10 to 13 GB: Series X with the game's own streaming budget (it fits: module
+        // comment), rays at Low on every card, as another port always runs them: with Off
+        // every ray misses, and shop windows lose their reflections and lit signs their
+        // glow (2026-12-19, the rig as a 12 GB card: Low cost about 3 of 57 fps and fit,
+        // 8.5 GB of the card at 1440p).
         10..=13 => out.extend([
             Set::Console(false),
             at_1440(!card.slow),
-            // (DLSS Balanced pays for Ray Reconstruction at 1440p, 2026-12-23, as in LARP More
-            // Better's own two presets with it.)
             upscaler,
             Set::RayTracing(1),
             Set::RayReconstruction(card.runs_ray_reconstruction()),
@@ -313,7 +302,6 @@ pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
     let mut changed = 0;
     for line in advice.lines.iter().filter(|l| !l.matches) {
         match line.set {
-            // (One of LARP More Better's presets left takes its rows back first.)
             Set::Graphics(g) => super::more_better::choose(c, g),
             Set::Console(s) => c.series_s = s,
             Set::Output(o) => c.output = o,
@@ -389,8 +377,8 @@ mod tests {
             assert!(s.contains(&Set::Textures(0)), "{name}");
             assert_eq!(s.contains(&Set::Draw(1)), gb < 10, "{name}");
         }
-        // 10 GB and more: the game's own streaming budget, as vodka 0.7.7
-        // (a lower one scales the title's texture budgets down).
+        // 10 GB and more: the game's own streaming budget, as another port (a lower one
+        // scales the title's texture budgets down).
         for (name, gb) in [("RTX 4070", 12), ("RTX 3080", 10), ("RTX 3060", 12), ("RTX 5070", 12), ("RTX 4080", 16)] {
             assert!(sets(name, gb).contains(&Set::Stream(None)), "{name}");
         }
@@ -455,7 +443,7 @@ mod tests {
         }
         // 8 GB: rays Low on RTX; not measured on AMD, so Off there (2026-12-24).
         assert!(sets("RTX 4060", 8).contains(&Set::RayTracing(1)) && sets("RX 7600", 8).contains(&Set::RayTracing(0)));
-        // Under 7 GB: textures down (vodka's fix for black textures there).
+        // Under 7 GB: textures down.
         assert!(sets("RTX 2060", 6).contains(&Set::Textures(1)) && sets("RTX 2060", 6).contains(&Set::RayTracing(0)));
     }
 

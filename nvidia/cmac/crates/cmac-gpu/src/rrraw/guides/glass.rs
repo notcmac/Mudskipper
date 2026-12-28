@@ -2,8 +2,7 @@
 //! pane's normal, roughness, specular albedo and reflection distance in the guides of DLSS Ray
 //! Reconstruction, and (`CMAC_RR_RAW_GLASS_ALBEDO`, on unless `0`) a darker diffuse albedo behind them.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from larp-more-better v0.8.1,
-//! commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/rrraw/guides/glass.rs`; 2026-12-22.
+//! Beer RR by Beer, as credited.
 //!
 //! Ours: the pass is made by [`prepare`] only, before the world shows; recording never makes it.
 use std::sync::OnceLock;

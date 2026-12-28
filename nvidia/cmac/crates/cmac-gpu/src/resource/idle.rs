@@ -5,11 +5,8 @@
 //! a memory of their own that shaders only read (those the tiers of
 //! `crate::residency` leave alone). The frame thread alone tells the system.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 04ae51c,
-//! `crates/larp-gpu/src/resource/idle.rs`, there from @Rohan03x's #4251;
-//! 2026-12-22. Off unless asked for, as in vodka: a texture shaders only reach
-//! through the descriptor heap is not seen in use here. Its counts are said
-//! here (vodka says them with the memory line, `crate::cardmem`).
+//! Off unless asked for: a texture shaders only reach through the descriptor heap is not
+//! seen in use here. Its counts are said here.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -231,8 +228,8 @@ mod tests {
         assert!(!eligible(true, 0, Some(0)));
     }
 
-    /// vodka's `only_noted_idle_copies_lower_and_next_use_raises_once`, on
-    /// what a texture notes alone.
+    /// `only_noted_idle_copies_lower_and_next_use_raises_once`, on what a texture notes
+    /// alone.
     #[test]
     fn only_noted_idle_copies_lower_and_the_next_use_raises_once() {
         let idle = Idle::of(true, 0, None);

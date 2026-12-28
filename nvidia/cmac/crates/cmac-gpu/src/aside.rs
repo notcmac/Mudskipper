@@ -17,11 +17,9 @@
 //! ([`crate::thread_hooks`]), or, where the title has them all, on the last
 //! core. Nothing is bound on a processor with fewer than eight threads.
 //!
-//! The idea from Yotikz (Kosko4578/yotikz, GPL-3.0-or-later, `2759c07`),
-//! `crates/yotikz-gpu/src/driverthreads.rs`; the code is ours. Its priority is
-//! left alone (they are at the lowest already), the processors left over beside
-//! the title's are ours. Its quieting of Streamline's flip tracker is here as a
-//! trial by turns alone (`quiettracker` in `crate::turns`), as in Yotikz.
+//! Its priority is left alone (they are at the lowest already), the processors left over
+//! beside the title's are ours. Its quieting of Streamline's flip tracker is here as a
+//! trial by turns alone (`quiettracker` in `crate::turns`).
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -31,7 +29,7 @@ const SWITCH: &str = "CMAC_DRIVER_THREADS_ASIDE";
 /// The name D3D12 gives its threads.
 const NAME: &str = "D3D Background Thread";
 /// Streamline's thread that times the flips of generated frames: it spins on a hardware thread of
-/// its own, with frame generation off too (an RTX 4060 with Streamline 2.14.16, from Yotikz).
+/// its own, with frame generation off too.
 const TRACKER: &str = "nv.sl.dlss_g.thread.flip-tracker";
 /// Looks at this many seconds' distance for the first two minutes, as the
 /// threads come with the first work; then rarely.

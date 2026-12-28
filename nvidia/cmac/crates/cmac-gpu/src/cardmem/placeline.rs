@@ -7,13 +7,7 @@
 //! what the load was bringing in) stayed in the PC's memory for as long as the
 //! title kept its buffer, read across the bus by every draw.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, its port of
-//! GIMZZY's `placeline` (GIMZZY's LarpCity fork v3.0.0, GPL-3.0-or-later);
-//! 2026-12-10. `CMAC_PLACE_MOVE=1` (or `on`) turns it on. Off by default here
-//! (on in vodka): this tree's copies differ from vodka's (windows with a card
-//! copy, the host RAM floor, the carded copies' hints), the swap could not be
-//! tried in the title, and a copy swapped at the wrong moment shows as stale
-//! geometry.
+//! `CMAC_PLACE_MOVE=1` (or `on`) turns it on.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};

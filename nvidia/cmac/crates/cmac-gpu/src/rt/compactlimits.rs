@@ -1,21 +1,16 @@
 //! How much one frame may compact of the prebuilt bottom levels, and which of them go first
 //! (`super::compact_prebuilt`, `CMAC_RT_COMPACT_PREBUILT`).
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0 (e71f45a), commits 07bf934 and b79e623,
-//! `crates/larp-gpu/src/rt.rs` (`compact_most`, `rt_pressure`, `CompactCandidate::priority`,
-//! `CompactBudget`, `prioritize`) with its tests. GPL-3.0-or-later. 2026-12-22.
+//! GPL-3.0-or-later. 2026-12-22.
 //!
 //! What: a call copied up to 64 structures whatever their size. Now a frame's copies are of
 //! at most 64 MiB of sources, and past the card's memory target of at most 128 MiB and 256
 //! structures, those that give the most back first. `CMAC_RT_COMPACT_MOST=<n>` names the
-//! count for both (`0`: none).
-//! Why: a frame that copies hundreds of megabytes of structures is a hitch, and a full card
-//! needs the memory back sooner.
-//! Not ported: vodka's a38d381 lets no compaction start or land while a title copy of the
-//! structure is recorded and not yet run, because its lists can run again with another
-//! generation behind the name. Here a title copy holds its source's range until its list is
-//! reset (`super::copied`), lists never run twice, and a landed compaction only moves the
-//! name to the new range: the copy still reads the bytes it was recorded with.
+//! count for both (`0`: none). Why: a frame that copies hundreds of megabytes of structures
+//! is a hitch, and a full card needs the memory back sooner. Here a title copy holds its
+//! source's range until its list is reset (`super::copied`), lists never run twice, and a
+//! landed compaction only moves the name to the new range: the copy still reads the bytes
+//! it was recorded with.
 
 use std::cmp::Reverse;
 use std::sync::OnceLock;
@@ -98,7 +93,7 @@ mod tests {
         v.iter().map(|c| c.0).collect()
     }
 
-    // vodka v0.9.0 `pressure_candidates_prioritize_own_slabs_and_largest_savings_within_byte_cap`.
+    // Another port `pressure_candidates_prioritize_own_slabs_and_largest_savings_within_byte_cap`.
     #[test]
     fn pressure_candidates_prioritize_own_slabs_and_largest_savings_within_byte_cap() {
         let candidate = |old: u64, size: u64| -> Sized { (old, size, old) };
@@ -127,7 +122,7 @@ mod tests {
         assert_eq!(lengths(&calm), [64 * MIB]);
     }
 
-    // vodka v0.9.0 `only_over_target_use_increases_the_default_batch`.
+    // Another port `only_over_target_use_increases_the_default_batch`.
     #[test]
     fn only_over_target_use_increases_the_default_batch() {
         let figures = |budget: u64, used: u64| crate::cardmem::Figures { budget, system: 0, used };

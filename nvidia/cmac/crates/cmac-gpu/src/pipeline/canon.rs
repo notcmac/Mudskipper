@@ -7,14 +7,10 @@
 //! argument is sent only where it is another (`crate::draw`'s `Sent`). A stage that reads
 //! anything else keeps the root signature of its own.
 //!
-//! From LARP More Better v0.8.1 (larp-more-better/larp-more-better, 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/pipeline/gfx_canon.rs` and `cs_canon.rs` (`LARP_GFX_UNIFIED_ROOT`,
-//! `LARP_CS_CANON_ROOT`); 2026-12-22.
-//!
 //! Different here:
-//! - More Better's second pair of graphics layouts, and most of its compute one, hold bindings only
-//!   its own translator gives out. Those parts are not here: a stage with promoted bindings, which
-//!   are the nearest this tree has, keeps its own root signature.
+//! - Second pair of graphics layouts, and most of its compute one, hold bindings only its own
+//!   translator gives out. Those parts are not here: a stage with promoted bindings, which are the
+//!   nearest this tree has, keeps its own root signature.
 //! - A stage's immediate samplers stay its own, as this tree's translators number them by stage and
 //!   not by the title's table. So the layout is one, and there is a root signature for each list of
 //!   samplers.
@@ -149,7 +145,6 @@ fn placed(kind: Kind, pixel: bool, words: u32, views: impl Iterator<Item = u8>) 
 
 /// Whether a stage binds nothing but words, our tables and the title's root shader resource views.
 fn plain(stage: &Stage) -> bool {
-    // (Nor a table's list read as constants, a root view of More Better's translator, `crate::lmb081`.)
     stage.flat_tables.is_empty()
         && stage.root_cbvs.is_empty()
         && stage.root_uavs.is_empty()

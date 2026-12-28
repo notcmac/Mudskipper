@@ -110,6 +110,11 @@ pub(in super::super) fn lines() -> Vec<String> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(told).unwrap_or_default()
 }
 
+/// Whether the last session ended with a freeze or a crash, as its output says.
+pub(super) fn ended_badly() -> bool {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.ended == End::Failed)
+}
+
 /// [`lines`] for `r`: its hitches, then the limit, then a bad end.
 fn told(r: &Recap) -> Vec<String> {
     let mut lines = Vec::new();

@@ -97,15 +97,12 @@ pub(crate) const AMD_LDS_TRIM: [(&str, &str, u32, u32, u32); 5] = [
     ("dbdbf36298727135.compute", "_77", 640, 32, 512),
 ];
 
-/// `text` with every [`NOINLINE`] left out (a comment in its place, so the
-/// lines stay where they were), and how many there were. Ported from
-/// Mudskipper's AMD engine (`crates/mudskipper-gpu/build.rs`, `inlined`),
-/// 2026-12-22. LarpCity #6234 keeps the shadow queries' walks as `[noinline]`
-/// functions with `out` arguments, so the DXIL keeps them as calls that pass
-/// pointers. NVIDIA's compiler takes that; AMD's does not ("Unknown pointer
-/// operation encountered during ParseAddress") and the driver removes the
-/// device (0x887A0020) as it makes the pipeline. Without the attribute dxc
-/// inlines them: the same results, a larger program.
+/// `text` with every [`NOINLINE`] left out (a comment in its place, so the lines stay
+/// where they were), and how many there were. Ported from Mudskipper's AMD engine
+/// (`crates/mudskipper-gpu/build.rs`, `inlined`), 2026-12-22. NVIDIA's compiler takes
+/// that; AMD's does not ("Unknown pointer operation encountered during ParseAddress") and
+/// the driver removes the device (0x887A0020) as it makes the pipeline. Without the
+/// attribute dxc inlines them: the same results, a larger program.
 pub(crate) fn inlined(text: &str) -> (String, usize) {
     let n = text.matches(NOINLINE).count();
     if n == 0 {

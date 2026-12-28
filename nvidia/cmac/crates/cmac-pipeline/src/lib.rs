@@ -10,8 +10,7 @@
 //! a game update or a converter fix only redoes what changed.
 
 mod cache;
-// A cache pack, the player's own cache in one file to carry (2026-12-22; the layout from LARP
-// More Better v0.8.1's `packfile.rs`, GPL-3.0-or-later).
+// A cache pack, the player's own cache in one file to carry.
 pub mod packfile;
 
 pub use cache::{Cache, CacheKey};

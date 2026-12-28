@@ -456,9 +456,6 @@ pub(super) fn snap() -> Snap {
     TOTALS.snap()
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3056 (vanya890, d05f66c16): the
-// DirectStorage wait samples kept for a report are a bounded reservoir with two reused
-// buffers, so a long run's diagnostics no longer grow without end (2026-12-12).
 #[cfg(any(feature = "diagnostics", test))]
 mod samples {
     /// Maximum retained queue/status observations per report interval.

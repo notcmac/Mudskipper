@@ -1,28 +1,19 @@
-//! The achievements' card on Home, at the extras' right end above PLAY
-//! (2026-12-22, the owner: (words left out)
-//! 
-//!; (words left out) is LARP More Better's launcher, v0.8.1, GPL-3.0-or-later,
-//! `gui/achievements_view.rs` `paint_home_trophy_pill`), and what it and the
-//! Achievements page (`page_achievements`) are filled from. The look, the
-//! words and the code here are ours.
+//! The look, the words and the code here are ours.
 //!
 //! This file reads and counts; `page_home` draws the card.
 //!
-//! **What there is to read.** The NVIDIA engine keeps what the game reports
-//! of its achievements while it plays, in two files in the title's data
-//! folder: `achievements.txt` (a number and a percentage each, from LarpCity
-//! #3313) and, since 2026-12-22, `achievements-seen.txt`, which also says
-//! whether one was already complete when it was first seen or when it
-//! unlocked. `mudskipper_menu::achievements` reads both, for the game and for
-//! here. The AMD engine keeps nothing.
+//! **What there is to read.** The NVIDIA engine keeps what the game reports of its
+//! achievements while it plays, in two files in the title's data folder:
+//! `achievements.txt` and, since 2026-12-22, `achievements-seen.txt`, which also says
+//! whether one was already complete when it was first seen or when it unlocked.
+//! `mudskipper_menu::achievements` reads both, for the game and for here. The AMD engine
+//! keeps nothing.
 //!
 //! **What the card says.**
 //!
-//! - How many of the game's achievements are complete, their score and their
-//!   share, as "recorded on this PC". The total and the scores are from the
-//!   table in `mudskipper_menu::achievements`, ported from LARP More Better
-//!   (credited there and in CREDITS.md). (Until that table came, the same
-//!   day, the card said two counts alone.)
+//! - How many of the game's achievements are complete, their score and their share, as
+//!   "recorded on this PC". (Until that table came, the same day, the card said two
+//!   counts alone.)
 //! - It is not an account of everything the player has earned: what was
 //!   earned on the AMD engine or on another PC is not in it unless the game
 //!   reports it again. So the card's words say whose record it is.

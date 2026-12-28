@@ -1,15 +1,7 @@
 //! The title's graphics heap written straight into the card's memory, on by
 //! itself: the switches, and the small writes gathered before they go over.
 //!
-//! From LARP More Better (GPL-3.0-or-later), v0.8.1, `82a3657`,
-//! `crates/larp-gpu/src/heapfeed.rs` (`LARP_REBAR_FED_HEAP`,
-//! `LARP_HEAPFEED_COALESCE`, `LARP_HEAPFEED_SHARD_INFLIGHT`,
-//! `LARP_HEAPFEED_FAST`), built on vodka v0.9.0's writes in place ([`super`]),
-//! 2026-12-22.
-//!
 //! Ours:
-//! - A range that a list on the card reads goes up as the queued copy
-//!   ([`super::names`]); More Better writes over it.
 //! - Small writes wait with their stripe, under its lock, and not with their
 //!   thread: which of two writes of the same bytes is the newer one is then the
 //!   lock's business, with no table of who owns which page. They are on the
@@ -17,8 +9,7 @@
 
 use std::sync::OnceLock;
 
-/// `CMAC_REBAR_FED_HEAP` (on; `0` or another off word: the heap is fed as
-/// vodka's `CMAC_HEAP_DIRECT` says, by itself through the copy queue).
+/// `CMAC_REBAR_FED_HEAP`.
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_REBAR_FED_HEAP"))

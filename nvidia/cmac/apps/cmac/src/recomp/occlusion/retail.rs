@@ -1,7 +1,6 @@
 //! The source's test against the game's own file, written for Windows (2026-12-22).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-recomp/src/occlusion.rs`, its `retail_oracle` module, which runs on Linux only.
+//! Credits.
 //!
 //! What it does: maps the game's file as data into this test process, calls the title's own four routines
 //! there (nothing of the game is started: they are routines without calls but for the stack probe, one

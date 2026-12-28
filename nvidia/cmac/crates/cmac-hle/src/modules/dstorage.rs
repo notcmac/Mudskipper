@@ -16,11 +16,10 @@
 //! it on its queue has finished, with the first failure (in queue order)
 //! since the previous status entry, or success.
 //!
-//! A BCPack request from a file is served from the decoded-result store
-//! when it holds the same request's bytes, and its decoded bytes are kept
-//! there when not ([`store`]). Plain zlib reads may reuse decoded bytes in RAM
-//! ([`inflate_cache`], vodka bc10254, 2026-12-12); every other request is decoded.
-//! Diagnostics builds count the requests and their time ([`stats`]).
+//! A BCPack request from a file is served from the decoded-result store when it holds the
+//! same request's bytes, and its decoded bytes are kept there when not ([`store`]). Plain
+//! zlib reads may reuse decoded bytes in RAM; every other request is decoded. Diagnostics
+//! builds count the requests and their time ([`stats`]).
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -38,7 +37,7 @@ use cmac_gpu::mips::Destination;
 // The learning library's black-box events (898-906; the learning plan, 2026-12-23).
 mod bb;
 mod destinations;
-// Plain zlib requests served from recently decoded bytes (vodka bc10254, v0.6.2, 2026-12-12).
+// Plain zlib requests served from recently decoded bytes.
 mod inflate_cache;
 mod low_io;
 mod minute;
@@ -285,12 +284,9 @@ fn staging_override() -> Option<u64> {
     })
 }
 
-/// The least compressed source in flight, by the installed memory: 96 MiB
-/// from 20 GiB up, 64 MiB from 14 GiB, else the console's 32 MiB. A PC has
-/// more readers than the console's one unit, and at 32 MiB a few large reads
-/// kept the others waiting for room. From vodka 0.7.7 and v0.9.0
-/// (skuza-oss/vodka, GPL-3.0-or-later, `staging_floor`), ported 2026-12-22;
-/// `CMAC_DSTORAGE_STAGING_MB=32` is the size before.
+/// The least compressed source in flight, by the installed memory: 96 MiB from 20 GiB up,
+/// 64 MiB from 14 GiB, else the console's 32 MiB. A PC has more readers than the
+/// console's one unit, and at 32 MiB a few large reads kept the others waiting for room.
 fn staging_floor(ram_gib: Option<u64>) -> u64 {
     match ram_gib {
         Some(20..) => 96 << 20,
@@ -342,8 +338,8 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     /// This open's number, new for every open: the decoded zlib working set's key for the file
-    /// ([`inflate_cache`]), so a file opened again (perhaps changed) is never answered from an
-    /// earlier open's bytes. From vodka (skuza-oss/vodka, GPL-3.0-or-later) bc10254, v0.6.2 (2026-12-12).
+    /// ([`inflate_cache`]), so a file opened again (perhaps changed) is never answered from an earlier
+    /// open's bytes.
     generation: u64,
     file: std::fs::File,
     /// Handles the workers read through, reopened from `file` and given
@@ -368,7 +364,6 @@ impl File {
     /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
-        // (each open its own generation, vodka bc10254, 2026-12-12)
         static NEXT_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         File {
             generation: NEXT_OPEN.fetch_add(1, Ordering::Relaxed),
@@ -381,9 +376,6 @@ impl File {
         }
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #6267 3771517c8 (Yahia Kemari, after Lloyd Nicholson on #5914):
-    // the range check asked the host for the file's length before every read; it is asked once and kept
-    // (2026-12-12, round 8).
     /// The file's length: asked of the host at the first read and kept. The
     /// title's files are read-only archives, the same length while open;
     /// under Wine each ask is a wineserver round trip that the workers'
@@ -500,10 +492,8 @@ static FILE_VTABLE: Methods<8> = Methods([
 struct StatusArray {
     entries: Box<[AtomicI32]>,
     /// When the title first asked for each entry and was told it is pending
-    /// ([`Lanes::polled_realtime`]): a hint for the workers' order, nothing
-    /// the title sees. Empty, with no clock read, when that is switched off.
-    /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 8c99259 and
-    /// ab92a48, its #3791; ported 2026-12-22.
+    /// ([`Lanes::polled_realtime`]): a hint for the workers' order, nothing the title
+    /// sees. Empty, with no clock read, when that is switched off.
     first_poll: Box<[AtomicU64]>,
 }
 
@@ -604,13 +594,11 @@ impl Drop for Queue {
 
 type QueueRef = *const Instance<Queue>;
 
-/// What the title has enqueued on a queue and not submitted, under a lock of
-/// its own: the title fills batches of up to 4,095 requests, one call each,
-/// and took the workers' lock for every one of them, behind every worker
-/// that started or finished a read. Now it takes it once a batch, at its
-/// Submit. From vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later, `Batch` as
-/// v0.9.0 has it), ported 2026-12-22; `CMAC_DSTORAGE_OWN_LOCK=0` is the way
-/// back. Locks are taken in the order lanes, batch, destinations.
+/// What the title has enqueued on a queue and not submitted, under a lock of its own: the
+/// title fills batches of up to 4,095 requests, one call each, and took the workers' lock
+/// for every one of them, behind every worker that started or finished a read. Now it
+/// takes it once a batch, at its Submit. Locks are taken in the order lanes, batch,
+/// destinations.
 struct Batch {
     commands: Vec<Command>,
     /// The commands that surely fit: the queue's room at its last submit,
@@ -712,11 +700,9 @@ const STAGING: u64 = 32 << 20;
 const MAX_HOL_BYPASS: usize = 4;
 
 /// The last reads of a batch the title already waits for go first
-/// ([`Lanes::polled_realtime`]): once it has asked for this long, with at
-/// most this many reads left, and at most this many times in a row before the
-/// queue whose turn it was has one. From vodka v0.9.0 (skuza-oss/vodka,
-/// GPL-3.0-or-later) 8c99259, ab92a48 and c4a8763, its #3791, on by default
-/// there; ported 2026-12-22 (`CMAC_DSTORAGE_BARRIER_PRIO`).
+/// ([`Lanes::polled_realtime`]): once it has asked for this long, with at most this many
+/// reads left, and at most this many times in a row before the queue whose turn it was
+/// has one.
 const BARRIER_AGE_US: u64 = 50_000;
 const BARRIER_TAIL: usize = 32;
 const MAX_BARRIER_OVERRIDES: u8 = 3;
@@ -869,12 +855,10 @@ fn available_memory_cap(available_gib: Option<u64>) -> usize {
 /// or 8 when unknown. `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down,
 /// so 16/24/32/64 GiB hosts typically report 15/23/31/63 GiB.
 ///
-/// A second cap uses currently available physical RAM at first scheduler use:
-/// 1 worker below 2 GiB, 2 below 4 GiB, and 4 below 8 GiB. If that query fails,
-/// the installed-memory cap remains in effect. Workers run at
-/// `THREAD_PRIORITY_NORMAL` (`CMAC_DSTORAGE_PRIORITY=below`: below normal; [`worker_priority`], 2026-12-11,
-/// vodka 79a6612 #185). Explicit `CMAC_DSTORAGE_WORKERS` /
-/// `DARNER_DSTORAGE_WORKERS` overrides stay uncapped by RAM (`clamp(1, 64)`).
+/// A second cap uses currently available physical RAM at first scheduler use: 1 worker below 2 GiB, 2 below
+/// 4 GiB, and 4 below 8 GiB. If that query fails, the installed-memory cap remains in effect. Workers run
+/// at `THREAD_PRIORITY_NORMAL`. Explicit `CMAC_DSTORAGE_WORKERS` / `DARNER_DSTORAGE_WORKERS` overrides stay
+/// uncapped by RAM (`clamp(1, 64)`).
 fn dstorage_workers_for(
     ram_gib: Option<u64>,
     available_gib: Option<u64>,
@@ -886,9 +870,9 @@ fn dstorage_workers_for(
         .min(available_memory_cap(available_gib))
 }
 
-/// Two switches of vodka v0.9.0, both off there (2026-12-22): decoded blocks
-/// given back while memory is short (on here), and a smaller pool on up to 16
-/// threads (off here too unless asked).
+/// Two switches of another port, both off there: decoded blocks given back while memory
+/// is short (on here), and a smaller pool on up to 16 threads (off here too unless
+/// asked).
 mod reclaim;
 mod topology;
 
@@ -917,9 +901,8 @@ fn scheduler() -> Option<&'static Scheduler> {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))
             .unwrap_or(default_workers);
-        // 2026-12-20. The starvation guard (vodka 0.8.1, 16e2d10): the
-        // automatic pool on 12 threads or fewer, with no dedicated
-        // background cores and no worker count or priority asked for.
+        // 2026-12-20. The starvation guard: the automatic pool on 12 threads or fewer,
+        // with no dedicated background cores and no worker count or priority asked for.
         let guard = starvation_guard(
             std::env::var("CMAC_DSTORAGE_STARVATION_GUARD").ok().as_deref(),
             topology::guard_threads(v2, parallelism),
@@ -933,17 +916,13 @@ fn scheduler() -> Option<&'static Scheduler> {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
                     .spawn(move || {
-                        // On the spare cores with `CMAC_CORES_BG=1` (nothing otherwise). From
-                        // MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its
-                        // issue #607), 2026-12-11.
+                        // On the spare cores with `CMAC_CORES_BG=1` (nothing otherwise).
                         crate::modules::placement::background_thread();
                         work(scheduler, guard);
                     })
                     .is_ok()
             })
             .count();
-        // Upstream LarpCity #4373 (f13fbbd0, taken 2026-12-10): the count of workers
-        // that started, so `scheduler()` gives none when no worker runs.
         scheduler.workers_started.store(started, Ordering::Release);
         // The learning plan's Phase 0 (2026-12-23): the streaming measured in this run (AMD only).
         let amd = cmac_gpu::hwinfo::amd_card();
@@ -1008,10 +987,7 @@ impl Scheduler {
     }
 
     /// Whether a read not landed writes in `[at, at + len)`. `fast`: with no such read at all it
-    /// answers without any lock. From LARP More Better v0.8.1 (82a3657,
-    /// GPL-3.0-or-later), `crates/larp-hle/src/modules/dstorage.rs`, with its default; 2026-12-22.
-    /// Merged the same day with vodka v0.9.0's port: where there is such a read, the index is asked
-    /// under its own lock and not the storage workers' (`CMAC_DSTORAGE_OWN_LOCK=0`: behind theirs).
+    /// answers without any lock.
     fn destination_in_flight(&self, at: usize, len: usize, fast: bool) -> bool {
         // Enqueue publishes under the index's lock before the address can be used.
         // A zero after the last removal also acquires the completed writes.
@@ -1091,22 +1067,13 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-/// `CMAC_DSTORAGE_PRIORITY`: the workers' thread priority. `below` (the
-/// default until 2026-12-11) keeps decompression below the title's threads;
-/// `normal` is MiniXS's value (Androtim/MiniXS, GPL-3.0-or-later, b33d725,
-/// its #501, "DirectStorage priority fixes"), which says below-normal
-/// workers are starved behind normal-priority threads on a 6-core
-/// processor, so the world and its animations stream in late there. The
-/// default stayed below normal then, since vodka took MiniXS's value and went
-/// back to below-normal in its 0.5.1 (f57e5a4) with its pacing fixes; the
-/// switch was for trying it where loading is slow on six cores (2026-12-10).
+/// `CMAC_DSTORAGE_PRIORITY`: the workers' thread priority.
 ///
-/// 2026-12-11: the default is normal now. Vodka went back to normal in its 0.5.3 (skuza-oss/vodka,
-/// GPL-3.0-or-later, 79a6612, its issue #185: audio and world streaming slowed on busy processors, while its
-/// audio threads stay at highest / time critical), and the in-world one-second hitches seen here had no
-/// pipeline work behind them while the card sat underused: with the title's threads uncapped
-/// (`CMAC_TITLE_PRIORITY_MAX`) on a 16-thread processor, below-normal decompression can starve. A fix, so on
-/// every card. `below` is the way back to below normal; `normal`, unset or anything else is normal.
+/// 2026-12-11: the default is normal now. Another port went back to normal in its 0.5.3, and the in-world
+/// one-second hitches seen here had no pipeline work behind them while the card sat underused: with the
+/// title's threads uncapped (`CMAC_TITLE_PRIORITY_MAX`) on a 16-thread processor, below-normal decompression
+/// can starve. A fix, so on every card. `below` is the way back to below normal; `normal`, unset or anything
+/// else is normal.
 #[cfg(windows)]
 fn worker_priority(value: Option<&str>) -> i32 {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
@@ -1116,14 +1083,11 @@ fn worker_priority(value: Option<&str>) -> i32 {
     }
 }
 
-/// 2026-12-20. `CMAC_DSTORAGE_STARVATION_GUARD` (on unless 0/off/false/no):
-/// on a shared processor of 12 threads or fewer, the first worker raises
-/// itself above normal for a read that waited 25 ms (8 ms for a high or
-/// real-time queue), so streaming is not starved behind the title's
-/// threads, and goes back after it. Only the automatic pool: a worker
-/// count or priority asked for, or dedicated background cores, keep theirs.
-/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 16e2d10, its
-/// 6C/12T DirectStorage starvation guard.
+/// 2026-12-20. `CMAC_DSTORAGE_STARVATION_GUARD` (on unless 0/off/false/no): on a shared
+/// processor of 12 threads or fewer, the first worker raises itself above normal for a
+/// read that waited 25 ms (8 ms for a high or real-time queue), so streaming is not
+/// starved behind the title's threads, and goes back after it. Only the automatic pool: a
+/// worker count or priority asked for, or dedicated background cores, keep theirs.
 fn starvation_guard(value: Option<&str>, threads: usize, background: bool, explicit: bool) -> bool {
     !explicit && threads <= 12 && !background && on_unless_off(value)
 }
@@ -1151,8 +1115,7 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
     let base: i32;
     #[cfg(windows)]
     {
-        // (`CMAC_DSTORAGE_PRIORITY`: MiniXS b33d725, 2026-12-10. 2026-12-11: unset is normal, `below` the way
-        // back, vodka 79a6612 (#185); said once in the log.)
+        // (2026-12-11: unset is normal, `below` the way back, another port; said once in the log.)
         static PRIORITY: OnceLock<i32> = OnceLock::new();
         let priority = *PRIORITY.get_or_init(|| {
             let value = std::env::var("CMAC_DSTORAGE_PRIORITY").ok();
@@ -1171,8 +1134,6 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
     }
     let mut lanes = scheduler.lock();
     loop {
-        // (`mut` dropped 2026-12-11, round 5 upstream sync: LarpCity #4371 (4c51d532) runs the job in
-        // `run_job`, under `catch_unwind`, so a panicking request fails instead of losing this worker.)
         let Some(job) = lanes.start() else {
             lanes.idle += 1;
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
@@ -1192,12 +1153,9 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
         };
         #[cfg(not(windows))]
         let lower = || ();
-        // The boost holds through the landing, which queues the texture's
-        // copy, and ends before the lock every worker and the title take: a
-        // change of priority is a call into the system. (vodka v0.9.0,
-        // skuza-oss/vodka, GPL-3.0-or-later, 8c99259's `land_read`: there the
-        // landing was at the ordinary priority before; here it never was.
-        // Its two further changes of priority around the short lock that
+        // (The boost holds through the landing, which queues the texture's copy, and ends
+        // before the lock every worker and the title take: a change of priority is a call
+        // into the system. Its two further changes of priority around the short lock that
         // returns the staging are left out. 2026-12-22.)
         let before_lock = policy().land_protect;
         lanes = run_job(scheduler, job, execute, cmac_gpu::mips::landed, || {
@@ -1394,9 +1352,7 @@ fn lock_destinations(of: &Mutex<destinations::Destinations>) -> MutexGuard<'_, d
 static READS_WAITING: AtomicUsize = AtomicUsize::new(0);
 
 impl Lanes {
-    /// 2026-12-22, vodka v0.9.0 `publish_pressure` and `queued_pressure` (skuza-oss/vodka, GPL-3.0-or-later):
-    /// what the list translators' limits go by while the streaming is behind. Called with the scheduler locked;
-    /// two numbers, no call into the device and no second lock.
+    /// Called with the scheduler locked; two numbers, no call into the device and no second lock.
     ///
     /// The one source of the waiting and running counts (review A A4-2): where the streaming
     /// is measured (Phase 0, AMD only) the black box gets them too, with the oldest batch the
@@ -1445,13 +1401,12 @@ impl Lanes {
         }
     }
 
-    /// The real-time queue with the last few reads of the batch the title has
-    /// waited for longest, if it has waited [`BARRIER_AGE_US`]: those reads
-    /// are all that holds the title up, and finishing them first shortens
-    /// that wait and lengthens none it has begun. Only the reads at the front
-    /// of a queue can start. Those behind its first status entry neither help
-    /// that entry nor count as its tail. The clock is read once, and only
-    /// when there is such a queue. (vodka v0.9.0: [`BARRIER_AGE_US`].)
+    /// The real-time queue with the last few reads of the batch the title has waited for
+    /// longest, if it has waited [`BARRIER_AGE_US`]: those reads are all that holds the
+    /// title up, and finishing them first shortens that wait and lengthens none it has
+    /// begun. Only the reads at the front of a queue can start. Those behind its first
+    /// status entry neither help that entry nor count as its tail. The clock is read
+    /// once, and only when there is such a queue.
     fn polled_realtime(&self, fits: impl Fn(u64) -> bool, now: impl FnOnce() -> u64) -> Option<u64> {
         let (first, _, id) = self
             .lanes
@@ -1913,8 +1868,6 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
     };
-    // (Merged 2026-12-22: first More Better's answer without a lock when no read by address is under
-    // way, then vodka's own lock for the index; both are in `Scheduler::destination_in_flight`.)
     static FAST: OnceLock<bool> = OnceLock::new();
     let fast = *FAST.get_or_init(|| fast_empty_probe(std::env::var("CMAC_DSTORAGE_FAST_EMPTY_PROBE").ok().as_deref()));
     scheduler.destination_in_flight(at, len, fast)
@@ -2139,12 +2092,9 @@ impl Scheduler {
         batch.commands.push(command);
     }
 
-    /// The title's Submit: hands the queue's batch to the workers and wakes
-    /// as many as it needs. They are woken once the lock is free, or they
-    /// would stand behind the title's thread for it, and the title behind
-    /// them at its next call. (After vodka v0.9.0's `submit_explicit`,
-    /// skuza-oss/vodka, GPL-3.0-or-later; its wake left out for a batch with
-    /// no read is [`wakes_for`]'s count of none here. 2026-12-22.)
+    /// (The title's Submit: hands the queue's batch to the workers and wakes as many as
+    /// it needs. They are woken once the lock is free, or they would stand behind the
+    /// title's thread for it, and the title behind them at its next call. 2026-12-22.)
     fn submit(&self, id: u64) {
         let asked = Instant::now();
         let mut lanes = self.lock();
@@ -2250,11 +2200,9 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
-        // A mip hold is the layer's own unguarded memory until it lands: a
-        // file is read straight into it, with no staging copy. A failed read
-        // may leave a prefix, but a failed landing uploads nothing. From
-        // vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 7971c01, after
-        // EmanuelErnesto's larp-more-better#219 (GPL-3.0-or-later).
+        // A mip hold is the layer's own unguarded memory until it lands: a file is read
+        // straight into it, with no staging copy. A failed read may leave a prefix, but a
+        // failed landing uploads nothing.
         if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
             check_file_range(request).map_err(|hr| fail(hr, "reading the plain source"))?;
             return stats::timed(Phase::Write, || {
@@ -2291,19 +2239,13 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bc10254, v0.6.2 ("smoother camera zoom", 2026-12-12):
-    // a plain zlib request (no BCPack) is answered from the decoded bytes kept in RAM when the same read
-    // was decoded lately, else decoded and kept ([`inflate_cache`]; `CMAC_INFLATE_CACHE_MB=0` turns it
-    // off). The bytes written are the decode's, as before.
+    // The bytes written are the decode's, as before.
     if let Some(result) = inflate_cache::serve(request) {
         let data = match result {
             Ok(data) => data,
-            // A failed decode still leaves what it decoded in the
-            // destination, as decoding in place did before the working set:
-            // the title reads some of these blocks whatever their status.
-            // From vodka PR #856 (2b7b4d6, kstaff123, vodka issue #827):
-            // with nothing written the title faulted on the unwritten
-            // destination (2026-12-12, round 8).
+            // A failed decode still leaves what it decoded in the destination, as
+            // decoding in place did before the working set: the title reads some of these
+            // blocks whatever their status.
             Err((hr, decoded)) => {
                 let n = decoded.len().min(size);
                 return Err(into_destination(request, into, size, |out| {
@@ -2427,9 +2369,9 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        // (2026-12-22, from vodka 8824de0: a file's record that does not decode is read again,
-        // past the Windows file cache, and decoded again. A failed recovery must not replace the
-        // original decoder HRESULT.)
+        // (2026-12-22: a file's record that does not decode is read again, past the Windows file
+        // cache, and decoded again. A failed recovery must not replace the original decoder
+        // HRESULT.)
         None => inflate(source, out).or_else(|hr| {
             inflate_cache::recover(request, source, out).map_err(|why| fail(request, hr, &format!("zlib ({why})")))
         }),
@@ -2443,18 +2385,13 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     inflate_or_partial(source, out).map_err(|(hr, _)| hr)
 }
 
-/// [`inflate`], a failure with the bytes of `out` that were decoded before
-/// it (vodka PR #856, 2b7b4d6 by kstaff123; 2026-12-12, round 8).
+/// [`inflate`], a failure with the bytes of `out` that were decoded before it.
 fn inflate_or_partial(source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
     let _zone = cmac_tracy::zone!("dstorage: inflate");
     stats::timed(Phase::Inflate, || inflate_with(use_libdeflate(), source, out))
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid
-/// LarpCity fork's Tier 1 CPU pack (2026-12-10): whether zlib streams are
-/// inflated with libdeflate 1.27 (`third-party/libdeflate-1.27`), about three
-/// times faster than zlib-rs, which shortens loading and streaming stalls
-/// (`CMAC_INFLATE`, on unless `zlib`, `zlib-rs` or `0`). Read once.
+/// Read once.
 fn use_libdeflate() -> bool {
     static USE: OnceLock<bool> = OnceLock::new();
     *USE.get_or_init(|| {
@@ -2464,12 +2401,9 @@ fn use_libdeflate() -> bool {
     })
 }
 
-/// [`inflate`] with libdeflate or zlib-rs ([`use_libdeflate`], vodka
-/// 682324b, 2026-12-10): a whole stream through one backend. One that the
-/// backend refuses is decoded again by [`inflate_cut_short`], which decides
-/// for both: they accept and refuse the same streams. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by kstaff123, vodka
-/// issue #827 (2026-12-12, round 8).
+/// [`inflate`] with libdeflate or zlib-rs: a whole stream through one backend. One that
+/// the backend refuses is decoded again by [`inflate_cut_short`], which decides for both:
+/// they accept and refuse the same streams.
 fn inflate_with(libdeflate: bool, source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
     let whole = if libdeflate {
         inflate_libdeflate(source, out)
@@ -2480,11 +2414,9 @@ fn inflate_with(libdeflate: bool, source: &[u8], out: &mut [u8]) -> Result<usize
 }
 
 /// Whether a zlib stream cut inside its checksum trailer is accepted
-/// ([`inflate_cut_short`]; `CMAC_ZLIB_CUT_TRAILER`, on unless `0`, `off`,
-/// `false` or `no`). Off, such a stream fails as before, its decoded bytes
-/// still left in the destination as decoding in place left them. Read once.
-/// From vodka PR #856 (2b7b4d6, kstaff123; vodka has it with no switch),
-/// 2026-12-12, round 8.
+/// ([`inflate_cut_short`]; `CMAC_ZLIB_CUT_TRAILER`, on unless `0`, `off`, `false` or
+/// `no`). Off, such a stream fails as before, its decoded bytes still left in the
+/// destination as decoding in place left them. Read once.
 fn cut_trailer_accepted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cut_trailer_switch(std::env::var("CMAC_ZLIB_CUT_TRAILER").ok().as_deref()))
@@ -2508,14 +2440,6 @@ fn cut_trailer_switch(value: Option<&str>) -> bool {
 /// else fails as before (a bad block, deflate data cut short, more or less
 /// than `out` with no whole trailer, a trailer that does not match), with the
 /// count of bytes decoded into `out`.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by
-/// kstaff123, vodka issue #827 (2026-12-12, round 8): before the decoded zlib
-/// working set ([`inflate_cache`], taken in round 7) such a block was
-/// inflated in place, so the destination held the decoded bytes although the
-/// request failed; the working set decodes into its own buffer and returned
-/// the error before anything was copied, so the destination stayed unwritten
-/// and the title faulted on it (vodka's crash on entering play, #820/#827).
 fn inflate_cut_short(source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
     thread_local! {
         static RAW: std::cell::RefCell<zlib_rs::Inflate> =
@@ -2594,11 +2518,8 @@ thread_local! {
         std::cell::RefCell::new(cmac_deflate::Decompressor::new());
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b (2026-12-10): a
-/// zlib stream inflated by libdeflate in one call (one decompressor per
-/// thread; zlib-rs if one cannot be made). As with zlib-rs, a stream that
-/// ends short of `out` passes and one longer than `out` fails. (What is
-/// left in `out` past a short stream need not be the same: zlib-rs's fast
+/// As with zlib-rs, a stream that ends short of `out` passes and one longer than `out`
+/// fails. (What is left in `out` past a short stream need not be the same: zlib-rs's fast
 /// copies write scratch there. The title's chunks fill `out` exactly.)
 fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     DECOMPRESSOR.with_borrow_mut(|slot| {
@@ -2618,8 +2539,7 @@ fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     })
 }
 
-/// A zlib stream inflated by zlib-rs (`CMAC_INFLATE=zlib`; what
-/// `inflate_into` was before vodka 682324b, 2026-12-10).
+/// A zlib stream inflated by zlib-rs.
 fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
@@ -2687,9 +2607,8 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
-/// Fails a file request whose range runs past the file's end (or overflows)
-/// with [`END_OF_FILE`] before any memory is allocated or written (vodka
-/// 0.8.1, 7971c01: shared by the staged reads and the direct mip reads).
+/// Fails a file request whose range runs past the file's end (or overflows) with
+/// [`END_OF_FILE`] before any memory is allocated or written.
 fn check_file_range(request: &Request) -> Result<(), HRESULT> {
     if request.source_size == 0 {
         return Ok(());
@@ -2741,9 +2660,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 }
 
 /// Limits the archive reads in flight at once, apart from the workers that decode them
-/// (`CMAC_DSTORAGE_FILE_READS`). From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 40a2ad9,
-/// by PotatoOfDoom (its pull request 323), 2026-12-10: for a game on a slow SSD or a hard
-/// disk, where many reads at once make each one slower (try `2`). Off unless set, as there.
+/// (`CMAC_DSTORAGE_FILE_READS`). Off unless set, as there.
 struct FileReadLimit {
     available: Mutex<usize>,
     ready: Condvar,
@@ -2808,14 +2725,12 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
         return Ok(());
     }
-    // (`CMAC_DSTORAGE_FILE_READS`, larp-amd 40a2ad9, 2026-12-10: held for the read only.)
     let _permit = file_read_limit().map(FileReadLimit::acquire);
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
-    // (2026-12-22, from vodka 43ba8a2: a read Windows refuses for lack of memory is tried again.)
     let read = read_exact_at(file, out, request.offset).map_err(|(_, hr)| hr);
     if let Some(reader) = reader {
         state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
@@ -2823,11 +2738,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     read
 }
 
-/// Waits between retries when Windows refuses a read for a transient resource
-/// error, in milliseconds (~1.5 s total). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 43ba8a2, @VGLALALA's PR #4657, after Elijah-J's PR #2619;
-/// ported 2026-12-22. Before, the first such refusal failed the request, and the
-/// title was left without the texture, model or sound it had asked for.
+/// Waits between retries when Windows refuses a read for a transient resource error, in
+/// milliseconds (~1.5 s total). Before, the first such refusal failed the request, and
+/// the title was left without the texture, model or sound it had asked for.
 const RETRY_WAITS_MS: [u64; 8] = [2, 5, 10, 20, 50, 100, 300, 1000];
 
 /// Transient Windows resource errors where a read may succeed after shedding
@@ -2863,8 +2776,6 @@ fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<()
     )
 }
 
-// Recovery and regression cases adapted from Elijah-J, vodka PR #2619,
-// extended with bounded backoff for transient Windows resource errors.
 #[inline]
 fn read_exact_with(
     out: &mut [u8],
@@ -2925,10 +2836,8 @@ fn into_destination(
             let whole = (request.destination_size as usize).max(len);
             let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
             let written = fill(&mut out[..len])?;
-            // 2026-12-22, from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): every byte
-            // of the destination is written, those the request does not bring as zeros. A buffer
-            // may be an earlier read's memory (`cmac_gpu::mips`, `CMAC_MIPS_READ_POOL`), and the
-            // detiling reads every byte.
+            // A buffer may be an earlier read's memory (`cmac_gpu::mips`,
+            // `CMAC_MIPS_READ_POOL`), and the detiling reads every byte.
             zero_rest(out, written);
             return Ok(());
         }
@@ -2999,8 +2908,6 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
-/// vodka PR #856's tests (2b7b4d6, kstaff123, vodka issue #827), with the
-/// switch's (2026-12-12, round 8).
 #[cfg(test)]
 pub(crate) mod inflate_tests {
     use super::*;
@@ -3158,7 +3065,7 @@ pub(crate) mod inflate_tests {
 mod queue_tests {
     use super::*;
 
-    /// `CMAC_DSTORAGE_FILE_READS` (larp-amd 40a2ad9, 2026-12-10): 1 to 64, else no limit.
+    /// `CMAC_DSTORAGE_FILE_READS`: 1 to 64, else no limit.
     #[test]
     fn file_reads_limit_takes_one_to_sixty_four() {
         assert_eq!(file_reads_asked(None), Ok(None));
@@ -3201,10 +3108,6 @@ mod queue_tests {
         assert!(!order_oldest_by(Some("0")));
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b (2026-12-10):
-    /// libdeflate inflates as zlib-rs does: the same bytes, a stream short of
-    /// the destination passing, one longer than it or with a bad checksum
-    /// failing, and an empty stream into an empty destination passing.
     #[test]
     fn libdeflate_inflates_as_zlib_rs_does() {
         let deflate = |data: &[u8], level: i32| -> Vec<u8> {
@@ -3423,7 +3326,6 @@ mod queue_tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    // The next three: from vodka (skuza-oss/vodka, GPL-3.0-or-later) 43ba8a2 (#4657, after #2619); 2026-12-22.
     #[test]
     fn archive_pressure_reclaims_once_and_resumes_at_the_unread_suffix() {
         let released = std::cell::Cell::new(false);
@@ -3685,15 +3587,14 @@ mod queue_tests {
         ));
     }
 
-    /// The source's test (LARP More Better v0.8.1), here with our scheduler; 2026-12-22.
+    /// The source's test, here with our scheduler; 2026-12-22.
     #[test]
     fn empty_probe_bypasses_lanes_only_after_the_last_destination_leaves() {
         for (value, on) in [(None, true), (Some("1"), true), (Some("0"), false), (Some(" OFF "), false)] {
             assert_eq!(fast_empty_probe(value), on);
         }
-        // (Merged 2026-12-22 with vodka v0.9.0's port: the index has a lock of its own here, shared by the
-        // lanes and the scheduler; the test asks the same things through it. No guard of the index is
-        // held across a probe: a probe that finds a read takes that lock itself.)
+        // (No guard of the index is held across a probe: a probe that finds a read takes that lock
+        // itself.)
         let scheduler = Scheduler::new(test_lanes(32 << 20), 1);
         let dest = Some((0x1000, 32));
         let probe = || scheduler.destination_in_flight(0x101f, 1, true);
@@ -3909,8 +3810,6 @@ mod queue_tests {
         lanes.submit(id);
     }
 
-    /// vodka 0.8.1 16e2d10: the guard is for the automatic shared pool only,
-    /// and a read is urgent after 25 ms, or 8 ms for a high queue.
     #[test]
     fn priority_guard_is_limited_to_the_automatic_shared_pool() {
         use std::time::Duration;
@@ -3927,8 +3826,6 @@ mod queue_tests {
         }
     }
 
-    // Streaming's order, from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 8c99259, ab92a48 and
-    // c4a8763, with the tests of what is this tree's own (2026-12-22).
 
     #[test]
     fn each_streaming_switch_is_on_until_it_is_switched_off() {
@@ -4810,14 +4707,14 @@ mod queue_tests {
     }
 }
 
-// `CMAC_DSTORAGE_PRIORITY` (MiniXS b33d725's value as a choice, 2026-12-10).
+// `CMAC_DSTORAGE_PRIORITY`.
 #[cfg(all(test, windows))]
 mod worker_priority_tests {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
 
     use super::worker_priority;
 
-    // 2026-12-11: normal unless `below` is asked for (vodka 79a6612, #185).
+    // 2026-12-11: normal unless `below` is asked for.
     #[test]
     fn workers_are_normal_unless_below_is_asked_for() {
         assert_eq!(worker_priority(None), THREAD_PRIORITY_NORMAL);

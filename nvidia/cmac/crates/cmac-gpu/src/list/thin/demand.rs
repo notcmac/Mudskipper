@@ -1,12 +1,8 @@
-//! Rev 9, 2026-12-16. Adapted from vodka v0.7.5 (skuza-oss/vodka,
-//! GPL-3.0-or-later), list/thin.rs take_required, handoff, remaining_work
-//! and the submission drain. The previous trial started long future work
-//! before smaller lists. Here only an actual submission can change FIFO.
-//! No thread handle, priority change from another thread or spin wait.
-//! 2026-12-22: and, with no submission waiting, a much longer recording can go
-//! before the oldest once in two turns ([`pick_early`], vodka v0.9.0's rule,
-//! efb4938, a43e795, 55f4323; the trial above had neither of its bounds). The
-//! priority changes from another thread are in [`super::boost`].
+//! Rev 9, 2026-12-16. The previous trial started long future work before smaller lists.
+//! Here only an actual submission can change FIFO. No thread handle, priority change from
+//! another thread or spin wait. 2026-12-22: and, with no submission waiting, a much
+//! longer recording can go before the oldest once in two turns. The priority changes from
+//! another thread are in [`super::boost`].
 
 use super::{Arc, Recording, early};
 use std::sync::OnceLock;
@@ -109,11 +105,9 @@ pub(super) fn pick(ready: &mut early::Ready, submitting: bool, by_size: bool) ->
     pick_early(ready)
 }
 
-/// `CMAC_THIN_EARLY_LARGE` (on unless `0`; vodka's `LARP_THIN_EARLY_LARGE`;
-/// with `CMAC_REV9`'s `demand` and `CMAC_THIN_LARGEST=1`, as the launcher's
-/// Play has them): [`pick_early`]. Whether it is on. Off with
-/// `CMAC_THIN_SCHEDULER=cmac` ([`super::send::rules`]): the oldest first, as
-/// test build 2 had it in this order.
+/// `CMAC_THIN_EARLY_LARGE`: [`pick_early`]. Whether it is on. Off with
+/// `CMAC_THIN_SCHEDULER=cmac` ([`super::send::rules`]): the oldest first, as test build 2
+/// had it in this order.
 pub(super) fn start_early(by_size: bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let on = enabled()
@@ -126,12 +120,10 @@ pub(super) fn start_early(by_size: bool) -> bool {
     on
 }
 
-/// With no submission waiting: the longest of the first eight recordings that
-/// has at least 1536 words left and twice the oldest one's, so that it is not
-/// what a submission is left waiting for at its end; else the oldest. The
-/// oldest has the turn after each such pick, whoever takes it, and nothing goes
-/// before one that is waited for. From vodka v0.9.0's `ReadyQueue::pick`
-/// (skuza-oss/vodka, GPL-3.0-or-later, efb4938; Anon0ne's #3164). Reads
+/// With no submission waiting: the longest of the first eight recordings that has at
+/// least 1536 words left and twice the oldest one's, so that it is not what a submission
+/// is left waiting for at its end; else the oldest. The oldest has the turn after each
+/// such pick, whoever takes it, and nothing goes before one that is waited for. Reads
 /// counters only: [`super::READY`] is held.
 fn pick_early(ready: &mut early::Ready) -> Option<Arc<Recording>> {
     if ready.demand.early == Early::Front || ready.queue.len() < 2 {
@@ -196,8 +188,8 @@ mod tests {
         r
     }
 
-    // 2026-12-16: adapt vodka's required order tests. A larger future
-    // recording never jumps ahead of an active submission.
+    // 2026-12-16: adapt the required order tests. A larger future recording never jumps
+    // ahead of an active submission.
     #[test]
     fn selection_is_fifo_without_demand_and_stable_among_ties() {
         for (submitting, largest, expected) in [
@@ -279,7 +271,6 @@ mod tests {
         ready
     }
 
-    // From vodka v0.9.0's `early_large_needs_both_the_word_threshold_and_double_the_front`.
     #[test]
     fn a_long_recording_goes_first_only_past_the_threshold_and_twice_the_oldest() {
         for (front, words, first) in [(1, 1535, 0), (768, 1536, 1), (900, 1799, 0), (900, 1800, 1)] {
@@ -289,7 +280,6 @@ mod tests {
         }
     }
 
-    // From vodka v0.9.0's `early_large_scans_eight_breaks_ties_by_age_and_alternates_with_fifo`.
     #[test]
     fn early_picks_look_at_eight_keep_ties_in_order_and_take_turns_with_the_oldest() {
         let mut ready = backlog([100, 100, 100, 2000, 2000, 100, 100, 2500, 8000]);
@@ -301,7 +291,6 @@ mod tests {
         assert!(ready.queue.is_empty());
     }
 
-    // From vodka v0.9.0's `early_large_preserves_fifo_when_disabled_and_never_bypasses_demand`.
     #[test]
     fn early_picks_stay_away_from_submissions_waiters_and_the_switch_off() {
         for (early, by_size, submitting) in

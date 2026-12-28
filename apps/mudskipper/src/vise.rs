@@ -95,8 +95,32 @@ unsafe extern "system" fn key_but_f4(key: i32) -> i16 {
     if key == F4 {
         return 0;
     }
-    // SAFETY: a plain query.
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) }
+    windows_keys().map_or(0, |ask| {
+        // SAFETY: a plain query.
+        unsafe { ask(key) }
+    })
+}
+
+type Keys = unsafe extern "system" fn(i32) -> i16;
+
+/// Windows' own `GetAsyncKeyState`, asked for by name and not through this program's import
+/// (2026-12-28): while the menu is open it keeps its keys (the arrows, Enter, Escape) from the
+/// game by standing in for that import, so the menu heard through it that its own keys are up.
+/// It opened with Insert and then took no key.
+fn windows_keys() -> Option<Keys> {
+    static KEYS: std::sync::OnceLock<Option<Keys>> = std::sync::OnceLock::new();
+    *KEYS.get_or_init(|| {
+        let user = module("user32.dll");
+        if user == 0 {
+            return None;
+        }
+        // SAFETY: a loaded system DLL that stays, a terminated name, and the function's own
+        // signature.
+        unsafe {
+            let found = windows_sys::Win32::System::LibraryLoader::GetProcAddress(user as _, c"GetAsyncKeyState".as_ptr().cast())?;
+            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Keys>(found))
+        }
+    })
 }
 
 /// Where the module named `name` stands, 0 where it is not loaded.
@@ -184,6 +208,20 @@ mod tests {
         // SAFETY: null asks for the executable itself.
         let own = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
         assert_eq!(key_slot(own as usize), None);
+    }
+
+    /// The menu's keys are asked of Windows itself: code inside user32, wherever this
+    /// program's own import has been led to.
+    #[test]
+    fn the_mod_menu_asks_windows_itself_for_its_keys() {
+        let at = windows_keys().expect("Windows has the function") as *const () as usize;
+        let user = module("user32.dll");
+        // SAFETY: the headers of a loaded system DLL.
+        let size = unsafe {
+            let nt = user + (user as *const u8).add(0x3c).cast::<u32>().read_unaligned() as usize;
+            ((nt + 24 + 56) as *const u32).read_unaligned() as usize
+        };
+        assert!((user..user + size).contains(&at), "{at:#x} is not in user32");
     }
 
     /// Another version of VISE's runtime starts too (2026-12-23): the kit at

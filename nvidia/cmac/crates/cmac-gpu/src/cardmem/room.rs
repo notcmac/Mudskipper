@@ -1,20 +1,15 @@
 //! The room the card memory target and the copies leave for frame generation,
 //! Ray Reconstruction, DLSS 5 and Frame Warp, and what a budget of zero means.
 //!
-//! From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/cardmem.rs`: 2d9c4a5 (#3351), 635b010, 5347af8,
-//! efeaa2a (#4993) and 7b6aca2 (#4378, #4381); and LARP More Better v0.8.1
-//! (commit 82a3657, GPL-3.0-or-later), whose 512 MiB for frame generation is
-//! the same reserve as vodka's and is taken once. 2026-12-22.
+//! 2026-12-22.
 //!
 //! Each part is on, with a switch of its own whose `0` gives the answer from
 //! before:
 //! - `CMAC_BUDGET_ZERO_UNKNOWN`: a budget of zero is "not known yet";
 //! - `CMAC_FG_HEADROOM`: the target ([`super::Figures::target`]) leaves
 //!   frame generation's burst room;
-//! - `CMAC_FEATURE_RESERVE` (`vodka` for vodka's own rule on large cards):
-//!   the copies placed on the card leave the running DLSS features their own
-//!   memory ([`Reserve`]);
+//! - `CMAC_FEATURE_RESERVE` (`vodka` for the exact rule on large cards): the copies placed on the card leave the running DLSS
+//!   features their own memory ([`Reserve`]);
 //! - `CMAC_KEPT_FOLLOW`: the kept mip textures go by the target before
 //!   frame generation's room, and by every look of a long frame
 //!   (`crate::mips` `Store::trim`).
@@ -36,16 +31,14 @@ fn asked(cell: &OnceLock<bool>, name: &'static str, what: &'static str) -> bool 
 // ---------------------------------------------------------------------------
 // A budget of zero.
 
-/// `CMAC_BUDGET_ZERO_UNKNOWN` (on). The system can report a budget of zero for a
-/// moment (a display change, a driver that has not answered yet). Taken as a
-/// budget, zero is under every line: the first look then said "a card under
-/// 10 GB" for the whole run ([`super::share_pool`], [`super::pack_copies`]:
-/// the alias pool shared on a card with room), the texture heaps were made
-/// small ([`super::tight_budget`]), and every look counted as over the
-/// target. Not known, those answers wait for the first budget that is one.
-/// What is refused for want of a budget stays refused, as in vodka: no heap
-/// grows ([`super::may_grow`]) and no copy is placed on the card
-/// ([`super::may_place`]).
+/// `CMAC_BUDGET_ZERO_UNKNOWN` (on). The system can report a budget of zero for a moment
+/// (a display change, a driver that has not answered yet). Taken as a budget, zero is
+/// under every line: the first look then said "a card under 10 GB" for the whole run
+/// ([`super::share_pool`], [`super::pack_copies`]: the alias pool shared on a card with
+/// room), the texture heaps were made small ([`super::tight_budget`]), and every look
+/// counted as over the target. Not known, those answers wait for the first budget that is
+/// one. What is refused for want of a budget stays refused: no heap grows
+/// ([`super::may_grow`]) and no copy is placed on the card ([`super::may_place`]).
 pub(super) fn zero_unknown() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     asked(&ON, "CMAC_BUDGET_ZERO_UNKNOWN", "a budget of zero is not known yet, not a small card")
@@ -58,16 +51,10 @@ pub(super) fn usable(card: Option<Figures>, zero_unknown: bool) -> Option<Figure
     card.filter(|f| !zero_unknown || f.budget != 0)
 }
 
-/// The figures as a sign of how short the card is ([`usable`]): what the
-/// answers kept for the run, the streaming pressure and the count of looks
-/// over the target go by. vodka's name.
 pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
     usable(card, zero_unknown())
 }
 
-/// Whether the budget is under [`SHARE_UNDER`], kept in `cache` for the run
-/// from the first figures that say ([`usable`]); until then no, and nothing
-/// is kept. vodka's `cached_tight_budget`.
 pub(super) fn cached_tight_budget(
     cache: &OnceLock<bool>,
     sample: impl FnOnce() -> Option<Figures>,
@@ -82,9 +69,8 @@ pub(super) fn cached_tight_budget(
 // ---------------------------------------------------------------------------
 // Frame generation's burst room, off the target.
 
-/// Room for a map load and the first generated frames on resume. The copies'
-/// reserve ([`Reserve`]) counts the runtime's resident memory apart (vodka's
-/// two figures, not one counted twice).
+/// Room for a map load and the first generated frames on resume. The copies' reserve
+/// ([`Reserve`]) counts the runtime's resident memory apart.
 pub(super) fn fg_headroom(generated: u32) -> u64 {
     match generated {
         0 => 0,
@@ -126,10 +112,9 @@ const FG_BASE_ROOM: u64 = 512 << 20;
 const FG_EXTRA_FRAME_ROOM: u64 = 128 << 20;
 const FRAME_WARP_ROOM: u64 = 256 << 20;
 
-/// What the running features make for themselves outside every pool of the
-/// layer (vodka's list and its estimates; nothing for one that is off):
-/// Ray Reconstruction, DLSS 5's neural pass, the frames generated to each of
-/// the title's, Frame Warp.
+/// What the running features make for themselves outside every pool of the layer: Ray
+/// Reconstruction, DLSS 5's neural pass, the frames generated to each of the title's,
+/// Frame Warp.
 pub(super) fn feature_reserve_bytes(rr: bool, nr: bool, generated: u32, frame_warp: bool) -> u64 {
     let mut reserve = 0;
     if rr {
@@ -153,11 +138,11 @@ pub(super) enum Reserve {
     /// `0`: not by the features (the 512 or 768 MiB of a card under 10 GiB
     /// stay as they were).
     Off,
-    /// Unset or `1`: under 10 GiB as vodka; from 10 GiB on the features' room is taken
-    /// first from what the target leaves above four fifths of the budget, so
-    /// a card with room places its copies as before.
+    /// Unset or `1`: under 10 GiB; from 10 GiB on the features' room is taken first from
+    /// what the target leaves above four fifths of the budget, so a card with room places
+    /// its copies as before.
     Room,
-    /// `vodka`: off four fifths of the budget on every card, as vodka v0.9.0.
+    /// `vodka`: off four fifths of the budget on every card.
     Vodka,
 }
 
@@ -213,7 +198,7 @@ pub(super) fn feature_cap(reserve: Reserve, budget: u64, features: u64, headroom
 // ---------------------------------------------------------------------------
 // The kept mip textures' look at the card.
 
-/// `CMAC_KEPT_FOLLOW` (on): see the module comment. (vodka 7b6aca2, efeaa2a.)
+/// `CMAC_KEPT_FOLLOW` (on): see the module comment.
 pub(crate) fn kept_follow() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     asked(&ON, "CMAC_KEPT_FOLLOW", "the kept mip textures go by every look at the card, before frame generation's room")

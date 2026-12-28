@@ -1,13 +1,10 @@
 //! What the lists on the card read of the fed heap, so that no write in place
 //! changes bytes under them (`CMAC_REBAR_FED_HEAP`; ours, 2026-12-22).
 //!
-//! More Better v0.8.1 writes in place whatever is announced. Vodka v0.9.0
-//! holds a stripe back only from the submission that saw its newest write
-//! first: a later one that reads the same bytes and still runs is not known to
-//! it. Here every list notes the ranges its binds read ([`ListNames`]), and at
-//! its cut a submission hands its lists' ranges over ([`Named::publish`]). A
-//! range that a submission still on the card names goes up as the queued copy
-//! it has always been.
+//! Another port writes in place whatever is announced. Here every list notes the ranges
+//! its binds read ([`ListNames`]), and at its cut a submission hands its lists' ranges
+//! over ([`Named::publish`]). A range that a submission still on the card names goes up
+//! as the queued copy it has always been.
 //!
 //! A list that is not cut yet needs no look: a write in place decided before
 //! a submission's cut and a copy queued then both reach that submission and

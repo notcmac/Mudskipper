@@ -1,16 +1,8 @@
 //! What the layer's own sends ahead of a graphics submission wait for, and
 //! what they leave behind for the lists that follow them in the same call.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 74d9a04 (first in
-//! v0.7.8), `crates/larp-gpu/src/host.rs` (`async_texture_uploads`,
-//! `private_texture_batch`, `card_return_states`, `publish_card_send`),
-//! 2026-12-22.
-//!
-//! - `CMAC_CARD_PRELUDE`: the lists that bring copies in the card's memory up
-//!   to date go in the submission's own call. Vodka ships it off. Here they go
-//!   there already (`crate::foldsends`, measured before it was taken), but
-//!   without the two things vodka found it to need, so the switch is on and
-//!   those are in: `0` sends them in calls of their own, as vodka does.
+//! - `CMAC_CARD_PRELUDE`: the lists that bring copies in the card's memory up to date go
+//!   in the submission's own call. Another port ships it off.
 //!   1. A call is one stretch for buffer states: what a list promoted to the
 //!      copy state or moved to a shader's read stays there to the end of the
 //!      call. The title's lists of the same call read those buffers, so each
@@ -22,9 +14,9 @@
 //!      to the queue ([`publish`]): a fetch of another thread between the two
 //!      would take the card's older bytes for a shader's writes and put them
 //!      over the title's newer ones.
-//! - `CMAC_TEXTURE_ASYNC_UPLOAD`: an upload into textures that no view and
-//!   no list can name yet does not wait for the compute flights in the air.
-//!   Off in vodka; on here unless `0`, by the owner's word of 2026-12-22.
+//! - `CMAC_TEXTURE_ASYNC_UPLOAD`: an upload into textures that no view and no list can
+//!   name yet does not wait for the compute flights in the air. Off; on here unless `0`,
+//!   by the owner's word of 2026-12-22.
 
 use super::*;
 

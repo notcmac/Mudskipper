@@ -9,13 +9,10 @@
 //! begins it (`super::script::press`), or stops it: once the shaders being
 //! made have settled, as the timed test waits for them.
 //!
-//! What a run says: the rate of the frames the game itself drew, the mean of
-//! the slowest hundredth as a rate, the frame times 95 and 99 of a hundred
-//! frames keep under, and beside them the rate shown with frame generation.
-//! The shown rate is a separate figure and never part of the first ones: a
-//! generated frame is no frame drawn. (The page and its runs are after vodka
-//! v0.9.0's benchmark page, skuza-oss/vodka, GPL-3.0-or-later, whose own
-//! measuring is an outside tool; this measuring is ours. 2026-12-22.)
+//! (What a run says: the rate of the frames the game itself drew, the mean of the slowest
+//! hundredth as a rate, the frame times 95 and 99 of a hundred frames keep under, and
+//! beside them the rate shown with frame generation. The shown rate is a separate figure
+//! and never part of the first ones: a generated frame is no frame drawn. 2026-12-22.)
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

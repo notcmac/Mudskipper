@@ -6,13 +6,10 @@
 //! The optional `CMAC_WAIT_SPIN_US` setting lets all title-imported non-alertable single-object waits poll briefly
 //! before blocking; it has no caller-RVA filter. It is off by default; see the FAQ before enabling it.
 //!
-//! One `Sleep(0)` is not passed on once the host asks for that
-//! ([`skip_task_yield_at`]): a yield the title makes in the middle of a
-//! recording task, at a place whose code the host has verified. The call
-//! returns at once, as `Sleep(0)` does when no other thread is ready, and
-//! nothing else the title does there changes. From vodka v0.9.0
-//! (skuza-oss/vodka, GPL-3.0-or-later, d16acab),
-//! `crates/larp-hle/src/modules/waits.rs`, 2026-12-22.
+//! One `Sleep(0)` is not passed on once the host asks for that ([`skip_task_yield_at`]):
+//! a yield the title makes in the middle of a recording task, at a place whose code the
+//! host has verified. The call returns at once, as `Sleep(0)` does when no other thread
+//! is ready, and nothing else the title does there changes.
 #![allow(non_snake_case)]
 
 use std::cell::Cell;
@@ -437,7 +434,7 @@ mod tests {
         assert_ne!(unsafe { CloseHandle(event) }, 0);
     }
 
-    // 2026-12-22. vodka's (d16acab), to the end.
+    // 2026-12-22. Another port's, to the end.
 
     const AT: usize = 0x0098_6B03;
 

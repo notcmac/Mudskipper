@@ -74,12 +74,7 @@ pub struct FrameMeta {
     pub next: Option<usize>,
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3828
-/// (2026-12-10): where [`read_frame_into_with_cursor`] left off in a buffer,
-/// the number in its packet of the frame it expects next, so reading a
-/// packet's frames in order costs one step each instead of a rescan of the
-/// packet from its first frame on every frame (quadratic in the frames of a
-/// packet). Any other read (a seek, another buffer) scans as before.
+/// Any other read (a seek, another buffer) scans as before.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketCursor {
     data_ptr: usize,
@@ -171,13 +166,9 @@ pub fn read_frame_into(data: &[u8], start: usize, out: &mut Vec<u8>) -> Option<F
     read_frame_into_inner(data, start, out, None).map(|(meta, _)| meta)
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3828
-/// (2026-12-10): [`read_frame_into`] for frames read in order, `cursor`
-/// carrying the frame's number in its packet from one call to the next. It
-/// gives what [`read_frame_into`] gives; a read that does not follow the
-/// last one (another start, another buffer) scans its packet as that does.
-/// A caller whose buffer may change in place resets the cursor
-/// ([`PacketCursor::default`]).
+/// It gives what [`read_frame_into`] gives; a read that does not follow the last one
+/// (another start, another buffer) scans its packet as that does. A caller whose buffer
+/// may change in place resets the cursor ([`PacketCursor::default`]).
 pub fn read_frame_into_with_cursor(
     data: &[u8],
     start: usize,
@@ -214,9 +205,8 @@ pub fn read_frame_into_with_cursor(
     Some(meta)
 }
 
-/// [`read_frame_into`], with the frame's number in its packet when known
-/// (`known_index`), also giving the next frame's number when it begins in
-/// the same packet (vodka 6afd6b4, LarpCity #3828, 2026-12-10).
+/// [`read_frame_into`], with the frame's number in its packet when known (`known_index`),
+/// also giving the next frame's number when it begins in the same packet.
 fn read_frame_into_inner(
     data: &[u8],
     start: usize,
@@ -268,7 +258,6 @@ fn read_frame_into_inner(
         out.push((cursor.bits(tail)? << (8 - tail)) as u8);
     }
     let end = cursor.pos;
-    // (With the frame's number when known: vodka 6afd6b4, 2026-12-10.)
     let (next, next_frame_index) = next_frame_indexed(data, start, end, known_index);
     Some((FrameMeta { bits, start, next }, next_frame_index))
 }
@@ -289,11 +278,6 @@ pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
 /// Where the frame after the one at `start`..`end` begins: right after it,
 /// unless it was the last frame to begin in its packet and the rest of that
 /// packet is padding.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity #3828
-/// (2026-12-10): with the frame's number in its packet given
-/// (`known_index`), the packet is not scanned up to it; the second value is
-/// the next frame's number when it begins in the same packet.
 fn next_frame_indexed(data: &[u8], start: usize, end: usize, known_index: Option<u32>) -> (Option<usize>, Option<u32>) {
     // (The body as `next_frame` before, `?` spelled out for the pair.)
     let walk = || -> Option<(Option<usize>, Option<u32>)> {
@@ -358,12 +342,11 @@ fn next_frame_indexed(data: &[u8], start: usize, end: usize, known_index: Option
             end = next * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
         }
         let next = (end / 8 < data.len()).then_some(end);
-        // The next frame's number, when it is the next of this packet. Only
-        // for a frame whose start is on the packet's chain (ours, where vodka
-        // kept any frame at or past the first, 2026-12-10): in a damaged packet
-        // the chain can step over a frame read from elsewhere, and a number
-        // kept for it then differed from what a scan finds; kept only on the
-        // chain, the next frame is always on it, so the two always agree.
+        // The next frame's number, when it is the next of this packet. Only for a frame
+        // whose start is on the packet's chain: in a damaged packet the chain can step
+        // over a frame read from elsewhere, and a number kept for it then differed from
+        // what a scan finds; kept only on the chain, the next frame is always on it, so
+        // the two always agree.
         let next_index = (exact && !jumped && end_packet == index).then(|| number.checked_add(1)).flatten();
         Some((next, next_index))
     };
@@ -372,9 +355,8 @@ fn next_frame_indexed(data: &[u8], start: usize, end: usize, known_index: Option
 
 // Bitstream reading inside a frame.
 
-// 2026-12-20. The 64-bit bit reservoir of vodka (skuza-oss/vodka,
-// GPL-3.0-or-later, fcffdc1, as its v0.8.1 has it): one 32-bit refill per
-// 32 bits read instead of an unaligned 8-byte load at every peek.
+// 2026-12-20. The 64-bit bit reservoir of another port: one 32-bit refill per 32 bits
+// read instead of an unaligned 8-byte load at every peek.
 struct Bits<'a> {
     data: &'a [u8],
     // The input is virtually zero-padded past EOF. Counting those bytes too
@@ -470,9 +452,8 @@ impl<'a> Bits<'a> {
     }
 }
 /// First-level VLC lookup width in bits (2048 entries x 2 bytes = 4 KiB/table).
-/// 2026-12-20. Packed to 16-bit primaries, a vec4 table by index and a
-/// run-level read that takes the sign with the code, from vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later, 16e2d10 and a093b0d).
+/// 2026-12-20. Packed to 16-bit primaries, a vec4 table by index and a run-level read
+/// that takes the sign with the code
 const VLC_PRIMARY_BITS: usize = 11;
 const VLC_SUBTABLE_FLAG: u16 = 0x8000;
 const VLC_SYM_BIAS: i32 = 60;
@@ -966,12 +947,10 @@ fn butterfly_block(
     }
 }
 
-/// The XMA decoder's SIMD kernels, from vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later, 2b49376, 2026-12-20): AVX2+FMA FFT stages and window
-/// overlap, SSE2/AVX2 PCM packing, all bit-exact with the scalar code.
-/// `CMAC_XMA_SIMD=0` keeps the scalar path. Select once per process and keep
-/// the choice with the decoder. Only `select` can construct the
-/// accelerated variant, including in tests.
+/// The XMA decoder's SIMD kernels: AVX2+FMA FFT stages and window overlap, SSE2/AVX2 PCM
+/// packing, all bit-exact with the scalar code. `CMAC_XMA_SIMD=0` keeps the scalar path.
+/// Select once per process and keep the choice with the decoder. Only `select` can
+/// construct the accelerated variant, including in tests.
 mod kernels {
     use super::{OnceLock, Rotations};
     #[cfg(target_arch = "x86_64")]
@@ -2657,9 +2636,8 @@ mod tests {
         assert_eq!(c.next, None);
     }
 
-    /// Deterministic noise: xorshift64, as in BCPack's noise test.
-    /// The SIMD kernels (vodka 0.8.1, 2b49376) need AVX2 and FMA for the
-    /// FFT and window, and `CMAC_XMA_SIMD=0` keeps the scalar path.
+    /// Deterministic noise: xorshift64, as in BCPack's noise test. The SIMD kernels need
+    /// AVX2 and FMA for the FFT and window, and `CMAC_XMA_SIMD=0` keeps the scalar path.
     #[test]
     fn synthesis_requires_both_cpu_features_and_respects_opt_out() {
         let scalar = Kernels::select(Some("0"));
@@ -3313,17 +3291,10 @@ mod tests {
         put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 0x7fff);
         put_bits(&mut data, HEADER_BITS + 64, LENGTH_BITS, 40);
 
-        // (`next_frame` is `next_frame_indexed` since vodka 6afd6b4, 2026-12-10.)
         assert_eq!(next_frame_indexed(&data, HEADER_BITS + 64, HEADER_BITS + 104, None).0, None);
         assert_eq!(read_frame(&data, HEADER_BITS + 64).unwrap().next, None);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity
-    /// #3828 (2026-12-10): frames read in order with a [`PacketCursor`] are
-    /// the frames [`read_frame_into`] reads, frame by frame (bits, start,
-    /// next and data), over clean, noisy and damaged streams of many frames
-    /// per packet; and a cursor left from one buffer or position does not
-    /// mislead a read of another.
     #[test]
     fn the_packet_cursor_reads_what_read_frame_into_reads() {
         let mut noise = Noise(0x6a09_e667_f3bc_c909);

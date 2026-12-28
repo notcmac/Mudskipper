@@ -146,7 +146,6 @@ impl Title {
         self.storage.with_file_name("settings.ini")
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23): the progress file's place (2026-12-11, round 6 upstream sync).
     /// The achievement progress the title reported (`crate::achievements`):
     /// beside the settings.
     pub fn achievements_file(&self) -> PathBuf {
@@ -156,13 +155,8 @@ impl Title {
 
 /// The text of the title's manifest in its folder `dir`; `None` without one.
 ///
-/// 2026-12-22, from vodka v0.9.0's 14ba971 (skuza-oss/vodka,
-/// GPL-3.0-or-later, `crates/larp-game/src/manifest.rs`): the file is found in
-/// any case of its letters (a folder may tell them apart), and as
-/// `MicrosoftGame.config.txt`, what it is called once an editor has saved it
-/// or a download has added the ending Windows hides. Our own: it is read as
-/// UTF-16 too, as the launcher reads it since 2026-12-06. Without this the
-/// title ran as 00000000 and its saves were kept under that id.
+/// Our own: it is read as UTF-16 too, as the launcher reads it since 2026-12-06. Without
+/// this the title ran as 00000000 and its saves were kept under that id.
 pub fn manifest(dir: &Path) -> Option<String> {
     let bytes = std::fs::read(manifest_file(dir)?).ok()?;
     let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
@@ -278,9 +272,6 @@ pub fn use_console_timers() {
 /// (EcoQoS). With `0` that is left to Windows, and only the timers above are
 /// kept. All of it goes to Windows in one call: a later one with another mask
 /// would take the first back.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-/// `crates/larp-hle/src/runtime.rs` (`LARP_DISABLE_ECOQOS`), 2026-12-22.
 fn disable_ecoqos() {
     let setting = std::env::var("CMAC_DISABLE_ECOQOS").ok();
     let set = configure_throttling(setting.as_deref(), set_power_throttling);
@@ -334,7 +325,6 @@ fn set_power_throttling(mask: u32) -> bool {
     ok != 0
 }
 
-/// From vodka v0.9.0 (see [`disable_ecoqos`]).
 #[cfg(test)]
 #[test]
 fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
@@ -433,8 +423,8 @@ mod tests {
         assert_eq!(Title::from_manifest(max_u64).storage_bytes, MAX_ALIGNED);
     }
 
-    /// 2026-12-22 (vodka v0.9.0, 14ba971): the manifest under another case,
-    /// with a `.txt` ending, or as UTF-16 still gives the title its id.
+    /// 2026-12-22: the manifest under another case, with a `.txt` ending, or as UTF-16
+    /// still gives the title its id.
     #[test]
     fn the_manifest_is_found_under_its_other_names_and_as_utf16() {
         let dir = std::env::temp_dir().join(format!("cmac-manifest-{}", std::process::id()));

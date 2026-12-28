@@ -1,18 +1,14 @@
-//! LARP More Better's own camera warp, beside NVIDIA's. In first person the camera's own step is
-//! carried on by depth, so that near things move further than far ones; and where NVIDIA's file is
-//! not there, or its warp failed, the look is turned around the eye here. Both are on whenever
-//! Frame Warp itself runs, and both run only where the warp goes straight to the window: with
-//! frame generation on, every frame takes the path it took before.
-//!
-//! From LARP More Better v0.8.1 (larp-more-better/larp-more-better, 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/framewarp.rs`, `framewarp.hlsl` and the camera step of `framewarp/pose.rs`
-//! (`LARP_FRAME_WARP_PARALLAX`, `LARP_FRAME_WARP_BACKEND`); 2026-12-22.
+//! Own camera warp, beside NVIDIA's. In first person the camera's own step is carried on by depth,
+//! so that near things move further than far ones; and where NVIDIA's file is not there, or its
+//! warp failed, the look is turned around the eye here. Both are on whenever Frame Warp itself
+//! runs, and both run only where the warp goes straight to the window: with frame generation on,
+//! every frame takes the path it took before.
 //!
 //! Different here:
 //! - The look's prediction stays the one this engine has ([`super::PoseTracker`]); only the
 //!   camera's position between the last two frames is new to it.
-//! - The interface is in planes of its own that go over the picture afterwards, so More Better's
-//!   passes that find it in the picture are not needed.
+//! - The interface is in planes of its own that go over the picture afterwards, so the passes
+//!   that find it in the picture are not needed.
 //! - On a horse, a boat or in a wagon the step is left out: what the player sits on moves with the
 //!   camera, and a step by depth would push it.
 //! - The pipelines are made before the world shows ([`prepare_before_world`]) or not at all.
@@ -151,7 +147,7 @@ pub(super) struct Plan {
     pub(super) visible: bool,
 }
 
-/// More Better's cuts between two frames: past these they are no one movement.
+/// Cuts between two frames: past these they are no one movement.
 fn steady(last: &View, view: &View, ns: u64) -> bool {
     let moved: [f64; 3] = std::array::from_fn(|i| view.to_world[3][i] - last.to_world[3][i]);
     (1_000_000..=150_000_000).contains(&ns)

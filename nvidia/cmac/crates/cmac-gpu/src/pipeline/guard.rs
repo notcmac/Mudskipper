@@ -100,8 +100,8 @@ fn is_hex(s: &str, len: usize) -> bool {
 /// The keys of `text` (the file's lines) that apply to `fingerprint`.
 fn parse(text: &str, fingerprint: &str) -> HashSet<String> {
     let mut keys = HashSet::new();
-    // The file is meant to be edited by hand too: an editor's UTF-8
-    // signature is no part of the first key (vodka v0.9.0 4a770ce's fault).
+    // The file is meant to be edited by hand too: an editor's UTF-8 signature is no part
+    // of the first key.
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') {

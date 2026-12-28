@@ -1,6 +1,4 @@
-//! Room for any output size in the title's back buffer pool (vodka v0.9.0's
-//! output sizes and `backbuffer_budget`, skuza-oss/vodka, GPL-3.0-or-later;
-//! 2026-12-22; `CMAC_OUTPUT_SIZES`, on unless `0`).
+//! Room for any output size in the title's back buffer pool.
 //!
 //! The title keeps two buffers of the output and two of its interface plane
 //! in one pool, sized for the console's own output, and stops at a break
@@ -74,7 +72,7 @@ mod tests {
             let (need, room) = (pair(size) + pair(ui), u64::from(pool(ui, size)));
             assert!(room >= need && room - need < 2 << 20 && room.is_multiple_of(2 << 20), "{}: {need:#x} in {room:#x}", c.text);
         }
-        // The sizes of vodka's test, and the owner's as it was.
+        // The sizes of the test, and the owner's as it was.
         assert_eq!(pool((3840, 2160), (2560, 1440)), 0x05E0_0000);
         assert_eq!(pool((3840, 2400), (2560, 1600)), 0x0680_0000);
         assert_eq!(pool((3840, 2400), (1920, 1200)), 0x05A0_0000);

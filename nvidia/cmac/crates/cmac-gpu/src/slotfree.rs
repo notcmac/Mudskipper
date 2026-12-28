@@ -36,18 +36,12 @@
 //! ([`defer`] clears the word the push will overwrite with the list's link;
 //! no title code reads a freed slot's record).
 //!
-//! Since 2026-12-22 the wait is longer than the count above, in two ways,
-//! both from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8df4d24, adapted there
-//! from tequila (recompdev/tequila, GPL-3.0) 49973e7. The frames are one more
-//! than the swap chain has buffers, four at least ([`frames_for`]; vodka's
-//! reason: the title can still record the freed index into the next frame).
-//! And only [`send`] takes a slot's stamp, which names the submission it is
-//! about to start (`started + 1`), not the last one started: a free runs on
-//! any title thread, where lists handed to `crate::submitahead` may still
-//! wait for their numbers, and the slot waits for that next submission even
-//! if the card has finished everything started so far. [`defer`] pushes only
-//! what an earlier [`send`] stamped. (Unlike vodka, [`LIMIT`] below still
-//! pushes early: an empty pool is a crash, a view shown a frame early is not.)
+//! The frames are one more than the swap chain has buffers, four at least. And only
+//! [`send`] takes a slot's stamp, which names the submission it is about to start
+//! (`started + 1`), not the last one started: a free runs on any title thread, where
+//! lists handed to `crate::submitahead` may still wait for their numbers, and the slot
+//! waits for that next submission even if the card has finished everything started so
+//! far. [`defer`] pushes only what an earlier [`send`] stamped.
 //!
 //! The same wait keeps the host slot: a slot freed while it showed a texture
 //! of `crate::texevents`' registry keeps showing it while the slot waits here
@@ -80,17 +74,16 @@ const FRAMES: u64 = 4;
 /// No submission to wait for is named: [`Queue::take_ready`] stamps nothing.
 const NO_FENCE: u64 = 0;
 
-/// The frames to wait with a swap chain of `buffers` back buffers: one more
-/// than it has, [`FRAMES`] at least. vodka 8df4d24's `frames_for`.
+/// The frames to wait with a swap chain of `buffers` back buffers: one more than it has,
+/// [`FRAMES`] at least. the `frames_for`.
 fn frames_for(buffers: u64) -> u64 {
     buffers.max(FRAMES - 1) + 1
 }
 
-/// The swap chain's back buffers as `crate::host` makes it (its `buffers`):
-/// Streamline's count where its frame generation owns the swap chain, else
-/// what `CMAC_SWAP_BUFFERS` names (2 to 4), else three (the host makes two or
-/// three then, and the wait is for three at least). vodka 8df4d24's
-/// `swap_buffers`.
+/// The swap chain's back buffers as `crate::host` makes it (its `buffers`): Streamline's
+/// count where its frame generation owns the swap chain, else what `CMAC_SWAP_BUFFERS`
+/// names (2 to 4), else three (the host makes two or three then, and the wait is for
+/// three at least). the `swap_buffers`.
 pub(crate) fn swap_buffers() -> u64 {
     if crate::slfg::ready() {
         return u64::from(crate::slfg::buffers());
@@ -104,10 +97,9 @@ fn plain_swap_buffers(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(3)
 }
 
-/// Whether [`send`] may take stamps now: not while calls handed to
-/// `crate::submitahead` still wait for their turn, whose lists have no
-/// submission number yet. Its worker itself may: the calls before the one it
-/// runs have run. vodka 8df4d24's `may_stamp`.
+/// Whether [`send`] may take stamps now: not while calls handed to `crate::submitahead`
+/// still wait for their turn, whose lists have no submission number yet. Its worker
+/// itself may: the calls before the one it runs have run. the `may_stamp`.
 pub(crate) fn may_stamp() -> bool {
     stamp_allowed(crate::submitahead::busy(), crate::submitahead::on_worker)
 }
@@ -371,10 +363,9 @@ pub(crate) fn send() {
             return;
         }
         let frame = crate::frame::current();
-        // What has finished is read before what has started, so a stamp taken
-        // here never reads as finished here; and whether a stamp may be taken
-        // before the count it is taken from (vodka 8df4d24: the worker may
-        // just have gone idle, and then every number it gave is counted).
+        // What has finished is read before what has started, so a stamp taken here never
+        // reads as finished here; and whether a stamp may be taken before the count it is
+        // taken from.
         let finished = crate::host::finished();
         let may = may_stamp();
         let out = q.take_ready_after(frames_for(swap_buffers()), frame, fence(crate::host::started(), may), finished);
@@ -659,9 +650,6 @@ mod tests {
         check_invariant(&fast, &reference);
     }
 
-    /// 2026-12-22, vodka 8df4d24 (after tequila 49973e7): a free takes no
-    /// stamp, and the stamp `send` takes names the submission it is about to
-    /// start, not the last one started.
     #[test]
     fn only_send_stamps_and_the_stamp_is_the_next_submission() {
         let mut q = Queue::new();

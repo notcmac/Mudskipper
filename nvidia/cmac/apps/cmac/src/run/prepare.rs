@@ -1,6 +1,5 @@
-//! 2026-12-17. Offline preparation based on vodka v0.7.7 (GPL-3.0-or-later),
-//! apps/larp/src/translate/prepare.rs. Reuse CMAC's real Play translator
-//! and pipeline recipes. Only a missing recipe list needs title discovery.
+//! 2026-12-17. Reuse CMAC's real Play translator and pipeline recipes. Only a missing
+//! recipe list needs title discovery.
 
 mod discovery;
 mod sources;
@@ -63,11 +62,11 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
         pipeline::prepare_shader_device(),
         "No compatible device for offline translation"
     );
-    // 2026-12-22. Cache packs (`cmac_gpu::cachepack`; the file's layout from LARP More Better
-    // v0.8.1). The stage `pack` reads a pack the player put there into the cache and writes the
-    // cache to a pack, each if its switch names a file, and ends. The stage `shaders` reads one
-    // first, before it reads the cache: the launcher runs it before every other stage. With
-    // `CMAC_CACHE_PACK_READ` and `CMAC_CACHE_PACK_WRITE` unset nothing is read or written.
+    // 2026-12-22. Cache packs. The stage `pack` reads a pack the player put there into the
+    // cache and writes the cache to a pack, each if its switch names a file, and ends. The
+    // stage `shaders` reads one first, before it reads the cache: the launcher runs it before
+    // every other stage. With `CMAC_CACHE_PACK_READ` and `CMAC_CACHE_PACK_WRITE` unset nothing
+    // is read or written.
     cmac_gpu::cachepack::set_game_file(exe);
     if stage == "pack" {
         return cmac_gpu::cachepack::stage().map_err(anyhow::Error::msg);

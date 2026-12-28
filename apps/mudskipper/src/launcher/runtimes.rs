@@ -1,11 +1,8 @@
 //! The Runtimes page's list: what each engine and card needs beside or inside
-//! `mudskipper.exe` on this PC, and whether it is there (2026-12-10, the
-//! launcher rework; the user: (words left out)
-//! 
-//!; the page is called Components where a player sees it, the user's
-//! later word). The layout idea is vodka's Runtimes page (skuza-oss/vodka,
-//! GPL-3.0-or-later, `launcher/src-tauri/src/runtimes.rs`); nothing of its
-//! downloads, its mod loader or its frame-generation unlocker is here.
+//! `mudskipper.exe` on this PC, and whether it is there (2026-12-10, the launcher rework;
+//! the user: (words left out)
+//!; the page is called Components
+//! where a player sees it, the user's later word).
 //!
 //! What is on the list was read from the two engines' code:
 //!
@@ -46,10 +43,9 @@
 //! answer the game's storage calls themselves), `dxil.dll` (a developer's
 //! check), Aftermath and PIX (diagnostics).
 //!
-//! Nothing is downloaded here. Since 2026-12-18 (the launcher revamp) its
-//! page is folded into Ready Check, whose Components card
-//! (`super::addons`) verifies, installs and removes vodka 0.7.7's
-//! components; this look still colours the bottom bar's chips.
+//! Nothing is downloaded here. Since 2026-12-18 (the launcher revamp) its page is folded
+//! into Ready Check, whose Components card (`super::addons`) verifies, installs and
+//! removes the components; this look still colours the bottom bar's chips.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

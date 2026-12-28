@@ -1,6 +1,5 @@
 //! A stand-in for the title's job pool and worker slot, for the tests: the same offsets, in
-//! memory of ours. From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/thread_policy.rs` (`mod sysdep_fake`), line for line. Ported 2026-12-22.
+//! memory of ours. Ported 2026-12-22.
 
 use std::cell::UnsafeCell;
 

@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
-// (`Duration`: the dry hold, from vodka b766927, 2026-12-10.)
 use std::time::{Duration, Instant};
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -574,8 +573,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
         std::ptr::addr_of_mut!((*contexts).apu).write_unaligned(addresses);
     }
     *allocated = Some(arrays.map(|p| p as usize));
-    // A voice's buffers per XMA context, made now (GIMZZY v3.0.0, vodka
-    // b766927, 2026-12-10).
+    // A voice's buffers per XMA context, made now.
     let lead_ms = tuning().lead_ms;
     *lock(&BUFFERS) = (0..counts[4]).map(|_| new_buffers(lead_ms)).collect();
     let mut xma = XMA.write().unwrap_or_else(|e| e.into_inner());
@@ -588,7 +586,7 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
             *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
-            // The pool goes with the contexts (vodka b766927, 2026-12-10).
+            // The pool goes with the contexts.
             *lock(&BUFFERS) = Vec::new();
             lock(&CARRIES).kept.clear();
             lock(&SEEN_FLOWGRAPHS).clear();
@@ -649,9 +647,6 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, the GIMZZY
-/// v3.0.0 audio suite (2026-12-10): how the XMA decoder runs, against
-/// crackle and gaps when the processor is busy.
 struct Tuning {
     /// `CMAC_AUDIO_PRIORITY` (on unless `0` or `off`): the decoder thread
     /// at `THREAD_PRIORITY_TIME_CRITICAL` and in MMCSS's "Pro Audio" class,
@@ -673,10 +668,9 @@ struct Tuning {
     refill: bool,
 }
 
-/// The [`Tuning`] from the switches, read once (vodka b766927, 2026-12-10).
-/// Tests get the earlier behaviour (no lead, no hold, above normal), which
-/// the tests from before were written against; the new behaviour's tests
-/// pass a tuning of their own.
+/// The [`Tuning`] from the switches, read once. Tests get the earlier behaviour (no lead,
+/// no hold, above normal), which the tests from before were written against; the new
+/// behaviour's tests pass a tuning of their own.
 fn tuning() -> &'static Tuning {
     static TUNING: OnceLock<Tuning> = OnceLock::new();
     TUNING.get_or_init(|| {
@@ -705,13 +699,13 @@ fn tuning() -> &'static Tuning {
     })
 }
 
-/// A switch on unless `0` or `off` (vodka b766927, 2026-12-10).
+/// A switch on unless `0` or `off`.
 fn switch_on(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim(), "0" | "off"))
 }
 
-/// Milliseconds from a switch: `default` when not set (or `1`/`on`), 0 for
-/// `off`, else the number up to `max` (vodka b766927, 2026-12-10).
+/// Milliseconds from a switch: `default` when not set (or `1`/`on`), 0 for `off`, else
+/// the number up to `max`.
 fn millis(name: &str, value: Option<&str>, default: u32, max: u32) -> u32 {
     let Some(value) = value else {
         return default;
@@ -729,10 +723,6 @@ fn millis(name: &str, value: Option<&str>, default: u32, max: u32) -> u32 {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): the calling thread (the XMA decoder) at time-critical
-/// priority and in MMCSS's "Pro Audio" class, as Windows' own audio engine
-/// runs, so it is scheduled ahead of the render and translation threads.
 fn raise_for_audio() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
     // SAFETY: this thread's own pseudo handle.
@@ -754,9 +744,6 @@ fn raise_for_audio() {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 220fbdc, its #3208
-/// (bmarcnhii1-max), 2026-12-22: what to look at when Windows refuses the
-/// "Pro Audio" class, without which audio can crackle on a busy PC.
 fn mmcss_failure_hint(requested: bool, registered: bool) -> Option<&'static str> {
     (requested && !registered).then_some(concat!(
         "MMCSS registration failed; audio may crackle on CPU-bound systems. ",
@@ -769,11 +756,6 @@ fn mmcss_failure_hint(requested: bool, registered: bool) -> Option<&'static str>
 /// samples, one frame's bytes.
 type VoiceBuffers = (VecDeque<i16>, Vec<i16>, Vec<u8>);
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): buffers for each XMA context, made when the contexts are
-/// allocated (before the mixer runs), taken by a voice when it is enabled
-/// and given back when it is disabled, so enabling a voice on the title's
-/// mixer thread does not allocate.
 static BUFFERS: Mutex<Vec<VoiceBuffers>> = Mutex::new(Vec::new());
 
 /// A voice's buffers, with room for the lead and a frame and a block more.
@@ -884,17 +866,12 @@ struct Voice {
     skip: usize,
     ended: bool,
     trace: Trace,
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6afd6b4, LarpCity
-    /// #3828 (2026-12-10): where the last frame read left off in its packet,
-    /// so the next is found in one step (reset whenever the read jumps).
     frame_cursor: xma::PacketCursor,
-    /// From vodka b766927, GIMZZY v3.0.0 (2026-12-10): when the input was
-    /// first seen dry, while the voice is held warm ([`Tuning::hold`]).
     dry_since: Option<Instant>,
 }
 
 impl Voice {
-    /// A voice's buffers, for the pool (vodka b766927, 2026-12-10).
+    /// A voice's buffers, for the pool.
     fn into_buffers(self) -> VoiceBuffers {
         (self.pcm, self.scratch, self.frame_buf)
     }
@@ -1098,9 +1075,8 @@ impl Xma {
         if decoder.is_some() {
             tracing::debug!(index, "XMA voice goes on from its overlap buffer");
         }
-        // Its buffers from the pool, or the voice's before it on this
-        // context: no allocation on the title's thread (GIMZZY v3.0.0, vodka
-        // b766927, 2026-12-10).
+        // Its buffers from the pool, or the voice's before it on this context: no
+        // allocation on the title's thread.
         let (mut pcm, mut scratch, mut frame_buf) =
             voice.take().map_or_else(|| take_buffers(&BUFFERS, tuning().lead_ms), Voice::into_buffers);
         pcm.clear();
@@ -1160,7 +1136,7 @@ impl Xma {
             input_bits = words.field(0, 0, 12) * xma::PACKET_BYTES as u32 * 8,
             "XMA voice disabled"
         );
-        // Its buffers back to the pool (vodka b766927, 2026-12-10).
+        // Its buffers back to the pool.
         give_buffers(&BUFFERS, voice.into_buffers());
     }
 
@@ -1169,8 +1145,7 @@ impl Xma {
         self.advance_read_tuned(index, blocks, tuning());
     }
 
-    /// [`Xma::advance_read`] with a [`Tuning`] (its refill, vodka b766927,
-    /// 2026-12-10; apart so a test can ask for it).
+    /// [`Xma::advance_read`] with a [`Tuning`].
     fn advance_read_tuned(&self, index: u32, blocks: u32, tuning: &Tuning) {
         let Some(context) = self.context(index) else {
             return;
@@ -1185,13 +1160,9 @@ impl Xma {
         context.set_field(9, 0, 5, read);
         if blocks > 0 {
             context.set_field(1, 31, 1, 1);
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY
-            // v3.0.0 (2026-12-10): the blocks just freed are filled now from
-            // the samples decoded ahead (`CMAC_AUDIO_BUFFER_MS`), so the
-            // ring does not wait for a decoder pass. Only if the voice is
-            // free at once: the read command never waits for decoding (the
-            // lock order, `voice` before `ring`, holds as `try_lock` does not
-            // wait), and the decoder fills the ring itself otherwise.
+            // Only if the voice is free at once: the read command never waits for
+            // decoding (the lock order, `voice` before `ring`, holds as `try_lock` does
+            // not wait), and the decoder fills the ring itself otherwise.
             if tuning.lead_ms != 0
                 && let Ok(mut voice) = slot.voice.try_lock()
                 && let Some(voice) = &mut *voice
@@ -1219,9 +1190,8 @@ impl Xma {
         }));
         let mut active = 0;
         let mut first = true;
-        // With samples decoded ahead (`CMAC_AUDIO_BUFFER_MS`), a voice stays
-        // in the pass while it decodes ahead too, and the pass is bounded so
-        // that no voice keeps it (GIMZZY v3.0.0, vodka b766927, 2026-12-10).
+        // With samples decoded ahead (`CMAC_AUDIO_BUFFER_MS`), a voice stays in the pass
+        // while it decodes ahead too, and the pass is bounded so that no voice keeps it.
         let tuning = tuning();
         let mut rounds = 0u32;
         while !busy.is_empty() && (tuning.lead_ms == 0 || rounds < 64) {
@@ -1279,11 +1249,9 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
     step_tuned(context, voice, ring, tuning())
 }
 
-/// [`step`] with a [`Tuning`] (vodka b766927, GIMZZY v3.0.0, 2026-12-10):
-/// first up to two frames decoded ahead, while fewer than the lead's
-/// samples are waiting (also when the ring is full), then a block for the
-/// ring. True while there is more to do: a block written or samples
-/// decoded ahead.
+/// [`step`] with a [`Tuning`]: first up to two frames decoded ahead, while fewer than the
+/// lead's samples are waiting (also when the ring is full), then a block for the ring.
+/// True while there is more to do: a block written or samples decoded ahead.
 fn step_tuned(context: Context, voice: &mut Voice, ring: &Mutex<Taken>, tuning: &Tuning) -> bool {
     let mut decoding = DecoderContext::new(context, ring);
     let size = decoding.field(0, 22, 5);
@@ -1313,11 +1281,10 @@ fn step_tuned(context: Context, voice: &mut Voice, ring: &Mutex<Taken>, tuning: 
     if !block_ready(voice) {
         return ahead;
     }
-    // Keep our out-of-range ring-offset fix. The write position moves only
-    // under the voice's lock (held here): by the decoder, or by the read
-    // command's refill (`refill_locked`, vodka b766927, 2026-12-10), which
-    // takes the voice only when it is free; samples are ready before the
-    // ring lock is taken.
+    // Keep our out-of-range ring-offset fix. The write position moves only under the
+    // voice's lock (held here): by the decoder, or by the read command's refill, which
+    // takes the voice only when it is free; samples are ready before the ring lock is
+    // taken.
     let write = decoding.field(0, 27, 5) % size;
     if !fill_block(decoding.get(7), write, decoding.channels(), voice) {
         return ahead;
@@ -1332,10 +1299,6 @@ fn block_ready(voice: &Voice) -> bool {
     !voice.pcm.is_empty() && (voice.pcm.len() >= SAMPLES_PER_BLOCK || voice.ended)
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): the read command's refill, with the ring's lock held (by
-/// the caller) and the voice's taken without waiting: blocks of the samples
-/// decoded ahead, written while the ring is writable.
 fn refill_locked(context: Context, voice: &mut Voice) {
     let size = context.field(0, 22, 5);
     if size == 0 {
@@ -1353,8 +1316,6 @@ fn refill_locked(context: Context, voice: &mut Voice) {
 
 /// Writes one block of the voice's samples (the tail padded with silence)
 /// to block `write` of the ring at `base`: false if that is not in the heap.
-// (Apart from `step` so the read command's refill writes blocks too: vodka
-// b766927, 2026-12-10.)
 fn fill_block(base: u32, write: u32, channels: usize, voice: &mut Voice) -> bool {
     let Some(address) = step_output_address(base, write) else {
         return false;
@@ -1391,8 +1352,7 @@ fn publish(context: Context, size: u32, write: u32, ring: &Mutex<Taken>) {
     publish_locked(context, size, write);
 }
 
-/// [`publish`] with the ring's lock already held (the read command's
-/// refill, vodka b766927, 2026-12-10).
+/// [`publish`] with the ring's lock already held.
 fn publish_locked(context: Context, size: u32, write: u32) {
     context.set_field(0, 27, 5, write);
     // Keep our read-offset wrap fix too: an out-of-range read block must
@@ -1419,7 +1379,6 @@ fn mark_input_invalid(context: &mut DecoderContext<'_>) {
 fn end_voice(context: &mut DecoderContext<'_>, voice: &mut Voice) {
     voice.ended = true;
     voice.dry_since = None;
-    // (The next read starts afresh: vodka 6afd6b4, 2026-12-10.)
     voice.frame_cursor = xma::PacketCursor::default();
     voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
     mark_input_invalid(context);
@@ -1430,12 +1389,7 @@ fn end_voice(context: &mut DecoderContext<'_>, voice: &mut Voice) {
 /// refill this one); without a buffer, the overlap tail, then nothing.
 /// Whether there are samples to write.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): without an overlap buffer, the voice is first held warm
-/// for [`Tuning::hold`] (`CMAC_XMA_HOLD_MS`), its decoder and its last
-/// partial block kept, and the title told at once that the input ran out:
-/// one refilled in that time goes on without a flushed seam. (A voice with
-/// an overlap buffer ends at once as before: its carry goes on in the next
+/// (A voice with an overlap buffer ends at once as before: its carry goes on in the next
 /// context, which the title enables as soon as it is told.)
 fn out_of_input(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tuning) -> bool {
     if voice.dry_since.is_none()
@@ -1463,17 +1417,13 @@ fn out_of_input(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tu
     !voice.pcm.is_empty()
 }
 
-/// [`decode`] with a [`Tuning`] (vodka b766927, 2026-12-10), reading frames
-/// with the voice's packet cursor (vodka 6afd6b4, LarpCity #3828,
-/// 2026-12-10).
+/// [`decode`] with a [`Tuning`], reading frames with the voice's packet cursor.
 fn decode_tuned(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tuning) -> bool {
     let valid = context.field(0, 20, 2);
     if voice.ended {
-        // The title can refill either input while the context stays enabled.
-        // Flush the previous tail once and leave the ring idle until a valid
-        // buffer is published. The decoder resets its overlap when flushed.
-        // (`CMAC_XMA_REFILL=0`: an ended voice stays ended; vodka b766927,
-        // 2026-12-10.)
+        // The title can refill either input while the context stays enabled. Flush the
+        // previous tail once and leave the ring idle until a valid buffer is published.
+        // The decoder resets its overlap when flushed.
         if valid == 0 || !tuning.refill {
             return false;
         }
@@ -1482,8 +1432,7 @@ fn decode_tuned(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tu
             context.set_field(2, 26, 6, 0);
         }
     } else if valid != 0 && voice.dry_since.take().is_some() {
-        // Refilled while held warm: on without a seam, the flags cleared
-        // (vodka b766927, 2026-12-10).
+        // Refilled while held warm: on without a seam, the flags cleared.
         if context.field(2, 26, 5) == INPUT_INVALID {
             context.set_field(2, 26, 6, 0);
         }
@@ -1495,7 +1444,7 @@ fn decode_tuned(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tu
             return out_of_input(context, voice, tuning);
         }
         current = 1 - current;
-        // Another buffer: the cursor starts afresh (vodka 6afd6b4, 2026-12-10).
+        // Another buffer: the cursor starts afresh.
         voice.frame_cursor = xma::PacketCursor::default();
         context.set_field(4, 31, 1, current);
         context.set_field(2, 0, 26, 0);
@@ -1513,12 +1462,11 @@ fn decode_tuned(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tu
     let mut at = context.field(2, 0, 26) as usize;
     if at < 32 {
         at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
-        // A buffer read from its start (perhaps refilled where it was): the
-        // cursor starts afresh (vodka 6afd6b4, 2026-12-10).
+        // A buffer read from its start (perhaps refilled where it was): the cursor starts
+        // afresh.
         voice.frame_cursor = xma::PacketCursor::default();
     }
-    // The next frame found in one step when it follows the last one read
-    // (vodka 6afd6b4, LarpCity #3828, 2026-12-10).
+    // The next frame found in one step when it follows the last one read.
     let Some(frame) = xma::read_frame_into_with_cursor(data, at, &mut voice.frame_buf, &mut voice.frame_cursor) else {
         // This input is used up.
         voice.frame_cursor = xma::PacketCursor::default();
@@ -1564,7 +1512,7 @@ fn decode_tuned(context: &mut DecoderContext<'_>, voice: &mut Voice, tuning: &Tu
         // The loop's own skip is of its first frame, decoded next: not of
         // this one, its last.
         voice.skip = context.field(1, 17, 3) as usize * xma::SUBFRAME_SAMPLES;
-        // A jump back: the cursor starts afresh (vodka 6afd6b4, 2026-12-10).
+        // A jump back: the cursor starts afresh.
         voice.frame_cursor = xma::PacketCursor::default();
     }
     if next == 0 {
@@ -1657,18 +1605,14 @@ fn voice_log(xma: &Xma) {
     }
 }
 
-/// Starts the decoding thread on the first enabled voice, and has it fill
-/// rings now: a voice just enabled or read from. The thread runs at
-/// `CMAC_XMA_PRIORITY=<-2..2>` (not given: time-critical in MMCSS's Pro
-/// Audio class since vodka b766927, 2026-12-10, `CMAC_AUDIO_PRIORITY`; with
-/// that off, above normal as before). The GPU's
-/// helper and submission threads run above normal too
-/// (`CMAC_HELPER_PRIORITY=1`), and on a CPU of 8 cores their ten-odd
-/// threads starved the decoder: a voice's output ring ran dry under a
-/// submission's load and the audio lagged and stuttered (#1970). At the
-/// helpers' level it takes its turn again; a user of many cores who
-/// rather keeps the decoder out of the way of everything sets 0. If the
-/// thread does not start, the log says so and there is nothing to wake.
+/// Starts the decoding thread on the first enabled voice, and has it fill rings now: a
+/// voice just enabled or read from. The thread runs at `CMAC_XMA_PRIORITY=<-2..2>`. The
+/// GPU's helper and submission threads run above normal too (`CMAC_HELPER_PRIORITY=1`),
+/// and on a CPU of 8 cores their ten-odd threads starved the decoder: a voice's output
+/// ring ran dry under a submission's load and the audio lagged and stuttered (#1970). At
+/// the helpers' level it takes its turn again; a user of many cores who rather keeps the
+/// decoder out of the way of everything sets 0. If the thread does not start, the log
+/// says so and there is nothing to wake.
 fn wake_decoder() {
     static DECODER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
     static PARKED: AtomicBool = AtomicBool::new(false);
@@ -1678,18 +1622,13 @@ fn wake_decoder() {
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map(|p| p.clamp(-2, 2));
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY
-        // v3.0.0 (2026-12-10): without `CMAC_XMA_PRIORITY`, the thread runs
-        // time-critical in MMCSS's Pro Audio class (`CMAC_AUDIO_PRIORITY`,
-        // on unless `0`), as Windows' own audio engine does, not above
-        // normal; a level given in `CMAC_XMA_PRIORITY` still wins.
         let raise = explicit.is_none() && tuning().priority;
         let priority = explicit.unwrap_or(1);
         tracing::info!(priority, raise, "XMA decoder: thread (CMAC_XMA_PRIORITY, CMAC_AUDIO_PRIORITY)");
         decoder_thread(std::thread::Builder::new()
             .name("cmac XMA decoder".into())
             .spawn(move || {
-                // Denormals flushed (`CMAC_DENORMALS`; vodka b766927).
+                // Denormals flushed.
                 super::placement::console_float_mode();
                 super::placement::audio_worker();
                 #[cfg(windows)]
@@ -2355,7 +2294,6 @@ mod tests {
                 peak: 0,
                 ended_ms: None,
             },
-            // (vodka 6afd6b4 and b766927, 2026-12-10.)
             frame_cursor: xma::PacketCursor::default(),
             dry_since: None,
         }
@@ -2710,7 +2648,6 @@ mod tests {
                 peak: 0,
                 ended_ms: None,
             },
-            // (vodka 6afd6b4 and b766927, 2026-12-10.)
             frame_cursor: xma::PacketCursor::default(),
             dry_since: None,
         };
@@ -2872,7 +2809,6 @@ mod tests {
                 peak: 0,
                 ended_ms: None,
             },
-            // (vodka 6afd6b4 and b766927, 2026-12-10.)
             frame_cursor: xma::PacketCursor::default(),
             dry_since: None,
         };
@@ -3040,7 +2976,6 @@ mod tests {
                 peak: 0,
                 ended_ms: None,
             },
-            // (vodka 6afd6b4 and b766927, 2026-12-10.)
             frame_cursor: xma::PacketCursor::default(),
             dry_since: None,
         };
@@ -3056,13 +2991,10 @@ mod tests {
         ApuFree(output);
     }
 
-    /// The GIMZZY v3.0.0 tuning as vodka sets it by default (vodka
-    /// b766927, 2026-12-10).
     fn gimzzy() -> Tuning {
         Tuning { priority: false, lead_ms: 60, hold: Duration::from_millis(50), refill: true }
     }
 
-    /// From vodka v0.9.0 220fbdc (#3208), 2026-12-22.
     #[test]
     fn mmcss_failure_hint_only_when_registration_failed() {
         assert!(mmcss_failure_hint(true, false).is_some_and(|hint| hint.contains("Get-Service MMCSS")));
@@ -3070,7 +3002,7 @@ mod tests {
         assert!(mmcss_failure_hint(false, false).is_none());
     }
 
-    /// The tuning's switches read as vodka's do (b766927, 2026-12-10).
+    /// The tuning's switches read as another port's do.
     #[test]
     fn the_tuning_switches_read_as_vodka_reads_them() {
         assert!(switch_on(None) && switch_on(Some("1")) && switch_on(Some("yes")));
@@ -3080,11 +3012,6 @@ mod tests {
         assert_eq!([ms(Some("120")), ms(Some(" 9000 ")), ms(Some("0")), ms(Some("soon"))], [120, 500, 0, 60]);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY
-    /// v3.0.0 (2026-12-10): a voice's buffers go back to the pool when it is
-    /// disabled and are the next voice's, the pool keeping no more than the
-    /// contexts allocated; the contexts' allocation makes one per context
-    /// and their release drops them.
     #[test]
     fn voice_buffers_are_reused_after_disable() {
         let pool = Mutex::new(Vec::with_capacity(1));
@@ -3119,11 +3046,7 @@ mod tests {
         assert_eq!(lock(&BUFFERS).capacity(), 0, "released with the contexts");
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY
-    /// v3.0.0 (2026-12-10): a voice whose input runs dry (no overlap buffer)
-    /// is held warm, the title told at once; refilled in time it goes on
-    /// with its partial block and decoder; otherwise its tail is flushed
-    /// once the hold is over. `CMAC_XMA_REFILL=0` keeps an ended voice ended.
+    /// `CMAC_XMA_REFILL=0` keeps an ended voice ended.
     #[test]
     fn the_dry_hold_keeps_the_tail_until_refill_or_timeout() {
         let mut words = [0u32; 16];
@@ -3185,9 +3108,8 @@ mod tests {
         assert_eq!(at_once.pcm.len(), xma::FRAME_SAMPLES / 2);
     }
 
-    /// A voice with an overlap buffer is not held: its carry goes to the
-    /// buffer and it ends at once, as before the hold (ours, with vodka
-    /// b766927's hold, 2026-12-10).
+    /// A voice with an overlap buffer is not held: its carry goes to the buffer and it
+    /// ends at once, as before the hold.
     #[test]
     fn a_voice_with_an_overlap_buffer_ends_at_once_under_the_hold() {
         let _serial = lock(&CONTEXT_TESTS);
@@ -3214,11 +3136,6 @@ mod tests {
         ApuFree(overlap);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY
-    /// v3.0.0 (2026-12-10): with a lead, the decoder decodes ahead while
-    /// the ring is full, and the title's read command refills the blocks it
-    /// frees from those samples at once; it does not wait for a voice the
-    /// decoder holds, and fills nothing without a lead.
     #[test]
     fn decoded_ahead_samples_refill_the_ring_on_the_read_command() {
         let _serial = lock(&CONTEXT_TESTS);
@@ -3340,7 +3257,6 @@ mod tests {
                 peak: 0,
                 ended_ms: None,
             },
-            // (vodka 6afd6b4 and b766927, 2026-12-10.)
             frame_cursor: xma::PacketCursor::default(),
             dry_since: None,
         };

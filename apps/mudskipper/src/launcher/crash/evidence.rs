@@ -2,21 +2,13 @@
 //! fault nobody handled, where it was, the calls that led to it, and the
 //! game's failed reads before it (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later),
-//! `launcher/src-tauri/src/process/evidence.rs` and `diagnose.rs`, commits
-//! e0a1e09 (#4897, RivaTuner in DLSS Frame Generation) and cd4a8c7 (#4904,
-//! where a stack ends); written anew here for a run's output read afterwards,
-//! where vodka's reads the lines as they come.
-//!
 //! Both engines write a fault the same way: `<engine>: unhandled exception
 //! 0xc0000005 at <file>+0x<place> (...)`, the registers, then the calls as
 //! `  #0  <file>+0x<place>`, one a line.
 //!
-//! The first one, where vodka takes the last: a run's output here is that
-//! run's alone, and a fault in another thread while the game writes its own
-//! crash report is no cause. A record of 2026-12-20 has both: the game's
-//! watchdog ended it (0xC0000005), and four seconds later its reporter failed
-//! a check of the memory pool (0x80000003), which reads as "graphics too high".
+//! A record of 2026-12-20 has both: the game's watchdog ended it (0xC0000005), and four
+//! seconds later its reporter failed a check of the memory pool (0x80000003), which reads
+//! as "graphics too high".
 
 /// The most calls kept of a fault: what is asked of them is near the top.
 const CALLS: usize = 8;
@@ -136,8 +128,8 @@ fn faults(text: &str) -> Vec<Fault<'_>> {
         } else if let Some(call) = call(line, fault.calls.len()) {
             fault.calls.push(call);
         } else {
-            // Whatever comes after the calls ends them: another thread's
-            // calls, listed later, are not this fault's (vodka cd4a8c7).
+            // Whatever comes after the calls ends them: another thread's calls, listed
+            // later, are not this fault's.
             calls_over = !fault.calls.is_empty();
         }
     }
@@ -149,10 +141,9 @@ pub(super) fn first_fault(text: &str) -> Option<Fault<'_>> {
     faults(text).into_iter().next()
 }
 
-/// The fault that ended a run whose exit code is `exit`: the first one, where
-/// one of them has that code, or where the run ended itself (0xC0000409, a
-/// "fail fast"): the exit code then only says how it ended (vodka's
-/// `primary_exception`).
+/// The fault that ended a run whose exit code is `exit`: the first one, where one of them
+/// has that code, or where the run ended itself (0xC0000409, a "fail fast"): the exit
+/// code then only says how it ended.
 pub(super) fn fault_of<'a>(exit: u32, text: &'a str) -> Option<Fault<'a>> {
     let found = faults(text);
     (exit == 0xC000_0409 || found.iter().any(|fault| fault.code == exit)).then(|| found.into_iter().next()).flatten()
@@ -173,9 +164,9 @@ pub(super) fn missing_function(text: &str) -> Option<&str> {
     found
 }
 
-/// Whether the game stopped because one of its archives could not be read:
-/// it stops at its own check right after its second read of the same kind
-/// came back as nothing but zeros (vodka's `ArchiveFailure`, #1346).
+/// Whether the game stopped because one of its archives could not be read: it stops at
+/// its own check right after its second read of the same kind came back as nothing but
+/// zeros.
 pub(super) fn archive_unreadable(fault: &Fault<'_>, text: &str) -> bool {
     const AT: u64 = 0x4da_6315;
     const FAILED: &str = "dstorage: request failed: ";
@@ -195,7 +186,6 @@ pub(super) fn archive_unreadable(fault: &Fault<'_>, text: &str) -> bool {
     zeros >= 2
 }
 
-/// vodka's own record of #4897, with this engine's name.
 #[cfg(test)]
 pub(super) const RIVATUNER: &str = "\
 cmac: unhandled exception 0xc0000005 at 0x7ffb522b0000 (execute 0x7ffb522b0000: nothing mapped there)
@@ -236,9 +226,8 @@ mod tests {
         }
     }
 
-    /// Only a fault nobody handled, said by the engine itself; and only the
-    /// three files in their order (vodka's
-    /// `rtss_requires_a_real_unhandled_stack_in_order`).
+    /// Only a fault nobody handled, said by the engine itself; and only the three files
+    /// in their order.
     #[test]
     fn a_quoted_or_handled_fault_is_none() {
         for line in [
@@ -263,8 +252,7 @@ mod tests {
         assert!(first_fault(&RIVATUNER.replace("RTSSHooks64.dll", "rtssHOOKS64.DLL")).unwrap().rivatuner_in_frame_generation());
     }
 
-    /// Another thread's calls listed after a short stack are not the fault's
-    /// (vodka cd4a8c7).
+    /// Another thread's calls listed after a short stack are not the fault's.
     #[test]
     fn a_stack_ends_at_the_first_other_line() {
         let text = RIVATUNER.replace("  #3  RTSSHooks64", "other thread:\n  #3  RTSSHooks64");

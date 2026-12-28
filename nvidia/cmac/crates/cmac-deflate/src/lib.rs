@@ -1,4 +1,3 @@
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid LarpCity fork's Tier 1 CPU pack: a safe wrapper over libdeflate's zlib decompression for the storage emulation (dstorage.rs, CMAC_INFLATE) (2026-12-10).
 //! libdeflate's whole-buffer zlib decompression (libdeflate 1.27, MIT), built from its source folder
 //! by `build.rs`, behind a small safe type: one decompressor per thread.
 
@@ -43,11 +42,9 @@ impl Decompressor {
         self.zlib_uninit(input, out)
     }
 
-    /// Like [`Self::zlib`], but accepts uninitialized storage. Only an
-    /// `Ok(n)` guarantees that the first `n` bytes are initialized and
-    /// verified. A failed decode may have partially written the output.
-    /// (From vodka v0.9.0, skuza-oss/vodka, GPL-3.0-or-later,
-    /// `crates/larp-deflate/src/lib.rs`, with its test; 2026-12-22.)
+    /// Like [`Self::zlib`], but accepts uninitialized storage. Only an `Ok(n)` guarantees
+    /// that the first `n` bytes are initialized and verified. A failed decode may have
+    /// partially written the output.
     pub fn zlib_uninit(&mut self, input: &[u8], out: &mut [MaybeUninit<u8>]) -> Result<usize, Error> {
         let (mut used, mut written) = (0usize, 0usize);
         // SAFETY: a live decompressor, readable input and exclusive writable

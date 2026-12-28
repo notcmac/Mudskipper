@@ -1,8 +1,5 @@
-//! The Info page (2026-12-10, the launcher rework): short cards that are
-//! easy to read, in a scroll view. From the top: the keys in the game as a
-//! grid of key caps, the VISE mod menu in three lines, what Mudskipper is, what
-//! Larp+ adds to standard larp, the credits, the community's links and the
-//! licence line.
+//! The Info page (2026-12-10, the launcher rework): short cards that are easy to read, in
+//! a scroll view.
 //!
 //! The user, 2026-12-10, about the tab this replaces (three columns of small
 //! text): (words left out)
@@ -36,10 +33,10 @@ const GITHUB: u32 = 2;
 
 /// The keys in the game (2026-12-18, the launcher revamp: the built-in F11
 /// mod menu is gone; the VISE menu, which both engines load, opens with
-/// Insert): the keys and what they do (a catalog key). From cmac's
-/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
-/// Mudskipper's own hotkeys, and VISE's README (Insert). Every key works on
-/// both engines.
+/// Insert): the keys and what they do (a catalog key). Each looked up again on
+/// 2026-12-28 (the owner: (words left out)): cmac's
+/// `gameinput` (F1, F10, F3, F9, F2, F4, F5, F7, F11), `gameinput/mouse.rs`
+/// (F6, F8, `[` and `]`), and VISE's own keys (Insert).
 const KEYS: [(&str, &str); 11] = [
     ("F1 / F10", "launcher.info.key.menu"),
     ("F2", "launcher.info.key.record"),
@@ -48,10 +45,20 @@ const KEYS: [(&str, &str); 11] = [
     ("F5", "launcher.info.key.specs"),
     ("F6", "launcher.info.key.mouse"),
     ("F7", "launcher.info.key.first_person"),
-    ("View + R3", "launcher.info.key.first_person_pad"),
     ("F8", "launcher.info.key.car_camera"),
     ("F11", "launcher.info.key.full_screen"),
+    ("[ / ]", "launcher.info.key.mouse_speed"),
     ("Insert", "launcher.info.key.vise"),
+];
+
+/// The same on a controller (2026-12-28, the owner: (words left out)
+///; it stood among the keyboard's keys): what it does, then the buttons on an Xbox
+/// controller and on a PlayStation one, `{}` being the d-pad's left in the player's language. From
+/// `gameinput` (the menu's two ways, first person) and VISE's first choice of buttons.
+const PAD_KEYS: [(&str, &str, &str); 3] = [
+    ("launcher.info.key.menu", "View + Menu / LB + RB + View", "Create + Options / L1 + R1 + Create"),
+    ("launcher.info.key.first_person", "View + R3", "Create + R3"),
+    ("launcher.info.key.vise", "RB + {}", "R1 + {}"),
 ];
 
 /// The gap between two cards, a card's margin inside, the height of its
@@ -74,22 +81,12 @@ const KEY_COLS: usize = 3;
 // (`CMAC_PLUS`, the mod menu card's "CMAC" tag, went with that card on
 // 2026-12-18.)
 
-/// Credits (2026-12-10): the projects whose work Mudskipper carries, and
-/// the people the Info tab has thanked by name since its first day. Names,
-/// the same in every language; the words around them are the catalogs'.
-/// (2.2, 2026-12-23: LARP More Better and Beer, whose raw reflections, weather
-/// and many savings are in the engine now; VISE, the mod menu; VIrage, the
-/// scene tool of the Benchmark page.)
+/// Credits (2026-12-10): the projects whose work Mudskipper carries, and the people the
+/// Info tab has thanked by name since its first day. Names, the same in every language;
+/// the words around them are the catalogs'.
 const WORK_FROM: [&str; 11] =
     ["vodka", "LARP More Better", "Beer", "larp-amd", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive", "VISE", "VIrage"];
-// (Darner is named once, under the work we carry; 2026-12-10.)
 const THANKS: [&str; 5] = ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"];
-/// Who made the launcher's opening tune (`super::super::music`), credited on
-/// the Info page, which both engines' launcher shows (2026-12-12, the user:
-/// (words left out)
-///). (Home names them too since 2026-12-12 late evening, under the
-/// hero while the theme is on: `page_home::hero`.)
-pub(super) const THEME_BY: [&str; 1] = ["m3dw1g"];
 
 /// A text's size, weight and colour.
 #[derive(Clone, Copy)]
@@ -294,8 +291,44 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
         }
         at += row_h;
     }
-    let _ = inner;
-    at + 8 - y
+    at + pad_keys(ui, paint, [x + PAD, at + 10, inner]) + 10 + 8 - y
+}
+
+/// The controller's buttons under the keys: a line each, in two columns, Xbox and PlayStation.
+/// Returns their height.
+fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    const HEAD_H: i32 = 34;
+    const ROW_H: i32 = CAP_H + 12;
+    const BETWEEN: i32 = 28;
+    let h = HEAD_H + PAD_KEYS.len() as i32 * ROW_H;
+    if !paint || !ui.visible(y, h) {
+        return h;
+    }
+    let left = t("launcher.info.pad.left");
+    let rows = PAD_KEYS.map(|(what, xbox, playstation)| (t(what), xbox.replace("{}", left), playstation.replace("{}", left)));
+    let heading = t("launcher.info.heading.controller");
+    let mut widest = [ui.c.text_width(heading, 15, 600) + 32, 0];
+    for (what, xbox, _) in &rows {
+        widest[0] = widest[0].max(ui.c.text_width(what, 14, 600));
+        widest[1] = widest[1].max(caps_width(ui, xbox));
+    }
+    let xbox_x = x + widest[0] + BETWEEN;
+    let other_x = xbox_x + widest[1] + BETWEEN;
+    ui.hairline(x, y - 4, w);
+    ui.icon(Icon::Game, [x, y + 4, 22, 24], 15, ROSE);
+    line(ui, heading, [x + 32, y + 4, widest[0] - 32 + 2, 24], Style { size: 15, ..MAIN }, 0);
+    for (name, at) in [("Xbox", xbox_x), ("PlayStation", other_x)] {
+        ui.c.text(name, [at, y + 4, 120, 24], 12, 600, DIM, LINE);
+    }
+    for (n, (what, xbox, playstation)) in rows.iter().enumerate() {
+        let top = y + HEAD_H + n as i32 * ROW_H;
+        line(ui, what, [x, top, widest[0] + 2, CAP_H], MAIN, 0);
+        caps(ui, xbox, xbox_x, top, true);
+        caps(ui, playstation, other_x, top, true);
+        #[cfg(test)]
+        tests::fits(playstation, other_x - x + caps_width(ui, playstation), w);
+    }
+    h
 }
 
 /// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day, the user: (words left out)
@@ -466,9 +499,6 @@ fn credits(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     at += para(ui, paint, t("launcher.info.credits.built"), [left, at, inner], MAIN) + 14;
     at += label(ui, "launcher.info.credits.work_label", at);
     at += pills(ui, paint, &WORK_FROM, t("launcher.info.credits.others"), [left, at + 2, inner]) + 2 + 14;
-    // The opening tune's maker, a group of its own (2026-12-12, [`THEME_BY`]).
-    at += label(ui, "launcher.info.credits.theme_label", at);
-    at += pills(ui, paint, &THEME_BY, "", [left, at + 2, inner]) + 2 + 14;
     at += label(ui, "launcher.info.credits.thanks_label", at);
     at += pills(ui, paint, &THANKS, "", [left, at + 2, inner]) + 2 + 10;
     at += para(ui, paint, t("launcher.info.credits.thanks"), [left, at, inner], NOTE);
@@ -746,13 +776,19 @@ mod tests {
         // key (2026-12-18), and F11 is the full screen's (2026-12-27).
         assert!(KEYS.contains(&("F11", "launcher.info.key.full_screen")));
         assert!(KEYS.iter().any(|(names, what)| *names == "Insert" && *what == "launcher.info.key.vise"));
+        // The brackets are two keys, and what a controller does stands with the controller's
+        // buttons alone (2026-12-28), first person among it.
+        assert_eq!("[ / ]".split(" / ").collect::<Vec<_>>(), ["[", "]"]);
+        assert!(KEYS.iter().all(|(names, _)| !names.contains("View") && !names.contains("R3")));
+        assert!(PAD_KEYS.contains(&("launcher.info.key.first_person", "View + R3", "Create + R3")));
+        for (what, xbox, playstation) in PAD_KEYS {
+            assert!(i18n::english(what).is_some() && xbox != playstation, "{what}");
+        }
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
         }
         for name in ["larp-amd", "vodka", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive"] {
             assert!(WORK_FROM.contains(&name), "{name}");
         }
-        // The opening tune's maker (2026-12-12).
-        assert!(THEME_BY.contains(&"m3dw1g"));
     }
 }

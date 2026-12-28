@@ -25,11 +25,11 @@ const SPEED_PACK: &[(&str, &str)] = &[
     // no `clzero` (Intel's): five traps a call less, about 2,100 a frame
     // (`hooks::clear_state`, from the 2026-12-11 decompile study's P4).
     ("CMAC_CLEAR_NATIVE", "1"),
-    // Placed textures that are no targets take D3D12's tight alignment where
-    // the driver has it: less of the card's memory in padding (on in MiniXS).
+    // Placed textures that are no targets take D3D12's tight alignment where the driver
+    // has it: less of the card's memory in padding.
     ("CMAC_TIGHT_ALIGNMENT", "1"),
-    // A title buffer that fell back to the PC's memory when the card was full
-    // is moved back to the card once there is room (on in vodka).
+    // A title buffer that fell back to the PC's memory when the card was full is moved
+    // back to the card once there is room.
     ("CMAC_PLACE_MOVE", "1"),
     // The title's cache write-backs over what it wrote for the card, which a
     // PC does not need, not run (`heap_events::skips_write_backs`, the
@@ -48,9 +48,6 @@ const SPEED_PACK: &[(&str, &str)] = &[
     // shader cache's key: the first start after it prepares the pipelines
     // again.
     ("CMAC_LEGACY_MUL", "data"),
-    // Upstream LarpCity's per-list memo of buffer-copy lookups: the command
-    // lists are translated with fewer lookups, the work behind the run's
-    // 60-150 ms waits for translated lists ("thin_wait" in its hitch lines).
     // It forgets everything at each new list, stage and frame.
     ("CMAC_COPY_MEMO", "1"),
     // Out again since 2026-12-13 (the user, after a friend's RTX 5080

@@ -131,22 +131,19 @@ const UNIT: u64 = 256;
 const UNITS: u32 = ((LARGE - TAIL) / UNIT) as u32;
 /// A piece over this many bytes gets a buffer of its own.
 const OWN: u64 = LARGE / 2;
-/// The bytes of a large buffer that get their memory together: large enough
-/// that the pieces made and released each frame map and unmap few of them
-/// (a mapping is an operation on the graphics queue, which the copy queue
-/// then waits for: `Host::copies_behind_tiles`), small against what a
-/// buffer holds. Half as large where the card has little room, so that a
-/// chunk empties sooner: vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
-/// commit a9d7e41, `crates/larp-gpu/src/pieces.rs` (2026-12-22). A card of
-/// 14 GiB or more has none of these: its geometry is committed whole
-/// (`crate::sparse`, `CMAC_GEOMETRY_WHOLE`).
+/// The bytes of a large buffer that get their memory together: large enough that the
+/// pieces made and released each frame map and unmap few of them (a mapping is an
+/// operation on the graphics queue, which the copy queue then waits for:
+/// `Host::copies_behind_tiles`), small against what a buffer holds. A card of 14 GiB or
+/// more has none of these: its geometry is committed whole (`crate::sparse`,
+/// `CMAC_GEOMETRY_WHOLE`).
 pub(crate) const CHUNK_NORMAL: u64 = 4 << 20;
 pub(crate) const CHUNK_TIGHT: u64 = 2 << 20;
 /// On a card whose budget is under 10 GiB (2026-12-25): in chunks of 2 MiB an 8 GB
 /// card held 290 to 376 MB of card memory with nothing in it, of 1,340.
 pub(crate) const CHUNK_SMALL: u64 = 1 << 20;
-/// How long an emptied chunk is taken to be mapped still ([`pick_place`]):
-/// under the reserved buffers' shortest idle time (vodka a9d7e41).
+/// How long an emptied chunk is taken to be mapped still ([`pick_place`]): under the
+/// reserved buffers' shortest idle time.
 const RECENT_EMPTY_MS: u64 = 450;
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
@@ -157,17 +154,15 @@ const MOST: u64 = 256 << 20;
 /// The arena's bytes one entry of the index by system copy stands for.
 const REACH: usize = 1 << 16;
 
-/// `CMAC_GEOMETRY_HEAPS` (default on, as vodka 0.9.0 has it with no switch;
-/// `0`: 4 MiB chunks in the card's 128 MiB buffer heaps, as before
-/// 2026-12-22): the streamed geometry's chunks in heaps of their own
-/// (`crate::heaps::Kind::CardGeometryTiles`), and 2 MiB chunks where the card
-/// has little room (vodka v0.9.0, a9d7e41).
+/// `CMAC_GEOMETRY_HEAPS`: the streamed geometry's chunks in heaps of their own
+/// (`crate::heaps::Kind::CardGeometryTiles`), and 2 MiB chunks where the card has little
+/// room.
 pub(crate) fn geometry_heaps_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_GEOMETRY_HEAPS", "streamed geometry's chunks in heaps of their own, sized by the budget")
 }
 
-/// A `CMAC_GEOMETRY_CHUNK_MB` value: 1, 2 or 4 (vodka a9d7e41).
+/// A `CMAC_GEOMETRY_CHUNK_MB` value: 1, 2 or 4.
 fn parse_chunk_override(raw: &str) -> Option<u64> {
     match raw.trim() {
         "1" => Some(1 << 20),
@@ -185,11 +180,9 @@ fn chunk_size_for(tight: bool, small: bool, asked: Option<u64>) -> u64 {
     })
 }
 
-/// The geometry's chunk, in bytes, and whether its heaps are the small ones:
-/// asked together once the host is there, and then for the run
-/// (`CMAC_GEOMETRY_CHUNK_MB` 1, 2 or 4 sets the chunk; a heap has as many
-/// chunks as before then). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// v0.9.0, a9d7e41.
+/// The geometry's chunk, in bytes, and whether its heaps are the small ones: asked
+/// together once the host is there, and then for the run (`CMAC_GEOMETRY_CHUNK_MB` 1, 2
+/// or 4 sets the chunk; a heap has as many chunks as before then).
 pub(crate) fn geometry_sizing() -> (u64, bool) {
     static SIZING: OnceLock<(u64, bool)> = OnceLock::new();
     if let Some(&sizing) = SIZING.get() {
@@ -214,10 +207,7 @@ pub(crate) fn geometry_sizing() -> (u64, bool) {
     })
 }
 
-/// [`pick_place`] instead of the first fit, unless
-/// `CMAC_GEOMETRY_FULLEST_FIRST=0`. On by default since 2026-12-22 (the
-/// owner: everything on). vodka 0.9.0 has it off since its 27b881a: on, its
-/// fast drive on an 8 GB card held 164 to 318 MB more geometry at the peak.
+/// [`pick_place`] instead of the first fit, unless `CMAC_GEOMETRY_FULLEST_FIRST=0`.
 fn fullest_first() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -340,10 +330,9 @@ struct Buffer {
     sparse: Option<Arc<crate::sparse::Sparse>>,
 }
 
-/// A large buffer's room: its free units (first unit to units, apart), and the
-/// units used of each chunk. Both change together, under [`STATE`]; the units
-/// of a piece that waits for submissions are used until they are given back.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit a9d7e41.
+/// A large buffer's room: its free units (first unit to units, apart), and the units used
+/// of each chunk. Both change together, under [`STATE`]; the units of a piece that waits
+/// for submissions are used until they are given back.
 struct Space {
     free: BTreeMap<u32, u32>,
     chunk_units: u32,
@@ -454,9 +443,8 @@ unsafe impl Send for State {}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// Copies waiting for the next submission. Only the queued bytes leave
-/// with them: others may still be preparing uploads outside the lock
-/// while a submission takes them (vodka 0.8.1, #3009).
+/// Copies waiting for the next submission. Only the queued bytes leave with them: others
+/// may still be preparing uploads outside the lock while a submission takes them.
 #[derive(Default)]
 struct Waiting {
     copies: Vec<crate::host::CopyUp>,
@@ -466,10 +454,8 @@ struct Waiting {
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Waiting {}
 
-/// Apart from [`STATE`], so that a submission ([`take`]) waits for no thread
-/// that makes or releases pieces (from Yotikz 4.4, 1f1711e, GPL-3.0-or-later: driving, the
-/// waits for the table's lock were 5 to 10 a frame of 0.1 to 0.4 ms each there; 2026-12-26).
-/// Taken after [`STATE`]'s lock where both are held.
+/// Apart from [`STATE`], so that a submission ([`take`]) waits for no thread that makes or
+/// releases pieces. Taken after [`STATE`]'s lock where both are held.
 static WAITING: Mutex<Waiting> = Mutex::new(Waiting { copies: Vec::new(), preparing: 0, queued: 0 });
 /// Lock-free mirrors of `Waiting::copies` non-empty and the earliest
 /// `State::resting` submission number so [`take`] skips the locks when idle.
@@ -881,10 +867,7 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
-// The four functions below are from vodka (skuza-oss/vodka,
-// GPL-3.0-or-later) v0.9.0, `crates/larp-gpu/src/pieces.rs`: commits a9d7e41
-// (the places) and f154032 (`take_range` and `give`: one search of the free
-// runs less). 2026-12-22.
+// 2026-12-22.
 
 /// Remove a possibly interior range, retaining both free remainders.
 fn take_range(free: &mut BTreeMap<u32, u32>, at: u32, n: u32) {
@@ -1222,13 +1205,11 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     HAS_COPIES.store(true, Ordering::Release);
 }
 
-/// `read` fills `into` with a system copy's bytes, or says it could not: then
-/// every byte of `into` is zero, as the console answers a read that fails. A
-/// reader that stopped part of the way leaves what it had copied beside what
-/// the upload memory held before (a piece of a heap of ours used again,
-/// `Host::upload_buffer`: an older upload's bytes), and the upload is sent all
-/// the same, for a piece that may still be live. 2026-12-22, from vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) a9ddea7.
+/// `read` fills `into` with a system copy's bytes, or says it could not: then every byte
+/// of `into` is zero, as the console answers a read that fails. A reader that stopped
+/// part of the way leaves what it had copied beside what the upload memory held before (a
+/// piece of a heap of ours used again, `Host::upload_buffer`: an older upload's bytes),
+/// and the upload is sent all the same, for a piece that may still be live.
 fn read_or_zeros(into: &mut [u8], read: impl FnOnce(&mut [u8]) -> bool) -> bool {
     let all = read(&mut *into);
     if !all {
@@ -1237,10 +1218,9 @@ fn read_or_zeros(into: &mut [u8], read: impl FnOnce(&mut [u8]) -> bool) -> bool 
     all
 }
 
-/// `CMAC_PIECES_READ_IN_PLACE` (on unless `0`; vodka's
-/// `LARP_PIECES_READ_IN_PLACE`): a piece's system copy in the streaming
-/// allocator's arena is read where it is ([`read_system`]). Off, through
-/// the guarded reader alone, as before. Read once, said once.
+/// `CMAC_PIECES_READ_IN_PLACE`: a piece's system copy in the streaming allocator's arena
+/// is read where it is ([`read_system`]). Off, through the guarded reader alone, as
+/// before. Read once, said once.
 fn read_in_place() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1265,30 +1245,23 @@ enum SystemRead {
 /// (upload memory of ours: written, never read). Whether every byte was
 /// read, and how; not every byte: `into` is all zeros ([`read_or_zeros`]).
 ///
-/// The system copy is memory of the streaming allocator's arena
-/// (`crate::pager`): no heap committed at its reservation and no view the
-/// runtime shows, so the guarded reader's copy in place refuses it and
-/// every piece made went through the kernel (`ReadProcessMemory`; vodka
-/// measured 0.36 CPU-ms a frame on the title's resource thread while a city
-/// streams in). The arena is the pager's own reservation: its pages are
-/// committed readable and writable or not committed at all, never a guard
-/// page. At a piece's making and at a vertex copy's fill the title's thread
-/// is inside the call that owns the chunk, so the pages are there, and the
-/// bytes are copied where they are (`crate::safecopy::copy_known`). The
-/// pager may still take a block back on another thread; the copy then
-/// faults, the vectored handler returns it as failed, and the guarded
-/// reader is asked as before: it reads through the kernel and writes every
-/// byte of `into` again, or says the copy is not readable. Outside the
-/// arena, and with [`read_in_place`] off, the guarded reader alone.
+/// The system copy is memory of the streaming allocator's arena (`crate::pager`): no heap
+/// committed at its reservation and no view the runtime shows, so the guarded reader's
+/// copy in place refuses it and every piece made went through the kernel. The arena is
+/// the pager's own reservation: its pages are committed readable and writable or not
+/// committed at all, never a guard page. At a piece's making and at a vertex copy's fill
+/// the title's thread is inside the call that owns the chunk, so the pages are there, and
+/// the bytes are copied where they are (`crate::safecopy::copy_known`). The pager may
+/// still take a block back on another thread; the copy then faults, the vectored handler
+/// returns it as failed, and the guarded reader is asked as before: it reads through the
+/// kernel and writes every byte of `into` again, or says the copy is not readable.
+/// Outside the arena, and with [`read_in_place`] off, the guarded reader alone.
 ///
 /// Neither reader is one step against a writer of the same bytes, and
 /// neither has to be: the bytes are final from the load on, a vertex copy's
 /// are read inside the call that filled them, and a piece whose memory the
 /// pager took back meanwhile is released with it, so its upload is dropped
 /// ([`go_up`] asks for the piece again under the table's lock).
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 72b2921, its
-/// `pieces.rs`, 2026-12-22.
 fn read_system(system: usize, into: &mut [u8]) -> (bool, SystemRead) {
     let in_arena = read_in_place() && crate::pager::in_arena(system, into.len());
     read_system_with(
@@ -1343,12 +1316,10 @@ impl Waiting {
     }
 }
 
-/// An upload's reservation while it is prepared: committed to the queued
-/// bytes with its copy, or, dropped first (no upload memory, the piece gone,
-/// an unwind), cancelled under the lock again with the waiters woken. Made
-/// before the last lock of `go_up`, so it never drops under it. From vodka
-/// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (#3009, split
-/// upload reservations).
+/// An upload's reservation while it is prepared: committed to the queued bytes with its
+/// copy, or, dropped first (no upload memory, the piece gone, an unwind), cancelled under
+/// the lock again with the waiters woken. Made before the last lock of `go_up`, so it
+/// never drops under it.
 struct PreparingGuard<'a> {
     waiting: &'a Mutex<Waiting>,
     drained: &'a Condvar,
@@ -1587,9 +1558,8 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
     Some(p.system as u64 + (at - a))
 }
 
-/// 2026-12-15: adapted from LarpCity #101, 641c812 (GPL-3.0-or-later).
-/// A streamed constant view must still belong to this precise generation
-/// after list scratch allocation, even if both addresses are reused.
+/// A streamed constant view must still belong to this precise generation after list
+/// scratch allocation, even if both addresses are reused.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConstantRead {
     base: u64,
@@ -2188,8 +2158,6 @@ pub(crate) fn report(frames: f64) {
     }
 }
 
-/// 2026-12-15: LarpCity #101 owner-change and padding cases, using private
-/// data so concurrent tests never share the live piece registry.
 #[cfg(all(test, target_arch = "x86_64"))]
 mod constant_read_tests {
     use super::*;
@@ -2253,8 +2221,6 @@ mod constant_read_tests {
     }
 }
 
-/// vodka 0.8.1 (f5377c8, #3009): a submission takes only the queued bytes,
-/// and a cancelled preparation wakes a waiting producer.
 #[cfg(test)]
 mod upload_reservation_tests {
     use super::*;
@@ -2322,9 +2288,6 @@ mod upload_reservation_tests {
         }
     }
 
-    /// vodka a9ddea7: a copy that could not be read goes up as zeros, every
-    /// byte: nothing a reader copied before it stopped, and nothing the
-    /// upload memory held before.
     #[test]
     fn a_copy_that_cannot_be_read_goes_up_as_zeros() {
         let src: Vec<u8> = (0..5000u32).map(|i| i as u8 | 1).collect();
@@ -2348,9 +2311,7 @@ mod upload_reservation_tests {
     }
 }
 
-/// Reading a piece's system copy where it is ([`read_system`]). From vodka
-/// v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 72b2921 and a9ddea7, its
-/// `pieces.rs`, 2026-12-22.
+/// Reading a piece's system copy where it is ([`read_system`]).
 #[cfg(test)]
 mod system_read_tests {
     use super::*;
@@ -2521,9 +2482,6 @@ mod system_read_tests {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
-/// `crates/larp-gpu/src/pieces.rs`: commits a9d7e41 and f154032 (2026-12-22),
-/// and what stayed as it was.
 #[cfg(test)]
 mod space_tests {
     use super::*;

@@ -14,12 +14,8 @@
 //! - Each read is black box event 669 `controls_imported` (`format` 1 pad
 //!   names, 2 with `INPUT_*` names; note: the file and "merged in memory").
 //!
-//! Ported from larp-more-better v0.8.1 (GPL-3.0), `gameinput/mouse.rs`:
-//! `clean_bindings_ini_value`, `detect_bindings_scheme_is_default`, the
-//! `INPUT_*` table, `parse_bindings_ini_entries`, `merge_unique_key_lists`,
-//! `existing_control_group_key`, `merge_bindings_and_controls` and
-//! `bindings_ini_candidates`. Ours has no Vodka profile and no vehicle pedal
-//! actions (keyboard driving uses the move keys), so those rows are skipped.
+//! Ours has no another port profile and no vehicle pedal actions (keyboard driving uses
+//! the move keys), so those rows are skipped.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

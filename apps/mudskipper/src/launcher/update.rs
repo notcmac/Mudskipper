@@ -1,14 +1,8 @@
 //! The launcher's own updates from GitHub Releases (2026-12-10).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) dd127ce, skuza: its
-//! launcher's GitHub Releases updater (`launcher/src-tauri/src/updater.rs`):
-//! the newest release newer than this build, its executable checked against
-//! the release's `SHA256SUMS.txt` while it downloads (only GitHub's hosts,
-//! a size limit), then put in place of the running one by renaming, with a
-//! roll-back where the second rename fails, and started again. Ported to
-//! this launcher's own means: WinHTTP and Windows' own SHA-256 (BCrypt)
-//! through `windows-sys`, as no HTTP or hash crate is in the lock file, and a
-//! small JSON reader of our own. Vodka's mirror (72771cb) is not ported.
+//! Ported to this launcher's own means: WinHTTP and Windows' own SHA-256 (BCrypt) through
+//! `windows-sys`, as no HTTP or hash crate is in the lock file, and a small JSON reader
+//! of our own. Mirror is not ported.
 //!
 //! Differences, the brief's (2026-12-10): nothing is installed without the
 //! player's Yes, never in the background; the old executable is never
@@ -19,14 +13,13 @@
 //! for now, so GitHub answers 404 to a check without a sign-in) only says
 //! "Couldn't check for updates." No token is ever sent.
 //!
-//! 2026-12-17 additions (ours, not ported from vodka): a signed-update path
-//! (where this launcher carries an Authenticode signature, the download must
-//! be trusted by Windows' own WinVerifyTrust and signed by the same subject),
-//! a downgrade refusal at install time, a 6-hour background re-check after
-//! the automatic start-up check, a guard keeping an active trial override
-//! from installing public releases, and the release notes kept for the UI.
-//! Still nothing is installed without the player's Yes; PowerShell is never
-//! used, so no path is ever interpolated into a script.
+//! 2026-12-17 additions: a signed-update path (where this launcher carries an
+//! Authenticode signature, the download must be trusted by Windows' own WinVerifyTrust
+//! and signed by the same subject), a downgrade refusal at install time, a 6-hour
+//! background re-check after the automatic start-up check, a guard keeping an active
+//! trial override from installing public releases, and the release notes kept for the UI.
+//! Still nothing is installed without the player's Yes; PowerShell is never used, so no
+//! path is ever interpolated into a script.
 
 use std::cmp::Ordering;
 use std::io::Write as _;
@@ -41,7 +34,7 @@ use anyhow::{Context, Result, bail, ensure};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-// 2026-12-22. An earlier version put back (vodka v0.9.0).
+// 2026-12-22. An earlier version put back.
 pub(super) mod history;
 
 /// Where the releases are looked for, `owner/repo` on GitHub: one constant
@@ -63,7 +56,7 @@ pub(super) const LIVE: bool = true;
 /// The release's executable: this name, else one named `mudskipper*.exe`
 /// (the CI's release names it by its version).
 const ASSET: &str = "mudskipper.exe";
-/// The release's checksums, `sha256sum`'s format (vodka's name for it).
+/// The release's checksums, `sha256sum`'s format.
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 /// This build's version.
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -90,8 +83,8 @@ pub(super) struct Release {
     exe_name: String,
     exe_url: String,
     size: u64,
-    /// `SHA256SUMS.txt`'s address; `None`: the release has none, and is not
-    /// installed from here (vodka refuses one too).
+    /// `SHA256SUMS.txt`'s address; `None`: the release has none, and is not installed
+    /// from here.
     sums_url: Option<String>,
     /// A test build (GitHub's prerelease mark or a pre-release version):
     /// kept so an active trial override refuses public releases only
@@ -244,9 +237,8 @@ pub(super) fn swapping() -> bool {
 }
 
 /// Checks for a newer release off the window's thread, then posts
-/// `window::UPDATE_CHECKED` (its `WPARAM` 1 where the player asked, 0 at the
-/// start). At the start it waits 1.2 s first so the window is drawn, as
-/// vodka's launcher does.
+/// `window::UPDATE_CHECKED` (its `WPARAM` 1 where the player asked, 0 at the start). At
+/// the start it waits 1.2 s first so the window is drawn, as the launcher does.
 pub(super) fn check_soon(window: HWND, test_builds: bool, asked: bool) {
     // (Nothing is asked of GitHub while updates are off, [`LIVE`], 2026-12-10.)
     // (2026-12-17: "is one running" and "now one is" under one lock,
@@ -612,10 +604,10 @@ fn put_in_place(me: &Path, release: &Release, progress: &mut dyn FnMut(u64, u64)
     Ok(())
 }
 
-/// Puts `staged` in `me`'s place: `me` (running; Windows lets it be renamed)
-/// becomes `.old`, then `staged` takes its name; where that fails `me` is
-/// renamed back (vodka's `self_replace_executable`). An earlier `.old` is
-/// set aside first, never deleted ([`set_aside`]). Where the old one is now.
+/// Puts `staged` in `me`'s place: `me` (running; Windows lets it be renamed) becomes
+/// `.old`, then `staged` takes its name; where that fails `me` is renamed back. An
+/// earlier `.old` is set aside first, never deleted ([`set_aside`]). Where the old one is
+/// now.
 fn swap(me: &Path, staged: &Path) -> Result<PathBuf> {
     SWAPPING.store(true, AtomicOrdering::Release);
     let result = swap_names(me, staged);
@@ -692,9 +684,7 @@ pub(super) fn restart() -> Result<()> {
     Ok(())
 }
 
-/// A version, `v1.2.3-rc.1+build` (vodka's `parse_semver`, its pre-release
-/// parts compared as semantic versioning says: numbers as numbers, so
-/// `rc.10` is after `rc.9`; vodka compared them as text).
+/// A version, `v1.2.3-rc.1+build`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Version {
     core: [u64; 3],
@@ -749,9 +739,7 @@ impl PartialOrd for Version {
     }
 }
 
-/// The SHA-256 `SHA256SUMS.txt` gives `name` (`<64 hex>  <name>` or
-/// `<hex> *<path>`, by the file's own name; vodka's `parse_checksum`),
-/// lower-case.
+/// The SHA-256 `SHA256SUMS.txt` gives `name`, lower-case.
 fn parse_checksum(contents: &str, name: &str) -> Option<String> {
     for line in contents.lines() {
         let line = line.trim();
@@ -768,9 +756,8 @@ fn parse_checksum(contents: &str, name: &str) -> Option<String> {
     None
 }
 
-/// Whether `url` is one of GitHub's, over HTTPS (vodka's
-/// `allowed_update_url`, without its mirror): asked of every address before
-/// it is fetched and of where it ended after redirects.
+/// Whether `url` is one of GitHub's, over HTTPS: asked of every address before it is
+/// fetched and of where it ended after redirects.
 fn allowed(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -909,17 +896,15 @@ mod http {
     }
 }
 
-/// Authenticode checks through Windows' own (2026-12-17, the brief: verify
-/// the download's signature where this launcher is signed; refuse a signer
-/// change). Sources: Microsoft's documentation of `WinVerifyTrust` and its
-/// sample "Example C Program: Verifying the Signature of a PE File"
-/// (`WINTRUST_ACTION_GENERIC_VERIFY_V2`), its support article "How to get
-/// information from Authenticode signed executables" (`CryptQueryObject`,
-/// the signer's certificate by issuer and serial number), and the PE/COFF
-/// specification for the certificate table (data directory 4). Not from
-/// vodka. WinTrust is declared here (`raw-dylib`, no import library) rather
-/// than through `windows-sys`'s `Win32_Security_WinTrust`, which this
-/// crate's `Cargo.toml` does not enable; Crypt32 comes from the already
+/// Authenticode checks through Windows' own (2026-12-17, the brief: verify the download's
+/// signature where this launcher is signed; refuse a signer change). Sources: Microsoft's
+/// documentation of `WinVerifyTrust` and its sample "Example C Program: Verifying the
+/// Signature of a PE File" (`WINTRUST_ACTION_GENERIC_VERIFY_V2`), its support article
+/// "How to get information from Authenticode signed executables" (`CryptQueryObject`, the
+/// signer's certificate by issuer and serial number), and the PE/COFF specification for
+/// the certificate table (data directory 4). Not. WinTrust is declared here (`raw-dylib`,
+/// no import library) rather than through `windows-sys`'s `Win32_Security_WinTrust`,
+/// which this crate's `Cargo.toml` does not enable; Crypt32 comes from the already
 /// enabled `Win32_Security_Cryptography`. No PowerShell, no new crate.
 mod seal {
     use std::ffi::c_void;
@@ -1441,8 +1426,7 @@ pub(super) mod json {
 mod tests {
     use super::*;
 
-    /// Vodka's test of its version order (dd127ce), with pre-release numbers
-    /// compared as numbers.
+    /// Test of its version order, with pre-release numbers compared as numbers.
     #[test]
     fn versions_are_ordered_with_their_v_and_test_builds() {
         let newer = |current: &str, latest: &str| match (Version::parse(current), Version::parse(latest)) {
@@ -1461,8 +1445,8 @@ mod tests {
         assert!(newer("1.3.0", "v1.3.1+build.7"));
     }
 
-    /// Vodka's checksum lines (dd127ce): two spaces or a star and a path,
-    /// upper- or lower-case; a bad hash is no hash.
+    /// Checksum lines: two spaces or a star and a path, upper- or lower-case; a bad hash
+    /// is no hash.
     #[test]
     fn checksum_lines_are_read() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
@@ -1474,7 +1458,7 @@ mod tests {
         assert_eq!(parse_checksum("badhash  mudskipper.exe", "mudskipper.exe"), None);
     }
 
-    /// Only GitHub's hosts over HTTPS (vodka's, without its mirror).
+    /// Only GitHub's hosts over HTTPS.
     #[test]
     fn only_githubs_addresses_are_fetched() {
         assert!(allowed("https://api.github.com/repos/a/b/releases"));

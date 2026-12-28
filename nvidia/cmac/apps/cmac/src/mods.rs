@@ -6,7 +6,7 @@
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<cmac-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\cmac\mods` (deduplicated by filename). Set `CMAC_NO_MODS=1` to disable.
 //!   `CMAC_MODS_DIR=<folder>` is searched before them, and with `CMAC_MODS_DIR_ONLY=1` it is the
-//!   only one (the Benchmark page's runs; vodka v0.9.0's `LARP_MODS_DIR_ONLY`, 2026-12-22).
+//!   only one.
 //! - A `winmm.dll` proxy beside `cmac.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
 //!   loaded here, first, by its full path, instead of while Windows starts the process (the
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
@@ -69,15 +69,12 @@ fn find_mfg_dll() -> Option<(PathBuf, bool)> {
     cmac_gpu::streamline::mfg_unlocker_path().map(|p| (p, false))
 }
 
-/// The MFG Unlocker's overlay settings, beside the working directory
-/// (vodka 0.7.7, `process/runtimes.rs`).
+/// The MFG Unlocker's overlay settings, beside the working directory.
 const MFG_UI_INI: &str = "RTX40MFG-UI.ini";
 
-/// `text` (an `RTX40MFG-UI.ini`) with `[Overlay] FirstLaunchMenuShown=1`, so
-/// the unlocker does not open its menu over the game on the first start, or
-/// `None` when it already says so. Players still open it with its hotkey.
-/// From vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later), its
-/// `mfg_menu_marked_seen`, 2026-12-19.
+/// `text` (an `RTX40MFG-UI.ini`) with `[Overlay] FirstLaunchMenuShown=1`, so the unlocker
+/// does not open its menu over the game on the first start, or `None` when it already
+/// says so. Players still open it with its hotkey.
 fn mfg_menu_marked_seen(text: &str) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut section = String::new();
@@ -114,8 +111,8 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
     Some(lines.join("\r\n") + "\r\n")
 }
 
-/// Keeps the unlocker's first-start menu closed (vodka's
-/// `mark_mfg_menu_seen`): a file that cannot be read as text is left as it is.
+/// Keeps the unlocker's first-start menu closed: a file that cannot be read as text is
+/// left as it is.
 fn mark_mfg_menu_seen() {
     let Ok(ini) = std::env::current_dir().map(|d| d.join(MFG_UI_INI)) else { return };
     let text = match std::fs::read_to_string(&ini) {
@@ -133,11 +130,10 @@ fn mark_mfg_menu_seen() {
     }
 }
 
-/// Loads MFG Unlocker before D3D12 / Streamline initialization when requested.
-/// A third-party program, loaded only when asked for. Since 2026-12-19 (as
-/// vodka 0.7.7 loads it) only with Streamline's frame generation and not
-/// beside the DLSS INT8 runtime's frame generation, unless named by
-/// `CMAC_MFG_UNLOCKER_DLL`.
+/// Loads MFG Unlocker before D3D12 / Streamline initialization when requested. A
+/// third-party program, loaded only when asked for. Since 2026-12-19 only with
+/// Streamline's frame generation and not beside the DLSS INT8 runtime's frame generation,
+/// unless named by `CMAC_MFG_UNLOCKER_DLL`.
 pub fn load_mfg() {
     let Some((dll, explicit)) = find_mfg_dll() else {
         if std::env::var("CMAC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
@@ -215,9 +211,8 @@ pub fn load_mods() {
     load_from(dirs);
 }
 
-/// The mods folder asked for, searched first, and whether it is the only one:
-/// only where one is named. From vodka v0.9.0's `mod_dirs_from` (skuza-oss/vodka,
-/// GPL-3.0-or-later; 2026-12-22).
+/// The mods folder asked for, searched first, and whether it is the only one: only where
+/// one is named.
 fn folder_asked(dir: Option<PathBuf>, only: bool) -> (Option<PathBuf>, bool) {
     let dir = dir.filter(|d| !d.as_os_str().is_empty());
     let only = only && dir.is_some();
@@ -348,7 +343,7 @@ mod vise;
 mod tests {
     use super::mfg_menu_marked_seen;
 
-    /// vodka's: the first-start menu marked seen in an empty file, in an
+    /// Another port's: the first-start menu marked seen in an empty file, in an
     /// `[Overlay]` section that says otherwise, and left where it says so.
     #[test]
     fn only_a_named_mods_folder_stands_alone() {

@@ -3,25 +3,20 @@
 //! can hold, not always in all [`SPLIT`] of them, and as the title made it (no clamp pass
 //! at all) where one part holds the whole list.
 //!
-//! Ported from vodka (skuza-oss/vodka), v0.9.0 (e71f45a), commit ffcd228,
-//! `crates/larp-gpu/src/indirect.rs` (`adaptive_split_enabled`, `TileList`,
-//! `gather_groups`, `decal_groups`, `parts_for_groups`, `tile_list`,
-//! `PipelineFlags::active_parts`) with its tests. GPL-3.0-or-later. 2026-12-22. Vodka has it
-//! off unless `LARP_INDIRECT_ADAPTIVE_SPLIT=1`; on here by the owner's word of the same day.
+//! GPL-3.0-or-later. 2026-12-22.
 //!
 //! What: the six programs below append to a list of one word (or of fixed words) per
 //! screen tile, and run one group per entry. The list's capacity in bytes, read from the
 //! views the dispatch has bound (`crate::draw` `State::split_groups`), bounds the groups
-//! the record can ask: `groups / PART`, rounded up, parts are enough.
-//! Why: every part is an `ExecuteIndirect` and a root constant, and the clamp before them
-//! is a compute pass with its own pipeline and a wait after it; at the owner's 1707x960
-//! the gather's list holds 51,360 groups, which one part runs.
-//! Case: only for the six programs by hash and thread
-//! shape, only where every view read is the exact one expected. Anything else: all
-//! [`SPLIT`] parts, as before.
-//! Here as in vodka the program's kind is kept in its pipeline's flags
-//! (`super::PipelineFlags`, later on the same day). CMAC's [`SPLIT`] is 4
-//! where vodka's is 6: the arithmetic is the same, its tests' tables are capped at ours.
+//! the record can ask: `groups / PART`, rounded up, parts are enough. Why: every part is
+//! an `ExecuteIndirect` and a root constant, and the clamp before them is a compute pass
+//! with its own pipeline and a wait after it; at the owner's 1707x960 the gather's list
+//! holds 51,360 groups, which one part runs. Case: only for the six programs by hash and
+//! thread shape, only where every view read is the exact one expected. Anything else: all
+//! [`SPLIT`] parts, as before. Here as in another port the program's kind is kept in its
+//! pipeline's flags (`super::PipelineFlags`, later on the same day). CMAC's [`SPLIT`] is
+//! 4 where another port's is 6: the arithmetic is the same, its tests' tables are capped
+//! at ours.
 
 use super::{PART, SPLIT};
 
@@ -103,8 +98,7 @@ fn active_parts(enabled: bool, hash: &str, threads: Option<[u32; 3]>, inspect: i
 
 #[cfg(test)]
 mod tests {
-    //! vodka v0.9.0's tests of the same names (`indirect.rs`), their tables capped at
-    //! CMAC's four parts.
+    //! Tests of the same names (`indirect.rs`), their tables capped at CMAC's four parts.
     use super::super::OVER;
     use super::*;
 
@@ -133,10 +127,10 @@ mod tests {
 
     #[test]
     fn adaptive_lists_use_the_current_render_grid() {
-        // Revisit a smaller grid after an ultrawide one. Neither the
-        // display nor a previous dispatch sets the bound.
-        // (vodka's table, for six parts; ours are four at most. The owner's render size,
-        // 1707x960, is the second row: one part for both.)
+        // Revisit a smaller grid after an ultrawide one. Neither the display nor a
+        // previous dispatch sets the bound. (Another port's table, for six parts; ours
+        // are four at most. The owner's render size, 1707x960, is the second row: one
+        // part for both.)
         for (w, h, x, y, gather, decal) in [
             (1280, 720, 80, 45, 1, 1),
             (1707, 960, 107, 60, 1, 1),

@@ -49,14 +49,11 @@ const EASE_SECONDS: f32 = 0.15;
 static CHOSEN: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// Whether the hook has work: false while no view has a value chosen and the eased factor has
 /// settled at 1, so a session at the title's own field of view pays one atomic load a viewport
-/// (with [`fast`] on). 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later) bd01c3c
-/// (v2.1.2-rc.8, #601, Androtim), its `WORK_ACTIVE`.
+/// (with [`fast`] on).
 static WORK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// `CMAC_FOV_FAST`: the hook returns at once while it has no work ([`WORK_ACTIVE`]). A speed
-/// change, so as this tree's rule for them: unset, on with an NVIDIA card (MiniXS has it on)
-/// and off on others, which upstream's AMD release does not have it for; `1`/`on`/`true`/`yes`
-/// or `0`/`off`/`false`/`no` decide on any card. Off, the hook is as before (2026-12-11).
+/// `CMAC_FOV_FAST`: the hook returns at once while it has no work ([`WORK_ACTIVE`]). Off, the
+/// hook is as before (2026-12-11).
 fn fast() -> bool {
     static ASKED: OnceLock<Option<bool>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -83,7 +80,7 @@ fn slot(view: FovView) -> usize {
 /// The option's value for `view` (`crate::settings`); `None` the title's.
 pub fn set(view: FovView, horizontal: Option<f32>) {
     // Under the eased state's lock, so the hook's turning [`WORK_ACTIVE`] off never loses a
-    // value set meanwhile (2026-12-11, MiniXS bd01c3c's audit fix).
+    // value set meanwhile.
     let _eased = EASED.lock().unwrap_or_else(PoisonError::into_inner);
     CHOSEN[slot(view)].store(horizontal.map_or(0, f32::to_bits), Ordering::Release);
     if horizontal.is_some() || CHOSEN.iter().any(|c| c.load(Ordering::Acquire) != 0) {
@@ -168,8 +165,7 @@ fn adjusted(fov: f32) -> f32 {
     let now = Instant::now();
     let seconds = eased.at.replace(now).map_or(0.0, |was| now.duration_since(was).as_secs_f32());
     let factor = eased.step(view, wanted, seconds);
-    // Settled at the title's view with nothing chosen: no work until a value is set
-    // ([`WORK_ACTIVE`], with [`fast`] on; 2026-12-11, MiniXS bd01c3c).
+    // Settled at the title's view with nothing chosen: no work until a value is set.
     if factor == 1.0 && fast() && CHOSEN.iter().all(|c| c.load(Ordering::Acquire) == 0) {
         eased.at = None;
         WORK_ACTIVE.store(false, Ordering::Release);
@@ -179,8 +175,7 @@ fn adjusted(fov: f32) -> f32 {
 
 /// Before the viewport is made: the camera frame's field of view widened.
 unsafe extern "C" fn making_viewport(regs: *mut Regs) {
-    // No value chosen and the factor settled: nothing to do (`CMAC_FOV_FAST`; 2026-12-11,
-    // MiniXS bd01c3c).
+    // No value chosen and the factor settled: nothing to do.
     if !WORK_ACTIVE.load(Ordering::Acquire) && fast() {
         return;
     }
@@ -263,8 +258,8 @@ mod tests {
         assert_eq!(eased.step(None, 1.0, 0.016), 1.0);
     }
 
-    /// `CMAC_FOV_FAST`'s gate (2026-12-11, MiniXS bd01c3c): a value set gives the hook work, and
-    /// the work stays while any view has a value.
+    /// `CMAC_FOV_FAST`'s gate: a value set gives the hook work, and the work stays while any
+    /// view has a value.
     #[test]
     fn a_value_set_gives_the_hook_work() {
         set(FovView::FirstVehicle, Some(90.0));

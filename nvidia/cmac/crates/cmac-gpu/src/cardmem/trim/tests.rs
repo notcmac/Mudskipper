@@ -1,6 +1,3 @@
-//! After LARP More Better v0.8.1's `cardmem/trim/tests.rs` (GPL-3.0-or-later),
-//! with the rules that are ours (2026-12-22).
-
 use super::rules::{self, *};
 use super::{Gone, Sources, State, rule_of, step};
 

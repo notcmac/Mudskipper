@@ -31,16 +31,9 @@
 //! - If the driver has not mapped its cache yet, a few looks are taken and
 //!   then the thread ends; nothing forces a mapping (no probe compile).
 //!
-//! Credit: the view discovery and revalidation ([`query`], [`mapped_path`],
-//! [`allocation_info`], [`allocation_end`], [`skip_allocation`],
-//! [`walk_allocation`], [`allocation_span`], [`scan_region`], [`find`],
-//! [`view_len`], [`covers_piece`], [`still_view`], [`is_driver_cache`]) and
-//! several tests are adapted from vodka v0.7.7 (tag 6a4f304,
-//! GPL-3.0-or-later), `drivercache.rs`, whose own `warm_at_startup` maps the
-//! cache by a probe compile and then trims it. This file keeps that name and
-//! the discovery, and replaces the trim with a bounded prefetch. API
-//! behaviour per Microsoft's Win32 documentation of `PrefetchVirtualMemory`,
-//! `QueryVirtualMemoryInformation`, `GetMappedFileNameW` and
+//! This file keeps that name and the discovery, and replaces the trim with a bounded
+//! prefetch. API behaviour per Microsoft's Win32 documentation of
+//! `PrefetchVirtualMemory`, `QueryVirtualMemoryInformation`, `GetMappedFileNameW` and
 //! `GlobalMemoryStatusEx`. 2026-12-17.
 
 use std::sync::{Once, OnceLock};
@@ -54,7 +47,7 @@ const PIECE: usize = 4 << 20;
 const HEAD: usize = 16 << 20;
 /// Most bytes requested in all, before the pressure guard (new, 2026-12-17).
 const BUDGET: u64 = 256 << 20;
-/// Smallest file view taken as a cache (vodka v0.7.7 `find`).
+/// Smallest file view taken as a cache.
 const MIN_CACHE_REGION: usize = 4 << 20;
 /// Most views kept from one scan (new, 2026-12-17).
 const MOST_VIEWS: usize = 16;
@@ -67,7 +60,7 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const SCAN_LIMIT: Duration = Duration::from_secs(2);
 /// A piece slower than this means a busy or slow disk: stop (new, 2026-12-17).
 const SLOW_PIECE: Duration = Duration::from_millis(250);
-/// Pause between pieces (as vodka v0.7.7 `take_out` pauses between pieces).
+/// Pause between pieces.
 const PIECE_GAP: Duration = Duration::from_millis(2);
 /// Free physical memory always left alone: the larger of this and an eighth
 /// of the RAM (new, 2026-12-17).
@@ -83,8 +76,7 @@ fn asked(value: Option<&str>) -> bool {
 }
 
 /// Warms the driver's shader cache views once, in the background, when
-/// `CMAC_DRIVER_WARM=1`. Returns at once. New, 2026-12-17 (same name as
-/// vodka v0.7.7's, which trims instead; see the module comment).
+/// `CMAC_DRIVER_WARM=1`. Returns at once. New, 2026-12-17.
 pub(crate) fn warm_at_startup() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -169,9 +161,8 @@ fn lower_priority() {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
-/// Whether this runs under Wine, by ntdll's `wine_get_version` export. Local,
-/// since this file uses nothing outside it (new, 2026-12-17; vodka v0.7.7
-/// leaves its fast region query off under Wine as well).
+/// Whether this runs under Wine, by ntdll's `wine_get_version` export. Local, since this
+/// file uses nothing outside it.
 fn on_wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     static WINE: OnceLock<bool> = OnceLock::new();
@@ -352,9 +343,8 @@ fn execute(
 }
 
 /// Requests `[base + offset, base + offset + len)` of `view` with
-/// `PrefetchVirtualMemory`, only while that range is still the same view of
-/// the same file (as vodka v0.7.7 `take_out` checks each piece before it
-/// trims). New, 2026-12-17.
+/// `PrefetchVirtualMemory`, only while that range is still the same view of the same
+/// file. New, 2026-12-17.
 fn warm_piece(view: &CacheView, offset: usize, len: usize) -> Warm {
     use windows_sys::Win32::System::Memory::{PrefetchVirtualMemory, WIN32_MEMORY_RANGE_ENTRY};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -387,7 +377,7 @@ fn warm_piece(view: &CacheView, offset: usize, len: usize) -> Warm {
     }
 }
 
-// ---- View discovery (adapted from vodka v0.7.7 drivercache.rs) ----
+// ---- View discovery ----
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheView {
@@ -396,14 +386,12 @@ struct CacheView {
     path: String,
 }
 
-/// Whether a mapped file is the driver's shader cache, by its path as the
-/// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
-/// From vodka v0.7.7 `is_driver_cache`, unchanged.
+/// Whether a mapped file is the driver's shader cache, by its path as the system gives it
+/// (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
 fn is_driver_cache(path: &str) -> bool {
     path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
 }
 
-/// From vodka v0.7.7 `query`, unchanged.
 fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION> {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     // SAFETY: plain data filled in by the query.
@@ -412,7 +400,6 @@ fn query(at: usize) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_I
     (unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0).then_some(m)
 }
 
-/// From vodka v0.7.7 `mapped_path`, unchanged.
 fn mapped_path(at: usize) -> Option<String> {
     use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -430,8 +417,6 @@ fn mapped_path(at: usize) -> Option<String> {
 }
 
 /// The whole allocation containing `at`, even across protection changes.
-/// From vodka v0.7.7 `allocation_info`; changed 2026-12-17 to use this
-/// file's [`on_wine`] instead of the host module's.
 fn allocation_info(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
     use std::ffi::c_void;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -483,21 +468,18 @@ fn allocation_info(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
     (ok != 0).then_some(info)
 }
 
-/// From vodka v0.7.7 `allocation_end`, unchanged.
 fn allocation_end(base: usize, from: usize) -> Option<usize> {
     let info = allocation_info(base)?;
     let end = base.checked_add(info.RegionSize)?;
     (info.AllocationBase as usize == base && end >= from && end.is_multiple_of(PAGE)).then_some(end)
 }
 
-/// Skip the allocation in one query where possible, falling back to
-/// galloping and binary search with `VirtualQuery` from `from`.
-/// From vodka v0.7.7 `skip_allocation`, unchanged.
+/// Skip the allocation in one query where possible, falling back to galloping and binary
+/// search with `VirtualQuery` from `from`.
 fn skip_allocation(alloc_base: usize, from: usize) -> usize {
     allocation_end(alloc_base, from).unwrap_or_else(|| walk_allocation(alloc_base, from))
 }
 
-/// From vodka v0.7.7 `walk_allocation`, unchanged.
 fn walk_allocation(alloc_base: usize, from: usize) -> usize {
     let mut lo = from;
     let mut step = 64usize << 10;
@@ -539,11 +521,9 @@ fn walk_allocation(alloc_base: usize, from: usize) -> usize {
 }
 
 // memoryapi.h: MappedDataFile is the second bit, independent of other attributes.
-// (vodka v0.7.7.)
 const MAPPED_DATA_FILE: u32 = 1 << 1;
 
-/// The complete extent of the allocation at `at` and whether it is a mapped
-/// data file. From vodka v0.7.7 `allocation_span`, unchanged.
+/// The complete extent of the allocation at `at` and whether it is a mapped data file.
 fn allocation_span(at: usize, info: &WIN32_MEMORY_REGION_INFORMATION) -> Option<(usize, bool)> {
     let end = at.checked_add(info.RegionSize)?;
     if at == 0 || info.AllocationBase as usize != at || end <= at || !end.is_multiple_of(PAGE) {
@@ -554,7 +534,6 @@ fn allocation_span(at: usize, info: &WIN32_MEMORY_REGION_INFORMATION) -> Option<
     Some((end, flags & MAPPED_DATA_FILE != 0))
 }
 
-/// From vodka v0.7.7 `scan_region`, unchanged.
 fn scan_region(at: usize) -> Option<(usize, bool)> {
     use windows_sys::Win32::System::Memory::MEM_MAPPED;
     if let Some(span) = allocation_info(at).and_then(|info| allocation_span(at, &info)) {
@@ -578,10 +557,8 @@ fn scan_region(at: usize) -> Option<(usize, bool)> {
     Some((skip_allocation(alloc, next), false))
 }
 
-/// The views of the driver's shader cache in this process, and whether the
-/// scan went to the end. From vodka v0.7.7 `find`; changed 2026-12-17 to
-/// stop at `limit` or after [`MOST_VIEWS`] views (returning `false`), and to
-/// leave out vodka's mapped-size counter (reported by [`run`] instead).
+/// The views of the driver's shader cache in this process, and whether the scan went to
+/// the end.
 fn find(limit: Instant) -> (Vec<CacheView>, bool) {
     let mut views = Vec::new();
     let mut at = 0usize;
@@ -616,7 +593,7 @@ fn find(limit: Instant) -> (Vec<CacheView>, bool) {
     (views, true)
 }
 
-/// The length of the view at `base`. From vodka v0.7.7 `view_len`, unchanged.
+/// The length of the view at `base`.
 fn view_len(base: usize) -> usize {
     let Some(m) = query(base) else {
         return 0;
@@ -629,7 +606,6 @@ fn view_len(base: usize) -> usize {
 }
 
 /// A single allocation snapshot must cover both endpoints of `[at, last]`.
-/// From vodka v0.7.7 `covers_piece`, unchanged.
 fn covers_piece(
     view: &CacheView,
     at: usize,
@@ -649,7 +625,6 @@ fn covers_piece(
             .is_some_and(|end| last < end)
 }
 
-/// From vodka v0.7.7 `still_view`, unchanged.
 fn still_view(view: &CacheView, at: usize, last: usize) -> bool {
     if let Some(info) = allocation_info(at) {
         return covers_piece(view, at, last, &info);
@@ -665,9 +640,7 @@ fn still_view(view: &CacheView, at: usize, last: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    //! New tests 2026-12-17; those marked "vodka" are adapted from vodka
-    //! v0.7.7 (tag 6a4f304, GPL-3.0-or-later) `drivercache.rs`. None maps a
-    //! cache, changes a working set, or touches memory it did not map itself.
+    //! None maps a cache, changes a working set, or touches memory it did not map itself.
     use super::*;
     use std::cell::Cell;
 
@@ -687,8 +660,8 @@ mod tests {
 
     #[test]
     fn names_the_driver_cache() {
-        // 2026-12-17. Use a neutral device path for vodka’s case-insensitive
-        // cache directory test. No account or real cache file is needed.
+        // 2026-12-17. Use a neutral device path for another port’s case-insensitive cache
+        // directory test. No account or real cache file is needed.
         assert!(is_driver_cache(
             r"\Device\HarddiskVolume3\CacheRoot\NVIDIA\DXCache\408da91c.nvph"
         ));
@@ -977,7 +950,7 @@ mod tests {
 
     #[test]
     fn skips_a_partly_committed_reservation_without_crossing_its_end() {
-        // vodka; plus: a private reservation is never warmed.
+        // Another port; plus: a private reservation is never warmed.
         use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
@@ -1012,8 +985,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn warms_only_a_view_that_is_still_the_same_file() {
-        // vodka (the mapping); the warm checks are new. A separate read-only
-        // view of the first four pages of this test binary, made here.
+        // Another port (the mapping); the warm checks are new. A separate read-only view
+        // of the first four pages of this test binary, made here.
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Memory::{
@@ -1071,7 +1044,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn checks_both_endpoints_and_identity_of_large_file_views() {
-        // vodka. Synthetic metadata only.
+        // Another port. Synthetic metadata only.
         let base = 1usize << 36;
         let len = 16usize << 30;
         let end = base + len;

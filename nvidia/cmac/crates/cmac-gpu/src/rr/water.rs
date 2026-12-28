@@ -1,6 +1,6 @@
 //! The water's surface for Ray Reconstruction's guides. The title draws water after its G-buffer,
 //! so without this a pixel of water has the ground below in the guides, or nothing, and keeps the
-//! noise of its reflections (idea from larp-more-better's water guide).
+//! noise of its reflections.
 //!
 //! The title's textures are read right after the dispatch that reads them itself, its water ray
 //! prepass: later in the frame their memory may be another texture's and their layout one no shader
@@ -12,9 +12,7 @@
 //!   two views of that size have water.
 //! - The title prepares water at most once a frame, and only with water in view.
 //!
-//! From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/rr/water.rs`,
-//! commits a7faaf5 and f00685b), 2026-12-22, for the shimmer the owner sees on "All surfaces with
-//! water, and that has a reflection". On as there; `CMAC_RR_WATER=0` leaves it out.
+//! On as there; `CMAC_RR_WATER=0` leaves it out.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

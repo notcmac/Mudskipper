@@ -72,8 +72,6 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("1", "menu.choice.on"), ("list", "look.start.cache_cleanup.list"), ("0", "menu.choice.off")],
         first: Some("CMAC_CACHE_GC"),
     },
-    // Rows the ports of vodka v0.9.0 and LARP More Better v0.8.1 asked for (2026-12-22), each
-    // read once at the start by the switch it names; the first value is the engine's own.
     // Two pictures of the interface for Streamline's frame generation (`cmac_gpu` `slfg.rs`).
     Start {
         key: "sl_hudless",
@@ -134,7 +132,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "const_learn", store: Store::Menu, values: ON_OFF, first: Some("CMAC_CONST_LEARN") },
     Start { key: "lds_auto_trim", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LDS_AUTO_TRIM") },
-    // The PS5 controller's part of LARP More Better v0.8.1 (its section "controls").
+    // The PS5 controller's part of another port (its section "controls").
     Start {
         key: "ds_ps5_feel",
         store: Store::Menu,
@@ -185,7 +183,6 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "prompts",
         store: Store::Menu,
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
         values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
         first: Some("CMAC_PROMPTS"),
     },
@@ -206,14 +203,9 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_DS_TRIGGER_STRENGTH"),
     },
-    // 2026-12-22: the two parts of a DualSense's trigger feedback that are not
-    // the title's own PS5 effects, each with a choice. The pull is this engine's
-    // own resistance where the title sets none (`gameinput/playstation/pull.rs`):
-    // Auto is what it did before the row (it follows the trial), Off is LARP More
-    // Better v0.8.1's and vodka's behaviour, which have no such curve. Trigger
-    // rumble is the trigger levels of the title's `SetRumble`; its Off is LARP
-    // More Better v0.8.1's "DualSense trigger rumble" row (82a3657,
-    // GPL-3.0-or-later). Both are read when a pad's reader starts: at the next start.
+    // 2026-12-22: the two parts of a DualSense's trigger feedback that are not the
+    // title's own PS5 effects, each with a choice. Both are read when a pad's reader
+    // starts: at the next start.
     Start {
         key: "ds_trigger_pull",
         store: Store::Menu,
@@ -258,9 +250,8 @@ pub(super) const STARTS: &[Start] = &[
     // A third-party unlocker, at the player's own risk; shown only where it
     // is installed (`look.rs`), loaded only with Streamline (2026-12-19).
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("CMAC_MFG_UNLOCKER") },
-    // 2026-12-19: DLSS INT8 acceleration for RTX 20 and 30 (vodka 0.7.7,
-    // skuza-oss/vodka, GPL-3.0-or-later, its `dlssInt8` choice), read at the
-    // start; shown only where its runtime is installed (`look.rs`).
+    // 2026-12-19: DLSS INT8 acceleration for RTX 20 and 30, read at the start; shown only
+    // where its runtime is installed (`look.rs`).
     Start {
         key: "dlss_int8",
         store: Store::Menu,
@@ -292,12 +283,9 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "ray_tracing", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RT") },
     // What else `crate::rtguards` offers beside ray tracing quality (the row below): the
     // Ultra GI layer, the experimental layer and the reflection denoiser that follows DLSS
-    // Ray Reconstruction. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), which
-    // has a row for the first (`LARP_RT_GI_ULTRA`) and only switches for the next four
-    // (`LARP_RT_EXPERIMENTAL`, `LARP_RT_Q3_PROBES`, `LARP_RT_PROBE_ATLAS_32`,
-    // `LARP_RR_DENOISER`); each off or the title's own unless chosen, as there. The last,
-    // the hold, is the source's own behaviour with the first row off; here it is asked for
-    // (`gi_ultra_held` in `crate::settings`). Rows here, 2026-12-22. In no preset.
+    // Ray Reconstruction. The last, the hold, is the source's own behaviour with the first
+    // row off; here it is asked for (`gi_ultra_held` in `crate::settings`). Rows here,
+    // 2026-12-22. In no preset.
     Start { key: "rt_gi_ultra", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_GI_ULTRA") },
     Start { key: "rt_experimental", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_EXPERIMENTAL") },
     Start { key: "rt_q3_probes", store: Store::Menu, values: &[("32", "32"), ("16", "16"), ("8", "8")], first: Some("CMAC_RT_Q3_PROBES") },
@@ -310,9 +298,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "rt_gi_ultra_hold", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_GI_ULTRA_HOLD") },
     // The title's own ray tracing tuned (`crate::rtguards`, `CMAC_RT_QUALITY`), read at
-    // the start, at a cost in frame rate. From LARP More Better v0.8.1 (82a3657,
-    // GPL-3.0-or-later), its "Ray tracing quality" row with all its values in its
-    // order; a row here, 2026-12-22. Off, the default, writes nothing. In no preset.
+    // the start, at a cost in frame rate. Off, the default, writes nothing. In no preset.
     Start {
         key: "rt_quality",
         store: Store::Menu,
@@ -326,17 +312,14 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_RT_QUALITY"),
     },
-    // Beer RR (Raw Reflections), 2026-12-22: the reflection rays go to DLSS Ray
-    // Reconstruction as they are traced. From LARP More Better v0.8.1 (82a3657,
-    // GPL-3.0-or-later), its `rr_raw` row; by Beer, as credited there. On, the default (off
-    // there; the owner's word, 2026-12-22): `super::beer_rr` sets its two variables at the next
-    // start, and only with DLSS and Ray Reconstruction on. Off sets nothing.
+    // Beer RR (Raw Reflections), 2026-12-22: the reflection rays go to DLSS Ray Reconstruction
+    // as they are traced. On, the default (off there; the owner's word, 2026-12-22):
+    // `super::beer_rr` sets its two variables at the next start, and only with DLSS and Ray
+    // Reconstruction on. Off sets nothing.
     Start { key: "rr_raw", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RR_RAW") },
-    // Which translator makes the host's shaders on an NVIDIA card, read at the start
-    // (`cmac_gpu::lmb081`, `CMAC_SHADER_TRANSLATOR=lmb081`): the engine's usual one, or LARP
-    // More Better v0.8.1's (82a3657, GPL-3.0-or-later), a trial. Every shader is translated
-    // again at the first start with it, before the world appears. A row here, 2026-12-22; the
-    // launcher hands its own row's choice here and takes this one's back.
+    // Every shader is translated again at the first start with it, before the world appears.
+    // A row here, 2026-12-22; the launcher hands its own row's choice here and takes this
+    // one's back.
     Start {
         key: "shader_translator",
         store: Store::Menu,
@@ -353,7 +336,8 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "panel_scale",
         store: Store::Menu,
-        // 2026-12-18: include all vodka F10 scales, retaining saved in-between choices.
+        // 2026-12-18: include all another port F10 scales, retaining saved in-between
+        // choices.
         values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("90", "90%"), ("100", "100%"),
                   ("110", "110%"), ("120", "120%"), ("125", "125%"), ("130", "130%"), ("140", "140%"), ("150", "150%"), ("200", "200%")],
         first: Some("CMAC_PANEL_SCALE"),
@@ -366,14 +350,12 @@ pub(super) const STARTS: &[Start] = &[
             ("top-right", "look.corner.top_right"),
             ("bottom-left", "look.corner.bottom_left"),
             ("bottom-right", "look.corner.bottom_right"),
-            // (2026-12-22: the middle of the top, a place of LARP More Better v0.8.1's HUD.)
             ("top", "look.corner.top"),
         ],
         first: Some("CMAC_PANEL_CORNER"),
     },
-    // F3's card stays on while F1 is open where the menu leaves it room (2026-12-22, as LARP
-    // More Better v0.8.1's HUD does beside its menu). Off by default: that F1 takes the panels
-    // away is the owner's rule of 2026-12-09.
+    // F3's card stays on while F1 is open where the menu leaves it room. Off by default: that
+    // F1 takes the panels away is the owner's rule of 2026-12-09.
     Start { key: "panel_beside", store: Store::Menu, values: OFF_ON, first: Some("CMAC_PANEL_BESIDE") },
     Start {
         key: "panel_opacity",
@@ -395,14 +377,9 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_DISPLAY_MODE"),
     },
     Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("CMAC_STRETCH") },
-    // Explicit VSync (`cmac_gpu::set_vsync`, `CMAC_VSYNC`): at once, and kept
-    // for the next starts. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-    // 9ce1d88, its launcher's VSync toggle (issue #145); a row here, 2026-12-10.
+    // Explicit VSync (`cmac_gpu::set_vsync`, `CMAC_VSYNC`): at once, and kept for the
+    // next starts.
     Start { key: "vsync", store: Store::Menu, values: OFF_ON, first: Some("CMAC_VSYNC") },
-    // Ultrawide output by VI-Ultrawide's edits (`apps/cmac` `ultrawide.rs`,
-    // `CMAC_ULTRAWIDE`, `CMAC_ULTRAWIDE_HUD`), read at the start. From vodka
-    // (skuza-oss/vodka, GPL-3.0-or-later) 0e0b3ca, its launcher's Ultrawide
-    // toggle and VI-Ultrawide's `hud_scale` option; rows here, 2026-12-10.
     Start { key: "ultrawide", store: Store::Menu, values: OFF_ON, first: Some("CMAC_ULTRAWIDE") },
     Start {
         key: "ultrawide_hud",
@@ -411,13 +388,11 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_ULTRAWIDE_HUD"),
     },
     // The black bars of cutscenes and the idle camera left out (`apps/cmac`
-    // `hooks::letterbox`, `CMAC_NO_LETTERBOX`), read at the start. From vodka
-    // (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3, its launcher's toggle; a
-    // row here, 2026-12-22. Off, the default, is the picture as it was.
+    // `hooks::letterbox`, `CMAC_NO_LETTERBOX`), read at the start. Off, the default, is
+    // the picture as it was.
     Start { key: "no_letterbox", store: Store::Menu, values: OFF_ON, first: Some("CMAC_NO_LETTERBOX") },
-    // Four rows of LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later; `larp-settings-core`
-    // `registry.rs`: background_fps, aniso_16, hair_tile_shadows, fg_camera), 2026-12-22. The first
-    // value is the engine's own; two of them are not the source's (30 and projection there).
+    // The first value is the engine's own; two of them are not the source's (30 and projection
+    // there).
     Start {
         key: "background_fps",
         store: Store::Menu,
@@ -433,8 +408,8 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_FG_CAMERA"),
     },
     // How many threads of the engine translate the drawing the title recorded (`cmac_gpu` `list::thin`),
-    // 2026-12-22. Its own count is half the processors, 8 at most; LARP More Better v0.8.1 keeps to 4 on
-    // 16 processors so that the title's own threads have room (its `list/thin.rs`, `threads_for`).
+    // 2026-12-22. Its own count is half the processors, 8 at most; another port keeps to 4 on 16
+    // processors so that the title's own threads have room (its `list/thin.rs`, `threads_for`).
     Start {
         key: "thin_threads",
         store: Store::Menu,
@@ -442,8 +417,8 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_THIN_THREADS"),
     },
     // The title's recording and render threads before its job workers (`modules::placement::roles`;
-    // review, 2026-12-22). On first, as LARP More Better v0.8.1 has it (the owner, 2026-12-22:
-    // everything on); not measured on this engine yet, so it is a row.
+    // review, 2026-12-22). On first, as another port has it (the owner, 2026-12-22: everything on);
+    // not measured on this engine yet, so it is a row.
     Start { key: "thread_roles", store: Store::Menu, values: ON_OFF, first: Some("CMAC_THREAD_ROLES") },
     // Mudskipper's rows on cmac (2026-12-07, plan UI-7): the pipeline wait and
     // F2's pictures, as start rows (cmac reads their switches once); the
@@ -476,10 +451,8 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("0", "menu.choice.off"), ("2", "2x"), ("3", "3x"), ("4", "4x")],
         first: Some("CMAC_XESS_FG"),
     },
-    // 2026-12-18: DLSS filter selection as in vodka v0.7.7 (commit
-    // 6a4f304, GPL-3.0-or-later), with CMAC's additional NIS filter and NGX
-    // presets. Both are read once at start. First entries preserve CMAC's
-    // NVIDIA defaults and clear any saved override when selected.
+    // Both are read once at start. First entries preserve CMAC's NVIDIA defaults and
+    // clear any saved override when selected.
     Start {
         key: "upscaler_sharpener",
         store: Store::Menu,
@@ -490,7 +463,6 @@ pub(super) const STARTS: &[Start] = &[
         key: "dlss_preset",
         store: Store::Menu,
         values: &[
-            // (Auto, no line and no switch, since 2026-12-22: by the mode and the card, as vodka v0.9.0.)
             ("", "look.start.dlss_preset.auto"), ("M", "M"), ("K", "K"), ("L", "L"), ("N", "N"), ("O", "O"), ("0", "NGX"),
             ("A", "A"), ("B", "B"), ("C", "C"), ("D", "D"), ("E", "E"),
             ("F", "F"), ("G", "G"), ("H", "H"), ("I", "I"), ("J", "J"),
@@ -523,9 +495,8 @@ pub(super) const STARTS: &[Start] = &[
         first: None,
     },
 
-    // Which side of the screen the animated F1 menu pulls out from (2026-12-22, `super::sheet`;
-    // the right one is LARP More Better v0.8.1's place, the middle where the menu was before).
-    // Read at each showing. (The "Menu animations" row, whose Off was the menu from before, went on 2026-12-23.)
+    // Which side of the screen the animated F1 menu pulls out from. Read at each showing. (The "Menu animations"
+    // row, whose Off was the menu from before, went on 2026-12-23.)
     Start {
         key: "menu_side",
         store: Store::Menu,
@@ -560,10 +531,9 @@ pub(super) fn name(text: &'static str) -> &'static str {
 
 /// The restart hint for a vehicle edit depends on whether its hook was installed.
 ///
-/// The one rule for "applies now" or "after a restart" of a start row since
-/// 2026-12-22 (the F1 plan's step 4): the menu's `look::waits_for_restart`
-/// kept a list of its own, and the two disagreed about VSync, which every
-/// present reads ([`set`]; vodka 9ce1d88, 2026-12-10).
+/// The one rule for "applies now" or "after a restart" of a start row since 2026-12-22
+/// (the F1 plan's step 4): the menu's `look::waits_for_restart` kept a list of its own,
+/// and the two disagreed about VSync, which every present reads.
 pub(super) fn live_now(o: &Start) -> bool {
     match o.store {
         Store::VehicleAutoCenter => crate::vehicle::auto_center_hook_active(),
@@ -702,10 +672,9 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
 
 /// The value a row of the menu's file has while the file keeps none: [`default_of`], but for the
 /// haptics gain, which is the engine's own start value. That is +8 dB, or 0 dB with the PS5
-/// feel's gain in the title's code (`gameinput/haptics/more.rs`, LARP More Better v0.8.1's
-/// default), so the row's first value is not always it (2026-12-22, the review of that port: the
-/// row said +8 dB while the pad played at 0 dB, and +8 dB chosen there was not kept, so the next
-/// start was at 0 dB again). [`set`] keeps every value but this one.
+/// feel's gain in the title's code, so the row's first value is not always it (2026-12-22, the
+/// review of that port: the row said +8 dB while the pad played at 0 dB, and +8 dB chosen there
+/// was not kept, so the next start was at 0 dB again). [`set`] keeps every value but this one.
 fn unkept(o: &Start) -> usize {
     if o.key == "haptics_gain" {
         return gain_index(o, crate::modules::gameinput::dualsense_haptics_start_gain_db());
@@ -943,8 +912,8 @@ pub fn free_translators_row(kept: Option<&str>) {
 
 /// The variable for a run started again from the menu, where the row is the player's: what the
 /// row says now, the usual one by the launcher's name for it. `set`: what this run was given;
-/// `promoted`: whether the launcher's default mode is on, which is where the usual one is vodka
-/// 0.7.7's (elsewhere it sets none).
+/// `promoted`: whether the launcher's default mode is on, which is where the usual one is
+/// another port's (elsewhere it sets none).
 fn translator_for_restart(kept: Option<&str>, set: &str, promoted: bool) -> Option<&'static str> {
     if kept == Some("lmb081") {
         return Some("lmb081");
@@ -1012,7 +981,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         return;
     }
     if o.key == "vsync" {
-        // At once: every present reads it (vodka 9ce1d88's VSync, 2026-12-10).
+        // At once: every present reads it.
         cmac_gpu::set_vsync(value == "1");
         println!("settings       menu: vsync -> {}", name(o.values[to].1));
         return;
@@ -1608,10 +1577,9 @@ mod tests {
         }
     }
 
-    /// LARP More Better v0.8.1's four rows and the translator threads' (2026-12-22): each has the engine's own value
-    /// first, so a menu file without them changes nothing; each follows its variable as `cmac_gpu`
-    /// or [`crate::hairshadow`] reads it; none is applied at once; each has its words. (Their
-    /// places in F1 are the shared layout table's, `mudskipper_menu::rows`.)
+    /// Four rows and the translator threads': each has the engine's own value first, so a menu file without them
+    /// changes nothing; each follows its variable as `cmac_gpu` or [`crate::hairshadow`] reads it; none is applied
+    /// at once; each has its words. (Their places in F1 are the shared layout table's, `mudskipper_menu::rows`.)
     #[test]
     fn the_more_better_rows_keep_what_was_first_and_follow_their_variables() {
         let rows: [(&str, &str, &str, &[(&str, Option<&str>)]); 5] = [
@@ -1695,9 +1663,9 @@ mod tests {
         assert_eq!(resting_while(gain, |_| true), unkept(gain), "in no group: the engine's start value");
     }
 
-    /// The black bars' row (2026-12-22, vodka a5c12d3): off first, the picture as it
-    /// was, placed on the Display page after Ultrawide with its words in the catalog;
-    /// where `CMAC_NO_LETTERBOX` fixes it, it shows what `apps/cmac` `hooks::letterbox` does.
+    /// The black bars' row: off first, the picture as it was, placed on the Display page
+    /// after Ultrawide with its words in the catalog; where `CMAC_NO_LETTERBOX` fixes it, it
+    /// shows what `apps/cmac` `hooks::letterbox` does.
     #[test]
     fn the_black_bars_row_is_off_first_and_follows_its_variable() {
         let o = &STARTS[start("no_letterbox").expect("no_letterbox start")];
@@ -1716,12 +1684,11 @@ mod tests {
         }
     }
 
-    /// The rows beside ray tracing quality (2026-12-22, the rest of LARP More Better
-    /// v0.8.1's `rtultra.rs`): each off, or the source's default, first; read at the
-    /// next start from the switch the engine reads; its words in the catalog, with the
-    /// game version where it writes game memory, the cost where there is one, and the
-    /// source's warning about the finer probes in that row's own help. (Their places in
-    /// F1 are the shared layout table's, `mudskipper_menu::rows`.)
+    /// The rows beside ray tracing quality: each off, or the source's default, first;
+    /// read at the next start from the switch the engine reads; its words in the catalog,
+    /// with the game version where it writes game memory, the cost where there is one,
+    /// and the source's warning about the finer probes in that row's own help. (Their
+    /// places in F1 are the shared layout table's, `mudskipper_menu::rows`.)
     #[test]
     fn the_other_ray_tracing_rows_are_off_first_and_say_what_they_do() {
         let english = include_str!("../../../../../../locales/en.json");
@@ -1757,11 +1724,10 @@ mod tests {
         assert_eq!(match_first_value(&STARTS[start("rr_denoiser").unwrap()], "off"), Some(0));
     }
 
-    /// The ray tracing quality row (2026-12-22, LARP More Better v0.8.1's,
-    /// `crate::rtguards`): off first, so nothing is written until it is chosen; it
-    /// follows `CMAC_RT_QUALITY` as that module reads it; a preset is kept in the menu's
-    /// file for the next start (`apps/cmac` `run::menu_choices`) and never applied at
-    /// once, as in the source; its words are in the catalog and say what it costs.
+    /// The ray tracing quality row: off first, so nothing is written until it is chosen;
+    /// it follows `CMAC_RT_QUALITY` as that module reads it; a preset is kept in the
+    /// menu's file for the next start (`apps/cmac` `run::menu_choices`) and never applied
+    /// at once, as in the source; its words are in the catalog and say what it costs.
     /// (Its place in F1 is the shared layout table's, `mudskipper_menu::rows`.)
     #[test]
     fn the_ray_tracing_quality_row_is_off_first_kept_and_read_at_the_next_start() {
@@ -1838,12 +1804,11 @@ mod tests {
         assert!(!waits_off, "set back, it waits no more");
     }
 
-    /// The Beer RR row (2026-12-22, LARP More Better v0.8.1's `rr_raw`): on first, so
-    /// only Off is written; kept in the menu's file for the next start
-    /// (`super::beer_rr`) and never applied at once, as in the source; its words are in the
-    /// catalog and say what it needs. The note under its help stands only while it is on and
-    /// what it runs on is not chosen.
-    /// (Its place in F1 is the shared layout table's, `mudskipper_menu::rows`.)
+    /// The Beer RR row: on first, so only Off is written; kept in the menu's file for the
+    /// next start (`super::beer_rr`) and never applied at once, as in the source; its words
+    /// are in the catalog and say what it needs. The note under its help stands only while
+    /// it is on and what it runs on is not chosen. (Its place in F1 is the shared layout
+    /// table's, `mudskipper_menu::rows`.)
     #[test]
     fn the_beer_rr_row_is_on_first_kept_and_read_at_the_next_start() {
         let i = start("rr_raw").expect("rr_raw start");

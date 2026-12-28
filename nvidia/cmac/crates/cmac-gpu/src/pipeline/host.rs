@@ -201,9 +201,8 @@ fn d16_bias_on() -> bool {
 }
 
 impl GraphicsState {
-    /// The bias in the host format's steps: the rasterizer or the depth format
-    /// may come first in the stream. From larp-more-better v0.8.1 (GPL-3.0-or-later,
-    /// there from Beer), 2026-12-21.
+    /// The bias in the host format's steps: the rasterizer or the depth format may come
+    /// first in the stream.
     fn scale_bias(&mut self) {
         self.rasterizer.DepthBias = if self.d16 && d16_bias_on() { d16_bias(self.title_bias) } else { self.title_bias };
     }
@@ -243,14 +242,11 @@ impl GraphicsState {
         self.depth.DepthEnable.as_bool() && self.depth_format.0 == 20 && self.topology.0 == 3 && self.samples.Count == 1
     }
 
-    /// Whether this pipeline draws depth-tested colour geometry: depth test
-    /// on, a depth target, and at least one colour target. A draw with one
-    /// not made yet can go without it for a frame or two while a worker
-    /// makes it (`super::make::ready`). Depth-only passes (shadow maps, the
-    /// static shadow cache's cascades), fullscreen lighting, post and UI do
-    /// not count. From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
-    /// `larp-gpu` `pipeline/host.rs`, `GraphicsState::is_depth_tested_geometry`),
-    /// ported 2026-12-19.
+    /// Whether this pipeline draws depth-tested colour geometry: depth test on, a depth
+    /// target, and at least one colour target. A draw with one not made yet can go
+    /// without it for a frame or two while a worker makes it (`super::make::ready`).
+    /// Depth-only passes (shadow maps, the static shadow cache's cascades), fullscreen
+    /// lighting, post and UI do not count.
     pub(crate) fn is_depth_tested_geometry(&self) -> bool {
         self.depth.DepthEnable.as_bool() && self.depth_format != DXGI_FORMAT_UNKNOWN && self.targets.NumRenderTargets > 0
     }
@@ -530,56 +526,44 @@ pub(crate) struct Stage {
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
     /// The stage runs its program's translation without its replacement
-    /// (`Shader::unreplaced_translated`): the host refused the pipeline with
-    /// the replacement ([`replace_fallback`]). From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) 490597c, ported 2026-12-10.
+    /// (`Shader::unreplaced_translated`): the host refused the pipeline with the
+    /// replacement ([`replace_fallback`]).
     pub(crate) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
     /// 2026-12-17. Its promoted constant views (`CMAC_PROMOTE_BINDINGS`,
-    /// `cmac_shader::emit::Promoted::cbvs`): the title's table root
-    /// parameter, the entry in that table, and our root parameter, a root
-    /// constant buffer view the bind points at the bytes of the table's
-    /// view (`crate::draw`'s `promoted`). Empty unless the switch is set.
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, after
-    /// @frizzynero's Whiskey v0.1.1.
-    /// 2026-12-18. Last, the view's number among the stage's rows
-    /// (`cmac_shader::emit::USER_PROMOTED_ROWS`: four bits at `4 * (n % 8)`
-    /// of rows word `n / 8`) where the stage's code adds them
-    /// (`CMAC_PROMOTE_CBV_ROWS`), else `0xFF`: only such a view may be bound
-    /// below its bytes. In the order of their tables and entries, so the
-    /// bind reads a table's records together.
-    /// 2026-12-22. And the end of the bytes the stage's code reads of the
-    /// view at offsets fixed in it (`constant_reads`; 0: none, or
-    /// `CMAC_PROMOTED_CBV_BOUNDS=0`): a draw whose view is shorter binds a
-    /// copy with zeros after its bytes (`crate::draw`'s `promoted`,
-    /// `padded_cbv`; from tequila, recompdev/tequila, GPL-3.0, 24d09388c).
+    /// `cmac_shader::emit::Promoted::cbvs`): the title's table root parameter, the entry
+    /// in that table, and our root parameter, a root constant buffer view the bind points
+    /// at the bytes of the table's view (`crate::draw`'s `promoted`). Empty unless the
+    /// switch is set. 2026-12-18. Last, the view's number among the stage's rows
+    /// (`cmac_shader::emit::USER_PROMOTED_ROWS`: four bits at `4 * (n % 8)` of rows word
+    /// `n / 8`) where the stage's code adds them (`CMAC_PROMOTE_CBV_ROWS`), else `0xFF`:
+    /// only such a view may be bound below its bytes. In the order of their tables and
+    /// entries, so the bind reads a table's records together. 2026-12-22. And the end of
+    /// the bytes the stage's code reads of the view at offsets fixed in it
+    /// (`constant_reads`; 0: none, or `CMAC_PROMOTED_CBV_BOUNDS=0`): a draw whose view is
+    /// shorter binds a copy with zeros after its bytes.
     pub(crate) promoted_cbvs: Vec<(u8, u32, u32, u8, u32)>,
-    /// 2026-12-18. Its views bound as root descriptor tables of one view
-    /// each (`cmac_shader::emit::Promoted::table_srvs` and `table_uavs`,
-    /// registers in `PROMOTED_TABLE_SPACE`): the title's table root
-    /// parameter, the entry in that table, our root parameter, and for a
-    /// raw buffer view its place in the stage's shifts dword
-    /// (`USER_PROMOTED_SHIFTS`; 0xFF for the others). The bind points each
-    /// table at the slot the stage's list has for the entry
-    /// (`crate::draw`'s `promoted`). From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) 0.7.2, its tier-3 table views.
+    /// 2026-12-18. Its views bound as root descriptor tables of one view each
+    /// (`cmac_shader::emit::Promoted::table_srvs` and `table_uavs`, registers in
+    /// `PROMOTED_TABLE_SPACE`): the title's table root parameter, the entry in that
+    /// table, our root parameter, and for a raw buffer view its place in the stage's
+    /// shifts dword (`USER_PROMOTED_SHIFTS`; 0xFF for the others). The bind points each
+    /// table at the slot the stage's list has for the entry (`crate::draw`'s `promoted`).
     pub(crate) promoted_tables: Vec<(u8, u32, u32, u8)>,
     /// 2026-12-18. Its views that share one root descriptor table
     /// (`CMAC_PROMOTE_BUNDLE`, [`PromotedBundle`]); none unless the switch
     /// is set and the stage reads more views than it has DWORDs for.
     pub(crate) promoted_bundle: Option<PromotedBundle>,
-    /// 2026-12-18. Its unordered-access views that share one root descriptor
-    /// table, where vodka 0.7.7's translator made the stage and gave it two
-    /// or more (`CMAC_SHADER_TRANSLATOR=vodka077`, [`vodka_params`]): bound as the
-    /// bundle above is. None for every stage of this tree's translator.
+    /// 2026-12-18. Its unordered-access views that share one root descriptor table, where
+    /// the translator made the stage and gave it two or more
+    /// (`CMAC_SHADER_TRANSLATOR=vodka077`, [`vodka_params`]): bound as the bundle above
+    /// is. None for every stage of this tree's translator.
     pub(crate) promoted_uav_bundle: Option<PromotedBundle>,
-    /// 2026-12-18. Its sampler tables bound as root descriptor tables
-    /// (`crate::vodka077::More::samplers`, vodka's `LARP_PROMOTE_SAMPLERS`):
-    /// the title's table root parameter, the first entry there, the count,
-    /// and our root parameter, which the bind points at the title's table in
-    /// the host's sampler heap from that entry on. Empty for every stage of
-    /// this tree's translator.
+    /// 2026-12-18. Its sampler tables bound as root descriptor tables: the title's table
+    /// root parameter, the first entry there, the count, and our root parameter, which
+    /// the bind points at the title's table in the host's sampler heap from that entry
+    /// on. Empty for every stage of this tree's translator.
     pub(crate) promoted_samplers: Vec<(u8, u32, u8, u32)>,
     /// 2026-12-22. Its tables whose lists it reads as root constant buffer
     /// views (`crate::lmb081::More::flat`): the title's table root parameter
@@ -588,16 +572,13 @@ pub(crate) struct Stage {
     /// v0.8.1's translator did not make (`CMAC_SHADER_TRANSLATOR=lmb081`).
     pub(crate) flat_tables: Vec<(u8, u32)>,
     /// 2026-12-18. Its buffer views of tables bound as raw root views
-    /// (`CMAC_PROMOTE_ROOT_SRVS`, `cmac_shader::emit::Promoted::srvs`): the
-    /// title's table root parameter, the entry in that table, our root
-    /// parameter (a root shader resource view), the end in bytes of the
-    /// code's reads of the view, and the view's place in the stage's shifts
-    /// dword (`USER_PROMOTED_SHIFTS`). The bind points each at the bytes its
-    /// table's entry names in their host copy (`crate::draw`'s `promoted`);
-    /// the stage's lists have no entry for them. Empty unless the switch is
-    /// set. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
-    /// promoted root shader resource views, after @frizzynero's Whiskey
-    /// v0.1.1.
+    /// (`CMAC_PROMOTE_ROOT_SRVS`, `cmac_shader::emit::Promoted::srvs`): the title's table
+    /// root parameter, the entry in that table, our root parameter (a root shader
+    /// resource view), the end in bytes of the code's reads of the view, and the view's
+    /// place in the stage's shifts dword (`USER_PROMOTED_SHIFTS`). The bind points each
+    /// at the bytes its table's entry names in their host copy (`crate::draw`'s
+    /// `promoted`); the stage's lists have no entry for them. Empty unless the switch is
+    /// set.
     pub(crate) promoted_srvs: Vec<(u8, u32, u32, u32, u8)>,
     /// 2026-12-18. The stage runs the promoted form of its program's
     /// replacement (`crate::shader_replace::PromotedForm`,
@@ -617,17 +598,25 @@ pub(crate) struct Stage {
     /// 2026-12-22, `CMAC_INLINE_COMPUTE_V2` (`super::inline_v2`): the words an inline form's bind writes, or a stock
     /// program's inline sibling.
     pub(crate) inline: super::inline_v2::StageInline,
+    /// What a bind asks of its program, in one place (`crate::nativebind`, 2026-12-28): laid out when
+    /// the pipeline is made; none with `CMAC_NATIVE_BINDS` off.
+    pub(crate) block: Option<crate::nativebind::Block>,
+    /// Its tables, where a bind may go from what was told of them to its root arguments with no
+    /// list (`crate::nativedirect`, 2026-12-28): laid out as `block` is; none where it may not, and
+    /// with `CMAC_NATIVE_DIRECT` off.
+    pub(crate) direct: Option<crate::nativedirect::Direct>,
+    /// What a bind of it goes through, where a list remembers what it was last bound to
+    /// (`crate::nativekeep`, 2026-12-28): laid out as `block` is; none where it can not be bound
+    /// so, and with `CMAC_NATIVE_KEEP` off.
+    pub(crate) kept: Option<crate::nativekeep::Layout>,
 }
 
-/// 2026-12-17. The unpromoted form of a program in a run that promotes
-/// bindings (`crate::shader_cache::host_shader_unpromoted`), for the stages
-/// of a pipeline whose root parameters pass the root signature's 64 DWORDs
-/// with promoted ones: a stage is held to its share of them when it is
-/// translated (`cmac_shader::emit::stage_root_cap`), but its partner may
-/// have been past its own share before anything was promoted. Made at the
-/// first such pipeline and kept for the run, with its host code (nothing
-/// lets it go). From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 and
-/// 0.7.3, its "lean" stages.
+/// 2026-12-17. The unpromoted form of a program in a run that promotes bindings
+/// (`crate::shader_cache::host_shader_unpromoted`), for the stages of a pipeline whose
+/// root parameters pass the root signature's 64 DWORDs with promoted ones: a stage is
+/// held to its share of them when it is translated (`cmac_shader::emit::stage_root_cap`),
+/// but its partner may have been past its own share before anything was promoted. Made at
+/// the first such pipeline and kept for the run, with its host code (nothing lets it go).
 pub(crate) struct Lean {
     pub(crate) translated: Translated,
     dxil: Arc<[u8]>,
@@ -656,8 +645,6 @@ fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
                 None => Vec::new(),
             };
             let mut host = crate::lmb081::host_shader_unpromoted(&container, quad)?;
-            // (2026-12-18: what vodka 0.7.7's translator says beyond the record goes by
-            // the host code, which leaves the record here.)
             let more = crate::vodka077::more_of(&host.dxil);
             let dxil: Arc<[u8]> = Arc::from(std::mem::take(&mut host.dxil));
             let mut translated = super::native_half(host, programs);
@@ -918,8 +905,6 @@ impl Stage {
         if let Some(lean) = &self.lean {
             return &lean.translated;
         }
-        // (The translation without its replacement where the pipeline was
-        // made from it: vodka 490597c, 2026-12-10.)
         if self.quad {
             self.shader.quad_translated()
         } else if self.fallback {
@@ -931,12 +916,10 @@ impl Stage {
     }
 }
 
-/// `CMAC_REPLACE_FALLBACK` (on unless `0` or `off`): a pipeline the host
-/// refuses with a shader replacement in it (its root signature or its
-/// pipeline state) is made once more from the programs' own translations
-/// ([`HostPipeline::new`]). Off: it stays refused and its draws are dropped,
-/// as before. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 490597c, which
-/// has no switch for it; ported 2026-12-10.
+/// `CMAC_REPLACE_FALLBACK` (on unless `0` or `off`): a pipeline the host refuses with a
+/// shader replacement in it (its root signature or its pipeline state) is made once more
+/// from the programs' own translations ([`HostPipeline::new`]). Off: it stays refused and
+/// its draws are dropped, as before.
 fn replace_fallback() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(
@@ -946,11 +929,9 @@ fn replace_fallback() -> bool {
     )
 }
 
-/// The translation a stage of a pipeline is made from: its quad mask
-/// variant (`quad`), else, with `fallback`, the translation without its
-/// replacement where the program has one, else the program's translation
-/// (the replacement's code where it has one). `fallback`: vodka 490597c,
-/// ported 2026-12-10.
+/// The translation a stage of a pipeline is made from: its quad mask variant (`quad`),
+/// else, with `fallback`, the translation without its replacement where the program has
+/// one, else the program's translation (the replacement's code where it has one).
 fn stage_translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
     if quad {
         s.quad_translated()
@@ -961,7 +942,7 @@ fn stage_translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translat
     }
 }
 
-/// [`stage_translation`] for one making of a pipeline (vodka 490597c, 2026-12-10).
+/// [`stage_translation`] for one making of a pipeline.
 fn translation_with(fallback: bool) -> impl for<'a> Fn(&'a Shader, bool) -> Option<&'a Translated> {
     move |s, quad| stage_translation(s, quad, fallback)
 }
@@ -978,10 +959,9 @@ fn a_refused_pipeline_falls_back_once_and_only_from_a_replacement() {
     assert!(!can_fall_back(false, true, []));
 }
 
-/// Whether a refused pipeline of `stages` (each with whether it runs its
-/// quad mask variant) is worth making again without replacements: not
-/// already a fallback, the switch on, and a stage whose code is a
-/// replacement's (vodka 490597c, ported 2026-12-10).
+/// Whether a refused pipeline of `stages` (each with whether it runs its quad mask
+/// variant) is worth making again without replacements: not already a fallback, the
+/// switch on, and a stage whose code is a replacement's.
 fn can_fall_back(fallback: bool, on: bool, replaced: impl IntoIterator<Item = (bool, bool)>) -> bool {
     !fallback && on && replaced.into_iter().any(|(quad, replaced)| !quad && replaced)
 }
@@ -1030,20 +1010,20 @@ pub(crate) struct HostPipeline {
     /// One of the hair resolve's programs: its table names the hair colour
     /// tables (`crate::hairtables`, 2026-12-21).
     pub(crate) hair_resolve: bool,
-    /// One of the two compute passes Ray Reconstruction's hooks read: the
-    /// camera's constants, the hit distance's table (`crate::rr::Roles`,
-    /// from vodka 2c10381's `PipelineFlags`, skuza-oss/vodka,
-    /// GPL-3.0-or-later; 2026-12-22). Found here once so a dispatch asks two
-    /// flags; neither for every other pipeline.
+    /// One of the two compute passes Ray Reconstruction's hooks read: the camera's
+    /// constants, the hit distance's table. Found here once so a dispatch asks two flags;
+    /// neither for every other pipeline.
     pub(crate) rr: crate::rr::Roles,
-    /// What an indirect execution asks of its programs (`crate::indirect::PipelineFlags`, from
-    /// vodka 59c056f; 2026-12-22): of `stages` as they are here, which never change.
+    /// What an indirect execution asks of its programs: of `stages` as they are here, which
+    /// never change.
     pub(crate) indirect: crate::indirect::PipelineFlags,
     /// Whether `pso` was set on a list yet (`super::firstbind`).
     pub(crate) first_bind: super::firstbind::FirstBind,
-    /// What it is to Beer RR (`super::raw`, larp-more-better v0.8.1, 2026-12-22): none on a boot that did not ask
-    /// for it, and for every pipeline the raw reflections do not follow.
+    /// What it is to Beer RR: none on a boot that did not ask for it, and for every pipeline the raw reflections
+    /// do not follow.
     pub(crate) raw: Option<super::raw::Part>,
+    /// What its stages say together (`crate::nativebind`, 2026-12-28).
+    pub(crate) facts: crate::nativebind::Facts,
 }
 
 /// How [`with_rect_fallback`] ended.
@@ -1166,10 +1146,8 @@ impl HostPipeline {
         Self::build(shaders, g, quad, false)
     }
 
-    /// [`HostPipeline::new`]; with `fallback`, from the programs'
-    /// translations without their replacements: the host refused the
-    /// pipeline with a replacement in it ([`replace_fallback`]; from vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 490597c, ported 2026-12-10).
+    /// [`HostPipeline::new`]; with `fallback`, from the programs' translations without
+    /// their replacements: the host refused the pipeline with a replacement in it.
     fn build(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, fallback: bool) -> Option<HostPipeline> {
         // (2026-12-22: with its own root signature where a shared one was refused, `super::canon`.)
         super::canon::or_own(|| Self::build_as(shaders, g, quad, fallback, false))
@@ -1227,8 +1205,6 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        // (With `fallback`, a replaced program's own translation: vodka
-        // 490597c, 2026-12-10.)
         let translation = translation_with(fallback);
         // Whether a refusal below is tried once more without replacements.
         let can_fallback = can_fall_back(
@@ -1311,8 +1287,7 @@ impl HostPipeline {
                 None
             };
             let promoted = form.map_or(&t.promoted, |form| &form.promoted);
-            // This stage runs the translation in place of its replacement
-            // (vodka 490597c, 2026-12-10).
+            // This stage runs the translation in place of its replacement.
             let stage_fallback = fallback && !quad && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
                 shader: shader.clone(),
@@ -1324,8 +1299,6 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| cmac_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(cmac_shader::emit::sites::listed),
-                // (The replacement's way of picking structures is not the
-                // translation's: vodka 490597c, 2026-12-10.)
                 heap_structures: !stage_fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
                 fallback: stage_fallback,
@@ -1342,6 +1315,9 @@ impl HostPipeline {
                 lean: leans[k].clone(),
                 static_params: 0,
                 inline: Default::default(),
+                block: None,
+                direct: None,
+                kept: None,
             };
             super::inline_v2::laid(&mut stage, translated);
             let dwords = t.user_data_dwords();
@@ -1394,13 +1370,10 @@ impl HostPipeline {
                             NumDescriptors: 1,
                             BaseShaderRegister: u32::from(slot),
                             RegisterSpace: ROOT_CBV_SPACE,
-                            // 2026-12-18, `CMAC_STATIC_RANGES` (from vodka 0.7.7,
-                            // skuza-oss/vodka, GPL-3.0-or-later, 6a4f304,
-                            // `larp-gpu` `pipeline/host.rs`): the table lists'
-                            // view is written at its slot before the table is
-                            // set and the slot is held until the list has run
-                            // (`crate::draw`'s `place`), and the scratch chunk
-                            // is written on the CPU before the list is
+                            // 2026-12-18, `CMAC_STATIC_RANGES`: the table lists' view is
+                            // written at its slot before the table is set and the slot is
+                            // held until the list has run (`crate::draw`'s `place`), and
+                            // the scratch chunk is written on the CPU before the list is
                             // submitted and only read by the card.
                             Flags: if !uav && static_ranges() {
                                 D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
@@ -1434,8 +1407,6 @@ impl HostPipeline {
                     // resource view like the title's own, bound from its
                     // table's entry.
                     let raw = t.promoted.srvs.iter().find(|p| kind == D3D12_ROOT_PARAMETER_TYPE_SRV && p.0 == slot);
-                    // (2026-12-18: vodka 0.7.7's translator numbers them from
-                    // `t128`, and their places in the shifts dword likewise.)
                     let raw_base = if translated.vodka.is_some() {
                         crate::vodka077::PROMOTED_SRV_BASE
                     } else {
@@ -1492,12 +1463,11 @@ impl HostPipeline {
                     });
                 }
             }
-            // 2026-12-18. The stage's views bound as tables of one view, and
-            // the constant views of a replacement's promoted form (which no
-            // register of the translation's root views names).
-            // 2026-12-18. A stage vodka 0.7.7's translator made
-            // (`CMAC_SHADER_TRANSLATOR=vodka077`): its table views, bundles and
-            // sampler tables laid out as vodka's layer lays them out.
+            // 2026-12-18. The stage's views bound as tables of one view, and the constant
+            // views of a replacement's promoted form (which no register of the
+            // translation's root views names). 2026-12-18. A stage the translator made
+            // (`CMAC_SHADER_TRANSLATOR=vodka077`): its table views, bundles and sampler
+            // tables laid out as the layer lays them out.
             let (form_cbvs, tables, bundle) = match translated.vodka.as_deref().filter(|_| form.is_none()) {
                 Some(more) => {
                     let laid = vodka_params(promoted, more, visibility, &mut params, &mut ranges);
@@ -1561,11 +1531,10 @@ impl HostPipeline {
             stage.promoted_srvs = promoted_srvs;
             bound.push(stage);
         }
-        // 2026-12-17. Past the root signature's 64 DWORDs with promoted
-        // bindings: once more from the unpromoted forms of the stages that
-        // have them, which is the pipeline as it is made without the switch.
-        // (vodka 0.7.2; its 0.7.7 gives up one stage at a time, #2810.)
-        // (2026-12-18: or without a replacement's promoted form.)
+        // 2026-12-17. Past the root signature's 64 DWORDs with promoted bindings: once
+        // more from the unpromoted forms of the stages that have them, which is the
+        // pipeline as it is made without the switch. (2026-12-18: or without a
+        // replacement's promoted form.)
         let promotes = |s: &Stage| has_promotions(s.translated()) || s.promoted_form.is_some();
         if goes_lean(root_cost(&params).0, lean, bound.iter().map(promotes)) {
             tracing::debug!(
@@ -1575,8 +1544,8 @@ impl HostPipeline {
             );
             return Self::build_as(shaders, g, quad, fallback, true);
         }
-        // 2026-12-22, `CMAC_CANON_ROOT` (from More Better, `super::canon`): the layout that all
-        // pipelines of the kind share, where the stages fit it.
+        // 2026-12-22, `CMAC_CANON_ROOT`: the layout that all pipelines of the kind share, where
+        // the stages fit it.
         if !is_amd {
             let visible: Vec<_> = stages.iter().map(|&(_, v, _)| v).collect();
             if let Some(shared) = super::canon::lay_out(&visible, &mut bound) {
@@ -1588,7 +1557,7 @@ impl HostPipeline {
             }
         }
         // 2026-12-22. A replacement that reads a hit's triangle: its native form, with one more
-        // table behind the parameters (`crate::rt::native`; from LARP More Better v0.8.1).
+        // table behind the parameters.
         let native = match bound.as_mut_slice() {
             [stage]
                 if compute.is_some()
@@ -1620,8 +1589,7 @@ impl HostPipeline {
         };
         let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some(), deny) {
             Ok(root) => root,
-            // With a replacement in it: once more from the translations
-            // (vodka 490597c, 2026-12-10).
+            // With a replacement in it: once more from the translations.
             Err(e) if can_fallback => {
                 tracing::warn!(
                     error = %e,
@@ -1642,14 +1610,7 @@ impl HostPipeline {
         save_for_rga(shaders, g, &root_blob);
         // Only names the cached blobs from here on.
         root_blob.extend(places);
-        // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e, from
-        // Praisser 03ad2d8 (2026-12-10): each stage's host code
-        // through its slot (`Shader::dxil_bytes`), held for this creation:
-        // the bytes kept, or read back from the shader cache once they were
-        // let go after the start (`CMAC_SHED_DXIL`). A stage whose code
-        // cannot be had makes no pipeline, as one that does not translate.
-        // (With `fallback`, a replaced program's own translation, as `translation`: the merge with
-        // vodka 490597c, 2026-12-10.)
+        // A stage whose code cannot be had makes no pipeline, as one that does not translate.
         // (2026-12-17: a lean stage's code is its unpromoted form's.)
         let dxils: Vec<Option<Arc<[u8]>>> = stages
             .iter()
@@ -1791,7 +1752,6 @@ impl HostPipeline {
             };
             let pso = match made {
                 Ok(pso) => pso,
-                // (vodka 490597c, 2026-12-10: once more from the translation.)
                 Err(e) if can_fallback => {
                     tracing::warn!(
                         error = %e,
@@ -1809,7 +1769,9 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let facts = crate::nativebind::lay(&mut bound);
             return Some(HostPipeline {
+                facts,
                 compute: true,
                 mesh: false,
                 hair_resolve: bound.first().is_some_and(|s| crate::hairtables::resolves(&s.shader.hash)),
@@ -1859,14 +1821,11 @@ impl HostPipeline {
         let sample_mask = if quad { u32::MAX } else { g.sample_mask };
         let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe() };
         if mesh.is_some() {
-            // 2026-12-16. Link only an oversized ordinary pair. The generated
-            // quad-mask stage has no source. Hash precisely the bytes used on
-            // each attempt and preserve warm-up's deliberate on-disk skip.
-            // (2026-12-17: nor a pair with a lean stage, which is linked
-            // from the stages' own translations, not their unpromoted forms.)
-            // 2026-12-18. A mesh stage vodka 0.7.7's translator made as its
-            // reduced form (`CMAC_SHADER_TRANSLATOR=vodka077`) is linked to its pixel
-            // stage by that translator, or the pipeline is refused.
+            // 2026-12-16. Link only an oversized ordinary pair. The generated quad-mask
+            // stage has no source. Hash precisely the bytes used on each attempt and
+            // preserve warm-up's deliberate on-disk skip. (2026-12-17: nor a pair with a
+            // lean stage, which is linked from the stages' own translations, not their
+            // unpromoted forms.) 2026-12-18.
             let reduced = chosen.first().is_some_and(|t| t.vodka.as_ref().is_some_and(|more| more.mesh_reduced));
             let paired = if reduced {
                 // 2026-12-22. A stage whose code is the unpromoted form the bounds guard gave
@@ -1929,7 +1888,6 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
-                // (vodka 490597c, 2026-12-10: once more from the translation.)
                 Err(e) if can_fallback => {
                     tracing::warn!(
                         error = %e,
@@ -1947,7 +1905,9 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let facts = crate::nativebind::lay(&mut bound);
             return Some(HostPipeline {
+                facts,
                 compute: false,
                 mesh: true,
                 hair_resolve: false,
@@ -1980,8 +1940,6 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            // (The stages' code as held above: `CMAC_SHED_DXIL`, MiniXS 179d80e, with the fallback's
-            // own translation, vodka 490597c; 2026-12-10.)
             let ps = dxils.get(1).and_then(|o| o.as_deref());
             let vs = dxils.first().and_then(|o| o.as_deref())?;
             match cmac_shader::emit::rect_list_gs(vs, ps) {
@@ -2067,7 +2025,6 @@ impl HostPipeline {
             }
             // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
             Fallback::PassedOver => return None,
-            // (vodka 490597c, 2026-12-10: once more from the translation.)
             Fallback::Refused(e) if can_fallback => {
                 tracing::warn!(
                     error = %e,
@@ -2095,10 +2052,10 @@ impl HostPipeline {
             cull = g.rasterizer.CullMode.0,
             "host pipeline: graphics state"
         );
-        // 2026-12-15: adapt vodka 926b76c tiled lighting to a second, explicitly
-        // keyed PSO. Keep the original root, layout checks and GS fully usable
-        // for indexed and partial rectangles and driver refusals. Rev 8's
-        // indirect path uses this same root but a distinct, paired VS.
+        // 2026-12-15: adapt another port tiled lighting to a second, explicitly keyed
+        // PSO. Keep the original root, layout checks and GS fully usable for indexed and
+        // partial rectangles and driver refusals. Rev 8's indirect path uses this same
+        // root but a distinct, paired VS.
         let tile_program = if g.topology.0 == RECTANGLES && !is_amd
             && (crate::rev7::tiles() || crate::rev8::tiles()) && stages.len() == 2
             && tiles::known(&stages[0].0.hash)
@@ -2145,7 +2102,9 @@ impl HostPipeline {
             })
         } else { None };
         let (inputs, input_ranges) = input_layout(g.elements());
+        let facts = crate::nativebind::lay(&mut bound);
         Some(HostPipeline {
+            facts,
             compute: false,
             mesh: false,
             hair_resolve: false,
@@ -2434,11 +2393,8 @@ fn mesh_pipeline(
     }
 }
 
-/// The bytes of a stage's shader code, borrowed from what the creation
-/// holds of it (none for an absent stage): what [`HostPipeline::new`]'s
-/// `code` points the description at. (From the held bytes, not from the
-/// translation's `host.dxil`, since `CMAC_SHED_DXIL`: MiniXS 179d80e,
-/// 2026-12-10.)
+/// The bytes of a stage's shader code, borrowed from what the creation holds of it (none
+/// for an absent stage): what [`HostPipeline::new`]'s `code` points the description at.
 fn code_slice(dxil: Option<&[u8]>) -> &[u8] {
     dxil.unwrap_or(&[])
 }
@@ -2474,18 +2430,15 @@ fn root_descriptor_flags(
     }
 }
 
-/// 2026-12-18. `CMAC_STATIC_RANGES=1` (off unless set): a root signature says of the
-/// data a stage only reads that it is static while set at execute, as vodka 0.7.7's
-/// does (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304, `larp-gpu` `pipeline/host.rs`,
-/// whose comment names the card's cached loads of uniform data), under vodka's own
+/// 2026-12-18. `CMAC_STATIC_RANGES=1` (off unless set): a root signature says of the data
+/// a stage only reads that it is static while set at execute, under another port's own
 /// conditions and none looser: the range of the table lists (`t<SLOT_TABLES>`), every
 /// root constant view, and the title's root views and the raw root views of tables'
-/// buffers where no stage of the pipeline stores to buffer memory ([`static_data`]).
-/// What stays as it was: the tables of strides and of shifts (static already), the
-/// directory of title memory by address (written while earlier lists run), ray
-/// tracing's structures (vodka calls them static and sends them again after a build;
-/// here they stay volatile), every unordered-access view, every sampler, and the
-/// promoted views' tables.
+/// buffers where no stage of the pipeline stores to buffer memory ([`static_data`]). What
+/// stays as it was: the tables of strides and of shifts (static already), the directory
+/// of title memory by address (written while earlier lists run), ray tracing's
+/// structures, every unordered-access view, every sampler, and the promoted views'
+/// tables.
 ///
 /// The signature changes, so a pipeline's blob has another name with the switch on
 /// (`super::blobs::name` hashes the signature) and the warm manifest another identity
@@ -2504,7 +2457,7 @@ pub(crate) fn static_ranges() -> bool {
 
 /// 2026-12-18, [`static_ranges`]. Calls static while set at execute the data of the root
 /// views among `params` (a stage's own, the first of them root parameter `first`) that
-/// vodka 0.7.7 calls so: every constant view; every shader resource view but the layer's
+/// another port calls so: every constant view; every shader resource view but the layer's
 /// own tables and ray tracing's structures, unless a stage of the pipeline stores to
 /// buffer memory (`stores`). Returns those parameters and the table lists' (whose range
 /// is flagged where it is made), a bit each: `Stage::static_params`.
@@ -2720,14 +2673,11 @@ fn promoted_params(
 }
 
 /// 2026-12-18. A stage's bundle (`CMAC_PROMOTE_BUNDLE`; the views of
-/// `cmac_shader::emit::Promoted::table_srvs` with
-/// `cmac_shader::emit::PROMOTED_BUNDLED` in their shape): one root descriptor
-/// table of `count` shader resource views in registers in a row. The bind
-/// points it at a run of view slots that holds, at each view's place in the
-/// row, a copy of the view the stage's list has for its entry
-/// (`crate::draw`'s `promoted`). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) as at v0.7.7, its `BundlePlan`, after @frizzynero's
-/// Whiskey v0.1.1.
+/// `cmac_shader::emit::Promoted::table_srvs` with `cmac_shader::emit::PROMOTED_BUNDLED`
+/// in their shape): one root descriptor table of `count` shader resource views in
+/// registers in a row. The bind points it at a run of view slots that holds, at each
+/// view's place in the row, a copy of the view the stage's list has for its entry
+/// (`crate::draw`'s `promoted`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PromotedBundle {
     /// Our root parameter.
@@ -2735,17 +2685,15 @@ pub(crate) struct PromotedBundle {
     /// The views of the table: its registers, with those between them that no
     /// view of the stage has (the null view's).
     pub(crate) count: u8,
-    /// Each view: the title's table root parameter, the entry in that table,
-    /// its place in the row, and (2026-12-18) for a raw buffer view of a
-    /// stage vodka 0.7.7's translator made its place in the stage's shifts
-    /// dword, else `0xFF`.
+    /// Each view: the title's table root parameter, the entry in that table, its place in
+    /// the row, and for a raw buffer view of a stage the translator made its place in the
+    /// stage's shifts dword, else `0xFF`.
     pub(crate) views: Vec<(u8, u32, u8, u8)>,
 }
 
-/// 2026-12-18. Whether a stage's translation has bindings promoted out of
-/// its tables: what a pipeline past the root signature's size gives up
-/// ([`goes_lean`]). A stage vodka 0.7.7's translator made may have sampler
-/// tables alone (`crate::vodka077::More::samplers`).
+/// 2026-12-18. Whether a stage's translation has bindings promoted out of its tables:
+/// what a pipeline past the root signature's size gives up ([`goes_lean`]). A stage the
+/// translator made may have sampler tables alone (`crate::vodka077::More::samplers`).
 fn has_promotions(t: &Translated) -> bool {
     !t.host.promoted.is_empty()
         || t.vodka.as_ref().is_some_and(|more| !more.samplers.is_empty())
@@ -2764,16 +2712,14 @@ struct LmbParams {
     flat: Vec<(u8, u32)>,
 }
 
-/// 2026-12-22. The root parameters of the bindings LMB v0.8.1's translator
-/// gave a stage out of the title's tables (`CMAC_SHADER_TRANSLATOR=lmb081`,
-/// `crate::lmb081::More`), in the spaces its code names them in (LARP More
-/// Better, GPL-3.0-or-later, 82a3657, `larp-gpu`'s `pipeline/host.rs`): a root
-/// constant buffer view for each constant view; one table for all its shader
-/// resource views and one for its unordered-access views, each from register 0
-/// to the highest, a register none has the null view's; and a root constant
-/// buffer view for each table whose list it reads as constants. `rows`: the
-/// stage's code adds the constant views' rows (four bits a register), so one may
-/// be bound below its bytes. Everything volatile, as this tree's.
+/// 2026-12-22. The root parameters of the bindings LMB v0.8.1's translator gave a stage
+/// out of the title's tables (`CMAC_SHADER_TRANSLATOR=lmb081`, `crate::lmb081::More`), in
+/// the spaces its code names them in: a root constant buffer view for each constant view;
+/// one table for all its shader resource views and one for its unordered-access views,
+/// each from register 0 to the highest, a register none has the null view's; and a root
+/// constant buffer view for each table whose list it reads as constants. `rows`: the
+/// stage's code adds the constant views' rows (four bits a register), so one may be bound
+/// below its bytes. Everything volatile, as this tree's.
 // Boxed so each range keeps its address while the vector grows: the parameters point at them.
 #[allow(clippy::vec_box)]
 fn lmb_params(
@@ -2890,18 +2836,9 @@ struct VodkaParams {
     samplers: Vec<(u8, u32, u8, u32)>,
 }
 
-/// 2026-12-18. [`promoted_params`] for a stage vodka 0.7.7's translator
-/// made (`CMAC_SHADER_TRANSLATOR=vodka077`), whose code names its bindings as
-/// vodka's layer lays them out (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304,
-/// `larp-gpu`'s `pipeline/host.rs`, after @frizzynero's Whiskey v0.1.1), in
-/// that order: a table of one view for each shader resource view outside the
-/// bundle; one table for the bundle, the last `more.bundle` of them, its
-/// range their registers from the lowest to the highest; one table of
-/// samplers for each sampler table; and for the unordered-access views a
-/// table of one view where there is one, one table over their registers
-/// where there are more. A raw buffer view's place in the shifts dword is
-/// 15 less its register, for an unordered-access view less
-/// `more.raw_uav_shift_base` too. The ranges are volatile, as this tree's.
+/// 2026-12-18. A raw buffer view's place in the shifts dword is 15 less its register, for
+/// an unordered-access view less `more.raw_uav_shift_base` too. The ranges are volatile,
+/// as this tree's.
 // Boxed so each range keeps its address while the vector grows: the parameters point at them.
 #[allow(clippy::vec_box)]
 fn vodka_params(
@@ -2987,9 +2924,7 @@ fn vodka_params(
     VodkaParams { tables, bundle, uav_bundle, samplers }
 }
 
-// 2026-12-18. A stage of vodka 0.7.7's translator: its own tables, then the bundle (the last
-// views of the list), then the sampler tables, then the unordered-access views; a raw view's
-// place in the shifts dword counts down from 15 by its register.
+// 2026-12-18.
 #[cfg(test)]
 #[test]
 fn a_stage_of_vodkas_translator_is_laid_out_as_vodkas_layer_lays_it_out() {
@@ -3250,8 +3185,7 @@ pub(crate) fn hoist_user_data(
 /// the win. Never enabled when `!is_amd`.
 fn constants_first(is_amd: bool) -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     is_amd && !*DISABLED.get_or_init(|| std::env::var_os("CMAC_ROOT_CONSTANTS_FIRST").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "0")))
 }
 
@@ -3261,8 +3195,7 @@ fn constants_first(is_amd: bool) -> bool {
 /// once RX 9070 XT A/B confirms the win. Never enabled when `!is_amd`.
 fn deny_unused_stages(is_amd: bool) -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
-    // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-    // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+    // (2026-12-12).
     is_amd && !*DISABLED.get_or_init(|| std::env::var_os("CMAC_ROOT_DENY_UNUSED").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "0")))
 }
 

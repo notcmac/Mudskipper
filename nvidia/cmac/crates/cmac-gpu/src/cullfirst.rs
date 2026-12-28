@@ -1,10 +1,6 @@
 //! The title's culling on the card never runs without its pipelines
 //! (`CMAC_CULL_FIRST`, on; `0` or `off` turns it off).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, which ported it
-//! from DropItLikeItsHot's (RicerBoy, GPL-3.0-or-later) `DILIH_CULL_FIRST`
-//! (`cullwatch`); ported here 2026-12-10.
-//!
 //! Each frame the title builds a depth pyramid (`CS_InitDepthPyramid3x3`,
 //! `CS_DepthPyramid2`/`4`, `PS_DownsampleMinDepth`), resets its counts
 //! (`CS_InitBatchCullDispatchArgs`, `CS_BatchCullInitArgs`,
@@ -79,7 +75,7 @@ fn on_for(value: Option<&str>) -> bool {
     })
 }
 
-/// `CMAC_CULL_FIRST` (on by default, as vodka), read once and said once.
+/// `CMAC_CULL_FIRST`, read once and said once.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -128,7 +124,7 @@ mod tests {
         assert!(!of_container("vertex", b"a:CS_Tree_BatchCull_0123abcd_Wrapped"));
     }
 
-    /// The switch (vodka's default, on; 2026-12-10).
+    /// The switch.
     #[test]
     fn on_unless_0_or_off() {
         assert!(on_for(None));

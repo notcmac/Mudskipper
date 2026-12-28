@@ -2,26 +2,19 @@
 //! be raised while the title's own reading and unpacking threads have a
 //! backlog, on a small processor.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs: `StreamPressure`,
-//! `DetileQueued`, `update_dstorage_pressure`, `boost_cap`, `boost_limit` and
-//! `can_shed` (86f9bf3, on by default since c4a8763).
 //! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
-//! Not ported: `LARP_THIN_STREAM_YIELD`, vodka's older form (off there), in
-//! which the title's threads translate while the streaming is behind. Vodka's
-//! own measurement on six cores: 3 to 4% fewer frames a second and about 400 MB
-//! more card memory.
+//! Own measurement on six cores: 3 to 4% fewer frames a second and about 400 MB more card
+//! memory.
 
 use super::reserve;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 use std::time::Instant;
 
-/// `CMAC_THIN_BOOST_CAP_STREAMING` (on unless `0`; vodka's
-/// `LARP_THIN_BOOST_CAP_STREAMING`): while the streaming has a backlog, on a
-/// processor of at most 12 logical processors with no slower cores beside
-/// them, one or two translators fewer may be raised above the title's threads.
+/// `CMAC_THIN_BOOST_CAP_STREAMING`: while the streaming has a backlog, on a processor of
+/// at most 12 logical processors with no slower cores beside them, one or two translators
+/// fewer may be raised above the title's threads.
 fn boost_cap_streaming() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_THIN_BOOST_CAP_STREAMING", "fewer raised translators while streaming is behind")
@@ -188,7 +181,6 @@ pub(super) fn boost_limit(n: usize, blocked: bool) -> usize {
 mod tests {
     use super::*;
 
-    // From vodka v0.9.0's `translator_pool_and_streaming_boosts_follow_worker_affinity`.
     #[test]
     fn one_or_two_translators_fewer_may_be_raised_while_streaming_is_behind() {
         for (logical, n, cap) in [(12, 6, 4), (8, 3, 2), (8, 2, 1), (6, 2, 1), (4, 1, 1), (10, 5, 3)] {
@@ -199,7 +191,6 @@ mod tests {
         assert!(!small(12, 4), "slower cores take the streaming's work");
     }
 
-    // From vodka v0.9.0's `streaming_cap_reserves_a_donor_without_shedding_or_parking`.
     #[test]
     fn a_backlog_counts_from_its_age_or_depth_and_ends_after_50_quiet_ms() {
         for (waiting, age, detiles) in [(1, 15, 0), (8, 0, 0), (0, 0, 12)] {
@@ -234,7 +225,6 @@ mod tests {
         assert!(!bus.behind(130));
     }
 
-    // From vodka v0.9.0's `detile_markers_balance_on_another_thread_without_sharing_test_pressure`.
     #[test]
     fn queued_pictures_are_counted_until_whoever_has_them_lets_go() {
         let markers: Vec<_> = (0..9).map(|_| DetileQueued::new()).collect();

@@ -2,11 +2,6 @@
 //! preferred base `0x140000000`), with mouse and keyboard on (not
 //! `CMAC_CONTROLS=pad`; `CMAC_MAP_MOUSE=0` turns this part off).
 //!
-//! Ported from Darner (`crates/darner-hle/src/mousehook.rs` and
-//! `modules/gameinput.rs`, GPL-3.0, TrustNo1, the Darner repository,
-//! release v2026.12.04.01): the map hooks and the map's share of its UI mouse
-//! state.
-//!
 //! While the map is open the mouse is let go (`gameinput::mouse` releases
 //! its capture and takes it back when the map closes) and:
 //! - the map's own cursor follows the Windows cursor;

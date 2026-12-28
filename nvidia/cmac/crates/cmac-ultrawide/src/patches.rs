@@ -1,12 +1,10 @@
-//! The title's code edits for ultrawide and any-resolution output, build 1.0.2.1 only: VI-Ultrawide v0.1.9 by
-//! outcome (github.com/outcome/VI-Ultrawide, commit 2368fc4), as vodka built it in (skuza-oss/vodka,
-//! GPL-3.0-or-later, 0e0b3ca and e414efc), ported 2026-12-10. Each group is one function returning (rva, expected
-//! bytes, new bytes) edits; `patch_list` and `memory_only` collect the groups the options ask for, and every
-//! expected byte is checked before anything is written (another build, or code a hook of ours already changed,
-//! changes nothing). Kept close to the source so that a later VI-Ultrawide can be compared with it: the layout and
-//! the one-line style are outcome's. Left out against the source: its options file, its patcher thread that looked
-//! for the mapped image, its restore of a patched executable, its upscaler switches, its debug-only per-site
-//! switch, and the lighting past 4096 render pixels (its `tiles` module).
+//! Each group is one function returning (rva, expected bytes, new bytes) edits; `patch_list` and `memory_only`
+//! collect the groups the options ask for, and every expected byte is checked before anything is written (another
+//! build, or code a hook of ours already changed, changes nothing). Kept close to the source so that a later
+//! another port can be compared with it: the layout and the one-line style are outcome's. Left out against the
+//! source: its options file, its patcher thread that looked for the mapped image, its restore of a patched
+//! executable, its upscaler switches, its debug-only per-site switch, and the lighting past 4096 render pixels
+//! (its `tiles` module).
 
 use crate::Options;
 
@@ -205,7 +203,7 @@ fn pool_px(o: &Options) -> Option<u64> {
 
 /// Whether the runner's own capacities (a 3840 MB heap for the render targets, 4 GB of pages, the back buffers' pool by
 /// the output) hold what `o` would grow, so its run can be `hosted`: the stock 2199 MB heap grows with [`pool_px`], and
-/// 3840 MB of it do for about 14.4 M pixels (vodka v0.9.0, 2026-12-22).
+/// 3840 MB of it do for about 14.4 M pixels.
 pub fn host_covers(o: &Options) -> bool {
     pool_px(o).is_none_or(|px| px <= 14_400_000)
 }
@@ -217,16 +215,14 @@ pub fn host_covers(o: &Options) -> bool {
 /// Series S (eax) keeps its UI plane's two buffers there too (UI size; 5120x2160 at 2560x1080 failed in 82 MB).
 /// Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
 ///
-/// A fork may have sized these already (Darner's Series X 1440 output: 94 MB): its `mov eax/ecx` are the expected
-/// bytes, and neither pool shrinks. A Series X pool past the stock 64 MB holds the UI plane's two buffers as
-/// Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so it is sized by the same rule.
+/// A fork may have sized these already: its `mov eax/ecx` are the expected bytes, and neither pool shrinks. A
+/// Series X pool past the stock 64 MB holds the UI plane's two buffers as Series S's does (2560x1080 with its
+/// 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so it is sized by the same rule.
 ///
 /// (2026-12-13, a player's RTX 4070 Ti: Series X, 2560x1440, Ultrawide on, every start stopped at that int3 in
-/// the pool's allocator, `+0x56a2afd` from `+0x247aeb6`. Upstream the edits only ever met a Series X pool a fork
-/// had grown for a custom output (LarpCity's and Darner's UI pool hook runs before any mod), so the rule above
-/// only grew a pool already past 64 MB. The CMAC Engine leaves that hook out while these edits run
-/// (`apps/cmac` `run.rs`), so the pool stayed at the stock 64 MB, short of the ~94 MB two 1440p buffers and the
-/// 3840x2160 UI plane take: Ultrawide never started on Series X at a custom output. Any output but the stock
+/// the pool's allocator, `+0x56a2afd` from `+0x247aeb6`. The CMAC Engine leaves that hook out while these edits
+/// run (`apps/cmac` `run.rs`), so the pool stayed at the stock 64 MB, short of the ~94 MB two 1440p buffers and
+/// the 3840x2160 UI plane take: Ultrawide never started on Series X at a custom output. Any output but the stock
 /// 3840x2160, where that hook would have grown it, now grows Series X's pool by the same rule.)
 fn ui_pools((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool: u32, cur: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
@@ -520,8 +516,8 @@ fn hud_k(o: &Options) -> Option<f64> {
     if (k - 1.0).abs() > 1e-3 {
         return Some(k);
     }
-    // VI-Ultrawide v0.1.11 (b97f616): at a size 2160 high that is not 16:9 (5120x2160) the UI needed no scale, and the
-    // pause map's cursor ring drifted to the right. 1% smaller takes the scaled path, which keeps the ring centred.
+    // Another port: at a size 2160 high that is not 16:9 (5120x2160) the UI needed no scale, and the pause map's
+    // cursor ring drifted to the right. 1% smaller takes the scaled path, which keeps the ring centred.
     (rx as u64 * 9 != ry as u64 * 16).then_some(1.01)
 }
 
@@ -610,7 +606,6 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize) -> (Vec<u8>, Vec<Patch>) {
         let stub = at + a.c.len();
         // per-site labels: the three forward jumps are patched by hand below
         a.b("9c"); // pushfq
-        // (VI-Ultrawide's debug-only per-site switch is left out.)
         let j3: Option<usize> = None;
         a.cmp0(off).b("0f84").d(0); // cmp byte [off], 0; je scaled
         let j0 = a.c.len();
@@ -655,12 +650,9 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize) -> (Vec<u8>, Vec<Patch>) {
 /// Set on Series S, and on Series X at an output chosen below 4K, where the UI (pause map included) is drawn into its
 /// own plane: UI-sized, scaled to the screen. The map keeps the UI size there.
 ///
-/// VI-Ultrawide v0.1.9 took the map to 3840x2160 instead where `frame_settings_mgr_apply` (+0x1d70c40) is detoured, as
-/// a sign of a fork that forces a 3840x2160 UI. The CMAC Engine detours it only to write its settings in, so with
-/// Ultrawide on the map got a 3840 wide window in a 5160 wide plane: at 3440x1440 the terrain stopped at 74% of the
-/// screen and its last column was smeared over the rest (a player's RTX 4070 Ti, 2026-12-21; VI-Ultrawide's issues 12
-/// and 21). That test is gone, and the plane is asked for at the UI's size (`cmac_core::ULTRAWIDE_UI`), after
-/// skuza-oss/vodka PR 2510 and DavidAlexIlie's PR 1794 (GPL-3.0-or-later).
+/// The CMAC Engine detours it only to write its settings in, so with Ultrawide on the map got a 3840 wide window in a
+/// 5160 wide plane: at 3440x1440 the terrain stopped at 74% of the screen and its last column was smeared over the
+/// rest.
 const SERIES_S_UI: usize = 0xA9438F4;
 const MAP_CAM: (usize, &str) = (0xACA563, "c4e36921c310"); // vinsertps xmm0, xmm2, xmm3, 0x10: SetWindow (w, h)
 const MAP_OVERLAYS: (usize, &str) = (0x2A60E7D, "c4e34121f610"); // vinsertps xmm6, xmm7, xmm6, 0x10: overlay size
@@ -834,7 +826,7 @@ pub fn wanted(o: &Options) -> bool {
     o.res.is_some() || o.fov.is_some()
 }
 
-// ---- the whole list for a mapped image (in place of VI-Ultrawide's patcher thread) ----
+// ---- the whole list for a mapped image ----
 
 /// What [`plan`] found to write.
 #[derive(Debug)]
@@ -845,7 +837,7 @@ pub struct Plan {
     pub patches: Vec<Patch>,
     /// Offsets where the code differs for the edits that only refine the picture (HUD and menu size, pause map,
     /// loading art, the stretched full-screen canvases, the page pool): empty when they are all in `patches`,
-    /// else they are all left out, as VI-Ultrawide leaves them out.
+    /// else they are all left out, as another port leaves them out.
     pub left_out: Vec<usize>,
 }
 
@@ -875,8 +867,8 @@ impl std::fmt::Display for Refused {
 /// The edits `o` asks for on the image `read` reads (offset, length; `None` where it cannot), every expected byte
 /// compared first: all of them, or why none. `near(bytes)` gives the offset from the image's base of that many
 /// fresh, zeroed, executable bytes within rel32 reach of the image (asked at most twice: the HUD's stub page and
-/// the page pool's moved array), which `read` must be able to read too. Does what VI-Ultrawide's `memory_patcher`
-/// did once it had found the image, without writing.
+/// the page pool's moved array), which `read` must be able to read too. Does what the `memory_patcher` did once
+/// it had found the image, without writing.
 pub fn plan(o: &Options, read: Read, near: &mut dyn FnMut(usize) -> Option<usize>) -> Result<Plan, Refused> {
     if !wanted(o) {
         return Err(Refused::NothingAsked);
@@ -980,7 +972,7 @@ mod tests {
     fn series_x_pool_holds_the_ui_plane_at_any_custom_output() {
         let stock = hex("b800002005b900000004");
         // 2026-12-13, RTX 4070 Ti, Series X, 2560x1440 with its 3840x2160 UI: 64 MB kept, int3 at +0x56a2afd. It
-        // needs Darner's 94 MB at least.
+        // needs the 94 MB at least.
         let (x, expected) = pool_x((2560, 1440), (3840, 2160), &stock);
         assert_eq!(expected, stock, "the stock bytes are expected");
         assert!(x >= two_and_two((2560, 1440), (3840, 2160)) && x >= 0x5e0_0000, "{x:#x}");

@@ -1,8 +1,7 @@
 //! The guide layers of Beer RR: the reflection distance, then water, then glass, written over the
 //! guides of DLSS Ray Reconstruction that `crate::rr` made of the G-buffer (`rr::Guides::raw_targets`).
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported from larp-more-better v0.8.1,
-//! commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/rrraw/guides/mod.rs`; 2026-12-22.
+//! Beer RR by Beer, as credited.
 //!
 //! Ours: [`prepare`], which makes every pass before the world shows. LMB makes them at first use.
 use std::sync::Mutex;

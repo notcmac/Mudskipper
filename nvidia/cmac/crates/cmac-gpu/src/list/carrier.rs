@@ -2,12 +2,7 @@
 //! `carrying`), decided where their order is first known: when their submission
 //! arrives ([`place`]).
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs (`mod carriers`, `Batch::place`,
-//! `Order`, `Placing`, `Placed`, `close_as`, `pass_carrier`) and list.rs
-//! (`reset_segment`, `close_segment`, `close_tail`, `carrier_goes_on`): 7e212c8,
-//! 73c7d8b, 7ab2025, 7ffd323, c52887f, c859a81, 08a579b, 0fb3445 in their final
-//! form. SPDX-License-Identifier: GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
 //! A recording no thread of ours has begun when its submission comes is *free*:
 //! it goes behind the one before it in the submission, into the same list of

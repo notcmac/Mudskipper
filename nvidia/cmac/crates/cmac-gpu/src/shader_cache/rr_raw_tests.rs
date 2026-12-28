@@ -1,9 +1,7 @@
 //! 2026-12-22. The Beer RR siblings' cache entries and the way each takes to its translation
 //! ([`host_shader_rr_raw`]). A file of its own, so that no stock translation's key knows of it.
 //!
-//! The first test is LARP More Better's (larp-more-better v0.8.1, 82a3657, GPL-3.0-or-later,
-//! `crates/larp-gpu/src/shader_cache.rs`); Beer RR by Beer, as credited by larp-more-better. The
-//! others read the title's programs from `CMAC_CORPUS_DXBC_DIR` (`larp-shader`'s
+//! The others read the title's programs from `CMAC_CORPUS_DXBC_DIR` (`larp-shader`'s
 //! `tests/title_corpus.rs`) and have nothing to check without it.
 
 use super::*;
@@ -84,9 +82,9 @@ fn program(hash: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The settings the runs below are made with: none, this tree's promoted bindings, vodka
-/// 0.7.7's translator with them as the launcher's default profile for RTX cards sets the two,
-/// and the same with a replacement for the material masks, which this tree ships.
+/// The settings the runs below are made with: none, this tree's promoted bindings, the
+/// translator with them as the launcher's default profile for RTX cards sets the two, and the
+/// same with a replacement for the material masks, which this tree ships.
 const RUNS: [&str; 4] = ["plain", "promoted", "vodka077", "vodka077 replaced"];
 
 #[test]
@@ -170,8 +168,8 @@ fn one_run(run: &str) {
                 crate::vodka077::more_of(&stock.dxil),
                 "{run} {hash:016x} {keep:03x}"
             );
-            // (The bounds guard is for vodka 0.7.7's translator alone ([`bounded`]): under this tree's
-            // own the stock program has none, and its sibling must only not be the first to need it.)
+            // (The bounds guard is for the translator alone ([`bounded`]): under this tree's own the
+            // stock program has none, and its sibling must only not be the first to need it.)
             assert!(promoted_cbv_bounds());
             let (now, before) = (unbounded_cbv(&sibling), unbounded_cbv(&stock));
             assert!(
@@ -186,7 +184,6 @@ fn one_run(run: &str) {
         }
         assert_eq!(host_shader(&bytes).unwrap(), stock, "{run} {hash:016x}: the stock program after its siblings");
     }
-    // (The guard is of vodka 0.7.7's translator: the water ray after SSR and the cull program at least.)
     assert_eq!([RR_RAW[2], RR_RAW[3]].map(|hash| guarded.contains(&hash)), [vodka; 2], "{run}: {guarded:x?}");
     assert!(vodka || guarded.is_empty(), "{run}: {guarded:x?}");
     // Every other program has none, and says so.

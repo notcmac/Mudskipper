@@ -1,10 +1,7 @@
 //! `CMAC_THIN_SPIN_US`: a short look for the next step before a translator or
 //! a submission sleeps. Off unless set.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs: `Spin`, `spin_until`,
-//! `may_spin` and `ReadyQueue::given`. SPDX-License-Identifier:
-//! GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 
 use super::{early, held};
 use std::sync::OnceLock;
@@ -14,11 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering::*};
 /// or more, and each spinner takes a processor one of them could have.
 pub(super) const SPINNERS_MOST: usize = 2;
 
-/// `CMAC_THIN_SPIN_US` (off unless set, at most 200; vodka's
-/// `LARP_THIN_SPIN_US`): the longest a translator (after a list that is still
-/// being recorded) or a submission (before a list about to end) watches for the
-/// next step before it sleeps. It trades processor time for wakes, which only a
-/// run on the machine can price.
+/// `CMAC_THIN_SPIN_US`: the longest a translator (after a list that is still being
+/// recorded) or a submission (before a list about to end) watches for the next step
+/// before it sleeps. It trades processor time for wakes, which only a run on the machine
+/// can price.
 pub(super) fn spin_us() -> u32 {
     static US: OnceLock<u32> = OnceLock::new();
     *US.get_or_init(|| spin_us_from(std::env::var("CMAC_THIN_SPIN_US").ok().as_deref()))
@@ -153,7 +149,6 @@ pub(super) fn between_recordings<'a>(
     (ready, true)
 }
 
-// From vodka v0.9.0's scheduler tests.
 #[cfg(test)]
 mod tests {
     use super::super::Recording;

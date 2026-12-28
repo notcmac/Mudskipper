@@ -1,11 +1,6 @@
 //! Three savings at the staged views.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/descriptor/stage.rs`: `KeptView`,
-//! `Mine::kept` and `Mine::keep` (`LARP_W4_PLACED_SRV_CACHE`, on there), `entry_turn` and
-//! `busy_entry` (`LARP_ENTRY_BUSY_DIRECT`, on there) and the coarser `touch`
-//! (`LARP_STAGE_FAST`, on there). Each is on here unless its switch is `0`; off, the path is
-//! the one before.
+//! Each is on here unless its switch is `0`; off, the path is the one before.
 //!
 //! **`CMAC_PLACED_SRV_CACHE`.** The title makes the same buffer view of its per-frame memory
 //! again and again within a frame, on the same thread: each made a host view in a new slot. A
@@ -30,9 +25,7 @@
 //! **`CMAC_STAGE_FAST`.** The frame a kept view was last used in is written at the first use and
 //! then every 4th frame, not every frame: every recording thread writes these words. A view in
 //! use must never look idle, so the sweep lets a view go 3 frames later than before
-//! ([`idle_frames`]): a use at frame `n` wrote a frame of `n - 3` at least. (More Better writes
-//! every 8th frame and keeps the sweep's 4: a view in use can be let go there and is then made
-//! again.)
+//! ([`idle_frames`]): a use at frame `n` wrote a frame of `n - 3` at least.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed};

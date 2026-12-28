@@ -153,9 +153,7 @@ pub(super) struct ConvolutionState {
 }
 
 /// `CMAC_DSP_SILENCE_SKIP` (on unless `0`, `off`, `false` or `no`): a reverb stream that has
-/// been silent for as long as its response lasts writes silence without computing it. From
-/// LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), `crates/larp-hle/src/modules/dsp.rs`
-/// `LARP_DSP_SILENCE_SKIP`, with its default; 2026-12-22.
+/// been silent for as long as its response lasts writes silence without computing it.
 fn silence_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| silence_skip_for(std::env::var("CMAC_DSP_SILENCE_SKIP").ok().as_deref()))

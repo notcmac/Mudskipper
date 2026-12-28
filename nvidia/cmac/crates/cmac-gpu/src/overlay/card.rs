@@ -1,15 +1,9 @@
 //! F3's performance card: the medium panel since 2026-12-22, and the FPS counter (its first line
 //! alone). The user: the F3 panel (words left out).
 //!
-//! The order of the card and some of its measurements follow the "Classic Detailed" performance
-//! HUD of LARP More Better v0.8.1 (github.com/larp-more-better/larp-more-better,
-//! GPL-3.0-or-later; `crates/larp-ingame-ui/src/paint.rs`, `telemetry.rs`): the rate with the
-//! rate shown after an arrow, the tags of what runs, a line graph of frame times with guide
-//! lines at 16.6 and 8.3 ms and its spikes marked, three figures side by side, the card's memory
-//! as a bar that turns amber above 85 % and red above 93 %, and a line with a dot that says how
-//! frame generation stands. Its ideas and measurements only: no code was copied. The painter
-//! below is Mudskipper's own, for its software canvas (`super::painted::canvas`), in its own
-//! colours and faces; that HUD is drawn by a pixel shader.
+//! Its ideas and measurements only: no code was copied. The painter below is Mudskipper's own,
+//! for its software canvas (`super::painted::canvas`), in its own colours and faces; that HUD is
+//! drawn by a pixel shader.
 //!
 //! What is Mudskipper's and differs:
 //! - The first, larger rate is the title's own, counted; the rate after the arrow is the one the
@@ -141,7 +135,7 @@ pub(super) struct Card {
 
 /// What the large panel shows and the medium one does not (2026-12-22): what holds the rate, how
 /// the last minute's frames are spread, and what the picture is made on and with. The specs in a
-/// performance display are LARP More Better's (`draw_hud_specs` of its `paint.rs`).
+/// performance display are another port's (`draw_hud_specs` of its `paint.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Large {
     pub(super) limit: Option<Limit>,

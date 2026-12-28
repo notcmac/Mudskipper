@@ -1,7 +1,4 @@
-//! The Ready Check page (2026-12-18, the launcher revamp), rebuilt after
-//! vodka 0.7.7's System page (skuza-oss/vodka, GPL-3.0-or-later:
-//! `launcher/src/pages/system.ts`) in Mudskipper's own kit. One scrolling
-//! page of three cards:
+//! One scrolling page of three cards:
 //!
 //! - **PC recommendations** (`launcher\pcchecks.rs`): how many checks
 //!   passed, "Check again", "Fix all (n)" (asked first with each change
@@ -9,9 +6,9 @@
 //!   checks that want a look first, each with its state, one line and its
 //!   action (with "Needs administrator" and "Restart" where so); the passed
 //!   ones folded under "N checks passed".
-//! - **Recommended settings for your card** (`launcher\recommend.rs`):
-//!   vodka's settings for the card's video memory, with Apply. Last and
-//!   folded since 2026-12-25 (the owner: minimised, with the components up).
+//! - **Recommended settings for your card** (`launcher\recommend.rs`): the settings for
+//!   the card's video memory, with Apply. Last and folded since 2026-12-25 (the owner:
+//!   minimised, with the components up).
 //! - **Components** (`launcher\addons.rs`): (words left out) with
 //!   how many are verified and "Install recommended", then "Optional", each
 //!   with its state, which engine loads it, Install, Repair or Remove; the
@@ -59,7 +56,7 @@ const PAD: i32 = 20;
 /// The widest a row's action and its notes may be.
 const ACTION_W: i32 = 210;
 
-/// The passed checks unfolded (vodka's `<details>`).
+/// The passed checks unfolded.
 static PASSED_OPEN: AtomicBool = AtomicBool::new(false);
 /// The recommended settings unfolded (2026-12-25).
 static LOW_OPEN: AtomicBool = AtomicBool::new(false);
@@ -219,8 +216,8 @@ fn check_row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: b
     h
 }
 
-/// "PC recommendations": vodka's checks card. Its height. (The first setup's
-/// "This PC" step shows it too, 2026-12-22.)
+/// "PC recommendations": the checks card. Its height. (The first setup's "This PC" step
+/// shows it too, 2026-12-22.)
 pub(super) fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     let busy = r.looking || r.fixing || (!r.looked && !r.off);
     if r.off {
@@ -295,7 +292,7 @@ pub(super) fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     for k in failing.iter().chain(&info) {
         at += check_row(ui, x + PAD, at, w - 2 * PAD, k, busy, false);
     }
-    // vodka's "N checks passed" fold.
+    // "N checks passed" fold.
     let open = PASSED_OPEN.load(Ordering::Relaxed);
     let fold = tf("launcher.checks.page.passed_fold", &[&passing.len()]);
     let fold_row = Row::new(&fold).dot(Tone::Good, false).chevron(open).last();

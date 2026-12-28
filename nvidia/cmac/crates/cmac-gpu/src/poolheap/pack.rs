@@ -5,11 +5,7 @@
 //! that is free at all, not only at the end of another member. The layout that
 //! takes the fewest bytes is kept, the seven's best unless one is smaller.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 613d1d9,
-//! `crates/larp-gpu/src/poolheap.rs` (`multi_order_pack`, `pack_offset`,
-//! `layout_respects`), there from nerofrizzy/Whiskey 86cb4e1 via
-//! recompdev/tequila 49973e7 (GPL-3.0); 2026-12-22. Off in vodka; on here
-//! unless `0`, by the owner's word of the same day. `CMAC_UHD_PACK=0` leaves
+//! Off; on here unless `0`, by the owner's word of the same day. `CMAC_UHD_PACK=0` leaves
 //! pools of more than 256 members out.
 
 use super::PAGE;

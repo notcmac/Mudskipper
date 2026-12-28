@@ -1,6 +1,4 @@
-//! The saves, backed up before every Play (2026-12-10, from the survey of
-//! other launchers: MiniXS-Launcher, ember and VIctory-Launcher keep a copy
-//! of the saves before each start).
+//! The saves, backed up before every Play (2026-12-10).
 //!
 //! Each engine keeps its own saves: Mudskipper's under its data folder
 //! (`MUD_DATA_DIR`, else `%LOCALAPPDATA%\mudskipper\data`), cmac's under

@@ -193,9 +193,8 @@ pub(crate) fn upscaler_text() -> &'static str {
     }
 }
 
-/// Frame generation as it runs now: `DLSS 2x`, or `off`. By `super::perf::generation`, so
-/// DLSS-G through Streamline and XeSS's frame generation are named too (MiniXS c057e8c,
-/// v2.1.3-rc.1, its Streamline HUD readout, 2026-12-11; ours only before, the same text for it).
+/// Frame generation as it runs now: `DLSS 2x`, or `off`. By `super::perf::generation`, so DLSS-G
+/// through Streamline and XeSS's frame generation are named too.
 pub(crate) fn generation_text() -> String {
     let (each, name, _, _) = super::perf::generation();
     if each > 1 { format!("{name} {each}x") } else { "off".to_owned() }
@@ -253,8 +252,8 @@ fn rows() -> Vec<Row> {
     rows.push(line("Output", &size, Tone::Text));
     rows.push(line("Upscaler", upscaler_text(), Tone::Text));
     rows.push(line("Frame generation", &generation_text(), Tone::Text));
-    // ("NVIDIA (CMAC)" since 2026-12-12, the CMAC Engine; was "NVIDIA (cmac)".)
-    rows.push(line("Engine", "NVIDIA (CMAC)", Tone::Dim));
+    // (The one that plays, by its own name, since 2026-12-28; "NVIDIA (CMAC)" on every card before.)
+    rows.push(line("Engine", crate::engine_name(), Tone::Text));
     rows
 }
 

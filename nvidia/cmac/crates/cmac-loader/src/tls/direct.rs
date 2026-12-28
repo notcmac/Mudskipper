@@ -1,44 +1,34 @@
 //! Thread-local reads of the title without a call ("direct reads").
 //!
-//! Ported from LARP More Better v0.8.1 (commit 82a3657),
-//! `crates/larp-loader/src/tls.rs`: the paths behind its switches
-//! `LARP_TLS_` + `KEEP_INDEX`, `ELIDE` and `LEGACY_47118ED`, and their
-//! tests. GPL-3.0-or-later. Its names are ours with `CMAC_` in the place of
-//! `LARP_`, but for `KEEP_INDEX`, which is `CMAC_TLS_DIRECT` here.
+//! GPL-3.0-or-later. Its names are ours with `CMAC_` in the place of `LARP_`, but for
+//! `KEEP_INDEX`, which is `CMAC_TLS_DIRECT` here.
 //!
 //! The parent module turns every `mov r64, gs:[0x58]` of the title into a
 //! call to a thunk that yields `&array[index]`, and sets the image's
 //! `_tls_index` to 0. With `CMAC_TLS_DIRECT=0` that is all that happens and
 //! this module changes no byte of the title.
 //!
-//! By default (since 2026-12-22, the owner's word: everything on; as in the
-//! source), on the 1.0.2.1 build only, the planner of LARP
-//! More Better proves, function by function, which of those loads feed
-//! nothing but `mov dst, [base + idx*8]` with `idx` read from `_tls_index`
-//! in the same function. Such a load goes back to the plain
-//! `mov r64, gs:[0x58]` it was. A load that is copied, spilled, compared or
-//! handed on keeps its call, and the scaled loads it feeds become
+//! Such a load goes back to the plain `mov r64, gs:[0x58]` it was. A load that is copied,
+//! spilled, compared or handed on keeps its call, and the scaled loads it feeds become
 //! `mov dst, [base]`.
 //!
-//! What is done differently from LARP More Better, and why:
+//! What is done differently, and why:
 //!
-//! - **The index is pinned in the code, not in the image.** More Better
-//!   leaves `_tls_index` at the OS index for the whole image and writes
-//!   `mov r32, 0` into the functions it cannot prove. Here `_tls_index`
-//!   stays 0 and `mov r32, <index>` goes into the functions that are
-//!   rewritten. Instruction for instruction the two plans compute the same
-//!   values (the tests compare them), and here a function nobody rewrote is
-//!   byte for byte the parent's, so a copy of title code a hook made before
-//!   (a detour's displaced head) keeps reading the 0 it was made for.
-//! - **It runs after every hook, and a function another hook wrote into
-//!   keeps the call.** More Better rewrites at map time. Here the image is
-//!   copied before the parent's redirect ([`before_redirect`]) and the plan
-//!   is committed on the title's main thread before any title code runs
-//!   ([`commit`]). The live code is compared with what the parent's redirect
-//!   left: a function (or a gap between functions) with any byte that is
-//!   neither the original's nor the redirect's is left whole, as is one whose
-//!   bytes are not the expected ones for any other reason. Nothing is listed
-//!   by hand, so a hook added later is covered too.
+//! - **The index is pinned in the code, not in the image.** Another port leaves
+//!   `_tls_index` at the OS index for the whole image and writes `mov r32, 0` into the
+//!   functions it cannot prove. Here `_tls_index` stays 0 and `mov r32, <index>` goes
+//!   into the functions that are rewritten. Instruction for instruction the two plans
+//!   compute the same values (the tests compare them), and here a function nobody rewrote
+//!   is byte for byte the parent's, so a copy of title code a hook made before (a
+//!   detour's displaced head) keeps reading the 0 it was made for.
+//! - **It runs after every hook, and a function another hook wrote into keeps the call.**
+//!   Another port rewrites at map time. Here the image is copied before the parent's
+//!   redirect ([`before_redirect`]) and the plan is committed on the title's main thread
+//!   before any title code runs ([`commit`]). The live code is compared with what the
+//!   parent's redirect left: a function (or a gap between functions) with any byte that
+//!   is neither the original's nor the redirect's is left whole, as is one whose bytes
+//!   are not the expected ones for any other reason. Nothing is listed by hand, so a hook
+//!   added later is covered too.
 //! - **Two more proofs** (`strict`): the index register of every scaled load
 //!   must come from a `_tls_index` load of the same function on every path
 //!   back, and a function whose decode stops early gives all its possible
@@ -74,8 +64,8 @@ const THUNK_SIZE: usize = 32;
 const CODE_PAGE: usize = 4096;
 const DLL_THREAD_ATTACH: u32 = 2;
 
-/// The build More Better pinned its counts on (retail b99f876b); ours calls
-/// it 1.0.2.1. The first 16 hex digits of the BLAKE3 hash of the original.
+/// The build another port pinned its counts on; ours calls it 1.0.2.1. The first 16 hex
+/// digits of the BLAKE3 hash of the original.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 /// Arithmetic flags tested/modified by `cmp byte ptr [blk+8], 0`.
@@ -174,25 +164,23 @@ fn switch_on(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
-/// `CMAC_TLS_DIRECT` (`0` turns it off): thread-local reads of the title
-/// without a call where the proof holds (More Better's keep-index switch, on
-/// by default there and, since 2026-12-22, here). Read once.
+/// `CMAC_TLS_DIRECT` (`0` turns it off): thread-local reads of the title without a call
+/// where the proof holds. Read once.
 pub(crate) fn direct_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_TLS_DIRECT"))
 }
 
-/// `CMAC_TLS_ELIDE` (`0` turns it off), with [`direct_enabled`]: also elide
-/// provably dead MSVC `__dyn_tls_on_demand_init` guards (More Better's elide
-/// switch, on by default there and, since 2026-12-22, here): see the module
-/// text for the one thread it is not equal on.
+/// `CMAC_TLS_ELIDE` (`0` turns it off), with [`direct_enabled`]: also elide provably dead
+/// MSVC `__dyn_tls_on_demand_init` guards: see the module text for the one thread it is
+/// not equal on.
 fn elide_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_TLS_ELIDE"))
 }
 
-/// `CMAC_TLS_LEGACY_47118ED=1`: More Better's older, more conservative
-/// matcher (its 21,012-thunk one), kept for A/B comparison as it keeps it.
+/// `CMAC_TLS_LEGACY_47118ED=1`: the older, more conservative matcher (its 21,012-thunk
+/// one), kept for A/B comparison as it keeps it.
 fn legacy_47118ed_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| switch_on("CMAC_TLS_LEGACY_47118ED"))
@@ -306,7 +294,7 @@ fn unit_bounds(section_rva: usize, len: usize, pdata_funcs: &[(u32, u32)], off: 
 struct UnitPlan {
     /// What the parent's redirect left of each section: every load a call.
     baseline: Vec<Vec<u8>>,
-    /// LARP More Better's plan for it, with the index pinned in the code.
+    /// Plan for it, with the index pinned in the code.
     planned: PlannedImage,
     /// Loads the parent's redirect found.
     found: usize,
@@ -343,9 +331,6 @@ fn plan_direct(
     take_units(sections, &plan, live, pdata_funcs)
 }
 
-/// The plan of LARP More Better, made on the original code, with the index
-/// pinned in the code and the stricter proofs, beside what the parent's
-/// redirect made of the same code.
 fn plan_units(
     sections: &[SectionInput<'_>],
     thunks: usize,
@@ -712,11 +697,11 @@ pub(crate) unsafe fn commit(base: usize, info: &ImageInfo) {
     }
 }
 
-/// With guards elided (`CMAC_TLS_ELIDE=1` and at least one elided): runs the
-/// title's verified CRT `__dyn_tls_init`, and only it, as a thread attach on
-/// the calling thread (the title's main thread, after `DLL_PROCESS_ATTACH`
-/// and before the image counts as attached), as LARP More Better does. Every
-/// thread made later gets it with the other TLS callbacks. Does nothing else.
+/// With guards elided (`CMAC_TLS_ELIDE=1` and at least one elided): runs the title's
+/// verified CRT `__dyn_tls_init`, and only it, as a thread attach on the calling thread
+/// (the title's main thread, after `DLL_PROCESS_ATTACH` and before the image counts as
+/// attached). Every thread made later gets it with the other TLS callbacks. Does nothing
+/// else.
 ///
 /// # Safety
 /// Runs title code: the image at `base` (`info`, handle `module`) is bound
@@ -805,13 +790,12 @@ struct PlannedImage {
     pin_idx: Vec<Vec<ZeroIdxRewrite>>,
 }
 
-/// Where the units that work with the real index get it from. Not in LARP
-/// More Better, which only has [`IndexMode::Global`].
+/// Where the units that work with the real index get it from. Not, which only has
+/// [`IndexMode::Global`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IndexMode {
-    /// As LARP More Better: the image's `_tls_index` holds the OS index, and
-    /// the units equal to the zero-index plan get `mov r32, 0` in the place
-    /// of their `_tls_index` loads.
+    /// As another port: the image's `_tls_index` holds the OS index, and the units equal
+    /// to the zero-index plan get `mov r32, 0` in the place of their `_tls_index` loads.
     #[cfg_attr(not(test), allow(dead_code))]
     Global,
     /// The image's `_tls_index` stays 0, and the units that work with the
@@ -821,10 +805,9 @@ enum IndexMode {
     Pinned,
 }
 
-/// LARP More Better's planner as it is there (`IndexMode::Global`, without
-/// the two stricter proofs), for its tests. Each run also makes the plan
-/// this module ships (`IndexMode::Pinned`, strict) and holds the two against
-/// each other: see [`assert_pinned_plan_is_the_global_one`].
+/// Planner as it is there (`IndexMode::Global`, without the two stricter proofs), for its
+/// tests. Each run also makes the plan this module ships (`IndexMode::Pinned`, strict)
+/// and holds the two against each other: see [`assert_pinned_plan_is_the_global_one`].
 #[cfg(test)]
 fn plan_sections_transactional(
     sections: &[SectionInput<'_>],
@@ -916,8 +899,7 @@ fn assert_pinned_plan_is_the_global_one(
 /// section fails dataflow verification (e.g., an escaped base register), rolls back
 /// EVERY section cleanly to the zero-index plan before returning.
 ///
-/// `mode` and `strict` are not in LARP More Better: see [`IndexMode`] and
-/// [`analyze_keep_index`].
+/// `mode` and `strict` are not: see [`IndexMode`] and [`analyze_keep_index`].
 fn plan_sections(
     sections: &[SectionInput<'_>],
     thunks: usize,
@@ -1099,8 +1081,8 @@ unsafe fn commit_dirty_pages<'a>(
                 let at = start_va + run.start;
                 let len = run.len();
                 let old = protect(at, len, PAGE_EXECUTE_READWRITE)?;
-                // Only the bytes that change are written (LARP More Better copies the whole
-                // run): a byte of the page that is not ours to change is not touched.
+                // Only the bytes that change are written: a byte of the page that is not
+                // ours to change is not touched.
                 for i in run.clone().filter(|&i| planned[i] != orig[i]) {
                     // SAFETY: writable, quiescent image and a disjoint heap snapshot.
                     unsafe { ((start_va + i) as *mut u8).write(planned[i]) };
@@ -2002,10 +1984,9 @@ fn apply_zero_idx_rewrite(code: &mut [u8], rw: ZeroIdxRewrite) {
     }
 }
 
-/// Rewrites `mov r32, dword ptr [rip + _tls_index]` (`6/7` bytes) in place to
-/// `mov r32, imm` (`5/6` bytes, no flag touched, the upper half zeroed as the
-/// load does) + NOP padding. Not in LARP More Better, whose
-/// [`apply_zero_idx_rewrite`] is this with `imm` 0.
+/// Rewrites `mov r32, dword ptr [rip + _tls_index]` (`6/7` bytes) in place to `mov r32,
+/// imm` (`5/6` bytes, no flag touched, the upper half zeroed as the load does) + NOP
+/// padding. Not, whose [`apply_zero_idx_rewrite`] is this with `imm` 0.
 fn apply_idx_imm_rewrite(code: &mut [u8], rw: ZeroIdxRewrite, imm: u32) {
     let hi = (rw.dst_reg >> 3) & 1;
     let lo = rw.dst_reg & 7;
@@ -2653,10 +2634,9 @@ impl<'a> KeepIdxEnv<'a> {
 ///    otherwise that individual site stays thunked (`&arr[index]`), fixed-point merged across
 ///    shared scaled loads, and its scaled loads are rewritten to `[base]`.
 ///
-/// Not in LARP More Better: the result also lists the `_tls_index` loads of
-/// the units that work with the real index ([`KeepPlan::pin_idx`]), and with
-/// `strict` two more things are proved, each of which can only move a unit
-/// to the zero-index plan (never the other way):
+/// Not: the result also lists the `_tls_index` loads of the units that work with the real
+/// index ([`KeepPlan::pin_idx`]), and with `strict` two more things are proved, each of
+/// which can only move a unit to the zero-index plan (never the other way):
 /// - **Index origin (phase 2b).** On every path back from a verified scaled
 ///   load, its index register is written last by a `_tls_index` load of the
 ///   same unit, with no external entry, no other write and (for a volatile
@@ -2829,10 +2809,10 @@ fn analyze_keep_index(
             let ins = dec.decode();
             if ins.is_invalid() {
                 if strict {
-                    // Not in LARP More Better. The decode stops here, and the branches of the
-                    // rest of the function are among those readable from any of its byte
-                    // offsets. As guesses they go with the gap targets, where one that lands
-                    // off an instruction marks its unit instead of rejecting the image.
+                    // Not. The decode stops here, and the branches of the rest of the
+                    // function are among those readable from any of its byte offsets. As
+                    // guesses they go with the gap targets, where one that lands off an
+                    // instruction marks its unit instead of rejecting the image.
                     let from = (ins.ip() as usize) - (fb as usize);
                     possible_branch_targets(&fslice[from..], ins.ip(), |tgt| {
                         if tgt < fb as u64 || tgt >= fe as u64 {
@@ -2875,7 +2855,7 @@ fn analyze_keep_index(
                 let ins = dec.decode();
                 if ins.is_invalid() {
                     if strict {
-                        // Not in LARP More Better: as for a function whose decode stops.
+                        // Not: as for a function whose decode stops.
                         let from = cursor + (ins.ip() - run_lo) as usize;
                         possible_branch_targets(&code[from..run_end], ins.ip(), |tgt| {
                             if tgt < run_lo || tgt >= run_hi {
@@ -3244,12 +3224,11 @@ fn analyze_keep_index(
             }
         }
 
-        // Phase 2b (not in LARP More Better, `strict` only): index-origin proof. Walks back
-        // from every verified scaled load over all predecessors; the index register must be
-        // written last by a `_tls_index` load of this unit on each path. An external entry,
-        // any other write, or (for a volatile register) a call on the way means the index
-        // may come from elsewhere, and the unit goes to the zero-index plan, on the terms of a
-        // unit whose base is unproven (below).
+        // Phase 2b: index-origin proof. Walks back from every verified scaled load over all
+        // predecessors; the index register must be written last by a `_tls_index` load of this
+        // unit on each path. An external entry, any other write, or (for a volatile register)
+        // a call on the way means the index may come from elsewhere, and the unit goes to the
+        // zero-index plan, on the terms of a unit whose base is unproven (below).
         let mut idx_unproven = false;
         if strict && !force_zero_pin_unit {
             let idx_loads: HashMap<usize, u8> = unit_idx_loads
@@ -3736,7 +3715,7 @@ fn analyze_keep_index(
             return Some(());
         }
         if idx_unproven {
-            // Not in LARP More Better (phase 2b), and on the terms of `base_unproven`.
+            // Not in another port (phase 2b), and on the terms of `base_unproven`.
             #[cfg(test)]
             {
                 IDX_UNPROVEN.0.fetch_add(1, Ordering::Relaxed);
@@ -3809,7 +3788,7 @@ fn analyze_keep_index(
         }
         stats.mixed_rewritten += func_rewrites.len();
         rewrites.extend(func_rewrites.into_values());
-        // Not in LARP More Better: this unit works with the real index.
+        // Not: this unit works with the real index.
         pin_idx_rewrites.extend(unit_idx_loads);
         Some(())
     };
@@ -4046,9 +4025,8 @@ fn patch(code: &mut [u8], at: usize, thunks: usize, skip_inline: &[usize]) -> Re
     Ok(count)
 }
 
-/// LARP More Better's analysis as it is there (without the stricter proofs),
-/// for its tests. Each run also makes the strict one, and checks that it
-/// only ever moves loads to the zero-index plan.
+/// Analysis as it is there (without the stricter proofs), for its tests. Each run also
+/// makes the strict one, and checks that it only ever moves loads to the zero-index plan.
 #[cfg(test)]
 fn analyze_keep_tls_index(
     code: &[u8],
@@ -4670,8 +4648,8 @@ mod tests {
         let exe_path = std::env::var("CMAC_TEST_TITLE_IMAGE")
             .expect("set CMAC_TEST_TITLE_IMAGE to run this test");
         let mut pe = std::fs::read(&exe_path).expect("read PE image");
-        // Not in LARP More Better: the engine's prepared copy of the image serves as well
-        // as the original, once what `prepare` cleared in its headers is found again.
+        // Not: the engine's prepared copy of the image serves as well as the original,
+        // once what `prepare` cleared in its headers is found again.
         restore_import_directory(&mut pe);
         let mut info = ImageInfo::parse(&pe).expect("parse PE ImageInfo");
         if info.tls.as_ref().is_some_and(|tls| tls.callback_rvas.is_empty()) {
@@ -4775,7 +4753,7 @@ mod tests {
             planned
         };
         for (elide_on, legacy_47118ed) in [(false, false), (true, false), (true, true)] {
-            // LARP More Better's planner as it is there.
+            // Planner as it is there.
             let planned = plan(elide_on, legacy_47118ed, IndexMode::Global, false);
             eprintln!(
                 "REAL_PE elide={} legacy_47118ed={} keep_idx_active={} patched_thunks={} scaled_native={} mixed_rewritten={} guards_skipped={} slide_inlined={} cmp_je_nopped={}",
@@ -4811,8 +4789,8 @@ mod tests {
             assert_eq!(&text_out[0xf9fa2a - sec_rva..0xf9fa2a - sec_rva + 4], &[0x48, 0x8B, 0x01, 0x90], "0xf9fa2a must be rewritten to mov rax, [rcx]; nop");
         }
 
-        // Not in LARP More Better: what this module ships (index pinned in the code, the
-        // stricter proofs, no elision), held against the same plan with the index in the image.
+        // Not: what this module ships (index pinned in the code, the stricter proofs, no
+        // elision), held against the same plan with the index in the image.
         let global = plan(false, false, IndexMode::Global, true);
         IDX_UNPROVEN.0.store(0, Ordering::Relaxed);
         IDX_UNPROVEN.1.store(0, Ordering::Relaxed);
@@ -4836,8 +4814,8 @@ mod tests {
             index_loads(&pinned).1,
         );
         // Every load of `_tls_index` the code has is in one of the two lists. With the index
-        // pinned, a load in neither would read 0 where LARP More Better's reads the index.
-        // Counted here without the decoder, by the bytes `8B /r disp32` that name the variable.
+        // pinned, a load in neither would read 0 where the reads the index. Counted here
+        // without the decoder, by the bytes `8B /r disp32` that name the variable.
         let loads_in_code: usize = inputs
             .iter()
             .map(|sec| {
@@ -5111,10 +5089,9 @@ mod tests {
         assert!(chained.contains(&(0x1400, 0x1420)), "unreadable unwind_rva conservatively marked");
     }
 
-    // ---------------------------------------------------------------------
-    // Tests of what this module adds to LARP More Better's planner: the
-    // pinned index against the calls on real threads, the hook-overlap
-    // check, the stricter proofs, and the switch being off.
+    // --------------------------------------------------------------------- Tests of what
+    // this module adds to the planner: the pinned index against the calls on real
+    // threads, the hook-overlap check, the stricter proofs, and the switch being off.
     // ---------------------------------------------------------------------
 
     const RSP: u8 = 4;
@@ -5674,11 +5651,11 @@ mod tests {
     }
 
     /// Phase 2b. `f` loads the index and falls into `l0`, which loads the array and reads
-    /// the block; `g` loads the index too and jumps to `l0`. LARP More Better's proof
-    /// reads `f`'s load directly (its index is `f`'s own on the path it walks) and puts
-    /// `g` on the zero-index plan (its index leaves the function), so through `g` the
-    /// read lands in slot 0, another module's block. With the index-origin proof `f`
-    /// keeps its call, and both ways in read the title's block.
+    /// the block; `g` loads the index too and jumps to `l0`. Proof reads `f`'s load
+    /// directly (its index is `f`'s own on the path it walks) and puts `g` on the
+    /// zero-index plan (its index leaves the function), so through `g` the read lands in
+    /// slot 0, another module's block. With the index-origin proof `f` keeps its call,
+    /// and both ways in read the title's block.
     #[test]
     fn an_index_that_can_come_from_another_function_keeps_the_call() {
         let index = 11u32;

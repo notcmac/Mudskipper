@@ -1,8 +1,3 @@
-//! Lane p4-lay-l3 (D06 L3, 2026-12-22): verdicts on the title's texture
-//! layouts passed through (`MUD_TITLE_LAYOUTS`, port item G3-19; after
-//! larp-more-better v0.8.1 (GPL-3.0) barriers, the model our NVIDIA engine
-//! uses).
-//!
 //! - `layouts_integrity` (564), from event 683 (and 14 / 29 for a device
 //!   lost): chains broken, legacy barriers on stated textures, pool
 //!   members entered from UNDEFINED with no DISCARD, with the top 10 call

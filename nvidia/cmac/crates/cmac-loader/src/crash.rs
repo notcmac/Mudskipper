@@ -21,12 +21,6 @@
 //! there is none: the thread that faulted may hold the heap's lock, and a
 //! fault inside the report would lose it. Every line goes through
 //! [`crate::scrub`], so none names the player or a folder of theirs.
-//!
-//! The report's form (fixed buffers, the file first, checked reads, the
-//! heap-corruption report, whole records) is from vodka (skuza-oss/vodka,
-//! GPL-3.0-or-later) v0.9.0 `crates/larp-loader/src/crash.rs` (7fc23cf,
-//! 098ee80), 2026-12-22; the thread's line, the turns, the scrubbed folders,
-//! a panic's stack and the frames of a stack overflow are ours.
 
 use std::fmt::{self, Write as _};
 use std::io::Write;
@@ -76,10 +70,7 @@ pub(crate) fn frames_from(begun: fn() -> u64) {
     let _ = FRAMES.set(begun);
 }
 
-/// `CMAC_CRASH_DETAIL` (on unless `0`), read once: what this engine's reports
-/// say beyond vodka's: the thread's line ([`circumstances`]), a panic's stack
-/// and cause, the cause known from the caller, and the frames of a stack
-/// overflow. (Leaving the player's folders out has no switch.)
+/// (Leaving the player's folders out has no switch.)
 fn detail() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_CRASH_DETAIL"))
@@ -106,9 +97,6 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
         if let Some(handle) = LOG.get().and_then(|path| open_crash_log(path).ok()) {
             let _ = SEH_LOG.set(handle);
         }
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6110 (vanya890, 08ecc8198): the panic
-        // report goes to the crash log first and to the standard error at best, so a closed or full
-        // standard error no longer loses the report (2026-12-12).
         std::panic::set_hook(Box::new(move |info| {
             static PANICS: AtomicU32 = AtomicU32::new(0);
             let name = std::thread::current().name().unwrap_or("?").to_owned();
@@ -142,10 +130,6 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 /// that says only `panic in a function that cannot unwind`, at a place in
 /// Rust's own library: the line that names the first, which is the cause.
 /// Remembers `what` for the next panic of this thread.
-///
-/// After vodka (skuza-oss/vodka, GPL-3.0-or-later) de18274 (its #5111), where
-/// the launcher pairs the two by their place in the output; here the engine,
-/// which knows both, says it in the report itself (2026-12-22).
 fn panic_before(what: &str, now: Instant) -> Option<String> {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(String, Instant)>> = const { std::cell::RefCell::new(None) };
@@ -350,13 +334,12 @@ const FATAL: [i32; 7] = [
     HEAP_CORRUPTION,
 ];
 
-/// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
-/// lack. The fallback for those `console_insn::emulate` left: `monitorx`/
-/// `mwaitx` (`0f 01 fa`/`fb`) are wait hints, so a spin loop around them
-/// works with mwaitx as a yield. `clzero` is not here (vodka v0.9.0): what
-/// `console_insn` leaves of it is a line that may not be written, and writing
-/// it from here faulted inside this handler, so the report named our own code
-/// and not the title's.
+/// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs lack. The fallback
+/// for those `console_insn::emulate` left: `monitorx`/ `mwaitx` (`0f 01 fa`/`fb`) are
+/// wait hints, so a spin loop around them works with mwaitx as a yield. `clzero` is not
+/// here: what `console_insn` leaves of it is a line that may not be written, and writing
+/// it from here faulted inside this handler, so the report named our own code and not the
+/// title's.
 unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
     // SAFETY: the system passes valid exception pointers. The faulting
     // instruction's first byte was readable when the CPU fetched it, and
@@ -606,8 +589,7 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     // SAFETY: the system passed a non-null record above.
     let fault = unsafe { &*pointers.ExceptionRecord };
 
-    // The parachute mission's missing object (off unless asked; vodka v0.9.0,
-    // 2026-12-22, `parachute_guard`).
+    // The parachute mission's missing object.
     if fault.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         // SAFETY: the faulting thread's context for this exception.
         && crate::parachute_guard::recover(fault, unsafe { &mut *(*info).ContextRecord })
@@ -645,8 +627,7 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     if FATAL.contains(&fault.ExceptionCode) {
-        // At most eight full reports for one faulting instruction's access violations (from vodka
-        // be53e45, 2026-12-22).
+        // At most eight full reports for one faulting instruction's access violations.
         match first_chance_verdict(&FIRST_CHANCE_SITES, fault.ExceptionCode, fault.ExceptionAddress as usize) {
             // SAFETY: as above.
             FirstChance::Report => unsafe { report("first-chance exception", info, false) },
@@ -660,11 +641,10 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     EXCEPTION_CONTINUE_SEARCH
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) be53e45, its PR #4782 (hombx); ported 2026-12-22.
-/// The faulting instructions whose first-chance exceptions are counted.
-/// A loaded mod that catches its own access violations can raise thousands
-/// a second (vodka #4772); a full report with a stack walk for each one costs the
-/// frame more than the fault. Past the table's size every site is reported.
+/// The faulting instructions whose first-chance exceptions are counted. A loaded mod that
+/// catches its own access violations can raise thousands a second; a full report with a
+/// stack walk for each one costs the frame more than the fault. Past the table's size
+/// every site is reported.
 const FIRST_CHANCE_SITE_COUNT: usize = 64;
 /// Full reports for one faulting instruction; later ones only count, with a
 /// one-line summary at each power of two.
@@ -694,11 +674,9 @@ enum FirstChance {
     Repeated(u32),
 }
 
-/// What a first-chance exception `code` at `at` gets: lock-free, so it is
-/// safe in the vectored handler on any thread. Only access violations are
-/// limited, the repeating fault of vodka #4772. Every other code keeps its
-/// full report: a heap corruption needs the heap report, and a stack
-/// overflow the short one ([`report`]).
+/// What a first-chance exception `code` at `at` gets: lock-free, so it is safe in the
+/// vectored handler on any thread. Every other code keeps its full report: a heap
+/// corruption needs the heap report, and a stack overflow the short one ([`report`]).
 fn first_chance_verdict(sites: &[FirstChanceSite], code: i32, at: usize) -> FirstChance {
     if code != EXCEPTION_ACCESS_VIOLATION || at == 0 {
         return FirstChance::Report;
@@ -781,7 +759,6 @@ pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
 ///
 /// # Safety
 /// See [`report_unhandled`].
-// LarpCity #6188 (ExzoTikStyle, 83dd1af61): the crash's memory dump (2026-12-12).
 #[inline(never)]
 unsafe fn dump(info: *const EXCEPTION_POINTERS) {
     // Never for a damaged heap: writing a dump stops every other thread and
@@ -1797,8 +1774,7 @@ fn memory_at(address: usize) -> Text<500> {
 /// module list, and each line goes out through `WriteFile`, to stderr and to
 /// the crash log opened ahead by [`log_crashes_to`].
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `crash.rs` (7fc23cf),
-/// 2026-12-22. Its way to name a module serves every report here.
+/// Its way to name a module serves every report here.
 mod heap_report {
     use std::fmt::Write as _;
     use std::io::Write;
@@ -2226,7 +2202,6 @@ mod tests {
         assert_eq!(unsafe { handler(&mut pointers) }, EXCEPTION_CONTINUE_SEARCH);
     }
 }
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) be53e45 (#4782); 2026-12-22.
 #[cfg(test)]
 mod first_chance_tests {
     use super::{
@@ -2539,8 +2514,7 @@ mod readable_metadata_tests {
         pages.put_u32(32, 1);  // CatchableTypeArray::nCatchableTypes
         pages.put_u32(36, 48); // array[0] -> CatchableType
         pages.put_u32(52, 64); // CatchableType::pType
-        // Its displacement's second word: no virtual base, as the compiler writes it. (Asked since
-        // vodka v0.9.0's reader, which finds the message through a base class, 2026-12-22.)
+        // Its displacement's second word: no virtual base, as the compiler writes it.
         pages.put_u32(60, u32::MAX);
         pages.put_bytes(80, b".?AVexception@std@@\0");
 

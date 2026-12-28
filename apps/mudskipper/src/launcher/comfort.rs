@@ -2,13 +2,10 @@
 //! moved through by keyboard, the interface's size, a colour of the player's
 //! own, and the search over everything the launcher can do.
 //!
-//! From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), written anew: the
-//! list's keys follow `launcher/src/dropdown.ts` (8b2ad43), the size by itself
-//! `launcher/src/scale.ts`. The window uses them since 2026-12-22: the open
-//! lists' keys (`window::controls`), the interface size (`window::SIZE`), the
-//! colour (`window::skin`), and the search, which Settings' own search box
-//! takes to the launcher's pages and the profile's actions as well
-//! (`window::settings::places_found`).
+//! The window uses them since 2026-12-22: the open lists' keys (`window::controls`), the
+//! interface size (`window::SIZE`), the colour (`window::skin`), and the search, which
+//! Settings' own search box takes to the launcher's pages and the profile's actions as
+//! well (`window::settings::places_found`).
 
 use std::time::{Duration, Instant};
 

@@ -1,19 +1,11 @@
-//! The F1 menu's animated painter, for this engine only (2026-12-22, the owner: the menu
-//! (words left out), and later that day
-//! of LARP More Better's: "make ours way better using theirs ... the way theirs pulls out, the way
-//! there's all of it").
+//! The F1 menu's animated painter, for this engine only.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), its in-game drawer
-//! `crates/larp-ingame-ui/src/{shell,paint,anim}.rs`: the menu as a drawer that pulls out from the
-//! output's edge on a spring, over blurred glass; a focus outline that glides on a critically
-//! damped spring and keeps its speed when its target changes; a word on each row that says when a
-//! change takes effect; a toast on a change; hint signs that follow the device last used; a frame
-//! rate in the header. The timings and spring constants are its. No code was copied; the painter,
-//! its surface, its stage and its motion are written here. Mudskipper's own are the second drawer
-//! that pulls out from behind the first with what the picked row does, the outline that stretches
-//! on its way and flies from the page list to the rows, rows that come in one after the other, the
-//! light under the pointer, the pressed key caps, the pushed value arrows, the sliding switch knob
-//! and the nudge of a row that cannot go further.
+//! The timings and spring constants are its. No code was copied; the painter, its surface, its
+//! stage and its motion are written here. Mudskipper's own are the second drawer that pulls out
+//! from behind the first with what the picked row does, the outline that stretches on its way and
+//! flies from the page list to the rows, rows that come in one after the other, the light under
+//! the pointer, the pressed key caps, the pushed value arrows, the sliding switch knob and the
+//! nudge of a row that cannot go further.
 //!
 //! How it works. The menu hands over a [`Scene`] (what it says) each time something changed
 //! ([`show`]). Two threads take it from there, and neither is the menu's or the game's:

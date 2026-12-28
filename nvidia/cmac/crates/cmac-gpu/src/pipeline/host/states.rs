@@ -1,7 +1,6 @@
-//! Rev 6, 2026-12-15. Reuse an immutable live stream and its exact key text.
-//! Based on vodka #2946 (1f4f058, GPL-3.0-or-later). CMAC already shares
-//! states during catalog replay. Live calls lack that catalog's lifetime,
-//! so each creating thread keeps a small independent set of owned values.
+//! Rev 6, 2026-12-15. Reuse an immutable live stream and its exact key text. CMAC already
+//! shares states during catalog replay. Live calls lack that catalog's lifetime, so each
+//! creating thread keeps a small independent set of owned values.
 
 use super::{
     D3D12_BLEND_DESC, D3D12_INPUT_ELEMENT_DESC, D3D12_RASTERIZER_DESC, GraphicsState, PCSTR,
@@ -72,9 +71,9 @@ impl GraphicsState {
         entries[0].clone()
     }
 
-    /// Adapted from vodka #2946. Check decoded fields rather than padding,
-    /// preserve signed zeros and NaN bits, and compare owned names by bytes.
-    /// Exhaustive destructuring makes a future field require an explicit check.
+    /// Check decoded fields rather than padding, preserve signed zeros and NaN bits, and
+    /// compare owned names by bytes. Exhaustive destructuring makes a future field
+    /// require an explicit check.
     fn same_state(&self, other: &Self) -> bool {
         let raster = |r: D3D12_RASTERIZER_DESC| {
             (
@@ -161,8 +160,8 @@ mod tests {
         state
     }
 
-    /// 2026-12-15. From vodka #2946. Equal names can live at different
-    /// addresses. A second owner must still see the first owner's valid name.
+    /// 2026-12-15. Equal names can live at different addresses. A second owner must still
+    /// see the first owner's valid name.
     #[test]
     fn live_stream_reuses_only_identical_owned_layouts_and_text() {
         let (first, text) = with_input("POSITION", 2).live_stream();
@@ -185,8 +184,8 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &different.live_stream().0));
     }
 
-    /// 2026-12-15. Adapted from vodka #2946. Every decoded field, including
-    /// the last render target and the sign of a floating zero, is significant.
+    /// 2026-12-15. Every decoded field, including the last render target and the sign of
+    /// a floating zero, is significant.
     #[test]
     fn every_decoded_field_and_float_bit_pattern_matters() {
         let original = GraphicsState::default();
@@ -216,8 +215,8 @@ mod tests {
         assert!(!a.same_state(&b));
     }
 
-    /// 2026-12-15. From vodka #2946. Large layouts bypass the bounded set.
-    /// Evicting a cache entry cannot invalidate a live pending pipeline.
+    /// 2026-12-15. Large layouts bypass the bounded set. Evicting a cache entry cannot
+    /// invalidate a live pending pipeline.
     #[test]
     fn bounded_state_cache_keeps_only_small_recent_layouts() {
         let mut recent = Vec::new();

@@ -1,25 +1,17 @@
-//! The Mods and Saves pages (2026-12-18): vodka 0.7.7's pages
-//! (`launcher/src/pages/mods.ts`, `pages/saves.ts`, `src-tauri/src/mods.rs`,
-//! `src-tauri/src/save_import.rs`; skuza-oss/vodka, GPL-3.0-or-later) in the
-//! same sections, order, actions and messages, drawn with our kit and mapped
-//! onto our engines' own mod loading and save folders. Painted from a
-//! snapshot; a folder is only listed and read, never run or probed.
+//! The Mods and Saves pages: the pages in the same sections, order, actions and messages,
+//! drawn with our kit and mapped onto our engines' own mod loading and save folders.
+//! Painted from a snapshot; a folder is only listed and read, never run or probed.
 //!
-//! Mods, plainer since 2026-12-25 (the owner: (words left out)): VISE on or off
-//! at the top, then the player's own mods with one way in (a folder, a ZIP or
-//! a single file, [`zipped`]) and a switch each, then the add-on data. What is
-//! left stands folded under Advanced: the mods folders, the extra folder,
-//! VISE's plugins, scripts and update, the log. Native mods are always on. A
-//! switched-off file is renamed to `name.disabled`, as vodka parks them, or
-//! moved to a `.disabled` folder (VISE's). Each file gets a health word where
-//! something real is wrong: a name loaded from an earlier folder, a file there
-//! both on and off, a file that is not a 64-bit Windows DLL, an empty file, a
-//! runtime's own file, a changed stock VISE file.
-//! Since 2026-12-24 a mod is also installed from a ZIP file, shown first, and
-//! switched or removed as a whole ([`zipped`]), and an older VISE is updated to
-//! the version this program carries, with a way back ([`vise_swap`]); both
-//! after the Jinx launcher (`9cd1ceb`, see CREDITS.md), in our own code.
-//! `MUD_MOD_INSTALLER=0` turns the two off.
+//! Mods, plainer since 2026-12-25 (the owner: (words left out)): VISE on or off at the top,
+//! then the player's own mods with one way in (a folder, a ZIP or a single file,
+//! [`zipped`]) and a switch each, then the add-on data. What is left stands folded under
+//! Advanced: the mods folders, the extra folder, VISE's plugins, scripts and update, the
+//! log. Native mods are always on. A switched-off file is renamed to `name.disabled`, as
+//! another port parks them, or moved to a `.disabled` folder (VISE's). Each file gets a
+//! health word where something real is wrong: a name loaded from an earlier folder, a
+//! file there both on and off, a file that is not a 64-bit Windows DLL, an empty file, a
+//! runtime's own file, a changed stock VISE file. `MUD_MOD_INSTALLER=0` turns the two
+//! off.
 //!
 //! Saves: the current saves (story slots, newest save, back up, start fresh)
 //! and one way to import others; the backups and the Photo Mode pictures are
@@ -39,6 +31,7 @@ use std::time::SystemTime;
 
 mod vise_swap;
 mod zipped;
+pub(in crate::launcher) use zipped::shop;
 
 include!("../../vise_pins.rs");
 
@@ -199,9 +192,8 @@ struct Library {
     newest: Option<SystemTime>,
     sources: Vec<Place>,
     backups: Vec<Place>,
-    /// The folder the game's Photo Mode pictures are saved to and the
-    /// pictures in it; `None` on the AMD engine, which saves none
-    /// (2026-12-22, vodka 0baee1c).
+    /// The folder the game's Photo Mode pictures are saved to and the pictures in it;
+    /// `None` on the AMD engine, which saves none.
     photos: Option<(PathBuf, usize)>,
     folders: Vec<Folder>,
     native: bool,
@@ -262,8 +254,8 @@ fn installer_on(settings: &std::collections::BTreeMap<String, String>) -> bool {
 
 const PARKED: [&str; 2] = [".disabled", ".off"];
 
-/// The name a file loads as and whether it is on: `x.dll` on, `x.dll.disabled`
-/// (or vodka's `.off`) off; `None` for any other file.
+/// The name a file loads as and whether it is on: `x.dll` on, `x.dll.disabled` off;
+/// `None` for any other file.
 fn mod_name(file: &str) -> Option<(String, bool)> {
     let lower = file.to_ascii_lowercase();
     let live = |n: &str| n.ends_with(".dll") || n.ends_with(".asi");
@@ -343,8 +335,8 @@ fn scan(dirs: &[(PathBuf, bool)], native: bool) -> Vec<Folder> {
     out
 }
 
-/// A folder named in `vise.ini` relative to the VISE folder, where it is a
-/// plain one (vodka's `safe_relative`): else the default.
+/// A folder named in `vise.ini` relative to the VISE folder, where it is a plain one:
+/// else the default.
 fn ini_dir(ini: &str, key: &str, default: &str) -> String {
     ini.lines()
         .filter_map(|l| l.split_once('='))
@@ -406,8 +398,7 @@ fn vise_state(dir: Option<PathBuf>, carried: bool) -> Vise {
     }
 }
 
-/// The story slots under a title's `saves` folder (vodka's count: the
-/// containers named `SARC*`, else every container) and the newest save.
+/// The story slots under a title's `saves` folder and the newest save.
 fn story(saves_dir: &Path) -> (usize, Option<SystemTime>) {
     let mut containers = vec![];
     for user in fs::read_dir(saves_dir).into_iter().flatten().flatten() {
@@ -445,18 +436,20 @@ fn place_of(data: &Path) -> (usize, Option<SystemTime>) {
     backup::saves_of(data).iter().map(|(_, d)| story(d)).fold((0, None), |(n, t), (m, u)| (n + m, t.max(u)))
 }
 
-/// What the folders of the ports' data are named for.
-const PORTS: [&str; 9] = ["larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq"];
+/// What the folders of the ports' data are named for. (The second line since 2026-12-28.)
+const PORTS: [&str; 17] = [
+    "larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq",
+    "suspect", "mandy", "coroq", "kestrel", "ravana", "clancy", "pengvin", "jinx",
+];
 
 fn of_a_port(folder: &str) -> bool {
     let lower = folder.to_ascii_lowercase();
     PORTS.iter().any(|port| lower.contains(port))
 }
 
-/// Other installs' saves (vodka's `save_candidates`): the other engine's data
-/// folder, then every `data` folder one or two levels under a local folder
-/// named for a port ([`PORTS`]). Read only. The roaming folder too since
-/// 2026-12-26: some ports keep theirs there.
+/// Other installs' saves: the other engine's data folder, then every `data` folder one or
+/// two levels under a local folder named for a port ([`PORTS`]). Read only. The roaming
+/// folder too since 2026-12-26: some ports keep theirs there.
 fn sources(root: &Path, data: &Path, c: &Choices) -> Vec<Place> {
     let mut candidates = vec![(amd_engine_saves(c, root), "Mudskipper".to_owned())];
     let local = root.parent().map(Path::to_path_buf);
@@ -508,9 +501,7 @@ fn backups(root: &Path, engine: &str) -> Vec<Place> {
     out
 }
 
-/// The folder of CMAC's data folder its Photo Mode pictures go to (`cmac-hle`
-/// `modules/display.rs` `PHOTO_FOLDER`, as vodka names it: one changes with
-/// the other).
+/// The folder of CMAC's data folder its Photo Mode pictures go to.
 const PHOTO_FOLDER: &str = "screenshots";
 
 /// The Photo Mode pictures' folder under `data` and the PNG files in it
@@ -795,7 +786,8 @@ fn draw_advanced(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: b
     for (i, (_, path)) in l.folders.iter().zip(&paths).enumerate().filter(|(_, (f, _))| !f.extra) {
         rows.push((Row::new(t("launcher.mods.folder")).note(path), Ctl::Buttons(vec![(open(), Action::OpenMods(i))])));
     }
-    // The extra folder: vodka's "Optional. Mods here load first."; ours load it last.
+    // The extra folder: another port's "Optional. Mods here load first."; ours load it
+    // last.
     let mut b = vec![];
     if l.extra.is_some() {
         b.push((Button::quiet(t("launcher.mods.clear")).enabled(idle), Action::Clear));
@@ -949,7 +941,7 @@ fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State,
         }
     }
     group(ui, x, at, w, rows);
-    // The game's Photo Mode pictures (2026-12-22, vodka 0baee1c).
+    // The game's Photo Mode pictures.
     if let Some((_, pictures)) = &l.photos {
         let count = pictures.to_string();
         let mut rows = vec![fold_row(t("launcher.saves.photos"), &count, Fold::Photos)];
@@ -1004,8 +996,8 @@ fn toggle(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `from` moved to `to`, never over a file already there (vodka's
-/// `rename_new`): the same name on and off is a conflict to sort by hand.
+/// `from` moved to `to`, never over a file already there: the same name on and off is a
+/// conflict to sort by hand.
 fn move_new(from: &Path, to: &Path) -> Result<()> {
     anyhow::ensure!(!to.exists(), "{}", mudskipper_core::i18n::format("launcher.mods.warn.conflict", &[&to.display()]));
     anyhow::ensure!(fs::symlink_metadata(from)?.file_attributes() & 0x400 == 0, "{}", from.display());
@@ -1081,8 +1073,8 @@ fn own_folder(dir: &Path) -> bool {
     dir.is_absolute() && dir.parent().is_some() && !lower.starts_with(&windows) && !lower.contains(r"\program files")
 }
 
-/// An extra folder vodka would refuse: a system folder, or one with the
-/// game or a program in it.
+/// An extra folder another port would refuse: a system folder, or one with the game or a
+/// program in it.
 fn extra_ok(dir: &Path) -> bool {
     own_folder(dir) && !fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
 }
@@ -1274,8 +1266,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     Ok(())
 }
 
-/// Vodka's "Import saves?" sheet as one question: where from, its slots and
-/// newest save, the warning where it is older than yours, the backup first.
+/// "Import saves?" sheet as one question: where from, its slots and newest save, the
+/// warning where it is older than yours, the backup first.
 fn import_box(l: &Library, p: &Place) -> ask::Popup {
     let popup = ask::Popup::question(t("launcher.saves.ask_import"));
     let popup = if p.newest.is_some() && p.newest < l.newest { popup.text(tf("launcher.saves.ask_older", &[&when(l.newest)])) } else { popup };

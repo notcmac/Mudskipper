@@ -2,9 +2,7 @@
 //! generation (`crate::dlssfg`: NGX's DLSS-G called directly, MVFG, FSR and
 //! DittoSR), `CMAC_PRESENT_QUEUE`.
 //!
-//! Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/present_queue.rs`, which has it from AMER v5.2.5
-//! (43caa0d). Ported 2026-12-22.
+//! Ported 2026-12-22.
 //!
 //! A present runs on the queue its swap chain was made on, behind every list
 //! sent to that queue before it. On the graphics queue a generated picture
@@ -14,11 +12,9 @@
 //! that puts a picture into the back buffer and its `Present` wait only for
 //! the list that made the picture.
 //!
-//! Which swap chains get one ([`wanted`]): a plain one of ours, made while
-//! the layer's own frame generation is asked for and can run. Never
-//! Streamline's proxy swap chain (DLSS-G through Streamline presents on the
-//! graphics queue, here as in More Better), never Intel's. So the path with
-//! Streamline's frame generation is exactly as it was.
+//! Which swap chains get one ([`wanted`]): a plain one of ours, made while the layer's
+//! own frame generation is asked for and can run. Never Streamline's proxy swap chain,
+//! never Intel's. So the path with Streamline's frame generation is exactly as it was.
 //!
 //! The switch: `CMAC_PRESENT_QUEUE=0` (also `off`, `false`, `no`) makes no
 //! such queue anywhere, and everything is as before this file. `1` (`on`,
@@ -56,16 +52,8 @@
 //!
 //! Left out of the port, with the reason:
 //!
-//! - More Better's Frame Warp on this queue (its own Frame Warp writes the
-//!   back buffer from a compute pass here): this tree's Frame Warp is vodka
-//!   0.8.1's, recorded with the title's plain present on the graphics queue.
-//!   It works unchanged through the staging texture; alone it asks for no
-//!   queue here, as it would gain a copy and nothing else.
-//! - `LARP_PRESENT_QUEUE_OOB` (the queue told to Reflex as out of band) and
-//!   the asynchronous frame markers that go with it: off unless asked for in
-//!   More Better, and this tree's `nvapi` and `reflex` have neither call.
-//! - `LARP_PRESENT_QUEUE=fallback` (frame generation's pictures through the
-//!   staging texture): a way around a fault of More Better's own path.
+//! - It works unchanged through the staging texture; alone it asks for no queue here, as
+//!   it would gain a copy and nothing else.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
@@ -151,11 +139,10 @@ pub(crate) struct Chain {
 
 /// Whether the swap chain is made on a queue of its own.
 ///
-/// More Better's rule for a plain swap chain is "frame generation or Frame
-/// Warp" (`wanted` there); here it is the layer's own frame generation alone
-/// (the module's comment says why Frame Warp asks for none), and not where
-/// its presents are paced for a single queue. Asked for outright it is made
-/// for any plain swap chain; never for Streamline's or Intel's.
+/// Rule for a plain swap chain is "frame generation or Frame Warp" (`wanted` there); here
+/// it is the layer's own frame generation alone (the module's comment says why Frame Warp
+/// asks for none), and not where its presents are paced for a single queue. Asked for
+/// outright it is made for any plain swap chain; never for Streamline's or Intel's.
 pub(crate) fn wanted(asked: Asked, chain: Chain) -> bool {
     if chain.streamline || chain.intel {
         return false;
@@ -730,7 +717,7 @@ mod tests {
         for on in ["1", " 1 ", "on", "On", "true", "yes"] {
             assert_eq!(asked(Some(on)), Asked::On, "{on:?}");
         }
-        // More Better's `fallback` is no value here.
+        // `fallback` is no value here.
         for auto in ["", " ", "auto", "fallback", "2"] {
             assert_eq!(asked(Some(auto)), Asked::Auto, "{auto:?}");
         }

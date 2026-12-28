@@ -1,7 +1,4 @@
 //! The planes' shaders on Windows' software device (WARP): what they make of a pixel.
-//!
-//! From vodka v0.9.0's `planes/tests.rs` (skuza-oss/vodka, e71f45a,
-//! GPL-3.0-or-later), 2026-12-22, with the draw's order of parts as here.
 
 use super::*;
 use crate::host::transition;

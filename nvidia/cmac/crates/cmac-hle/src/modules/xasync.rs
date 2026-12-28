@@ -74,10 +74,6 @@ enum TaskCallback {
 
 /// A title callback and its context (addresses, so tasks can cross threads).
 ///
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4913 (s3lverd, 9670f4c6e): work the title
-// schedules holds a reference to its own call and runs only while that call is still the one on
-// its block, so a canceled call's queued work no longer runs or completes a newer call on the
-// same block (2026-12-12).
 /// A task is `Copy`, but a task's context may own a reference (an
 /// `Arc<Call>` from `XAsyncSchedule`, reclaimed by `on_drop`): such a task
 /// must run at most once, because running it takes that reference back.
@@ -622,9 +618,6 @@ pub fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> H
 }
 
 /// A port handle points at the port, which its queue keeps alive.
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 8f6d27d, its #5061 (Nik1313132), 2026-12-22:
-// a null handle owns no reference that would keep the port it was given alive (the title can change
-// the process queue meanwhile), so it gets none, here as on the console.
 pub fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_void) -> HRESULT {
     if handle.is_null() || port > COMPLETION || out.is_null() {
         return E_INVALIDARG;
@@ -2720,7 +2713,6 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
-    // From vodka v0.9.0 8f6d27d (see `XTaskQueueGetPort`).
     #[test]
     fn get_port_rejects_null_queue_handle_and_works_with_owned_handles() {
         extern "system" fn run_cb(ctx: *mut c_void, canceled: bool) {

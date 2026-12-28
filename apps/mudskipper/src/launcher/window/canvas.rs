@@ -509,25 +509,6 @@ impl Canvas {
         self.text_in(Face::Heading, text, at, size, 600, rgb, format);
     }
 
-    /// Where a heading's one line stands in the middle of `at`, in pixels:
-    /// its middle, its baseline, its width and its size (2026-12-26, for the
-    /// opening film).
-    pub(super) fn heading_place(&self, text: &str, at: [i32; 4], size: i32) -> [f32; 4] {
-        let [x, y, w, h] = at.map(px);
-        let mut line = wide(text);
-        line.pop();
-        let (mut long, mut face) = (SIZE::default(), TEXTMETRICW::default());
-        // SAFETY: as in `text_in`; only measures.
-        unsafe {
-            let old = SelectObject(self.dc, self.font(Face::Heading.name(), size, 600));
-            GetTextExtentPoint32W(self.dc, line.as_ptr(), line.len() as i32, &mut long);
-            GetTextMetricsW(self.dc, &mut face);
-            SelectObject(self.dc, old);
-        }
-        let top = y + (h - face.tmHeight) / 2;
-        [x as f32 + w as f32 / 2.0, (top + face.tmAscent) as f32, long.cx as f32, px(size) as f32]
-    }
-
     /// Monospace text (the Console page's lines, a path).
     pub(super) fn mono(&self, text: &str, at: [i32; 4], size: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
         self.text_in(Face::Mono, text, at, size, 400, rgb, format);

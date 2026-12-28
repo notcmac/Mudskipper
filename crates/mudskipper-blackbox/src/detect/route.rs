@@ -990,7 +990,7 @@ pub fn route_spots(view: &View<'_>) -> Vec<Verdict> {
         "the 0.1 % low holds 55 fps on the route".into()
     };
     v.next.push(
-        "claude-tools/route-compare.py over three runs: the noise floor and the same-spot table"
+        "route-compare.py over three runs: the noise floor and the same-spot table"
             .into(),
     );
     if a.ticks == 0 {

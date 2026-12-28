@@ -18,7 +18,7 @@
 //! boundary before it makes the renderer's resources again
 //! (`cmac_game::settings::When::Reset`).
 
-// Beer RR's boot gate and LARP More Better's graphics presets (2026-12-22).
+// Beer RR's boot gate and the graphics presets.
 pub mod beer_rr;
 mod extra;
 mod file;
@@ -39,7 +39,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use cmac_game::hooks::SettingsManager;
-// `ScreenEffect` from vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
 use cmac_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
@@ -318,7 +317,7 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 /// each option's index in `opts` and its pick (`None`: the title's own).
 fn preset_picks(opts: &[Opt], preset: f64) -> Vec<(usize, Pick)> {
     use cmac_game::settings::{GRAPHICS_PRESETS, HIGH_PRESET, HIGH_RAISES, PRESET_KEYS, RAISED_TO};
-    // LARP More Better's presets have a table of their own (2026-12-22).
+    // Presets have a table of their own.
     if let Some(theirs) = lmb_presets::levels(opts, preset) {
         return theirs;
     }
@@ -474,9 +473,9 @@ fn env_with(
         | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_)
         // (The reflection test's variable is the measure rig's, 2026-12-22.)
         | Target::ReflectionTest => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
-        // `frame_warp` is settings-only (`env: None`), as in vodka 0.8.1.
+        // `frame_warp` is settings-only (`env: None`)
         Target::FrameWarp => None,
-        // Degrees, by the same parse and clamp as `cmac_gpu::framewarp` (vodka 0.8.1).
+        // Degrees, by the same parse and clamp as `cmac_gpu::framewarp`.
         Target::FrameWarpReach => cmac_gpu::framewarp::parse_reach_env(&text).map(f64::from),
         // Also the switch's numbers, which upstream's documented variable
         // takes: 0 off, 1 on (AMD Anti-Lag 2, 2026-12-10).
@@ -506,10 +505,8 @@ fn env_with(
         // (`1440p`); with `CMAC_RESOLUTION_ANY=1`, any size from 1280x720 to
         // 7680x4320 ([`any_size`]).
         Target::OutputSize { .. } => output_size_value(s, text.trim()).or_else(|| any_size(&text)),
-        // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
-        // option's own values.
-        // (`CMAC_RR`, Ray Reconstruction, as vodka 0.8.1's `LARP_RR`: 0 or 1,
-        // off or on; 2026-12-19.)
+        // The levels down, 0 to 2 (0 or 1 for a switch), or one of the option's own
+        // values.
         Target::TextureDetail | Target::FirstPerson | Target::RayReconstruction => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
@@ -527,10 +524,8 @@ fn env_with(
         | Target::FilmGrain
         | Target::LensFlares
         | Target::WeatherFix
-        // vodka's screen effects' variables (16cf2f1, 2026-12-10).
+        // Screen effects' variables.
         | Target::ScreenEffect(_) => switch_value(&text),
-        // A part, by its percent (`75%`) or as a number (`0.75`), in the row's
-        // range: from vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         // Nits, any number of the variable's range (`cmac_gpu::hdr`).
@@ -556,9 +551,7 @@ fn env_with(
     }
 }
 
-/// A scale a variable gives: `75%` or `0.75`, within `min` to `max`. From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, for the draw distance,
-/// crowd and traffic rows (2026-12-10).
+/// A scale a variable gives: `75%` or `0.75`, within `min` to `max`.
 fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     let t = text.trim();
     let v = if let Some(pct) = t.strip_suffix('%') {
@@ -596,7 +589,7 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::AntiLag2 => cmac_gpu::antilag::set(value == Some(1.0)),
-        // Reflex 2 Frame Warp (vodka 0.8.1, 2026-12-19).
+        // Reflex 2 Frame Warp.
         Target::FrameWarp => cmac_gpu::framewarp::set_mode(cmac_gpu::framewarp::Mode::from_u8(value.unwrap_or(0.0) as u8)),
         Target::FrameWarpReach => cmac_gpu::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => {
@@ -607,8 +600,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => cmac_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::NeuralRendering => cmac_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => cmac_gpu::dlss::nr::ask_scale(value),
-        // DLSS 5's eight live controls. From vodka (skuza-oss/vodka,
-        // GPL-3.0-or-later) 10616aa (2026-12-22).
+        // DLSS 5's eight live controls.
         Target::NeuralRenderingPasses => cmac_gpu::dlss::nr::ask_passes(value.map(|v| v as u32)),
         Target::NeuralRenderingStyle => cmac_gpu::dlss::nr::ask_style(value.map(|v| v as u32)),
         Target::NeuralRenderingStrength => cmac_gpu::dlss::nr::ask_strength(value),
@@ -635,14 +627,13 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
-        // 2026-12-18: live pad response from vodka 0.7.7 (vodka 6a4f304,
-        // GPL-3.0-or-later). F1 reset and file defaults both restore raw input.
+        // 2026-12-18: live pad response F1 reset and file defaults both restore raw
+        // input.
         Target::StickSensitivity(stick) => crate::modules::gameinput::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => crate::modules::gameinput::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
         Target::VariedWeather => crate::weather::varied::set(value),
-        // (2026-12-22: on where nothing is chosen, as vodka 6cbc42c; `asks`.)
         Target::RainFix => crate::weather::rain::set(crate::weather::rain::asks(value)),
         Target::PerfAlerts => cmac_gpu::overlay::alerts::set(value),
         Target::Language => {
@@ -654,9 +645,6 @@ fn ours(target: Target, value: Option<f64>) {
             };
             cmac_core::i18n::set_language(tag);
         }
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2 (2026-12-10):
-        // read once, at the first translation; the aim vignette by `apps/cmac` through
-        // [`screen_effect_kept`], before the title runs.
         Target::ScreenEffect(effect) => {
             let kept = value.is_none_or(|v| v >= 0.5);
             match effect {
@@ -666,7 +654,6 @@ fn ours(target: Target, value: Option<f64>) {
                 ScreenEffect::AimVignette => {}
             }
         }
-        // From vodka 225e47f (2026-12-10): the density getters' scales, live.
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         // (The draw distance scale goes into the block: [`apply_draw_scale`].)
@@ -694,7 +681,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "ultra" => Some("menu.choice.ultra"),
         // The ray-tracing structures' level above ultra (2026-12-22).
         "ultra+" => return format!("{}+", cmac_core::i18n::lookup("menu.choice.ultra").unwrap_or("Ultra")),
-        // LARP More Better's presets by their names, the same in every language.
+        // Presets by their names, the same in every language.
         t if target == Target::GraphicsPreset && mudskipper_menu::lmb_presets::by_key(t).is_some() => {
             return mudskipper_menu::lmb_presets::by_key(t).map_or(t, |p| p.name).to_owned();
         }
@@ -712,8 +699,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
         "always" => Some("menu.choice.always"),
-        // 2026-12-22: DLSS 5's styles (vodka 10616aa's row), by name in the
-        // display language; the file keeps the English words.
+        // 2026-12-22: DLSS 5's styles, by name in the display language; the file keeps
+        // the English words.
         "natural" => Some("menu.choice.natural"),
         "standard" => Some("menu.choice.standard"),
         "cinematic" => Some("menu.choice.cinematic"),
@@ -784,7 +771,6 @@ fn ours_status(target: Target) -> String {
         Target::VariedWeather => crate::weather::varied::status(),
         Target::RainFix => crate::weather::rain::status(),
         Target::PerfAlerts => String::new(),
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::ScreenEffect(_) | Target::DrawScale => String::new(),
@@ -1070,10 +1056,9 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
-/// Whether this run keeps one of the title's screen effects (the variable's
-/// value, else the file's at the start; kept at default and before the
-/// settings are loaded): for `apps/cmac`'s patch before the title runs. From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+/// Whether this run keeps one of the title's screen effects (the variable's value, else
+/// the file's at the start; kept at default and before the settings are loaded): for
+/// `apps/cmac`'s patch before the title runs.
 pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
     let guard = state();
     let Some(s) = guard.as_ref() else { return true };
@@ -1084,10 +1069,9 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .is_none_or(|v| v >= 0.5)
 }
 
-// 2026-12-17. Share the entire menu, environment and preset precedence
-// with Play. Offline work only applies translation choices. In particular
-// an absent settings file stays absent until the player starts the title.
-// Based on vodka 0.7.7 shader preparation (GPL-3.0-or-later).
+// 2026-12-17. Share the entire menu, environment and preset precedence with Play. Offline
+// work only applies translation choices. In particular an absent settings file stays
+// absent until the player starts the title.
 pub fn prepare_shaders(path: &Path) {
     let text = read_text(path).unwrap_or_else(|_| file::default_text());
     let file = file::File::parse(&text);
@@ -1281,9 +1265,7 @@ pub fn load(path: PathBuf) {
         }
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098, Yahia Kemari): the frame-generation size warning names a size CMAC_RESOLUTION takes (2026-12-11, round 5 upstream sync).
-        // What a message may tell a player to pick (`cmac_gpu`'s frame
-        // generation size warning).
+        // What a message may tell a player to pick (`cmac_gpu`'s frame generation size warning).
         let offered: Vec<(u32, u32)> = o.def.choices.iter().map(|c| size_of(c.value)).collect();
         cmac_gpu::set_output_sizes(&offered);
         if let Some(value) = o.written() {
@@ -1327,8 +1309,7 @@ static LENT: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
 
 /// Lends the title, or the layer, `options` (`key=a choice's text`) for a turn (`CMAC_TURNS`,
 /// `cmac_gpu::options_lent_by`), and gives those of the turn before back. Neither the file nor
-/// what the menu shows as chosen changes. After Yotikz (Kosko4578/yotikz, GPL-3.0-or-later,
-/// `2759c07`), `crates/yotikz-hle/src/settings.rs` `turn`; 2026-12-26.
+/// what the menu shows as chosen changes.
 fn lend(options: &[String]) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
@@ -1409,8 +1390,7 @@ pub fn live() -> bool {
 }
 
 /// Whether the title's settings apply is hooked, so that a value held here
-/// ([`raw_reflections_held`]) reaches the title. From LARP More Better v0.8.1
-/// (82a3657, GPL-3.0-or-later), `settings.rs`; 2026-12-22.
+/// ([`raw_reflections_held`]) reaches the title.
 pub fn applied() -> bool {
     APPLIED.load(Ordering::Relaxed)
 }
@@ -1443,10 +1423,10 @@ pub(crate) fn boot_upscaler() -> Option<u32> {
     boot_upscaler_of(written, cmac_gpu::rr::asked())
 }
 
-/// [`boot_upscaler`] of the upscaler row's value and whether Ray Reconstruction
-/// is asked for. LARP More Better has Ray Reconstruction as an upscaler of its
-/// own; here it is a switch beside DLSS, so DLSS (or the row's default, which
-/// is DLSS where it is there) with the switch on is that upscaler.
+/// [`boot_upscaler`] of the upscaler row's value and whether Ray Reconstruction is asked
+/// for. Another port has Ray Reconstruction as an upscaler of its own; here it is a
+/// switch beside DLSS, so DLSS (or the row's default, which is DLSS where it is there)
+/// with the switch on is that upscaler.
 fn boot_upscaler_of(written: Option<u32>, ray_reconstruction: bool) -> Option<u32> {
     match written {
         None | Some(cmac_gpu::dlss::DLSS) if ray_reconstruction => Some(cmac_gpu::dlss::DLSS_RR),
@@ -1694,8 +1674,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HdrPeakNits
             | Target::Fov(_)
             | Target::Language
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f; the draw
-            // distance scale is no field of its own ([`apply_draw_scale`]) (2026-12-10).
             | Target::ScreenEffect(_)
             | Target::DrawScale
             | Target::CrowdDensity
@@ -1777,7 +1755,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HdrPeakNits
             | Target::Fov(_)
             | Target::Language
-            // From vodka 16cf2f1 and 225e47f (2026-12-10), as in [`get`].
             | Target::ScreenEffect(_)
             | Target::DrawScale
             | Target::CrowdDensity
@@ -1786,9 +1763,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
     }
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the draw
-// distance scale, over the fields left at the title's own (2026-12-10). vodka's `lod_scale` is
-// our `object_detail_distance` (`cmac_game::settings::RENAMED_KEYS`).
 
 /// Whether the draw distance scale sets `key` when it is left at the title's own.
 fn is_draw_scale_controlled(key: &str) -> bool {
@@ -1837,16 +1811,12 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
     }
 }
 
-/// `CMAC_SKIP_GAME_TAA=1`: while DLSS, FSR or DittoSR upscales, the
-/// title's own temporal anti-aliasing is set to 0 unless a value is chosen
-/// for it, so the picture is not filtered over time twice. Ported
-/// 2026-12-07 from LarpCity upstream b76c36ced (gamingwithhomie/larp,
-/// GPL-3.0-or-later), where it is the default with `CMAC_KEEP_GAME_TAA=1`
-/// to keep the pass; here it is off until its A/B (plan rule 1: it changes
-/// the picture). Mudskipper writes no such field of the title yet (UI-6).
-/// Kept off on 2026-12-09: cmac itself reverted it as unnecessary (its
-/// e6f4f6c, "revert unnecessary automatic taa=0 override"), so its default is
-/// the title's own TAA, as here.
+/// `CMAC_SKIP_GAME_TAA=1`: while DLSS, FSR or DittoSR upscales, the title's own temporal
+/// anti-aliasing is set to 0 unless a value is chosen for it, so the picture is not
+/// filtered over time twice. Mudskipper writes no such field of the title yet (UI-6).
+/// Kept off on 2026-12-09: cmac itself reverted it as unnecessary (its e6f4f6c, "revert
+/// unnecessary automatic taa=0 override"), so its default is the title's own TAA, as
+/// here.
 fn skip_game_taa() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1869,10 +1839,8 @@ fn taa_skipped(key: &str) -> bool {
     key == "taa" && skip_game_taa() && cmac_gpu::dlss::external_active()
 }
 
-/// Whether Beer RR holds `key` at Ultra this run: its patches of the title are
-/// made for that level alone. The choice itself is kept for a run without
-/// Beer RR. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later),
-/// `settings.rs`; 2026-12-22.
+/// Whether Beer RR holds `key` at Ultra this run: its patches of the title are made for
+/// that level alone. The choice itself is kept for a run without Beer RR.
 fn raw_reflections_held(key: &str, armed: bool) -> bool {
     armed && key == "reflection_quality"
 }
@@ -1883,12 +1851,10 @@ fn raw_reflections_held(key: &str, armed: bool) -> bool {
 /// With `CMAC_RT_GI_ULTRA_HOLD=1` an ultra global illumination becomes high
 /// while the Ultra GI layer is not in ([`gi_ultra_held`]).
 ///
-/// 2026-12-21: a TAA chosen off gives way to the title's own (`title`, or its
-/// default) while an external upscaler runs: the title moves its camera by
-/// less than a pixel each frame only with TAA on, and without that DLSS, FSR
-/// and XeSS have nothing new to build a sharp picture from. The choice itself
-/// is kept. After vodka 8c0a147 (larp-more-better v0.8.0, GPL-3.0-or-later);
-/// `CMAC_ALLOW_TAA_OFF=1` lets it be off.
+/// 2026-12-21: a TAA chosen off gives way to the title's own (`title`, or its default)
+/// while an external upscaler runs: the title moves its camera by less than a pixel each
+/// frame only with TAA on, and without that DLSS, FSR and XeSS have nothing new to build
+/// a sharp picture from. The choice itself is kept.
 fn effective_block_value(key: &str, explicit: Option<f64>, external_upscaler: bool, skip_taa: bool, title: Option<f64>) -> Option<f64> {
     if raw_reflections_held(key, crate::rrtitle::armed()) {
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -1928,12 +1894,9 @@ fn gi_ultra_hold() -> bool {
     *ON.get_or_init(|| std::env::var("CMAC_RT_GI_ULTRA_HOLD").is_ok_and(|v| v.trim() == "1"))
 }
 
-/// High in place of an ultra global illumination, chosen or the title's own,
-/// unless the Ultra GI layer (`crate::rtguards`) is asked for by its own switch
-/// (`requested`; the experimental one does not count) and is in (`ready`); none
-/// where nothing is held. From LARP More Better v0.8.1 (commit 82a3657,
-/// GPL-3.0-or-later), `crates/larp-hle/src/settings.rs:296-316`
-/// (`clamp_gi_ultra`), which always holds it; 2026-12-22.
+/// High in place of an ultra global illumination, chosen or the title's own, unless the
+/// Ultra GI layer (`crate::rtguards`) is asked for by its own switch (`requested`; the
+/// experimental one does not count) and is in (`ready`); none where nothing is held.
 fn gi_ultra_held(written: Option<f64>, title: Option<f64>, requested: bool, ready: bool) -> Option<f64> {
     (!(requested && ready) && written.or(title).is_some_and(|v| v >= GI_ULTRA)).then_some(GI_HIGH)
 }
@@ -1953,8 +1916,7 @@ pub unsafe fn applying(block: *mut u8) {
     // (For the TAA skip, 2026-12-07.)
     let external_upscaler = cmac_gpu::dlss::external_active();
     let skip_taa = skip_game_taa();
-    // The draw distance scale (from vodka, skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
-    // 2026-12-10).
+    // The draw distance scale.
     let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     let mut own = Vec::new();
@@ -1971,8 +1933,6 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        // Upstream LarpCity #4406 (f69f15d4, taken 2026-12-10): the title's own value
-        // of every option, for the first apply's log line below.
         if first {
             own.push((o.def.key, o.number(was)));
         }
@@ -1989,7 +1949,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
         match effective {
             // A field the draw distance scale sets keeps the title's value read before
-            // the scale was first written in (from vodka 225e47f, 2026-12-10).
+            // the scale was first written in.
             None if !first
                 && o.title.is_some()
                 && draw_scale.is_some()
@@ -2020,8 +1980,6 @@ pub unsafe fn applying(block: *mut u8) {
     // The title's own saved output size where nothing asks for one (2026-12-22).
     // SAFETY: the caller's block, as above.
     unsafe { output_fit::own(block, first) };
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10): the draw distance
-    // scale over the fields left at the title's own.
     if let Some(scale) = draw_scale {
         // SAFETY: the caller's block, writable, BLOCK_SIZE bytes.
         unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
@@ -2110,9 +2068,8 @@ pub unsafe fn asking(manager: usize) {
     // SAFETY: the caller's.
     unsafe { hand_over(manager) };
     lod_scale_once();
-    // The ray tracing guards' look and Crisp's values (`crate::rtguards`; from
-    // LARP More Better v0.8.1, whose settings update calls its `rtultra::frame`
-    // the same way; 2026-12-22): one atomic load where neither is on.
+    // The ray tracing guards' look and Crisp's values: one atomic load where neither is
+    // on.
     crate::rtguards::frame();
     // Beer RR's probe line (`CMAC_RR_RAW_PROBE`): one atomic load without it.
     crate::rrtitle::probe();
@@ -2155,9 +2112,8 @@ unsafe fn hand_over(manager: usize) {
     // (For the TAA skip, 2026-12-07.)
     let external_upscaler = cmac_gpu::dlss::external_active();
     let skip_taa = skip_game_taa();
-    // A change of the draw distance scale, or of a field it sets put back to
-    // the title's own, works the scale out again (from vodka, skuza-oss/vodka,
-    // GPL-3.0-or-later, 225e47f; 2026-12-10).
+    // A change of the draw distance scale, or of a field it sets put back to the title's
+    // own, works the scale out again.
     let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
@@ -2224,12 +2180,11 @@ unsafe fn hand_over(manager: usize) {
     drop(copy);
 }
 
-/// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs.
-/// Only uses a virtual HUD layout when `ultrawide_output` actually installed one,
-/// or the interface size of VI-Ultrawide's edits when they are in
-/// (`cmac_core::ULTRAWIDE_UI`, whose pause map is drawn to that size);
-/// standard sub-4K Series X/S outputs (`2560x1440`, `1920x1080`, `1664x936`, `1280x720`)
-/// use `(3840, 2160)` to match the patched UI memory pool.
+/// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs. Only uses a
+/// virtual HUD layout when `ultrawide_output` actually installed one, or the interface
+/// size of the edits when they are in (`cmac_core::ULTRAWIDE_UI`, whose pause map is
+/// drawn to that size); standard sub-4K Series X/S outputs (`2560x1440`, `1920x1080`,
+/// `1664x936`, `1280x720`) use `(3840, 2160)` to match the patched UI memory pool.
 fn legacy_ui_size(active_virtual: Option<(u32, u32)>) -> (u32, u32) {
     active_virtual.unwrap_or((3840, 2160))
 }
@@ -2246,9 +2201,9 @@ fn thread() -> String {
 mod our_tests {
     use super::*;
 
-    /// The source's `gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in`
-    /// (LARP More Better v0.8.1), for the hold as it is here; and with the
-    /// switch not set nothing is held: an ultra choice stays ultra.
+    /// The source's `gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in`,
+    /// for the hold as it is here; and with the switch not set nothing is held: an ultra
+    /// choice stays ultra.
     #[test]
     fn ultra_global_illumination_is_held_at_high_only_when_asked() {
         // The source's six cases: the level the title is given.
@@ -2294,7 +2249,6 @@ mod our_tests {
         assert_eq!(effective_block_value("sharpen", None, true, true, None), None);
     }
 
-    /// (LARP More Better v0.8.1's test, 2026-12-22.)
     #[test]
     fn an_armed_boot_holds_the_reflections_at_ultra_and_no_other_option() {
         assert!(raw_reflections_held("reflection_quality", true));
@@ -2368,8 +2322,7 @@ mod our_tests {
         }
     }
 
-    /// vodka's scale variables (skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
-    /// 2026-12-10): a percent or a number, in range only.
+    /// Scale variables: a percent or a number, in range only.
     #[test]
     fn a_scale_variable_takes_a_percent_or_a_number_in_range() {
         assert_eq!(parse_scale_env("75%", 0.2, 1.5), Some(0.75));
@@ -2382,9 +2335,8 @@ mod our_tests {
         assert_eq!(parse_scale_env("NaN", 0.0, 1.5), None);
     }
 
-    /// The draw distance scale's fields (vodka 225e47f, 2026-12-10): distances
-    /// scaled and clamped, the cull size raised below 100% only, nothing
-    /// without a scale.
+    /// The draw distance scale's fields: distances scaled and clamped, the cull size
+    /// raised below 100% only, nothing without a scale.
     #[test]
     fn the_draw_scale_scales_distances_and_raises_the_cull_below_full() {
         assert_eq!(draw_scaled("object_detail_distance", 2.0, Some(0.5)), 1.0);
@@ -2473,10 +2425,8 @@ mod tests {
         lent_changes, lent_choice,
     };
 
-    // 2026-12-18: these choices are live and owned by the layer.
-    // In particular "auto" must stay distinct from the off-by-default mode.
-    // (2026-12-22: the rain fix is on where nothing is chosen, as vodka
-    // 6cbc42c; its saved "off" comes through the start as the others do.)
+    // 2026-12-18: these choices are live and owned by the layer. In particular "auto"
+    // must stay distinct from the off-by-default mode.
     #[test]
     fn rain_and_performance_alerts_round_trip_as_live_choices() {
         for (key, value, number, default) in [
@@ -2528,13 +2478,10 @@ mod tests {
         }
     }
 
-    /// DLSS 5's ten rows from the settings file to the presenter's asks and
-    /// back. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 10616aa, its
-    /// `neural_rendering_round_trips_launcher_and_f10_choices`; 2026-12-22.
-    /// What the launcher handed over is applied as at the start, a change in
-    /// F1 applies at once and is saved beside the player's own lines, and
-    /// default brings every row back. In a process of its own
-    /// (`with_controls`): the asks are the whole process's.
+    /// DLSS 5's ten rows from the settings file to the presenter's asks and back. What
+    /// the launcher handed over is applied as at the start, a change in F1 applies at
+    /// once and is saved beside the player's own lines, and default brings every row
+    /// back. In a process of its own (`with_controls`): the asks are the whole process's.
     #[test]
     fn neural_rendering_round_trips_launcher_and_f1_choices() {
         use cmac_gpu::dlss::nr;
@@ -2929,8 +2876,8 @@ mod tests {
         }
     }
 
-    /// AMD Anti-Lag 2's row (upstream LarpCity's AMD releases, 2026-12-10): its
-    /// two values by their text and by the documented variable's numbers.
+    /// AMD Anti-Lag 2's row: its two values by their text and by the documented
+    /// variable's numbers.
     #[test]
     fn antilag2_takes_its_two_values_by_text_or_number() {
         let s = SETTINGS.iter().find(|s| s.key == "antilag2").expect("the anti-lag option");
@@ -2985,9 +2932,8 @@ mod tests {
         }
     }
 
-    /// vodka's rows' variables (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1,
-    /// c8f4ca2 and 225e47f; 2026-12-10): the effects as switches, the world
-    /// sliders as a percent or a number in their range, the cap's 20 (968eb93).
+    /// Rows' variables: the effects as switches, the world sliders as a percent or a
+    /// number in their range, the cap's 20.
     #[test]
     fn vodkas_rows_read_their_variables() {
         assert_eq!(from_env("depth_of_field", "CMAC_TEST_VODKA_DOF", "0"), Some(0.0));
@@ -3001,9 +2947,8 @@ mod tests {
         assert_eq!(from_env("frame_rate", "CMAC_TEST_VODKA_RATE", "20"), Some(20.0));
     }
 
-    /// 5x and 6x (LARP More Better v0.8.1, 2026-12-22): the row's two new
-    /// choices, by their text and by the variable's numbers; every value there
-    /// was reads as it did, and nothing above 6x is a value.
+    /// 5x and 6x: the row's two new choices, by their text and by the variable's numbers;
+    /// every value there was reads as it did, and nothing above 6x is a value.
     #[test]
     fn frame_generation_reads_five_and_six_times() {
         const VAR: &str = "CMAC_TEST_FG_TIMES";
@@ -3069,8 +3014,6 @@ mod tests {
         assert_eq!(scale_from_env("junk"), None);
     }
 
-    // Upstream LarpCity #5393's tests (5253e0d9, taken 2026-12-10), with this tree's words:
-    // its catalog says "Game" for the title's own value and writes choices with a capital.
     fn opt_with_title(key: &str, title: f64) -> Opt {
         let def = SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
         Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None, typed: None }

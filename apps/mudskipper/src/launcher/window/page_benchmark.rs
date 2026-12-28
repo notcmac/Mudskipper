@@ -1,8 +1,7 @@
-//! The Benchmark page (2026-12-22): the scene flight, the settings to try beside
-//! the ones in use, the results so far, and up to four of them compared. What
-//! it offers is vodka v0.9.0's benchmark page's (skuza-oss/vodka,
-//! GPL-3.0-or-later), a web page; the page and its look are ours, and the work
-//! is `super::super::benchmark`'s.
+//! The Benchmark page (2026-12-22): the scene flight, the settings to try beside the ones
+//! in use, the results so far, and up to four of them compared. What it offers is another
+//! port's benchmark page's, a web page; the page and its look are ours, and the work is
+//! `super::super::benchmark`'s.
 //!
 //! A result is what the game drew. The rate shown with frame generation
 //! stands under it, in a part of its own, and is never called speed.

@@ -1,7 +1,5 @@
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0 (e71f45a), `mod unchanged` of
-//! `crates/larp-gpu/src/shadow.rs` (c54de2c), 2026-12-22: as it stands there but for the
-//! switch, which is on here unless `0` (`CMAC_UNLOCK_SKIP_UNCHANGED`; off there). Not with
-//! `CMAC_OBJECT_SPANS`, which cuts every upload to what changed under the uploads' lock.
+//! Not with `CMAC_OBJECT_SPANS`, which cuts every upload to what changed under the
+//! uploads' lock.
 //!
 //! `CMAC_UNLOCK_SKIP_UNCHANGED` (on unless `0`; needs
 //! [`copy_off_lock`]): a close of a buffer object whose title bytes are

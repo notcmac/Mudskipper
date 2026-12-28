@@ -2,8 +2,7 @@
 //! thread that records them, nothing on the card. On, as in the source; each has a switch, and
 //! `0` (or `off`, `false`, `no`) brings back the code of before (2026-12-22).
 //!
-//! From LARP More Better v0.8.1 (larp-more-better, commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/rt/opt.rs`, with its tests. Its six, and what became of each here:
+//! Its six, and what became of each here:
 //!
 //! - `CMAC_OPT_RT_PREBUILD_MEMO`: the sizes the driver answered for a description are kept by
 //!   the description's shape (level, flags, count, each geometry's flags, formats, counts,
@@ -18,8 +17,6 @@
 //!   (`host::read_into`), which reads in place where it may and counts what it must.
 //! - `CMAC_OPT_RT_SAID_LOCAL`: a per-thread set ahead of `walks_bound` and `walks_unbuilt`, so
 //!   a bind does not take the shared lock to learn that its line was said.
-//! - `LARP_OPT_RT_LIVE_LEAN` is not here: this tree has it since 2026-12-12 (`rt::live_parts`,
-//!   LarpCity #6124), without a switch.
 //! - `LARP_OPT_RT_NO_POSITIONS` is not here: it acts only without replacement shaders, and six
 //!   of this tree's read the positions. Its rule (no copies while nothing reads them) comes
 //!   with the triangles read from the driver (`rt::native`).

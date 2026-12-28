@@ -4,11 +4,10 @@
 //! Microsoft's "Residency" page: what is made with the flags of a render target, a depth buffer or unordered
 //! access gets `HIGH` plus its size in steps of 10 MB, all else `NORMAL`; on a full card the lower ones leave
 //! first. The tiers below were made in the belief that everything starts at `NORMAL`, so they put
-//! shader-written textures and buffers at `0x9000_0000`, below what Windows gives them, and took the size
-//! part off the targets: on a full card those could be moved to the PC's memory before colder things. So a
+//! shader-written textures and buffers at `0x9000_0000`, below what Windows gives them, and took the size part
+//! off the targets: on a full card those could be moved to the PC's memory before colder things. So a
 //! committed resource with one of those flags is left alone ([`set_resource`]), a heap that holds what a frame
-//! writes counts its size as Windows does, and the slabs of small copies go last ([`Priority::Last`]). From
-//! Darner `5cc16033`, `67f13888`, `f53993eb` (GPL-3.0-or-later).
+//! writes counts its size as Windows does, and the slabs of small copies go last ([`Priority::Last`]).
 //!
 //! **The tiers** (all of it with `CMAC_RESIDENCY_AS_WINDOWS=0`).
 //! By default every D3D12 heap and committed resource receives
@@ -195,12 +194,9 @@ pub(crate) fn alias_pool() -> bool {
 /// (`crate::ownedslab`) at [`Priority::Elevated`], as the committed shader-writable buffers are.
 /// Streamed textures stay at the default, so under pressure the system moves those out first.
 ///
-/// From LarpCity (larpcity/larp, GPL-3.0) #3288 cfd3e7c4, by AndyRCC (2026-12-12, round 8); its
-/// alias-pool part is here already (`CMAC_RESIDENCY_ALIAS_POOL`). Off at first: open upstream with the
-/// review's evidence split, an 8 GB card's paging stalls of over 1 GB past its budget gone with the
-/// tiers on, a 6 GB card slower with them (18.4 against 21.6 fps on average). On by default
-/// since 2026-12-12 evening, the user: (words left out), for the 8 to 12 GB cards the to-do list names, read as this module's other switches
-/// ([`flag_on`]); it read `1`, `on`, `true` or `yes` only before.
+/// Off at first: open upstream with the review's evidence split, an 8 GB card's paging stalls of over 1 GB past its budget gone with the tiers on, a 6 GB card
+/// slower with them (18.4 against 21.6 fps on average). On by default since 2026-12-12 evening, the user: (words left out), for the 8 to 12
+/// GB cards the to-do list names, read as this module's other switches ([`flag_on`]); it read `1`, `on`, `true` or `yes` only before.
 pub(crate) fn placed_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -326,8 +322,8 @@ mod tests {
 
     use super::{Priority, as_windows, counts, flag_on, for_texture_flags, set_heap, set_resource, windows_high};
 
-    /// What Windows already ranks highest is found by its flags, and a heap's size counts as Windows counts it
-    /// (Darner 67f13888's tests, 2026-12-25).
+    /// What Windows already ranks highest is found by its flags, and a heap's size counts as Windows counts
+    /// it.
     #[test]
     fn what_a_frame_writes_ranks_as_windows_has_it() {
         for flags in [1, 2, 4, 5, 6, 0x24] {
@@ -347,8 +343,7 @@ mod tests {
         assert!(heap(Priority::Last, 0, true) < D3D12_RESIDENCY_PRIORITY_MAXIMUM.0 as u32);
     }
 
-    /// `CMAC_RESIDENCY_PLACED_HEAPS` is on unless turned off (LarpCity #3288's port, 2026-12-12,
-    /// round 8; on by default since that evening, the user's word): read by `flag_on`.
+    /// `CMAC_RESIDENCY_PLACED_HEAPS` is on unless turned off: read by `flag_on`.
     #[test]
     fn the_placed_heaps_switch_is_on_unless_turned_off() {
         assert!(flag_on(None));

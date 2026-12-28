@@ -3,12 +3,10 @@
 //! is missing (`library::vise_kit`), so a folder with an older one kept it for
 //! good. Only when the player asks: they may have put another version there.
 //!
-//! The idea is the Jinx launcher's (`9cd1ceb`, see CREDITS.md); the code is
-//! Mudskipper's own. Nothing is downloaded: the files are the ones in this
-//! program, and one that is not the version we tested (`vise_pins.rs`) is
-//! refused. `vise.ini`, the menu's settings, the profiles, the scripts and the
-//! player's own plugins are never touched. What is replaced is kept in the
-//! VISE folder's `previous\<date and time>`, which is the way back.
+//! Nothing is downloaded: the files are the ones in this program, and one that is not the
+//! version we tested (`vise_pins.rs`) is refused. `vise.ini`, the menu's settings, the
+//! profiles, the scripts and the player's own plugins are never touched. What is replaced
+//! is kept in the VISE folder's `previous\<date and time>`, which is the way back.
 
 use std::fs;
 use std::path::{Path, PathBuf};

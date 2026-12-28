@@ -4,10 +4,7 @@
 //! Default pad scheme) until Shift is tapped again or the move keys are let
 //! go, so running needs no held key.
 //!
-//! Ported from larp-more-better v0.8.1 (GPL-3.0), `gameinput/mouse.rs`
-//! `step_shift_sprint_toggle` (its Vodka profile turned it on; ours has no
-//! Vodka profile, so only the setting does). Here it also stands aside in a
-//! seat, on the map and in a paused title.
+//! Here it also stands aside in a seat, on the map and in a paused title.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

@@ -19,9 +19,6 @@
 // compiler's usual limit. 2026-12-23.)
 #![cfg_attr(test, recursion_limit = "512")]
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
-// line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
-// (2026-12-12).
 /// `println!` and `eprintln!` for this crate, over `cmac_core::out`: the
 /// standard ones panic when the write fails (a closed pipe, a full disk),
 /// which from a hook the title calls ends the game. Defined before the
@@ -43,12 +40,11 @@ macro_rules! eprintln {
 }
 
 mod submitzones;
-// `CMAC_SUBMIT_AHEAD`: the title's submissions sent on a layer thread (vodka
-// c0014e1, GPL-3.0-or-later, after LarpCity's #5706; 2026-12-11).
+// `CMAC_SUBMIT_AHEAD`: the title's submissions sent on a layer thread.
 mod submitahead;
-// AMD Anti-Lag 2 (upstream LarpCity's AMD releases, 2026-12-10).
+// AMD Anti-Lag 2.
 pub mod antilag;
-// An AMD card's generation by its PCI device id (larp-amd 9e3068f, 2026-12-10).
+// An AMD card's generation by its PCI device id.
 mod amdgen;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
@@ -59,8 +55,7 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
-// The player's own cache as one file to carry (2026-12-22; the file's layout from LARP More
-// Better v0.8.1's `packfile.rs`, GPL-3.0-or-later).
+// The player's own cache as one file to carry.
 pub mod cachepack;
 mod pix;
 mod made;
@@ -76,14 +71,13 @@ mod peakmem;
 pub mod blackbox;
 // The test scripts' tools: `CMAC_REC_AUTO` + the stop file, the view line (2026-12-22).
 mod testtools;
-/// What the title's compute lists hold that a true compute queue could not run, counted
-/// (`CMAC_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
+/// What the title's compute lists hold that a true compute queue could not run, counted.
 mod computecheck;
 mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`CMAC_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
 mod drivercache;
-/// Old files of the pipeline cache, deleted after a preparation (`CMAC_CACHE_GC`; from vodka v0.9.0, 2026-12-22).
+/// Old files of the pipeline cache, deleted after a preparation.
 mod cache_gc;
 // 2026-12-17. Bounded prefetch, independent of periodic pressure relief.
 mod warm_views;
@@ -91,7 +85,7 @@ mod poolheap;
 mod placedrt;
 mod ownedslab;
 mod directslab;
-// Made ahead of need (LARP More Better v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22).
+// Made ahead of need.
 mod copyslab;
 mod bufahead;
 mod card_pool;
@@ -102,8 +96,7 @@ mod madeahead;
 mod nextheap;
 mod copyheaps;
 pub mod heapfeed;
-/// LARP More Better's small savings in the path of a draw and a submission: how their switches
-/// are read (2026-12-22).
+/// Small savings in the path of a draw and a submission: how their switches are read.
 mod lmbsmall;
 mod twingate;
 /// What ends the host's render passes, counted.
@@ -113,9 +106,7 @@ pub mod pager;
 pub mod pieces;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
-// `CMAC_GPU_DETILE`: streamed block-compressed levels detiled by a compute
-// pass (vodka 682ed12 and 88d765f, GPL-3.0-or-later, after LarpCity's #5479;
-// 2026-12-11).
+// `CMAC_GPU_DETILE`: streamed block-compressed levels detiled by a compute pass.
 mod detile_gpu;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
@@ -128,12 +119,12 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
-// Reflex 2 Frame Warp, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
+// Reflex 2 Frame Warp, 2026-12-19.
 pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
-/// The Authenticode check DLSS 5 needs, the MFG Unlocker's residency and the
-/// DLSS INT8 runtime's loader (vodka 0.7.7, 2026-12-19).
+/// The Authenticode check DLSS 5 needs, the MFG Unlocker's residency and the DLSS INT8
+/// runtime's loader.
 pub mod streamline;
 pub mod slfg;
 pub mod ffx;
@@ -144,9 +135,9 @@ pub mod fgcamera;
 mod mvfg;
 /// GDFG, Mudskipper's AMD engine's frame generation as a generator of [`dlssfg`] (ported from Mudskipper's AMD engine).
 mod gdfg;
-// Intel XeSS frame generation (`CMAC_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
+// Intel XeSS frame generation.
 mod xefg;
-// Intel XeSS super resolution as an upscaler (`CMAC_UPSCALER=xess`, from vodka 0.8.1; 2026-12-19).
+// Intel XeSS super resolution as an upscaler.
 pub mod xess;
 pub mod capture;
 /// Diagnostics: textures that pop (`CMAC_POP_WATCH`), the twin of
@@ -168,8 +159,7 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
-/// The driver's background work and the line about RTSS, once before the world
-/// (`CMAC_D3D12_BG_MODE`, `CMAC_RTSS_HINT`; from vodka v0.9.0, ported 2026-12-22).
+/// The driver's background work and the line about RTSS, once before the world.
 mod driverwork;
 /// Windows' background compiler threads kept beside the title's cores, if asked for (`CMAC_DRIVER_THREADS_ASIDE`; 2026-12-26).
 mod aside;
@@ -179,11 +169,9 @@ pub use turns::options_lent_by;
 /// What the recording threads write to memory of one another at every bind, left out (`CMAC_LEAN_BINDS`; 2026-12-26).
 mod lean;
 mod perf_flags;
-/// The layer's sends ahead of a graphics submission in its own call (`CMAC_FOLD_SENDS`;
-/// from wizardslop ca05808, ported 2026-12-10).
+/// The layer's sends ahead of a graphics submission in its own call.
 mod foldsends;
-/// The title's culling chain waits for its pipelines and is never skipped
-/// (`CMAC_CULL_FIRST`; from vodka 64253c8 / DropItLikeItsHot, ported 2026-12-10).
+/// The title's culling chain waits for its pipelines and is never skipped.
 mod cullfirst;
 pub use perf_flags::opt_fence_wait;
 pub mod dxgi;
@@ -193,9 +181,9 @@ mod finals;
 // Streamed textures as sharp as their distance asks, at speed and under an upscaler (2026-12-26).
 pub mod finer;
 pub mod cardzones;
-// What the card did in each of the title's frames, for our own low latency wait (after COROQ 1.4.2; 2026-12-24).
+// What the card did in each of the title's frames, for our own low latency wait.
 mod cardpace;
-// The card's clocks stay up behind menus and black screens (recompdev/tequila v0.6.0; 2026-12-24).
+// The card's clocks stay up behind menus and black screens.
 mod cardawake;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
@@ -225,7 +213,7 @@ pub mod menutools;
 pub mod object;
 pub mod overlay;
 mod output_mode;
-/// The screen's exact rate (vodka v0.9.0, 2026-12-22).
+/// The screen's exact rate.
 mod outputrate;
 pub mod pipeline;
 // 2026-12-15: private opt-in bottleneck counters for the local comparison.
@@ -255,18 +243,18 @@ mod queues;
 mod record_stats;
 pub mod reflex;
 pub mod regions;
-// 2026-12-22. Last references to host memory go away from the frame's threads and from creations (vodka v0.9.0).
+// 2026-12-22. Last references to host memory go away from the frame's threads and from creations.
 mod releases;
 mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
 mod rec;
-// DLSS Ray Reconstruction (vodka 0.8.1, 2026-12-19).
+// DLSS Ray Reconstruction.
 pub mod rr;
-// What Beer RR takes from the stock reflections (larp-more-better v0.8.1, 2026-12-22).
+// What Beer RR takes from the stock reflections.
 pub mod rrhit;
-// Beer RR (Raw Reflections; larp-more-better v0.8.1, 2026-12-22).
+// Beer RR.
 pub mod rrraw;
 pub mod patience;
 mod rt;
@@ -274,8 +262,8 @@ mod rt;
 pub fn rays_off() -> bool {
     rt::off()
 }
-// The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
-// the traced indirect light, so players without ray tracing keep lit rooms.
+// The light estimate for ray tracing Off: the stand-in for the traced indirect light, so
+// players without ray tracing keep lit rooms.
 mod light;
 mod sampler;
 mod sessionwatch;
@@ -299,14 +287,14 @@ mod same;
 mod frametrace;
 /// `CMAC_PACE_EVEN=1` (off unless set): presents called no sooner than a share of their recent median interval (2026-12-18).
 mod pace;
-// 2026-12-22. `CMAC_PRESENT_QUEUE`: a queue of their own for the presents of the layer's own frame generation
-// (LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; never Streamline's swap chain).
+// 2026-12-22. `CMAC_PRESENT_QUEUE`: a queue of their own for the presents of the layer's own frame
+// generation.
 mod present_queue;
 // 2026-12-18. `CMAC_THIN_HITCH_MS`: what list translation did in a frame that waited for it (a measurement).
 mod thinhitch;
-// 2026-12-18. What the layer needs of vodka 0.7.7's translator where a stage was translated by it.
+// 2026-12-18.
 pub mod vodka077;
-// 2026-12-22. The same for LARP More Better v0.8.1's translator (`CMAC_SHADER_TRANSLATOR=lmb081`).
+// 2026-12-22. The same for the translator (`CMAC_SHADER_TRANSLATOR=lmb081`).
 pub mod lmb081;
 mod staging;
 #[cfg(feature = "diagnostics")]
@@ -321,8 +309,6 @@ mod pickwatch;
 mod texlevels;
 pub mod tdr;
 mod texture;
-// What the heavy background workers call first (`CMAC_CORES_BG`): MiniXS
-// (Androtim/MiniXS, GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, 2026-12-11.
 mod thread_hooks;
 mod titleviews;
 pub mod planes;
@@ -334,8 +320,15 @@ mod tabletold;
 /// The title's tables filled by the layer, the first part of the native path (`CMAC_NATIVE`;
 /// 2026-12-28).
 pub mod nativefill;
+pub use nativefill::engine_name;
 /// Buffers' copies kept until something changes where they lie, its second part.
 mod nativefind;
+/// What a bind asks of a program, laid out once, its third part.
+mod nativebind;
+/// A stage that reads no list is bound with none, its fourth part.
+mod nativedirect;
+/// A stage remembers what it was last bound to, its fifth part.
+mod nativekeep;
 mod vmcalls;
 mod watch;
 pub mod wcheap;
@@ -348,16 +341,14 @@ pub use host::{
     on_alt_enter, on_every_report, on_failure, on_frame_batch_stats, on_frame_thread, on_presenter_message, on_report,
     note_title_window, presentation_hwnd, set_borderless, window_destroyed,
 };
-// The F1 menu's VSync row (from vodka 9ce1d88's `CMAC_VSYNC`, 2026-12-10).
+// The F1 menu's VSync row.
 pub use host::set_vsync;
 // What ends the run when the shown window is gone or our own window is closed (`cmac-hle` lifecycle's title
-// ending). From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385, issue #267 (2026-12-12, round 8).
+// ending).
 pub use host::on_window_gone;
-// `set_output_sizes` from LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098): the
-// frame-generation size warning names a size `CMAC_RESOLUTION` takes (2026-12-11, round 5 upstream sync).
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
-// For `cmac-hle`'s thread placement to move the heavy background workers to
-// the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
+// For `cmac-hle`'s thread placement to move the heavy background workers to the spare
+// cores.
 pub use thread_hooks::{
     background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_mask,
     set_frame_topology,

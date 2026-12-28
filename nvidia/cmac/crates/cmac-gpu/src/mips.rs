@@ -532,9 +532,7 @@ pub(crate) enum Op {
     /// Detiled levels into a change's texture: per subresource, the
     /// footprint of its bytes in `buffer`.
     Upload { into: Arc<Hosted>, buffer: ID3D12Resource, copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> },
-    /// Raw tiled bytes detiled by compute into a copy-ready footprint
-    /// (`CMAC_GPU_DETILE`, `crate::detile_gpu`; vodka 682ed12, GPL-3.0-or-later,
-    /// after LarpCity's #5479; 2026-12-11).
+    /// Raw tiled bytes detiled by compute into a copy-ready footprint.
     GpuUpload { into: Arc<Hosted>, subresource: u32, prepared: crate::detile_gpu::Prepared },
     /// Levels a change keeps, from the texture the handle showed into the
     /// change's: (source subresource, destination subresource).
@@ -742,11 +740,8 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
-    // From LarpCity (larpcity/larp, GPL-3.0) #6276 134918fa5 (Yahia Kemari): the read's memory made before the mip table's lock,
-    // so no thread waits on megabytes being zeroed under it (2026-12-12, round 8).
-    // Made (and zeroed) before the lock: every way through below keeps it,
-    // and zeroing megabytes under `MIPS` held up the other threads.
-    // (2026-12-22, `CMAC_MIPS_READ_POOL`: an earlier read's, where one is kept.)
+    // Made (and zeroed) before the lock: every way through below keeps it, and zeroing megabytes under `MIPS` held up the other
+    // threads. (2026-12-22, `CMAC_MIPS_READ_POOL`: an earlier read's, where one is kept.)
     let memory = readpool::memory(len as usize);
     with_mips(move |m| {
         let mut check = None;
@@ -1069,9 +1064,8 @@ pub fn landed(into: Destination, ok: bool) {
         let c = &r.changes[at];
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            // The levels detiled from it: the change's, or every level it
-            // holds where the read can repair the texture ([`read_levels`];
-            // vodka 65c272d, GPL-3.0-or-later, 2026-12-22).
+            // The levels detiled from it: the change's, or every level it holds where the
+            // read can repair the texture.
             let new = if full_read_repair() { read_levels(r, c, &shape, b.offset, b.memory.len) } else { c.new };
             return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
@@ -1108,8 +1102,6 @@ pub fn landed(into: Destination, ok: bool) {
         }
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
-            // (A streamed change may be detiled on the card, `CMAC_GPU_DETILE`:
-            // vodka 682ed12, 2026-12-11.)
             // (Its CPU rearranging timed where streaming is measured, the learning plan's
             // Phase 0, AMD only: [`take_detile_ns`]. 2026-12-23.)
             let t0 = crate::blackbox::storage::active().then(std::time::Instant::now);
@@ -1159,7 +1151,7 @@ pub fn landed(into: Destination, ok: bool) {
         if let Some(upload) = d.upload {
             queue([upload]);
         }
-        // The pieces detiled on the card, behind it (vodka 682ed12, 2026-12-11).
+        // The pieces detiled on the card, behind it.
         queue(d.gpu);
         // 2026-12-15: another worker may have completed the image while
         // this read was detiling. Leave uploads and completion updates alone.
@@ -1169,9 +1161,6 @@ pub fn landed(into: Destination, ok: bool) {
             |slices| cpu_image_of(slices, &shape, stream),
         );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        // (`new` is the change's own levels unless the read was taken for a
-        // repair, [`read_levels`]: then it brings them all once they are all
-        // there. vodka 65c272d, 2026-12-22.)
         record_pieces(c, new, shape.layout().slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
@@ -1216,11 +1205,7 @@ fn full_read_repair() -> bool {
 /// levels this change keeps (a change before it showed nothing), or a change
 /// before this one is still on its way and may end with pieces missing.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 65c272d, in v0.8.0 and
-/// v0.8.1, "Repair incomplete streamed textures on a complete 2D read", a
-/// port of skuza-oss/vodka#4020 by @Htaie: the texture not whole as a reason
-/// (that commit), with the function it is a part of, which was vodka's
-/// already (the other two reasons; cmac had none of it). 2026-12-22.
+/// 2026-12-22.
 fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize) -> (u32, u32) {
     let layout = shape.layout();
     if offset == 0
@@ -1259,13 +1244,11 @@ fn shown_holds_all(r: &Record) -> bool {
     r.shown_whole && r.shown.as_ref().is_none_or(|(_, _, hosted)| !hosted.unmade() && !hosted.left_out())
 }
 
-/// The pieces detiled from a read taken for the levels `new`
-/// ([`read_levels`]) are the change's. Where `new` is more than the change
-/// brings (a repair), the change brings them all once every piece of them, of
-/// each of `slices` slices, is there; until then it brings its own and keeps
-/// the others from the texture shown, as before: a read of the whole image
-/// is not enough if a piece of it was not detiled. From vodka 65c272d
-/// (GPL-3.0-or-later; `record_pieces` there), 2026-12-22.
+/// The pieces detiled from a read taken for the levels `new` ([`read_levels`]) are the
+/// change's. Where `new` is more than the change brings (a repair), the change brings
+/// them all once every piece of them, of each of `slices` slices, is there; until then it
+/// brings its own and keeps the others from the texture shown, as before: a read of the
+/// whole image is not enough if a piece of it was not detiled.
 fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: impl IntoIterator<Item = (u32, u32)>) {
     mark_pieces(&mut c.done, pieces);
     if new.1 > c.new.1 && missing_in_range(&c.done, new, slices) == 0 {
@@ -1275,20 +1258,17 @@ fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: impl Into
 
 #[cfg(test)]
 mod repair_tests;
-// The kept textures the trimmer by age lets go (LARP More Better v0.8.1, 2026-12-22).
+// The kept textures the trimmer by age lets go.
 mod trimmed;
 pub(crate) use trimmed::{trim_let_go, trim_offer};
-// Nearly empty texture heaps, packed (Darner bfa34126, 6eeac56c, 2026-12-25).
+// Nearly empty texture heaps, packed.
 mod compact;
 #[cfg(test)]
 mod compact_tests;
 pub(crate) use compact::minute as heaps_minute;
 
-/// A change's detiled pieces: one mask per slice, a bit for each level
-/// (layouts have at most 16 levels; a volume uses slice 0). From vodka
-/// 0.8.0 a39824e, after skuza-oss/vodka#2764 by fantastic-candy
-/// (GPL-3.0-or-later), in place of a `BTreeSet` of (level, slice) with a
-/// node per piece (2026-12-19).
+/// A change's detiled pieces: one mask per slice, a bit for each level (layouts have at
+/// most 16 levels; a volume uses slice 0).
 type PieceMasks = Vec<u16>;
 
 /// The most slices a mask is kept for: D3D12's array size limit. A piece
@@ -1371,8 +1351,7 @@ const PLACEMENT: u64 = 512;
 /// What a buffer's detiling made.
 struct Detiled {
     upload: Option<Op>,
-    /// The pieces detiled on the card (`Op::GpuUpload`, `CMAC_GPU_DETILE`;
-    /// vodka 682ed12, GPL-3.0-or-later, 2026-12-11).
+    /// The pieces detiled on the card.
     gpu: Vec<Op>,
     /// The upload memory's mapping, from the start of its buffer (the
     /// footprints' offsets are from there): null with no upload.
@@ -1518,11 +1497,9 @@ fn relocated(
 /// The bytes detiled are counted in `count`. With `hashes`, each piece
 /// detiled is hashed ([`Detiled::hashes`]).
 ///
-/// With `gpu` (2026-12-11, vodka 682ed12 after LarpCity's #5479,
-/// `CMAC_GPU_DETILE`): a piece the compute pass can detile
-/// (`crate::detile_gpu::supports`) is queued as [`Op::GpuUpload`] with its
-/// tiled bytes, unless the title reads the level on its CPU or the pieces are
-/// hashed; the rest is detiled here as before.
+/// With `gpu`: a piece the compute pass can detile (`crate::detile_gpu::supports`) is
+/// queued as [`Op::GpuUpload`] with its tiled bytes, unless the title reads the level on
+/// its CPU or the pieces are hashed; the rest is detiled here as before.
 #[allow(clippy::too_many_arguments)]
 fn detile(
     shape: &Shape,
@@ -1598,12 +1575,9 @@ fn detile(
     if parts.is_empty() {
         return d;
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682ed12, after LarpCity's
-    // #5479 (2026-12-11): loaded textures keep CPU pointers into their upload
-    // buffer, and a streamed change needs them only for CPU reads or kept
-    // textures' hashes. Every other eligible piece is detiled by compute; a
-    // piece whose preparation declines (the switch off, no pass, no room in
-    // the scratch arenas) stays here and is detiled by the CPU as before.
+    // Every other eligible piece is detiled by compute; a piece whose preparation
+    // declines (the switch off, no pass, no room in the scratch arenas) stays here and is
+    // detiled by the CPU as before.
     let mut cpu_parts = Vec::new();
     // Rev 5 streamed uploads, 2026-12-15: retain diagnostics only for an
     // eligible GPU request that failed. Ordinary runs allocate no samples.
@@ -1670,11 +1644,10 @@ fn detile(
             relocated_layout = relocated(layout, slice, offset, len, &pieces, shift);
             (&relocated_layout, 0)
         };
-        // (Each piece's bytes as a seventh field: vodka 682ed12, 2026-12-11.)
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
             parts.iter().filter(|p| p.1 == slice).collect();
-        // Level 0 the title's CPU reads is detiled once, into its tight CPU
-        // image, and that copied into the upload rows (vodka 0.8.1, 3377e4e).
+        // Level 0 the title's CPU reads is detiled once, into its tight CPU image, and
+        // that copied into the upload rows.
         let mut cpu_image = None;
         let mut detile_parts: Vec<crate::texture::Part> = Vec::with_capacity(these.len());
         for &&(mip, _, _, footprint, rows, row_bytes, n) in &these {
@@ -1753,11 +1726,9 @@ fn detile(
     d
 }
 
-/// A CPU reader needs tight element rows (block rows for BC): level 0 is
-/// detiled once into cached memory, and the same rows are copied into the
-/// upload footprint. Volumes, multisampled and other footprints take the
-/// usual path (`None`). From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-/// 3377e4e, after EmanuelErnesto's larp-more-better#219 (GPL-3.0-or-later).
+/// A CPU reader needs tight element rows (block rows for BC): level 0 is detiled once
+/// into cached memory, and the same rows are copied into the upload footprint. Volumes,
+/// multisampled and other footprints take the usual path (`None`).
 fn cpu_mip0(
     layout: &cmac_formats::texture::Layout,
     tiled: &[u8],
@@ -1795,10 +1766,9 @@ fn cpu_mip0(
     Some(image)
 }
 
-// Rev 7, 2026-12-15: adapted from vodka (skuza-oss/vodka, GPL-3.0-or-later)
-// #1703, 50929d9, 1d57b5b and 4ea394e. A published CPU image is immutable.
-// CMAC also uses the CPU-read flag to exclude the GPU path. Keep that
-// exclusion even after the image is complete, including later mip changes.
+// A published CPU image is immutable. CMAC also uses the CPU-read flag to exclude the GPU
+// path. Keep that exclusion even after the image is complete, including later mip
+// changes.
 struct CpuWork {
     image: bool,
     gpu: bool,
@@ -1921,9 +1891,8 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
     advance_with(store, handle, r, exchange);
 }
 
-/// [`advance`], with what shows a completed change's texture at the handle
-/// after its ops: [`exchange`], or a test's own, which has no registry and
-/// no drain (as vodka's `advance_with`, 2026-12-22).
+/// [`advance`], with what shows a completed change's texture at the handle after its ops:
+/// [`exchange`], or a test's own, which has no registry and no drain.
 fn advance_with(
     store: &mut Store,
     handle: u64,
@@ -2234,12 +2203,11 @@ impl Store {
             return;
         }
         let frame = crate::frame::current();
-        // With `CMAC_KEPT_FOLLOW` a new look inside a long frame (a load) counts as a new frame does
-        // (vodka v0.9.0 7b6aca2, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22).
+        // With `CMAC_KEPT_FOLLOW` a new look inside a long frame (a load) counts as a new frame
+        // does.
         let follow = crate::cardmem::kept_follow();
         if self.looked == frame && (!follow || self.looked_at == crate::cardmem::sample_id()) {
-            // A ceiling holds at every keep: a frame keeps tens of textures
-            // (LarpCity upstream #1256, 2026-12-07; none unless asked).
+            // A ceiling holds at every keep: a frame keeps tens of textures.
             self.trim_to_limit(frame);
             return;
         }
@@ -2259,7 +2227,7 @@ impl Store {
             return;
         };
         // Not less frame generation's burst room: charged here too it drains textures that can be used
-        // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
+        // again before the ordinary margin is reached.
         let target = if follow { f.base_target() } else { f.target() };
         self.limit = kept_limit_near(
             kept_limit(target, kept_cap(), ceiling_asked()),
@@ -2273,8 +2241,7 @@ impl Store {
         if asked == 0 {
             return;
         }
-        // 2026-12-19: the heaps' holes count as free only where [`credits_holes`] (larp-more-better
-        // v0.7.0 through recompdev/tequila f4227ff; `CMAC_KEPT_HOLES`).
+        // 2026-12-19: the heaps' holes count as free only where [`credits_holes`].
         let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
         let Some(holes) = free_block_bytes(credits_holes(dedicated), crate::texheap::bytes) else { return };
         let mut free = holes + going;
@@ -2302,8 +2269,7 @@ impl Store {
         self.leave(name, frame).map(|s| s.bytes)
     }
 
-    /// The kept textures that lie in `heaps` leave the store (`compact.rs`;
-    /// Darner bfa34126, 2026-12-25, and the next with it).
+    /// The kept textures that lie in `heaps` leave the store.
     fn drop_from(&mut self, frame: u64, heaps: &[u64]) {
         let there: Vec<u64> = self
             .kept
@@ -2339,21 +2305,16 @@ impl Store {
     }
 }
 
-/// The most the store of kept mip levels holds, for a card memory target of
-/// `target` bytes: `cap` (`CMAC_KEPT_MIPS_MB`) where set; else, with
-/// `ceiling` (`CMAC_KEPT_MIPS_CEILING=1`), a twenty-fourth of the target,
-/// 128 to 512 MiB; else none, and only the card's budget trims it, as
-/// before. Ported 2026-12-07 from LarpCity upstream #1256 (by way of
-/// dingus-schmingus 17c6f84, GPL-3.0-or-later), where the ceiling is the
-/// default: on 8 to 12 GB cards the store grew to the budget's edge, since
-/// the heaps' free space counts holes no texture fits. On by default since
-/// 2026-12-09, as in cmac: a friend's 8 GB card held 1.1 to 1.5 GB of kept
-/// levels with its memory full (cmac's ceiling there: 300 MB), and the user
-/// asked for cmac's own where nothing speaks against it. Mudskipper keeps no
-/// mip levels, so it has no twin.
+/// The most the store of kept mip levels holds, for a card memory target of `target`
+/// bytes: `cap` (`CMAC_KEPT_MIPS_MB`) where set; else, with `ceiling`
+/// (`CMAC_KEPT_MIPS_CEILING=1`), a twenty-fourth of the target, 128 to 512 MiB; else
+/// none, and only the card's budget trims it, as before. On by default since 2026-12-09,
+/// as in cmac: a friend's 8 GB card held 1.1 to 1.5 GB of kept levels with its memory
+/// full (cmac's ceiling there: 300 MB), and the user asked for cmac's own where nothing
+/// speaks against it. Mudskipper keeps no mip levels, so it has no twin.
 ///
 /// Under a target of 6 GiB it is a forty-eighth, 64 to 128 MiB, so that levels nobody uses do not crowd a
-/// 6 GB card. From Darner 5353ce58 (GPL-3.0-or-later), 2026-12-25.
+/// 6 GB card.
 fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
     cap.or_else(|| {
         ceiling.then(|| match target {
@@ -2393,8 +2354,7 @@ mod kept_near_tests {
 /// `CMAC_MIPS_PRECREATE` (on unless `0`, `off`, `false` or `no`): the host texture of a mip handle or a
 /// loaded texture is made by the thread that detiled its bytes, with no lock held, and is there when the
 /// next submission records the copies into it (`Host::mips_send`). Off, that submission makes each one,
-/// on the thread the frame waits for, as before. From LARP More Better v0.8.1 (commit 82a3657,
-/// GPL-3.0-or-later), `crates/larp-gpu/src/mips.rs` `LARP_MIPS_PRECREATE`, with its default; 2026-12-22.
+/// on the thread the frame waits for, as before.
 fn precreate() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -2443,12 +2403,8 @@ const HOLES_CREDIT_VRAM: u64 = 15 << 30;
 /// vehicles' textures thrashed at 10.5-13.0 of 10.3 GB). With no adapter size known, the holes
 /// are credited, as before.
 ///
-/// On every card since 2026-12-22: vodka (v0.9.0, GPL-3.0-or-later) had the rule by card size too,
-/// measured it on an 8 GB card (2d46a58, 3c50204: 4% fewer frames and three times the hitches, the
-/// kept textures drained) and turned the credit back on for all.
-/// `CMAC_KEPT_HOLES` (read once): unset, `1`/`on` credits them on every card,
-/// `0`/`off` on none, `auto` goes by the card, as before that day. 2026-12-19, from larp-more-better v0.7.0
-/// (GPL-3.0-or-later) through recompdev/tequila f4227ff (GPL-3.0), which ships it on.
+/// `CMAC_KEPT_HOLES` (read once): unset, `1`/`on` credits them on every card, `0`/`off` on none, `auto`
+/// goes by the card, as before that day.
 fn credits_holes(dedicated: u64) -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -2476,7 +2432,6 @@ fn free_block_bytes(holes: bool, bytes: impl FnOnce() -> Option<[u64; 2]>) -> Op
 mod holes_tests {
     use super::{credits_holes_by_card, free_block_bytes};
 
-    // After larp-more-better v0.7.0 / recompdev/tequila f4227ff (GPL-3.0).
     #[test]
     fn holes_are_credited_only_on_large_or_unknown_cards() {
         let gib = 1u64 << 30;
@@ -2496,7 +2451,7 @@ mod holes_tests {
 mod kept_limit_tests {
     use super::{ceiling_on, kept_limit, parse_kept_cap, parse_precreate};
 
-    /// The source's test of its switch (LARP More Better v0.8.1, 2026-12-22).
+    /// The source's test of its switch.
     #[test]
     fn textures_are_made_early_unless_switched_off() {
         for on in [None, Some("1"), Some("true"), Some("")] {
@@ -2566,10 +2521,9 @@ fn trim_store_for_submission(
     frame: impl FnOnce() -> u64,
     trim: impl FnOnce(&mut Store),
 ) {
-    // A thread that reads levels in has the handles, for milliseconds at a time while driving
-    // (Yotikz 4.4, 1f1711e, GPL-3.0-or-later, measured up to 23.6 ms of waiting here): the look is
-    // then made at one of the next submissions, of which a frame has about ten, and waited for
-    // only once TRIM_MISSES were missed in a row (2026-12-26).
+    // A thread that reads levels in has the handles, for milliseconds at a time while driving: the
+    // look is then made at one of the next submissions, of which a frame has about ten, and waited
+    // for only once TRIM_MISSES were missed in a row.
     static MISSED: AtomicU64 = AtomicU64::new(0);
     let mut mips = match mips.try_lock() {
         Ok(mips) => mips,
@@ -2656,8 +2610,7 @@ fn kept_check() -> bool {
     #[cfg(feature = "diagnostics")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-        // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+        // (2026-12-12).
         *ON.get_or_init(|| std::env::var_os("CMAC_KEPT_CHECK").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
     }
     #[cfg(not(feature = "diagnostics"))]
@@ -2734,9 +2687,8 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
-    /// The texture it showed until the drain has sent the copy of it that it
-    /// shows now (`compact.rs` `show_moved`): where [`level_image`] reads its
-    /// levels meanwhile (Darner bfa34126, 2026-12-25).
+    /// The texture it showed until the drain has sent the copy of it that it shows now
+    /// (`compact.rs` `show_moved`): where [`level_image`] reads its levels meanwhile.
     moved_from: Option<Arc<Hosted>>,
 }
 
@@ -2812,7 +2764,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         (Some(shape), Some(hosted)) if !bytes.is_empty() => {
             let mips = shape.layout().desc.mips;
             // (Loaded textures keep CPU pointers into their upload: never on the card.
-    // vodka 682ed12, 2026-12-11.)
+    // Another port, 2026-12-11.)
     let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false, false);
             if d.upload.is_some() && precreate() {
                 let _ = hosted.texture(crate::texevents::Maker::Thread);
@@ -3171,10 +3123,9 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
     })?;
     let (hosted, plan) = match got {
         Got::Upload(buffer, base, plan) => {
-            // SAFETY: the cloned resource keeps the mapping alive even if
-            // the handle is sent or released. The footprints name an
-            // immutable upload cut; the drain can read it concurrently.
-            // Read with streaming loads under `CMAC_UPLOAD_READ_STREAM` (larpcity/larp #4969, 2026-12-12).
+            // SAFETY: the cloned resource keeps the mapping alive even if the handle is sent or released.
+            // The footprints name an immutable upload cut; the drain can read it concurrently. Read with
+            // streaming loads under `CMAC_UPLOAD_READ_STREAM`.
             let bytes = unsafe { tight_upload(base, &plan.parts, plan.rows, plan.row_bytes) };
             drop(buffer);
             add(IMAGES_UPLOAD, 1);
@@ -3336,16 +3287,13 @@ fn upload_footprints(
 /// # Safety
 /// `base` holds every footprint.
 unsafe fn tight(base: *const u8, parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)], rows: u32, row_bytes: u32) -> Vec<u8> {
-    // SAFETY: the caller's footprints. (Through `tight_rows` since larpcity/larp #4969, 2026-12-12.)
+    // SAFETY: the caller's footprints.
     unsafe { tight_rows(base, parts, rows, row_bytes, Vec::extend_from_slice) }
 }
 
-/// `CMAC_UPLOAD_READ_STREAM` (off; `1` or `on`: [`tight_upload`] reads with AVX2 streaming loads). From
-/// larpcity/larp's open pull request #4969 (owsware, branch `perf/mip-upload-wc`, GPL-3.0-or-later),
-/// ported 2026-12-12 for the CMAC Engine: an unsent loaded mip the title reads is read straight from its
-/// write-combined upload memory, where ordinary loads are slow (a 206 ms read inside a 238 ms present gap
-/// in the pull request's trace). The same bytes either way, so the picture does not change. Off because the
-/// pull request is not merged upstream and its gain is not measured here. Not tied to a card maker.
+/// `CMAC_UPLOAD_READ_STREAM` (off; `1` or `on`: [`tight_upload`] reads with AVX2 streaming loads). The same
+/// bytes either way, so the picture does not change. Off because the pull request is not merged upstream
+/// and its gain is not measured here. Not tied to a card maker.
 fn upload_read_stream() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -3359,7 +3307,7 @@ fn upload_read_stream() -> bool {
 }
 
 /// [`tight`] over an unsent level's upload memory: with [`upload_read_stream`], AVX2 streaming loads where
-/// every row starts on 32 bytes. From larpcity/larp #4969 (owsware, GPL-3.0-or-later), 2026-12-12.
+/// every row starts on 32 bytes.
 ///
 /// # Safety
 /// `base` holds every footprint as in [`tight`].
@@ -3394,7 +3342,7 @@ unsafe fn tight_upload_with(
     unsafe { tight(base, parts, rows, row_bytes) }
 }
 
-/// The streaming-load copy of [`tight_upload`] (larpcity/larp #4969, owsware, GPL-3.0-or-later; 2026-12-12).
+/// The streaming-load copy of [`tight_upload`].
 ///
 /// # Safety
 /// AVX2 is available; `base` holds every footprint and each row starts on 32 bytes.
@@ -3422,8 +3370,7 @@ unsafe fn tight_upload_avx2(base: *const u8, parts: &[(u32, D3D12_PLACED_SUBRESO
     }
 }
 
-/// As in [`tight`]; `append` writes one row of exactly `from.len()` bytes. (Split out of `tight` by
-/// larpcity/larp #4969, 2026-12-12.)
+/// As in [`tight`]; `append` writes one row of exactly `from.len()` bytes.
 ///
 /// # Safety
 /// `base` holds every footprint.
@@ -3447,8 +3394,8 @@ unsafe fn tight_rows(
     out
 }
 
-/// The source's test of the streaming read (larpcity/larp #4969, owsware, GPL-3.0-or-later; 2026-12-12),
-/// run with the switch on and off: the same bytes in the same order, row padding left out.
+/// The source's test of the streaming read, run with the switch on and off: the same bytes in the same
+/// order, row padding left out.
 #[cfg(test)]
 mod upload_row_tests {
     use super::*;

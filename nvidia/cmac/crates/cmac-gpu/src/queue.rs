@@ -43,10 +43,9 @@ struct Queue {
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
     held: std::sync::Mutex<Vec<Held>>,
-    /// Held by one of the title's calls on this queue from its first effect to
-    /// its last ([`guest_order`]): a submission that sent its first lists
-    /// early keeps every later call behind the rest of it. Taken before
-    /// `held`, never while `held` is (vodka v0.9.0, 2026-12-22).
+    /// Held by one of the title's calls on this queue from its first effect to its last
+    /// ([`guest_order`]): a submission that sent its first lists early keeps every later
+    /// call behind the rest of it. Taken before `held`, never while `held` is.
     order: std::sync::Mutex<()>,
     /// Unique ID of this title queue so shared host queues can unwind and
     /// re-open scopes safely across interleaved `BeginEvent` / `EndEvent`
@@ -118,7 +117,6 @@ enum Held<T = crate::list::Detached> {
     Pix(PixOp),
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06 (2026-12-12, round 8).
 /// Serializes tests that share the global `WAITING` / `RELEASING` queue state.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -293,11 +291,6 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// ([`EarlyGroup`]). Not in builds with diagnostics, whose captures and pass
 /// lines look at every list of a call before it is sent, and not with
 /// `CMAC_SUBMIT_AHEAD`, which has a line of its own.
-///
-/// This, [`guest_order`], [`EarlyGroup`] and [`send_late`] are from vodka
-/// v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
-/// crates/larp-gpu/src/queue.rs (`pipeline_enabled`, `guest_order`,
-/// `ThinBatch`, `send_late`; 86f9bf3), ported 2026-12-22.
 fn early_group_enabled() -> bool {
     early_group_possible() && !crate::submitahead::on()
 }
@@ -308,16 +301,12 @@ fn early_group_possible() -> bool {
     !cfg!(feature = "diagnostics") && crate::list::thin_prefix_flush() && crate::host::late()
 }
 
-/// `CMAC_SUBMIT_AHEAD_TRANSLATE` (on unless `0`, with `CMAC_SUBMIT_AHEAD=1`
-/// only; vodka's `LARP_SUBMIT_AHEAD_TRANSLATE`): `cmac-submit-ahead` also waits
-/// for the lists' translation, and the title's call returns before it. `0`
-/// waits on the title's thread and hands over the finished lists.
+/// `CMAC_SUBMIT_AHEAD_TRANSLATE`: `cmac-submit-ahead` also waits for the lists'
+/// translation, and the title's call returns before it. `0` waits on the title's thread
+/// and hands over the finished lists.
 ///
-/// Not with the diagnostics' per-call records, which look at every list of ours
-/// inside the title's call. This, [`Translation`], [`Untaken`] and [`deferred`]
-/// are from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
-/// crates/larp-gpu/src/queue.rs (f20dbcb, 08a579b), ported 2026-12-22.
-/// Not with `CMAC_THIN_SCHEDULER=cmac`: test build 2 had no such thing.
+/// Not with the diagnostics' per-call records, which look at every list of ours inside
+/// the title's call. Not with `CMAC_THIN_SCHEDULER=cmac`: test build 2 had no such thing.
 fn ahead_translates() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     !cfg!(feature = "diagnostics")
@@ -451,12 +440,10 @@ impl EarlyGroup<'_> {
 
 /// Sends `lists` to the card and does not wait for them.
 ///
-/// A large submission is sent in groups as each is prepared
-/// (`CMAC_SEND_AS_PREPARED`, `crate::host::sendprep`), with the queue's held
-/// line locked meanwhile: a signal or wait the title gives this queue on
-/// another thread goes after every group, as after one call. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, GIMZZY's send-as-prepared,
-/// ported 2026-12-10.
+/// A large submission is sent in groups as each is prepared (`CMAC_SEND_AS_PREPARED`,
+/// `crate::host::sendprep`), with the queue's held line locked meanwhile: a signal or
+/// wait the title gives this queue on another thread goes after every group, as after one
+/// call.
 fn send_late(host: &crate::host::Host, lists: &[This], kind: u32, held: std::sync::MutexGuard<'_, Vec<Held>>) {
     let to = crate::queues::for_kind(kind);
     let sent = crate::host::sendprep::execute(host, lists, to);
@@ -482,11 +469,9 @@ fn submit_cut(this: This, lists: &[This], sent: usize, placed: Option<crate::lis
     let Some(host) = crate::host::host() else {
         return;
     };
-    // `CMAC_SUBMIT_AHEAD` (off unless set): the host lists are detached here,
-    // on the title's thread, and sent on `cmac-submit-ahead` in the order of
-    // the title's calls ([`Ahead`]). From vodka (skuza-oss/vodka,
-    // GPL-3.0-or-later) c0014e1, v0.6.0 wave 5, after LarpCity's pull request
-    // #5706; the F2 pictures' note is this tree's (2026-12-11).
+    // `CMAC_SUBMIT_AHEAD` (off unless set): the host lists are detached here, on the
+    // title's thread, and sent on `cmac-submit-ahead` in the order of the title's calls
+    // ([`Ahead`]).
     if crate::submitahead::on() {
         let began = std::time::Instant::now();
         let ahead = Ahead::take(this, lists);
@@ -501,14 +486,11 @@ fn submit_cut(this: This, lists: &[This], sent: usize, placed: Option<crate::lis
     drop(placed);
 }
 
-/// [`submit_cut`] on the thread that sends: the title's, or `cmac-submit-ahead`
-/// in the order of the title's calls (vodka v0.9.0, 2026-12-22).
+/// [`submit_cut`] on the thread that sends: the title's, or `cmac-submit-ahead` in the
+/// order of the title's calls.
 fn submit_now(this: This, host: &crate::host::Host, lists: &[This], sent: usize) {
-    // (Held until the lists that run at once are sent: below; vodka
-    // 64253c8, 2026-12-10.)
-    // With a group sent early the order of the calls is this one's already,
-    // and that group is gone: the rest starts at the wait it was sent up to
-    // (2026-12-22).
+    // With a group sent early the order of the calls is this one's already, and that
+    // group is gone: the rest starts at the wait it was sent up to (2026-12-22).
     let held = (sent == 0).then(|| lock(&queue(this).held));
     let first = match &held {
         None => sent,
@@ -584,11 +566,8 @@ fn submit_now(this: This, host: &crate::host::Host, lists: &[This], sent: usize)
     release_held(Releaser::Queue);
 }
 
-/// `CMAC_SUBMIT_AHEAD` (`crate::submitahead`): a title submission detached on
-/// the title's thread and sent on `cmac-submit-ahead`. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) c0014e1, v0.6.0 wave 5, which ported
-/// LarpCity's pull request #5706; ported 2026-12-11 to this tree's held line
-/// (a `Vec`, no length mirror). Sends as [`submit_cut`]'s late path does,
+/// `CMAC_SUBMIT_AHEAD` (`crate::submitahead`): a title submission detached on the title's
+/// thread and sent on `cmac-submit-ahead`. Sends as [`submit_cut`]'s late path does,
 /// without send-as-prepared (the title's lists are detached by then).
 ///
 /// 2026-12-22: or one whose lists are still translated ([`ahead_translates`]).
@@ -684,7 +663,6 @@ impl Ahead {
                 waiting.push(this as usize);
             }
         }
-        // (LarpCity #6286 c9d026b06: `release_held` lost its `all`, 2026-12-12, round 8.)
         release_held(Releaser::Queue);
     }
 }
@@ -703,22 +681,16 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
-/// The `presenting` value that forces every queue past its unmet waits at a
-/// present, as before LarpCity #6286 (`CMAC_PRESENT_RELEASE_SCOPED=0`); no
-/// queue lives at this address (2026-12-12, round 8).
 const EVERY_QUEUE: usize = usize::MAX;
 
-/// `CMAC_PRESENT_RELEASE_SCOPED` (on unless `0` or `off`): a present passes
-/// the unmet waits of the presenting queue alone. From LarpCity
-/// (larpcity/larp, GPL-3.0) #6286 c9d026b06, on there as here; off forces
-/// every queue at a present as before (2026-12-12, round 8).
+/// `CMAC_PRESENT_RELEASE_SCOPED` (on unless `0` or `off`): a present passes the unmet
+/// waits of the presenting queue alone.
 pub(crate) fn present_release_scoped() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_PRESENT_RELEASE_SCOPED", "a present forces only its own queue's waits")
 }
 
-/// `CMAC_QUEUE_COALESCE` (on unless `0`; vodka's `LARP_QUEUE_COALESCE`, off there):
-/// [`coalesce_runs`] in the drain.
+/// `CMAC_QUEUE_COALESCE`: [`coalesce_runs`] in the drain.
 fn coalesce_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -739,10 +711,6 @@ fn coalesce_enabled() -> bool {
 /// joined when it needs the other host queue further than this one does, or when
 /// its preparation on the CPU would read what the lists before it write
 /// (`blocked`, `crate::host::coalesce_blocked`).
-///
-/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
-/// crates/larp-gpu/src/queue.rs (6319af1, 773405c, after QuantumOracle's
-/// #4089), ported 2026-12-22 to this tree's `Vec`.
 fn coalesce_runs<T>(
     held: &mut Vec<Held<T>>,
     lists: &mut Vec<T>,
@@ -793,15 +761,12 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
     let mut at_value;
     loop {
         at_value = false;
-        // 2026-12-20. Inline for the usual few queues (vodka 0.8.1,
-        // skuza-oss/vodka, GPL-3.0-or-later, d0456a4).
+        // 2026-12-20. Inline for the usual few queues.
         let queues = smallvec::SmallVec::<[usize; 4]>::from_slice(&lock(&WAITING));
         let mut moved = false;
         for q in queues {
-            // From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06 (ExzoTikStyle, after #6031): only the
-            // presenting queue passes its unmet waits at a present; other queues keep theirs, so a consumer
-            // is not run before its producer publishes. `EVERY_QUEUE` (`CMAC_PRESENT_RELEASE_SCOPED=0`)
-            // forces every queue as before (2026-12-12, round 8).
+            // `EVERY_QUEUE` (`CMAC_PRESENT_RELEASE_SCOPED=0`) forces every queue as before (2026-12-12,
+            // round 8).
             let force = presenting.is_some_and(|p| p == q || p == EVERY_QUEUE);
             // SAFETY: a live queue: one is freed and taken off the list
             // only with `RELEASING` held, which this pass holds
@@ -1067,8 +1032,6 @@ fn present_waited(long: std::time::Duration, met: bool) {
 /// two passes together so late mode submits ready producers first.
 /// Since 2026-12-26 the presenting queue gets [`present_wait`] to pass them
 /// as it should first, looked at again every 50 microseconds with no lock held.
-// From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06 (ExzoTikStyle, vanya890, TankTopGorilla, mihalij): a
-// present forces the held work of its own queue alone (2026-12-12, round 8).
 fn release_held_at_present_inner(
     presenting: This,
     late: bool,
@@ -1104,7 +1067,6 @@ fn release_held_at_present_inner(
             }
         }
     }
-    // (`CMAC_PRESENT_RELEASE_SCOPED`, LarpCity #6286 c9d026b06, 2026-12-12, round 8.)
     drain_held(Some(if present_release_scoped() { presenting as usize } else { EVERY_QUEUE }));
     drop(guard);
     if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
@@ -1281,9 +1243,8 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     let mut held_releasing = false;
     let count = object::release_boxed_held::<Queue, _>(this, || {
-        // `CMAC_SUBMIT_AHEAD`: what was queued for this queue runs before it
-        // is freed, and before `RELEASING` is taken (the worker's run takes
-        // it). From vodka c0014e1 (GPL-3.0-or-later), 2026-12-11.
+        // `CMAC_SUBMIT_AHEAD`: what was queued for this queue runs before it is freed,
+        // and before `RELEASING` is taken (the worker's run takes it).
         crate::submitahead::drain(crate::submitahead::Drain::Release);
         let one = releasing(Releaser::Queue);
         held_releasing = true;
@@ -1309,15 +1270,13 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
-        // Lists whose calls are written down: the lists of ours made from
-        // them, each translated to its end before anything below looks at it
-        // (`CMAC_DEFER_LISTS`; larpcity/larp #3863, vodka a6ec222 and, for the
-        // whole batch taken at once, 9ac7af7; 2026-12-10). What follows
-        // (the cut at waits, send-as-prepared, the fold of sends, frame
-        // generation's and the F2 pictures' notes) sees only lists of ours.
-        // 2026-12-22: the lists before the first memory wait are sent while
-        // the rest is still translated ([`EarlyGroup`]). With
-        // `CMAC_SUBMIT_AHEAD=1` the translation itself is another thread's to wait for.
+        // Lists whose calls are written down: the lists of ours made from them, each
+        // translated to its end before anything below looks at it. What follows (the cut
+        // at waits, send-as-prepared, the fold of sends, frame generation's and the F2
+        // pictures' notes) sees only lists of ours. 2026-12-22: the lists before the
+        // first memory wait are sent while the rest is still translated ([`EarlyGroup`]).
+        // With `CMAC_SUBMIT_AHEAD=1` the translation itself is another thread's to wait
+        // for.
         if !this.is_null() && ahead_translates() && crate::list::thin_on() && deferred(this, lists) {
             return;
         }
@@ -1361,8 +1320,8 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         if let Some(placed) = placed {
             placed.release_closed();
         }
-        // `CMAC_SUBMIT_AHEAD`: a submission with no queue runs after what was
-        // queued before it. From vodka c0014e1 (GPL-3.0-or-later), 2026-12-11.
+        // `CMAC_SUBMIT_AHEAD`: a submission with no queue runs after what was queued
+        // before it.
         crate::submitahead::drain(crate::submitahead::Drain::Other);
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
@@ -1549,9 +1508,8 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     crate::framewaits::signalled(fence as usize, value);
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
-    // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
-    // `cmac-submit-ahead`, the signal goes behind them there. From vodka
-    // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
+    // `CMAC_SUBMIT_AHEAD`: with submissions still queued for `cmac-submit-ahead`, the
+    // signal goes behind them there.
     if !this.is_null() && crate::submitahead::busy() {
         let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
         crate::submitahead::push_call(move || {
@@ -1562,8 +1520,7 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     signal_now(this, fence, value)
 }
 
-/// [`signal`]'s work, on the title's thread or on `cmac-submit-ahead` (vodka
-/// c0014e1, 2026-12-11).
+/// [`signal`]'s work, on the title's thread or on `cmac-submit-ahead`.
 fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
     // A queue that waits signals after what it holds.
     if hold(this, || Held::Signal(crate::fence::FenceRef::retain(fence), value)) {
@@ -1592,9 +1549,8 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
-    // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
-    // `cmac-submit-ahead`, the wait goes behind them there. From vodka
-    // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
+    // `CMAC_SUBMIT_AHEAD`: with submissions still queued for `cmac-submit-ahead`, the
+    // wait goes behind them there.
     if !this.is_null() && crate::submitahead::busy() {
         let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
         crate::submitahead::push_call(move || wait_now(queue as This, fence.as_this(), value));
@@ -1604,8 +1560,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     S_OK
 }
 
-/// [`wait`]'s work, on the title's thread or on `cmac-submit-ahead` (vodka
-/// c0014e1, 2026-12-11).
+/// [`wait`]'s work, on the title's thread or on `cmac-submit-ahead`.
 fn wait_now(this: This, fence: This, value: u64) {
     if !this.is_null() {
         let now = crate::fence::value(fence);
@@ -1762,7 +1717,6 @@ pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
 
-// From larp-more-better v0.8.1 (82a3657, GPL-3.0-or-later), for the tests of Beer RR (`crate::rrraw`); 2026-12-22.
 #[cfg(test)]
 pub(crate) fn record_present_for_test() {
     FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -1807,8 +1761,7 @@ extern "system" fn present(
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     // (Behind the rest of a submission whose first lists were sent early.)
     let order = guest_order(this);
-    // `CMAC_SUBMIT_AHEAD`: every queued submission is sent before the present
-    // (vodka c0014e1, GPL-3.0-or-later, after LarpCity's #5706; 2026-12-11).
+    // `CMAC_SUBMIT_AHEAD`: every queued submission is sent before the present.
     crate::submitahead::drain(crate::submitahead::Drain::Present);
     #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
@@ -1967,9 +1920,7 @@ fn blinks(frame: u64, resource: This, shown: Option<bool>) {
 /// warning on every exit. The submissions sent to the card are settled so
 /// the queue is idle, as a suspended one is; arguments are not read.
 extern "system" fn suspend(_: This) -> HRESULT {
-    // `CMAC_SUBMIT_AHEAD`: what is queued is sent before it is settled, as
-    // LarpCity's #5706 drains at a suspend (vodka c0014e1 says its tree has no
-    // suspend; this one does). 2026-12-11.
+    // 2026-12-11.
     crate::submitahead::drain(crate::submitahead::Drain::Other);
     crate::host::settle_for_suspend();
     S_OK
@@ -2380,10 +2331,9 @@ mod tests {
         drop(q);
     }
 
-    /// A call the title makes on the queue from another thread, while a
-    /// submission has sent its first lists and not queued the rest, goes behind
-    /// the rest: a signal, a wait and a marker. The first from vodka v0.9.0's
-    /// `prefix_order_blocks_a_racing_signal_until_the_tail_is_queued`.
+    /// A call the title makes on the queue from another thread, while a submission has
+    /// sent its first lists and not queued the rest, goes behind the rest: a signal, a
+    /// wait and a marker.
     #[test]
     fn later_calls_go_behind_the_rest_of_a_submission_sent_in_two_steps() {
         let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2445,10 +2395,8 @@ mod tests {
         assert_eq!(release_fence(fence), 0);
     }
 
-    /// Joined submissions keep the order of the queue's line, and every fence
-    /// wait and signal stands between them. From vodka v0.9.0's
-    /// `coalesce_preserves_run_order_and_every_fence_boundary` (2026-12-22),
-    /// with a marker of the title's as one more boundary.
+    /// Joined submissions keep the order of the queue's line, and every fence wait and
+    /// signal stands between them.
     #[test]
     fn coalesced_submissions_keep_their_order_and_every_boundary() {
         let mut fence: This = std::ptr::null();
@@ -2516,7 +2464,6 @@ mod tests {
         assert_eq!(release(fence), 0);
     }
 
-    /// From vodka v0.9.0's `coalesce_keeps_wait_and_run_when_an_earlier_write_overlaps`.
     #[test]
     fn coalesced_submissions_stop_where_one_reads_what_an_earlier_one_writes() {
         for overlap in [true, false] {
@@ -2543,8 +2490,6 @@ mod tests {
         }
     }
 
-    /// From vodka v0.9.0's
-    /// `coalesce_bounds_batches_and_rejects_new_dependencies_and_device_loss`.
     #[test]
     fn coalesced_submissions_are_bounded_and_take_no_new_dependency() {
         for queue in 0..2 {
@@ -2580,9 +2525,9 @@ mod tests {
     /// longer either: with no `cmac-submit-ahead` they run on the test's own.
     const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
-    /// The title's call is over while its lists are translated, and a signal made
-    /// after it stays behind it in the line: the fence, by which the title frees
-    /// what the lists read, must not move first. From vodka v0.9.0.
+    /// The title's call is over while its lists are translated, and a signal made after
+    /// it stays behind it in the line: the fence, by which the title frees what the lists
+    /// read, must not move first.
     #[test]
     fn ahead_signal_waits_for_the_translation_of_the_submission_before_it() {
         struct Slow {
@@ -2626,9 +2571,9 @@ mod tests {
         release_fence(fence);
     }
 
-    /// A list written down is submitted, then again beside one recorded directly,
-    /// which keeps the second submission on the title's thread. The list belongs
-    /// to the first, still being translated. From vodka v0.9.0.
+    /// A list written down is submitted, then again beside one recorded directly, which
+    /// keeps the second submission on the title's thread. The list belongs to the first,
+    /// still being translated.
     #[test]
     fn ahead_mixed_submission_leaves_an_earlier_one_its_lists() {
         use std::sync::{Arc, Mutex, mpsc};
@@ -2850,7 +2795,6 @@ mod tests {
         assert_eq!(release_com(gate), 0);
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06: the scoped present pass (2026-12-12, round 8).
     #[test]
     fn present_x_value_wait_override_is_scoped_to_presenting_queue() {
         let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

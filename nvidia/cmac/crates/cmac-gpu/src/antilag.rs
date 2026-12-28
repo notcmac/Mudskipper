@@ -3,12 +3,8 @@
 //! `AmdExtD3DCreateInterface`) to pace each frame's game tick right before
 //! the title reads input.
 //!
-//! Ported from `eikkapine/jaxe` snapshot `amd` `09023980`, via RedHex
-//! `9ef8e0d3`; taken in here from upstream LarpCity's AMD release branch
-//! (`release/amd-v1.3.1`, `crates/cmac-gpu/src/antilag.rs`) on 2026-12-10,
-//! for cmac on an AMD card (the Mudskipper launcher's Engine choice). It
-//! needs no `is_amd()` gate: it does nothing until asked, and on a card of
-//! another make the driver's extension is not there (said once, as below).
+//! It needs no `is_amd()` gate: it does nothing until asked, and on a card of another
+//! make the driver's extension is not there (said once, as below).
 //!
 //! The SDK asks for its `Update` immediately before the application reads
 //! the frame's input, which for this title is the start of a game tick on
@@ -184,7 +180,7 @@ fn fg_enabled() -> bool {
     (crate::dlssfg::generated_each() != 0 && !gdfg_keeps_on())
         || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
         // Intel's XeSS frame generation swap chain presents and paces with its own latency
-        // library (`crate::xefg`; from larp-amd e1a7de8, 2026-12-10).
+        // library.
         || crate::xefg::presents()
 }
 

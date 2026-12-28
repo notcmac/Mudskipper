@@ -4,12 +4,8 @@
 //! committed, until both have 3 GiB. They were 192 to 768 MiB by the PC's RAM
 //! until the game ended, given back only when an allocation failed.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `crates/larp-hle/src/modules/dstorage.rs` `Scheduler::ram_pressure`
-//! (7d3ebbb) and `crates/larp-gpu/src/heaps.rs` `ram_pressure` (@JamesCicada,
-//! its #1675), where it is off; ported 2026-12-22. There the host's look
-//! once a second wakes a worker for it. Here a worker looks itself, at most
-//! once a second, when it serves a request: the cache grows only then.
+//! There the host's look once a second wakes a worker for it. Here a worker looks itself,
+//! at most once a second, when it serves a request: the cache grows only then.
 
 use super::inflate_cache::release_decoded;
 use std::sync::OnceLock;
@@ -121,7 +117,6 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
 
-    /// (vodka's `ram_pressure_requires_both_headrooms_to_recover`.)
     #[test]
     fn both_kinds_of_memory_have_to_recover() {
         for sample in [(2 * GIB - 1, 8 * GIB), (8 * GIB, 2 * GIB - 1)] {

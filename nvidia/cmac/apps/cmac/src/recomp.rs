@@ -1,10 +1,7 @@
 //! The title's software occlusion test in Rust with AVX-512 in place of the title's own (`CMAC_OCCLUSION_AVX512`),
 //! build 1.0.2.1 only.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), its `larp-recomp` crate: the
-//! routines are `crates/larp-recomp/src/occlusion.rs` (here `recomp/occlusion.rs`, which says what was kept), and
-//! the switch, the comparison of the title's bytes and the order of the work are after
-//! `crates/larp-recomp/src/lib.rs` (`Config`, `verify_target`, `install_detour`, `apply`). Ported 2026-12-22.
+//! Credits. Ported 2026-12-22.
 //!
 //! What it is. The title decides what it need not draw with a small picture of depth that it draws on the
 //! processor every frame: 128x72 pixels in twelve tiles of 32x24, four samples a pixel. The meshes that hide

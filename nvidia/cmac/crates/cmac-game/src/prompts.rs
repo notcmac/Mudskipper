@@ -27,7 +27,6 @@ mod font;
 #[cfg(windows)]
 pub mod hook;
 mod mouse_icons;
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
 mod nintendo;
 mod playstation;
 

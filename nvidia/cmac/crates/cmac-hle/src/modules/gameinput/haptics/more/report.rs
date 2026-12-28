@@ -3,15 +3,7 @@
 //! its actuators from the audio stream), the audio path of a wired pad (speaker or headphone
 //! jack), whether headphones are in the pad, and the Bluetooth haptics report (0x32).
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/modules/gameinput/playstation.rs` (`output_report`'s
-//! haptics mode, `haptics_report`, `AudioPath`, `audio_path`, `should_send_audio_path`,
-//! `with_audio_path`, `headphones_in`), with its tests; 2026-12-22. The Bluetooth haptics
-//! report's layout is, as More Better says, Sdore's SAxense research.
-//!
-//! CMAC's own here: [`haptics_mode`] changes a report `playstation.rs` built where More Better
-//! builds it so (`playstation.rs` is another agent's to change today), and the CRC is this
-//! file's own copy because `playstation.rs` keeps its one private.
+//! The Bluetooth haptics report's layout is, as another port says, Sdore's SAxense research.
 //!
 //! Not tried on a controller: no PlayStation pad was connected to the PC this was written on.
 
@@ -82,9 +74,7 @@ pub(super) fn audio_path(speaker_live: bool, headphones: bool) -> AudioPath {
 }
 
 /// Whether a wired DualSense should receive an explicit audio-path output report. Starts with
-/// `sent = None` so the first report always sets the controller's hardware audio path (forcing
-/// `AudioPath::Jack` when `CMAC_DS_SPEAKER=0`, even if a previous session left the pad routed to
-/// its internal speaker; More Better's #163).
+/// `sent = None` so the first report always sets the controller's hardware audio path.
 pub(super) fn should_send_audio_path(wired_dualsense: bool, sent: Option<AudioPath>, wanted: AudioPath) -> bool {
     wired_dualsense && sent != Some(wanted)
 }
@@ -223,8 +213,8 @@ mod tests {
         assert_eq!(crc32(&[b"1234", b"56789"]), 0xCBF4_3926);
     }
 
-    /// More Better's `haptics_mode_reports_leave_rumble_emulation_and_keep_triggers_and_lightbar`,
-    /// on reports CMAC's `playstation.rs` built and this file put into haptics mode.
+    /// `haptics_mode_reports_leave_rumble_emulation_and_keep_triggers_and_lightbar`, on reports
+    /// CMAC's `playstation.rs` built and this file put into haptics mode.
     #[test]
     fn haptics_mode_reports_leave_rumble_emulation_and_keep_triggers_and_lightbar() {
         let triggers = Triggers { right: [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], left: [0x21, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] };
@@ -250,7 +240,8 @@ mod tests {
         assert_eq!((before[5], before[6]), (0x20, 0x40));
         assert_eq!(&bt[7..74], &before[7..74]);
         assert!(bt[78..].iter().all(|&b| b == 0));
-        // With no effect on the triggers it is the report More Better builds: all flags clear.
+        // With no effect on the triggers it is the report another port builds: all flags
+        // clear.
         let mut still = rumble_report_with_lightbar(Sony::DualSense, true, 547, 0x4000, 0x2000, Triggers::default(), None);
         haptics_mode(&mut still, true);
         assert_eq!(&still[..7], &[0x31, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]);

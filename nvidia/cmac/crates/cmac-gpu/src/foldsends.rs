@@ -5,10 +5,8 @@
 //! submission is prepared and go as its first lists, in the title's
 //! ExecuteCommandLists, instead of one call each.
 //!
-//! From wizardslop (wizard369op/wizardslop, CMACSLOP 0.5.0, GPL-3.0-or-later)
-//! ca05808, `crates/cmac-gpu/src/foldsends.rs` and its hooks in `host.rs` and
-//! `cardzones.rs`, ported 2026-12-10. Ours on top: a loaded mip handle is told
-//! sent ([`mips_sent`]) only once the held list with its upload is on the queue.
+//! Ours on top: a loaded mip handle is told sent ([`mips_sent`]) only once the held list
+//! with its upload is on the queue.
 //!
 //! On unless set to `0` (the old path: one call per list sent ahead).
 //! Measured there on 8 Dec in two interleaved rounds (player config, FSR on):
@@ -309,7 +307,6 @@ pub(crate) fn report() {
     );
 }
 
-/// Its tests, from wizardslop ca05808 (ported 2026-12-10).
 #[cfg(test)]
 mod tests {
     use super::*;

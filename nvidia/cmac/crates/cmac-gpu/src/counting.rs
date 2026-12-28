@@ -6,7 +6,6 @@
 //! has been drawn for [`STEADY`] seconds the counts start again from nought, without the start's
 //! own work (programs prepared, files read), and from then on they are written every ten seconds
 //! beside the engine, by turns into two files, of which one is always whole.
-//! (LARP More Better, GPL-3.0-or-later, builds its releases so.)
 
 use std::ffi::{CString, c_char, c_int};
 use std::time::Duration;

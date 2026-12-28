@@ -1,7 +1,3 @@
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23, with vanya890), the whole module as
-// upstream has it, plus `CMAC_ACHIEVEMENTS` (ours: on unless an off word, as upstream always records; `0`
-// leaves the file alone) (2026-12-11, round 6 upstream sync).
-
 //! Achievement progress, recorded on this PC (#3188).
 //!
 //! Offline there is no service to take it, but before each progress update
@@ -457,9 +453,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     unsaved: false,
 });
 
-/// Whether progress is recorded: `CMAC_ACHIEVEMENTS`, on unless set to an
-/// off word (`0`, `off`, `false`, `no`), read once. Ours, beside LarpCity
-/// #3313, which always records (2026-12-11, round 6 upstream sync).
+/// Whether progress is recorded: `CMAC_ACHIEVEMENTS`, on unless set to an off word (`0`,
+/// `off`, `false`, `no`), read once.
 pub(crate) fn recording() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {

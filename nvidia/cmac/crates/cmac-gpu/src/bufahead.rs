@@ -1,9 +1,5 @@
 //! `CMAC_BUFFER_AHEAD=0|report|1` (default `1` ON; `0`/`off` disables).
 //!
-//! Ported from LARP More Better v0.8.1 (GPL-3.0-or-later), commit 82a3657,
-//! `crates/larp-gpu/src/bufahead.rs`; 2026-12-22. Names `LARP_X` are
-//! `CMAC_X` here, the defaults are More Better's.
-//!
 //! A buffer's host copy is normally created lazily on its first draw-time
 //! fetch (`crate::shadow::find` / `found`), which can stall recording threads.
 //! The title writes the buffer view's record before drawing with it
@@ -13,7 +9,6 @@
 //! `crate::shadow::find_ahead` ahead of the draw, bounded per-frame (`CMAC_BUFFER_AHEAD_FRAME_MB`,
 //! `CMAC_BUFFER_AHEAD_FRAME_N`) and by idle budget (`CMAC_BUFFER_AHEAD_IDLE_MB`).
 //!
-//! **What differs from More Better** (this tree's fit):
 //! - Nothing is made ahead while memory is short: the card's use at or over
 //!   the layer's target (`crate::cardmem::last_figures`), or the PC's commit under
 //!   its floor (`crate::commit::pressed`). The draw then makes what it needs,
@@ -22,20 +17,15 @@
 //! - What waits unused (`CMAC_BUFFER_AHEAD_IDLE_MB`) is counted in the bytes
 //!   of the copies made, not of the views written: the cap then bounds the
 //!   memory made ahead and not yet used, to itself and one copy more.
-//! - A hard total (`CMAC_BUFFER_AHEAD_TOTAL_MB`, 256): More Better forgets a
-//!   copy made ahead once it has aged unused, so what was made and never
-//!   drawn had no bound over hours of play. Here such a copy stays counted
-//!   until a draw uses it or it is gone ([`Held`]); at the total the oldest
-//!   are given back first (windows outside buffers, as the sweep lets them
-//!   go: `crate::shadow::let_go_ahead`), and nothing is made ahead while the
-//!   count is not under the total. The worker's own asks no longer mark a
-//!   window as used (`crate::shadow` `loose`), so one that only it asks for
-//!   goes idle.
-//! - The worker is below normal priority while it waits, as More Better's,
-//!   but at normal priority while it makes one copy ([`priority`]).
-//! - More Better's counters are written and never read. Here they are said
-//!   with the session watch's minute line ([`minute`]), with the bytes of
-//!   copies made ahead that no draw used.
+//! - Here such a copy stays counted until a draw uses it or it is gone ([`Held`]); at the
+//!   total the oldest are given back first (windows outside buffers, as the sweep lets
+//!   them go: `crate::shadow::let_go_ahead`), and nothing is made ahead while the count
+//!   is not under the total. The worker's own asks no longer mark a window as used
+//!   (`crate::shadow` `loose`), so one that only it asks for goes idle.
+//! - The worker is below normal priority while it waits, but at normal priority while it
+//!   makes one copy ([`priority`]).
+//! - Counters are written and never read. Here they are said with the session watch's
+//!   minute line ([`minute`]), with the bytes of copies made ahead that no draw used.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
@@ -83,10 +73,9 @@ pub(crate) fn on() -> bool {
     mode() != 0
 }
 
-/// Whether copies are made ahead (`CMAC_BUFFER_AHEAD=1`, the default), and
-/// not only counted: with it `crate::shadow`'s `loose` makes a window's
-/// buffer with the windows' lock let go, as More Better's does, so that the
-/// worker here never holds that lock through a host call.
+/// Whether copies are made ahead (`CMAC_BUFFER_AHEAD=1`, the default), and not only
+/// counted: with it `crate::shadow`'s `loose` makes a window's buffer with the windows'
+/// lock let go, so that the worker here never holds that lock through a host call.
 #[inline]
 pub(crate) fn making() -> bool {
     mode() == 2
@@ -223,13 +212,10 @@ struct Entry<T> {
     kept: bool,
 }
 
-/// The copies made ahead that no draw has used yet, and their bytes: all of
-/// them (`bytes`, what the hard total `CMAC_BUFFER_AHEAD_TOTAL_MB` bounds) and
-/// those not yet aged (`waiting`, what `CMAC_BUFFER_AHEAD_IDLE_MB` bounds, as
-/// More Better's count). This tree's: More Better forgets a copy when it ages,
-/// so that what was made ahead and never drawn had no bound over a long
-/// session. A copy leaves the count when a draw uses it, when it is gone, or
-/// when it is given back ([`make_room`]).
+/// The copies made ahead that no draw has used yet, and their bytes: all of them
+/// (`bytes`, what the hard total `CMAC_BUFFER_AHEAD_TOTAL_MB` bounds) and those not yet
+/// aged. A copy leaves the count when a draw uses it, when it is gone, or when it is
+/// given back ([`make_room`]).
 struct Held<T> {
     by_id: BTreeMap<usize, Entry<T>>,
     /// Oldest first.
@@ -554,15 +540,13 @@ fn over_frame_caps(frame_bytes: u64, frame_count: u64, len: u64, cap_mb: u64, ca
     frame_bytes.saturating_add(len) > cap_mb << 20 || frame_count >= cap_n
 }
 
-/// The worker's priority. More Better's worker is below normal throughout,
-/// to stay below the recording threads. Here it is below normal while it
-/// waits and sorts, and normal while it makes one copy (this tree's,
-/// 2026-12-22): making a copy takes the table's write lock and a maker's
-/// turn (`crate::copyslab`), which every recording thread's ask waits for,
-/// and this tree runs the processor near 90%; a thread below normal that is
-/// put off the processor while it holds them would hold up the frame it is
-/// there to spare. The work is the same a recording thread would do at
-/// normal priority in the draw.
+/// The worker's priority. Worker is below normal throughout, to stay below the recording
+/// threads. Here it is below normal while it waits and sorts, and normal while it makes
+/// one copy (this tree's, 2026-12-22): making a copy takes the table's write lock and a
+/// maker's turn (`crate::copyslab`), which every recording thread's ask waits for, and
+/// this tree runs the processor near 90%; a thread below normal that is put off the
+/// processor while it holds them would hold up the frame it is there to spare. The work
+/// is the same a recording thread would do at normal priority in the draw.
 fn priority(making: bool) {
     // SAFETY: plain call on our own thread.
     unsafe {
@@ -659,9 +643,8 @@ fn worker() {
         let id = Arc::as_ptr(&copy) as usize;
         if made {
             // What was made, for the count of what waits unused and its cap: the copy's own
-            // bytes (this tree's; More Better counts the written view's). A view of a hundred
-            // bytes makes the copy of its whole buffer, or a window of 4 MiB. A frame's caps
-            // count the views' bytes, as More Better's.
+            // bytes. A view of a hundred bytes makes the copy of its whole buffer, or a
+            // window of 4 MiB. A frame's caps count the views' bytes.
             let bytes = copy.span().1.max(len);
             add(C::Made, 1);
             add(C::MadeBytes, bytes);
@@ -833,7 +816,7 @@ pub(crate) fn minute() -> Option<String> {
     ))
 }
 
-// More Better's file has no tests; these are this tree's.
+// File has no tests; these are this tree's.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,7 +830,7 @@ mod tests {
         assert_eq!(mode_of(Some("report")), 1);
         assert_eq!(mode_of(Some("0")), 0);
         assert_eq!(mode_of(Some("off")), 0);
-        // Anything else is off, as More Better has it.
+        // Anything else is off.
         assert_eq!(mode_of(Some("2")), 0);
     }
 

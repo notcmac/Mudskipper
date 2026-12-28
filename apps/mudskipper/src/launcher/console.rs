@@ -1,9 +1,7 @@
-//! The Console page's lines: what the game and the launcher's jobs print,
-//! kept for the page to show live (2026-12-10, the launcher rework). The
-//! page is modelled on the Console page of vodka's launcher (skuza-oss/vodka,
-//! GPL-3.0-or-later, f779d93: `launcher/src/main.ts`, and
-//! `launcher/src-tauri/src/process.rs` for how it takes the output in); the
-//! code here is ours, for a window we draw ourselves.
+//! The Console page's lines: what the game and the launcher's jobs print, kept for the
+//! page to show live (2026-12-10, the launcher rework). The page is modelled on the
+//! Console page of another port's launcher; the code here is ours, for a window we draw
+//! ourselves.
 //!
 //! Where the lines come from (`super::start`, `super::run_with_progress`,
 //! `super::one`, `super::cmac`):
@@ -33,9 +31,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::HWND;
 
-/// How many lines are kept, the newest: a long session prints tens of
-/// thousands, and all of them are in the log files (vodka's page keeps
-/// 8,000 rows of a web view; ours are drawn by hand).
+/// How many lines are kept, the newest: a long session prints tens of thousands, and all
+/// of them are in the log files.
 const KEPT: usize = 5_000;
 /// The longest line kept, in bytes: the engines' longest are about 1,000.
 const LONGEST: usize = 4_096;
@@ -518,9 +515,8 @@ pub(super) fn clear() {
 /// `copy_text`: the clipboard code this file had at first went when the kit
 /// brought its own, 2026-12-10.)
 ///
-/// Without names, folders, mail and network addresses ([`super::redact`],
-/// 2026-12-22, after vodka v0.9.0): it is copied to be shown to others. The
-/// page itself shows the lines as they came.
+/// Without names, folders, mail and network addresses: it is copied to be shown to
+/// others. The page itself shows the lines as they came.
 pub(super) fn text() -> String {
     let text = state().buffer.text();
     if text.is_empty() { text } else { super::redact::this_pc().text(&text) }

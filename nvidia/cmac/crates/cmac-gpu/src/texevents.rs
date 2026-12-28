@@ -311,7 +311,6 @@ pub(crate) fn handle_shape(key: &[u32; 14], first: u32) -> Option<Arc<Shape>> {
 /// Several textures' runs at one address as one list: sorted, joined where
 /// they meet.
 fn union(mut all: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
-    // (In the list itself: vodka v0.9.0 d0456a4, 2026-12-22.)
     all.sort_unstable();
     all.dedup_by(|next, prev| {
         if prev.0 + prev.1 < next.0 {
@@ -361,12 +360,10 @@ fn unaligned_blocks() -> bool {
 /// a mip handle's (`crate::mips`); `None`: the layout library does not know
 /// the description.
 ///
-/// From tequila (recompdev/tequila, GPL-3.0) 0f20cf2f, 2026-12-22: the table
-/// kept every description it was ever asked for, with its layout and
-/// footprints, for the run. It keeps the newest [`MAX_SHAPES`], first in
-/// first out, the refused ones among them; a hit only reads. A texture of
-/// the registry holds its shape itself, so a shape that leaves the table
-/// stays with its textures, and its description is made again when asked.
+/// It keeps the newest [`MAX_SHAPES`], first in first out, the refused ones among them; a
+/// hit only reads. A texture of the registry holds its shape itself, so a shape that
+/// leaves the table stays with its textures, and its description is made again when
+/// asked.
 static SHAPES: Mutex<ShapeCache> =
     Mutex::new(ShapeCache { entries: BTreeMap::new(), order: std::collections::VecDeque::new() });
 
@@ -497,12 +494,9 @@ pub(crate) struct Hosted {
     /// it: the shader-read state ([`SHADER_READ`]); with a copy source too
     /// for a loaded handle's texture ([`Hosted::for_loaded`]).
     rest: D3D12_RESOURCE_STATES,
-    /// The first title level from which every level's bytes were there at
-    /// its last read that went into a copy ([`NEVER_READ`], [`NONE_THERE`]):
-    /// its views start there (`CMAC_FILLED_LEVELS`, [`find`]); for
-    /// `crate::texlevels` too. (Every build, not diagnostics only, from vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #764 and
-    /// DropItLikeItsHot's DILIH_FILLED_LEVELS, 2026-12-10.)
+    /// The first title level from which every level's bytes were there at its last read
+    /// that went into a copy ([`NEVER_READ`], [`NONE_THERE`]): its views start there
+    /// (`CMAC_FILLED_LEVELS`, [`find`]); for `crate::texlevels` too.
     present: std::sync::atomic::AtomicU32,
     /// A drain left out a copy into it, because the texture the copy reads
     /// could not be made: levels its handle counts as held were never
@@ -511,8 +505,8 @@ pub(crate) struct Hosted {
     /// A slot asked for the texture: a view of it may be in a heap a list in
     /// the air reads ([`Hosted::private_upload`], 2026-12-22).
     slot_asked: AtomicBool,
-    /// The heap its texture lies in, where it may move
-    /// (`crate::texheap::heap_of`); else 0 (Darner bfa34126, 2026-12-25).
+    /// The heap its texture lies in, where it may move (`crate::texheap::heap_of`); else
+    /// 0.
     heap: AtomicU64,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -578,7 +572,6 @@ impl Hosted {
             left: AtomicBool::new(false),
             entries: Default::default(),
             rest: SHADER_READ,
-            // (Every build: `CMAC_FILLED_LEVELS`; vodka 840466e, 2026-12-10.)
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
             left_out: AtomicBool::new(false),
             slot_asked: AtomicBool::new(false),
@@ -586,8 +579,7 @@ impl Hosted {
         })
     }
 
-    /// One never made, in heap `heap`; `settled`: its copies are behind every
-    /// list (Darner bfa34126, 2026-12-25).
+    /// One never made, in heap `heap`; `settled`: its copies are behind every list.
     #[cfg(test)]
     pub(crate) fn for_heap_test(heap: u64, settled: bool) -> Arc<Hosted> {
         Arc::new(Hosted {
@@ -608,8 +600,7 @@ impl Hosted {
         })
     }
 
-    /// The heap it lies in, where its textures may move; else 0 (this and the
-    /// two below: Darner bfa34126, 2026-12-25, for `crate::mips` `compact.rs`).
+    /// The heap it lies in, where its textures may move; else 0.
     pub(crate) fn heap(&self) -> u64 {
         self.heap.load(Relaxed)
     }
@@ -691,11 +682,9 @@ impl Hosted {
         self.ready.store(true, Relaxed);
     }
 
-    /// A read of `shape`'s levels at `address` for a copy into it found
-    /// `missing` bytes of them not there: the first level from which all
-    /// were there is noted ([`complete_from`]). Returns the level noted
-    /// before. (Every build, for `CMAC_FILLED_LEVELS`: from vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10.)
+    /// A read of `shape`'s levels at `address` for a copy into it found `missing` bytes
+    /// of them not there: the first level from which all were there is noted
+    /// ([`complete_from`]). Returns the level noted before.
     fn read_for_copy(&self, address: u64, shape: &Shape, missing: u64) -> u32 {
         let present = if missing == 0 { shape.held } else { complete_from(address, shape) };
         self.present.swap(present, Relaxed)
@@ -798,10 +787,9 @@ impl Hosted {
         self.ready.load(Relaxed)
     }
 
-    /// Whether its first drain is still to come and no slot asked for it: no
-    /// list submitted so far can name it, so its upload need not wait for the
-    /// compute lists in the air (`CMAC_TEXTURE_ASYNC_UPLOAD`; from vodka
-    /// v0.9.0, 2026-12-22).
+    /// Whether its first drain is still to come and no slot asked for it: no list
+    /// submitted so far can name it, so its upload need not wait for the compute lists in
+    /// the air.
     pub(crate) fn private_upload(&self) -> bool {
         !self.ready()
             && self.sent.load(Relaxed) == 0
@@ -963,11 +951,9 @@ fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     f(g.get_or_insert_with(Registry::default))
 }
 
-/// 2026-12-20. Which title slots the registry may know, asked without its
-/// lock ([`unshown`], [`not_shown`]). Most slots made again or made null
-/// never showed a texture of the registry, and each took the lock to find
-/// that out. Adapted from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-/// be442fa, QuantumOracle's skuza-oss/vodka#4088.
+/// 2026-12-20. Which title slots the registry may know, asked without its lock
+/// ([`unshown`], [`not_shown`]). Most slots made again or made null never showed a
+/// texture of the registry, and each took the lock to find that out.
 ///
 /// Each bucket counts the entries of `by_handle` and `lingering` whose slot
 /// falls in it, and the [`Claim`]s of a [`hold`] about to take the lock. A
@@ -1101,13 +1087,6 @@ unsafe impl Send for Late {}
 // SAFETY: as above.
 unsafe impl Sync for Late {}
 
-// The order of the reads of one address, the undo of a dropped read's bytes
-// and the texture threads' queues, from here to `texture_shards`: vodka
-// (skuza-oss/vodka, v0.9.0, crates/larp-gpu/src/texevents.rs,
-// GPL-3.0-or-later) 949b759, ab92a48, 9606f07, 3245c5d and 0c08d94,
-// 2026-12-22. It takes the place of upstream #3732's undo (larpcity/larp,
-// ZerefDragnee1l, d23c56e4 and f090aee3; ported 2026-12-10), of which vodka's
-// is the later form.
 
 /// Who may read an event's bytes.
 enum ReadBy {
@@ -1440,11 +1419,6 @@ fn read_bytes(late: &Late, by_drain: bool, charge: &mut Option<UploadCharge>) ->
     if by_drain {
         add(DEFERRED, 1);
     }
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #764
-    // and DropItLikeItsHot's DILIH_FILLED_LEVELS: the first level with bytes is
-    // noted in every build, and with `CMAC_FILLED_LEVELS` a change of it makes
-    // the slots showing the texture again (2026-12-10); since the turns, at
-    // the drain that sends this copy and not at one after it.
     let before = late.hosted.read_for_copy(late.address, &late.shape, _missing);
     if filled_on() {
         filled_read(late, before);
@@ -1574,10 +1548,8 @@ impl Shard {
     }
 }
 
-/// How many texture threads read the queued uploads: `CMAC_TEXTURE_THREADS`
-/// (1 to 8), else 2 up to 16 logical processors and a sixth of them (3 or 4)
-/// above. From vodka (skuza-oss/vodka, GPL-3.0-or-later) `texture_threads`
-/// and `mips::pool_workers`, ported with 0.8.1's reader sharding (2026-12-20).
+/// How many texture threads read the queued uploads: `CMAC_TEXTURE_THREADS` (1 to 8),
+/// else 2 up to 16 logical processors and a sixth of them (3 or 4) above.
 fn texture_threads(logical: usize, setting: Option<&str>) -> usize {
     setting
         .and_then(|s| s.trim().parse().ok())
@@ -1585,11 +1557,9 @@ fn texture_threads(logical: usize, setting: Option<&str>) -> usize {
         .unwrap_or(if logical <= 16 { 2 } else { (logical / 6).clamp(3, 4) })
 }
 
-/// The texture thread for an upload at `address`: a SplitMix64 finalizer on
-/// its page number, so aligned strides spread across the threads while every
-/// event for a page keeps the same thread (and its order). From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later), f95c0ab, after ending3729's
-/// vodka-rdna #99.
+/// The texture thread for an upload at `address`: a SplitMix64 finalizer on its page
+/// number, so aligned strides spread across the threads while every event for a page
+/// keeps the same thread (and its order).
 fn shard_index(address: u64, count: usize) -> usize {
     if count <= 1 {
         return 0;
@@ -1652,9 +1622,8 @@ struct Queue {
     uploads: Vec<Pending>,
     /// Title slots the events wrote, to make at the drain.
     mirrors: Vec<u64>,
-    /// Title slots showing a texture whose first level with bytes changed,
-    /// made again at the drain after its copy (`CMAC_FILLED_LEVELS`; from
-    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10).
+    /// Title slots showing a texture whose first level with bytes changed, made again at
+    /// the drain after its copy.
     remakes: Vec<u64>,
     /// Title slots to make null at the drain if their host slot still shows
     /// that texture (its memory was released).
@@ -1671,14 +1640,10 @@ struct Queue {
     /// in event order, their bytes taken at the event ([`take_objects`]).
     objects: Vec<ObjectUpload>,
     /// Arenas made and not cut from yet, for the next that is short of room
-    /// (`CMAC_UPLOAD_ARENA_SHARED`, [`upload_then`]). From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1, its adaptation of
-    /// iPixzl's texture streaming work ("reduce texture streaming stalls when
-    /// aiming"), 2026-12-12.
+    /// (`CMAC_UPLOAD_ARENA_SHARED`, [`upload_then`]).
     spares: Vec<Arena>,
-    /// A thread (or the arena thread, [`make_ahead`]) is making an arena:
-    /// a cut short of room waits for it rather than making one of its own
-    /// (vodka a3afc7a, 2026-12-12).
+    /// A thread (or the arena thread, [`make_ahead`]) is making an arena: a cut short of
+    /// room waits for it rather than making one of its own.
     making: bool,
 }
 // SAFETY: D3D12 objects are free-threaded; the arena's mapping is written
@@ -1791,16 +1756,14 @@ impl Queue {
     }
 }
 
-/// Spare arenas kept at most ([`Queue::spares`]): each holds 32 MiB of a
-/// heap of upload memory (vodka a3afc7a, 2026-12-12).
+/// Spare arenas kept at most ([`Queue::spares`]): each holds 32 MiB of a heap of upload
+/// memory.
 const SPARES: usize = 2;
-/// How long a cut short of room waits for another thread's arena before it
-/// makes one itself (a creation that never ends must not stop the uploads;
-/// vodka a3afc7a, 2026-12-12).
+/// How long a cut short of room waits for another thread's arena before it makes one
+/// itself.
 const ARENA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// What a cut short of arena room does ([`upload_then`]; vodka a3afc7a,
-/// 2026-12-12).
+/// What a cut short of arena room does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Short {
     /// Installs a spare arena.
@@ -1823,9 +1786,8 @@ fn short(spares: usize, making: bool, waited_out: bool) -> Short {
     }
 }
 
-/// Begin refilling at one quarter of an arena. Once there is a spare,
-/// top up to the limit regardless of the current cut position (vodka
-/// a3afc7a, 2026-12-12).
+/// Begin refilling at one quarter of an arena. Once there is a spare, top up to the limit
+/// regardless of the current cut position.
 fn ahead(used: Option<u64>, spares: usize, making: bool) -> bool {
     if making || spares >= SPARES {
         return false;
@@ -1835,7 +1797,7 @@ fn ahead(used: Option<u64>, spares: usize, making: bool) -> bool {
 
 impl Queue {
     /// Whether the next arena is to be made ahead now (`CMAC_UPLOAD_ARENA_AHEAD`), and if so marks it
-    /// being made (vodka a3afc7a, 2026-12-12).
+    /// being made.
     fn make_ahead(&mut self) -> bool {
         let go = crate::perf_flags::upload_arena_ahead()
             && ahead(self.arena.as_ref().map(|a| a.used), self.spares.len(), self.making);
@@ -1845,9 +1807,8 @@ impl Queue {
         go
     }
 
-    /// An arena made ([`make_upload`]) kept as a spare; one past
-    /// [`SPARES`] is handed back, to be let go after the lock (vodka
-    /// a3afc7a, 2026-12-12).
+    /// An arena made ([`make_upload`]) kept as a spare; one past [`SPARES`] is handed
+    /// back, to be let go after the lock.
     fn keep_spare(&mut self, arena: Arena) -> Option<Arena> {
         if self.spares.len() < SPARES {
             self.spares.push(arena);
@@ -1858,8 +1819,7 @@ impl Queue {
     }
 }
 
-/// Woken when an arena being made ([`Queue::making`]) is there or failed
-/// (vodka a3afc7a, 2026-12-12).
+/// Woken when an arena being made ([`Queue::making`]) is there or failed.
 static ARENA_MADE: std::sync::Condvar = std::sync::Condvar::new();
 
 /// `len` bytes of upload memory cut under `QUEUE`, and `then` run on the
@@ -1874,18 +1834,7 @@ static ARENA_MADE: std::sync::Condvar = std::sync::Condvar::new();
 /// room (another cut may have made one meanwhile; the spare is let go after
 /// the lock).
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1 (its
-/// adaptation of iPixzl's texture streaming work, "reduce texture streaming
-/// stalls when aiming", vodka issue #680), 2026-12-12: with
-/// `CMAC_UPLOAD_ARENA_SHARED` (on unless `0`/`off`) a cut short of arena
-/// room takes a spare arena, else waits (up to [`ARENA_WAIT`]) for the one
-/// another thread is making, else makes it and keeps it as a spare for the
-/// next, so a burst of texture reads no longer has every thread make an
-/// arena of its own and all but one let go (each a driver call that held its
-/// thread up); with `CMAC_UPLOAD_ARENA_AHEAD` (on unless `0`/`off`) the next
-/// arena is made on a thread of its own once a quarter of the current one is
-/// cut. Off: as before. A buffer of its own (over [`OWN_UPLOAD`]) is made
-/// as before.
+/// Off: as before. A buffer of its own (over [`OWN_UPLOAD`]) is made as before.
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
     let shared = crate::perf_flags::upload_arena_shared();
     let mut waiting = None;
@@ -1987,11 +1936,9 @@ fn made_gone(made: Option<Made>) {
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 
-/// Makes the next arena on the arena thread (started at the first), kept as
-/// a spare ([`Queue::spares`]); [`Queue::making`] is set by the caller and
-/// cleared here. Without the thread, nothing is made ahead. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1 (`CMAC_UPLOAD_ARENA_AHEAD`),
-/// 2026-12-12.
+/// Makes the next arena on the arena thread (started at the first), kept as a spare
+/// ([`Queue::spares`]); [`Queue::making`] is set by the caller and cleared here. Without
+/// the thread, nothing is made ahead.
 fn make_ahead() {
     static THREAD: OnceLock<Option<std::sync::mpsc::SyncSender<()>>> = OnceLock::new();
     let thread = THREAD.get_or_init(|| {
@@ -2032,9 +1979,8 @@ fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     f(g.get_or_insert_with(Queue::default))
 }
 
-/// Whether an upload waits for the submission about to start ([`take`]): a
-/// pass over the texture heaps is put off for it (`crate::mips` `compact.rs`;
-/// Darner 6eeac56c, 2026-12-25).
+/// Whether an upload waits for the submission about to start ([`take`]): a pass over the
+/// texture heaps is put off for it.
 pub(crate) fn uploads_wait() -> bool {
     with_queue(|q| !q.uploads.is_empty())
 }
@@ -2081,9 +2027,6 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
             let from = address + at as u64;
             if !crate::host::read_title(from as *const u8, piece) {
                 add(UNREADABLE + reader as usize, 1);
-                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e: counted in
-                // every build with `CMAC_FILLED_LEVELS`, which starts views past the
-                // levels not there; only on a read that already failed (2026-12-10).
                 if cfg!(feature = "diagnostics") || filled_on() {
                     missing += (len as u64).saturating_sub(crate::texture::mapped_bytes(from as *const u8, len));
                 }
@@ -2126,14 +2069,11 @@ fn not_there(r: &Registry, entry: (u64, u64), shape: &Shape, missing: u64, at_dr
     follow(NOT_THERE, entry, None, frame, seen);
 }
 
-/// The first title level of `shape` from which every level's
-/// bytes at `address` are there now (by 64 KiB block,
-/// `crate::texture::mapped_bytes`), the levels from `l` on being the pieces
-/// [`runs`] gives for `l` (the smaller levels first in each slice). Where
-/// the layout's slices are not the title's (3D, thick), all or nothing.
-/// [`NONE_THERE`]: not even the smallest level. (Every build, for
-/// `CMAC_FILLED_LEVELS`: from vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// 840466e, 2026-12-10.)
+/// The first title level of `shape` from which every level's bytes at `address` are there
+/// now (by 64 KiB block, `crate::texture::mapped_bytes`), the levels from `l` on being
+/// the pieces [`runs`] gives for `l` (the smaller levels first in each slice). Where the
+/// layout's slices are not the title's (3D, thick), all or nothing. [`NONE_THERE`]: not
+/// even the smallest level.
 fn complete_from(address: u64, shape: &Shape) -> u32 {
     let there = |pieces: &[(u64, u64)]| {
         pieces.iter().all(|&(at, len)| crate::texture::mapped_bytes((address + at) as *const u8, len as usize) >= len)
@@ -2146,26 +2086,21 @@ fn complete_from(address: u64, shape: &Shape) -> u32 {
         .unwrap_or(NONE_THERE)
 }
 
-/// `CMAC_FILLED_LEVELS` (default on; `0` or `off` turns it off). From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, which ported it from
-/// DropItLikeItsHot's `DILIH_FILLED_LEVELS` and `DILIH_FILLED_WATCH` and
-/// larpcity/larp #764 (2026-12-10). A placed texture whose read found pages
-/// of its finer levels not there (they read as zeros: fine from afar on the
-/// coarse levels, black up close) is shown from the first level whose bytes
-/// were all there ([`find`], [`shown_from`]); its slots are made again when
-/// that level changes ([`filled_read`]), and its memory is looked at again
-/// every [`WATCH_FRAMES`] frames until all its levels are there, and read
-/// again once more of them are ([`filled_watch`]). Not tied to a card maker:
-/// zeros read as black on every card.
+/// `CMAC_FILLED_LEVELS` (default on; `0` or `off` turns it off). A placed texture whose
+/// read found pages of its finer levels not there (they read as zeros: fine from afar on
+/// the coarse levels, black up close) is shown from the first level whose bytes were all
+/// there ([`find`], [`shown_from`]); its slots are made again when that level changes
+/// ([`filled_read`]), and its memory is looked at again every [`WATCH_FRAMES`] frames
+/// until all its levels are there, and read again once more of them are
+/// ([`filled_watch`]). Not tied to a card maker: zeros read as black on every card.
 fn filled_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_FILLED_LEVELS", "views start at the first texture level whose bytes are there")
 }
 
-/// The first title level a view of an entry shows: `held`, or with
-/// [`filled_on`] the first level whose bytes were there at its last read
-/// (`present`) where that is a later level below `end` (the host texture's
-/// last level + 1, in title levels). From vodka 840466e (2026-12-10).
+/// The first title level a view of an entry shows: `held`, or with [`filled_on`] the
+/// first level whose bytes were there at its last read (`present`) where that is a later
+/// level below `end` (the host texture's last level + 1, in title levels).
 fn shown_from(held: u32, present: u32, end: u32) -> u32 {
     if filled_on() { shown_from_levels(held, present, end) } else { held }
 }
@@ -2175,10 +2110,8 @@ fn shown_from_levels(held: u32, present: u32, end: u32) -> u32 {
     if present > held && present < end { present } else { held }
 }
 
-/// A texture's first level with all bytes there at its last read
-/// ([`Hosted`]'s `present`): no read of it went into a copy yet. (Moved here
-/// from `crate::texlevels`, which is diagnostics only, as `CMAC_FILLED_LEVELS`
-/// reads it in every build: vodka 840466e, 2026-12-10.)
+/// A texture's first level with all bytes there at its last read ([`Hosted`]'s
+/// `present`): no read of it went into a copy yet.
 pub(crate) const NEVER_READ: u32 = u32::MAX;
 /// Its last read found not even the smallest level's bytes all there.
 pub(crate) const NONE_THERE: u32 = u32::MAX - 1;
@@ -2197,11 +2130,9 @@ struct Watch {
     generation: u64,
 }
 
-/// The watched entries, by start, and where the last pass stopped: each pass
-/// takes the next [`WATCH_MOST`] after it, wrapping, so every watch is
-/// looked at within one rotation (before, the first 256 by address were the
-/// only ones ever looked at). From vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later), f5377c8 (rotating texture checks).
+/// The watched entries, by start, and where the last pass stopped: each pass takes the
+/// next [`WATCH_MOST`] after it, wrapping, so every watch is looked at within one
+/// rotation (before, the first 256 by address were the only ones ever looked at).
 struct Watches {
     entries: BTreeMap<u64, Watch>,
     generation: u64,
@@ -2256,13 +2187,10 @@ fn lacking() -> std::sync::MutexGuard<'static, Watches> {
     LACKING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// After `late`'s read ([`read_late`]), whose texture noted `before` as its
-/// first level with bytes at the read before: one that lacks levels is
-/// watched, and if the level its views start at changed, the slots showing
-/// it are made again at the drain that sends this copy (the view's kept
-/// copies end, [`level_moved`]). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 840466e; the slots looked up with this tree's
-/// [`slots_showing_batch`] (2026-12-10).
+/// After `late`'s read ([`read_late`]), whose texture noted `before` as its first level
+/// with bytes at the read before: one that lacks levels is watched, and if the level its
+/// views start at changed, the slots showing it are made again at the drain that sends
+/// this copy (the view's kept copies end, [`level_moved`]).
 fn filled_read(late: &Late, before: u32) {
     let (held, end) = (late.shape.held, late.shape.base + late.shape.levels);
     let now = late.hosted.present.load(Relaxed);
@@ -2299,31 +2227,27 @@ fn filled_read(late: &Late, before: u32) {
     with_queue(|q| q.remakes.extend(slots));
 }
 
-/// The level the views of the texture at `address` start at is another from
-/// now on: every staged view of it ends. [`told`] ends the views kept by the
-/// record's words and by address, `left` the entries given out by record.
-/// With `left` alone (before 2026-12-22) only the first change ended a view:
-/// the record then named its view by its words, which no later change ended,
-/// so it went on starting at the level before, one whose bytes may be gone.
-/// 2026-12-22, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8df4d24
-/// (its `stage::placed_mip_changed`: `placed_texture_changed`, then `left`),
-/// adapted there from tequila (recompdev/tequila, GPL-3.0) 49973e7.
+/// The level the views of the texture at `address` start at is another from now on: every
+/// staged view of it ends. [`told`] ends the views kept by the record's words and by
+/// address, `left` the entries given out by record. With `left` alone (before 2026-12-22)
+/// only the first change ended a view: the record then named its view by its words, which
+/// no later change ended, so it went on starting at the level before, one whose bytes may
+/// be gone.
 fn level_moved(address: u64) {
     told(address);
     crate::descriptor::stage::left(address, address + 1);
 }
 
-/// A watch reads again only a texture read before, with no read queued (the
-/// next drain reads it), whose levels there now start before its present
-/// ones; title memory is not looked at otherwise (vodka 0.8.1, f5377c8).
+/// A watch reads again only a texture read before, with no read queued (the next drain
+/// reads it), whose levels there now start before its present ones; title memory is not
+/// looked at otherwise.
 fn retry_needed(present: u32, queued: u32, complete: impl FnOnce() -> u32) -> bool {
     present != NEVER_READ && queued == 0 && complete() < present
 }
 
-/// Every [`WATCH_FRAMES`] frames (at a drain): the entries whose last read
-/// lacked levels are looked at again, and one with more levels there now
-/// is read again, as an event of the same view would ([`placed`]). From
-/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e (2026-12-10).
+/// Every [`WATCH_FRAMES`] frames (at a drain): the entries whose last read lacked levels
+/// are looked at again, and one with more levels there now is read again, as an event of
+/// the same view would ([`placed`]).
 fn filled_watch() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frame = crate::frame::current();
@@ -2607,9 +2531,8 @@ pub(crate) fn slot_written(handle: u64) {
     with_queue(|q| q.mirrors.push(handle));
 }
 
-/// A placed texture view the registry leaves at its 0x230 call, because a
-/// texture object lies at its address (counted; diagnostics only: vodka v0.9.0
-/// 7d50450, 2026-12-22).
+/// A placed texture view the registry leaves at its 0x230 call, because a texture object
+/// lies at its address.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn left(view: &View) {
     if let View::Placed(false, resource, desc) = view
@@ -2788,11 +2711,8 @@ fn find(r: &Registry, view: &View) -> Found {
     let Ok(mut words) = <[u32; 10]>::try_from(&desc[..10]) else {
         return Found { texture: Err(Miss::Other), miss: None, clamped, none_at: 0 };
     };
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #764
-    // (`CMAC_FILLED_LEVELS`): the view starts at the first level whose bytes were
-    // there at the texture's last read, not at finer levels read as zeros (black
-    // up close). A view with no levels (multisampled) is left as it was where the
-    // texture held all of them (2026-12-10).
+    // A view with no levels (multisampled) is left as it was where the texture held all
+    // of them (2026-12-10).
     let held = shown_from(e.shape.held, e.hosted.present.load(Relaxed), e.shape.base + e.shape.levels);
     if held > 0 && !from_level(&mut words, e.shape.base, held, e.shape.levels) && e.shape.held > 0 {
         return Found { texture: Err(Miss::Other), miss: Some(NO_TEXTURE_OTHER), clamped, none_at: 0 };
@@ -3374,9 +3294,6 @@ pub(crate) fn due() -> Vec<u64> {
     due
 }
 
-// The two steps of the wait are from vodka (skuza-oss/vodka, v0.9.0,
-// crates/larp-gpu/src/texevents.rs, GPL-3.0-or-later) 8df4d24, adapted there
-// from tequila (recompdev/tequila, GPL-3.0) 49973e7, 2026-12-22.
 /// A slot that shows a texture whose memory the title released.
 struct Lingering {
     /// The submission whose lists were the last sent when the drain heard
@@ -4626,9 +4543,8 @@ fn feed_made(
             continue;
         }
         let key = t.resource as usize;
-        // The layout and the footprints in one look, the layout shared: its
-        // levels were copied with the objects locked. (vodka v0.9.0 d0456a4,
-        // 2026-12-22.)
+        // The layout and the footprints in one look, the layout shared: its levels were
+        // copied with the objects locked.
         let known = with_objects(|o| {
             let fed = o.fed.get(&key)?;
             if !std::ptr::eq(fed.host.as_ptr(), Arc::as_ptr(&host)) {
@@ -5024,8 +4940,7 @@ pub(crate) struct Drained {
     pub(crate) unbind: Vec<(u64, Arc<Hosted>)>,
     pub(crate) uploads: Vec<Upload>,
     pub(crate) mirrors: Vec<u64>,
-    /// Slots made again whatever their record (`CMAC_FILLED_LEVELS`; from
-    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10).
+    /// Slots made again whatever their record.
     pub(crate) remakes: Vec<u64>,
 }
 
@@ -5046,11 +4961,9 @@ pub(crate) fn take() -> Option<Drained> {
     }
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
-    // Every upload that waits has its bytes before it leaves the queue,
-    // where a release of its memory still finds it: the drain reads those
-    // the texture thread has not reached, and waits for the one it is in.
-    // (Textures that lacked levels are looked at again first, so a read they
-    // need goes with this drain: `CMAC_FILLED_LEVELS`, vodka 840466e, 2026-12-10.)
+    // Every upload that waits has its bytes before it leaves the queue, where a release
+    // of its memory still finds it: the drain reads those the texture thread has not
+    // reached, and waits for the one it is in.
     if filled_on() {
         filled_watch();
     }
@@ -6346,8 +6259,8 @@ fn record_last_set(player: usize, set: u32, frame: u64) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// vodka 0.8.1 (f95c0ab, vodka-rdna #99): a page keeps its thread, and
-    /// aligned strides spread across the threads.
+    /// Another port: a page keeps its thread, and aligned strides spread across the
+    /// threads.
     #[test]
     fn texture_shards_keep_a_page_and_spread_aligned_addresses() {
         assert_eq!(texture_threads(12, None), 2);
@@ -6375,10 +6288,6 @@ mod tests {
         }
     }
 
-    /// From tequila (recompdev/tequila, GPL-3.0) 0f20cf2f (2026-12-22): the
-    /// shape table keeps [`MAX_SHAPES`] at most, descriptions the layout
-    /// library refused among them, and a shape that leaves it stays whole
-    /// with whoever holds it.
     #[test]
     fn shape_churn_bounds_negative_entries_and_releases_only_cache_ownership() {
         let cache = Mutex::new(ShapeCache::default());
@@ -6460,14 +6369,12 @@ mod slots_showing_batch_tests {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e (`CMAC_FILLED_LEVELS`,
-/// larpcity/larp #764), ported 2026-12-10.
 #[cfg(test)]
 mod filled_tests {
     use super::shown_from_levels;
     use super::{NEVER_READ, NONE_THERE, WATCH_MOST, Watches, retry_needed};
 
-    /// vodka 0.8.1 (f5377c8): every watch is looked at within one rotation.
+    /// Another port: every watch is looked at within one rotation.
     #[test]
     fn every_watch_is_polled_within_one_rotation() {
         assert!(!retry_needed(NEVER_READ, 0, || unreachable!()));
@@ -6532,9 +6439,9 @@ mod filled_tests {
         assert_eq!(shown_from_levels(2, 12, 12), 2);
     }
 
-    /// 2026-12-22 (vodka 8df4d24): a change of the level a texture's views
-    /// start at is told as a change at its address, which ends the views
-    /// kept by the record's words too, not only the entries given by record.
+    /// 2026-12-22: a change of the level a texture's views start at is told as a change
+    /// at its address, which ends the views kept by the record's words too, not only the
+    /// entries given by record.
     #[test]
     fn a_level_change_is_told_at_the_address() {
         use crate::descriptor::stage;
@@ -6548,8 +6455,6 @@ mod filled_tests {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1: the shared upload arenas' choices
-/// (`CMAC_UPLOAD_ARENA_SHARED`, `CMAC_UPLOAD_ARENA_AHEAD`), its tests as they are (2026-12-12).
 #[cfg(test)]
 mod arena_tests {
     use super::{ARENA, SPARES, Short, ahead, short};
@@ -6581,8 +6486,7 @@ mod arena_tests {
     }
 }
 
-/// The two-step linger, with its tests from vodka (skuza-oss/vodka, v0.9.0,
-/// crates/larp-gpu/src/texevents.rs, GPL-3.0-or-later) 8df4d24.
+/// The two-step linger, with its tests
 #[cfg(test)]
 mod linger_tests {
     use super::*;

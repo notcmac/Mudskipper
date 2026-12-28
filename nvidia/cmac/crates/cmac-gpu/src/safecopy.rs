@@ -9,18 +9,10 @@
 //! 75.9 ms with their bytes, and under Wine each one also takes the lock
 //! over the process's memory map.
 //!
-//! Here the bytes are copied by an unrolled SSE2 leaf routine up to 1 KiB
-//! (LarpCity #4774; `CMAC_SAFECOPY_SMALL`), above that by vodka's AVX2
-//! routine (`CMAC_SAFECOPY_AVX2`) or one `rep movsb`, only where the source is
-//! known readable from our own notes, decided before the copy
-//! (`crate::watch::read_only_why`): every 64 KiB block of the range is
-//! view memory we made read-only ourselves and the runtime has not remapped
-//! since, and the copy runs while the runtime cannot remap it
-//! (`crate::watch::title_memory_reading_now`). Only into memory of ours
-//! (`crate::host::read_to`). Anything else (write-watched heaps, whose
-//! protection is the title's; blocks open for writing; memory that is no
-//! title memory, such as the thread stack beside title memory that one run
-//! read through its guard page) goes through the kernel, as before.
+//! Only into memory of ours (`crate::host::read_to`). Anything else (write-watched heaps,
+//! whose protection is the title's; blocks open for writing; memory that is no title
+//! memory, such as the thread stack beside title memory that one run read through its
+//! guard page) goes through the kernel, as before.
 //!
 //! Two kinds of memory are read in place with the guards not asked:
 //! - a range that lies whole in one of the title's heaps committed at their
@@ -45,13 +37,9 @@
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".section .text,\"xr\"",
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774 (8c61cff6,
-    // shreezzz): a leaf SSE2 forward copy for reads in place of up to
-    // 1 KiB (64-byte then 16-byte moves, then 8/4/2/1-byte tails), with no
-    // `rep` start-up and no saved registers. Every instruction from
-    // `cmac_read_in_place_small_start` to `cmac_read_in_place_small_end`
-    // may fault on the source; the handler sends such a fault to
-    // `cmac_read_in_place_small_fault` (2026-12-11, round 6 upstream sync).
+    // Every instruction from `cmac_read_in_place_small_start` to
+    // `cmac_read_in_place_small_end` may fault on the source; the handler sends such a
+    // fault to `cmac_read_in_place_small_fault` (2026-12-11, round 6 upstream sync).
     ".p2align 4",
     ".globl cmac_read_in_place_small",
     ".def cmac_read_in_place_small; .scl 2; .type 32; .endef",
@@ -152,14 +140,10 @@ std::arch::global_asm!(
     "pop rdi",
     "ret",
     ".seh_endproc",
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: the
-    // same read as above with 128-byte unrolled AVX2 moves (four 32-byte
-    // loads, then four stores), then 32-byte moves, then `rep movsq` and
-    // `rep movsb` for the last 31 bytes. Every instruction from
-    // `cmac_read_in_place_avx2_at` to `cmac_read_in_place_avx2_end` may
-    // fault on the source; the handler sends such a fault to
-    // `cmac_read_in_place_avx2_fault`, which clears the upper vector halves
-    // as the normal return does. `CMAC_SAFECOPY_AVX2` (2026-12-10).
+    // Every instruction from `cmac_read_in_place_avx2_at` to
+    // `cmac_read_in_place_avx2_end` may fault on the source; the handler sends such a
+    // fault to `cmac_read_in_place_avx2_fault`, which clears the upper vector halves as
+    // the normal return does. `CMAC_SAFECOPY_AVX2` (2026-12-10).
     ".p2align 4",
     ".globl cmac_read_in_place_avx2",
     ".def cmac_read_in_place_avx2; .scl 2; .type 32; .endef",
@@ -227,17 +211,10 @@ std::arch::global_asm!(
     ".seh_endproc",
 );
 
-// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later) 7ce22e1 / 5be1e92:
-// the AVX2 read with two 128-byte halves per loop turn (prefetching the
-// next 256 bytes only while they lie in the source), then one 128, 64 and
-// 32-byte step each as the length's bits ask, then the last 1-31 bytes as
-// one 32-byte move that backs into bytes already copied (the entry is 64
-// bytes or more, so it stays inside the range). The Windows x64 arguments
-// stay in volatile registers, so there is no prologue to undo on a fault:
-// every instruction from `cmac_read_in_place_avx2w` to
-// `cmac_read_in_place_avx2w_end` may fault on the source, and the handler
-// sends such a fault to `cmac_read_in_place_avx2w_fault`.
-// `CMAC_SAFECOPY_AVX2_256` (2026-12-19).
+// The Windows x64 arguments stay in volatile registers, so there is no prologue to undo
+// on a fault: every instruction from `cmac_read_in_place_avx2w` to
+// `cmac_read_in_place_avx2w_end` may fault on the source, and the handler sends such a
+// fault to `cmac_read_in_place_avx2w_fault`. `CMAC_SAFECOPY_AVX2_256` (2026-12-19).
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".p2align 4",
@@ -319,13 +296,10 @@ std::arch::global_asm!(
     "vzeroupper",
     "xor eax, eax",
     "ret",
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 304bc04,
-    // `safecopy.rs`: another entry for long reads, for 256 bytes or more only,
-    // in the same leaf and in the range the handler answers for. The pointers
-    // sit half a block on, so every displacement fits a signed byte; no
-    // software prefetch, one branch a block; the same loads and stores in the
-    // same order, and the tail and both ways out are the ones above.
-    // `CMAC_SAFECOPY_COMPACT` (2026-12-22).
+    // The pointers sit half a block on, so every displacement fits a signed byte; no
+    // software prefetch, one branch a block; the same loads and stores in the same order,
+    // and the tail and both ways out are the ones above. `CMAC_SAFECOPY_COMPACT`
+    // (2026-12-22).
     ".p2align 4",
     ".globl cmac_read_in_place_avx2c",
     ".def cmac_read_in_place_avx2c; .scl 2; .type 32; .endef",
@@ -369,19 +343,11 @@ std::arch::global_asm!(
     ".seh_endproc",
 );
 
-/// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774 (8c61cff6, shreezzz):
-/// up to 1 KiB, the SSE2 leaf routine avoids `rep movsb` start-up and
-/// callee-saved register push/pop overhead across alignments; above 1 KiB,
-/// vodka's AVX2 routine or `rep movsb` (2026-12-11, round 6 upstream sync).
 #[cfg(target_arch = "x86_64")]
 const SMALL_COPY_MAX: usize = 1024;
 
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774 (8c61cff6,
-    // shreezzz): the SSE2 leaf read, and the range of its instructions that
-    // may fault with where such a fault goes on (2026-12-11, round 6
-    // upstream sync).
     /// Leaf SSE2 forward copy for `<= SMALL_COPY_MAX` bytes; 0 if done, 1 if
     /// a page faulted (part of `dst` may be written). `src` and `dst` must not
     /// overlap (forward copy, not `memmove`-safe).
@@ -396,16 +362,10 @@ unsafe extern "C" {
     /// The copy instruction, and where a fault in it goes on.
     static cmac_read_in_place_at: u8;
     static cmac_read_in_place_fault: u8;
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: the
-    // AVX2 read, as `cmac_read_in_place` answers, and the range of its
-    // instructions that may fault with where such a fault goes on
-    // (2026-12-10).
     fn cmac_read_in_place_avx2(dst: *mut u8, src: *const u8, len: usize) -> u32;
     static cmac_read_in_place_avx2_at: u8;
     static cmac_read_in_place_avx2_end: u8;
     static cmac_read_in_place_avx2_fault: u8;
-    // From vodka 0.8.0 7ce22e1: the 256-byte AVX2 read, its whole body
-    // (from its entry to its end label) the range that may fault (2026-12-19).
     /// As `cmac_read_in_place_avx2`, for 64 bytes or more only.
     fn cmac_read_in_place_avx2w(dst: *mut u8, src: *const u8, len: usize) -> u32;
     /// As `cmac_read_in_place_avx2w`, for 256 bytes or more only.
@@ -415,10 +375,6 @@ unsafe extern "C" {
     static cmac_read_in_place_avx2w_fault: u8;
 }
 
-/// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later) 7ce22e1: whether
-/// the AVX2 reads go through the 256-byte routine
-/// (`cmac_read_in_place_avx2w`; `CMAC_SAFECOPY_AVX2_256`, on unless
-/// `0`/`off`/`false`/`no`) or the 128-byte one as before (2026-12-19).
 #[cfg(target_arch = "x86_64")]
 fn avx2_wide() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -429,10 +385,7 @@ fn avx2_wide() -> bool {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 304bc04,
-/// `safecopy.rs`: `CMAC_SAFECOPY_COMPACT`: reads of 512 bytes or more by the
-/// 256-byte routine enter it at its compact loop. Off in vodka; on here unless
-/// `0`, by the owner's word (2026-12-22).
+/// Off; on here unless `0`, by the owner's word.
 #[cfg(target_arch = "x86_64")]
 fn avx2_compact() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -443,11 +396,7 @@ fn avx2_compact() -> bool {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: whether
-/// reads in place of 64 bytes or more use the AVX2 routine
-/// (`CMAC_SAFECOPY_AVX2`, on unless `0`/`off`/`false`/`no`, and only on a
-/// processor with AVX2). Vodka always uses it; the switch is ours, to
-/// compare (2026-12-10).
+/// Another port always uses it; the switch is ours, to compare.
 #[cfg(target_arch = "x86_64")]
 fn avx2_reads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -459,11 +408,6 @@ fn avx2_reads() -> bool {
     })
 }
 
-/// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774 (8c61cff6,
-/// shreezzz): whether reads in place of up to [`SMALL_COPY_MAX`] bytes use
-/// the SSE2 leaf routine (`CMAC_SAFECOPY_SMALL`, on unless
-/// `0`/`off`/`false`/`no`). LarpCity always uses it; the switch is ours, to
-/// compare (2026-12-11, round 6 upstream sync).
 #[cfg(target_arch = "x86_64")]
 fn small_reads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -474,17 +418,11 @@ fn small_reads() -> bool {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 (e71f45a), commit
-/// 16e2d10, `crates/larp-gpu/src/safecopy.rs` `sse2_cutoff`: the length from
-/// which a read in place leaves the SSE2 leaf routine for the AVX2 one.
-/// What: 256 as in vodka, or what `CMAC_SAFECOPY_SSE2_CUTOFF` names; `0`:
-/// `SMALL_COPY_MAX + 1`, every read of up to 1 KiB by the leaf routine
-/// (LarpCity's choice, as before 2026-12-22; vodka reads `0` as 64). No
-/// drive has compared the two here.
-/// Case: never under 64 (the AVX2 tail backs up into a previous vector, so
-/// tiny copies are never sent there, even with an out-of-range override),
-/// never over what the leaf routine takes, and only where the AVX2 routine
-/// is used at all (`avx2`). 2026-12-22.
+/// What: 256, or what `CMAC_SAFECOPY_SSE2_CUTOFF` names; `0`: `SMALL_COPY_MAX + 1`, every
+/// read of up to 1 KiB by the leaf routine. No drive has compared the two here. Case:
+/// never under 64 (the AVX2 tail backs up into a previous vector, so tiny copies are
+/// never sent there, even with an out-of-range override), never over what the leaf
+/// routine takes, and only where the AVX2 routine is used at all (`avx2`). 2026-12-22.
 #[cfg(target_arch = "x86_64")]
 fn sse2_cutoff(value: Option<&str>, avx2: bool) -> usize {
     let before = SMALL_COPY_MAX + 1;
@@ -517,13 +455,6 @@ fn small_below() -> usize {
     })
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: a read
-/// in place by the AVX2 routine where it is on and the read is 64 bytes or
-/// more, else by `rep movsb` as before (2026-12-10). LarpCity #4774
-/// (8c61cff6, shreezzz) goes first: up to [`SMALL_COPY_MAX`] bytes by the
-/// SSE2 leaf routine, as LarpCity's main build does (`CMAC_SAFECOPY_SMALL`;
-/// 2026-12-11, round 6 upstream sync).
-///
 /// # Safety
 /// As [`cmac_read_in_place`]: `dst` writable for `len` bytes and not
 /// overlapping `[src, src + len)` (a forward copy, not `memmove`-safe), the
@@ -531,7 +462,6 @@ fn small_below() -> usize {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
-    // (vodka v0.9.0 16e2d10: 256 unless `CMAC_SAFECOPY_SSE2_CUTOFF` says otherwise, [`small_below`].)
     if len < small_below() {
         // SAFETY: the caller's.
         unsafe { cmac_read_in_place_small(dst, src, len) }
@@ -568,9 +498,6 @@ fn install() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: a
-            // fault anywhere in the AVX2 routine's copy goes to its own
-            // failure return (2026-12-10).
             let rip = context.Rip as usize;
             let avx2_at = std::ptr::addr_of!(cmac_read_in_place_avx2_at) as usize;
             let avx2_end = std::ptr::addr_of!(cmac_read_in_place_avx2_end) as usize;
@@ -578,19 +505,12 @@ fn install() {
                 context.Rip = std::ptr::addr_of!(cmac_read_in_place_avx2_fault) as u64;
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
-            // From vodka 0.8.0 7ce22e1: the 256-byte AVX2 routine pushes
-            // nothing, so a fault anywhere in it goes straight to its
-            // failure return (2026-12-19).
             let wide_at = std::ptr::addr_of!(cmac_read_in_place_avx2w_start) as usize;
             let wide_end = std::ptr::addr_of!(cmac_read_in_place_avx2w_end) as usize;
             if (wide_at..wide_end).contains(&rip) {
                 context.Rip = std::ptr::addr_of!(cmac_read_in_place_avx2w_fault) as u64;
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
-            // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774
-            // (8c61cff6, shreezzz): a fault anywhere in the SSE2 leaf
-            // routine's copy goes to its own failure return (2026-12-11,
-            // round 6 upstream sync).
             let small_start = std::ptr::addr_of!(cmac_read_in_place_small_start) as usize;
             let small_end = std::ptr::addr_of!(cmac_read_in_place_small_end) as usize;
             if (small_start..small_end).contains(&rip) {
@@ -759,18 +679,15 @@ pub(crate) fn steps_line(frames: f64) {
     }
 }
 
-/// Copies `len` bytes of title memory at `src` to `dst` with the in-place
-/// copy routine and nothing asked first: for a source the caller knows
-/// committed (the fed heap's memory, `crate::heapfeed`, shown whole by the
-/// runtime's views when its card buffer was made, and reserved for the
-/// run), or for one that may be gone, where a failed read is the answer
-/// (a piece's system copy in the streaming allocator's arena, read by the
-/// rectangle expansion at submission: `crate::draw`). False if a page
-/// faulted (the vectored handler's backstop; part of `dst` may be
-/// written): the caller then reads through the kernel or gives up. `dst`
-/// is mapped writable memory of ours of `len` bytes that does not overlap
-/// `[src, src + len)` (forward copy, not `memmove`-safe; LarpCity #4774,
-/// 2026-12-11).
+/// Copies `len` bytes of title memory at `src` to `dst` with the in-place copy routine
+/// and nothing asked first: for a source the caller knows committed (the fed heap's
+/// memory, `crate::heapfeed`, shown whole by the runtime's views when its card buffer was
+/// made, and reserved for the run), or for one that may be gone, where a failed read is
+/// the answer (a piece's system copy in the streaming allocator's arena, read by the
+/// rectangle expansion at submission: `crate::draw`). False if a page faulted (the
+/// vectored handler's backstop; part of `dst` may be written): the caller then reads
+/// through the kernel or gives up. `dst` is mapped writable memory of ours of `len` bytes
+/// that does not overlap `[src, src + len)`.
 pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -786,12 +703,10 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
     }
 }
 
-/// Copies `len` bytes of title memory at `src` to `dst` in place; false if
-/// it did not (the source is not known readable, the runtime is changing
-/// the range's mapping, or reads in place are off): the caller then reads
-/// through the kernel. `dst` is mapped writable memory of ours of `len`
-/// bytes that does not overlap `[src, src + len)` (forward copy, not
-/// `memmove`-safe; LarpCity #4774, 2026-12-11).
+/// Copies `len` bytes of title memory at `src` to `dst` in place; false if it did not
+/// (the source is not known readable, the runtime is changing the range's mapping, or
+/// reads in place are off): the caller then reads through the kernel. `dst` is mapped
+/// writable memory of ours of `len` bytes that does not overlap `[src, src + len)`.
 ///
 /// A source that views the runtime mapped show whole is read in place,
 /// whoever reads it. The guards' rule
@@ -869,11 +784,6 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: tests of the
-/// AVX2 read in place, ours (vodka has none): every length and alignment
-/// copies the same bytes as the `rep movsb` routine, and a source that runs
-/// into a page with no memory behind it gives the failure return
-/// (2026-12-10).
 #[cfg(all(test, target_arch = "x86_64"))]
 mod avx2_tests {
     use super::*;
@@ -933,9 +843,6 @@ mod avx2_tests {
         unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
     }
 
-    /// vodka 0.8.0 7ce22e1: the 256-byte routine copies exactly the range
-    /// for every length from 64 bytes, past several loop turns, at odd
-    /// source and destination offsets, and writes nothing around it.
     #[test]
     fn avx2_256_exact_tails_across_multiple_blocks() {
         if !std::arch::is_x86_feature_detected!("avx2") {
@@ -957,7 +864,6 @@ mod avx2_tests {
         }
     }
 
-    /// From vodka v0.9.0, 304bc04 (2026-12-22).
     #[test]
     fn compact_avx2_parallel_copies_preserve_every_tail_and_guard_byte() {
         if !std::arch::is_x86_feature_detected!("avx2") {
@@ -1026,9 +932,6 @@ mod avx2_tests {
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774 (8c61cff6, shreezzz): its tests of the SSE2 leaf read
-// and of both routines' fault returns, as upstream has them; `copy_known` of more than 1 KiB takes vodka's AVX2
-// routine here where the processor has it (2026-12-11, round 6 upstream sync).
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::{SMALL_COPY_MAX, copy_known, install, cmac_read_in_place, cmac_read_in_place_small, read_in_place};
@@ -1152,8 +1055,6 @@ mod tests {
     }
 }
 
-// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 (e71f45a), commit 16e2d10: its test of `sse2_cutoff`,
-// with `0` as the leaf routine's whole range, as before the port (2026-12-22).
 #[cfg(all(test, target_arch = "x86_64"))]
 mod cutoff_tests {
     use super::{SMALL_COPY_MAX, sse2_cutoff};

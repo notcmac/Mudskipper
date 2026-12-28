@@ -18,10 +18,6 @@
 //!   or `CMAC_VEHICLE_AUTO_CENTER=0`): the call to the follow camera's
 //!   auto-center update is hooked; while the player is in a vehicle the
 //!   camera is held where the player left it, its springs at rest.
-//!
-//! Ported (reduced) from Darner (`crates/darner-hle/src/mousehook.rs`,
-//! GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat read from the
-//! title's entity / component state, and the auto-center bypass.
 
 use std::cell::RefCell;
 use std::sync::{LazyLock, OnceLock};
@@ -440,12 +436,8 @@ pub fn seat() -> Seat {
     };
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6021 (f4947489, mihalij): seat and camera changes at info in release play.log (2026-12-11, round 5 upstream sync).
-        // Info, not debug: a release build caps play.log at info however
-        // CMAC_LOG is set, and the input reports that need this line (seat
-        // changes between driver and passenger, #5931/#1262) can only read
-        // it from a stock zip-logs. It fires only on change, so volume is a
-        // handful of lines per session.
+        // Info, not debug: a release build caps play.log at info however CMAC_LOG is set, and the input reports that need this line (seat changes between driver and
+        // passenger, #5931/#1262) can only read it from a stock zip-logs. It fires only on change, so volume is a handful of lines per session.
         tracing::info!(
             ?seat,
             reason,
@@ -781,12 +773,9 @@ pub fn equipped_weapon_hash() -> Option<u32> {
     unsafe { equipped_weapon_hash_in(base) }
 }
 
-/// The rifles whose scope has a zoom of its own, by name hash: the sniper
-/// rifle, the heavy sniper and its Mk II, the marksman rifle and its Mk II,
-/// and `0x26ce0483`, a scoped rifle of the supported build whose scope zooms
-/// from 18 to under 9 degrees. From MiniXS (Androtim/MiniXS,
-/// GPL-3.0-or-later) c3edca5 (its #587), for the wheel's scope zoom
-/// (`crate::modules::gameinput::mouse`, `CMAC_SCOPE_WHEEL_ZOOM`; 2026-12-10).
+/// The rifles whose scope has a zoom of its own, by name hash: the sniper rifle, the
+/// heavy sniper and its Mk II, the marksman rifle and its Mk II, and `0x26ce0483`, a
+/// scoped rifle of the supported build whose scope zooms from 18 to under 9 degrees.
 const SCOPED_RIFLES: [u32; 6] = [0x05fc_3c11, 0x0c47_2fe2, 0x0a91_4799, 0xc734_385a, 0x6a6c_02e0, 0x26ce_0483];
 
 /// Whether `weapon` ([`equipped_weapon_hash`]) is one of [`SCOPED_RIFLES`].
@@ -927,8 +916,6 @@ mod tests {
         }
     }
 
-    /// MiniXS c3edca5's test of [`SCOPED_RIFLES`] (2026-12-10): the hashes are
-    /// those of the names.
     #[test]
     fn scoped_rifles_are_the_named_weapons() {
         let joaat = |name: &str| {

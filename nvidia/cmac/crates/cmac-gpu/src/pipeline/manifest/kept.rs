@@ -15,12 +15,6 @@
 //! copies used least lately go when there are more than asked for; the names
 //! they had go into `warm-manifest-names-v1.bin` first, by which a clean-up
 //! on request (`crate::cache_gc`) knows the files that were a pipeline's once.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
-//! `crates/larp-gpu/src/pipeline/manifest.rs` (`KEEP_MANIFESTS`,
-//! `trim_manifests`, and the graphics history of its `cache_gc.rs`, 6ab517f
-//! and 1cf1023), which names every manifest by its identity; here the file in
-//! use keeps its name and form for the launcher (2026-12-22).
 
 use super::{Entries, HEADER, IDENTITY, MAGIC, RECORD, write_whole};
 use crate::cache_gc::{Known, Name};
@@ -318,7 +312,6 @@ mod tests {
         assert_eq!(exchange(dir, None, &id(5), 8), None);
     }
 
-    /// After vodka's `publication_bounds_only_recognized_manifests`.
     #[test]
     fn the_least_lately_used_go_and_leave_their_names() {
         let folder = Folder::new("bounds");
@@ -361,8 +354,6 @@ mod tests {
         done.pipelines
     }
 
-    /// After vodka's `profile_b_preserves_profile_a_compute_blobs_past_grace`: a live entry
-    /// survives, of the settings in use and of every kept one, however old its file.
     #[test]
     fn pipelines_of_kept_settings_survive_a_clean_up_and_those_of_dropped_ones_go() {
         let folder = Folder::new("clean");
@@ -417,7 +408,6 @@ mod tests {
         assert!(files.iter().all(|p| p.is_file()));
     }
 
-    /// After vodka's `only_a_complete_live_union_authorizes_deletion`.
     #[test]
     fn without_every_manifest_whole_nothing_is_known() {
         let folder = Folder::new("union");

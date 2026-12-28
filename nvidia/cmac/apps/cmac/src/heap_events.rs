@@ -109,12 +109,6 @@ const WALK_GUARD: usize = 1 << 16;
 /// The transient pool as `transient_pool_init` made it, and per page the
 /// cursor its holder had at its last kick (0: none since its last release).
 /// A fully sent retired page can use its base as the final cursor.
-///
-/// The marks' generations ([`PageMark`]) and `CMAC_TRANSIENT_SKIP_RETIRED` are
-/// from vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-/// `apps/larp/src/heap_events.rs` (db5ab17, a165752), 2026-12-22: a page given
-/// back and taken again is told from the page a context left behind, and a walk
-/// that was cut short forgets every mark.
 struct Pool {
     base: usize,
     page: usize,
@@ -174,8 +168,6 @@ impl Pool {
     }
 }
 
-// Upstream LarpCity #2633's tests (68e98355, 6929f307; taken 2026-12-10), under their own name:
-// this file's `tests` module, at its end, was here first.
 #[cfg(test)]
 mod pool_mark_tests {
     use super::{Ordering, PageMark, Pool};
@@ -571,7 +563,6 @@ struct KeptPage {
 static LAST_KEPT: Mutex<BTreeMap<usize, KeptPage>> = Mutex::new(BTreeMap::new());
 
 fn skip_retired_asked(value: Option<&str>) -> bool {
-    // (Off in vodka; on here by the owner's word of 2026-12-22.)
     !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 

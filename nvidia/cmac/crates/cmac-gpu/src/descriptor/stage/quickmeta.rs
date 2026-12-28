@@ -1,11 +1,6 @@
 //! `CMAC_STAGE_QUICK_META` (on unless `0`, `off` or `false`): what a bind asks of a staged
 //! view is read from the view's table entry alone, one cache line, in one look.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, `e71f45a`, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/descriptor/stage.rs`, commit ed4d78b and what followed it there:
-//! `Entry::publish`, `detach` and `snapshot`, `quick_meta`, `probe_or_take`
-//! (`LARP_STAGE_QUICK_META`, on there).
-//!
 //! An entry ([`Entry`]) holds, beside its key, the words of the record its view was made for
 //! and the shift of the view's slot, under a version. So a bind does without:
 //!
@@ -45,11 +40,6 @@
 //!
 //! What a look found is used at that bind, for a list that is live ([`Live`]): the view it
 //! names is let go only after the list ends, as for `kept_answering`. It is kept nowhere.
-//!
-//! Not taken over: vodka's `shape` (what kind of view a slot shows, for its promoted views;
-//! CMAC marks the typed ones, `HostHeap::typed_at`) and its `HAS_WHY` (diagnostics: a view whose
-//! making noted something; here `Taken::why` is asked in the full path, and such a view is
-//! never noted ready, so the quick path never ends with one a stage reads).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed, Ordering::Release, fence};
@@ -201,8 +191,6 @@ pub(crate) fn find_looked(r: &Record, live: &Live, seen: Option<Looked>) -> Opti
 mod tests {
     use super::*;
 
-    /// From vodka v0.9.0, its `snapshot_rejects_odd_versions_revocation_reuse_and_exhaustion`:
-    /// each way an answer ends (the table at the head of this file), on an entry of no table.
     #[test]
     fn an_entry_gives_nothing_once_its_key_its_generation_or_its_version_moved() {
         let entry = Entry::default();

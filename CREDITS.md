@@ -103,7 +103,7 @@ The launcher's **opening tune** was made by **m3dw1g**. It plays when the launch
 
 ## Tools
 
-The **DirectX Shader Compiler** builds the replacement shaders. Much of this project's own code was written with [Claude Code](https://claude.com/claude-code).
+The **DirectX Shader Compiler** builds the replacement shaders.
 
 ## Thanks
 

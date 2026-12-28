@@ -109,13 +109,11 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     // to-do list: "fps cap, allow user input in f1 settings under frame rate cap in
                     // display"): cmac's `look::Item::TypedCap`.
                     "*frame_cap_typed",
-                    // cmac's VSync row, after the frame-rate cap (vodka 9ce1d88's explicit VSync,
-                    // skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10).
+                    // cmac's VSync row, after the frame-rate cap.
                     "+vsync",
-                    // Even frame times (vodka v0.9.0; added 2026-12-22).
+                    // Even frame times.
                     "+frame_pacing",
-                    // The cap while the game's window is not in front (LARP More Better v0.8.1's
-                    // background cap, GPL-3.0-or-later; added 2026-12-22, off by default).
+                    // The cap while the game's window is not in front.
                     "+background_fps",
                 ],
             ),
@@ -124,9 +122,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                 &[
                     "gamma",
                     "exposure",
-                    // The Ultrawide rows (VI-Ultrawide by outcome, by way of vodka 0e0b3ca,
-                    // skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10), and the black bars
-                    // (vodka a5c12d3; added 2026-12-22).
+                    // The Ultrawide rows, and the black bars.
                     "+ultrawide",
                     "+no_letterbox",
                     "+stretch",
@@ -149,18 +145,15 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // The frames rows with the upscaler (2026-12-09, the user: (words left out)
             //), multi-frame generation under the frame generator with no
             // heading of its own. XeSS FG owns its swap chain from the start and has a multiplier
-            // of its own (2026-12-18). The camera frame generation is given: LARP More Better
-            // v0.8.1 (2026-12-22).
+            // of its own (2026-12-18). The camera frame generation is given: another port.
             ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker", "+fg_camera", "+sl_hudless"]),
-            // AMD Anti-Lag 2 beside Reflex (2026-12-10, on an AMD card alone; as upstream
-            // LarpCity's AMD releases place it).
+            // AMD Anti-Lag 2 beside Reflex.
             ("look.section.latency", &["reflex", "frame_warp", "frame_warp_reach", "antilag2"]),
         ],
     ),
     (
         Tab::Neural,
-        // DLSS 5 and its live controls, in vodka's order (from vodka 10616aa, GPL-3.0-or-later;
-        // 2026-12-22): a group, closed until it is wanted.
+        // DLSS 5 and its live controls, in the order: a group, closed until it is wanted.
         &[(
             "setting.neural_rendering.label",
             &[
@@ -186,12 +179,11 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                 "launcher.custom.quality",
                 &["graphics_preset", "lighting_quality", "volumetrics_quality", "particle_quality", "water_quality", "tessellation", "hair_quality"],
             ),
-            // 16x filtering is `CMAC_ANISO`'s one switch and row (LARP More Better v0.8.1,
-            // GPL-3.0-or-later; added 2026-12-22), as are the hair's shadows in the sun below.
+            // 16x filtering is `CMAC_ANISO`'s one switch and row, as are the hair's shadows in
+            // the sun below.
             ("look.tab.textures", &["texture_detail", "+texture_sharpness", "+aniso16", "texture_streaming_quality"]),
             ("look.tab.shadows", &["directional_shadow_quality", "local_shadow_quality", "shadow_soft_shadows", "shadow_grass_shadows", "+hair_tile_shadows"]),
-            // vodka's world rows: draw distance, crowds and traffic, live (skuza-oss/vodka,
-            // GPL-3.0-or-later, 225e47f, after larpcity/larp #2563; added 2026-12-10).
+            // World rows: draw distance, crowds and traffic, live.
             ("look.section.world_detail", &["draw_scale", "object_detail_distance", "grass_lod", "tree_quality", "crowd_density", "traffic_density"]),
         ],
     ),
@@ -199,9 +191,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         Tab::RayTracing,
         &[
             // All of it in one place, as in the launcher (the owner: (words left out)
-            //). Ray Reconstruction
-            // is from vodka 0.8.1; ray tracing quality (`crisp`, `cmac_hle::rtguards`), Beer RR and
-            // the rest of the module are from LARP More Better v0.8.1 (GPL-3.0-or-later; 2026-12-22).
+            //).
             (
                 "look.section.ray_tracing",
                 &["+ray_tracing", "ray_reconstruction", "+rr_raw", "+rt_quality", "+full_reflections", "global_illumination_quality", "reflection_quality"],
@@ -218,21 +208,15 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // Every camera angle, then blur and the screen's effects (2026-12-18).
             ("look.section.camera", &["first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
-            // LarpCity v1.3.1's screen effects, field of view and weather fix (merged 2026-12-09;
-            // its HDR rows are not, HDR stays removed). vodka's screen effects after them
-            // (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1 and c8f4ca2, after Darner, VIda and
-            // ZiZc3's VI-Patch; added 2026-12-10).
             ("look.section.effects", &["depth_of_field", "vignette", "aim_vignette", "dark_edges", "film_grain", "lens_flares", "heat_haze", "+yellow_cast"]),
-            // vodka v0.7.7's live rain choice; the varied weather is LARP More Better v0.8.1's
-            // `larp-weather` (GPL-3.0-or-later; added 2026-12-22).
             ("look.section.weather", &["rain_fix", "weather_fix", "varied_weather"]),
         ],
     ),
     (
         Tab::Hud,
         &[
-            // The HUD's place and size, then the counters (2026-12-18), then the performance
-            // panel's rows (upstream LarpCity's, the R5-3 merge, 2026-12-07).
+            // The HUD's place and size, then the counters, then the performance panel's
+            // rows.
             ("look.tab.hud", &["hud_placement", "hud_scale", "+ultrawide_hud", "*see"]),
             ("look.section.indicators", &["+fps_counter", "+perf_overlay", "perf_alerts", "+advisor"]),
             ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_beside", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail"]),
@@ -241,16 +225,13 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Controls,
         &[
-            // 2026-12-18: physical stick controls follow vodka F10. The backend skips the keys it
-            // does not shape; what the page shows is `look::other_parts`'s own list.
+            // 2026-12-18: physical stick controls follow another port F10. The backend skips the
+            // keys it does not shape; what the page shows is `look::other_parts`'s own list.
             ("look.section.pad", &["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
             // "Mouse & Keyboard", with keyboard driving (2026-12-09, the user: (words left out)
             //).
             ("look.section.mouse_keyboard", &["+sensitivity", "+invert_y", "+wheel_invert", "*keyboard_driving"]),
             ("look.section.camera", &["+vehicle_auto_center"]),
-            // Upstream LarpCity's controls choice and DualSense rows (the R5-3 merge, 2026-12-07);
-            // the pull resistance is ours, the trigger rumble's Off and the six from the PS5 feel on
-            // are LARP More Better v0.8.1's (82a3657, GPL-3.0-or-later; added 2026-12-22).
             (
                 "look.section.feedback",
                 &[
@@ -283,8 +264,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     ]),
     (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
     // The pipeline wait (2026-12-07, plan UI-7), and cmac's rows of single new pieces under
-    // "Experimental" (vodka v0.9.0's and LARP More Better v0.8.1's, GPL-3.0-or-later; laid out
-    // for good 2026-12-22).
+    // "Experimental".
     (Tab::Engine, &[
         ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator"]),
         ("look.section.perf_frames", &["sync_interval"]),
@@ -305,9 +285,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         ]),
     ]),
 ];
-/// 2026-12-18: keep obsolete menu controls hidden. The experimental page
-/// includes all writable fields in vodka v0.7.7, including the four whose
-/// effect cannot be verified. Their descriptions flag the missing readers.
+/// 2026-12-18: keep obsolete menu controls hidden. The experimental page includes all
+/// writable fields, including the four whose effect cannot be verified. Their
+/// descriptions flag the missing readers.
 // (`+fg_backend` shown again on 2026-12-19, where Streamline is installed.)
 pub const HIDDEN: &[&str] = &[];
 // ------------------------------------------------ the Graphics page's simple view (2026-12-13)
@@ -404,7 +384,6 @@ pub fn untested_tab(key: &str) -> Tab {
         || key.contains("mip")
         || key.contains("cull")
         || key.contains("decoration")
-        // (Upstream LarpCity's object detail row, the R5-3 merge, 2026-12-07.)
         || key == "object_detail_distance"
     {
         Tab::Textures

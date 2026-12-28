@@ -75,6 +75,8 @@ impl Line {
     pub(crate) const STAGED: u32 = 2;
     pub(crate) const NAMED: u32 = 3;
 
+    /// How a [`Line::RECORD`] is where the record is none of the layer's.
+    const NOTHING: u32 = 1;
     const TEXTURE: u32 = 1 << 31;
     /// (Where a table's word has it too: `crate::draw`'s `pack_shift_into_word`.)
     const SHIFT_AT: u32 = 28;
@@ -84,6 +86,12 @@ impl Line {
 
     fn new(entry: u32, kind: u32) -> Line {
         Line { what: entry & 0x3FF | (entry >> CLASS_SHIFT & 3) << 10 | kind << 12, ..Line::default() }
+    }
+
+    /// A line that names `entry` and says nothing of it.
+    #[cfg(test)]
+    pub(crate) fn bare(entry: u32) -> Line {
+        Self::new(entry, Self::RECORD)
     }
 
     /// The entry as `crate::tablefill::entries` has it: its index, its class at
@@ -110,6 +118,32 @@ impl Line {
         (self.how & Self::SLOT, ((self.how >> Self::SHIFT_AT & 3) << 2) as u8, self.how & Self::TEXTURE != 0)
     }
 
+    /// A line that says no more than the first words of a record do (for a check).
+    pub(crate) fn naming([tag, i, generation]: [u32; 3]) -> Line {
+        let of = descriptor::record_of(i, generation)[0] as u32 == tag;
+        Line { i, generation, how: if of { 0 } else { Self::NOTHING }, ..Line::new(0, Self::RECORD) }
+    }
+
+    /// Whether `record`, its first words, names the view the line is of; no view, where that is of
+    /// none.
+    pub(crate) fn is_of(self, record: [u32; 3]) -> bool {
+        let there = Line::naming(record);
+        if self.nothing() || there.nothing() { self.nothing() == there.nothing() } else { (self.i, self.generation) == (there.i, there.generation) }
+    }
+
+    /// Whether the entry's record is none of the layer's: it names no view.
+    #[inline]
+    pub(crate) fn nothing(self) -> bool {
+        self.kind() == Self::RECORD && self.how == Self::NOTHING
+    }
+
+    /// 2026-12-28 (`crate::draw`'s `Memo`). Whether two equal lines are of the same view, whatever
+    /// else their records hold: all but one read where it lies that is of a mip handle.
+    #[inline]
+    pub(crate) fn names_its_view(self) -> bool {
+        self.kind() != Self::RECORD || self.how == Self::NOTHING || descriptor::words_name(self.generation)
+    }
+
     /// Whether the line says constants by their place: [`Line::BYTES`] of a constant view, whose
     /// place is the entry's word for every stage and no view of bytes (`crate::draw`).
     #[inline]
@@ -124,7 +158,7 @@ impl Line {
         let (i, generation) = ((record[0] >> 32) as u32, record[1] as u32);
         let line = |kind: u32| Line { i, generation, ..Line::new(entry, kind) };
         if !descriptor::is_record(record) {
-            return line(Line::RECORD);
+            return Line { how: Self::NOTHING, ..line(Line::RECORD) };
         }
         // Bytes of the fed heap, on 16 bytes and no longer than a line can say.
         let bytes = |at: u64, len: u32| {

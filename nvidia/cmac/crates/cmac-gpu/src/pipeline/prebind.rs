@@ -7,14 +7,6 @@
 //! dispatches, `CMAC_THIN_HITCH_MS`) is done at `SetPipelineState` on any
 //! list, and so can be had here, off the threads that translate the title's
 //! lists. Nothing is submitted, so the picture is the same.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.7.7,
-//! `crates/larp-gpu/src/pipeline/make/prebind.rs` (its `LARP_PSO_PREBIND`,
-//! off by default there too), fitted to this tree: the device is the
-//! host's, every kept pipeline is set (vodka: only those kept at the start
-//! that nothing has asked for), the tile variant too, and the real bind's
-//! slow calls are said here with whether the pipeline was set ahead
-//! ([`bound`]; vodka keeps that mark in its pipeline).
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -123,7 +115,6 @@ pub(super) fn ahead(p: &HostPipeline) {
     }
     let mut pipelines = vec![&p.pso];
     pipelines.extend(p.tile_pso.as_ref());
-    // (As vodka: a failed trial must not turn a made pipeline into a failed make.)
     let took = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exercise(&pipelines))) {
         Ok(Ok(took)) => took,
         Ok(Err(error)) => {

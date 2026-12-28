@@ -3,26 +3,17 @@
 //! `ExecuteCommandLists` call, instead of in a list on the copy queue with a
 //! call, a fence signal and a wait of its own.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 8dfa9ed, 640814a,
-//! 93d865d, 6b7af0d and 6ac9aaa, `crates/larp-gpu/src/host.rs`
-//! (`UploadPrelude`, `upload_route`, `prelude_takes`, `UploadMark`),
-//! 2026-12-22. Vodka has it off; here on by the owner's word of the same day:
-//! `1`, the uploads of plain buffers short of [`EARLY_COPY_BYTES`]; `all`, and
-//! unset since 2026-12-24, every upload a graphics list can make short of
-//! [`BULK_COPY_BYTES`], where the copy queue shares the graphics queue's
-//! hardware queue (an NVIDIA card under Windows; `CMAC_COPY_QUEUE_PARALLEL=0|1`
-//! says it for another), else as `1`; `0`: none. (`all` flew the same way over
-//! the city at 57.1 frames a second instead of 56.3, RTX 5070 Ti, 1440p.)
+//! (`all` flew the same way over the city at 57.1 frames a second instead of 56.3, RTX
+//! 5070 Ti, 1440p.)
 //!
-//! Why: with one hardware queue behind both, a copy list runs behind the
-//! graphics work already queued and the submission behind it waits for it.
-//! Vodka measured 1.0 to 1.35 ms a frame of the graphics queue standing idle.
+//! Why: with one hardware queue behind both, a copy list runs behind the graphics work
+//! already queued and the submission behind it waits for it. Another port measured 1.0 to
+//! 1.35 ms a frame of the graphics queue standing idle.
 //!
-//! Ours: the lists are held with the layer's other sends of the submission
-//! (`crate::foldsends`, which vodka does not have: `PreludeSends` there), in
-//! front of them, so the switch does something only with `CMAC_FOLD_SENDS`
-//! and `CMAC_OPT_COPY_BATCH` on, as both are. One drain makes one list: vodka
-//! keeps a list open over several drains, this tree has two at most.
+//! Ours: the lists are held with the layer's other sends of the submission, in front of
+//! them, so the switch does something only with `CMAC_FOLD_SENDS` and
+//! `CMAC_OPT_COPY_BATCH` on, as both are. One drain makes one list: another port keeps a
+//! list open over several drains, this tree has two at most.
 //!
 //! What holds as on the copy queue:
 //! - The copies of one list write disjoint bytes ([`copy_stream::plan`]).
@@ -72,9 +63,8 @@ impl Mode {
     }
 }
 
-/// Whether the copy queue runs beside the graphics queue on this card: not on
-/// an NVIDIA card under Windows, and so taken for every other card until it is
-/// measured there (vodka's `copy_queue_parallel`).
+/// Whether the copy queue runs beside the graphics queue on this card: not on an NVIDIA
+/// card under Windows, and so taken for every other card until it is measured there.
 fn parallel(nvidia: bool, wine: bool, asked: Option<&str>) -> bool {
     match asked.map(str::trim) {
         Some("0") => false,

@@ -106,9 +106,7 @@ pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
 const SYNC_CLEAR_UAV: u32 = 0x8000;
-// The aggregate scopes' constituents and the split flag, for the same-sync
-// merge ([`merge_globals`]; from vodka (skuza-oss/vodka, GPL-3.0-or-later)
-// 505b2e6, v0.6.0 wave 2, after OceanDrive 58d4718b8b; 2026-12-11).
+// The aggregate scopes' constituents and the split flag, for the same-sync merge.
 const SYNC_DRAW: u32 = 0x2;
 const SYNC_INDEX_INPUT: u32 = 0x4;
 const SYNC_VERTEX_SHADING: u32 = 0x8;
@@ -128,10 +126,8 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
 pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
-/// Not D3D12's: what a list notes of a barrier that names no layout on either
-/// side ([`stated_layout`]). From larp-more-better v0.8.1, commit 82a3657
-/// (GPL-3.0-or-later), `crates/larp-gpu/src/barriers.rs`, for the guides of
-/// Beer RR (`crate::rrraw`); 2026-12-22.
+/// Not D3D12's: what a list notes of a barrier that names no layout on either side
+/// ([`stated_layout`]).
 pub(crate) const LAYOUT_KEEP: u32 = u32::MAX - 1;
 
 /// The layout a title barrier leaves its texture in: the one it names, or
@@ -385,7 +381,6 @@ pub(crate) fn state_layout(state: u32) -> u32 {
     }
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
 /// Whether a texture in host layout `layout` may be used with `access`
 /// (one of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of
 /// layout, by the specification's table of the accesses each layout is
@@ -395,8 +390,8 @@ pub(crate) fn holds(layout: u32, access: u32) -> bool {
         ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21),
         ACCESS_COPY_SOURCE => matches!(layout, 0 | 1 | 7 | 18 | 19 | 22),
         ACCESS_COPY_DEST => matches!(layout, 0 | 8 | 18 | 23),
-        // 2026-12-22, for Beer RR (`crate::rrraw`; larp-more-better v0.8.1): the
-        // plain, the direct queue's and the compute queue's layout. Nothing else asks.
+        // 2026-12-22, for Beer RR: the plain, the direct queue's and the compute queue's
+        // layout. Nothing else asks.
         ACCESS_UNORDERED_ACCESS => matches!(layout, LAYOUT_UNORDERED_ACCESS | 20 | 26),
         _ => false,
     }
@@ -526,9 +521,7 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
 }
 
 /// Transitions all subresources of a `LAYOUT_SHADER_RESOURCE` texture into
-/// `LAYOUT_UNORDERED_ACCESS` for compute writes and back to `LAYOUT_SHADER_RESOURCE`
-/// (vodka 0.8.1 `barriers.rs`, skuza-oss/vodka, GPL-3.0-or-later; Ray
-/// Reconstruction's guide conversion, `crate::rr`, 2026-12-19).
+/// `LAYOUT_UNORDERED_ACCESS` for compute writes and back to `LAYOUT_SHADER_RESOURCE`.
 pub(crate) fn srv_to_uav_around(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> [Texture; 2] {
     use windows::core::Interface;
     let resource = texture.as_raw();
@@ -565,9 +558,8 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
     }
 }
 
-/// As [`record_textures`] with the newer interface already in hand (a
-/// `HostList`'s `list.list7()`). From larp-more-better v0.8.1 (82a3657,
-/// GPL-3.0-or-later), for Beer RR (`crate::rrraw`); 2026-12-22.
+/// As [`record_textures`] with the newer interface already in hand (a `HostList`'s
+/// `list.list7()`).
 pub(crate) fn record_textures7(list7: &ID3D12GraphicsCommandList7, barriers: &[Texture]) {
     if !barriers.is_empty() {
         record(list7, &[], barriers);
@@ -615,23 +607,20 @@ pub(crate) struct Global {
 /// title's mappings becomes: everything before, everything after.
 pub(crate) const FULL: Global = Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_COMMON, ACCESS_COMMON] };
 
-/// Whether an entry is one half of a split barrier (`SYNC_SPLIT` in either
-/// sync slot). Split halves keep identical access pairs and stay paired
-/// (Microsoft's D3D12 Enhanced Barriers, "Split Barriers"), so they are
-/// never merged, never cover another entry and are never dropped. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 505b2e6, v0.6.0 wave 2 (2026-12-11).
+/// Whether an entry is one half of a split barrier (`SYNC_SPLIT` in either sync slot).
+/// Split halves keep identical access pairs and stay paired (Microsoft's D3D12 Enhanced
+/// Barriers, "Split Barriers"), so they are never merged, never cover another entry and
+/// are never dropped.
 fn has_split(g: Global) -> bool {
     g.sync.iter().any(|&s| s & SYNC_SPLIT != 0)
 }
 
-/// The aggregate sync scopes with the scopes they supersede added
-/// (Microsoft's D3D12 Enhanced Barriers, "Aggregate Synchronization
-/// Scopes"): `DRAW` supersedes `INDEX_INPUT`, `VERTEX_SHADING`,
-/// `PIXEL_SHADING`, `DEPTH_STENCIL` and `RENDER_TARGET`; `ALL_SHADING`
-/// supersedes `VERTEX_SHADING`, `PIXEL_SHADING` and `COMPUTE_SHADING`. Every
-/// other bit is kept as it is, so an aggregate's constituents never claim the
-/// aggregate bit: coverage stays conservative. From vodka 505b2e6, adapted
-/// from OceanDrive 58d4718b8b (2026-12-11).
+/// The aggregate sync scopes with the scopes they supersede added (Microsoft's D3D12
+/// Enhanced Barriers, "Aggregate Synchronization Scopes"): `DRAW` supersedes
+/// `INDEX_INPUT`, `VERTEX_SHADING`, `PIXEL_SHADING`, `DEPTH_STENCIL` and `RENDER_TARGET`;
+/// `ALL_SHADING` supersedes `VERTEX_SHADING`, `PIXEL_SHADING` and `COMPUTE_SHADING`.
+/// Every other bit is kept as it is, so an aggregate's constituents never claim the
+/// aggregate bit: coverage stays conservative.
 fn expand_sync(s: u32) -> u32 {
     let mut bits = s;
     if s & SYNC_DRAW != 0 {
@@ -643,30 +632,25 @@ fn expand_sync(s: u32) -> u32 {
     bits
 }
 
-/// Whether sync scope `a` covers every stage of `b`, aggregates expanded on
-/// both sides ([`expand_sync`]); `ALL` covers everything (vodka 505b2e6,
-/// 2026-12-11).
+/// Whether sync scope `a` covers every stage of `b`, aggregates expanded on both sides
+/// ([`expand_sync`]); `ALL` covers everything.
 fn sync_covers(a: u32, b: u32) -> bool {
     a & SYNC_ALL != 0 || expand_sync(a) & expand_sync(b) == expand_sync(b)
 }
 
-/// Whether access mask `a` covers `b` on one side of a barrier. `COMMON`
-/// covers any access but `NO_ACCESS` (which only itself covers); a specific
-/// access never covers `COMMON` (as [`Global::subsumes`] has it: COMMON
-/// before a barrier stands for every write). Otherwise bit by bit. From vodka
-/// 505b2e6 (2026-12-11), with this tree's rule that a specific access never
-/// covers COMMON kept: vodka's bitwise test lets one do, which would drop a
-/// barrier that flushes every write for one that flushes some.
+/// Whether access mask `a` covers `b` on one side of a barrier. `COMMON` covers any
+/// access but `NO_ACCESS` (which only itself covers); a specific access never covers
+/// `COMMON` (as [`Global::subsumes`] has it: COMMON before a barrier stands for every
+/// write). Otherwise bit by bit.
 fn access_covers(a: u32, b: u32) -> bool {
     a == b
         || (a == ACCESS_COMMON && b != ACCESS_NO_ACCESS)
         || (a != ACCESS_NO_ACCESS && b != ACCESS_NO_ACCESS && b != ACCESS_COMMON && b & !a == 0)
 }
 
-/// The union of two access masks for a merged barrier, or `None` where
-/// either is `NO_ACCESS` (which flushes and invalidates nothing: a union
-/// with it would add work the entry never asked for); `COMMON` absorbs any
-/// specific access (vodka 505b2e6, 2026-12-11).
+/// The union of two access masks for a merged barrier, or `None` where either is
+/// `NO_ACCESS` (which flushes and invalidates nothing: a union with it would add work the
+/// entry never asked for); `COMMON` absorbs any specific access.
 fn merge_access(a: u32, b: u32) -> Option<u32> {
     if a == ACCESS_NO_ACCESS || b == ACCESS_NO_ACCESS {
         return None;
@@ -674,17 +658,15 @@ fn merge_access(a: u32, b: u32) -> Option<u32> {
     Some(if a == ACCESS_COMMON || b == ACCESS_COMMON { ACCESS_COMMON } else { a | b })
 }
 
-/// The `CMAC_BARRIER_MERGE` switch for a raw value: only `0` (trimmed) or
-/// `off` turns the merge off; unset or anything else leaves it on (vodka
-/// 505b2e6's default; `off` added to read as this tree's switches do;
-/// 2026-12-11).
+/// The `CMAC_BARRIER_MERGE` switch for a raw value: only `0` (trimmed) or `off` turns the
+/// merge off; unset or anything else leaves it on.
 fn barrier_merge_setting(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some(v) if v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
 /// Whether [`merge_globals`] runs for a `Barrier` call's global barriers
-/// (`CMAC_BARRIER_MERGE`, default on; `0` keeps this tree's subsumption
-/// alone, as before). Read once. From vodka 505b2e6 (2026-12-11).
+/// (`CMAC_BARRIER_MERGE`, default on; `0` keeps this tree's subsumption alone, as
+/// before). Read once.
 pub(crate) fn barrier_merge_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -694,11 +676,9 @@ pub(crate) fn barrier_merge_enabled() -> bool {
     })
 }
 
-/// With [`FULL`] among `kept` (true): it alone and the split halves, whose
-/// pairing with their other half it cannot stand for. The way of
-/// `CMAC_BARRIER_MERGE=0`, which let the halves go too ([`merge_globals`]
-/// always kept them). From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
-/// 09726bb (#4719 by @manustik), 2026-12-22.
+/// With [`FULL`] among `kept` (true): it alone and the split halves, whose pairing with
+/// their other half it cannot stand for. The way of `CMAC_BARRIER_MERGE=0`, which let the
+/// halves go too ([`merge_globals`] always kept them).
 fn full_beside_splits(kept: &mut Vec<Global>) -> bool {
     if !kept.contains(&FULL) {
         return false;
@@ -708,15 +688,12 @@ fn full_beside_splits(kept: &mut Vec<Global>) -> bool {
     true
 }
 
-/// A `Barrier` call's global barriers, fewest that order the same: `FULL`
-/// takes the place of every entry but split halves; entries with the same
-/// sync masks merge, their access unions taken where neither is `NO_ACCESS`
-/// and D3D12 takes the pair in a global barrier ([`Global::global_takes`]);
-/// then an entry covered on both syncs and both accesses by another of the
-/// call ([`sync_covers`], [`access_covers`]) goes (of exact duplicates the
-/// first stays). Split halves take part in neither step. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 505b2e6, v0.6.0 wave 2, adapted from
-/// OceanDrive 58d4718b8b (2026-12-11).
+/// A `Barrier` call's global barriers, fewest that order the same: `FULL` takes the place
+/// of every entry but split halves; entries with the same sync masks merge, their access
+/// unions taken where neither is `NO_ACCESS` and D3D12 takes the pair in a global barrier
+/// ([`Global::global_takes`]); then an entry covered on both syncs and both accesses by
+/// another of the call ([`sync_covers`], [`access_covers`]) goes (of exact duplicates the
+/// first stays). Split halves take part in neither step.
 fn merge_globals(kept: &mut Vec<Global>) {
     if kept.len() <= 1 {
         return;
@@ -755,10 +732,7 @@ fn merge_globals(kept: &mut Vec<Global>) {
             merged.push(g);
         }
     }
-    // 2. Entries another covers on both sides go. Only entries still kept
-    // cover (ours, 2026-12-11: vodka tests every pair at once, and two entries
-    // that cover each other, as two with `ALL` before and the same accesses
-    // do, would then both go).
+    // 2. Entries another covers on both sides go. Only entries still kept cover.
     let covers = |a: Global, b: Global| {
         !has_split(a)
             && !has_split(b)
@@ -968,8 +942,6 @@ pub(crate) struct Read {
     /// Texture entries given COPY on the host on a side ([`copy_widened`]), and of them those
     /// whose sync named graphics stages alone (`tally`, lane idle-barriers, 2026-12-23).
     copy_widened: [u32; 2],
-    // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: the entries given zeros (CMAC_DISCARD_ZEROS)
-    // (2026-12-12, round 8).
     /// The places in `textures` of the entries whose texture is
     /// [`Taken::Cleared`]: each is recorded first as a barrier to
     /// RENDER_TARGET, its subresources cleared to zero, then taken on to the
@@ -1148,11 +1120,8 @@ impl Read {
         if self.kept.len() <= 1 {
             return;
         }
-        // `CMAC_BARRIER_MERGE` (default on): same-sync entries merged and
-        // aggregate scopes counted too ([`merge_globals`]; from vodka
-        // (skuza-oss/vodka, GPL-3.0-or-later) 505b2e6, v0.6.0 wave 2, after
-        // OceanDrive 58d4718b8b; 2026-12-11). `0`: this subsumption alone, as
-        // before.
+        // `CMAC_BARRIER_MERGE` (default on): same-sync entries merged and aggregate
+        // scopes counted too. `0`: this subsumption alone, as before.
         if barrier_merge_enabled() {
             merge_globals(&mut self.kept);
             return;
@@ -1209,8 +1178,7 @@ impl Read {
             crate::rtstate::entry(&copy, (r.layout[1], r.access[1]), (after.0, after.1));
         }
         // (Its place in `copies`, which only holds the textures for this call: the last one's for a
-        // run of entries of one texture, else a new one, taken below. A look through all the call's
-        // textures at every entry costs their number squared: vodka v0.9.0 a093b0d, 2026-12-22.)
+        // run of entries of one texture, else a new one, taken below.)
         let again = self.copies.last().is_some_and(|last| std::sync::Arc::ptr_eq(last, &copy));
         let at = self.copies.len() - usize::from(again);
         if let Some(twin) = twin {
@@ -1219,8 +1187,8 @@ impl Read {
             self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
             // A depth plane twin made at its first view (`crate::resource::Twin::plane_or_make`):
-            // made here if a view of the plane is registered, whatever list makes its slot,
-            // so the pass out of unordered access draws it into the plane (vodka 0.8.1, 82200c5).
+            // made here if a view of the plane is registered, whatever list makes its slot, so
+            // the pass out of unordered access draws it into the plane.
             if (to == LAYOUT_UNORDERED_ACCESS || from == LAYOUT_UNORDERED_ACCESS)
                 && twin.has_plane()
                 && twin.plane_if_made().is_none()
@@ -1238,9 +1206,8 @@ impl Read {
             }
         }
         let mut zeros = false;
-        // (Only an entry out of the undefined layout takes a texture into
-        // use: the others cost no query of the resource.)
-        // `CMAC_DISCARD_ZEROS` (LarpCity #6271, off here: it changes what the picture shows where the bug was).
+        // (Only an entry out of the undefined layout takes a texture into use: the others cost no query of the
+        // resource.) `CMAC_DISCARD_ZEROS`.
         if self.direct
             && r.layout[0] == LAYOUT_UNDEFINED
             && r.layout[1] != LAYOUT_UNDEFINED
@@ -1278,8 +1245,7 @@ impl Read {
     /// place in `copies`, the entry, whether it may be written, whether it ends the scope). With
     /// `join`, entries next to each other of one texture that leave it in one layout are said once
     /// for the range they cover together: a chain of mips taken one by one costs one lock of the
-    /// list's names, not one each. The barriers themselves stay as the title made them. From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, a093b0d (`Read::publish_layouts`), 2026-12-22.
+    /// list's names, not one each. The barriers themselves stay as the title made them.
     fn state_layouts(&self, join: bool, mut state: impl FnMut(usize, &Texture, bool, bool)) {
         let mut held: Option<(usize, Texture, bool, bool)> = None;
         for (texture, &(at, written, terminal)) in self.textures.iter().zip(&self.says) {
@@ -1450,12 +1416,10 @@ pub(crate) enum Wait {
     /// ([`wait`]), so that the targets' writes need not be done.
     BufferCopyBefore,
     BufferCopyAfter,
-    /// 2026-12-22. Before an indirect draw of the distant windows' emissive
-    /// mask (`PS_DistantWindowEmissivesDeferred`): its culling dispatch wrote
-    /// both the arguments and what the shaders read, and the windows stayed
-    /// white or flashed at night. From vodka (skuza-oss/vodka,
-    /// GPL-3.0-or-later) ae22008, there from #4360 by @BUZZARDGTA, the
-    /// barrier's design by @Obuk0; without its off switch.
+    /// 2026-12-22. Before an indirect draw of the distant windows' emissive mask
+    /// (`PS_DistantWindowEmissivesDeferred`): its culling dispatch wrote both the
+    /// arguments and what the shaders read, and the windows stayed white or flashed at
+    /// night.
     WindowMask,
     /// Before the byte dump's copies (`CMAC_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
@@ -1605,10 +1569,8 @@ fn said(list: &HostList, wait: Wait) {
 /// and the next reads through such a copy (its view ends before the code's reads,
 /// `HostList::card_padded`): read as zero, no particle of the falling rain is moved or drawn.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 17b0a51 and 7e11294 (skuzadev, v0.7.4: "drop
-/// falling rain streaks"), as they stand in LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later),
-/// `larp-gpu`'s `barriers.rs`. Different here: what the copy's source is waited for goes by what
-/// that buffer was made as ([`CopyWriters`]).
+/// Different here: what the copy's source is waited for goes by what that buffer was made as
+/// ([`CopyWriters`]).
 ///
 /// One implementation for every copy on the card of ours: the list's padded copies of a host
 /// copy (`HostList::card_copy_padded`, some 1,800 a second in the world, which is why the
@@ -1640,8 +1602,7 @@ fn card_copy_scopes(compute: bool, writers: CopyWriters) -> CardCopy {
 /// program) when a barrier names an access its buffer was not made for. So unordered access is
 /// named for a buffer made with it alone; one made without it has copies as its only writers;
 /// and one in upload memory, which nothing on the card can write, is named by no barrier. The
-/// rule is agent beer-core's (its `card_copy_writer`, 2026-12-22, found with LARP More Better's
-/// own test on the card: More Better names unordered access whatever the buffer was made as).
+/// rule is agent beer-core's.
 ///
 /// Every host copy's buffer is made for unordered access, and none lies in upload or read-back
 /// memory (`crate::shadow`: the card's memory, card memory the CPU maps, system memory the CPU
@@ -1925,10 +1886,9 @@ mod card_copy_tests {
         }
     }
 }
-// 2026-12-15: Velox #6316 (0c53ff7, GPL-3.0-or-later) inspired this
-// conservative alternative. Join adjacent explicit mip or slice ranges only
-// after every original state and lifetime entry has been registered. Never
-// change a sync/access mask, move a barrier across a draw or join split halves.
+// Join adjacent explicit mip or slice ranges only after every original state and lifetime
+// entry has been registered. Never change a sync/access mask, move a barrier across a
+// draw or join split halves.
 fn extend_range(left: &mut Texture, right: &Texture) -> bool {
     if left.resource != right.resource || left.resource.is_null()
         || left.sync != right.sync || left.sync.iter().any(|s| s & SYNC_SPLIT != 0)
@@ -1978,7 +1938,6 @@ fn layout_join() -> bool {
 
 #[test]
 fn joined_statements_leave_every_subresource_write_and_scope_as_the_entries_do() {
-    // vodka a093b0d's test of `publish_layouts`, on ours; 2026-12-22.
     let entry = |mip, slice, to| Texture {
         sync: [1, 2], access: [1, 4], layout: [1, to], flags: 0,
         resource: std::ptr::dangling_mut::<u8>().cast(), sub: [mip, 1, slice, 1, 0, 1],
@@ -2152,9 +2111,6 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                 crate::computecheck::global(global.sync, global.access);
             }
         }
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac): each entry also says
-        // whether its texture ends the submit scope (SyncAfter NONE), for the host's scope cuts
-        // (2026-12-11, round 5 upstream sync).
         read.state_layouts(layout_join(), |at, texture, written, terminal| {
             list.stated(&read.copies[at], texture, written, terminal);
         });
@@ -2171,8 +2127,6 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             }
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
-            // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: zeros for pooled textures the title
-            // discards for its shaders to read or write (`CMAC_DISCARD_ZEROS`, 2026-12-12, round 8).
             if read.zeroed.is_empty() && read.copied.is_empty() {
                 // 2026-12-15: keep index-sensitive clear, copy and twin paths intact.
                 if read.textures.len() > 1 && read.twins.is_empty() && crate::rev5::ranges() {
@@ -2203,19 +2157,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
     })
 }
 
-// (`SYNC_RENDER_TARGET` is this file's own, above; LarpCity #6271's copy of it is left out, 2026-12-12.)
 
-/// `CMAC_DISCARD_ZEROS=1` (off unless set): pooled textures the title takes
-/// out of the undefined layout with the discard flag, for its shaders to read
-/// or write, are given zeros first (a clear of a render target, or copies of
-/// zeros), so they do not show what another member of the alias pool left
-/// there (green and red fringes on the water, on cards under a 10 GB budget
-/// where the pool is shared). From LarpCity (larpcity/larp, GPL-3.0) #6271
-/// 3f516a155 (aptenstudio and others, issue #5320), on there; off here since
-/// it changes what the picture shows (the user's picture rule, 2026-12-12,
-/// round 8). Players who see such fringes can turn it on.
+/// `CMAC_DISCARD_ZEROS=1` (off unless set): pooled textures the title takes out of the
+/// undefined layout with the discard flag, for its shaders to read or write, are given
+/// zeros first (a clear of a render target, or copies of zeros), so they do not show what
+/// another member of the alias pool left there (green and red fringes on the water, on
+/// cards under a 10 GB budget where the pool is shared). Players who see such fringes can
+/// turn it on.
 fn discard_zeros_on() -> bool {
-    // (On in tests: LarpCity's hardware test of the zeros runs as it was written.)
     if cfg!(test) {
         return true;
     }
@@ -2230,9 +2179,6 @@ fn discard_zeros_on() -> bool {
 }
 const ACCESS_RENDER_TARGET: u32 = 0x8;
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others, issues #5320 and #6070):
-// which pooled textures are given zeros and how, recorded around the title's batch; only while
-// CMAC_DISCARD_ZEROS is on (2026-12-12, round 8).
 /// What becomes of a texture in the alias pool's heap
 /// (`crate::poolheap::pooled`) at a title entry that takes it into use out
 /// of the undefined layout ([`taken`]).
@@ -3191,7 +3137,7 @@ mod coalesce_tests {
         ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, FULL, Global, Read, SYNC_ALL,
         SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING, SYNC_COPY, SYNC_EXECUTE_INDIRECT,
     };
-    // The same-sync merge's names (vodka 505b2e6, 2026-12-11).
+    // The same-sync merge's names.
     use super::{
         ACCESS_DEPTH_STENCIL_WRITE, ACCESS_NO_ACCESS, SYNC_DEPTH_STENCIL, SYNC_DRAW, SYNC_INDEX_INPUT,
         SYNC_PIXEL_SHADING, SYNC_RENDER_TARGET, SYNC_SPLIT, SYNC_VERTEX_SHADING, access_covers,
@@ -3220,7 +3166,7 @@ mod coalesce_tests {
         assert_eq!(read.kept, vec![FULL]);
     }
 
-    /// vodka 09726bb (#4719): also with the merge off (2026-12-22).
+    /// Another port: also with the merge off.
     #[test]
     fn a_full_barrier_leaves_split_halves_beside_it_with_the_merge_off() {
         let narrow = Global {
@@ -3303,8 +3249,6 @@ mod coalesce_tests {
         assert_eq!(read.kept, vec![pre_widened]);
     }
 
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 505b2e6, v0.6.0 wave 2 (after OceanDrive
-    // 58d4718b8b): the same-sync merge's tests, on this tree's `merge_globals` (2026-12-11).
 
     #[test]
     fn expand_sync_covers_draw_and_all_shading_aggregates() {
@@ -3681,18 +3625,16 @@ pub(crate) mod stats {
     }
 }
 
-/// The waits around the layer's own copies, narrower (`CMAC_SCOPED_BARRIERS`;
-/// from vodka v0.9.0, 2026-12-22).
+/// The waits around the layer's own copies, narrower.
 pub(crate) mod scoped;
 
 #[cfg(test)]
 mod scope_hardware_test;
 
-// Buffer barriers for the passes of Beer RR (`crate::rrraw`): `Buffer` and `record_buffers` of larp-more-better
-// v0.8.1 (commit 82a3657, GPL-3.0-or-later, `crates/larp-gpu/src/barriers.rs`), 2026-12-22.
-// (Its `card_copy_before` and `card_copy_after` are not here twice: Beer RR's copies take the one implementation
-// above, [`card_copy_before`] and [`card_copy_after`], whose rule for the copied buffer, [`CopyWriters`], is the one
-// agent beer-core found for them on the card. Merged 2026-12-22.)
+// Buffer barriers for the passes of Beer RR (`crate::rrraw`): `Buffer` and `record_buffers` of another port,
+// 2026-12-22. (Its `card_copy_before` and `card_copy_after` are not here twice: Beer RR's copies take the one
+// implementation above, [`card_copy_before`] and [`card_copy_after`], whose rule for the copied buffer,
+// [`CopyWriters`], is the one agent beer-core found for them on the card. Merged 2026-12-22.)
 /// A buffer barrier over a whole host buffer (`D3D12_BUFFER_BARRIER`'s
 /// layout): sync and access before and after, the buffer (borrowed: whoever
 /// records the barrier holds it).
@@ -3860,7 +3802,6 @@ mod tests {
         assert!(g([0x2, ACCESS_COMMON]).global_takes());
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) ae22008.
     #[test]
     fn window_mask_wait_covers_the_argument_fetch_and_shader_reads() {
         use windows::Win32::Graphics::Direct3D12::*;

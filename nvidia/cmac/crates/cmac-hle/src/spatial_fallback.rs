@@ -47,9 +47,6 @@ pub type SpatialInitFn =
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static FORCE_STEREO_ADDR: AtomicUsize = AtomicUsize::new(0);
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3827 (vanya890, 845a27ae0): repeated
-// successful spatial-audio starts are logged once, then as a count at most every 30 s, not a
-// line each (log only, 2026-12-12).
 const SPATIAL_INIT_SUCCESS_SUMMARY_INTERVAL_MS: usize = 30_000;
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
-//! The CMAC Engine: how the launcher starts it, on every card. It started from
-//! CNF-Larp (LarpCity's, GPL-3.0-or-later like Mudskipper) and is built from its
-//! own source in `nvidia/cmac` (its own workspace; see `nvidia/cmac-port-notes.md`).
+//! The CMAC Engine: how the launcher starts it, on every card. It started from CNF-Larp
+//! and is built from its own source in `nvidia/cmac` (its own workspace; see
+//! `nvidia/cmac-port-notes.md`).
 //!
 //! One engine since 2026-12-22 (PR #15): NVIDIA cards played it from 2026-12-05,
 //! every other card but AMD's from 2026-12-06, and AMD cards played Mudskipper's
@@ -61,8 +61,6 @@ pub(super) struct Cmac {
     // 2026-12-17. The Mods page derives its paths from the resolved engine.
     pub(super) exe: PathBuf,
     shaders: PathBuf,
-    // (Its `official_amd`, LarpCity's official AMD release, went with CMAC for
-    // AMD on 2026-12-11: the user, (words left out).)
 }
 
 /// Whether cmac's shaders are prepared in a pass of their own before play,
@@ -160,8 +158,6 @@ pub(super) fn find(here: &Path) -> Result<Cmac, String> {
     Err(looked.join("; "))
 }
 
-// (`find_for` and `find_amd`, LarpCity's official AMD release for an AMD card,
-// went with CMAC for AMD on 2026-12-11: [`find`] is cmac's only engine.)
 
 impl Cmac {
     /// Where its program and shaders are, in a line.
@@ -211,8 +207,8 @@ fn complete(exe: PathBuf) -> Result<Cmac, String> {
 fn frame_rate(cap: &str) -> (&'static str, &'static str) {
     let rate = cap.trim().parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0).map(|ms| (1000.0 / ms).round() as u32);
     match rate {
-        // 20, cmac's F1's lowest (vodka's), read back from it since
-        // 2026-12-11 ([`follow_menu`]): handed on as 20, not uncapped.
+        // 20, cmac's F1's lowest, read back from it since 2026-12-11 ([`follow_menu`]):
+        // handed on as 20, not uncapped.
         Some(20) => ("20", "a cap of 20 fps chosen"),
         Some(30) => ("30", "a cap of 30 fps chosen"),
         Some(40) => ("40", "a cap of 40 fps chosen"),
@@ -282,12 +278,10 @@ pub(super) fn upscaler_mode(fsr: usize) -> &'static str {
     }
 }
 
-/// Cmac's `frame_generation` value for the launcher's frames shown to each
-/// of the game's (`Choices::framegen_times`): `2x` to `6x`. 5x and 6x are
-/// values of cmac's row since 2026-12-22 (from LARP More Better v0.8.1,
-/// GPL-3.0-or-later, `crates/larp-game/src/settings.rs`); cmac holds what it
-/// generates to what the card and its driver give and says so in the row's
-/// status line (F1). Anything under 3 is 2x, as before.
+/// Cmac's `frame_generation` value for the launcher's frames shown to each of the game's
+/// (`Choices::framegen_times`): `2x` to `6x`. 5x and 6x are values of cmac's row since
+/// 2026-12-22; cmac holds what it generates to what the card and its driver give and says
+/// so in the row's status line (F1). Anything under 3 is 2x, as before.
 fn frame_generation_word(times: u8) -> &'static str {
     match times {
         6.. => "6x",
@@ -351,8 +345,6 @@ impl MenuFile {
 /// folders it is given are left out.
 pub(super) fn passed(c: &Choices) -> Vec<String> {
     let none = PathBuf::new();
-    // (An AMD card's, LarpCity's official AMD release's, went with CMAC for AMD
-    // on 2026-12-11.)
     let cmac = Cmac { exe: none.clone(), shaders: none.clone() };
     let (env, _, menu) = cmac_env(c, &cmac, &none, &none);
     env.into_iter()
@@ -697,25 +689,22 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
 /// (`CMAC_REV9=demand,shadows,lead` in Extra settings, or a named mode).
 const PLAY_REV9: &str = "demand,lead";
 
-/// 2026-12-19. The default mode's memory switches that vodka 0.8.1 has no
-/// counterpart of. Its MEMORY group's other two match vodka 0.8.1's defaults
-/// (the ray-tracing slab heaps, `LARP_RT_SLAB_HEAPS`; 32 MiB buffer heaps under
-/// 10 GiB, larpcity #5691), as do the alias pool's sharing, tiles and overlap
-/// rules, which the launcher leaves to the engine. The owner's priority is no
-/// square blocks in shadows on RTX 4060 and 4070 class cards, and the rig (a
-/// 16 GB RTX 50) cannot show an Ada driver's faults, so a card that is not a
-/// large RTX 50 runs vodka's layout. Runtime only: no pipeline or shader
-/// changes. A named benchmark mode still pins the rig's set.
+/// 2026-12-19. The default mode's memory switches that another port has no counterpart
+/// of. Its MEMORY group's other two match the defaults, as do the alias pool's sharing,
+/// tiles and overlap rules, which the launcher leaves to the engine. The owner's priority
+/// is no square blocks in shadows on RTX 4060 and 4070 class cards, and the rig (a 16 GB
+/// RTX 50) cannot show an Ada driver's faults, so a card that is not a large RTX 50 runs
+/// the layout. Runtime only: no pipeline or shader changes. A named benchmark mode still
+/// pins the rig's set.
 const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
 
 /// Whether the card (name, dedicated bytes) keeps [`OWN_MEMORY_TRIALS`]: none since
 /// 2026-12-19 (the owner: (words left out)
-///). Blocks were seen on 12 GB and sometimes 16 GB cards,
-/// so every card runs vodka 0.8.1's memory layout.
-/// (Since 2026-12-20, the owner: (words left out): a card with 16 GB or
-/// more, which reports a little under 16 GiB, keeps them and the packed
-/// local-light shadow traces, [`PLAY_REV9`]'s `shadows`, as the 2.0-era runs
-/// had; the blocks were seen mostly on 12 GB cards.)
+///). Blocks were seen on 12 GB and sometimes 16 GB cards, so
+/// every card runs the memory layout. (Since 2026-12-20, the owner: (words left out):
+/// a card with 16 GB or more, which reports a little under 16 GiB, keeps them and the
+/// packed local-light shadow traces, [`PLAY_REV9`]'s `shadows`, as the 2.0-era runs had;
+/// the blocks were seen mostly on 12 GB cards.)
 fn keeps_memory_trials(card: Option<(&str, u64)>) -> bool {
     card.is_some_and(|(_, bytes)| bytes >= 15 << 30)
 }
@@ -925,9 +914,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // here renders below the output, which that mode needs). Mudskipper(1)
     // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
-    // Intel XeSS where it is chosen and Ready Check installed it (vodka
-    // 0.8.1's XeSS upscaler, 2026-12-19; its folder goes as CMAC_XESS_PATH
-    // with the optional components).
+    // Intel XeSS where it is chosen and Ready Check installed it.
     let by_xess = upscales && c.xess_sr && super::addons::installed("xess").is_some();
     let by_dlss = upscales && !by_xess && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
@@ -967,19 +954,15 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     let generates = c.framegen && upscales;
     to_menu(
         "frame_generation",
-        // (5x and 6x: as LARP More Better v0.8.1 offers them, 2026-12-22.
-        // The engine generates what the card and its driver give.)
+        // (5x and 6x: as another port offers them, 2026-12-22. The engine generates what
+        // the card and its driver give.)
         if !generates { "off" } else { frame_generation_word(c.framegen_times_in_effect()) },
         "CMAC_FRAME_GENERATION",
         "frame generation chosen",
     );
     if generates {
         let has_dll = dlss.as_ref().is_some_and(|d| d.join("nvngx_dlssg.dll").is_file());
-        // (An RTX 20 or 30 card has no DLSS frame generation, and cmac does
-        // not fall back to FSR's from a generator it was told to use
-        // (`cmac-gpu` `dlssfg.rs`): with the DLL there such a card made no
-        // frames at all until 2026-12-10, the day's audit of LarpCity
-        // against ours. FSR's there.)
+        // (FSR's there.)
         let card_runs_it = this_card_runs_dlss_g();
         let dlss_g = has_dll && card_runs_it;
         // (Never FSR's frame generation since 2026-12-22, the user: (words left out)
@@ -1007,15 +990,13 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     for (key, value) in draw_settings(c.draw) {
         to_menu(key, value, "", "the detail distance chosen");
     }
-    // DLSS 5 neural rendering (2026-12-19, ported from vodka 0.7.7): F1's two
-    // Picture rows from the launcher's one, on an RTX card upscaling by DLSS,
-    // with the runtimes Ready Check downloaded: NVIDIA's signed one in the
-    // components' `dlss` folder (searched by NGX), the openNR one for RTX 20
-    // to 40 in `dlss-nr-compat`.
-    // The runtimes' folders go to CMAC on any RTX card where they are
-    // installed, whatever is chosen here: F1 can turn DLSS 5 on mid-game, and
-    // NGX only searches the folders it is given at start (2026-12-19, the
-    // owner's 2.1 run, where turning it on in F1 found no DLSS 5).
+    // DLSS 5 neural rendering: F1's two Picture rows from the launcher's one, on an RTX
+    // card upscaling by DLSS, with the runtimes Ready Check downloaded: NVIDIA's signed
+    // one in the components' `dlss` folder (searched by NGX), the openNR one for RTX 20
+    // to 40 in `dlss-nr-compat`. The runtimes' folders go to CMAC on any RTX card where
+    // they are installed, whatever is chosen here: F1 can turn DLSS 5 on mid-game, and
+    // NGX only searches the folders it is given at start (2026-12-19, the owner's 2.1
+    // run, where turning it on in F1 found no DLSS 5).
     let neural = NEURAL[c.neural.min(NEURAL.len() - 1)].0;
     let neural_on = by_dlss && neural != "off";
     for (switch, dir, what) in neural_folders(rtx, &super::addons::root()) {
@@ -1025,19 +1006,17 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if neural_on {
         to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
     }
-    // DLSS 5's eight live controls (2026-12-22, from vodka 10616aa): F1's
-    // rows by its own words, on an RTX card whether DLSS 5 is on or not, so
-    // that what F1 changes there is followed back ([`FOLLOWED`]) and is not
-    // written over once DLSS 5 is turned on in the launcher.
+    // DLSS 5's eight live controls: F1's rows by its own words, on an RTX card whether
+    // DLSS 5 is on or not, so that what F1 changes there is followed back ([`FOLLOWED`])
+    // and is not written over once DLSS 5 is turned on in the launcher.
     if rtx {
         for (n, row) in super::choices::NEURAL_ROWS.iter().enumerate() {
             to_menu(row.menu, c.neural_word(n), "", "the DLSS 5 control chosen");
         }
     }
-    // DLSS Ray Reconstruction (2026-12-19, ported from vodka 0.8.1): the
-    // folder of NVIDIA's runtime, carried in this program (2026-12-23) or
-    // installed by Ready Check, for NGX to search on an RTX card; the CMAC
-    // profile, F1's and Settings' `ray_reconstruction` row turn it on.
+    // DLSS Ray Reconstruction: the folder of NVIDIA's runtime, carried in this program or
+    // installed by Ready Check, for NGX to search on an RTX card; the CMAC profile, F1's
+    // and Settings' `ray_reconstruction` row turn it on.
     let rr_dir = super::addons::ray_reconstruction().filter(|d| rtx && d.join("nvngx_dlssd.dll").is_file());
     if let Some(dir) = &rr_dir {
         set("CMAC_RR_PATH", dir.to_string_lossy().into_owned(), "DLSS Ray Reconstruction");
@@ -1057,8 +1036,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             set(switch, dir.to_string_lossy().into_owned(), what);
         }
     }
-    // Reflex 2 Frame Warp's `nvngx_latewarp.dll` (Ready Check's `dlss-latewarp`, in the
-    // components' `dlss` folder; 2026-12-19, vodka 0.8.1): its folder, on an RTX card.
+    // Reflex 2 Frame Warp's `nvngx_latewarp.dll`: its folder, on an RTX card.
     if rtx && let Some(dir) = super::addons::installed("dlss-latewarp") {
         set("CMAC_LATEWARP_PATH", dir.to_string_lossy().into_owned(), "Reflex 2 Frame Warp, installed in Ready Check");
     }
@@ -1142,12 +1120,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             });
         }
     }
-    // Darner's scrub of the acid-green specks stale light probes leave on the
-    // edges of leaves and hair (2026-12-08, the user's screenshots at sunset
-    // with ray tracing on: (words left out)). Cmac's own switch, off by
-    // default there; on for every cmac run here, with rays on too since
-    // cmac's scrub pass of that day (`cmac-gpu` `light::scrub_after`).
-    // `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB=0` in Extra turns it off.
+    // Scrub of the acid-green specks stale light probes leave on the edges of leaves and
+    // hair (2026-12-08, the user's screenshots at sunset with ray tracing on: (words left out)
+    //). Cmac's own switch, off by default there; on for every cmac run here,
+    // with rays on too since cmac's scrub pass of that day (`cmac-gpu`
+    // `light::scrub_after`). `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB=0` in Extra turns it off.
     set("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB", "1".to_owned(), "Darner's scrub of the green specks on leaves and hair");
     // Device-removed data on an AMD card (2026-12-22, one engine for both
     // makers): cmac has never been run on the user's AMD card, and the one AMD
@@ -1215,7 +1192,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             set(super::benchmark::tune::ONLY, list.to_string_lossy().into_owned(), "the shaders tuned for this card");
         }
         for (name, value) in trial {
-            // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
+            // 2026-12-19: the memory layout on every card but a large RTX 50
             // ([`OWN_MEMORY_TRIALS`]).
             if !pins && !memory_trials && OWN_MEMORY_TRIALS.contains(&name) {
                 continue;
@@ -1260,11 +1237,10 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             file: MenuFile::Menu,
         });
     }
-    // Beer RR (2026-12-22, LARP More Better v0.8.1, `more_better`): F1's start
-    // row on an RTX card, so that a change made there is followed back
+    // Beer RR: F1's start row on an RTX card, so that a change made there is followed back
     // ([`FOLLOWED`]); on, the default, is no line, as F1 keeps it. Whether it can run at this
-    // start (DLSS, ray tracing, Ray Reconstruction) is CMAC's to say, which
-    // also knows what F1 changed (`cmac-hle` `settings::beer_rr`).
+    // start (DLSS, ray tracing, Ray Reconstruction) is CMAC's to say, which also knows what
+    // F1 changed (`cmac-hle` `settings::beer_rr`).
     if rtx {
         let on = super::more_better::beer_row_on(c);
         // (What it is with nothing chosen is no line: on, or off while "New picture work" is.)
@@ -1341,8 +1317,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     (env, said, menu)
 }
 
-/// The engine's switch for the translator that makes its shaders, and its value for LARP More
-/// Better v0.8.1's (2026-12-22, `cmac-gpu`'s `lmb081.rs`; Settings > Advanced and F1).
+/// The engine's switch for the translator that makes its shaders, and its value for another
+/// port's (2026-12-22, `cmac-gpu`'s `lmb081.rs`; Settings > Advanced and F1).
 const TRANSLATOR: &str = "CMAC_SHADER_TRANSLATOR";
 const LMB_TRANSLATOR: &str = "lmb081";
 
@@ -1396,8 +1372,8 @@ pub(super) fn component_folders(rtx: bool) -> Components {
 /// - XeSS frame generation: Off, 2x, 3x, 4x, with CMAC's upscaler on (it
 ///   takes the frames' inputs from it; `cmac-gpu` `xefg.rs`).
 /// - Frame generation backend: CMAC's own, or Streamline.
-/// - The MFG Unlocker (third-party; at the player's own risk): with
-///   Streamline's frame generation alone, as vodka 0.7.7 loads it.
+/// - The MFG Unlocker (third-party; at the player's own risk): with Streamline's frame
+///   generation alone, as another port loads it.
 /// - DLSS INT8 acceleration: on an RTX 20 or 30 card upscaling by DLSS.
 fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dlss: bool) -> Vec<ForMenu> {
     use super::choices::{FG_BACKEND, INT8, XESS_FG};
@@ -1439,10 +1415,6 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
     out
 }
 
-// (LarpCity's official AMD release, CMAC for AMD: its switches `amd_env`, its FSR folder
-// `amd_fsr`, its F1 menu's values `amd_menu`, `rx9000`, `play_amd`, `amd_switches` and
-// `amd_command` went with it on 2026-12-11, the user: (words left out)
-//.)
 
 /// The game's own ray tracing settings for a level of `RT_LEVELS` above Off
 /// (2026-12-06): Low, the sun's and local lights' ray-traced shadows at the
@@ -1475,8 +1447,8 @@ const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"),
 /// Whether this start's preset is one of the two Xbox consoles (Low, Medium; 2026-12-24,
 /// `Choices::preset`): their ray-traced sun and local-light shadows are the console's own low
 /// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
-/// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
-/// shadows the level's: the owner, 2026-12-24, (words left out).)
+/// Ultra is the preset as it is. High is the PS5 Pro with Medium rays, its shadows the
+/// level's: the owner, 2026-12-24, (words left out).)
 fn console_rays(c: &Choices) -> bool {
     matches!(c.preset, "low" | "medium")
 }
@@ -1519,11 +1491,10 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
 // and the tier system, at the user's word. The game streams by its own
 // budget on every card; cmac's own `stream_budget` option still sets one.)
 
-/// What one of LARP More Better's graphics presets (2026-12-22, `more_better`)
-/// sets on F1's rows beside those the launcher has a choice of its own for: the
-/// key, the value and its file. The game's levels: the preset's, every other at
-/// `default`, the game's own. In the menu's file an empty value is no line, the
-/// row's own first value.
+/// What one of the graphics presets (2026-12-22, `more_better`) sets on F1's rows beside
+/// those the launcher has a choice of its own for: the key, the value and its file. The
+/// game's levels: the preset's, every other at `default`, the game's own. In the menu's
+/// file an empty value is no line, the row's own first value.
 fn preset_values(preset: &mudskipper_menu::lmb_presets::Preset) -> Vec<(&'static str, &'static str, MenuFile)> {
     let mut all: Vec<_> = preset.all_levels().into_iter().map(|(key, value)| (key, value, MenuFile::Settings)).collect();
     // (`rt_local_shadows` is the Ray tracing level's here, no row of its own.)
@@ -1562,11 +1533,7 @@ fn hand_preset(preset: &mudskipper_menu::lmb_presets::Preset, c: &Choices, menu:
     }
 }
 
-/// The line of cmac's menu file with what the preset's rows held before one of
-/// LARP More Better's presets (`cmac-hle` `settings::lmb_presets` `BEFORE`):
-/// `key:value` parted by `|`, `+key` a start row's; a row not named was at its
-/// default. F1 reads it when another preset is chosen there, the launcher when
-/// one is chosen here.
+/// F1 reads it when another preset is chosen there, the launcher when one is chosen here.
 const PRESET_BEFORE: &str = "preset_before";
 
 /// Every row of F1's files one of those presets sets, with its file.
@@ -1670,9 +1637,9 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
-    // LARP More Better's graphics presets (2026-12-22) set many rows of F1's
-    // files the launcher has none for: what those held is kept when one is
-    // chosen, and comes back when it is left ([`PRESET_BEFORE`]).
+    // Graphics presets set many rows of F1's files the launcher has none for: what those
+    // held is kept when one is chosen, and comes back when it is left
+    // ([`PRESET_BEFORE`]).
     let mut entered = Vec::new();
     if let Some(m) = menu.iter().find(|m| m.key == "graphics_preset") {
         use mudskipper_menu::lmb_presets::by_key;
@@ -1845,10 +1812,7 @@ fn store_part(file: MenuFile) -> &'static str {
     }
 }
 
-/// Takes back what one of LARP More Better's presets put into cmac's files at
-/// `place` on the rows the launcher hands nothing for now (`menu`): each that
-/// still holds what was written (`last`) gets what it held before
-/// ([`PRESET_BEFORE`]), else its default. One changed in F1 since stays.
+/// One changed in F1 since stays.
 fn leave_preset(
     preset: &mudskipper_menu::lmb_presets::Preset,
     menu: &[ForMenu],
@@ -2009,8 +1973,8 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     // The upscaler turned back on in F1: its mode as F1 has it, changed or
     // not (the launcher had none while it was off).
     let mut with_it = false;
-    // What the launcher had before F1's changes: what one of LARP More Better's
-    // presets chosen there is left for again (2026-12-22).
+    // What the launcher had before F1's changes: what one of the presets chosen there is
+    // left for again.
     let first = c.clone();
     // (The rows of `test_build` first, their groups before all: what Beer RR's row and the
     // others rest at goes by them. 2026-12-22.)
@@ -2052,11 +2016,9 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     followed
 }
 
-/// The graphics preset was changed in F1 from `wrote` to `c`'s, of which one is
-/// LARP More Better's (2026-12-22): F1 has put its values in, or taken them
-/// back, by itself. What the launcher held `first` is kept for leaving it here,
-/// and what the launcher would hand over for it counts as written (`last`), so
-/// that a row changed in F1 after the preset stays as it was changed.
+/// What the launcher held `first` is kept for leaving it here, and what the launcher
+/// would hand over for it counts as written (`last`), so that a row changed in F1 after
+/// the preset stays as it was changed.
 fn follow_preset(first: &Choices, c: &mut Choices, home: &Path, menu: &str, wrote: &str, last: &mut BTreeMap<String, String>) {
     let (from, to) = (mudskipper_menu::lmb_presets::by_key(wrote), super::more_better::of(c));
     if to.is_some() {
@@ -2226,7 +2188,6 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
         "frame_rate" => cap_of_rate(v).map(|cap| c.cap = cap).is_some(),
         "reflex" => REFLEX.iter().position(|r| is(r.0)).map(|at| c.reflex = at).is_some(),
         "graphics_preset" => {
-            // (F1's default after one of LARP More Better's: the console's own.)
             let left = is("default") && super::more_better::named(c.graphics).is_some();
             let at = if left { Some(super::choices::CONSOLE_GRAPHICS) } else { GRAPHICS.iter().position(|g| is(g.0)) };
             at.map(|at| super::more_better::follow(c, at)).is_some()
@@ -2442,8 +2403,6 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if !preparation::wait_for_ready(c) {
         return Ok(super::CANCELLED_CODE);
     }
-    // (LarpCity's official AMD release, `play_amd`, went with CMAC for AMD on
-    // 2026-12-11.)
     let own = home.join("cmac");
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
@@ -2497,25 +2456,21 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
-    // Where the rest is made in the game (no passes, PLAY NOW, or "Always
-    // compile pipelines before playing" off, as on Mudskipper: `job_env`),
-    // cmac's play-while-compiling (`CMAC_PLAY_COMPILE`, S2.3): its menu is
-    // not held and the pad answers at once, the rest made beside the game,
-    // paused over 85% of the memory commit (2026-12-07, the user's word: X
-    // did nothing at the start screen until every pipeline was made). A
-    // `CMAC_PLAY_COMPILE` in Extra still wins.
-    // Since 2026-12-13 (the user: (words left out)
-    //):
-    // with "Always compile pipelines before playing" on, the rest is never
-    // made beside the game, PLAY NOW or not, and the start screen's input is
-    // held until every pipeline is made (`CMAC_STARTUP_INPUT=0`: the hold of
-    // before vodka b419376); a press there shows the engine's "compile all"
-    // notice (`cmac_gpu::pipeline::start_pressed_while_held`). Off, as before.
-    // Either one in Extra still wins.
-    // 2026-12-19, the owner: (words left out) Beside
-    // the game (`CMAC_PLAY_COMPILE`) only after an explicit Play now; after
-    // the passes (or Fast, or passes that could make no more) whatever is
-    // left is made before the world with every worker, the title waiting at
+    // Where the rest is made in the game (no passes, PLAY NOW, or "Always compile
+    // pipelines before playing" off, as on Mudskipper: `job_env`), cmac's
+    // play-while-compiling (`CMAC_PLAY_COMPILE`, S2.3): its menu is not held and the pad
+    // answers at once, the rest made beside the game, paused over 85% of the memory
+    // commit (2026-12-07, the user's word: X did nothing at the start screen until every
+    // pipeline was made). A `CMAC_PLAY_COMPILE` in Extra still wins. Since 2026-12-13
+    // (the user: (words left out)
+    //): with "Always compile pipelines before
+    // playing" on, the rest is never made beside the game, PLAY NOW or not, and the start
+    // screen's input is held until every pipeline is made; a press there shows the
+    // engine's "compile all" notice (`cmac_gpu::pipeline::start_pressed_while_held`).
+    // Off, as before. Either one in Extra still wins. 2026-12-19, the owner: (words left out)
+    // Beside the game (`CMAC_PLAY_COMPILE`) only after an
+    // explicit Play now; after the passes (or Fast, or passes that could make no more)
+    // whatever is left is made before the world with every worker, the title waiting at
     // its render phases ([`start_switch`]).
     let made_in_game = MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel);
     match start_switch(c.compile_first, made_in_game) {
@@ -2781,21 +2736,15 @@ const PRELOAD_PASSES: u32 = 100;
 /// Commit kept free below the system's limit: a pass is ended inside it.
 const PRELOAD_ROOM: u64 = 14 << 30;
 
-/// Cmac's pipelines made before play, in passes of cmac's own preload mode
-/// (`CMAC_PRELOAD=1`: the pipelines of the title's list are made, their
-/// blobs written, and cmac leaves), the way the original Darner makes them
-/// in a separate preload process (its `preload_gate`; `darner_cmac_merge`
-/// reviewed 2026-12-05). Why: NVIDIA's shader compiler keeps 70 to 130 MB
-/// of commit for each pipeline it compiles fresh and gives it back only when
-/// the process ends. On an RTX 5070 Ti with 32 GB and a 128 GB page file,
-/// three starts of cmac reached the system's 160 GB limit with ~9,000 of the
-/// title's 60,619 listed pipelines still to compile, and failed there
-/// (`memory allocation ... failed`). A pass is ended before the commit
-/// comes within [`PRELOAD_ROOM`] of the limit ([`commit_ceiling`]); the next
-/// passes over every graphics pipeline whose blob is on disk and goes on.
-/// Done once for a cmac, a driver and a list ([`PRELOAD_MARK`]);
-/// `MUD_CMAC_PRELOAD=0` leaves it out. The launcher's status line says the
-/// pass; its Cancel ends the pass and the run (false).
+/// Why: NVIDIA's shader compiler keeps 70 to 130 MB of commit for each pipeline it
+/// compiles fresh and gives it back only when the process ends. On an RTX 5070 Ti with 32
+/// GB and a 128 GB page file, three starts of cmac reached the system's 160 GB limit with
+/// ~9,000 of the title's 60,619 listed pipelines still to compile, and failed there
+/// (`memory allocation ... failed`). A pass is ended before the commit comes within
+/// [`PRELOAD_ROOM`] of the limit ([`commit_ceiling`]); the next passes over every
+/// graphics pipeline whose blob is on disk and goes on. Done once for a cmac, a driver
+/// and a list ([`PRELOAD_MARK`]); `MUD_CMAC_PRELOAD=0` leaves it out. The launcher's
+/// status line says the pass; its Cancel ends the pass and the run (false).
 #[allow(clippy::too_many_arguments)]
 /// The switch the game's start gets for "Always compile pipelines before
 /// playing" ([`play`]): off, the rest is made beside the game, its controls
@@ -3175,12 +3124,11 @@ fn preload(
         if !["CMAC_PRELOAD_THREADS", "CMAC_PRELOAD_CPU", "CMAC_PIPELINE_WORKERS"].iter().any(|key| env.contains_key(*key)) {
             cmd.env("CMAC_PRELOAD_THREADS", if offline { "adaptive" } else { "max" });
         }
-        // No bound on the pipeline blob writer's queue while the launcher prepares
-        // them (2026-12-11): the user's preload of 89,700 pipelines on 2026-12-11 had
-        // one blob dropped by its 256 MB bound (vodka's ByteGate, which keeps the
-        // queue small while the game runs), and a dropped blob is made again in the
-        // game, a hitch. Nothing else runs during a pass, so the memory is free; in
-        // the game the bound stays. `CMAC_PIPELINE_BLOB_QUEUE_MB` typed in Extra wins.
+        // No bound on the pipeline blob writer's queue while the launcher prepares them:
+        // the user's preload of 89,700 pipelines on 2026-12-11 had one blob dropped by
+        // its 256 MB bound, and a dropped blob is made again in the game, a hitch.
+        // Nothing else runs during a pass, so the memory is free; in the game the bound
+        // stays. `CMAC_PIPELINE_BLOB_QUEUE_MB` typed in Extra wins.
         if !env.contains_key("CMAC_PIPELINE_BLOB_QUEUE_MB") {
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
@@ -3752,10 +3700,9 @@ pub(super) fn this_card_takes_mfg_unlocker() -> bool {
     cfg!(test) || crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
 }
 
-/// The DLSS 5 component this PC's card loads (2026-12-19, the add-ons
-/// audit): NVIDIA's signed runtime on an RTX 50, the community openNR one on
-/// an RTX 20 to 40, as `cmac-gpu`'s `dlss::nr::runtime` routes them (after
-/// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later).
+/// The DLSS 5 component this PC's card loads (2026-12-19, the add-ons audit): NVIDIA's
+/// signed runtime on an RTX 50, the community openNR one on an RTX 20 to 40, as
+/// `cmac-gpu`'s `dlss::nr::runtime` routes them.
 pub(super) fn neural_component() -> &'static str {
     if this_card_takes_mfg_unlocker() { "dlss-nr-compat" } else { "dlss-nr" }
 }
@@ -3912,7 +3859,7 @@ mod tests {
             let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
             let get = |k: &str| env.get(k).map(String::as_str);
             assert_eq!(get("CMAC_SHADER_REPLACE"), Some(shaders.to_str().unwrap()));
-            // 2026-12-19, later. 13d whole again: vodka 0.7.7's translator and promoted bindings.
+            // 2026-12-19, later. 13d whole again: the translator and promoted bindings.
             assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
             assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
             assert_eq!(get("CMAC_PROMOTE_BINDINGS"), Some("1"));
@@ -4330,7 +4277,6 @@ mod tests {
                 ] {
                     assert!(!env.contains_key(gone), "{gone}");
                 }
-                // (LARP More Better's presets, 2026-12-22, set both: never below the game's own.)
                 let textures = |m: &&ForMenu| m.key == "texture_detail" || m.key == "texture_quality";
                 if super::super::more_better::of(&c).is_some() {
                     assert!(menu.iter().filter(textures).all(|m| ["full", "default", "high", "ultra"].contains(&m.value.as_str())), "a lower texture setting");
@@ -4665,9 +4611,8 @@ mod tests {
         assert!(!adopt(&mut c, "achievement_popup", "perhaps"));
     }
 
-    /// DLSS 5's eight controls (2026-12-22, from vodka 10616aa): handed to
-    /// F1's rows by its own words on an RTX card, whether DLSS 5 is on or
-    /// not, and followed back from F1; none on another card.
+    /// DLSS 5's eight controls: handed to F1's rows by its own words on an RTX card,
+    /// whether DLSS 5 is on or not, and followed back from F1; none on another card.
     #[test]
     fn dlss_5s_controls_go_to_f1_and_follow_it() {
         use super::super::choices::NEURAL_ROWS;
@@ -4771,8 +4716,8 @@ mod tests {
         assert!(!is_rtx_50("NVIDIA GeForce RTX 4070") && !is_rtx_50("NVIDIA GeForce RTX 3060 Ti") && !is_rtx_50("NVIDIA RTX A5000"));
     }
 
-    /// 2026-12-19. No card keeps the engine's own memory trials in the default
-    /// mode; every card runs vodka 0.8.1's memory layout.
+    /// 2026-12-19. No card keeps the engine's own memory trials in the default mode;
+    /// every card runs the memory layout.
     #[test]
     fn only_16_gb_cards_keep_the_own_memory_trials() {
         const GIB: u64 = 1 << 30;
@@ -4870,9 +4815,9 @@ mod tests {
         GRAPHICS.iter().position(|g| g.0 == key).unwrap()
     }
 
-    /// Beer RR (2026-12-22, LARP More Better v0.8.1): on, the default, no switch of
-    /// its goes to CMAC and no line to its files; off, the switch where there is no
-    /// title folder yet, else F1's line; another word typed by hand goes on as it is.
+    /// Beer RR: on, the default, no switch of its goes to CMAC and no line to its files;
+    /// off, the switch where there is no title folder yet, else F1's line; another word
+    /// typed by hand goes on as it is.
     #[test]
     fn beer_rr_reaches_cmac_only_when_it_is_off() {
         use super::super::more_better;
@@ -4915,10 +4860,10 @@ mod tests {
         assert!(!std::fs::read_to_string(&line).unwrap().contains("rr_raw"));
     }
 
-    /// Each of LARP More Better's presets goes to F1's files whole, each row
-    /// once: its levels, every other at the game's own, but for what CMAC's
-    /// launcher itself hands over where the preset says nothing of it (the fix for
-    /// blocky sun shadows). CMAC's own four hand over what they did.
+    /// Each of another port's presets goes to F1's files whole, each row once: its
+    /// levels, every other at the game's own, but for what CMAC's launcher itself hands
+    /// over where the preset says nothing of it (the fix for blocky sun shadows). CMAC's
+    /// own four hand over what they did.
     #[test]
     fn a_more_better_preset_is_handed_over_whole() {
         use super::super::more_better;

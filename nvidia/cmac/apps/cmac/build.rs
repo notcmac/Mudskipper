@@ -119,14 +119,13 @@ struct Runtime {
 }
 
 /// 2026-12-20. Microsoft's Agility SDK runtime (`D3D12\D3D12Core.dll`, which
-/// `src/agility.rs` asks for at the version it exports, 620) and SDL3
-/// (`SDL3.dll`, `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with
-/// `cmac.exe` from `target/release` (`apps/mudskipper/build.rs` `cmac_pack`),
-/// and packs none of cmac's files where one is missing. They were only ever
-/// copied there by hand (`nvidia/cmac-port-notes.md`), so a fresh checkout's
-/// release build had `cmac.exe` alone and its launcher was built without
-/// cmac: NVIDIA cards played Mudskipper's engine. The same releases and
-/// hashes as the launcher's Ready Check components (vodka 0.7.7's catalogue).
+/// `src/agility.rs` asks for at the version it exports, 620) and SDL3 (`SDL3.dll`,
+/// `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with `cmac.exe` from
+/// `target/release` (`apps/mudskipper/build.rs` `cmac_pack`), and packs none of cmac's
+/// files where one is missing. They were only ever copied there by hand
+/// (`nvidia/cmac-port-notes.md`), so a fresh checkout's release build had `cmac.exe`
+/// alone and its launcher was built without cmac: NVIDIA cards played Mudskipper's
+/// engine. The same releases and hashes as the launcher's Ready Check components.
 const RUNTIMES: [Runtime; 2] = [
     Runtime {
         name: "D3D12/D3D12Core.dll",
@@ -434,10 +433,10 @@ fn compile(
         "-Qstrip_reflect",
         "-Qstrip_debug",
     ]);
-    // A variant's own define (2026-12-10, the merge of upstream #5457 with the vodka ports): the
-    // shadow atlas' layer layout (`SHADOW_ATLAS`), the cascade program's unsigned tile list, or the
-    // diagnostic counters (`CMAC_RT_COUNTS=1`, into `rt-counts/`). Upstream's `rt_counts: bool` and
-    // our list of defines are one parameter now, so every variant is built the same way.
+    // A variant's own define: the shadow atlas' layer layout (`SHADOW_ATLAS`), the cascade
+    // program's unsigned tile list, or the diagnostic counters (`CMAC_RT_COUNTS=1`, into
+    // `rt-counts/`). Upstream's `rt_counts: bool` and our list of defines are one parameter now, so
+    // every variant is built the same way.
     for define in defines {
         command.arg(format!("-D{define}"));
     }
@@ -474,19 +473,13 @@ fn parallel_jobs() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().min(4))
 }
 
-// Upstream LarpCity #5457 (5ea84561, taken 2026-12-10) replaces the build-time `CMAC_RT_COUNTS=1`
-// define this tree had from vodka (d582f18, c446437): a source that uses the RaytraceVBuffer lane
-// counters is compiled both ways on every build, without them into `target/shader-replace` and
-// with them into `rt-counts/`, which only a diagnostics build of the layer loads. So a plain build
-// still ships them compiled out, as vodka does, and no stamp in `target/` decides the flavour.
+// So a plain build still ships them compiled out, and no stamp in `target/` decides the flavour.
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by
-/// eipastel (issue #2806), 2026-12-10: the seven replacements that write or read the ray-traced
-/// local shadows' mask atlas. Each is also compiled with `CMAC_SHADOW_ATLAS_PACKED` into
-/// `shadow-atlas-packed/` (and its `heap-2097152/`): the layer's layout of the atlas byte, which
-/// the layer takes for all seven together with the translated writers' rules unless
-/// `CMAC_SHADOW_ATLAS=console` (`cmac-gpu` `shader_replace`, `cmac-shader` `shadow_atlas_packed`).
-/// The outputs beside the others keep the console's layout, as every older set has it.
+/// Each is also compiled with `CMAC_SHADOW_ATLAS_PACKED` into `shadow-atlas-packed/` (and its
+/// `heap-2097152/`): the layer's layout of the atlas byte, which the layer takes for all seven
+/// together with the translated writers' rules unless `CMAC_SHADOW_ATLAS=console` (`cmac-gpu`
+/// `shader_replace`, `cmac-shader` `shadow_atlas_packed`). The outputs beside the others keep the
+/// console's layout, as every older set has it.
 const SHADOW_ATLAS: [&str; 7] = [
     "002e93a6cc2aa355.compute",
     "07c93bfb77fecebb.compute",
@@ -497,9 +490,7 @@ const SHADOW_ATLAS: [&str; 7] = [
     "dbdbf36298727135.compute",
 ];
 
-/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), d43fc84, after #3916 and
-/// fablinoo/kelvaroq: the replacements that write (`b8f3f7979d6bbc50`) or read the lighting tiles'
-/// packed word. Each is also compiled with `CMAC_WIDE_TILES` into `wide-tiles/`, in every form its own
+/// 2026-12-22. Each is also compiled with `CMAC_WIDE_TILES` into `wide-tiles/`, in every form its own
 /// build has: the word with nine bits for the column, for pictures wider than 4,096 pixels. The layer
 /// takes those of all sixteen together with the translated programs' rules, or none (`cmac-gpu`
 /// `shader_replace`, `CMAC_WIDE_TILES`). The outputs beside the others keep the title's word.
@@ -524,18 +515,16 @@ const WIDE_TILES: [&str; 16] = [
 
 /// 2026-12-22. The graphics replacements an NVIDIA host keeps (`cmac-gpu` `shader_replace`,
 /// `KEPT_ON_NVIDIA`). Each is also compiled with `CMAC_USER_ZERO` into `user-zero/` (and its
-/// `heap-2097152/`): there it reads its user-data row at the row plus the dword the host sets to
-/// 0 (`cmac-shader` `USER_ZERO`), as the translations do, because NVIDIA drivers can answer a read
-/// of root constants at a row the code names with an older draw's values (LarpCity #2811). The
-/// layer takes that build on an NVIDIA host and no other. The outputs beside the others read
-/// their row as before.
+/// `heap-2097152/`): there it reads its user-data row at the row plus the dword the host sets to 0
+/// (`cmac-shader` `USER_ZERO`), as the translations do, because NVIDIA drivers can answer a read
+/// of root constants at a row the code names with an older draw's values. The layer takes that
+/// build on an NVIDIA host and no other. The outputs beside the others read their row as before.
 const USER_ZERO: [&str; 2] = ["7c649c422f6208e4.pixel", "c3f65a5eb6b8cbb3.pixel"];
 
-/// The replacement outputs' lock (vodka 2185717, GPL-3.0-or-later; 2026-12-11):
-/// `path` opened with no sharing, so a second build's open fails with a
-/// sharing violation until the first's handle is closed (at the end of
-/// [`replacements`], or when its process ends, so no lock is left behind).
-/// Waits for it, a tenth of a second at a time, for up to 30 minutes.
+/// The replacement outputs' lock: `path` opened with no sharing, so a second build's open
+/// fails with a sharing violation until the first's handle is closed (at the end of
+/// [`replacements`], or when its process ends, so no lock is left behind). Waits for it,
+/// a tenth of a second at a time, for up to 30 minutes.
 #[cfg(windows)]
 fn replacement_lock(path: &Path) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
@@ -616,13 +605,9 @@ fn replacements() {
     }
     files.sort();
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
-    // Debug, release and test builds share this output, even with separate
-    // Cargo target folders: the freshness check and the writes are serialised
-    // so another build cannot rename the same staging file under this one.
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2185717, 2026-12-11; held
-    // until the end of this function. (Vodka's `File::lock` is newer than this
-    // workspace's minimum Rust version: [`replacement_lock`] opens the file
-    // unshared instead.)
+    // Debug, release and test builds share this output, even with separate Cargo target
+    // folders: the freshness check and the writes are serialised so another build cannot
+    // rename the same staging file under this one.
     let _lock = replacement_lock(&repo.join("target").join("shader-replace.lock"));
     let mut include = None;
     shader_inputs(&shaders, &mut include);
@@ -748,11 +733,8 @@ fn replacements() {
         .chain(shadow_trial.then(|| {
             (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))
         }))
-        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, 2026-12-10: the cascade shadow
-        // program's builds with its tile list as an unsigned view (`CMAC_TILE_LIST_UINT`), in
-        // `tile-list-uint/` with the same four variants as its own (both heap sizes, `-O3` and the
-        // `-Od` sidecar). The layer takes them unless `CMAC_TILE_LIST_UINT=0` (`cmac-gpu`
-        // `shader_replace`); the outputs beside the others keep the float handle, as older sets.
+        // The layer takes them unless `CMAC_TILE_LIST_UINT=0` (`cmac-gpu` `shader_replace`); the
+        // outputs beside the others keep the float handle, as older sets.
         .chain(
             needs_nvidia_od
                 .then(|| {
@@ -854,11 +836,11 @@ fn replacements() {
             jobs.push((tiles.clone(), to, "vs_6_6", size, "-O3", mode));
         }
     }
-    // 2026-12-18. The promoted forms of replacements (`shaders/promoted`, from vodka,
-    // skuza-oss/vodka, GPL-3.0-or-later, 0.7.7): each `<hash>.<stage>.hlsl` compiled into
-    // `promoted/`, with the `<hash>.<stage>.promoted` beside it that declares its bindings.
-    // In a folder of their own, which the layer reads only with `CMAC_PROMOTE_REPLACED`
-    // (`cmac-gpu` `shader_replace`): the replacements' own outputs are what they were.
+    // 2026-12-18. The promoted forms of replacements: each `<hash>.<stage>.hlsl` compiled
+    // into `promoted/`, with the `<hash>.<stage>.promoted` beside it that declares its
+    // bindings. In a folder of their own, which the layer reads only with
+    // `CMAC_PROMOTE_REPLACED` (`cmac-gpu` `shader_replace`): the replacements' own outputs
+    // are what they were.
     let promoted_out = out.join("promoted");
     let mut promoted_sources = source_files(&shaders.join("promoted")).unwrap_or_default();
     promoted_sources.sort();
@@ -891,12 +873,11 @@ fn replacements() {
             jobs.push((path.clone(), to, profile, None, "-O3", None));
         }
     }
-    // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
-    // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
-    // more from its source with the driver's answer in place of our copy (`build_support/
-    // native_triangles.rs`), and the program of the card's self test. In a folder of their own; the
-    // outputs beside the others are what they were. A source it cannot rewrite is said and left out,
-    // and the layer then copies the positions as before.
+    // 2026-12-22. The native ray tracing triangles: the six replacements that read a hit's triangle,
+    // each compiled once more from its source with the driver's answer in place of our copy
+    // (`build_support/ native_triangles.rs`), and the program of the card's self test. In a folder
+    // of their own; the outputs beside the others are what they were. A source it cannot rewrite is
+    // said and left out, and the layer then copies the positions as before.
     println!("cargo:rerun-if-changed=build_support/native_triangles.rs");
     let native_out = out.join("native-triangles");
     let native_wide = native_out.join("heap-2097152");

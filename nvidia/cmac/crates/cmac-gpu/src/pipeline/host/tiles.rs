@@ -1,6 +1,6 @@
-//! 2026-12-15: adapt vodka 926b76c's direct lighting rectangle path.
-//! CMAC retains the GS and opts in draw by draw. A missing signature,
-//! changed layout, partial tile or unrepresentable range stays on the GS.
+//! 2026-12-15: adapt the direct lighting rectangle path. CMAC retains the GS and opts in
+//! draw by draw. A missing signature, changed layout, partial tile or unrepresentable
+//! range stays on the GS.
 use super::{GraphicsState, Translated};
 use cmac_shader::{Container, FourCC, RootType};
 

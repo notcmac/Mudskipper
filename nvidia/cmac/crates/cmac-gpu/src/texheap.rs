@@ -8,16 +8,13 @@
 //! its long frames. A texture placed in a heap that
 //! is there already asks the kernel for nothing.
 //!
-//! The heaps and their pieces are D3D12 Memory Allocator's (`d3d12ma/`,
-//! built by `build.rs`), behind the functions here: heaps of [`BLOCK`]
-//! bytes in two pools of the layer's, by what they may hold
-//! (`d3d12ma/shim.cpp` has why the pools are the layer's and their heaps of
-//! one size), and a piece taken back when the host destroys the texture
-//! placed in it (the piece is the texture's private data). With
-//! `CMAC_TEX_POOLS` (default on) the textures that are no targets are split
-//! further by size into pools of their own heap sizes, 32 MiB at most on a
-//! card under 10 GiB ([`segregated`], [`block_size`]; from vodka
-//! (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, 2026-12-10).
+//! The heaps and their pieces are D3D12 Memory Allocator's (`d3d12ma/`, built by
+//! `build.rs`), behind the functions here: heaps of [`BLOCK`] bytes in two pools of the
+//! layer's, by what they may hold (`d3d12ma/shim.cpp` has why the pools are the layer's
+//! and their heaps of one size), and a piece taken back when the host destroys the
+//! texture placed in it (the piece is the texture's private data). With `CMAC_TEX_POOLS`
+//! (default on) the textures that are no targets are split further by size into pools of
+//! their own heap sizes, 32 MiB at most on a card under 10 GiB.
 //!
 //! Whether a heap may be made for a texture is the budget's word
 //! (`crate::cardmem::may_grow`): while the card's use with one more heap is
@@ -49,17 +46,12 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    // (`segregated`: the size-segregated pools, `CMAC_TEX_POOLS`; vodka ed07de8, 2026-12-10.
-    // `tight`: tight alignment where the device has it, `CMAC_TIGHT_ALIGNMENT`; MiniXS f3e870a,
-    // 2026-12-10.)
     fn cmac_d3d12ma_create(
         device: *mut c_void,
         adapter: *mut c_void,
         block: u64,
         segregated: i32,
         tight: i32,
-        // (`CMAC_RESIDENCY_PLACED_HEAPS`, `crate::residency::placed_heaps`; LarpCity #3288, 2026-12-12,
-        // round 8.)
         target_priority: i32,
         heaps: *mut *mut c_void,
     ) -> HRESULT;
@@ -77,9 +69,7 @@ unsafe extern "C" {
     ) -> HRESULT;
     fn cmac_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn cmac_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
-    // (`CMAC_TLSF_FAST_FAIL`, [`tlsf_fast_fail`]; LarpCity #3700, 2026-12-12, round 8.)
     fn cmac_d3d12ma_set_tlsf_fast_fail(on: i32);
-    // (Nearly empty heaps, `crate::mips` `compact`; Darner bfa34126, 2026-12-25.)
     fn cmac_d3d12ma_heap_of(texture: *mut c_void) -> u64;
     fn cmac_d3d12ma_sparse(heaps: *mut c_void, most: u64, sparse: *mut u64, cap: u64, count: *mut u64, free: *mut u64);
     fn cmac_d3d12ma_relocate(
@@ -97,9 +87,8 @@ unsafe extern "C" {
 /// piece of the heap first, each too small, and a texture is asked of every heap of its pool, fullest
 /// first. With fragmented pools that walk was 12-64 ms inside most long frames in the source's
 /// profile; it is VulkanMemoryAllocator's own fix to the same function (59734bb, its issue #343).
-/// Every request is placed at the same heap and offset as before (the tests below). From LarpCity
-/// (larpcity/larp, GPL-3.0) #3700 1b7272e6, by popgirl993, approved on the forge (2026-12-12, round
-/// 8). The switch is ours; the source has none.
+/// Every request is placed at the same heap and offset as before (the tests below). The switch is
+/// ours; the source has none.
 fn tlsf_fast_fail() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_TLSF_FAST_FAIL", "texture heaps with no room refuse without a walk")
@@ -109,60 +98,45 @@ fn tlsf_fast_fail() -> bool {
 /// up to this are cut from such heaps (the allocator's own default size for
 /// its heaps).
 pub(crate) const BLOCK: u64 = 64 << 20;
-/// The size of a heap on a smaller card. A heap goes back only when it is
-/// empty, and the title's streamed textures come and go in pieces of a few
-/// megabytes: on a 6 GB card in a drive, 20 heaps of 64 MB held 506 MB of
-/// textures and 773 MB of free space, with the card past its budget by
-/// 820 MB. Half the size leaves half as much stranded in a heap with one
-/// texture left, and lets a heap empty twice as soon (upstream LarpCity #5690).
-/// Vodka (skuza-oss/vodka, GPL-3.0-or-later) ed07de8 came to the same size
-/// for its "8 GB VRAM size-segregated heaps" on a card whose budget is under
-/// 10 GiB (`crate::cardmem::tight_budget`). No texture is placed coarser for
-/// it. (Merged 2026-12-10: upstream's card-size test and vodka's budget test
-/// both choose it.)
+/// The size of a heap on a smaller card. A heap goes back only when it is empty, and the
+/// title's streamed textures come and go in pieces of a few megabytes: on a 6 GB card in
+/// a drive, 20 heaps of 64 MB held 506 MB of textures and 773 MB of free space, with the
+/// card past its budget by 820 MB. Half the size leaves half as much stranded in a heap
+/// with one texture left, and lets a heap empty twice as soon. No texture is placed
+/// coarser for it.
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
 /// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
 const SMALL_CARD: u64 = 10 << 30;
 
-/// The heap size for a card of `dedicated` bytes of its own memory (0:
-/// unknown, the default) (upstream LarpCity #5690).
+/// The heap size for a card of `dedicated` bytes of its own memory (0: unknown, the
+/// default).
 pub(crate) fn block_for(dedicated: u64) -> u64 {
     if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
 }
 
-/// `CMAC_TEX_POOLS` (default on): the textures that are no targets are
-/// placed in pools of their own by size, best fit (`d3d12ma/shim.cpp`); `0`
-/// or `off`: the three pools of one heap size, as before. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, ported 2026-12-10.
+/// `CMAC_TEX_POOLS` (default on): the textures that are no targets are placed in pools of
+/// their own by size, best fit (`d3d12ma/shim.cpp`); `0` or `off`: the three pools of one
+/// heap size, as before.
 fn segregated() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_TEX_POOLS", "placed textures in size-segregated heap pools")
 }
 
-/// `CMAC_TIGHT_ALIGNMENT` (off unless `1`, `on`, `true` or `yes`; on in MiniXS, where `0` turns it
-/// off): textures that are no targets are placed with D3D12's tight alignment where the runtime and
-/// the driver have it (`d3d12ma/shim.cpp` `on_tight`), in the size the device answers for that and
-/// not a multiple of 64 KiB. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) f3e870a, from
-/// VictoryX-dev/Revive 2b176f0 and 4087b70 (Szabolcs05), ported 2026-12-10. It cuts no texture: only
-/// the padding around it. Off here until it has had a run: it changes how every streamed texture is
-/// placed, on a driver feature MiniXS itself turned on only on 2026-12-10.
+/// `CMAC_TIGHT_ALIGNMENT`: textures that are no targets are placed with D3D12's tight alignment
+/// where the runtime and the driver have it (`d3d12ma/shim.cpp` `on_tight`), in the size the device
+/// answers for that and not a multiple of 64 KiB. It cuts no texture: only the padding around it.
+/// Off here until it has had a run: it changes how every streamed texture is placed, on a driver
+/// feature another port itself turned on only on 2026-12-10.
 fn tight_alignment_asked(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
-/// The largest heap of the pools: `CMAC_TEX_BLOCK_MB` where that is a number
-/// of MB from 8 to 256, else [`SMALL_CARD_BLOCK`] on a card of under 10 GiB
-/// of its own memory (`dedicated`, upstream LarpCity #5690's [`block_for`]) or,
-/// with the size-segregated pools, a budget under 10 GiB (`tight_budget`,
-/// vodka's test), else [`BLOCK`]. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) ed07de8 (`select_block_size`), ported 2026-12-10, with
-/// upstream's card-size test added in the merge the same day: the card's own
-/// memory is known when the allocator is made, where the budget may not be
-/// yet.
+/// The largest heap of the pools: `CMAC_TEX_BLOCK_MB` where that is a number of MB from 8
+/// to 256, else [`SMALL_CARD_BLOCK`] on a card of under 10 GiB of its own memory or, with
+/// the size-segregated pools, a budget under 10 GiB, else [`BLOCK`].
 ///
-/// `roomy` ([`streaming_room`], `CMAC_TEX_BLOCK_STREAMING`): where the card
-/// is not a small one and has room, [`BLOCK_STREAMING`] in place of
-/// [`BLOCK`] (vodka 88d765f, 2026-12-11).
+/// `roomy` ([`streaming_room`], `CMAC_TEX_BLOCK_STREAMING`): where the card is not a
+/// small one and has room, [`BLOCK_STREAMING`] in place of [`BLOCK`].
 fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedicated: u64, roomy: bool) -> u64 {
     if let Some(mb) = asked_mb.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (8..=256).contains(mb)) {
         return mb << 20;
@@ -176,39 +150,34 @@ fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedi
     }
 }
 
-/// The largest heap of the pools on a card with room, so that a burst of
-/// streamed textures (a busy change of scene) makes fewer heaps: each heap
-/// made is a driver call that can hold up the lists' recording. The two
-/// busiest pools that are no targets take half of it (`d3d12ma/shim.cpp`).
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f, "Reduce texture
-/// streaming stalls" (2026-12-11). No texture is placed coarser and no budget
-/// changes: only the size of the heaps they are cut from.
+/// The largest heap of the pools on a card with room, so that a burst of streamed
+/// textures (a busy change of scene) makes fewer heaps: each heap made is a driver call
+/// that can hold up the lists' recording. The two busiest pools that are no targets take
+/// half of it (`d3d12ma/shim.cpp`). No texture is placed coarser and no budget changes:
+/// only the size of the heaps they are cut from.
 const BLOCK_STREAMING: u64 = 128 << 20;
 
-/// Whether the card has room for [`BLOCK_STREAMING`]: a budget of 6 GiB or
-/// more and at least 4 GiB under the layer's target when the first streamed
-/// texture is placed (vodka 88d765f's test, 2026-12-11). Unknown figures: no.
+/// Whether the card has room for [`BLOCK_STREAMING`]: a budget of 6 GiB or more and at
+/// least 4 GiB under the layer's target when the first streamed texture is placed.
+/// Unknown figures: no.
 fn streaming_room(figures: Option<crate::cardmem::Figures>) -> bool {
     figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
 }
 
-/// `CMAC_TEX_BLOCK_STREAMING` (default on, as vodka 88d765f has it with no
-/// switch; `0` or `off`: [`BLOCK`] as before): whether a card with room
-/// takes [`BLOCK_STREAMING`] (2026-12-11).
+/// `CMAC_TEX_BLOCK_STREAMING`: whether a card with room takes [`BLOCK_STREAMING`].
 fn streaming_blocks_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_TEX_BLOCK_STREAMING", "larger texture heaps on a card with room")
 }
 
-/// The largest heap size of the pools, for the budget's line
-/// (`crate::cardmem`); [`BLOCK`] before the first texture. (vodka ed07de8,
-/// 2026-12-10: the size is chosen at the first texture now.)
+/// The largest heap size of the pools, for the budget's line (`crate::cardmem`);
+/// [`BLOCK`] before the first texture.
 pub(crate) fn block() -> u64 {
     ALLOCATOR.get().map_or(BLOCK, |a| a.block)
 }
 
-/// The allocator and its pools (the shim's `Heaps`), kept for the run, and
-/// its largest heap size ([`block_size`]; vodka ed07de8, 2026-12-10).
+/// The allocator and its pools (the shim's `Heaps`), kept for the run, and its largest
+/// heap size.
 struct Allocator {
     raw: *mut c_void,
     block: u64,
@@ -220,31 +189,26 @@ unsafe impl Send for Allocator {}
 unsafe impl Sync for Allocator {}
 
 /// How long a failed allocator make rests before another is tried: placements come by the thousand a
-/// second, and a make is a factory, adapter and allocator creation, not a per-texture retry. From
-/// LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172, by saurabhbhoir456 (2026-12-12, round 8).
+/// second, and a make is a factory, adapter and allocator creation, not a per-texture retry.
 const RETRY_AFTER_MS: u64 = 1000;
 
-/// Whether a make may be tried at `now_ms`, the last failure at `last_fail_ms` (0: never failed)
-/// (LarpCity #4950, 2026-12-12, round 8).
+/// Whether a make may be tried at `now_ms`, the last failure at `last_fail_ms` (0: never
+/// failed).
 fn retry_due(last_fail_ms: u64, now_ms: u64) -> bool {
     last_fail_ms == 0 || now_ms.saturating_sub(last_fail_ms) >= RETRY_AFTER_MS
 }
 
-/// Milliseconds since the first ask of the cell (the retry clock's epoch) (LarpCity #4950,
-/// 2026-12-12, round 8).
+/// Milliseconds since the first ask of the cell (the retry clock's epoch).
 fn now_ms() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
-/// `CMAC_TEXHEAP_RETRY` (default on; `0` or `off`: a failed make is final for the run, as before):
-/// a failed allocator make is tried again after [`RETRY_AFTER_MS`]. Before, one failure (a factory,
+/// `CMAC_TEXHEAP_RETRY` (default on; `0` or `off`: a failed make is final for the run, as before): a
+/// failed allocator make is tried again after [`RETRY_AFTER_MS`]. Before, one failure (a factory,
 /// adapter or allocator creation refused, e.g. at a moment of memory pressure) was kept for the run,
 /// and no streamed texture was placed in a heap again: each was a committed resource of its own, the
-/// slow path the heaps are there to spare. From LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172, by
-/// saurabhbhoir456 (its #4513 item 10), with its last review's fix: the failure's time is read after
-/// the failed make, not before it, so a slow failure still rests a whole second (2026-12-12, round
-/// 8). The switch is ours.
+/// slow path the heaps are there to spare. The switch is ours.
 fn texheap_retry() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_TEXHEAP_RETRY", "a failed texture-heap allocator make is tried again")
@@ -252,8 +216,7 @@ fn texheap_retry() -> bool {
 
 /// The allocator cell: a made allocator published for the run, or nothing while every make has
 /// failed. The `OnceLock<Option<_>>` it replaces kept a failed make's `None` for the run. The made
-/// allocator is leaked into the cell, never freed, as the `OnceLock` static's was. From LarpCity
-/// (larpcity/larp, GPL-3.0) #4950 5e618172 (2026-12-12, round 8).
+/// allocator is leaked into the cell, never freed, as the `OnceLock` static's was.
 struct AllocatorCell {
     ptr: std::sync::atomic::AtomicPtr<Allocator>,
     making: std::sync::Mutex<()>,
@@ -324,27 +287,23 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     if let Some(a) = ALLOCATOR.get() {
         return Some(a);
     }
-    // While a failed make rests, nothing below is asked again for each texture (LarpCity #4950,
-    // 2026-12-12, round 8).
+    // While a failed make rests, nothing below is asked again for each texture.
     let retry = texheap_retry();
     if !ALLOCATOR.may_make(retry, now_ms()) {
         return None;
     }
-    // The heap size and the card's budget are asked before the allocator is
-    // made, not inside its making: the budget's look asks this module for
-    // its heaps' bytes (`crate::cardmem` `look`). (vodka ed07de8, 2026-12-10.)
+    // The heap size and the card's budget are asked before the allocator is made, not
+    // inside its making: the budget's look asks this module for its heaps' bytes
+    // (`crate::cardmem` `look`).
     let segregated = segregated();
     let asked_mb = std::env::var("CMAC_TEX_BLOCK_MB").ok();
     let tight = segregated && crate::cardmem::tight_budget();
-    // Room for the larger heaps, asked here too, outside the allocator's
-    // making (vodka 88d765f, 2026-12-11).
+    // Room for the larger heaps, asked here too, outside the allocator's making.
     let roomy = streaming_blocks_on() && streaming_room(crate::cardmem::figures());
-    // (MiniXS f3e870a, 2026-12-10.)
     let tight_alignment = tight_alignment_asked(std::env::var("CMAC_TIGHT_ALIGNMENT").ok().as_deref());
-    // Set before the allocator is made, so every search of its heaps sees it (LarpCity #3700,
-    // 2026-12-12, round 8). SAFETY: a store to one atomic of the shim's.
+    // Set before the allocator is made, so every search of its heaps sees it. SAFETY: a store
+    // to one atomic of the shim's.
     unsafe { cmac_d3d12ma_set_tlsf_fast_fail(tlsf_fast_fail().into()) };
-    // (A failed make is tried again after a rest: LarpCity #4950, 2026-12-12, round 8.)
     ALLOCATOR.get_or_make(retry, now_ms, || {
         // SAFETY: plain queries and object creation; the allocator
         // holds the device and the adapter it is given.
@@ -352,11 +311,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
             (|| -> windows::core::Result<Allocator> {
                 let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                     .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
-                // The card's own memory (upstream LarpCity #5690), with vodka's
-                // budget test and size override ([`block_size`], merged
-                // 2026-12-10).
                 let dedicated = adapter.GetDesc().map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64));
-                // (`roomy`: vodka 88d765f's larger heaps, 2026-12-11.)
                 let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated, roomy);
                 let mut allocator = std::ptr::null_mut();
                 cmac_d3d12ma_create(
@@ -365,14 +320,13 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     block,
                     segregated.into(),
                     tight_alignment.into(),
-                    // The targets' heaps at the committed targets' priority, where asked for (LarpCity
-                    // #3288, 2026-12-12, round 8).
-                    // (2: with the heap's size, as Windows ranks targets: `crate::residency::as_windows`.)
+                    // The targets' heaps at the committed targets' priority, where asked for. (2: with the
+                    // heap's size, as Windows ranks targets: `crate::residency::as_windows`.)
                     i32::from(crate::residency::placed_heaps()) * (1 + i32::from(crate::residency::as_windows())),
                     &mut allocator,
                 )
                 .ok()?;
-                // Asked for: whether the device has it is said either way (MiniXS f3e870a, 2026-12-10).
+                // Asked for: whether the device has it is said either way.
                 crate::blackbox::note_memory_path(
                     "tight_alignment",
                     match (tight_alignment, tight_alignment && cmac_d3d12ma_tight(allocator) != 0) {
@@ -408,7 +362,6 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 Some(allocator)
             }
             Err(e) => {
-                // (Said at most once a second while it fails: LarpCity #4950, 2026-12-12, round 8.)
                 tracing::error!(
                     error = %e,
                     "placed textures: no allocator for their host textures: none is made{}",
@@ -433,11 +386,9 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    // (The allocator's largest heap: vodka ed07de8, 2026-12-10.)
     let grow = crate::cardmem::may_grow(allocator.block);
-    // SAFETY: the allocator and the device are live; `desc` is a whole
-    // description the caller holds; the out pointers are ours. (Once more where refused for want of
-    // memory: `CMAC_COMMIT_GIVE_BACK`, LARP More Better v0.8.1, 2026-12-22.)
+    // SAFETY: the allocator and the device are live; `desc` is a whole description the caller
+    // holds; the out pointers are ours.
     let mut place = || unsafe {
         // (A texture placed, and the heap it may take.)
         let _making = crate::releases::making();
@@ -483,10 +434,8 @@ pub(crate) fn texture(
     Some(unsafe { ID3D12Resource::from_raw(texture) })
 }
 
-/// The heap a texture made by [`texture`] lies in, as a number, where its
-/// textures may move ([`relocate`]); 0 otherwise. This and the two below: from
-/// Darner (GPL-3.0-or-later) bfa34126, after LarpCity pull request 5691,
-/// 2026-12-25.
+/// The heap a texture made by [`texture`] lies in, as a number, where its textures may
+/// move ([`relocate`]); 0 otherwise.
 pub(crate) fn heap_of(texture: &ID3D12Resource) -> u64 {
     // SAFETY: a live texture; its private data is read, no more.
     unsafe { cmac_d3d12ma_heap_of(texture.as_raw()) }
@@ -566,9 +515,7 @@ mod tests {
     use super::*;
 
     /// On the software device: textures of 4 MB fill one heap and a quarter of a second one; once
-    /// the first has room, the second is the sparse one and its textures move into the first. From
-    /// Darner bfa34126 (2026-12-25), here for the three pools of one heap size and for the pools by
-    /// size, whose heaps of such textures are half as large.
+    /// the first has room, the second is the sparse one and its textures move into the first.
     #[test]
     fn a_nearly_empty_heaps_textures_move_to_the_fuller_one() {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -647,7 +594,6 @@ mod tests {
         }
     }
 
-    /// Upstream LarpCity #5690 (taken 2026-12-10).
     #[test]
     fn small_cards_get_smaller_heaps() {
         assert_eq!(block_for(6 << 30), SMALL_CARD_BLOCK);
@@ -657,12 +603,9 @@ mod tests {
         assert_eq!(SMALL_CARD_BLOCK & 0xFFFF, 0);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, with the pools'
-    /// switch added and upstream's card-size test merged in (2026-12-10).
     #[test]
     fn heap_block_override_is_bounded() {
         const BIG: u64 = 16 << 30;
-        // (2026-12-11: `false`, no room asked for vodka 88d765f's larger heaps.)
         assert_eq!(block_size(None, true, true, BIG, false), SMALL_CARD_BLOCK);
         assert_eq!(block_size(None, true, false, BIG, false), BLOCK);
         assert_eq!(block_size(Some(" 8 "), true, false, BIG, false), 8 << 20);
@@ -678,10 +621,6 @@ mod tests {
         assert_eq!(block_size(None, true, false, 0, false), BLOCK);
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f, 2026-12-11: a
-    /// card with a budget of 6 GiB or more and 4 GiB under its target takes
-    /// the larger heaps; a small card, a tight budget and an asked size keep
-    /// theirs, so nothing a small card gets changes.
     #[test]
     fn streaming_blocks_require_budget_and_headroom() {
         const BIG: u64 = 16 << 30;
@@ -702,7 +641,6 @@ mod tests {
         const { assert!(BLOCK_STREAMING > BLOCK && BLOCK_STREAMING.is_multiple_of(1 << 16)) };
     }
 
-    /// From LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172 (2026-12-12, round 8).
     #[test]
     fn a_failed_make_rests_before_the_next_try() {
         assert!(retry_due(0, 0));
@@ -710,7 +648,6 @@ mod tests {
         assert!(retry_due(100, 1100));
     }
 
-    /// From LarpCity #4950 5e618172, on the cell's clock function (2026-12-12, round 8).
     #[test]
     fn a_failed_make_is_retried_after_the_rest_and_a_made_one_is_kept() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -767,8 +704,7 @@ mod tests {
         assert!(cell.get().is_none());
     }
 
-    /// `CMAC_TIGHT_ALIGNMENT` is off unless asked for (MiniXS f3e870a, where
-    /// it is on unless `0`; 2026-12-10).
+    /// `CMAC_TIGHT_ALIGNMENT` is off unless asked for.
     #[test]
     fn tight_alignment_is_off_unless_asked_for() {
         assert!(!tight_alignment_asked(None));
@@ -880,9 +816,7 @@ mod tests {
 }
 
 /// The allocator's search of one heap (`BlockMetadata_TLSF::CreateAllocationRequest`), on virtual
-/// blocks: no device. From LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6, by popgirl993
-/// (2026-12-12, round 8), with `CMAC_TLSF_FAST_FAIL` off checked against on where the answers must
-/// be the same.
+/// blocks: no device.
 #[cfg(test)]
 mod search_tests {
     use std::ffi::c_void;

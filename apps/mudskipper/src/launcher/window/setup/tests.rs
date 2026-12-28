@@ -99,7 +99,7 @@ fn state(maker: Maker) -> State {
         trail: Trail::default(),
         sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 4070", vram: "12" }),
         tab: Tab::Upscaling,
-        edits: Cell::new([None; 4]),
+        edits: Cell::new(super::super::NO_EDITS),
         status: String::new(),
         cache: CacheHealth::Cold,
         progress: None,

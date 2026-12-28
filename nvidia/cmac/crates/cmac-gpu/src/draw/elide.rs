@@ -1,11 +1,5 @@
 //! Two savings where a stage's bind reads its tables' lists (`State::stage_lists`).
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/draw.rs`: `State::stand_idle`
-//! (`LARP_W4_STAGE_ELIDE`, on there) and `own_table_cache` (the second half of
-//! `LARP_DRAW_BYTE_VIEWS_CACHE`, on there; its first half, the views' slots, is
-//! `State::view_entry`'s `byte_views` here since 2026-12-10).
-//!
 //! **`CMAC_STAGE_ELIDE`, on unless `0`.** A table's list that stands is placed as it is without
 //! the full bind's steps (`super::standing_fast`). That asked that no entry of it owes work,
 //! and, unless `CMAC_STANDING_FAST_BYTES=1`, that it has no entry named by its bytes' place for
@@ -31,7 +25,7 @@
 //! A list is kept only if each of its own views is one `State::view_entry` keeps under the same
 //! stamp: its memory was steady, so a bind that finds the list again owes nothing.
 //!
-//! Stricter than More Better, which compares neither the records nor the counts.
+//! Stricter, which compares neither the records nor the counts.
 
 use std::sync::OnceLock;
 

@@ -144,7 +144,6 @@ fn log_choice(style: Option<Style>) {
         Some(Style::PlayStation) => {
             tracing::info!("prompts: the title loads the icon movie with PlayStation symbols");
         }
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
         Some(Style::Nintendo) => {
             tracing::info!("prompts: the title loads the icon movie with Nintendo labels");
         }

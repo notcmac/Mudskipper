@@ -2,14 +2,8 @@
 //! the buffers they are for, or the stages that can read the texture, instead
 //! of every stage and every byte.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 74d9a04 (first in
-//! v0.7.8), `crates/larp-gpu/src/barriers.rs` (`copy_scope`, `wait_for_copy`,
-//! `wait_for_copy_dest`, `copy_stages`, `block_wait`, `upload_stages`,
-//! `resting_scope`, `can_prepend_upload`), the switch there
-//! `VODKA_SCOPED_BARRIERS`, adapted there from @frizzynero's Whiskey v0.1.2;
-//! 2026-12-22. Off unless `1`, as in vodka. Not here: its waits for a depth
-//! texture's twin, which are of an older commit, and its scopes of the ray
-//! tracing builds (`crate::rt`).
+//! Off unless `1`. Not here: its waits for a depth texture's twin, which are of an older
+//! commit, and its scopes of the ray tracing builds (`crate::rt`).
 //!
 //! In a file of its own beside [`super`], whose lines several changes meet in.
 

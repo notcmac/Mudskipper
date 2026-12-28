@@ -1,6 +1,4 @@
-//! The output sizes the title runs at, their shapes, and what the title lists
-//! itself. From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `larp-game/src/settings.rs` (2026-12-22); the size list has 3840x1200 besides.
+//! The output sizes the title runs at, their shapes, and what the title lists itself.
 
 /// The sizes of the title's own display mode table (Xbox build 1.0.2.1,
 /// +0x5a38910): the only ones it takes without edits of its code.
