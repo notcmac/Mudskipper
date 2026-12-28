@@ -1,5 +1,5 @@
 //! A stage remembers what it was last bound to in a list, and a bind works out only what changed
-//! (`CMAC_NATIVE_KEEP`; 2026-12-28): the sixth part of the native path (`crate::nativefill`).
+//! (`CMAC_NATIVE_KEEP`; 2026-12-28): the fifth part of the native path (`crate::nativefill`).
 //!
 //! A city frame binds some eighteen thousand stages, and most of them were bound a moment before in
 //! the same list with nearly the same views: another object of the same kind, with constants of its
@@ -531,8 +531,9 @@ static OTHER: AtomicU64 = AtomicU64::new(0);
 static ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 
 /// `check`: of a bind of the program `hash`, `all` arguments and words were compared, of which
-/// `other` are not what the other way has; `what`: the first of them, said for a few. `elsewhere`:
-/// the same view, at a slot the other way did not find it at.
+/// `other` are not what the other way has; `what`: the first of them, said three times a program (one
+/// program has them by the thousand, and hides the others). `elsewhere`: the same view, at a slot the
+/// other way did not find it at.
 pub(crate) fn compared(hash: &str, all: usize, (other, elsewhere): (usize, usize), what: impl FnOnce() -> String) {
     let before = COMPARED.fetch_add(all as u64, Relaxed);
     if elsewhere != 0 {
@@ -540,9 +541,16 @@ pub(crate) fn compared(hash: &str, all: usize, (other, elsewhere): (usize, usize
     }
     if other != 0 {
         OTHER.fetch_add(other as u64, Relaxed);
-        static SAID: AtomicU32 = AtomicU32::new(0);
-        if SAID.fetch_add(1, Relaxed) < 24 {
-            tracing::warn!(hash, all, other, first = what(), "native keep: a stage remembers something else than it is bound to (the first 24 are said)");
+        static SAID: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let (programs, times) = {
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            let times = said.entry(hash.to_owned()).or_default();
+            *times += 1;
+            let times = *times;
+            (said.len(), times)
+        };
+        if times <= 3 && programs <= 40 {
+            tracing::warn!(hash, all, other, programs, first = what(), "native keep: a stage remembers something else than it is bound to (three of each program are said)");
         }
     }
     let now = before + all as u64;

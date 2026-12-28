@@ -335,6 +335,14 @@ impl Kept {
         self.ranges.get(&(address, len)) == Some(&gpu)
     }
 
+    /// `CMAC_NATIVE_KEEP=check`: what the list has kept for these constants: where they lie, a copy of
+    /// them, and copies with zeros after them.
+    pub(super) fn kept_for(&self, address: u64, len: u32) -> (Option<u64>, Option<u64>, Vec<(u32, u64)>) {
+        let range = (address, len);
+        let padded = self.padded.iter().filter(|(k, _)| (k.0, k.1) == range).map(|(k, &gpu)| (k.2, gpu));
+        (self.lying.get(&range).copied(), self.ranges.get(&range).copied(), padded.collect())
+    }
+
     /// 2026-12-22. A stage's constant views were bound by a replay: `[at bytes, null, other]`.
     pub(super) fn replayed_cbvs(&mut self, [at, null, other]: [u64; 3]) {
         self.counts[0] += at;

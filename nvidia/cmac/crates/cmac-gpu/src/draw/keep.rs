@@ -819,6 +819,32 @@ impl State {
         })
     }
 
+    /// `CMAC_NATIVE_KEEP=check`: all there is to say of the view a stage has at root parameter `param`:
+    /// what is remembered of its entry, what its table says now, and what the list has for that.
+    #[inline(never)]
+    fn said_of(&self, of: &Layout, compute: bool, param: u32) -> String {
+        let Some(memos) = &self.kept_binds else { return String::new() };
+        let memo = &memos.at[of.number as usize % MEMOS];
+        for t in &of.tables {
+            for (u, had) in of.uses[usize::from(t.from)..usize::from(t.to)].iter().zip(&memo.uses[usize::from(t.from)..]) {
+                if !matches!(u.of, Of::Raw { param: p, .. } | Of::Constants { param: p, .. } if p == param) {
+                    continue;
+                }
+                let at = &self.table_slots[usize::from(compute)][usize::from(t.slot)];
+                let record = descriptor::read_record::<3>(at.table + u64::from(u.entry) * 32);
+                let now = descriptor::constants_in(record[1], record[2]);
+                let kept = now.map(|(address, len)| self.promoted_kept.kept_for(address, len));
+                let fed = now.map(|(address, len)| crate::heapfeed::holds(address, u64::from(len)));
+                let table = if matches!(at.described, Described::Persistent(_)) { "kept" } else { "new" };
+                return format!(
+                    "slot {} entry {} of a {table} table, {:?}, remembered {:x?} by {:?}, constants now {now:x?} (fed {fed:?}), the list has {kept:x?}",
+                    t.slot, u.entry, u.of, had.value, had.line
+                );
+            }
+        }
+        String::new()
+    }
+
     /// `CMAC_NATIVE_KEEP=check`: what was found (its root arguments in `Scratch::direct`, its words in
     /// the stage's memo) against what the other way has bound now, and what the user data says.
     pub(super) fn compare_kept(&mut self, stage: &Stage, of: &Layout, compute: bool, found: Found, had: (u32, [u32; PROMOTED_ROWS_WORDS])) {
@@ -839,14 +865,15 @@ impl State {
         // Another thread told of a change between the two ways: the list's answers there were dropped,
         // and the other way found them anew.
         let dropped = self.promoted_kept.stands() != memo.stands;
-        let fed = crate::heapfeed::fed_range();
         let mut rows_of_copies = [0u32; PROMOTED_ROWS_WORDS];
         for t in &of.tables {
             for (u, had) in of.uses[usize::from(t.from)..usize::from(t.to)].iter().zip(&memo.uses[usize::from(t.from)..]) {
                 // Constants bound where they lie, of which the list has a copy beside: made for a stage
-                // that can not begin below them, and as good for this one.
+                // that can not begin below them, and as good for this one. (By the view the line names,
+                // however it says it: with `CMAC_NATIVE_TABLES=check` none says constants by their place,
+                // and such copies were counted as something else.)
                 if let Of::Constants { param, row, .. } = u.of
-                    && let Some((address, len)) = fed.filter(|_| had.line.constants()).map(|(start, _)| had.line.bytes(start))
+                    && let Some((address, len)) = descriptor::constants_in(had.line.i, had.line.generation)
                 {
                     let bound = self.sent.at(compute, param).value;
                     if self.promoted_kept.has_a_copy(address, len, bound) {
@@ -908,7 +935,8 @@ impl State {
             other += 1;
             first.get_or_insert_with(|| {
                 let sure = !copies.contains(&param);
-                format!("parameter {param} (sure {sure}): kind {} {value:#x}, the list has kind {had_kind} {had:#x}", kind as u8)
+                let of = self.said_of(of, compute, param);
+                format!("parameter {param} (sure {sure}): kind {} {value:#x}, the list has kind {had_kind} {had:#x}; {of}", kind as u8)
             });
         }
         self.scratch.direct = sets;
