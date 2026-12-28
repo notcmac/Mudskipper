@@ -100,7 +100,7 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // loop hook lie in the X7 module region and the hoist budget's.)
         // (X15, `CMAC_AMD_DEAD_LDS`: its module line in opt.rs and its hook in shader.rs, 2026-12-25)
         // (PO-K8, the atomic merge across lanes: its module line in opt.rs, 2026-12-25)
-        ("emit/bitcode/opt.rs", 13),
+        ("emit/bitcode/opt.rs", 14),
         ("emit/shader.rs", 3),
     ] {
         let text = src(name);

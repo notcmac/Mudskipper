@@ -174,6 +174,7 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("rt/native.rs", 3, Kind::OwnList),
     // The picture under the menu, on the layer's overlay list; its self test on a list of its own (in-dev-2.2.5).
     ("slfg/panel.rs", 3, Kind::OwnList),
+    ("amd_speed/shader_replace/d16_probe.rs", 3, Kind::Test),
     ("amd_speed/shader_replace/ei_micro.rs", 6, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),
