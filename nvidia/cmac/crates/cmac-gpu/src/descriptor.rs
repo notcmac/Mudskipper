@@ -2343,6 +2343,18 @@ pub(crate) fn words_alone(generation: u32) -> bool {
     matches!(generation >> KIND_SHIFT, 0 | CONSTANT)
 }
 
+/// 2026-12-28 (`crate::nativefill`). The address and size of the constant view these two words
+/// name whole, if they name one.
+pub(crate) fn constants_in(i: u32, generation: u32) -> Option<(u64, u32)> {
+    if generation >> KIND_SHIFT != CONSTANT {
+        return None;
+    }
+    match constant_of(i, generation) {
+        View::Constant(address, size) => Some((address, size)),
+        _ => None,
+    }
+}
+
 /// 2026-12-26 (`crate::tabletold`). The 32 bytes of the record of these two words, where they say
 /// it whole ([`words_alone`]).
 pub(crate) fn record_of(i: u32, generation: u32) -> [u64; 4] {

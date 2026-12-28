@@ -77,6 +77,14 @@ thread_local! {
 /// set would be read in the wrong words by the title's own fill: counted,
 /// and the first said.
 pub fn filled(table: u64, layout: u64) {
+    note(table, layout);
+    // (What the table holds, told while its records are in this processor's cache.)
+    crate::tabletold::filled(table, layout);
+}
+
+/// [`filled`] less what the table holds: the note its bind takes. (Of a fill of the layer's own,
+/// which has told the rest: `crate::nativefill`.)
+pub(crate) fn note(table: u64, layout: u64) {
     add(N::Fills, 1);
     if layout != 0 {
         // SAFETY: the layout the title's fill has just read, title data.
@@ -94,8 +102,6 @@ pub fn filled(table: u64, layout: u64) {
         }
     }
     NOTE.set((table, layout));
-    // (What the table holds, told while its records are in this processor's cache.)
-    crate::tabletold::filled(table, layout);
 }
 
 /// The layout of the calling thread's last fill, if it filled the table at

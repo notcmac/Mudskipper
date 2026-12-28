@@ -44,15 +44,23 @@ pub(crate) enum Way {
     HeavyBinds = 4,
     /// Tables as with `CMAC_TABLES_AT_FILL=0` (`crate::tabletold`).
     TablesAtBind = 5,
+    /// Tables filled by the title's own function, as with `CMAC_NATIVE_TABLES=0`
+    /// (`crate::nativefill`).
+    TitlesFill = 6,
+    /// Buffers' copies found again after any change, as with `CMAC_NATIVE_FINDS=0`
+    /// (`crate::nativefind`).
+    FindsAnew = 7,
 }
 
-const WAYS: [(&str, Way); 6] = [
+const WAYS: [(&str, Way); 8] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
     ("quiettracker", Way::QuietTracker),
     ("heavybinds", Way::HeavyBinds),
     ("tablesatbind", Way::TablesAtBind),
+    ("titlesfill", Way::TitlesFill),
+    ("findsanew", Way::FindsAnew),
 ];
 
 /// Fewer draws a frame than this, and a block tells nothing.

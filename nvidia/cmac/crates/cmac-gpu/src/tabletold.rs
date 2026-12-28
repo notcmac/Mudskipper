@@ -28,13 +28,17 @@
 //!   constant view, a view with no slot yet).
 //! - [`Line::RECORD`]: anything else. The record is read where it lies, as before.
 //!
+//! With the native tables (`crate::nativefill`, 2026-12-28) the layer fills the table itself and
+//! tells the lines from the records on their way into it ([`Telling`]), and constants of the
+//! title's graphics heap are [`Line::BYTES`] too ([`Line::constants`]).
+//!
 //! Off in diagnostics builds, whose checks read the records.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use crate::descriptor::{self, stage};
-use crate::tablefill::{CLASS_SHIFT, INDEX};
+use crate::tablefill::{CBV, CLASS_SHIFT, INDEX};
 
 /// `CMAC_TABLES_AT_FILL`: read once, said once. (`CMAC_TURNS=tablesatbind` takes it back by
 /// turns.)
@@ -106,32 +110,50 @@ impl Line {
         (self.how & Self::SLOT, ((self.how >> Self::SHIFT_AT & 3) << 2) as u8, self.how & Self::TEXTURE != 0)
     }
 
-    /// The line of `entry`, whose record's 32 bytes are `record`.
-    fn of(record: &[u64; 4], entry: u32, heap: Option<(u64, u64)>) -> Line {
+    /// Whether the line says constants by their place: [`Line::BYTES`] of a constant view, whose
+    /// place is the entry's word for every stage and no view of bytes (`crate::draw`).
+    #[inline]
+    pub(crate) fn constants(self) -> bool {
+        self.kind() == Self::BYTES && descriptor::constants_in(self.i, self.generation).is_some()
+    }
+
+    /// The line of `entry`, whose record's 32 bytes are `record`; `constants`: constants of the
+    /// fed heap are said by their place ([`Line::constants`]).
+    #[inline]
+    fn of(record: &[u64; 4], entry: u32, heap: Option<(u64, u64)>, constants: bool) -> Line {
         let (i, generation) = ((record[0] >> 32) as u32, record[1] as u32);
         let line = |kind: u32| Line { i, generation, ..Line::new(entry, kind) };
         if !descriptor::is_record(record) {
             return line(Line::RECORD);
         }
+        // Bytes of the fed heap, on 16 bytes and no longer than a line can say.
+        let bytes = |at: u64, len: u32| {
+            let units = u64::from(len).div_ceil(4);
+            let (from, to) = heap?;
+            let fits = at >= from
+                && at + units * 4 <= to
+                && (at - from).is_multiple_of(16)
+                && (at - from) / 16 <= u64::from(u32::MAX)
+                && units <= Self::LONGEST;
+            fits.then(|| {
+                let of = line(Line::BYTES);
+                Line { how: ((at - from) / 16) as u32, what: of.what | (units as u32) << 14, ..of }
+            })
+        };
         // What the two words say whole.
         let alone = descriptor::words_alone(generation);
         let rest = line(if alone { Line::NAMED } else { Line::RECORD });
+        // (2026-12-28. Constants of the fed heap: a list names them by their place as it does a
+        // view's bytes. Only where the layout too names the entry as constants.)
+        if constants
+            && entry >> CLASS_SHIFT & 3 == CBV
+            && let Some((at, len)) = descriptor::constants_in(i, generation)
+        {
+            return if len != 0 && len.is_multiple_of(4) { bytes(at, len).unwrap_or(rest) } else { rest };
+        }
         let Some(r) = descriptor::staged_record_in(record) else { return rest };
         if let Some((at, len)) = stage::carried_bytes(&r) {
-            let units = u64::from(len).div_ceil(4);
-            return match heap {
-                Some((from, to))
-                    if at >= from
-                        && at + units * 4 <= to
-                        && (at - from).is_multiple_of(16)
-                        && (at - from) / 16 <= u64::from(u32::MAX)
-                        && units <= Self::LONGEST =>
-                {
-                    let of = line(Line::BYTES);
-                    Line { how: ((at - from) / 16) as u32, what: of.what | (units as u32) << 14, ..of }
-                }
-                _ => line(Line::RECORD),
-            };
+            return bytes(at, len).unwrap_or(line(Line::RECORD));
         }
         match stage::quick(&r) {
             // (A slot its record carries is its set's only until the set ends, which nothing counts.)
@@ -148,6 +170,7 @@ impl Line {
 }
 
 /// A table as its fill was told.
+#[derive(Default)]
 pub(crate) struct Told {
     /// The table's address; 0: nothing told, or taken by its bind.
     table: u64,
@@ -185,13 +208,56 @@ pub(crate) fn filled(table: u64, layout: u64) {
         told.moved = stage::moved();
         told.count = count;
         let heap = crate::heapfeed::fed_range();
+        let constants = crate::nativefill::constants();
         told.lines.extend(told.entries.iter().map(|&entry| {
             let record = (table + u64::from(entry & INDEX) * 32) as *const [u64; 4];
             // SAFETY: a slot of the table this thread's fill has just written, 32 bytes.
-            Line::of(&unsafe { record.read_unaligned() }, entry, heap)
+            Line::of(&unsafe { record.read_unaligned() }, entry, heap, constants)
         }));
         told.table = table;
     });
+}
+
+/// A table being filled by the layer itself (`crate::nativefill`): its lines are told one by one,
+/// from the records on their way into it. The thread's [`Told`] is taken out while the fill runs,
+/// which may call the title's code.
+pub(crate) struct Telling {
+    told: Told,
+    heap: Option<(u64, u64)>,
+    tells: bool,
+    constants: bool,
+}
+
+impl Telling {
+    /// Before the first record of a table of `count` slots is read.
+    #[inline]
+    pub(crate) fn begin(count: u32) -> Telling {
+        let mut told = TOLD.take();
+        told.table = 0;
+        told.lines.clear();
+        // (Before the first look, as in [`filled`].)
+        (told.moved, told.count) = (stage::moved(), count);
+        Telling { told, heap: crate::heapfeed::fed_range(), tells: on(), constants: crate::nativefill::constants() }
+    }
+
+    /// `entry` (its index, its class at `CLASS_SHIFT`) has the record `record`. One at or past the
+    /// table's size is left out, as `crate::tablefill::entries` leaves it out.
+    #[inline]
+    pub(crate) fn entry(&mut self, record: &[u64; 4], entry: u32) {
+        if self.tells && entry & INDEX < self.told.count {
+            self.told.lines.push(Line::of(record, entry, self.heap, self.constants));
+        }
+    }
+
+    /// The table at `table` is filled: told, for the bind that follows on this thread.
+    #[inline]
+    pub(crate) fn end(self, table: u64) {
+        let mut told = self.told;
+        if self.tells && !told.lines.is_empty() {
+            told.table = table;
+        }
+        TOLD.set(told);
+    }
 }
 
 /// What the calling thread told of the table at `table`, which it binds now, if it was told: once.
@@ -220,14 +286,17 @@ pub(crate) fn checks() -> bool {
 /// same view; their slots are compared where no slot moved between (`same`).
 pub(crate) fn other(lines: &[Line], table: u64, in_heap: u32, same: bool) -> u64 {
     let heap = crate::heapfeed::fed_range();
+    let constants = crate::nativefill::constants();
     let mut other = 0;
     for line in lines.iter().filter(|l| l.entry() & INDEX < in_heap) {
         let at = (table + u64::from(line.entry() & INDEX) * 32) as *const [u64; 4];
         // SAFETY: a slot of a table in the title's descriptor heap, 32 bytes, as every bind reads it.
-        let now = Line::of(&unsafe { at.read_unaligned() }, line.entry(), heap);
+        let now = Line::of(&unsafe { at.read_unaligned() }, line.entry(), heap, constants);
         let same_view = (now.i, now.generation) == (line.i, line.generation);
-        // (A view that had no slot at the fill may have one now.)
-        let same_how = now == *line || line.kind() == Line::NAMED || !same && line.kind() == Line::STAGED;
+        // (A view that had no slot at the fill may have one now; and constants are said either
+        // way where `CMAC_TURNS` changed sides between.)
+        let same_how =
+            now == *line || line.kind() == Line::NAMED || line.constants() && !constants || !same && line.kind() == Line::STAGED;
         if !(same_view && same_how) {
             other += 1;
             static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -284,15 +353,61 @@ mod tests {
         #[repr(align(32))]
         struct Slot([u64; 4]);
         let none = Slot([1, 2, 3, 4]);
-        assert_eq!(Line::of(&none.0, 5, None).kind(), Line::RECORD);
+        assert_eq!(Line::of(&none.0, 5, None, true).kind(), Line::RECORD);
         let slot = Slot([0; 4]);
         descriptor::create_cbv(std::ptr::null_mut(), &[0x1234_5000, 0x1, 256, 0], std::ptr::from_ref(&slot) as u64);
         // SAFETY: the slot above, which the call wrote.
         let record = unsafe { std::ptr::from_ref(&slot.0).read_volatile() };
-        let line = Line::of(&record, 5 | CBV << CLASS_SHIFT, None);
+        let line = Line::of(&record, 5 | CBV << CLASS_SHIFT, None, true);
         assert_eq!(line.kind(), Line::NAMED);
         let again = descriptor::record_of(line.i, line.generation);
         assert!(matches!(descriptor::view_in(&again), Some(descriptor::View::Constant(0x1_1234_5000, 256))));
+    }
+
+    /// Constants of the fed heap are said by their place where that is asked for, the layout
+    /// names them as constants and they lie in the heap on 16 bytes; else by their words.
+    #[test]
+    fn constants_of_the_fed_heap_are_said_by_their_place() {
+        const AT: u64 = 0x1_1234_5000;
+        let told = |at: u64, size: u32, class: u32, heap: (u64, u64), asked: bool| {
+            #[repr(align(32))]
+            struct Slot([u64; 4]);
+            let slot = Slot([0; 4]);
+            descriptor::create_cbv(std::ptr::null_mut(), &[at as u32, (at >> 32) as u32, size, 0], std::ptr::from_ref(&slot) as u64);
+            // SAFETY: the slot above, which the call wrote.
+            let record = unsafe { std::ptr::from_ref(&slot.0).read_volatile() };
+            Line::of(&record, 5 | class << CLASS_SHIFT, Some(heap), asked)
+        };
+        let heap = (AT - 0x100, AT + 0x1000);
+        let line = told(AT, 272, CBV, heap, true);
+        assert_eq!((line.kind(), line.constants(), line.bytes(heap.0)), (Line::BYTES, true, (AT, 272)));
+        assert_eq!(line.entry(), 5 | CBV << CLASS_SHIFT);
+        // Its words still name the view whole.
+        assert_eq!(descriptor::constants_in(line.i, line.generation), Some((AT, 272)));
+        let named = |line: Line| line.kind() == Line::NAMED && !line.constants();
+        assert!(named(told(AT, 272, CBV, heap, false)), "not asked for");
+        assert!(named(told(AT, 272, SRV, heap, true)), "another class");
+        assert!(named(told(AT + 8, 272, CBV, heap, true)), "off 16 bytes");
+        assert!(named(told(AT, 0, CBV, heap, true)), "no constants");
+        assert!(named(told(AT, 0x2000, CBV, heap, true)), "past the heap's end");
+        assert!(named(told(AT, 272, CBV, (AT + 16, AT + 0x1000), true)), "before its start");
+    }
+
+    /// What the layer's own fill tells, entry by entry, is taken by the bind of its table.
+    #[test]
+    fn a_fill_of_our_own_tells_its_lines_to_the_bind() {
+        TOLD.with_borrow_mut(|t| (t.table, t.count, t.lines) = (0x3000, 9, vec![Line::new(1, Line::NAMED)]));
+        let mut telling = Telling::begin(4);
+        assert!(taken(0x3000, |t| t.is_none()), "what was told before is over");
+        telling.tells = true;
+        telling.entry(&[1, 2, 3, 4], 3 | UAV << CLASS_SHIFT);
+        telling.entry(&[1, 2, 3, 4], 4);
+        telling.end(0x5000);
+        let entries = taken(0x5000, |t| t.map(|t| (t.count, t.lines.iter().map(|l| l.entry()).collect::<Vec<_>>())));
+        assert_eq!(entries, Some((4, vec![3 | UAV << CLASS_SHIFT])), "the entry past the table is left out");
+        // None told, none taken.
+        Telling::begin(4).end(0x6000);
+        assert!(taken(0x6000, |t| t.is_none()));
     }
 
     /// What a thread told is taken once, by the bind of that very table.

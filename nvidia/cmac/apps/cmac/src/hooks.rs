@@ -2262,15 +2262,19 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
 static TABLE_FILLS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
 /// In place of a descriptor table fill `fn(binding block, layout, table)`:
-/// the function fills the table, then the layer is told the table and its
-/// layout, for the bind that follows on this thread
-/// (`cmac_gpu::tablefill`).
+/// the layer fills the table itself (`cmac_gpu::nativefill`), or the
+/// function does and the layer is told the table and its layout, for the
+/// bind that follows on this thread (`cmac_gpu::tablefill`).
 fn table_filled<const N: usize>(block: u64, layout: u64, table: u64) -> u64 {
+    if cmac_hle::nativefill::fill(N, block, layout, table) {
+        return 0;
+    }
     // SAFETY: the function as it was, three integer arguments; it returns
     // nothing, and `rax` is passed back as it comes.
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(TABLE_FILLS[N].load(Ordering::Acquire)) };
     let result = original(block, layout, table);
+    cmac_hle::nativefill::check(N, block, layout, table);
     cmac_hle::tablefill::filled(table, layout);
     result
 }
@@ -2301,6 +2305,21 @@ pub fn descriptor_tables(blake3_hex: &str, base: usize) {
         base + tables.made,
         tables.layout_at,
         tables.table_at,
+    );
+    // Where the title keeps its bindings, for the fills the layer does itself.
+    cmac_hle::nativefill::place(
+        tables.bound.map(|b| cmac_hle::nativefill::Bound {
+            block: b.block,
+            shader: b.shader,
+            unordered: b.unordered,
+            constant: b.constant,
+            shader_loose: b.shader_loose,
+            constant_loose: b.constant_loose,
+            view_record: b.view_record,
+            constant_record: b.constant_record,
+            bring: b.bring.map(|at| base + at),
+        }),
+        tables.nulls.map(|at| base + at),
     );
     let fills = [
         ("descriptor_table_fill", table_filled_gfx as *const () as usize),

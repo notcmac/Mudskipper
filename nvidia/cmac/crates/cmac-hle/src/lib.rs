@@ -149,7 +149,7 @@ pub use cmac_gpu::rootsize;
 pub use cmac_gpu::pager;
 pub use cmac_gpu::pieces;
 pub use cmac_gpu::streamed;
-pub use cmac_gpu::tablefill;
+pub use cmac_gpu::{nativefill, tablefill};
 pub use cmac_gpu::texevents;
 pub use cmac_gpu::wcheap;
 

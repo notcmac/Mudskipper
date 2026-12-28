@@ -331,6 +331,11 @@ pub mod streamed;
 pub mod tablefill;
 /// What a table holds, told by the thread that fills it (`CMAC_TABLES_AT_FILL`; 2026-12-26).
 mod tabletold;
+/// The title's tables filled by the layer, the first part of the native path (`CMAC_NATIVE`;
+/// 2026-12-28).
+pub mod nativefill;
+/// Buffers' copies kept until something changes where they lie, its second part.
+mod nativefind;
 mod vmcalls;
 mod watch;
 pub mod wcheap;

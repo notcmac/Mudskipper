@@ -877,6 +877,44 @@ pub struct DescriptorTables {
     pub made: usize,
     pub layout_at: usize,
     pub table_at: usize,
+    /// What the two fills read, in the order of `fills`: for a fill of the
+    /// layer's own in their place (`cmac_gpu` `nativefill`).
+    pub bound: [BoundViews; 2],
+    /// Offsets in the image of the pointers to the records that stand for
+    /// nothing bound: five of shader resource views, five of unordered access
+    /// views (by the kind a layout's word names), one of constants.
+    pub nulls: [usize; 3],
+}
+
+/// Where a context of the title's keeps what is bound to it, as its table
+/// fills read it (their instructions, read 2026-12-28). A slot is one of the
+/// title's binding slots, the low 11 bits of a layout's word.
+///
+/// The slot's object is found by its pointer; an object holds the address of
+/// its record (the 32 bytes a table takes) at `view_record` or
+/// `constant_record`. A slot whose count in the loose run is not 0 holds that
+/// many bytes of the processor's instead, which the fill has the title bring
+/// into its graphics heap first.
+#[derive(Debug, Clone, Copy)]
+pub struct BoundViews {
+    /// How far the binding block a fill is given lies into its context.
+    pub block: usize,
+    /// In the context, 8 bytes a slot: the objects of shader resource views,
+    /// unordered access views and constants.
+    pub shader: usize,
+    pub unordered: usize,
+    pub constant: usize,
+    /// In the context, 2 bytes a slot: how many loose bytes stand there, of
+    /// shader resource views and of constants.
+    pub shader_loose: usize,
+    pub constant_loose: usize,
+    /// In an object: the address of its record.
+    pub view_record: usize,
+    pub constant_record: usize,
+    /// Offsets in the image of `(context, slot, bytes, how many)`, which
+    /// bring a slot's loose bytes into the graphics heap and return the
+    /// slot's object: of shader resource views, of constants.
+    pub bring: [usize; 2],
 }
 
 /// The render phases of a frame: the stretches the title's render thread
@@ -1529,6 +1567,20 @@ pub struct Hooks {
     pub clear_state: Option<ClearState>,
 }
 
+/// What both kinds of context have at the same places: the runs the title's
+/// state clear zeroes ([`ClearState`]), as its two table fills read them.
+const BOUND_VIEWS: BoundViews = BoundViews {
+    block: 0,
+    shader: 0x40,
+    unordered: 0x39C0,
+    constant: 0x5540,
+    shader_loose: 0x6200,
+    constant_loose: 0x70C0,
+    view_record: 0x18,
+    constant_record: 0x38,
+    bring: [0; 2],
+};
+
 const HOOKS: &[Hooks] = &[Hooks {
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
     fence_wait: Some(FenceWait {
@@ -1801,6 +1853,13 @@ const HOOKS: &[Hooks] = &[Hooks {
         made: 0x765_118C,
         layout_at: 8,
         table_at: 0x10,
+        // (`lea r14, [rcx-12780h]` and `lea r13, [rcx-12300h]`, then the calls at
+        // +0x4D9_F084, +0x4D9_F1DA, +0x4EE_C99F and +0x4EE_CAF3.)
+        bound: [
+            BoundViews { block: 0x1_2780, bring: [0x4D9_F1F0, 0x4D9_F500], ..BOUND_VIEWS },
+            BoundViews { block: 0x1_2300, bring: [0x4EE_CB20, 0x4EE_CB30], ..BOUND_VIEWS },
+        ],
+        nulls: [0x75E_7540, 0x75E_7570, 0x75E_7598],
     }),
     wcheap: Some(WcHeapWrites {
         ring_lock: Function {
@@ -2626,6 +2685,30 @@ mod tests {
         assert_eq!(8 + room.most * 4, 0x2_7108);
         // And an index has 17 bits, all of them set is the end of the free list.
         assert!(room.most < 0x1_FFFF);
+    }
+
+    /// What the two table fills read of a context: the displacements of the fills' own
+    /// instructions give the same places for both blocks, and the runs lie one behind the
+    /// other, all in what the state clear zeroes (up to +0x7440).
+    #[test]
+    fn both_table_fills_read_the_same_places_of_their_context() {
+        let hash = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+        let tables = hooks(hash).and_then(|h| h.descriptor_tables).expect("the build's tables");
+        // `[block + slot * 8 - n]` and `[block + slot * 2 - n]`: loose counts and objects of
+        // shader resource views, objects of unordered ones, loose counts and objects of constants.
+        let displaced = [[0xC580, 0x1_2740, 0xEDC0, 0xB6C0, 0xD240], [0xC100, 0x1_22C0, 0xE940, 0xB240, 0xCDC0]];
+        for (b, n) in tables.bound.iter().zip(displaced) {
+            let places = [b.shader_loose, b.shader, b.unordered, b.constant_loose, b.constant];
+            assert_eq!(places, n.map(|n: usize| b.block - n));
+            let slots = |from: usize, to: usize, bytes: usize| (to - from) / bytes;
+            assert_eq!(slots(b.shader, b.unordered, 8), 1840);
+            assert_eq!(slots(b.shader_loose, b.constant_loose, 2), 1888);
+            assert_eq!(slots(b.unordered, b.constant, 8), 880);
+            assert_eq!(slots(b.constant, b.shader_loose, 8), 408);
+            assert_eq!(slots(b.constant_loose, 0x7440, 2), 448);
+        }
+        // Five records of nothing for shader resource views and for unordered ones.
+        assert_eq!((tables.nulls[1] - tables.nulls[0], tables.nulls[2] - tables.nulls[1]), (6 * 8, 5 * 8));
     }
 
     #[test]

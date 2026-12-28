@@ -632,6 +632,9 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, held::Held, u64, u64)>,
+    /// What `crate::nativefind` counted at the addresses of the vertex copies among them, together,
+    /// and at the index buffer's, before they were found (2026-12-28; [`State::inputs_stand`]).
+    input_stamps: [u64; 2],
     /// Counted with `CMAC_CARD_TIMES` ([`State::count_stage`]): the stages bound last and the
     /// root arguments they had, as a hash.
     stage_last: [(usize, u64); 4],
@@ -660,8 +663,9 @@ pub(crate) struct State {
 /// list and its refreshes ([`HostList::refresh_key`]: another host list has
 /// nothing set, and after the list's refreshes were emptied each copy is
 /// asked again), the count of changes and the frame the host copies were
-/// found at (as [`Memo`] keeps its answers), and the pipeline's vertex slots
-/// (0 for the index buffer).
+/// found at (as [`Memo`] keeps its answers; the count moves on past changes
+/// that are not theirs, [`State::inputs_stand`]), and the pipeline's vertex
+/// slots (0 for the index buffer).
 type InputKey = ((u64, u64), u64, u64, u32);
 
 /// The host resource of a view made at a single slot of a list's own
@@ -747,12 +751,16 @@ const MEMO_SLOTS: usize = 64;
 /// it).
 #[derive(Default)]
 struct Memo {
-    slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>)>>,
+    /// Address, bytes, copy, and what `crate::nativefind` counted at the address (2026-12-28).
+    slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>, u64)>>,
     /// Slots that hold an answer.
     filled: usize,
     /// The count of changes and the frame the answers were given at.
     seq: u64,
     frame: u64,
+    /// Whether answers outlive a change that is not at their address (`CMAC_NATIVE_FINDS`): else
+    /// they go when `seq` does, and their stamps say nothing.
+    near: bool,
     /// The scratch memory the list's draws were answered with for constant views filled from
     /// title memory (`constants_once`, 2026-12-22), by the list's own stamp.
     once: constants_once::Kept,
@@ -803,19 +811,29 @@ impl Memo {
         // is every change again. 2026-12-22.)
         let seq = crate::descriptor::stage::buffer_seq();
         let frame = crate::frame::current();
-        if seq != self.seq || frame != self.frame {
+        let near = crate::nativefind::on();
+        if frame != self.frame || near != self.near || (seq != self.seq && !near) {
             self.clear();
             self.seq = seq;
             self.frame = frame;
+            self.near = near;
+        } else if seq != self.seq {
+            // (2026-12-28: each answer says itself whether the change was at its address. The
+            // scratch memory of the constants goes as it always did.)
+            self.once.clear();
+            self.seq = seq;
         }
+        // (Before the find, as the count.)
+        let stamp = if near { crate::nativefind::stamp(address) } else { 0 };
         if self.slots.is_empty() {
             self.slots.resize_with(MEMO_SLOTS, || None);
         }
         let h = (address ^ address >> 17 ^ len.rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let i = (h >> 58) as usize % MEMO_SLOTS;
-        if let Some((a, l, shadow)) = &self.slots[i]
+        if let Some((a, l, shadow, kept)) = &self.slots[i]
             && *a == address
             && *l == len
+            && *kept == stamp
         {
             #[cfg(feature = "diagnostics")]
             {
@@ -848,7 +866,7 @@ impl Memo {
             if self.slots[i].is_none() {
                 self.filled += 1;
             }
-            self.slots[i] = Some((address, len, shadow.clone()));
+            self.slots[i] = Some((address, len, shadow.clone(), stamp));
         }
         found
     }
@@ -4813,6 +4831,8 @@ impl State {
             host_vertex,
             input_index,
             input_copies,
+            // (Say nothing without the two notes above.)
+            input_stamps: _,
             // (Counts only.)
             stage_last: _,
             promoted_kept,
@@ -5984,6 +6004,12 @@ impl State {
         // Before the finds: a change they do not see moves the count after.
         // (The buffers' count, as `Memo::find`: vodka v0.9.0 8df4d24, `input_buffers`. 2026-12-22.)
         let at = (list.refresh_key(), crate::descriptor::stage::buffer_seq(), crate::frame::current());
+        // (2026-12-28, `CMAC_NATIVE_FINDS`: a change that is at none of their addresses leaves
+        // what is recorded.)
+        let near = crate::nativefind::on();
+        if near {
+            self.inputs_stand(at.1);
+        }
         let vertex_key = (at.0, at.1, at.2, slots);
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);
@@ -6005,6 +6031,7 @@ impl State {
             let mut whole = true;
             let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
             let mut count = 0;
+            let mut stamps = 0u64;
             for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
                 if slots & 1 << slot == 0 {
                     continue;
@@ -6012,6 +6039,9 @@ impl State {
                 count = slot + 1;
                 if v.address == 0 || v.size == 0 {
                     continue;
+                }
+                if near {
+                    stamps = stamps.wrapping_add(crate::nativefind::stamp(v.address));
                 }
                 let Some(shadow) = self.memo.find_held(v.address, u64::from(v.size), Asker::Vertex) else {
                     whole = false;
@@ -6037,12 +6067,14 @@ impl State {
             }
             if whole {
                 self.input_vertex = Some(vertex_key);
+                self.input_stamps[0] = stamps;
             }
         }
         if !index_stands {
             self.input_index = None;
             self.input_copies.retain(|c| !c.0);
             let v = self.index;
+            self.input_stamps[1] = if near { crate::nativefind::stamp(v.address) } else { 0 };
             let Some(shadow) = self.memo.find_held(v.address, u64::from(v.size), Asker::Index) else {
                 return false;
             };
@@ -6058,6 +6090,24 @@ impl State {
             self.input_index = Some(index_key);
         }
         true
+    }
+
+    /// Buffers' copies have changed up to the count `seq`: the recordings of the vertex buffers and
+    /// of the index buffer that rest on an earlier count rest on this one, if no change was at an
+    /// address of theirs (`crate::nativefind`; the counts there only grow, so their sum is as it was
+    /// only while each is).
+    fn inputs_stand(&mut self, seq: u64) {
+        let Self { input_vertex, input_index, input_copies, input_stamps, .. } = self;
+        for (index, key) in [input_vertex, input_index].into_iter().enumerate() {
+            let Some(key) = key.as_mut().filter(|key| key.1 != seq) else { continue };
+            let now = input_copies
+                .iter()
+                .filter(|copy| usize::from(copy.0) == index)
+                .fold(0u64, |sum, copy| sum.wrapping_add(crate::nativefind::stamp(copy.2)));
+            if now == input_stamps[index] {
+                key.1 = seq;
+            }
+        }
     }
 
     /// The render targets and the depth texture noted as the draw uses
@@ -9495,8 +9545,8 @@ impl State {
     /// no record read. Each word is the one [`bytes_word`] or [`State::list_entry`] gives for
     /// the entry's record:
     ///
-    /// - bytes of the fed heap: their place in the heap view; the list's reads of them are
-    ///   noted together;
+    /// - bytes of the fed heap, and with the native tables constants of it: their place in the
+    ///   heap view; the list's reads of them are noted together;
     /// - a staged view the list named already: its slot, by the same two questions
     ///   [`State::list_entry`] asks ([`Seen`]: named, ready). The slot was looked up at the fill,
     ///   and is what a look gives now while `stage::moved` is what it was then;
@@ -9554,7 +9604,13 @@ impl State {
                 Line::BYTES if title.is_some() => heap.and_then(|(start, _)| {
                     let (at, len) = line.bytes(start);
                     let word = cmac_shader::emit::BYTES_IN_HEAP | host.heap_view(at, len)?;
-                    built.bytes.push(k as TableSlot);
+                    // (Constants by their place are the entry's word for every stage: they are
+                    // no view a stage could ask for as a slot. `State::list_entry`.)
+                    if line.constants() {
+                        crate::host::CONSTANTS_IN_PLACE.add(1);
+                    } else {
+                        built.bytes.push(k as TableSlot);
+                    }
                     Some(Entry { word, owed: false, lasts: Lasts::List, own: Own::Place })
                 }),
                 Line::STAGED if same && title.is_some() => {
