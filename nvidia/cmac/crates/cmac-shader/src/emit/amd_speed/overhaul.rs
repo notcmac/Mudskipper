@@ -78,7 +78,22 @@ pub const SCALAR_WRAP: &str = "scalar_wrap";
 /// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
 /// off unless set: one taken only in an armed program ([`armed`]), whose key names it
 /// ([`transforms_now`]), so a program not armed keeps its key and its translation.
-pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"), (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS")];
+pub const HAND: &[(&str, &str)] = &[
+    (SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"),
+    (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"),
+    (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS"),
+    (LIST_FOLD, "CMAC_AMD_XR1_LIST_FOLD"),
+];
+
+/// The translator-efficiency plan's round 1, lane "scalar" P2 (2026-12-28,
+/// `CMAC_AMD_XR1_LIST_FOLD`): a view table's list word at a fixed offset is read at
+/// `((u >> 5) << 2) + ((K >> 5) << 2)` in place of `((u + K) >> 5) << 2` (`u` the table's
+/// user-data word, `K` the console's constant offset), so the table's part is made once and each
+/// list read takes an immediate offset. The same dword of `t252` for every `u` the host writes (a
+/// multiple of 32 below 2^26; `cmac-gpu` checks each word while the switch is on) and every `K` the
+/// lowering takes (`overhaul_xlate::list_fold_applies`). A hand transform: off unless set, in
+/// armed programs alone, in no default row.
+pub const LIST_FOLD: &str = "list_fold";
 
 /// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
 /// view. A read through a raw view that begins `shift` bytes early, at an offset that may pass
@@ -104,8 +119,12 @@ pub const SHARED_BOUNDS: &str = "shared_bounds";
 pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 3] =
-    [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1), super::Switch::new(HAND[2].1)];
+static HAND_SWITCHES: [super::Switch; 4] = [
+    super::Switch::new(HAND[0].1),
+    super::Switch::new(HAND[1].1),
+    super::Switch::new(HAND[2].1),
+    super::Switch::new(HAND[3].1),
+];
 
 #[cfg(test)]
 thread_local! {

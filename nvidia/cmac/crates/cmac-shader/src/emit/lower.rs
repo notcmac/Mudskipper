@@ -15803,6 +15803,49 @@ impl<'a> Lower<'a> {
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-28 (the translator-efficiency plan's round 1 lane "scalar" P2,
+    /// `CMAC_AMD_XR1_LIST_FOLD`, an armed program's translation alone): the heap slot of a view
+    /// table's descriptor at console byte `u + k`, where `base` (the load's base register) is the
+    /// table's own user-data word `u` (root parameter `param`, dword 0) and no offset register is
+    /// added (`no_soffset`): the list word at byte `((u >> 5) << 2) + ((k >> 5) << 2)` of `t252`,
+    /// the dword [`Self::heap_slot`] reads at `((u + k) >> 5) << 2` for every word the host writes
+    /// (`overhaul_xlate`'s proof). `None` where the transform is not taken or the read is not of
+    /// that shape (counted as left).
+    fn list_fold(&mut self, base: Value, param: usize, k: u32, no_soffset: bool) -> Option<V> {
+        use super::amd_speed::overhaul as oh;
+        use super::bitcode::opt::overhaul_xlate as xl;
+        if !oh::takes(oh::LIST_FOLD) {
+            return None;
+        }
+        let own_word = self.params.get(&base) == Some(&(param, 0))
+            && self.x.native.layout.get(param).is_some_and(|p| p.root == RootType::Table);
+        let u = if no_soffset && own_word && xl::list_fold_applies(k) { self.i32_of(base).ok() } else { None };
+        let Some(u) = u else {
+            xl::count_folded(false);
+            return None;
+        };
+        xl::count_folded(true);
+        let c = self.cur;
+        let five = self.s.m.i32(5);
+        let two = self.s.m.i32(2);
+        let index = self.s.m.bin(c, Bin::LShr, u, five);
+        let part = self.s.m.bin(c, Bin::Shl, index, two);
+        let term = (k >> 5) << 2;
+        let byte = if term == 0 {
+            part
+        } else {
+            let t = self.s.m.i32(term);
+            self.s.m.bin(c, Bin::Add, part, t)
+        };
+        let h = self.s.root_srv_handle(super::shader::SLOT_TABLES);
+        // `part <= 0x1fff_fffc` and `term < 0x10_0000`, so `byte < 0x7fff_ffc0` for every `u`.
+        let r = self.s.raw_buffer_load_i32(c, h, byte, 1, 4, true);
+        Some(self.s.m.extract(c, r, 0))
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The byte offset `off` through a raw view that begins `shift` bytes
     /// early (bounded by `shift_max`), in the current block: `off + shift`, or
     /// `off` itself where the sum passes 2^32.
@@ -16030,6 +16073,24 @@ impl<'a> Lower<'a> {
         };
         let c = self.cur;
         let base = li.read(Reg::S(code)).ok_or("a descriptor load")?;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-28, the translator-efficiency plan's round 1 lane "scalar" P2,
+        // `CMAC_AMD_XR1_LIST_FOLD`, an armed program's translation alone: a view table's list word
+        // at a fixed offset from the table's own user-data word, its address folded.)
+        if root == RootType::Table
+            && !sampler
+            && let Some(slot) = self.list_fold(
+                base,
+                a.param,
+                (*offset as u32).wrapping_add(4 * u32::from(first)),
+                matches!(soffset, Operand::Scalar { code: NULL, .. }),
+            )
+        {
+            return Ok(slot);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let mut addr = self.i32_of(base)?;
         let k = self
             .s

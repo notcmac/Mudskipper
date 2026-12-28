@@ -276,6 +276,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),
     (
+        "CMAC_AMD_XR1_LIST_FOLD",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; no default row), emit/amd_speed/overhaul.rs",
+    ),
+    (
         "CMAC_AMD_LOOP_CAPS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),

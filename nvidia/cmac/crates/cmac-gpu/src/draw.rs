@@ -6746,6 +6746,17 @@ impl State {
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
                 }
+                // (2026-12-28, round 1 lane "scalar" P2, `CMAC_AMD_XR1_LIST_FOLD` on an AMD card: the
+                // table words its fold's proof rests on, checked as the stage's user data holds them:
+                // the lists' words and the ones a table not listed reads, `user_value`'s.)
+                if crate::amd_speed::translator_tune::list_fold_on() {
+                    crate::amd_speed::translator_tune::list_fold_words(
+                        t.host.user_data
+                            .iter()
+                            .filter(|u| u.root == RootType::Table && u.dword == 0)
+                            .filter_map(|u| Some((u.slot, *values.get(u.index as usize)?))),
+                    );
+                }
                 // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: which words changed, by source.)
                 if crate::amd_speed::w0::on() {
                     let old = self.sent.previous(compute, param);

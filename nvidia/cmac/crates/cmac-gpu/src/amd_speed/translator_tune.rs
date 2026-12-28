@@ -153,6 +153,18 @@ fn overhaul_start(is_amd: bool) {
     tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), rung = start.rung.code(), "{text}");
     mudskipper_blackbox::set_meta("amd.overhaul", &text);
     super::overhaul_fallback::armed_event(&start.armed, start.unread.len(), start.rung, start.rdna3);
+    // (Round 1 lane "scalar" P2: with `CMAC_AMD_XR1_LIST_FOLD` on, the draws check the table words
+    // its proof rests on; said once.)
+    if start.hand.contains(&oh::LIST_FOLD) {
+        LIST_FOLD_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        let text = format!(
+            "list address fold on (CMAC_AMD_XR1_LIST_FOLD, armed programs alone: {}); every table word bound is checked (a multiple of 32 below 2^26)",
+            start.armed.len()
+        );
+        tracing::info!(switch = "CMAC_AMD_XR1_LIST_FOLD", "{text}");
+        mudskipper_blackbox::set_meta("amd.xr1_list_fold_host", "on: 0 table words broke the fact so far");
+        mudskipper_blackbox::set_meta("amd.xr1_list_fold", &text);
+    }
 }
 
 /// The overhaul's facts at the start (typed; its words are [`Self::text`]): the generation gate,
@@ -271,6 +283,72 @@ fn transform_note(n: &oh::TransformNote) {
         tracing::info!(program = format!("{:016x}", n.program), reads = n.sites, left = n.left, "{line}");
         mudskipper_blackbox::set_meta("amd.shared_bounds", &line);
     }
+    // (Round 1 lane "scalar" P2, `CMAC_AMD_XR1_LIST_FOLD`: its own line and meta per program.)
+    if let Some(line) = list_fold_text(n) {
+        tracing::info!(program = format!("{:016x}", n.program), folded = n.sites, left = n.left, "{line}");
+        mudskipper_blackbox::set_meta("amd.xr1_list_fold", &line);
+    }
+}
+
+/// Round 1 lane "scalar" P2 (`CMAC_AMD_XR1_LIST_FOLD`) line of a program (pure): the list reads
+/// whose address was folded and those left; `None` for any other transform.
+pub fn list_fold_text(n: &oh::TransformNote) -> Option<String> {
+    (n.transform == oh::LIST_FOLD).then(|| {
+        format!(
+            "list address folded: program {:016x}, {} fixed-offset table list reads at ((u >> 5) << 2) + constant, {} left (offset register, a word not the table's own, or an offset past the fold)",
+            n.program, n.sites, n.left
+        )
+    })
+}
+
+// ---- round 1 lane "scalar" P2: the host's table words, the fold's one outside fact ----
+
+/// Whether `CMAC_AMD_XR1_LIST_FOLD` is on in this process (set once at the overhaul's start, on an
+/// AMD card alone).
+static LIST_FOLD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Table words checked, and those that broke the fold's fact, since the start.
+static LIST_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIST_WORDS_BAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the draws check their table words (the fold is on).
+#[inline]
+pub fn list_fold_on() -> bool {
+    LIST_FOLD_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `word` is a table word the fold's proof takes: a multiple of 32 below 2^26 (the list's
+/// byte offset, 4-aligned in a chunk of at most 4 MiB, times 8; `cmac_shader`'s
+/// `overhaul_xlate::list_word_holds`, the same test; pure). (Review 2026-12-28: no marker word is
+/// taken: a dropped draw never sends its words, and a sent `u32::MAX` reads another dword.)
+pub fn list_word_holds(word: u32) -> bool {
+    word.is_multiple_of(32) && word < (1 << 26)
+}
+
+/// A stage's table words as its user data holds them (`draw.rs`: slot and word, each table's
+/// dword 0: the lists' words and those `user_value` gives a table not listed), checked while the
+/// fold is on: a word that breaks its fact is warned once, and the meta `amd.xr1_list_fold_host`
+/// says how many of how many (at the first and each power of two).
+pub fn list_fold_words(words: impl IntoIterator<Item = (u8, u32)>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut seen = 0u64;
+    for (slot, word) in words {
+        seen += 1;
+        if list_word_holds(word) {
+            continue;
+        }
+        let n = LIST_WORDS.load(Relaxed) + seen;
+        let bad = LIST_WORDS_BAD.fetch_add(1, Relaxed) + 1;
+        if bad.is_power_of_two() {
+            let text = format!(
+                "table words that break the list fold's fact: {bad} of {n} (last: slot {slot}, word {word:#x}); the fold is not exact for those draws"
+            );
+            if bad == 1 {
+                tracing::warn!(switch = "CMAC_AMD_XR1_LIST_FOLD", "{text}");
+            }
+            mudskipper_blackbox::set_meta("amd.xr1_list_fold_host", &text);
+        }
+    }
+    LIST_WORDS.fetch_add(seen, Relaxed);
 }
 
 /// The translator's note (`oh::set_note`): a log line and the meta.
@@ -369,6 +447,25 @@ mod tests {
         let n = oh::TransformNote { program: 0x915e_d81e_a580_a276, transform: oh::SHARED_BOUNDS, sites: 7, left: 2 };
         assert!(shared_bounds_text(&n).is_some());
         assert!(shared_bounds_text(&oh::TransformNote { transform: oh::SCALAR_WRAP, ..n }).is_none());
+    }
+
+    /// Round 1 lane "scalar" P2: the list fold has its own hand switch and per-program line, and
+    /// the host's word test takes exactly the words the proof takes (and the dropped draw's marker).
+    #[test]
+    fn the_list_fold_note_and_word_test() {
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::LIST_FOLD && *switch == "CMAC_AMD_XR1_LIST_FOLD"));
+        assert!(oh::TRANSFORMS.iter().all(|(_, t)| !t.contains(&oh::LIST_FOLD)), "in no default row");
+        let n = oh::TransformNote { program: 0x34fb_51b8_a031_2e82, transform: oh::LIST_FOLD, sites: 9, left: 1 };
+        assert!(list_fold_text(&n).is_some());
+        assert!(list_fold_text(&oh::TransformNote { transform: oh::SHARED_BOUNDS, ..n }).is_none());
+        for w in [0u32, 32, 0x7f_ffe0, (1 << 26) - 32] {
+            assert!(list_word_holds(w), "{w:#x}");
+        }
+        // (Review 2026-12-28: `u32::MAX` is no table word the fold may meet: it reads another dword.)
+        for w in [16u32, 33, 1 << 26, 0x8000_0000, u32::MAX - 31, u32::MAX] {
+            assert!(!list_word_holds(w), "{w:#x}");
+        }
+        assert!(!list_fold_on(), "off unless the overhaul's start saw the switch");
     }
 
     /// Review finding 2: the host decides a translator switch as the translator does, so a
