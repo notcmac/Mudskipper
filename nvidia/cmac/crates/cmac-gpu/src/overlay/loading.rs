@@ -65,6 +65,20 @@ static OVER: AtomicBool = AtomicBool::new(false);
 /// 43.6 -> 36.8 fps against the build before the merge. The same copy is read the same way and
 /// decides the same: only one look later. `CMAC_AMD_LOADING_READ_ASIDE=0` reads on the present again.
 static READ_ASIDE: crate::amd_speed::Switch = crate::amd_speed::Switch::new("CMAC_AMD_LOADING_READ_ASIDE");
+/// AMD cards (2026-12-28): on a launcher scene-tool flight (`CMAC_AMD_SCENE_FLIGHT`, set by the launcher
+/// for AMD flights only) the world comes with no title menu and no load gap, so the watch never ended
+/// and copied the 4K picture 5 times a second all flight: one frame in ten about 1.5 ms longer on the
+/// card even with [`READ_ASIDE`]. There the start counts as a load: the watch ends once the world has
+/// been lit for [`STAYS`]. `CMAC_AMD_LOADING_FLIGHT_END=0` leaves it as it was.
+static FLIGHT_END: crate::amd_speed::Switch = crate::amd_speed::Switch::new("CMAC_AMD_LOADING_FLIGHT_END");
+
+/// A launcher scene-tool flight on an AMD card, with [`FLIGHT_END`] on.
+fn scene_flight() -> bool {
+    static FLIGHT: OnceLock<bool> = OnceLock::new();
+    *FLIGHT.get_or_init(|| std::env::var("CMAC_AMD_SCENE_FLIGHT").is_ok_and(|v| asked(Some(&v)) && !v.trim().is_empty()))
+        && FLIGHT_END.on()
+}
+
 /// Reads taken aside, for the black box.
 static ASIDE_READS: AtomicU32 = AtomicU32::new(0);
 
@@ -287,6 +301,11 @@ pub(super) fn look(
         // The world: a lit picture of thousands of draws, the title's start over.
         let world = share > LIT_AT_MOST && draws >= WORLD_DRAWS && watch.started.is_some();
         let black = watch.cover.black_since;
+        if world && !watch.ends.loaded && scene_flight() {
+            watch.ends.loaded = true;
+            tracing::info!("loading picture: a scene-tool flight, its start counts as a load (the watch ends 20 s into the world; CMAC_AMD_LOADING_FLIGHT_END=0: as before)");
+            crate::amd_speed::meta("amd.loading_flight_end", "on: the start counts as a load");
+        }
         if watch.ends.saw(black, world, now) && watch.cover.shown <= 0.0 {
             end(&mut watch, "the world shows");
             return (0.0, None);

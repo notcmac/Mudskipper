@@ -193,7 +193,7 @@ const RUNTIME_ONLY: [&str; 63] = [
 /// placed, not what a pipeline is), the composed borderless window, the streaming workers' priority and the
 /// slab for oversized ray tracing bottom levels. None
 /// reaches a pipeline's description, so setting one for play and not for a preload pass keeps the manifest.
-const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
+const RUNTIME_ONLY_VODKA_ROUND3: [&str; 16] = [
     "CMAC_VSYNC",
     "CMAC_WEATHER_FIX",
     "CMAC_KEPT_MIPS_MB",
@@ -201,6 +201,9 @@ const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
     "CMAC_HIDE_PIPELINE_BANNER",
     // (Ours, 2026-12-26: the picture over the black screen before the world.)
     "CMAC_LOADING_PICTURE",
+    // (Ours, 2026-12-28: an AMD scene-tool flight, for the loading picture's watch, and its switch.)
+    "CMAC_AMD_SCENE_FLIGHT",
+    "CMAC_AMD_LOADING_FLIGHT_END",
     "CMAC_MOUSE_RAW_THREAD",
     "CMAC_TURN_LIMIT",
     "CMAC_REFLEX_WITH_XEFG",

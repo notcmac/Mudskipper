@@ -131,6 +131,9 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // -> 36.8 fps on s2 against the build before the merge (the to-do chain, 2026-12-28). Same reads,
     // same decisions, one look later.
     "CMAC_AMD_LOADING_READ_ASIDE",
+    // On a launcher scene-tool flight (no title menu, no load gap) the watch ends 20 s into the world
+    // instead of running all flight (the same chain, 2026-12-28).
+    "CMAC_AMD_LOADING_FLIGHT_END",
 ];
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word

@@ -270,6 +270,12 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         if let Some(done) = cmac::bb_report::before_start(&c.extra, vendor) {
             tool.env(cmac::bb_report::DONE, done.mark());
         }
+        // 2026-12-28 (AMD only): a scene-tool flight has no title menu and no load gap, so the loading
+        // picture's watch ran through the whole flight (a 4K copy on the card 5 times a second). Told
+        // so, the engine ends that watch 20 s after the world shows (`overlay::loading`).
+        if vendor == Some(0x1002) {
+            tool.env("CMAC_AMD_SCENE_FLIGHT", "1");
+        }
         tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
         // (A folder with no settings in it is refused by the tool.)
         if own_settings.is_some() {
