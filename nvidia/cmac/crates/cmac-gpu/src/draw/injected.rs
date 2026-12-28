@@ -176,6 +176,7 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("slfg/panel.rs", 3, Kind::OwnList),
     ("amd_speed/shader_replace/d16_probe.rs", 3, Kind::Test),
     ("amd_speed/shader_replace/ei_micro.rs", 6, Kind::Test),
+    ("amd_speed/shader_replace/narrow_probe.rs", 2, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),
     ("tune/check/draws.rs", 2, Kind::Comment),

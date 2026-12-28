@@ -36,6 +36,12 @@ mod ei_micro;
 #[cfg(test)]
 mod d16_probe;
 
+/// Translator plan phase 3 N1: the native narrowing probe, the card's f32 -> f16 conversions
+/// against the translator's exact narrowing over every f32 (test code only, never in the exe;
+/// `#[ignore]`, by hand on an AMD card). It gates `CMAC_AMD_XR3_NATIVE_NARROW`.
+#[cfg(test)]
+mod narrow_probe;
+
 // ---------------------------------------------------------------------------------------------
 // sc-gpu-06 (F0114): `CMAC_AMD_RT_REPLACE_ONLY`, a per-hash allow list next to
 // `crate::shader_replace`'s `AMD_LEFT_OUT`. On an AMD card the seven ray-walking replacements are
