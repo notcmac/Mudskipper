@@ -147,10 +147,20 @@ pub(super) fn market() -> Held {
 
 /// The launcher's folder; none in the tests, which write nothing of the player's.
 fn home() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
+    #[cfg(test)]
+    return trial();
+    #[cfg(not(test))]
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("mudskipper"))
+}
+
+/// In the tests, the folder that stands for the launcher's own; nowhere where
+/// a test did not name one, so that no test writes into the player's.
+#[cfg(test)]
+static TRIAL: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn trial() -> Option<PathBuf> {
+    TRIAL.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 const SOURCES: &str = "market-sources.txt";
@@ -629,6 +639,10 @@ fn carry_out(run: &Run, listed: &Listed, from: Option<Lead>, old: Option<&Kept>)
     let done = (|| {
         let lead = match from.or_else(|| listed.file.clone().map(|url| Lead { url, sha256: listed.sha256.clone() })) {
             Some(lead) => Some(lead),
+            None if !listed.files.is_empty() => {
+                run.at(Step::Choose(listed.files.clone()))?;
+                return Ok(None);
+            }
             None => match find_file(listed)? {
                 Found::One(lead) => Some(lead),
                 Found::Several(leads) => {
@@ -947,6 +961,49 @@ mod tests {
         assert_eq!((shelf.mods.len(), shelf.next.as_deref()), (2, Some("https://e.com/3")));
         add_to(&mut shelf, Listing { mods: vec![listed("b")], next: Some("https://e.com/4".into()), ..Listing::default() }, "https://e.com/3");
         assert_eq!((shelf.mods.len(), shelf.next), (2, None));
+    }
+
+    /// The whole way with a real source, into a folder of its own: added, a
+    /// file chosen, installed, kept, taken out again. (A plain library stands
+    /// for the mod.) Run it by hand, in a process of its own:
+    /// `cargo test -p mudskipper over_the_net -- --ignored`.
+    #[test]
+    #[ignore = "asks the network, and changes the folders of the whole test process"]
+    fn a_mod_is_installed_over_the_net() {
+        let dir = std::env::temp_dir().join(format!("mudskipper-market-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        *TRIAL.lock().unwrap() = Some(dir.clone());
+        market().loaded = true;
+        let tell: Tell = std::sync::Arc::new(|| {});
+        let until = |what: &str, done: &dyn Fn(&Market) -> bool| {
+            let from = Instant::now();
+            while !done(&market()) {
+                let said: Vec<String> = market().take_said().into_iter().filter_map(|s| if let Said::Bad(text) = s { Some(text) } else { None }).collect();
+                assert!(said.is_empty(), "{what}: {said:?}");
+                assert!(from.elapsed() < Duration::from_secs(90), "{what}: not in time");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let source = address_of("github.com/google/brotli").unwrap();
+        add(source.clone(), &tell);
+        until("the source", &|m| m.sources.len() == 1);
+        let key = (source.clone(), market().shelves[&source].mods[0].id.clone());
+        install(&key, None, &tell);
+        until("the files", &|m| matches!(m.step(&key), Some(Step::Choose(_))));
+        let Some(Step::Choose(leads)) = market().step(&key).cloned() else { unreachable!() };
+        eprintln!("{} files to choose from: {}", leads.len(), leads.iter().map(|l| l.url.rsplit('/').next().unwrap()).collect::<Vec<_>>().join(", "));
+        let lead = leads.iter().find(|l| l.url.ends_with("x64-windows-dynamic.zip")).expect("the file for this PC").clone();
+        install(&key, Some(lead), &tell);
+        until("the install", &|m| m.kept(&key).is_some());
+        let kept = market().kept(&key).unwrap().clone();
+        eprintln!("{} {} is in as {:?}", kept.title, kept.version, kept.name);
+        assert_eq!(shop::there(kept.place, &kept.name), Some(true));
+        assert!(market().step(&key).is_none() && std::fs::read_to_string(dir.join(KEPT)).unwrap().contains(&kept.version));
+        assert!(std::fs::read_dir(dir.join("market").join("coming")).unwrap().next().is_none(), "nothing is left on the way");
+        take(&key).unwrap();
+        assert!(market().kept(&key).is_none() && shop::there(kept.place, &kept.name).is_none());
+        *TRIAL.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

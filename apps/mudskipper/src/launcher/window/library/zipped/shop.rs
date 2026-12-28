@@ -57,6 +57,11 @@ struct At {
 }
 
 fn at(place: Place) -> Result<At> {
+    // (A test's own folder, and never the player's.)
+    #[cfg(test)]
+    if let Some(dir) = crate::launcher::market::trial() {
+        return Ok(At { root: dir.join(place.word()), home: dir.join(format!("home-{}", place.word())) });
+    }
     let config = config().context("the launcher's folder is not known")?;
     Ok(match place {
         Place::Mods => At { root: own_mods(&config).context("the mods folder is not known")?, home: config },

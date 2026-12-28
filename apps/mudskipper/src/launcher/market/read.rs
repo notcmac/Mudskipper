@@ -32,6 +32,8 @@ pub(in crate::launcher) struct Listed {
     /// The file itself, where the list has it.
     pub(in crate::launcher) file: Option<String>,
     pub(in crate::launcher) sha256: Option<String>,
+    /// Its files, where the list has more than one: the player's to choose from.
+    pub(in crate::launcher) files: Vec<page::Lead>,
 }
 
 /// One reading of a source.
@@ -276,6 +278,7 @@ fn catalog(address: &str, all: &Json) -> Listing {
             page: join(address, &word(m, "homepage")),
             file: from.and_then(|v| join(address, &word(v, "download_url"))),
             sha256: from.map_or_else(|| word(m, "sha256"), |v| word(v, "sha256")).as_str().pipe(sha),
+            files: Vec::new(),
         })
     });
     Listing { name: short(&word(all, "name"), 40), mods: mods.collect(), next: all.get("next").and_then(Json::text).and_then(|n| join(address, n)) }
@@ -301,15 +304,34 @@ fn repository(address: &str) -> Option<(&str, &str)> {
     (plain(owner) && plain(name)).then_some((owner, name))
 }
 
-/// A repository's releases: one mod, the newest release that has a file for it.
+/// Whether a release's file is for another system or no program at all, as its
+/// name says: `x-linux.zip`, `x-win-arm64.zip`, `x-source.zip`.
+fn elsewhere(name: &str) -> bool {
+    const OTHER: [&str; 15] = ["arm", "arm64", "aarch64", "linux", "ubuntu", "macos", "osx", "darwin", "android", "ios", "source", "src", "symbols", "pdb", "pdbs"];
+    let name = name.to_ascii_lowercase();
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    // (`x86_64` is this one; `x86` alone is the older 32 bits.)
+    words.iter().any(|w| OTHER.contains(w)) || (words.contains(&"x86") && !words.contains(&"64"))
+}
+
+/// The files of a release that can be a mod; those for other systems only
+/// where there is nothing else.
+fn files_of(release: &Json) -> Vec<page::Lead> {
+    let all = release.get("assets").map(Json::items).unwrap_or_default();
+    let named: Vec<_> = all.iter().map(|a| (word(a, "name"), a)).filter(|(name, _)| FILES.iter().any(|end| name.to_ascii_lowercase().ends_with(end))).collect();
+    let here = named.iter().filter(|(name, _)| !elsewhere(name)).count();
+    let leads = named.iter().filter(|(name, _)| here == 0 || !elsewhere(name));
+    leads.filter_map(|(_, a)| Some(page::Lead { url: join("https://github.com/", &word(a, "browser_download_url"))?, sha256: word(a, "digest").strip_prefix("sha256:").and_then(sha) })).take(12).collect()
+}
+
+/// A repository's releases: one mod, the newest release that has a file for
+/// it; one its author calls a preview only where there is no other.
 fn releases(owner: &str, name: &str, all: &Json) -> Listing {
-    let found = all.items().iter().filter(|r| !matches!(r.get("draft"), Some(Json::Bool(true)))).find_map(|r| {
-        let files = r.get("assets").map(Json::items).unwrap_or_default();
-        let file = FILES.iter().find_map(|end| files.iter().find(|a| word(a, "name").to_ascii_lowercase().ends_with(end)))?;
-        Some((r, file))
-    });
+    let is = |r: &Json, key: &str| matches!(r.get(key), Some(Json::Bool(true)));
+    let of = |preview: bool| all.items().iter().filter(|r| !is(r, "draft") && is(r, "prerelease") == preview).map(|r| (r, files_of(r))).find(|(_, files)| !files.is_empty());
+    let found = of(false).or_else(|| of(true));
     let page = format!("https://github.com/{owner}/{name}");
-    let mods = found.map(|(r, file)| Listed {
+    let mods = found.map(|(r, mut files)| Listed {
         id: format!("{owner}/{name}"),
         title: short(&name.replace(['-', '_'], " "), 120),
         author: owner.to_owned(),
@@ -317,8 +339,10 @@ fn releases(owner: &str, name: &str, all: &Json) -> Listing {
         about: short(&word(r, "body"), 1_500),
         updated: day(&word(r, "published_at")),
         page: Some(page),
-        file: join("https://github.com/", &word(file, "browser_download_url")),
-        sha256: word(file, "digest").strip_prefix("sha256:").and_then(sha),
+        // (Last: what stays in `files` is more than one.)
+        file: (files.len() == 1).then(|| files[0].url.clone()),
+        sha256: if files.len() == 1 { files.remove(0).sha256 } else { None },
+        files,
         ..Listed::default()
     });
     Listing { name: name.to_owned(), mods: mods.into_iter().collect(), next: None }
@@ -546,6 +570,27 @@ mod tests {
         let l = open("https://github.com/some-one/night-drive", &get).unwrap();
         assert_eq!((l.mods.len(), l.mods[0].version.as_str(), l.mods[0].title.as_str()), (1, "1.5", "night drive"));
         assert!(l.mods[0].file.as_deref().is_some_and(|f| f.ends_with("/v1.5/night-drive.zip")));
+        assert!(l.mods[0].files.is_empty());
+    }
+
+    #[test]
+    fn of_several_files_those_for_this_pc_are_offered() {
+        let release = |tag: &str, preview: bool, names: &[&str]| {
+            let files: Vec<String> = names.iter().map(|n| format!(r#"{{"name":"{n}","browser_download_url":"https://github.com/a/b/releases/download/{tag}/{n}"}}"#)).collect();
+            format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":{preview},"assets":[{}]}}"#, files.join(","))
+        };
+        let read = |all: &[String]| open("https://github.com/a/b", &|_: &str| Ok(format!("[{}]", all.join(",")).into_bytes())).unwrap().mods.remove(0);
+        let new = release("v3.0-beta", true, &["b.zip"]);
+        let old = release("v2.0", false, &["b-win-arm64.zip", "b-win-x64.zip", "b-linux.zip", "b-x86.zip", "b-source.zip"]);
+        // The preview is newer, but it is one; of the other's files one is for this PC.
+        let m = read(&[new.clone(), old]);
+        assert_eq!((m.version.as_str(), m.file.as_deref(), m.files.len()), ("2.0", Some("https://github.com/a/b/releases/download/v2.0/b-win-x64.zip"), 0));
+        // Two that both can be meant: the player's to choose.
+        let m = read(&[release("v2.1", false, &["lamps-small.zip", "lamps-large.zip", "readme.txt"])]);
+        assert_eq!((m.file.as_deref(), m.files.len()), (None, 2));
+        // Nothing but a preview: that one.
+        assert_eq!(read(&[new]).version, "3.0-beta");
+        assert!(!elsewhere("mod_x86_64.zip") && !elsewhere("Armored Cars.zip") && elsewhere("mod-x86.zip"));
     }
 
     #[test]
