@@ -853,6 +853,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_alu.rs")),
     // (2026-12-25: the value form of a narrowing only widened again, `CMAC_AMD_HALF_VALUE`.)
     (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_value.rs")),
+    // (2026-12-28: shorter f16 narrowings, `CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`.)
+    (NewWorkPart::HalfAlu, include_str!("emit/new_work/f16_xr1.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in

@@ -1409,6 +1409,9 @@ struct Lower<'a> {
     /// also makes its widen's f32 ([`super::bitcode::opt::half_value`]); false unless it takes
     /// the program.
     half_value: bool,
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`, an AMD host only): the
+    /// shorter narrowings ([`super::f16_xr1`]) and their sites; `None` unless one takes the program.
+    xr1_f16: Option<super::f16_xr1::Sites>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
 }
@@ -6798,6 +6801,7 @@ impl<'a> Lower<'a> {
             // cmac-key:new-work-begin half-alu
             half_alu: super::half_alu::takes(super::by_hash::current_hash()).then(Default::default),
             half_value: super::bitcode::opt::half_value::takes(super::by_hash::current_hash()),
+            xr1_f16: super::f16_xr1::Sites::for_program(super::by_hash::current_hash()),
             // cmac-key:new-work-end
             // cmac-key:sibling-end
         }
@@ -7742,6 +7746,10 @@ impl<'a> Lower<'a> {
         // its latest lowering, for the host's note and the black box)
         if let Some(sites) = self.half_alu.take() {
             super::half_alu::survey(super::by_hash::current_hash(), sites);
+        }
+        // (2026-12-28, `CMAC_AMD_XR1_F16_VALUE` / `_RTZ`: the program's shorter narrowings, told)
+        if let Some(s) = self.xr1_f16.take() {
+            super::f16_xr1::survey(super::by_hash::current_hash(), s.counts);
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
@@ -9289,6 +9297,15 @@ impl<'a> Lower<'a> {
         }
         let before = self.s.m.inst_count();
         let live = mode == F16Native::Live;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-28, `CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`: a shorter narrowing in
+        // a program one takes, `f16_xr1`; elsewhere, and at exact sites, today's below.)
+        if live && let Some(r) = self.xr1_f16_bits(f, rtz, kind, exact, before) {
+            return r;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let r = if live {
             self.f16_short(f, rtz, exact)
         } else {
@@ -9343,6 +9360,82 @@ impl<'a> Lower<'a> {
         let sign = self.s.m.bin(c, Bin::And, x, m);
         let r = self.s.m.bin(c, Bin::Or, r, sign);
         self.as_float(r)
+    }
+
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`, [`super::f16_xr1`]). `f`
+    /// narrowed by the shorter form a program's switch takes for a site toward zero (`rtz`) or to
+    /// nearest even, not `exact`; counted as [`Self::f16_bits`] counts (`before`: the module's
+    /// size before the narrowing). `None`: today's form.
+    fn xr1_f16_bits(&mut self, f: V, rtz: bool, kind: &str, exact: bool, before: usize) -> Option<V> {
+        if !self.xr1_f16.is_some_and(|s| s.takes_site(rtz, exact)) {
+            return None;
+        }
+        let r = if rtz {
+            // P3: the card's own conversion toward zero
+            self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f])
+        } else {
+            self.xr1_value_form(f)
+        };
+        let ops = (self.s.m.inst_count() - before) as u64;
+        self.f16_sites.add(kind, exact, rtz, true, ops);
+        let counts = &mut self.xr1_f16.as_mut().expect("taken").counts;
+        if rtz {
+            counts.rtz += 1;
+        } else {
+            counts.value += 1;
+        }
+        // (`CMAC_AMD_HALF_VALUE` with it: the f32 a widen reads, beside it, as for today's form)
+        if self.half_value && !rtz {
+            let value = self.half_value_of(f);
+            self.s.m.half_values.push((r, value, false));
+        }
+        Some(r)
+    }
+
+    /// 2026-12-28 (P2, `CMAC_AMD_XR1_F16_VALUE`). `f` narrowed to nearest even (the bits of
+    /// [`Self::f16_short`]): `|f|` rounded onto the f16 grid in f32 (`(|f| + c) - c`, `c =
+    /// 2^(e + 13)`, `e` its exponent held to -14..15; past the largest half an infinity), then one
+    /// `legacyF32ToF16` of that half; a NaN today's bits (the top of its payload, quieted); the
+    /// sign put back on the bits. Model: `f16_xr1::value_model`.
+    fn xr1_value_form(&mut self, f: V) -> V {
+        use super::bitcode::opt::half_value::{HIGH_EXP, LOW_EXP, MAX_HALF, SHIFT_EXP};
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let m = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, x, m);
+        let lo = k(self, LOW_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[e, lo]);
+        let hi = k(self, HIGH_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[e, hi]);
+        let shift = k(self, SHIFT_EXP);
+        let e = self.s.m.bin(c, Bin::Add, e, shift);
+        let step = self.as_float(e);
+        let af = self.as_float(a);
+        let up = self.s.m.bin(c, Bin::Add, af, step);
+        let r = self.s.m.bin(c, Bin::Sub, up, step);
+        let max = self.s.m.f32(MAX_HALF.to_bits());
+        let over = self.s.m.cmp(c, pred::OGT, r, max);
+        let inf = self.s.m.f32(0x7F80_0000);
+        let r = self.s.m.select(c, over, inf, r);
+        let h = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[r]);
+        // NaN: the top of its payload, quieted, as `f16_short` (whatever the conversion gives)
+        let infinity = k(self, 0x7F80_0000);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let k13 = k(self, 13);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let h = self.s.m.select(c, is_nan, nan, h);
+        let k16 = k(self, 16);
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        self.s.m.bin(c, Bin::Or, h, sign)
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end
@@ -22632,6 +22725,50 @@ mod int_image_load_tests {
         if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
             let mut copy = value.clone();
             v.validate(&mut copy).expect("the value form validates");
+        }
+    }
+
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`): each switch takes only its
+    /// own rounding's sites; off, set for another program, or with the other rounding's sites
+    /// only, the DXIL is byte for byte today's. The validator, where the SDK has it, takes both.
+    #[test]
+    fn xr1_f16_forms_take_only_their_own_sites() {
+        use super::super::f16_xr1::{self, Form};
+        use super::super::f16native::{F16Native, with_mode};
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0 (three narrowings)
+        let body = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2)];
+        let run = |value: Switch, rtz: Switch, prelude: &[u32]| {
+            let _ = f16_xr1::take_last();
+            let dxil = with_mode(F16Native::Live, || {
+                f16_xr1::with_switch(Form::Value, value, || {
+                    f16_xr1::with_switch(Form::Rtz, rtz, || lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), &body).dxil)
+                })
+            });
+            (dxil, f16_xr1::take_last())
+        };
+        let rtz_mode = [0xBFA4_000C, 0xBF80_0007];
+        for prelude in [&[][..], &rtz_mode[..]] {
+            let toward_zero = !prelude.is_empty();
+            let (stock, none) = run(Switch::Off, Switch::Off, prelude);
+            assert_eq!(none, None, "off: nothing done");
+            let other = Switch::Programs(vec![0x59b1_ba49_4f18_c894]);
+            let (dxil, none) = run(other.clone(), other, prelude);
+            assert!(none.is_none() && dxil == stock, "another program's list");
+            let (mine, theirs) = if toward_zero { (Switch::Off, Switch::All) } else { (Switch::All, Switch::Off) };
+            let (taken, counts) = run(mine.clone(), theirs.clone(), prelude);
+            let counts = counts.expect("taken");
+            assert_eq!((counts.value, counts.rtz), if toward_zero { (0, 3) } else { (3, 0) }, "{counts:?}");
+            assert_ne!(taken, stock);
+            // (the other rounding's switch alone: surveyed, nothing taken, today's DXIL)
+            let (kept, counts) = run(theirs, mine, prelude);
+            assert_eq!(counts.map(|c| (c.value, c.rtz)), Some((0, 0)));
+            assert_eq!(kept, stock, "the other rounding's switch: today's DXIL");
+            if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+                let mut copy = taken.clone();
+                v.validate(&mut copy).expect("the shorter form validates");
+            }
         }
     }
     // cmac-key:new-work-end

@@ -334,6 +334,16 @@ pub use bitcode::opt::half_value::{
     programs as half_value_programs, set_note as set_half_value_note, switch as half_value_switch,
     totals as half_value_totals,
 };
+// 2026-12-28 (the translator plan's round 1, lane f16, P2 and P3: `CMAC_AMD_XR1_F16_VALUE`,
+// `CMAC_AMD_XR1_F16_RTZ`): shorter f16 narrowings, a part of the half-alu work
+// (`emit/new_work/f16_xr1.rs`).
+#[path = "new_work/f16_xr1.rs"]
+pub(crate) mod f16_xr1;
+pub use f16_xr1::{
+    F16Xr1Counts, F16Xr1Note, F16Xr1Totals, Form as F16Xr1Form, RTZ_SWITCH as XR1_F16_RTZ_SWITCH,
+    VALUE_SWITCH as XR1_F16_VALUE_SWITCH, armed as f16_xr1_armed, programs as f16_xr1_programs,
+    set_note as set_f16_xr1_note, switch as f16_xr1_switch, totals as f16_xr1_totals,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin

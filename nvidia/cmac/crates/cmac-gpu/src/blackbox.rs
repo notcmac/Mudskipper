@@ -1077,6 +1077,76 @@ fn the_half_value_words_name_programs() {
     assert_eq!(half_value_text(&n), "program 17e736204a05a105: 140 value forms made, 120 widens read one");
 }
 
+// ---- the translator's shorter f16 narrowings (AMD, 2026-12-28, round 1 lane f16) ----
+
+/// The host is made: on an AMD card the translator's shorter f16 narrowings (P2
+/// `CMAC_AMD_XR1_F16_VALUE`, P3 `CMAC_AMD_XR1_F16_RTZ`, `cmac_shader::emit`) may be armed; said
+/// once in the log when either is, and each program they take is logged and recorded
+/// ([`f16_xr1`]). The meta `shader.amd_xr1_f16` says each switch's state (on an AMD card only;
+/// never armed on another).
+pub(crate) fn f16_xr1_start(is_amd: bool) {
+    cmac_shader::emit::set_f16_xr1_note(f16_xr1);
+    if !is_amd {
+        return;
+    }
+    use cmac_shader::emit::F16Xr1Form as F;
+    let (value, rtz) = (cmac_shader::emit::f16_xr1_armed(F::Value), cmac_shader::emit::f16_xr1_armed(F::Rtz));
+    let what = f16_xr1_switch_text(
+        &half_alu_text(&cmac_shader::emit::f16_xr1_switch(F::Value), Ok(value)),
+        &half_alu_text(&cmac_shader::emit::f16_xr1_switch(F::Rtz), Ok(rtz)),
+    );
+    if value || rtz {
+        tracing::info!(value, rtz, "translator: shorter f16 narrowings (round 1 P2/P3): {what}");
+    }
+    bb::set_meta("shader.amd_xr1_f16", &what);
+}
+
+fn f16_xr1_switch_text(value: &str, rtz: &str) -> String {
+    format!(
+        "{}: {value}; {}: {rtz}",
+        cmac_shader::emit::XR1_F16_VALUE_SWITCH,
+        cmac_shader::emit::XR1_F16_RTZ_SWITCH
+    )
+}
+
+/// One program the shorter narrowings took (`cmac_shader::emit::F16Xr1Note`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::f16_xr1`; its shape says which forms made a site)
+/// and the meta `shader.amd_xr1_f16.counts` updated.
+fn f16_xr1(n: &cmac_shader::emit::F16Xr1Note) {
+    let (c, t) = (n.counts, n.totals);
+    let message = f16_xr1_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), value = c.value, rtz = c.rtz, "translator xr1 f16: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"f16_xr1", &[u8::from(c.value > 0) | u8::from(c.rtz > 0) << 1]]);
+        bb::log_event(3, "cmac_shader::f16_xr1", shape, &message);
+        bb::set_meta("shader.amd_xr1_f16.counts", &format!("programs {}, to nearest even {}, toward zero {}", t.programs, t.value, t.rtz));
+    }
+}
+
+fn f16_xr1_text(n: &cmac_shader::emit::F16Xr1Note) -> String {
+    format!(
+        "program {:016x}: {} narrowings to nearest even by the value form and one conversion, {} toward zero by one conversion",
+        n.program, n.counts.value, n.counts.rtz
+    )
+}
+
+/// 2026-12-28. The shorter narrowings' words name programs and switches the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_f16_xr1_words_name_programs() {
+    use cmac_shader::emit::{F16Xr1Counts, F16Xr1Note, F16Xr1Totals};
+    let n = F16Xr1Note {
+        program: 0x59b1_ba49_4f18_c894,
+        counts: F16Xr1Counts { value: 94, rtz: 0 },
+        totals: F16Xr1Totals { programs: 1, value: 94, rtz: 0 },
+    };
+    assert_eq!(
+        f16_xr1_text(&n),
+        "program 59b1ba494f18c894: 94 narrowings to nearest even by the value form and one conversion, 0 toward zero by one conversion"
+    );
+    assert_eq!(f16_xr1_switch_text("off", "on"), "CMAC_AMD_XR1_F16_VALUE: off; CMAC_AMD_XR1_F16_RTZ: on");
+}
+
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half

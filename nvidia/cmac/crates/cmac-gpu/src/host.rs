@@ -5805,6 +5805,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`, off unless the
         // switch names programs): logged and put in the black box per program.
         crate::blackbox::half_value_start(is_amd);
+        // 2026-12-28 (the translator plan's round 1, lane f16: `CMAC_AMD_XR1_F16_VALUE` and
+        // `CMAC_AMD_XR1_F16_RTZ`, off unless set): logged once when on, and per program.
+        crate::blackbox::f16_xr1_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");

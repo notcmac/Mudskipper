@@ -283,7 +283,11 @@ const HALF_ALU_TAG: u64 = 0x4841_4c46_3136_0001;
 pub(in crate::emit) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
     let alu = takes(hash);
     let value = super::bitcode::opt::half_value::takes(hash);
-    if !alu && !value {
+    // (2026-12-28, the translator plan's round 1, lane f16: P2 and P3, each with its own tag)
+    use super::f16_xr1::{Form, RTZ_TAG, VALUE_TAG};
+    let xr1_value = super::f16_xr1::takes(Form::Value, hash);
+    let xr1_rtz = super::f16_xr1::takes(Form::Rtz, hash);
+    if !alu && !value && !xr1_value && !xr1_rtz {
         return false;
     }
     if alu {
@@ -291,6 +295,12 @@ pub(in crate::emit) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
     }
     if value {
         f.u64(HALF_VALUE_TAG);
+    }
+    if xr1_value {
+        f.u64(VALUE_TAG);
+    }
+    if xr1_rtz {
+        f.u64(RTZ_TAG);
     }
     f.bytes(crate::new_work_code(crate::NewWorkPart::HalfAlu));
     true

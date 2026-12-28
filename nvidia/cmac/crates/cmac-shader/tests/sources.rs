@@ -124,6 +124,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/half_alu.rs",
     // (2026-12-25: its value form, `CMAC_AMD_HALF_VALUE`, an AMD host's own switch.)
     "emit/new_work/half_value.rs",
+    // (2026-12-28: shorter f16 narrowings, `CMAC_AMD_XR1_F16_VALUE` / `_RTZ`, an AMD host's own switches.)
+    "emit/new_work/f16_xr1.rs",
 ];
 
 #[test]

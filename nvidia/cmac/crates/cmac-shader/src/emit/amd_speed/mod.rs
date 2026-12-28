@@ -250,6 +250,8 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
 pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_HALF_ALU", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_alu.rs)"),
     ("CMAC_AMD_HALF_VALUE", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_value.rs)"),
+    ("CMAC_AMD_XR1_F16_VALUE", "new-work part HalfAlu (`new_work_code`, emit/new_work/f16_xr1.rs)"),
+    ("CMAC_AMD_XR1_F16_RTZ", "new-work part HalfAlu (`new_work_code`, emit/new_work/f16_xr1.rs)"),
     ("CMAC_AMD_GUARD_SELECTS", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs)"),
     ("CMAC_AMD_GATHER_HOIST", "new-work part Tune (`new_work_code`, emit/new_work/gather_hoist.rs)"),
     ("CMAC_AMD_ONE_EXIT", "new-work part Tune (`new_work_code`, emit/new_work/one_exit.rs)"),

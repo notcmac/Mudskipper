@@ -713,6 +713,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("half value   {h:016x}: {} made, {} widens", c.made, c.widens);
         }
     }
+    // 2026-12-28 (the translator plan's round 1, lane f16): the shorter narrowings, a line per
+    // program too (`CMAC_AMD_XR1_F16_VALUE`, `CMAC_AMD_XR1_F16_RTZ`).
+    if emit::f16_xr1_armed(emit::F16Xr1Form::Value) || emit::f16_xr1_armed(emit::F16Xr1Form::Rtz) {
+        let t = emit::f16_xr1_totals();
+        println!("xr1 f16      {} programs, {} to nearest even, {} toward zero (CMAC_AMD_XR1_F16_VALUE / _RTZ)", t.programs, t.value, t.rtz);
+        for (h, c) in emit::f16_xr1_programs() {
+            println!("xr1 f16      {h:016x}: {} to nearest even, {} toward zero", c.value, c.rtz);
+        }
+    }
     if let Some(summary) = emit::f16_native_summary() {
         println!("{summary}");
         if list {

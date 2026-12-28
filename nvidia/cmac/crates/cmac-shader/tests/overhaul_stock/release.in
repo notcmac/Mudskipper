@@ -8,4 +8,5 @@
 2.2.4 none
 # 2.2.5: the C11 winners (2026-12-27): 15c3 (shared_bounds + loop_caps), 17af and 4cde (shared_bounds).
 # (2026-12-28, to-do 11: the part knobs' tuned-scope hooks in overhaul.rs moved the code digest once more, still 2.2.5)
-2.2.5 f359f834824bcaee27b67adeff3084769c99de593b6b377249f6a9ac690b18b5
+# (2026-12-28, round 1 lane f16: a new half-alu source file, f16_xr1.rs, moved the code digest once more, still 2.2.5)
+2.2.5 060563ac1aa686d04891048b3013ee8d542f2b7193e06fbc18f47ac991d98f31
