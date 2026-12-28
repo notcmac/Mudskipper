@@ -468,10 +468,11 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
 pub(crate) fn close() {
     disarm();
     // (2026-12-27, C10 RB4: a session shorter than the tuning's minute printed no read-back tally, and
-    // a Benchmark flight never reaches the black box's stop; say it once here too. Off: nothing.)
-    crate::amd_speed::readback::say();
+    // a Benchmark flight never reaches the black box's stop; say it once here too. Off: nothing.
+    // A release right now says it itself (RB5), so it is said here only when the release waits.)
     CLOSING.store(true, Relaxed);
     if !release_if_done() {
+        crate::amd_speed::readback::say();
         // (Event 878 now too, as before the wait: the release may come after the run's last poll.)
         cost_event();
     }
@@ -508,6 +509,8 @@ fn release_if_done() -> bool {
     CLOSING.store(false, Relaxed);
     drop(s);
     cost_event();
+    // (RB5: checks still in flight at the close land after its tally line; say the final one. Off: nothing.)
+    crate::amd_speed::readback::say();
     true
 }
 
