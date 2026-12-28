@@ -526,7 +526,7 @@ pub(super) fn start_tuning(window: HWND, c: Choices, track: usize, over: fn(usiz
     let at = |flight| Now { variant: 0, of: 1, repeats: 1, step: Step::Tuning(flight) };
     run(window, at(1), move |target| {
         let own = super::home()?.join("cmac");
-        match tune::tune(&c, track, &own, &|flight| now(target, at(flight))) {
+        match tune::tune(&c, track, &own, target, &|flight| now(target, at(flight))) {
             Ok(outcome) => over(target, outcome),
             Err(_) if stopping() => {}
             Err(e) => return Err(e),
