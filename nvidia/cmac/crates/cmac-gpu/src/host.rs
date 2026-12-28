@@ -27801,7 +27801,7 @@ extern "system" fn window_proc(
 }
 
 /// For the procedure of a window (the title's, through `cmac-hle`, or
-/// ours), before anything else sees `message`: true if it is Alt+Enter in
+/// ours), before anything else sees `message`: true if it is F11 or Alt+Enter in
 /// the window the picture is shown in, which then goes no further. The key
 /// switches that window between how it was and a borderless window over
 /// its monitor ([`switch_borderless`]). The swap chain is not touched: its
@@ -27910,22 +27910,10 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         }
         return false;
     }
-    // Alt held: bit 29 of the key's flags.
-    const ALT: isize = 1 << 29;
-    // The key was already down: a repeat.
-    const REPEAT: isize = 1 << 30;
-    const VK_RETURN: usize = 0x0D;
-    let enter = match message {
-        WM_SYSKEYDOWN => wparam == VK_RETURN,
-        // The character the key makes, which the default procedure would
-        // turn into the window menu's key.
-        WM_SYSCHAR => wparam == usize::from(b'\r'),
-        _ => false,
-    };
-    if !enter || lparam & ALT == 0 || hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
+    let Some(switches) = full_screen_key(message, wparam, lparam).filter(|_| hwnd as usize == SHOWN_IN.load(Ordering::Acquire)) else {
         return false;
-    }
-    if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
+    };
+    if switches {
         // On the window's own thread and synchronous: the style and place
         // are changed and `WINDOWED` updated before it returns (only the
         // menu's and the start's switches are posted, as `WM_APP_*`).
@@ -27933,6 +27921,28 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         report_key_switch(ON_ALT_ENTER.get());
     }
     true
+}
+
+/// Whether a message is one of the keys for the full screen, F11 or Alt+Enter (F11 since
+/// 2026-12-27, as in the launcher's window): `Some(true)` switches the window, `Some(false)` is
+/// what else comes of such a key while it is down, which goes no further.
+fn full_screen_key(message: u32, wparam: usize, lparam: isize) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    // Alt held: bit 29 of the key's flags.
+    const ALT: isize = 1 << 29;
+    // The key was already down: a repeat.
+    const REPEAT: isize = 1 << 30;
+    const VK_RETURN: usize = 0x0D;
+    const VK_F11: usize = 0x7A;
+    let first = lparam & REPEAT == 0;
+    match message {
+        WM_KEYDOWN if wparam == VK_F11 => Some(first),
+        WM_SYSKEYDOWN if wparam == VK_RETURN && lparam & ALT != 0 => Some(first),
+        // The character the key makes, which the default procedure would
+        // turn into the window menu's key.
+        WM_SYSCHAR if wparam == usize::from(b'\r') && lparam & ALT != 0 => Some(false),
+        _ => None,
+    }
 }
 
 /// Gives `switched` what the window is after the key's switch: borderless
@@ -28584,7 +28594,24 @@ pub(crate) fn is_nvidia_blackwell_description(description: &str) -> bool {
 
 #[cfg(test)]
 mod borderless_tests {
-    use super::Borderless;
+    use super::{Borderless, full_screen_key};
+
+    #[test]
+    fn f11_and_alt_enter_switch_once_for_each_press() {
+        const ALT: isize = 1 << 29;
+        const REPEAT: isize = 1 << 30;
+        let (down, up, sys_down, sys_char) = (0x0100, 0x0101, 0x0104, 0x0106);
+        assert_eq!(full_screen_key(down, 0x7A, 1), Some(true));
+        assert_eq!(full_screen_key(down, 0x7A, 1 | REPEAT), Some(false));
+        assert_eq!(full_screen_key(up, 0x7A, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT), Some(true));
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT | REPEAT), Some(false));
+        assert_eq!(full_screen_key(sys_char, 0x0D, ALT), Some(false));
+        // Enter alone, and the keys beside F11, are the title's.
+        assert_eq!(full_screen_key(down, 0x0D, 1), None);
+        assert_eq!(full_screen_key(down, 0x79, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, 0), None);
+    }
 
     fn short(exact: bool, composed: bool, wine: bool) -> bool {
         Borderless {

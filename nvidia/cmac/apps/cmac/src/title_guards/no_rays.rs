@@ -14,6 +14,9 @@
 //! reflections: they run over lists that no ray fills. The reflections keep their yes for the rest, for a no
 //! takes those of the screen away with them, and so do the title's waits between its passes.
 //!
+//! One pass over the world's probes (+0x3584193) keeps its yes as well: it goes on to the program that measures
+//! the light, and without it the screen of the player's phone is black.
+//!
 //! The estimate of the light (`cmac_gpu` `light.rs`) stands behind passes that run either way.
 //! `CMAC_RT_OFF_SKIP=0` leaves all of it. With ray tracing on nothing here is done.
 
@@ -22,10 +25,10 @@ const ASKED: (usize, [u8; 9]) = (0x4FD_8550, [0x89, 0xCA, 0x48, 0x8B, 0x0D, 0x6F
 
 /// Where it is asked for something that is of no use without rays.
 #[rustfmt::skip]
-const CALLS: [usize; 27] = [
+const CALLS: [usize; 26] = [
     // The light kept in the world's probes.
     0x0AD_5717, 0x202_FA3F, 0x27F_D0C, 0x357_4686, 0x357_502F, 0x357_5D36, 0x357_995D, 0x357_9CCD, 0x357_A9A8,
-    0x357_AF80, 0x357_B9B2, 0x358_0E33, 0x358_192E, 0x358_20E7, 0x358_2BD0, 0x358_320F, 0x358_4193,
+    0x357_AF80, 0x357_B9B2, 0x358_0E33, 0x358_192E, 0x358_20E7, 0x358_2BD0, 0x358_320F,
     // The probes of the picture.
     0x356_7DD6, 0x356_8393, 0x356_B770, 0x356_B8D3, 0x356_C0C4, 0x356_F381,
     // The lamps by tile.
@@ -122,7 +125,7 @@ mod tests {
 
     #[test]
     fn or_none_of_them() {
-        for at in [ASKED.0 + 8, CALLS[0], CALLS[26] + 4, AROUND[1].0 + 5] {
+        for at in [ASKED.0 + 8, CALLS[0], CALLS[25] + 4, AROUND[1].0 + 5] {
             let image = all();
             let was = image.read(at, 1)[0];
             image.write(at, &[was ^ 1]);
@@ -139,8 +142,8 @@ mod tests {
         let mut at: Vec<usize> = CALLS.into_iter().chain(AROUND.iter().map(|a| a.0)).collect();
         at.sort_unstable();
         assert!(at.windows(2).all(|w| w[1] - w[0] >= 6));
-        // The reflections, whose no takes those of the screen away too, and the waits between the passes.
-        for kept in [0x359_A329, 0x359_A3A8, 0x557_98EB, 0x358_EF4F, 0x359_3CB6, 0x359_3D9A, 0x6B_6CF8, 0x6B_6D56, 0xC4_CF8B, 0x15B_4E0F] {
+        // The pass that lights the phone, the reflections, whose no takes those of the screen away too, and the waits between the passes.
+        for kept in [0x358_4193, 0x359_A329, 0x359_A3A8, 0x557_98EB, 0x358_EF4F, 0x359_3CB6, 0x359_3D9A, 0x6B_6CF8, 0x6B_6D56, 0xC4_CF8B, 0x15B_4E0F] {
             assert!(!at.contains(&kept), "{kept:#x}");
         }
     }
