@@ -16,7 +16,8 @@
 //! number of the submission behind it, as it does for the arenas' pieces.
 //!
 //! **Where it is thrown away**: after [`IDLE_SWEEPS`] idle sweeps
-//! (`crate::heapfeed::trim_uploads`), and the smallest idle one where a new one has no room; both
+//! (`crate::heapfeed::trim_uploads`; since 2026-12-28 only while the PC's memory is short,
+//! [`holds_idle`]), and the smallest idle one where a new one has no room; both
 //! through the release path every upload buffer goes. A buffer's old bytes never count: a piece
 //! is written whole before its copy goes (`crate::heapfeed::Pending`), and a copy reads the
 //! piece's length only.
@@ -112,12 +113,18 @@ impl<B> Pool<B> {
 
     /// Keeps `e`. What went to make room for it; and `e` itself where there is none (every kept
     /// one is still read) or it is too large.
+    #[cfg(test)]
     fn put(&mut self, e: Entry<B>, finished: u64) -> (Vec<Entry<B>>, Option<Entry<B>>) {
+        self.put_within(e, finished, (MOST_COUNT, MOST_BYTES))
+    }
+
+    /// [`Pool::put`] with the most buffers and bytes kept given ([`limits`]).
+    fn put_within(&mut self, e: Entry<B>, finished: u64, (count, bytes): (usize, u64)) -> (Vec<Entry<B>>, Option<Entry<B>>) {
         if e.len > ONE_MOST {
             return (Vec::new(), Some(e));
         }
         let mut gone = Vec::new();
-        while self.kept.len() >= MOST_COUNT || self.bytes() + e.len > MOST_BYTES {
+        while self.kept.len() >= count || self.bytes() + e.len > bytes {
             let idle = self
                 .kept
                 .iter()
@@ -200,14 +207,30 @@ pub(crate) fn keep(buffer: ID3D12Resource, number: u64) -> Option<ID3D12Resource
     // SAFETY: pairs with the nested Map above.
     unsafe { buffer.Unmap(0, Some(&raw const nothing)) };
     let entry = Entry { buffer, data: data.cast(), len, sent_in: number, idle_sweeps: 0 };
-    let (gone, back) = POOL.lock().unwrap_or_else(|e| e.into_inner()).put(entry, crate::host::finished());
+    let most = limits(holds_idle());
+    let (gone, back) = POOL.lock().unwrap_or_else(|e| e.into_inner()).put_within(entry, crate::host::finished(), most);
     let_go(gone);
     back.map(|e| e.buffer)
 }
 
+/// Whether idle buffers stay until the PC's memory runs short (`CMAC_KEEP_EMPTY_HEAPS`, as the
+/// heaps of placed buffers: `crate::heaps`).
+///
+/// 2026-12-28: in a player's session 64 MiB of them went after three idle seconds, one of them for
+/// 188 ms, and the frame waited as long. The next burst makes them again.
+fn holds_idle() -> bool {
+    crate::heaps::keep_empties_on() && !crate::commit::pressed()
+}
+
+/// The most buffers and bytes kept: the double while idle ones stay, so that a burst's large
+/// ones do not push out those of every frame.
+fn limits(holds: bool) -> (usize, u64) {
+    if holds { (2 * MOST_COUNT, 2 * MOST_BYTES) } else { (MOST_COUNT, MOST_BYTES) }
+}
+
 /// One idle sweep ([`super::trim_uploads`]).
 pub(super) fn sweep() {
-    if !on() {
+    if !on() || holds_idle() {
         return;
     }
     let gone = POOL.lock().unwrap_or_else(|e| e.into_inner()).sweep(crate::host::finished());
@@ -249,6 +272,22 @@ mod tests {
     }
 
     const MB: u64 = 1 << 20;
+
+    /// While idle buffers stay, a burst's two largest leave room for those of every frame.
+    #[test]
+    fn a_bursts_large_buffers_do_not_push_out_the_frames_own() {
+        let kept = |most| {
+            let mut pool = Pool::new();
+            let mut gone = 0;
+            for (id, len) in [(1, 32 * MB), (2, 32 * MB), (3, 13 * MB), (4, 13 * MB), (5, 13 * MB)] {
+                let (went, back) = pool.put_within(e(id, len, 1), 9, most);
+                gone += went.len() + usize::from(back.is_some());
+            }
+            (pool.kept.len(), gone)
+        };
+        assert_eq!(kept(limits(true)), (5, 0));
+        assert!(kept(limits(false)).1 > 0, "with the usual bounds some went");
+    }
 
     #[test]
     fn in_use_buffer_is_never_reused() {

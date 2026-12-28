@@ -112,6 +112,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_BUFFER_AHEAD", "0"),
     (Speed, "CMAC_CARD_POOL", "0"),
     (Speed, "CMAC_NEXT_HEAP_AHEAD", "0"),
+    (Speed, "CMAC_KEEP_EMPTY_HEAPS", "0"),
     (Speed, "CMAC_TLS_DIRECT", "0"),
     // 2026-12-23. An AMD card's wave votes on conditions alike in every lane, folded (part of the
     // shaders' key while on; never on NVIDIA, `cmac_shader::emit::vote_fold`).

@@ -48,6 +48,9 @@
 //!   that spare, another port, is for cards under 10 GiB only and stays as it is. A spare
 //!   in use every frame is never empty for five seconds, and stays.) The PC kinds' and
 //!   the fixed tiles' one spare stays under pressure, as before: none is made ahead then.
+//! - Since 2026-12-28 this worker also says where there is room for two more empty heaps of a
+//!   kind (`crate::heaps::room_to_keep`, `CMAC_KEEP_EMPTY_HEAPS`): the driver can take 200 ms to
+//!   destroy one, in the middle of play. Without room they are given back, one a look.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -116,6 +119,16 @@ fn card_room(used: u64, target: u64, size: u64) -> bool {
     used.saturating_add(size.saturating_mul(2)) <= target
 }
 
+/// Whether the card has room to keep empty heaps of `size` bytes beyond the spare
+/// (`crate::heaps::room_to_keep`), with `was` the answer before: from two heaps under the point
+/// where the streamed textures begin to be held back (`reserve` under the target), until that
+/// point is reached. So no texture has less room for them, and an answer does not come and go
+/// with one heap.
+fn card_keeps(was: bool, used: u64, target: u64, reserve: u64, size: u64) -> bool {
+    let more = if was { 0 } else { size.saturating_mul(2) };
+    used.saturating_add(reserve).saturating_add(more) <= target
+}
+
 /// Whether the worker was started. Never while the switch is off.
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -149,12 +162,14 @@ fn worker() {
     // all up. It sleeps but for some microseconds twenty times a second, so it takes no time
     // from them.)
     let mut refusing: Vec<bool> = Vec::new();
+    let mut keeping: Vec<bool> = Vec::new();
     let mut made_at: Option<Instant> = None;
     loop {
         std::thread::sleep(LOOK);
         let Some(host) = crate::host::host_if_initialized() else { continue };
         let rooms = crate::heaps::rooms(&host.device);
         refusing.resize(rooms.len(), false);
+        keeping.resize(rooms.len(), false);
         // The card's figures as last looked at: this thread never asks the system for them.
         let card = crate::cardmem::last_figures();
         let commit_pressed = crate::commit::pressed();
@@ -166,6 +181,17 @@ fn worker() {
             } else {
                 (!commit_pressed, commit_pressed)
             };
+            // Whether more empty heaps than the spare stay (2026-12-28). While there is no room
+            // for them, one goes at each look. (No figures at this look, as while another thread
+            // takes them: the answer stays, so that no heap goes for that.)
+            keeping[i] = if r.on_card {
+                card.map_or(keeping[i], |f| card_keeps(keeping[i], f.used, f.target(), f.reserve(), r.size))
+            } else {
+                !commit_pressed
+            };
+            if crate::heaps::room_to_keep(r.kind, keeping[i]) {
+                tracing::debug!(kind = r.kind as usize, mb = r.size >> 20, "next heap ahead: a kept empty heap given back");
+            }
             let what = step(r.wanted, r.empty, room, pressed);
             if what != Step::Refuse {
                 refusing[i] = false;
@@ -312,6 +338,21 @@ mod tests {
         assert!(!card_room(target - 2 * HEAP + 1, target, HEAP));
         assert!(!card_room(target, target, HEAP));
         assert!(!card_room(u64::MAX, target, HEAP), "no overflow");
+    }
+
+    /// Empty heaps are kept from two heaps under the textures' reserve on, and given back once
+    /// the use reaches it.
+    #[test]
+    fn empty_heaps_are_kept_while_the_textures_have_their_reserve() {
+        const HEAP: u64 = 128 << 20;
+        let (target, reserve) = (15u64 << 30, 512u64 << 20);
+        let line = target - reserve;
+        assert!(card_keeps(false, 10 << 30, target, reserve, HEAP));
+        assert!(card_keeps(false, line - 2 * HEAP, target, reserve, HEAP));
+        assert!(!card_keeps(false, line - 2 * HEAP + 1, target, reserve, HEAP));
+        assert!(card_keeps(true, line, target, reserve, HEAP), "kept until the reserve is reached");
+        assert!(!card_keeps(true, line + 1, target, reserve, HEAP));
+        assert!(!card_keeps(true, u64::MAX, target, reserve, HEAP), "no overflow");
     }
 
     /// A long random run of looks, with heaps wanted, made, used up, emptied

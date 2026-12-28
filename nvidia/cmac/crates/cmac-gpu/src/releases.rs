@@ -28,6 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -90,13 +91,35 @@ pub(crate) struct Gate {
 
 /// A creation under way ([`making`]), until dropped.
 #[must_use]
-pub(crate) struct Making<'a>(&'a Gate);
+pub(crate) struct Making<'a> {
+    gate: &'a Gate,
+    from: Instant,
+    /// Who makes it, for the log.
+    at: &'static Location<'static>,
+}
 
 impl Drop for Making<'_> {
     fn drop(&mut self) {
-        self.0.ended.store(Gate::now(), Ordering::Relaxed);
-        self.0.making.fetch_sub(1, Ordering::Release);
+        self.gate.ended.store(Gate::now(), Ordering::Relaxed);
+        self.gate.making.fetch_sub(1, Ordering::Release);
+        let took = self.from.elapsed();
+        if took >= SLOW {
+            slow_making(took, self.at);
+        }
     }
+}
+
+/// A creation that took as long as a release the log names ([`Release::end`]). 2026-12-28: the
+/// two wait for the same lock of the driver's, and which one held it is seen only with both
+/// there: the one that began first.
+#[cold]
+fn slow_making(took: Duration, at: &Location) {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) >= SLOW_SAID {
+        return;
+    }
+    let file = at.file().rsplit(['/', '\\']).next().unwrap_or("?");
+    tracing::warn!(ms = took.as_secs_f64() * 1e3, file, line = at.line(), "a slow creation of host memory");
 }
 
 impl Gate {
@@ -110,9 +133,10 @@ impl Gate {
         START.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1_000_000
     }
 
+    #[track_caller]
     fn making(&self) -> Making<'_> {
         self.making.fetch_add(1, Ordering::AcqRel);
-        Making(self)
+        Making { gate: self, from: Instant::now(), at: Location::caller() }
     }
 
     /// No creation under way, and none ended within `quiet`.
@@ -150,7 +174,8 @@ static GATE: Gate = Gate::new();
 
 /// Around each creation of a buffer, a texture or a heap: while it lives, the
 /// release threads hold their objects back ([`Timing`]). Two atomic counts and
-/// a clock read; it never waits.
+/// two clock reads; it never waits.
+#[track_caller]
 pub(crate) fn making() -> Making<'static> {
     GATE.making()
 }
@@ -211,11 +236,17 @@ pub(crate) struct Release {
     /// The bytes of the streamed textures' heaps: fewer behind it, and the
     /// last texture of a heap took the heap with it.
     heaps: Option<u64>,
+    /// The creations under way when it began.
+    making: u32,
 }
 
 impl Release {
     pub(crate) fn begin() -> Self {
-        Self { heaps: crate::texheap::bytes().map(|[heaps, _]| heaps), from: Instant::now() }
+        Self {
+            heaps: crate::texheap::bytes().map(|[heaps, _]| heaps),
+            making: GATE.making.load(Ordering::Relaxed),
+            from: Instant::now(),
+        }
     }
 
     /// It is over: `what` was let go, of a batch of `batch` bytes.
@@ -236,6 +267,8 @@ impl Release {
             what,
             batch_kib = batch >> 10,
             texture_heaps_gone_mb = heaps_gone >> 20,
+            making_at_start = self.making,
+            making_at_end = GATE.making.load(Ordering::Relaxed),
             "a slow release of host memory: threads that make some meanwhile wait for it"
         );
     }
@@ -313,6 +346,19 @@ struct One<T>(Option<T>);
 impl<T: Send> Gone for One<T> {
     fn release_one(&mut self) -> bool {
         self.0.take().is_some()
+    }
+}
+
+/// One object with a name of its own for the log ([`release_named`]).
+struct Named<T>(Option<T>, &'static str);
+
+impl<T: Send> Gone for Named<T> {
+    fn release_one(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    fn what(&self) -> &'static str {
+        self.1
     }
 }
 
@@ -527,6 +573,13 @@ pub(crate) fn release_each<T: Send + 'static>(gone: Vec<T>, size: impl Fn(&T) ->
 pub(crate) fn release_one<T: Send + 'static>(gone: T, bytes: u64) {
     if on() {
         release_batches(release_queue(), [(One(Some(gone)), bytes)]);
+    }
+}
+
+/// [`release_one`] of an object the log is to call `what` if it takes long.
+pub(crate) fn release_named<T: Send + 'static>(gone: T, bytes: u64, what: &'static str) {
+    if on() {
+        release_batches(release_queue(), [(Named(Some(gone), what), bytes)]);
     }
 }
 

@@ -841,7 +841,7 @@ const RUNTIME_ONLY_COPIES090: [&str; 8] = [
 /// memory from and when they are made (`crate::copyslab`, `crate::bufahead`,
 /// `crate::card_pool`). The same buffers with the same bytes; no shader's code and no pipeline's
 /// description.
-const RUNTIME_ONLY_MADE_AHEAD: [&str; 11] = [
+const RUNTIME_ONLY_MADE_AHEAD: [&str; 12] = [
     "CMAC_COPY_SLABS",
     "CMAC_COPY_SLABS_MB",
     "CMAC_ONE_MAKER",
@@ -853,6 +853,7 @@ const RUNTIME_ONLY_MADE_AHEAD: [&str; 11] = [
     "CMAC_CARD_POOL",
     "CMAC_BUFFER_AHEAD_TOTAL_MB",
     "CMAC_NEXT_HEAP_AHEAD",
+    "CMAC_KEEP_EMPTY_HEAPS",
 ];
 /// Nor do the three switches of the guard of the title's vehicle buffer pool: three detours of the title's
 /// own list code and a lock of ours, no shader and no pipeline. Kept apart so the lists above merge as they

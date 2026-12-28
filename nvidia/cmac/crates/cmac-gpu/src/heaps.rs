@@ -38,7 +38,9 @@
 //! released, but for one spare of each kind kept empty for the next buffers: made and let
 //! go every frame, they would otherwise make and release a heap at the boundary, also
 //! while the card's use is past the layer's target, where it stays on a small card. So
-//! memory the reserved buffers give back is the card's again, but for one heap. On a card
+//! memory the reserved buffers give back is the card's again, but for one heap. While there is
+//! room for them, two more of a kind stay (`CMAC_KEEP_EMPTY_HEAPS`, [`EMPTIES_WITH_ROOM`]): the
+//! driver can take 200 ms to destroy one, and the frame waits for it. On a card
 //! whose budget is under 10 GiB, while the card's use is at the target, that spare is
 //! released too once it has been empty for five seconds. A heap's number stays its own
 //! while it lives (pieces name it); a released one's number is taken by the next heap
@@ -54,7 +56,7 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -560,22 +562,86 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
         if kind == Kind::Card as usize && h.empty() {
             h.empty_since = Some(crate::host::now_ms());
         }
-        spare_to_release(&pool.heaps, heap).and_then(|i| pool.heaps[i].take())
+        spare_to_release(&pool.heaps, heap, empties_kept(kind)).and_then(|i| pool.heaps[i].take())
     };
     release(kind, released);
 }
 
 /// The heap to release after a piece of heap `heap` came back: none while that one has
-/// pieces or is the only empty one (the kind's spare), else it, or the other empty one
-/// where that is larger.
-fn spare_to_release<T>(heaps: &[Option<Heap<T>>], heap: usize) -> Option<usize> {
+/// pieces or while at most `kept` are empty (one: the kind's spare), else it, or the
+/// largest other empty one where that is larger.
+fn spare_to_release<T>(heaps: &[Option<Heap<T>>], heap: usize, kept: usize) -> Option<usize> {
     let size = heaps[heap].as_ref().filter(|h| h.empty())?.size;
+    if heaps.iter().flatten().filter(|h| h.empty()).count() <= kept {
+        return None;
+    }
     let other = heaps
         .iter()
         .enumerate()
         .filter_map(|(i, h)| h.as_ref().filter(|h| i != heap && h.empty()).map(|h| (h.size, i)))
         .max()?;
     Some(if other.0 > size { other.1 } else { heap })
+}
+
+/// The empty heaps of a kind that stay while there is room for them (`CMAC_KEEP_EMPTY_HEAPS`):
+/// its spare and two more.
+///
+/// 2026-12-28, from a player's session (16 GB card, 5 GB of it free): a frame of 70 to 255 ms
+/// every half minute, and in most of them one heap of 128 MiB let go for nearly as long.
+/// `crate::nextheap` made a heap ahead, the title's next burst took and emptied it, and with two
+/// empty one was destroyed, to be made again for the next burst. The release thread keeps the
+/// call off the frame's threads, but not the driver's lock, which they need too.
+const EMPTIES_WITH_ROOM: usize = 3;
+
+/// By kind: whether there is room to keep more than one empty heap now. Said by the worker of
+/// `crate::nextheap` twenty times a second ([`room_to_keep`]), so that [`put_back`] asks nobody
+/// for figures under the table's lock. Without that worker it stays false: one spare, as before.
+static ROOM_TO_KEEP: [AtomicBool; KINDS] = [const { AtomicBool::new(false) }; KINDS];
+
+/// How many empty heaps of a kind stay now.
+fn empties_kept(kind: usize) -> usize {
+    if ROOM_TO_KEEP[kind].load(Ordering::Relaxed) { EMPTIES_WITH_ROOM } else { 1 }
+}
+
+/// `CMAC_KEEP_EMPTY_HEAPS` (on; `0`: one empty heap of each kind stays, the others are released
+/// at once, as before; and the fed heap's idle upload buffers go after three seconds,
+/// `crate::heapfeed::keep`).
+pub(crate) fn keep_empties_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_KEEP_EMPTY_HEAPS", "empty heaps of placed buffers stay while memory has room")
+}
+
+/// Whether `kind`'s further empty heaps are worth keeping: those of the buffers a frame makes and
+/// lets go. The tiles' heaps are smaller, and their chunks stay for long.
+fn keeps_empties(kind: Kind) -> bool {
+    matches!(kind, Kind::Card | Kind::Upload | Kind::ReadBack | Kind::Shared | Kind::CardMapped)
+}
+
+/// Says whether there is `room` for more empty heaps of `kind` than its spare. Where there is
+/// none any more, one of those kept is released, and that is said: called again at each look, the
+/// rest goes one by one.
+pub(crate) fn room_to_keep(kind: Kind, room: bool) -> bool {
+    if !keeps_empties(kind) || !keep_empties_on() {
+        return false;
+    }
+    ROOM_TO_KEEP[kind as usize].store(room, Ordering::Relaxed);
+    if room {
+        return false;
+    }
+    let released = {
+        let mut pools = pools();
+        let heaps = &mut pools[kind as usize].heaps;
+        extra_empty(heaps).and_then(|i| heaps[i].take())
+    };
+    let was = released.is_some();
+    release(kind as usize, released);
+    was
+}
+
+/// The largest empty heap where more than one is empty.
+fn extra_empty<T>(heaps: &[Option<Heap<T>>]) -> Option<usize> {
+    let empty = || heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().filter(|h| h.empty()).map(|h| (h.size, i)));
+    if empty().count() < 2 { None } else { empty().max().map(|(_, i)| i) }
 }
 
 /// A heap taken out of its pool, released: dropped outside the lock (the host's release
@@ -587,7 +653,20 @@ fn release(kind: usize, released: Option<Heap>) {
         // The fixed tiles' heaps are the card's too, and each goes with its own size.
         crate::hostmem::heap_of_pieces_gone(Kind::of_index(kind).place(), h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
-        crate::releases::release_one(h.heap, h.size);
+        crate::releases::release_named(h.heap, h.size, heap_name(Kind::of_index(kind)));
+    }
+}
+
+/// What the log calls a heap of `kind` that took long to go (`crate::releases::Release`).
+fn heap_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Card => "a heap of placed buffers: Card",
+        Kind::Upload => "a heap of placed buffers: Upload",
+        Kind::ReadBack => "a heap of placed buffers: ReadBack",
+        Kind::Shared => "a heap of placed buffers: Shared",
+        Kind::CardTilesFixed => "a heap of placed buffers: CardTilesFixed",
+        Kind::CardGeometryTiles => "a heap of placed buffers: CardGeometryTiles",
+        Kind::CardMapped => "a heap of placed buffers: CardMapped",
     }
 }
 
@@ -632,7 +711,8 @@ pub(crate) fn trim_idle_card_spare() {
     release(Kind::Card as usize, released);
 }
 
-/// Every empty card heap but `keep` of each kind released at once: the bytes. The look
+/// Every empty card heap but `keep` of each kind released at once: the bytes. (`keep` of one or
+/// more: those that stay for the next burst while there is room too, [`empties_kept`].) The look
 /// and the taking out are under the pools' lock, so a buffer placed at the same time has
 /// its heap or finds another; an empty heap has no buffer left that a submission could
 /// use (the piece comes back when the host destroys the buffer).
@@ -641,8 +721,9 @@ pub(crate) fn release_empty_card_heaps(keep: usize) -> u64 {
     {
         let mut pools = pools();
         for kind in [Kind::Card, Kind::CardTilesFixed] {
+            let stay = if keep == 0 { 0 } else { keep.max(empties_kept(kind as usize)) };
             let empty = pools[kind as usize].heaps.iter_mut().filter(|h| h.as_ref().is_some_and(Heap::empty));
-            out.extend(empty.skip(keep).filter_map(Option::take).map(|h| (kind as usize, h)));
+            out.extend(empty.skip(stay).filter_map(Option::take).map(|h| (kind as usize, h)));
         }
     }
     let mut bytes = 0;
@@ -1361,13 +1442,42 @@ mod tests {
         assert_eq!(fullest_fit(&heaps, 4), Some((2, 8, 4)), "the one in use, though it has more free");
         assert_eq!(fullest_fit(&heaps[..2], 4), Some((0, 0, 4)));
         // Nothing goes while the heap has pieces or is the only empty one.
-        assert_eq!(spare_to_release(&heaps, 2), None);
-        assert_eq!(spare_to_release(&heaps, 0), None);
+        assert_eq!(spare_to_release(&heaps, 2, 1), None);
+        assert_eq!(spare_to_release(&heaps, 0, 1), None);
         // Of two empty ones the larger goes, of equals the one just emptied.
         let two = [heap(4, &[(0, 4)]), heap(32, &[(0, 32)]), None, heap(4, &[(0, 4)])];
-        assert_eq!(spare_to_release(&two, 0), Some(1));
-        assert_eq!(spare_to_release(&two, 1), Some(1));
-        assert_eq!(spare_to_release(&[heap(4, &[(0, 4)]), heap(4, &[(0, 4)])], 1), Some(1));
+        assert_eq!(spare_to_release(&two, 0, 1), Some(1));
+        assert_eq!(spare_to_release(&two, 1, 1), Some(1));
+        assert_eq!(spare_to_release(&[heap(4, &[(0, 4)]), heap(4, &[(0, 4)])], 1, 1), Some(1));
+        // With room three stay, and a fourth goes as before.
+        assert_eq!(spare_to_release(&two, 0, EMPTIES_WITH_ROOM), None);
+        assert_eq!(spare_to_release(&[heap(4, &[(0, 4)]), heap(4, &[(0, 4)])], 1, EMPTIES_WITH_ROOM), None);
+        let four = [heap(4, &[(0, 4)]), heap(4, &[(0, 4)]), heap(4, &[(0, 4)]), heap(4, &[(0, 4)])];
+        assert_eq!(spare_to_release(&four, 2, EMPTIES_WITH_ROOM), Some(2));
+    }
+
+    /// 2026-12-28: once memory has no room for them, the further empty heaps go one by one and
+    /// the kind's spare stays.
+    #[test]
+    fn without_room_the_further_empty_heaps_go_and_the_spare_stays() {
+        let heap = |size: u64, taken: u64| Some(Heap { heap: 0u8, size, free: Free::first_taken(size, taken), empty_since: None });
+        let empty = |size: u64| {
+            let mut h = heap(size, STEP);
+            h.as_mut().unwrap().free.give_back(0, STEP);
+            h
+        };
+        assert_eq!(extra_empty::<u8>(&[]), None);
+        assert_eq!(extra_empty(&[heap(HEAP, STEP), None, empty(HEAP)]), None, "the only empty one is the spare");
+        let mut heaps = [empty(MAPPED_HEAP), heap(HEAP, STEP), empty(HEAP), None, empty(MAPPED_HEAP)];
+        assert_eq!(extra_empty(&heaps), Some(2), "the largest first");
+        heaps[2] = None;
+        let next = extra_empty(&heaps).expect("two are empty still");
+        heaps[next] = None;
+        assert_eq!(extra_empty(&heaps), None);
+        assert_eq!(heaps.iter().flatten().filter(|h| h.empty()).count(), 1);
+        // The frame's kinds only.
+        let kept: Vec<usize> = (0..KINDS).filter(|&i| keeps_empties(Kind::of_index(i))).collect();
+        assert_eq!(kept, [0, 1, 2, 3, 6]);
     }
 
     #[test]
