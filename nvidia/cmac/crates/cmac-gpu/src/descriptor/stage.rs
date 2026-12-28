@@ -1125,6 +1125,10 @@ fn tell_one(start: u64, end: u64, buffer: bool, seen: &mut crate::amd_speed::mem
         return;
     }
     seen.ranges += 1;
+    // (Before the buffers' count, 2026-12-28: who has seen that one sees where the change was.)
+    if buffer {
+        crate::nativefind::told(start, end);
+    }
     {
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
         // (Before the other count: who has seen that one sees this one.)

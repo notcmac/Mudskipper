@@ -7,6 +7,96 @@
 //! nothing here changes anything, and every read that fails leaves its
 //! field at "not known" (zero, `None`, [`Vendor::Other`]).
 
+use std::sync::OnceLock;
+
+/// `CMAC_CARD_LIKE_MB` (for tests, unset): the engine takes the card for one
+/// of so many MB, to try on a large card what it does on a small one. Every
+/// rule that goes by the card's size sees that size ([`dedicated`]), and the
+/// budget is what Windows would give a program there ([`like_budget`]). The
+/// system itself still has the whole card, so nothing is moved to the PC's
+/// memory for want of room: a use over the budget shows in the memory line,
+/// and not as the slow frames it would mean on a real one. Ours, 2026-12-24.
+fn like() -> Option<u64> {
+    static LIKE: OnceLock<Option<u64>> = OnceLock::new();
+    *LIKE.get_or_init(|| {
+        let like = parse_like(&std::env::var("CMAC_CARD_LIKE_MB").unwrap_or_default());
+        if let Some(bytes) = like {
+            tracing::warn!(
+                card_mb = bytes >> 20,
+                budget_mb = like_budget(bytes) >> 20,
+                "the card is taken for a smaller one (CMAC_CARD_LIKE_MB, for tests)"
+            );
+        }
+        like
+    })
+}
+
+/// At least 2 GB, as the smallest card the title was ever tried on.
+fn parse_like(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok().filter(|mb| (2048..=1 << 20).contains(mb)).map(|mb| mb << 20)
+}
+
+/// What Windows gives a program of a card of `card` bytes: all but a tenth
+/// (512 MiB at most) and a twentieth (256 MiB at most), as GetJinxedSis (Jinx
+/// 4b1b305) read it in Windows' graphics kernel.
+fn like_budget(card: u64) -> u64 {
+    card - (card / 10).min(512 << 20) - (card / 20).min(256 << 20)
+}
+
+/// The card's own memory for every rule that goes by it: `own`, or what
+/// `CMAC_CARD_LIKE_MB` says where that is less.
+pub(crate) fn dedicated(own: u64) -> u64 {
+    like().map_or(own, |like| own.min(like))
+}
+
+/// The system's `budget`, or the smaller card's of `CMAC_CARD_LIKE_MB`.
+pub(crate) fn budget(budget: u64) -> u64 {
+    like().map_or(budget, |like| budget.min(like_budget(like)))
+}
+
+/// `CMAC_CARD_NO_BAR=1` (for tests): the card is taken for one whose memory the
+/// processor does not map, as an RTX 20, a PC with Resizable BAR off or a Windows
+/// before 11 24H2 has it. Ours, 2026-12-25.
+///
+/// With names in place of `1`, separated by commas, only those parts do without
+/// such memory ([`no_bar_for`]): `scratch` (the lists' scratch memory), `directory`
+/// (title memory by address), `tables` (by view heap slot), `detile` (tiled textures
+/// on their way), `rays` (the live tables of ray tracing) and `windows`.
+pub(crate) fn no_bar() -> bool {
+    no_bar_for("1")
+}
+
+/// Whether `part` does without card memory the processor maps ([`no_bar`]).
+pub(crate) fn no_bar_for(part: &str) -> bool {
+    static PARTS: OnceLock<Vec<String>> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        let asked = std::env::var("CMAC_CARD_NO_BAR").unwrap_or_default();
+        let parts: Vec<String> = asked.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty() && p != "0").collect();
+        if !parts.is_empty() {
+            tracing::warn!(?parts, "the card is taken for one whose memory the processor does not map (1: everywhere; else for these parts; CMAC_CARD_NO_BAR, for tests)");
+        }
+        parts
+    });
+    parts.iter().any(|p| p == part)
+}
+
+#[cfg(test)]
+mod like_tests {
+    use super::{like_budget, parse_like};
+
+    #[test]
+    fn a_smaller_card_has_its_own_size_and_budget() {
+        assert_eq!(parse_like(" 8192 "), Some(8 << 30));
+        for no in ["", "0", "1024", "8 GB", "-1"] {
+            assert_eq!(parse_like(no), None, "{no:?}");
+        }
+        // (An RTX 4050 of 6 GB: 5,152 MB of 5,920 measured by Jinx's author.)
+        assert_eq!(like_budget(5_920 << 20) >> 20, 5_152);
+        assert_eq!(like_budget(8 << 30) >> 20, 7_424);
+        assert_eq!(like_budget(4 << 30) >> 20, 3_481);
+    }
+}
+
 /// Who made the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vendor {
@@ -184,7 +274,7 @@ fn card() -> Option<(String, Vendor, u64, Option<Display>)> {
             hdr: d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
         })
     });
-    Some((name, Vendor::of(desc.VendorId), (desc.DedicatedVideoMemory as u64) >> 20, display))
+    Some((name, Vendor::of(desc.VendorId), dedicated(desc.DedicatedVideoMemory as u64) >> 20, display))
 }
 
 /// The primary display's mode: width, height and refresh rate (0 when not
@@ -317,6 +407,34 @@ fn first_card_amd() -> bool {
     false
 }
 
+/// Whether this run's card is an AMD one FSR 4 is slower than FSR 3.1 on: any before RDNA 4 (2026-12-26, OnlyMud:
+/// "it costs me 4 fps" on RDNA 3). The launcher has the same rule (`choices.rs` `made_for_fsr4`).
+pub fn amd_card_before_fsr4() -> bool {
+    static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    amd_card() && *BEFORE.get_or_init(|| !made_for_fsr4(&first_card_name()))
+}
+
+#[cfg(windows)]
+fn first_card_name() -> String {
+    card().map(|(name, ..)| name).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn first_card_name() -> String {
+    String::new()
+}
+
+/// Whether the AMD card `name` is made for FSR 4: Radeon RX 9000 and newer, Radeon AI PRO R9000. A name that was
+/// not read or is no Radeon's leaves the choice as it was.
+fn made_for_fsr4(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if !upper.contains("RADEON") || upper.contains("AI PRO R9") {
+        return true;
+    }
+    let number = upper.find("RX ").map(|at| upper[at + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect::<String>());
+    number.and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 9000)
+}
+
 /// A switch that is on by default except on an AMD card ([`amd_card`]): `0`, `off`, `false` or `no` turn it
 /// off, any other value turns it on, unset (or blank) leaves the card's default. Added 2026-12-11 for the
 /// vodka round-3 ports (`CMAC_MOUSE_RAW_THREAD`, `CMAC_TURN_LIMIT`'s patch, `CMAC_ALIAS_OVERLAP_LIMIT`,
@@ -378,6 +496,17 @@ fn a_switch_on_unless_amd_follows_its_value_then_the_card() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-26: FSR 4 on RDNA 4 and newer; a name not read leaves the choice.
+    #[test]
+    fn fsr_4_is_for_the_cards_made_for_it() {
+        for name in ["AMD Radeon RX 9070 XT", "AMD Radeon RX 10070", "AMD Radeon AI PRO R9700", ""] {
+            assert!(super::made_for_fsr4(name), "{name}");
+        }
+        for name in ["AMD Radeon RX 7900 XTX", "AMD Radeon RX 6800", "AMD Radeon 780M", "AMD Radeon(TM) Graphics"] {
+            assert!(!super::made_for_fsr4(name), "{name}");
+        }
+    }
 
     #[test]
     fn vendors_are_told_by_their_pci_id() {

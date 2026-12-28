@@ -45,6 +45,7 @@ mod samples;
 pub(crate) use samples::reflex_latency_reports;
 // 2026-12-22, from vodka v0.9.0: the picture without the interface, and DLSS-G taken up again.
 pub(crate) mod interface;
+pub(crate) mod panel;
 mod rearm;
 
 use std::sync::{Mutex, OnceLock};
@@ -168,6 +169,83 @@ pub(crate) fn live() -> bool {
 /// is made through it when the presenter is made).
 pub(crate) fn ready() -> bool {
     FG_READY.load(Acquire)
+}
+
+/// 2026-12-24. Whether our swap chain is Streamline's proxy only while frame generation is asked
+/// for (`CMAC_SL_SWAP_CHAIN`: unset or `asked`), or in the whole run, as before (`always`).
+///
+/// Streamline's swap chain has a queue of its own: at each present the picture goes to it, and our
+/// queue waits until it has been taken, with frame generation off too. Measured on an RTX 5070 Ti
+/// (`CMAC_CARD_TIMES`): the card stood 0.35 ms after each present so, and 0.02 ms without it.
+fn chain_when_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var("CMAC_SL_SWAP_CHAIN").ok();
+        let on = chain_when_asked_by(value.as_deref());
+        tracing::info!(
+            CMAC_SL_SWAP_CHAIN = value.as_deref().unwrap_or("not set"),
+            "Streamline: our swap chain is its proxy {}",
+            if on { "while frame generation is on, a plain one otherwise" } else { "always" }
+        );
+        on
+    })
+}
+
+fn chain_when_asked_by(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| ["always", "1", "on"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
+}
+
+/// Whether the swap chain is Streamline's proxy, or the next one made is to be.
+pub(crate) fn owns_chain() -> bool {
+    ready() && (SWAP_CHAIN_PROXIED.load(Acquire) || chain_wanted(chain_when_asked(), crate::dlssfg::asked_count()))
+}
+
+fn chain_wanted(when_asked: bool, asked: u32) -> bool {
+    !when_asked || asked != 0
+}
+
+/// The presents in a row frame generation is off for before its swap chain is let go: a player who
+/// steps through F1's choices passes "off" on the way.
+const PRESENTS_OFF: u32 = 120;
+
+/// Asked once at each present: whether the swap chain that stands is of the other kind than frame
+/// generation, on or off, calls for, and is to be made again now.
+pub(crate) fn chain_to_change() -> bool {
+    static OFF_FOR: AtomicU32 = AtomicU32::new(0);
+    if !ready() || !chain_when_asked() {
+        return false;
+    }
+    let off_for = if crate::dlssfg::asked_count() != 0 { 0 } else { OFF_FOR.load(Relaxed).saturating_add(1) };
+    OFF_FOR.store(off_for, Relaxed);
+    changes(SWAP_CHAIN_PROXIED.load(Acquire), off_for)
+}
+
+/// [`chain_to_change`] for the chain that stands (`proxied`) and the presents in a row frame
+/// generation has been off for.
+fn changes(proxied: bool, off_for: u32) -> bool {
+    if proxied { off_for >= PRESENTS_OFF } else { off_for == 0 }
+}
+
+/// Diagnostics builds, for a test without a hand on F1: `CMAC_FG_FLIP_EVERY=<presents>` turns frame
+/// generation on and off by itself, each time after that many presents.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn flip_for_a_test() {
+    static EVERY: OnceLock<Option<u32>> = OnceLock::new();
+    static PRESENTED: AtomicU32 = AtomicU32::new(0);
+    let every = EVERY.get_or_init(|| std::env::var("CMAC_FG_FLIP_EVERY").ok()?.trim().parse().ok().filter(|n| *n > 0));
+    if let Some(every) = every
+        && PRESENTED.fetch_add(1, Relaxed) % every == every - 1
+    {
+        let on = crate::dlssfg::asked_count() == 0;
+        tracing::info!(on, live = live(), "CMAC_FG_FLIP_EVERY: frame generation turned on or off");
+        crate::dlssfg::ask(u32::from(on));
+    }
+}
+
+/// Our swap chain is let go, or a plain one was made while frame generation is off: none of
+/// Streamline's until [`swap_chain_made`] says so again. Frame generation stays ready.
+pub(crate) fn chain_let_go() {
+    SWAP_CHAIN_PROXIED.store(false, Release);
 }
 
 /// The device and its direct queue were made through Streamline's proxies
@@ -746,6 +824,10 @@ pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactor
     if !FG_READY.load(Acquire) {
         return None;
     }
+    // (Off when the swap chain is made: a plain one, until it is turned on. 2026-12-24.)
+    if !chain_wanted(chain_when_asked(), crate::dlssfg::asked_count()) {
+        return None;
+    }
     let sl = SL.get()?;
     let queue = PROXIES.get()?.queue.clone();
     let mut raw = factory.as_raw();
@@ -983,10 +1065,13 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     let previous = state.previous.take();
     // The picture without the interface, where the present's list recorded one.
     let hudless = interface::recorded();
+    // And what the settings menu covers of the finished one, while it shows.
+    let layer = panel::recorded();
     if wanted == 0 {
         // Turned off by the player: the textures go once the card is through
         // with them, as DLSS-G's own do ([`retain_when_off`]; 2026-12-22).
         interface::let_go(false);
+        panel::let_go(false);
         for old in state.kept.drain(..) {
             crate::host::retire(old);
         }
@@ -1005,7 +1090,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let formats = inputs.as_ref().map(|f| interface::formats(format, f.formats[1], f.formats[0]));
+    let formats = inputs.as_ref().map(|f| panel::told(interface::formats(format, f.formats[1], f.formats[0])));
     let made = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]).zip(formats);
     let field_recorded = std::mem::take(&mut warp_field().recorded);
     let mut kept_field: Option<crate::framewarp::field::Field> = None;
@@ -1039,6 +1124,13 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
         if interface::on() {
             let resource = hudless_resource.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
             tags.push(abi::ResourceTag::new(resource, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, picture));
+        }
+        // The settings menu as a layer of its own ([`panel`], 2026-12-26); none for this present
+        // is said too, for the same reason.
+        let mut layer_resource = layer.as_ref().map(|t| abi::Resource::texture(t.as_raw(), interface::REST.0 as u32));
+        if panel::on() {
+            let resource = layer_resource.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+            tags.push(abi::ResourceTag::new(resource, abi::BUFFER_UI_COLOR_AND_ALPHA, abi::VALID_UNTIL_PRESENT, picture));
         }
         // Frame Warp's distortion field, where the host's present list
         // recorded one for this present (vodka 0.8.1 0e53bc9 and its
@@ -1091,10 +1183,17 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER, abi::BUFFER_HUDLESS_COLOR]
+        let kinds = [
+            abi::BUFFER_DEPTH,
+            abi::BUFFER_MOTION_VECTORS,
+            abi::BUFFER_BACKBUFFER,
+            abi::BUFFER_HUDLESS_COLOR,
+            abi::BUFFER_UI_COLOR_AND_ALPHA,
+        ];
+        let tags = kinds
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // (`CMAC_SL_HUDLESS=0`: the three as before.)
-        let count = interface::null_kinds(interface::on()).min(tags.len());
+        let count = interface::null_kinds(interface::on(), panel::on()).min(tags.len());
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count as u32, std::ptr::null_mut()) };
     }
@@ -1102,7 +1201,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FO
     if let Some(f) = inputs {
         // (One entry a present, so that the limit counts presents: the
         // distortion field had one of its own before 2026-12-22.)
-        state.kept.push(Box::new((f.keep, kept_field, hudless)));
+        state.kept.push(Box::new((f.keep, kept_field, hudless, layer)));
         let keep_limit = kept_limit(buffers());
         while state.kept.len() > keep_limit {
             let old = state.kept.remove(0);
@@ -1570,6 +1669,7 @@ pub(crate) fn resizing() {
         slot.refused = false;
     }
     interface::let_go(true);
+    panel::let_go(true);
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = state.as_mut().filter(|s| s.on) {
@@ -1641,7 +1741,7 @@ pub(crate) fn status() -> Option<String> {
     if let Some(why) = WHY_NOT.get() {
         return Some(format!("Streamline: {why}."));
     }
-    if !live() {
+    if !live() && !(ready() && chain_when_asked()) {
         return Some("Streamline: not in (see the log).".to_owned());
     }
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1684,6 +1784,23 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_swap_chain_is_streamlines_only_while_frame_generation_is_on() {
+        for value in [None, Some(""), Some("asked"), Some("0")] {
+            assert!(chain_when_asked_by(value), "{value:?}");
+        }
+        for value in ["always", " Always ", "1"] {
+            assert!(!chain_when_asked_by(Some(value)), "{value}");
+        }
+        // Which one is made: a plain one only with frame generation off, and never with `always`.
+        assert!(!chain_wanted(true, 0) && chain_wanted(true, 1));
+        assert!(chain_wanted(false, 0) && chain_wanted(false, 3));
+        // Turned on: at the next present. Turned off: once it stays off. Nothing else changes it.
+        assert!(changes(false, 0) && changes(true, PRESENTS_OFF));
+        assert!(!changes(true, 0) && !changes(true, 1) && !changes(true, PRESENTS_OFF - 1));
+        assert!(!changes(false, 1) && !changes(false, u32::MAX));
+    }
 
     #[test]
     fn a_barred_picture_is_its_part_of_the_back_buffer() {

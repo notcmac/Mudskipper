@@ -56,6 +56,20 @@ pub fn set_background_logical(logical: usize) {
     BACKGROUND_LOGICAL.store(logical, std::sync::atomic::Ordering::Relaxed);
 }
 
+// 2026-12-26. The processors the title's threads are bound to, for `crate::aside`.
+static FRAME_MASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets the processors the title's threads are bound to (0: to none). Called
+/// once by thread placement, before the title runs.
+pub fn set_frame_mask(mask: u64) {
+    FRAME_MASK.store(mask, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`set_frame_mask`]'s processors.
+pub(crate) fn frame_mask() -> u64 {
+    FRAME_MASK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`set_background_logical`]'s count.
 pub fn background_logical() -> usize {
     BACKGROUND_LOGICAL.load(std::sync::atomic::Ordering::Relaxed)

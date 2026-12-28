@@ -881,6 +881,29 @@ fn unpack(zip: &mut (impl Read + Seek), to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The most files a mod's ZIP may hold.
+const MAX_ZIP_FILES: usize = 4_000;
+
+/// Every file of the ZIP at `path` with its bytes, for the Mods page
+/// (2026-12-24, `super::window::library`): each read whole and compared with
+/// the archive's own checksum, so that a damaged or locked ZIP is told before
+/// anything is written. The names are the archive's, `/` between their parts:
+/// whether they are safe to write is the caller's to ask.
+pub(super) fn read_zip(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut zip = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut left = MAX_UNPACKED;
+    let mut files = Vec::new();
+    for entry in zip_entries(&mut zip)?.iter().filter(|e| !e.name.ends_with('/')) {
+        ensure!(!entry.locked, "{} is locked with a password", entry.name);
+        ensure!(files.len() < MAX_ZIP_FILES, "the archive holds more files than are allowed");
+        left = left.checked_sub(entry.size).context("the archive unpacks to more than is allowed")?;
+        let bytes = if entry.size == 0 { Vec::new() } else { zip_read(&mut zip, entry, MAX_UNPACKED)? };
+        ensure!(bytes.len() as u64 == entry.size && crate::ziplogs::crc32(&bytes) == entry.crc, "{} is damaged in the archive", entry.name);
+        files.push((entry.name.clone(), bytes));
+    }
+    Ok(files)
+}
+
 /// Writes `bytes` to `to` through a file beside it, moved into place.
 fn keep(to: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = to.parent() {
@@ -902,6 +925,10 @@ fn keep(to: &Path, bytes: &[u8]) -> Result<()> {
 struct Entry {
     name: String,
     method: u16,
+    /// It needs a password ([`read_zip`]).
+    locked: bool,
+    /// The checksum of its bytes as unpacked ([`read_zip`]).
+    crc: u32,
     compressed: u64,
     size: u64,
     offset: u64,
@@ -937,7 +964,8 @@ fn zip_entries(file: &mut (impl Read + Seek)) -> Result<Vec<Entry>> {
         ensure!(z[..4] == [0x50, 0x4b, 0x06, 0x06], "a bad ZIP64 record");
         (count, size, offset) = (u64_at(&z, 32)?, u64_at(&z, 40)?, u64_at(&z, 48)?);
     }
-    ensure!(size <= 64 << 20 && offset + size <= len, "a bad zip directory");
+    // (Added with care since 2026-12-24: a ZIP the player picks may say anything.)
+    ensure!(size <= 64 << 20 && offset.checked_add(size).is_some_and(|end| end <= len), "a bad zip directory");
     file.seek(SeekFrom::Start(offset))?;
     let mut dir = vec![0u8; size as usize];
     file.read_exact(&mut dir)?;
@@ -945,7 +973,7 @@ fn zip_entries(file: &mut (impl Read + Seek)) -> Result<Vec<Entry>> {
     let mut at = 0usize;
     for _ in 0..count {
         ensure!(dir.get(at..at + 4) == Some(&[0x50, 0x4b, 0x01, 0x02][..]), "a bad zip entry");
-        let method = u16_at(&dir, at + 10)?;
+        let (locked, method, crc) = (u16_at(&dir, at + 8)? & 1 != 0, u16_at(&dir, at + 10)?, u32_at(&dir, at + 16)?);
         let (mut compressed, mut size) = (u64::from(u32_at(&dir, at + 20)?), u64::from(u32_at(&dir, at + 24)?));
         let (name_len, extra_len, note_len) = (usize::from(u16_at(&dir, at + 28)?), usize::from(u16_at(&dir, at + 30)?), usize::from(u16_at(&dir, at + 32)?));
         let mut offset = u64::from(u32_at(&dir, at + 42)?);
@@ -966,7 +994,7 @@ fn zip_entries(file: &mut (impl Read + Seek)) -> Result<Vec<Entry>> {
             }
             e += 4 + n;
         }
-        entries.push(Entry { name, method, compressed, size, offset });
+        entries.push(Entry { name, method, locked, crc, compressed, size, offset });
         at += 46 + name_len + extra_len + note_len;
     }
     Ok(entries)
@@ -1318,6 +1346,30 @@ mod tests {
             assert!(unpack(&mut std::io::Cursor::new(stored_zip(&[(bad, b"no")])), &dir).is_err(), "{bad}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (2026-12-24, the Mods page's ZIP mods.) A ZIP is read whole, and one
+    /// that is damaged or locked is refused.
+    #[test]
+    fn a_picked_zip_is_read_whole_or_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.zip");
+        let files = vec![("a/one.ini".to_owned(), b"one".to_vec()), ("a/none.txt".to_owned(), Vec::new()), ("two.dat".to_owned(), b"two ".repeat(400))];
+        crate::ziplogs::write_zip(&path, files.clone()).unwrap();
+        assert_eq!(read_zip(&path).unwrap(), files);
+        let whole = std::fs::read(&path).unwrap();
+        // The first file's first byte: stored, so only its checksum tells.
+        let mut bad = whole.clone();
+        bad[30 + "a/one.ini".len()] ^= 1;
+        std::fs::write(&path, &bad).unwrap();
+        assert!(read_zip(&path).unwrap_err().to_string().contains("damaged"));
+        let mut locked = whole;
+        let at = locked.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+        locked[at + 8] |= 1;
+        std::fs::write(&path, &locked).unwrap();
+        assert!(read_zip(&path).unwrap_err().to_string().contains("password"));
+        std::fs::write(&path, b"no archive").unwrap();
+        assert!(read_zip(&path).is_err());
     }
 
     #[test]

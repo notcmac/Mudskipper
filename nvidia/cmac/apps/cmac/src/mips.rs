@@ -71,6 +71,8 @@ use cmac_game::hooks::Function;
 use cmac_gpu::amd_speed::mips::ramp;
 use cmac_hle::mips::{self as layer, Kind, Range};
 
+mod count;
+
 /// The table of the build and where the image is.
 struct At {
     m: &'static cmac_game::mips::Mips,
@@ -192,9 +194,10 @@ impl At {
         f(a, b, c, d)
     }
 
-    fn pool_release(&self, bytes: u64) {
+    /// `bytes` given back to the pool's count, less what is owed to it ([`count`]).
+    fn pool_release(&self, bytes: i64) {
         // SAFETY: `xmem_stream_pool_release(bytes)`.
-        unsafe { self.call1(self.m.calls.pool_release, bytes) };
+        unsafe { self.call1(self.m.calls.pool_release, count::told(bytes)) };
     }
     fn round_size(&self, bytes: u32) -> u32 {
         // SAFETY: `xmem_mip_round_alloc_size(bytes) -> bytes`.
@@ -646,7 +649,7 @@ extern "system" fn residency_update(job: u64) -> u64 {
         let out = get::<i32>(job + 0x7C);
         if out < 0 {
             // 0x140122DBB
-            t.pool_release(out.wrapping_mul(-65536) as i64 as u64);
+            t.pool_release(i64::from(out.unsigned_abs()) << 16);
         }
         let mut i = get::<u32>(job + 0x68);
         let write_at = get::<u32>(job + 0x6C);
@@ -718,7 +721,7 @@ extern "system" fn residency_update(job: u64) -> u64 {
         }
         // 0x14012308B
         let pages_in = get::<i32>(job + 0x78);
-        t.pool_release((i64::from(pages_in.wrapping_shl(16))).wrapping_sub(i64::from(counter)) as u64);
+        t.pool_release(count::left_of(pages_in, counter));
         put::<u64>(job + 0x58, u64::MAX);
         let pending = t.g(t.m.globals.jobs_pending);
         put::<usize>(pending, get::<usize>(get::<usize>(pending)));
@@ -962,7 +965,7 @@ extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
         // (Tidied for the code checker, 2026-12-07: same behaviour.)
         if let Some(bytes) = release_whole(entry.memory(), size).or((!small(size)).then_some(size))
             && bytes != 0 {
-                t.pool_release(u64::from(bytes));
+                t.pool_release(i64::from(bytes));
             }
     } else if n >= w {
         // 0x140121CD4: the old in-place memory (in place -> whole).
@@ -978,7 +981,7 @@ extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
         // 0x140121E56, 0x140121E62: the unmap and the address space's free.
         release_in_place(entry.memory());
         // 0x140121E73
-        t.pool_release(u64::from(bytes));
+        t.pool_release(i64::from(bytes));
     }
     0
 }
@@ -1132,7 +1135,7 @@ extern "system" fn slot_free_memory(texinfo: u64, at_texture: u64) -> u64 {
             if let Some(bytes) = given
                 && bytes != 0 {
                     // 0x14516B69D
-                    t.pool_release(u64::from(bytes));
+                    t.pool_release(i64::from(bytes));
                 }
         }
     }
@@ -2759,6 +2762,11 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
             Err(e) => panic!("{name} at title+{:#x} not replaced after its entry was compared: {e}; mip streaming \
                               would be half replaced", f.rva),
         }
+    }
+    // SAFETY: as above. (A mistake of the title's own, and no handle depends on it: without the change it is as it was.)
+    match unsafe { count::first_entry(base) } {
+        Ok(()) => tracing::debug!("hook: the first entry of a class has none before it (mips)"),
+        Err(why) => tracing::warn!("textures: {why}"),
     }
     Ok(())
 }

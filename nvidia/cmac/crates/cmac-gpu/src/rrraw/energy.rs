@@ -6,7 +6,14 @@
 //!
 //! Ported from larp-more-better v0.8.1 (commit 82a3657, `crates/larp-gpu/src/rrraw/energy.rs`,
 //! GPL-3.0-or-later) on 2026-12-22. Beer RR by Beer, as credited by larp-more-better. The
-//! HLSL is theirs to the letter: change what is around it, never a weight or a threshold.
+//! HLSL is theirs but for one line: change what is around it, never a weight or a threshold.
+//!
+//! The one line, ours (2026-12-26): how strong a sample is when a lone one is weighed against its
+//! neighbours. Theirs is the eye's measure, in which pure blue counts for a fourteenth of what it
+//! is: a ray that met a small blue lamp was not held down as one that met a white lamp is, and a
+//! wet road under a blue lamp was full of blue dots (a player's picture). Half of the strongest
+//! channel counts at least now (`strength`). Nothing changes for greys and warm lamps, nor where a
+//! colour is even. `CMAC_RR_RAW_COLOUR=0`: the eye's measure alone.
 //!
 //! Ours: every pass is made while the title prepares ([`prepare`], [`prepare_counts`],
 //! `super::layers::prepare`). Recording never makes one ([`made_pass`]), and [`seal`] ends the
@@ -79,6 +86,19 @@ float tint_scale(uint flags) {
 }
 "#;
 
+/// Leaves [`SOURCE`]'s `strength` to the eye's measure alone.
+const LUMA_ONLY: &str = "#define RR_LUMA_ONLY 1\n";
+
+/// What goes before [`SOURCE`] for `CMAC_RR_RAW_COLOUR` as given: on unless it says no.
+fn measure_for(asked: Option<&str>) -> &'static str {
+    if asked.and_then(super::state::parse_switch) == Some(false) { LUMA_ONLY } else { "" }
+}
+
+/// `CMAC_RR_RAW_COLOUR`, read as the passes are made.
+fn measure() -> &'static str {
+    measure_for(std::env::var("CMAC_RR_RAW_COLOUR").ok().as_deref())
+}
+
 /// A pass made once in a run, or why it was not.
 pub(super) type PassSlot = OnceLock<Result<ComputePass, &'static str>>;
 
@@ -91,7 +111,7 @@ static BLENDED_COUNTS: PassSlot = OnceLock::new();
 
 /// Makes the pass that also counts the ray words, for the runs that ask for the counts.
 pub(crate) fn prepare_counts() -> Result<(), &'static str> {
-    let helpers = format!("#define RR_COUNT_WORDS 1\n{PACKING}");
+    let helpers = format!("#define RR_COUNT_WORDS 1\n{}{PACKING}", measure());
     cached_pass(&COUNTING, COUNTS_ROOT, &helpers, SOURCE).map(|_| ())
 }
 
@@ -101,10 +121,10 @@ pub(crate) fn prepare_counts() -> Result<(), &'static str> {
 #[allow(dead_code)]
 pub(crate) fn prepare_blended(count_words: bool) -> Result<(), &'static str> {
     if count_words {
-        let helpers = format!("#define RR_BLEND_UNIT 1\n#define RR_COUNT_WORDS 1\n{PACKING}");
+        let helpers = format!("#define RR_BLEND_UNIT 1\n#define RR_COUNT_WORDS 1\n{}{PACKING}", measure());
         cached_pass(&BLENDED_COUNTS, COUNTS_ROOT, &helpers, SOURCE).map(|_| ())
     } else {
-        let helpers = format!("#define RR_BLEND_UNIT 1\n{PACKING}");
+        let helpers = format!("#define RR_BLEND_UNIT 1\n{}{PACKING}", measure());
         cached_pass(&BLENDED, ROOT, &helpers, SOURCE).map(|_| ())
     }
 }
@@ -112,7 +132,7 @@ pub(crate) fn prepare_blended(count_words: bool) -> Result<(), &'static str> {
 /// Makes the pass: its HLSL compiled, its root signature and its pipeline created. To be called
 /// while the title prepares ([seal]).
 pub(crate) fn prepare() -> Result<(), &'static str> {
-    cached_pass(&PASS, ROOT, PACKING, SOURCE).map(|_| ())
+    cached_pass(&PASS, ROOT, &format!("{}{PACKING}", measure()), SOURCE).map(|_| ())
 }
 
 fn params<'a, const N: usize>(
@@ -1115,6 +1135,14 @@ groupshared uint counts_by_row[16];
 
 static const float3 LUMA = float3(0.2125, 0.7154, 0.0721);
 
+float strength(float3 c) {
+    float y = dot(c, LUMA);
+#ifndef RR_LUMA_ONLY
+    y = max(y, 0.5 * max(c.r, max(c.g, c.b)));
+#endif
+    return y;
+}
+
 groupshared float2 tile_yr[1024];
 groupshared uint tile_n[1024];
 groupshared float w2_tile[576];
@@ -1227,7 +1255,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
                             InterlockedOr(tile_has_traced, 1u);
                         }
                         uint3 b = uint3(saturate(mat.rgb) * 255.0 + 0.5);
-                        yr = float2(dot(c, LUMA), mat.a);
+                        yr = float2(strength(c), mat.a);
                         npack = pack_n10(decode_normal(b.r | (b.g << 8) | (b.b << 16)));
                     }
                 }
@@ -1783,12 +1811,18 @@ pub(super) mod tests {
 
     impl EnergyTextures {
         fn make(f: &mut Fixture, exponents: &[u32], rays: &[u32], roughness: &[f32]) -> Self {
-            let extent = [exponents.len() as u32, 1];
+            let words: Vec<u32> = exponents.iter().copied().map(r11g11b10_power).collect();
+            Self::of_words(f, &words, rays, roughness)
+        }
+
+        /// The samples given as the texture holds them.
+        fn of_words(f: &mut Fixture, words: &[u32], rays: &[u32], roughness: &[f32]) -> Self {
+            let extent = [words.len() as u32, 1];
             let samples = f.texture(
                 extent,
                 DXGI_FORMAT_R11G11B10_FLOAT,
                 4,
-                &bytes_u32(exponents.iter().copied().map(r11g11b10_power)),
+                &bytes_u32(words.iter().copied()),
                 READ,
                 false,
             );
@@ -1824,7 +1858,7 @@ pub(super) mod tests {
                     extent,
                     DXGI_FORMAT_R32_UINT,
                     4,
-                    &bytes_u32(std::iter::repeat_n(SENTINEL, exponents.len())),
+                    &bytes_u32(std::iter::repeat_n(SENTINEL, words.len())),
                     UAV,
                     true,
                 )
@@ -1986,6 +2020,53 @@ pub(super) mod tests {
         assert!((mean(&oracle) - mean(&two_stage(&original, frame[0], 0.0, 3))).abs() > 0.01);
     }
 
+    /// A lone dot of pure blue is held down as one of another colour is; an even blue surface and
+    /// everything grey come out as before (2026-12-26, a player's picture of a wet road full of blue
+    /// dots). By the eye's measure alone the dot came through four times as bright.
+    #[test]
+    fn rrraw_energy_holds_a_lone_blue_dot_down_and_leaves_greys_alone() {
+        let mut f = Fixture::new();
+        let ours = f.pass(ROOT, PACKING, SOURCE);
+        let before = f.pass(ROOT, &format!("{LUMA_ONLY}{PACKING}"), SOURCE);
+        let blue = |exponent: u32| (exponent + 15) << 27;
+        let blue_of = |word: u32| ((word >> 18) & 0x1ff) as f32 * 2.0f32.powi((word >> 27) as i32 - 24);
+        let (rays, roughness) = ([0x80000000; 9], [0.5; 9]);
+        let surfaces = [
+            [0, 0, 0, 0, 6, 0, 0, 0, 0].map(blue),
+            [3; 9].map(blue),
+            [0, 0, 3, 0, 1, 2, 0, 3, 0].map(r11g11b10_power),
+        ];
+        let mut results = Vec::new();
+        for words in surfaces {
+            let fixture = EnergyTextures::of_words(&mut f, &words, &rays, &roughness);
+            let mut each = Vec::new();
+            for pass in [&ours, &before] {
+                fixture.dispatch(&mut f, pass, [0.7, 0.2, 2.0], 0.0);
+                each.push(fixture.read(&f));
+            }
+            // (The list holds no reference: the textures live until it has run.)
+            results.push((fixture, each));
+        }
+        f.run();
+        let words = |surface: usize, pass: usize| results[surface].1[pass][0].u32_words();
+        let (held, through) = (blue_of(words(0, 0)[4]), blue_of(words(0, 1)[4]));
+        assert!(held > 0.0 && held < through / 2.0, "the lone dot: {held}, by the eye's measure {through}");
+        for pass in [0, 1] {
+            let even: Vec<f32> = words(1, pass).into_iter().map(blue_of).collect();
+            assert!(even.iter().all(|b| (b - 8.0).abs() <= 8.0 / 256.0), "an even blue surface: {even:?}");
+        }
+        assert_eq!(words(2, 0), words(2, 1), "greys are weighed as before, to the bit");
+    }
+
+    #[test]
+    fn rrraw_energy_the_switch_says_which_measure() {
+        for on in [None, Some("1"), Some("on"), Some("what")] {
+            assert_eq!(measure_for(on), "", "{on:?}");
+        }
+        assert_eq!(measure_for(Some("0")), LUMA_ONLY);
+        assert!(SOURCE.contains("#ifndef RR_LUMA_ONLY"));
+    }
+
     #[test]
     fn rrraw_energy_blends_toward_unit_factor() {
         let mut f = Fixture::new();
@@ -2089,6 +2170,7 @@ pub(super) mod tests {
     fn rrraw_energy_compiles_in_every_form_without_a_card() {
         for (root, defines) in [
             (ROOT, ""),
+            (ROOT, LUMA_ONLY),
             (COUNTS_ROOT, "#define RR_COUNT_WORDS 1\n"),
             (ROOT, "#define RR_BLEND_UNIT 1\n"),
             (

@@ -86,6 +86,9 @@ use runtimes::Runtime;
 use shader_sources::source_files;
 
 fn main() {
+    // (`cmac_counting`: the build that counts which code runs hot, `cmac-gpu`'s `counting.rs`,
+    // 2026-12-26. Said here: the workspace's own file is part of every kept translation's key.)
+    println!("cargo:rustc-check-cfg=cfg(cmac_counting)");
     // 2026-12-17. The launcher and Play must inherit the desktop token.
     // Only the explicit Ready Check helper requests elevation.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

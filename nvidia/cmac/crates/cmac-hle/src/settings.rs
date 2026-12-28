@@ -679,6 +679,8 @@ fn display_choice(target: Target, text: &str) -> String {
         return cmac_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
+        // (Named as every other default of the title's in the menu: 2026-12-26.)
+        "the title's own" => Some("look.value.game_choice"),
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "uncapped" => Some("menu.choice.uncapped"),
@@ -1320,11 +1322,74 @@ fn alt_enter_switched(borderless: bool) {
     }
 }
 
+/// The options [`lend`] lent last, by their place in [`State::opts`], each with what this run had.
+static LENT: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
+
+/// Lends the title, or the layer, `options` (`key=a choice's text`) for a turn (`CMAC_TURNS`,
+/// `cmac_gpu::options_lent_by`), and gives those of the turn before back. Neither the file nor
+/// what the menu shows as chosen changes. After Yotikz (Kosko4578/yotikz, GPL-3.0-or-later,
+/// `2759c07`), `crates/yotikz-hle/src/settings.rs` `turn`; 2026-12-26.
+fn lend(options: &[String]) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let next: Vec<(usize, Pick)> = options
+        .iter()
+        .filter_map(|word| {
+            let found = lent_choice(&s.opts, s.live, word);
+            if found.is_none() {
+                tracing::warn!(word, "turns: not an option that takes effect at once with one of its choices; left out");
+            }
+            found
+        })
+        .collect();
+    let mut lent = LENT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut own = Vec::new();
+    for (i, pick) in lent_changes(&mut lent, &next, |i| s.opts[i].running) {
+        let o = &mut s.opts[i];
+        if o.def.target.in_block() {
+            o.queued = Some(pick);
+            QUEUED.store(true, Ordering::Release);
+        } else {
+            o.running = pick;
+            own.push((o.def.target, o.written()));
+        }
+    }
+    drop((lent, guard));
+    for (target, value) in own {
+        ours(target, value);
+    }
+}
+
+/// The option and choice of a word `key=text`, for one that takes effect at once and that no
+/// variable fixes.
+fn lent_choice(opts: &[Opt], live: bool, word: &str) -> Option<(usize, Pick)> {
+    let (key, text) = word.split_once('=')?;
+    let i = opts.iter().position(|o| o.def.key == key.trim())?;
+    let o = &opts[i];
+    if o.env.is_some() || !matches!(o.when(live), When::Now) {
+        return None;
+    }
+    let choice = o.def.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text.trim()))?;
+    Some((i, Some(choice)))
+}
+
+/// What to give for the turn's options `next`: those `lent` before that are not in it go back to
+/// what the run had, then its own. `lent` is `next`'s afterwards.
+fn lent_changes(lent: &mut Vec<(usize, Pick)>, next: &[(usize, Pick)], running: impl Fn(usize) -> Pick) -> Vec<(usize, Pick)> {
+    let before = std::mem::take(lent);
+    lent.extend(next.iter().map(|&(i, _)| {
+        (i, before.iter().find(|(j, _)| *j == i).map_or_else(|| running(i), |&(_, had)| had))
+    }));
+    let back = before.into_iter().filter(|(i, _)| !next.iter().any(|(j, _)| i == j));
+    back.chain(next.iter().copied()).collect()
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
     APPLIED.store(true, Ordering::Relaxed);
     LIVE.store(live, Ordering::Relaxed);
+    cmac_gpu::options_lent_by(lend);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -2404,6 +2469,8 @@ mod tests {
         legacy_ui_size, lod_hold, lod_say, menu, parse, put, state, test_globals,
         // (Upstream #3401's tests, 2026-12-11.)
         env_with,
+        // (What a turn lends, 2026-12-26.)
+        lent_changes, lent_choice,
     };
 
     // 2026-12-18: these choices are live and owned by the layer.
@@ -2630,6 +2697,34 @@ mod tests {
             QUEUED.store(self.2, Ordering::Relaxed);
             state().take();
         }
+    }
+
+    /// A word of a turn is an option that takes effect at once with one of its choices' texts.
+    #[test]
+    fn a_turn_lends_only_what_takes_effect_at_once() {
+        let opts = [lod_opt(None)];
+        let half = lod_choice("0.5");
+        assert_eq!(lent_choice(&opts, true, "object_detail_distance=0.5"), Some((0, Some(half))));
+        assert_eq!(lent_choice(&opts, true, " object_detail_distance = 0.5 "), Some((0, Some(half))));
+        for word in ["object_detail_distance", "object_detail_distance=much", "no_such_option=1"] {
+            assert_eq!(lent_choice(&opts, true, word), None, "{word}");
+        }
+        assert_eq!(lent_choice(&opts, false, "object_detail_distance=0.5"), None, "at the next start only");
+        let fixed = [Opt { env: Some(("1".into(), 1.0)), ..lod_opt(None) }];
+        assert_eq!(lent_choice(&fixed, true, "object_detail_distance=0.5"), None, "a variable fixes it");
+    }
+
+    /// What a turn lent goes back to what the run had, also over turns in a row that lend the same.
+    #[test]
+    fn what_a_turn_lent_goes_back() {
+        let had = |i: usize| Some(i + 100);
+        let mut lent = Vec::new();
+        assert_eq!(lent_changes(&mut lent, &[(1, Some(5)), (2, None)], had), [(1, Some(5)), (2, None)]);
+        // Option 1 is lent again, now running at the 5 lent; its own stays known.
+        assert_eq!(lent_changes(&mut lent, &[(1, Some(6))], |_| Some(5)), [(2, Some(102)), (1, Some(6))]);
+        assert_eq!(lent, [(1, Some(101))]);
+        assert_eq!(lent_changes(&mut lent, &[], |_| Some(6)), [(1, Some(101))]);
+        assert!(lent.is_empty() && lent_changes(&mut lent, &[], |_| None).is_empty());
     }
 
     /// #2309 renamed `lod_scale` to `object_detail_distance`: the hold

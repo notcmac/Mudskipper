@@ -56,7 +56,8 @@ pub(super) fn init(window: HWND, c: &Choices) {
 }
 
 pub(super) fn welcome(window: HWND) {
-    if ask::modal() || BUSY.load(Ordering::Acquire) {
+    // (And not into the opening film, 2026-12-26: the timer asks again.)
+    if ask::modal() || BUSY.load(Ordering::Acquire) || OPENING.load(Ordering::Relaxed) != OPEN_IN {
         return;
     }
     // SAFETY: timer installed in init.

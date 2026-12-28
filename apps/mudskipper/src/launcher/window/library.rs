@@ -5,28 +5,40 @@
 //! onto our engines' own mod loading and save folders. Painted from a
 //! snapshot; a folder is only listed and read, never run or probed.
 //!
-//! Mods: the native loader's switch, each folder in load order with its
-//! files (each on or off by renaming to `name.disabled`, as vodka parks
-//! them), the optional extra folder, and VISE (its switch, plugins and
-//! scripts, each parked in a `.disabled` folder as vodka does). Each file
-//! gets a health line where something real is wrong: a name loaded from an
-//! earlier folder, a file there both on and off, a file that is not a 64-bit
-//! Windows DLL, an empty file, a runtime's own file, a changed stock VISE file.
+//! Mods, plainer since 2026-12-25 (the owner: (words left out)): VISE on or off
+//! at the top, then the player's own mods with one way in (a folder, a ZIP or
+//! a single file, [`zipped`]) and a switch each, then the add-on data. What is
+//! left stands folded under Advanced: the mods folders, the extra folder,
+//! VISE's plugins, scripts and update, the log. Native mods are always on. A
+//! switched-off file is renamed to `name.disabled`, as vodka parks them, or
+//! moved to a `.disabled` folder (VISE's). Each file gets a health word where
+//! something real is wrong: a name loaded from an earlier folder, a file there
+//! both on and off, a file that is not a 64-bit Windows DLL, an empty file, a
+//! runtime's own file, a changed stock VISE file.
+//! Since 2026-12-24 a mod is also installed from a ZIP file, shown first, and
+//! switched or removed as a whole ([`zipped`]), and an older VISE is updated to
+//! the version this program carries, with a way back ([`vise_swap`]); both
+//! after the Jinx launcher (`9cd1ceb`, see CREDITS.md), in our own code.
+//! `MUD_MOD_INSTALLER=0` turns the two off.
 //!
-//! Saves: the current saves (story slots, newest save, back up), other
-//! installs' saves to import, and the backups to restore. Ours are imported
-//! and restored when Play is next pressed (`launcher::start`), after a backup,
-//! so a running game never has its saves changed under it.
-use super::super::{amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
+//! Saves: the current saves (story slots, newest save, back up, start fresh)
+//! and one way to import others; the backups and the Photo Mode pictures are
+//! folded until pressed, and no path is shown (2026-12-25, the owner: (words left out)
+//!). Ours are imported and restored when Play is next
+//! pressed (`launcher::start`), after a backup, so a running game never has
+//! its saves changed under it.
+use super::super::{addons, amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
 use super::*;
-use kit::{Button, Icon, LINE, Row, SWITCH_H, SWITCH_W, Tone};
+use kit::{Button, Icon, Row, SWITCH_H, SWITCH_W, Tone};
 use std::cell::RefCell;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::result::Result::Ok;
 use std::time::SystemTime;
-use windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK;
+
+mod vise_swap;
+mod zipped;
 
 include!("../../vise_pins.rs");
 
@@ -34,17 +46,30 @@ include!("../../vise_pins.rs");
 pub(super) enum Action {
     Refresh,
     Logs,
-    Native,
+    /// A folded part opened or closed (2026-12-25, [`FOLDS`]).
+    Fold(Fold),
     /// A mod: its folder and its place there.
     Toggle(usize, usize),
     OpenMods(usize),
     Browse,
     Clear,
+    /// A mod of the player's own brought in (2026-12-24 from a ZIP file, since
+    /// 2026-12-25 from a folder or a single file too), and one that is switched
+    /// or removed as a whole.
+    ModFolder,
+    ModFile,
+    ZipToggle(usize),
+    ZipRemove(usize),
     Vise,
+    /// VISE's own files changed for this program's, and back (2026-12-24).
+    ViseUpdate,
+    ViseBack,
     Plugin(usize),
     Script(usize),
     OpenPlugins,
     OpenScripts,
+    /// The add-on data packs' folder.
+    OpenAddons,
     OpenSaves,
     /// The Photo Mode pictures' folder (2026-12-22).
     OpenPhotos,
@@ -55,6 +80,33 @@ pub(super) enum Action {
     Import(usize),
     Restore(usize),
     OpenBackup(usize),
+}
+
+/// The parts that stand folded until they are pressed (2026-12-25, the owner:
+/// (words left out)).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Fold {
+    /// The saves found on this PC, under "Import a save".
+    Import,
+    Backups,
+    Photos,
+    /// The Mods page's folders and VISE's parts.
+    Advanced,
+}
+
+thread_local! {
+    /// The open ones, for as long as the launcher runs.
+    static FOLDS: std::cell::Cell<[bool; 4]> = const { std::cell::Cell::new([false; 4]) };
+}
+
+fn unfolded(f: Fold) -> bool {
+    FOLDS.get()[f as usize]
+}
+
+fn fold(f: Fold, open: bool) {
+    let mut all = FOLDS.get();
+    all[f as usize] = open;
+    FOLDS.set(all);
 }
 
 /// What is wrong with a mod, where something is.
@@ -121,6 +173,8 @@ struct Vise {
     carried: bool,
     on: bool,
     changed: bool,
+    /// The files an update replaced are kept ([`vise_swap`]).
+    back: bool,
     plugins_dir: PathBuf,
     scripts_dir: PathBuf,
     plugins: Vec<(String, PathBuf, bool)>,
@@ -141,7 +195,6 @@ struct Place {
 
 #[derive(Default)]
 struct Library {
-    data: PathBuf,
     slots: usize,
     newest: Option<SystemTime>,
     sources: Vec<Place>,
@@ -155,6 +208,11 @@ struct Library {
     /// The switch that turned the loader off, where one did.
     forced: Option<&'static str>,
     extra: Option<PathBuf>,
+    /// The folder imported mods go to ([`own_mods`]).
+    own: Option<PathBuf>,
+    /// ZIP mods and VISE's update are offered ([`installer_on`]).
+    installer: bool,
+    zipped: Vec<zipped::Zipped>,
     vise: Vise,
     warnings: Vec<String>,
 }
@@ -184,10 +242,22 @@ fn folders(config: &Path) -> Vec<PathBuf> {
         }
         list.push(bin.join("mods"));
     }
-    if let Some(local) = config.parent() {
-        list.push(local.join("cmac").join("mods"));
-    }
+    list.extend(own_mods(config));
     list
+}
+
+/// The player's own mods folder, where a ZIP's mod goes too (2026-12-24): no
+/// new version of the engine replaces it.
+fn own_mods(config: &Path) -> Option<PathBuf> {
+    config.parent().map(|local| local.join("cmac").join("mods"))
+}
+
+/// Whether mods are installed from a ZIP and VISE is updated here (2026-12-24):
+/// on unless `MUD_MOD_INSTALLER` is `0`, `off`, `false` or `no` in the
+/// launcher's settings or the environment. What is installed stays either way.
+fn installer_on(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    let value = settings.get("MUD_MOD_INSTALLER").cloned().or_else(|| std::env::var("MUD_MOD_INSTALLER").ok());
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 const PARKED: [&str; 2] = [".disabled", ".off"];
@@ -223,12 +293,14 @@ fn pe64(path: &Path) -> Option<bool> {
     use std::io::Read as _;
     let mut head = vec![0u8; 4096];
     let n = fs::File::open(path).ok()?.read(&mut head).ok()?;
-    head.truncate(n);
-    if !head.starts_with(b"MZ") || head.len() < 0x40 {
-        return Some(false);
-    }
-    let pe = u32::from_le_bytes(head[0x3c..0x40].try_into().ok()?) as usize;
-    Some(head.get(pe..pe + 6).is_some_and(|h| h[..4] == *b"PE\0\0" && u16::from_le_bytes([h[4], h[5]]) == 0x8664))
+    Some(is64(&head[..n]))
+}
+
+/// [`pe64`] of a file's first bytes.
+fn is64(head: &[u8]) -> bool {
+    let Some(at) = head.get(0x3c..0x40).filter(|_| head.starts_with(b"MZ")) else { return false };
+    let pe = u32::from_le_bytes([at[0], at[1], at[2], at[3]]) as usize;
+    head.get(pe..pe + 6).is_some_and(|h| h[..4] == *b"PE\0\0" && u16::from_le_bytes([h[4], h[5]]) == 0x8664)
 }
 
 /// Every folder's mods, with their health, in load order.
@@ -323,6 +395,7 @@ fn vise_state(dir: Option<PathBuf>, carried: bool) -> Vise {
         carried,
         on: installed && !root.join("disabled").exists(),
         changed,
+        back: vise_swap::previous(&root, &vise_swap::stock()).is_some(),
         plugins: parked_list(&plugins_dir, "asi"),
         scripts: parked_list(&scripts_dir, "luau"),
         luau: plugins_dir.join("vise-luau.asi").is_file(),
@@ -372,16 +445,27 @@ fn place_of(data: &Path) -> (usize, Option<SystemTime>) {
     backup::saves_of(data).iter().map(|(_, d)| story(d)).fold((0, None), |(n, t), (m, u)| (n + m, t.max(u)))
 }
 
+/// What the folders of the ports' data are named for.
+const PORTS: [&str; 9] = ["larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq"];
+
+fn of_a_port(folder: &str) -> bool {
+    let lower = folder.to_ascii_lowercase();
+    PORTS.iter().any(|port| lower.contains(port))
+}
+
 /// Other installs' saves (vodka's `save_candidates`): the other engine's data
 /// folder, then every `data` folder one or two levels under a local folder
-/// named for larp, vodka, cmac or mudskipper. Read only.
+/// named for a port ([`PORTS`]). Read only. The roaming folder too since
+/// 2026-12-26: some ports keep theirs there.
 fn sources(root: &Path, data: &Path, c: &Choices) -> Vec<Place> {
     let mut candidates = vec![(amd_engine_saves(c, root), "Mudskipper".to_owned())];
-    if let Some(local) = root.parent() {
-        for e in fs::read_dir(local).into_iter().flatten().flatten() {
+    let local = root.parent().map(Path::to_path_buf);
+    // (Beside the local one, as Windows has them.)
+    let roaming = local.as_deref().and_then(Path::parent).map(|p| p.join("Roaming"));
+    for base in local.into_iter().chain(roaming) {
+        for e in fs::read_dir(base).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let lower = name.to_ascii_lowercase();
-            if !["larp", "vodka", "cmac", "mudskipper"].iter().any(|k| lower.contains(k)) || !e.path().is_dir() {
+            if !of_a_port(&name) || !e.path().is_dir() {
                 continue;
             }
             candidates.push((e.path().join("data"), name.clone()));
@@ -444,8 +528,16 @@ pub(super) fn refresh(c: &Choices) {
     let (engine, data) = saves_place(&root);
     let (slots, newest) = place_of(&data);
     let switch = "CMAC_NO_MODS";
-    let forced = c.settings(false).get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
-    let native = forced.is_none() && !config.join("native-mods.disabled").is_file();
+    let settings = c.settings(false);
+    let installer = installer_on(&settings);
+    let zipped = own_mods(&config).filter(|_| installer).map(|mods| zipped::list(&config, &mods)).unwrap_or_default();
+    let forced = settings.get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
+    // (Always on since 2026-12-25, the owner: (words left out)
+    //; one turned off by an earlier version is on again.)
+    if !cfg!(test) {
+        let _ = fs::remove_file(config.join("native-mods.disabled"));
+    }
+    let native = forced.is_none();
     let extra = fs::read_to_string(config.join("native-mods.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute());
     let mut dirs: Vec<(PathBuf, bool)> = folders(&config).into_iter().map(|d| (d, false)).collect();
     dirs.extend(extra.iter().map(|d| (d.clone(), true)));
@@ -454,7 +546,7 @@ pub(super) fn refresh(c: &Choices) {
     let mut warnings = vec![];
     for m in folders.iter().flat_map(|f| &f.files) {
         if let Some(key) = m.health.and_then(Health::warning) {
-            warnings.push(mudskipper_core::i18n::format(key, &[&m.path.display()]));
+            warnings.push(mudskipper_core::i18n::format(key, &[&m.name]));
         }
     }
     if vise.changed {
@@ -464,13 +556,15 @@ pub(super) fn refresh(c: &Choices) {
         sources: sources(&root, &data, c),
         backups: backups(&root, engine),
         photos: Some(photos_of(&data)),
-        data,
         slots,
         newest,
         folders,
         native,
         forced,
         extra,
+        own: own_mods(&config),
+        installer,
+        zipped,
         vise,
         warnings,
     });
@@ -526,6 +620,16 @@ enum Ctl<'a> {
     None,
     Switch(bool, bool, Action),
     Buttons(Vec<(Button<'a>, Action)>),
+    /// Buttons, and a switch at the right of them (2026-12-24).
+    Both(Vec<(Button<'a>, Action)>, bool, bool, Action),
+    /// The whole row opens or closes a part ([`Fold`]).
+    Press(Fold),
+}
+
+/// A folded part's own row: its name, a word beside it, and the arrow.
+fn fold_row<'a>(name: &'a str, tag: &'a str, f: Fold) -> (Row<'a>, Ctl<'a>) {
+    let row = Row::new(name).chevron(unfolded(f));
+    (if tag.is_empty() { row } else { row.tag(tag, Tone::Idle) }, Ctl::Press(f))
 }
 
 /// Rows in one card: measured, the card drawn, then the rows and their controls.
@@ -534,10 +638,12 @@ fn group(ui: &mut Ui, x: i32, at: &mut i32, w: i32, rows: Vec<(Row<'_>, Ctl<'_>)
     let rows: Vec<(Row<'_>, Ctl<'_>)> = rows
         .into_iter()
         .map(|(r, c)| {
+            let wide = |b: &[(Button<'_>, Action)]| b.iter().map(|(b, _)| ui.button_w(b) + 8).sum::<i32>();
             let width = match &c {
-                Ctl::None => 0,
+                Ctl::None | Ctl::Press(_) => 0,
                 Ctl::Switch(..) => SWITCH_W + 8,
-                Ctl::Buttons(b) => b.iter().map(|(b, _)| ui.button_w(b) + 8).sum(),
+                Ctl::Buttons(b) => wide(b),
+                Ctl::Both(b, ..) => wide(b) + SWITCH_W + 8,
             };
             (if width > 0 { r.right(width) } else { r }, c)
         })
@@ -550,15 +656,21 @@ fn group(ui: &mut Ui, x: i32, at: &mut i32, w: i32, rows: Vec<(Row<'_>, Ctl<'_>)
     let mut y = *at + 4;
     for (i, (r, c)) in rows.into_iter().enumerate() {
         let r = if i + 1 == n { r.last() } else { r };
+        if let Ctl::Press(f) = c {
+            let row_h = ui.row_h(inner, &r);
+            let over = ui.hit([x, y, w, row_h], hit(Action::Fold(f)));
+            ui.c.round_argb([x + 6, y, w - 12, row_h], 8, kit::with_alpha(0xffffff, 0.05 * over));
+        }
         let p = ui.row(x + 18, y, inner, &r);
-        match c {
-            Ctl::None => {}
-            Ctl::Switch(on, enabled, a) => ui.switch([x + 18 + inner - SWITCH_W, y + (p.h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], on, enabled, hit(a)),
-            Ctl::Buttons(buttons) => {
-                let mut right = x + 18 + inner;
-                for (b, a) in buttons.iter().rev() {
-                    right = ui.button_right(right, y + (p.h - kit::BUTTON_H) / 2, b, hit(*a));
-                }
+        let mut right = x + 18 + inner;
+        if let Ctl::Switch(on, enabled, a) | Ctl::Both(_, on, enabled, a) = c {
+            right -= SWITCH_W;
+            ui.switch([right, y + (p.h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], on, enabled, hit(a));
+            right -= 8;
+        }
+        if let Ctl::Buttons(buttons) | Ctl::Both(buttons, ..) = c {
+            for (b, a) in buttons.iter().rev() {
+                right = ui.button_right(right, y + (p.h - kit::BUTTON_H) / 2, b, hit(*a));
             }
         }
         y += p.h;
@@ -594,31 +706,66 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     ui.button_right(x + w, area[1] + 18, &Button::secondary(t("launcher.mods.refresh")).icon(Icon::Refresh), hit(Action::Refresh));
     let top = ui.scroll_begin(if mods { "hub.mods" } else { "hub.saves" }, [x, y, w + 14, h - 12]);
     let mut at = top;
-    LIB.with_borrow(|l| if mods { draw_mods(ui, x, &mut at, w, l, idle) } else { draw_saves(ui, x, &mut at, w, l, s, idle) });
+    LIB.with_borrow(|l| if mods { draw_mods(ui, x, &mut at, w, l, &s.choices, idle) } else { draw_saves(ui, x, &mut at, w, l, s, idle) });
     ui.scroll_end(at - top);
 }
 
-fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
+fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, c: &Choices, idle: bool) {
     // (Banners since 2026-12-22, `kit::Ui::notice`: text of any length wraps.)
     if !idle {
         *at += ui.notice([x, *at, w], Tone::Busy, "", t("launcher.mods.busy")) + 12;
     }
+    if let Some(switch) = l.forced {
+        *at += ui.notice([x, *at, w], Tone::Warn, "", &tf("launcher.mods.forced", &[&switch])) + 14;
+    }
     if !l.warnings.is_empty() {
         *at += ui.notice([x, *at, w], Tone::Warn, t("launcher.mods.check"), &l.warnings.join("\n")) + 14;
     }
-    let forced = l.forced.map(|s| mudskipper_core::i18n::format("launcher.mods.forced", &[&s]));
-    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
-        Row::new(t("launcher.mods.native")).text(t("launcher.hub.trust")).note(forced.as_deref().unwrap_or("")),
-        Ctl::Switch(l.native, idle && l.forced.is_none(), Action::Native),
-    )];
-    let open = || Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder);
-    let mut any = false;
-    let paths: Vec<String> = l.folders.iter().map(|f| f.path.display().to_string()).collect();
-    let words: Vec<String> = l.folders.iter().map(|f| if f.extra { t("launcher.mods.extra").to_owned() } else { t("launcher.mods.folder").to_owned() }).collect();
+    draw_vise(ui, x, at, w, &l.vise, idle);
+    draw_own(ui, x, at, w, l, idle);
+    // Add-on data packs (2026-12-19): files served over the game's own.
+    super::addon_packs::draw_packs(ui, x, at, w, c, idle);
+    draw_advanced(ui, x, at, w, l, idle);
+}
+
+/// VISE: on or off, and nothing else (2026-12-25, the owner: (words left out)
+///). Its parts are under Advanced.
+fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
+    let state = if v.installed {
+        t("launcher.mods.vise.keys")
+    } else if v.carried {
+        t("launcher.mods.vise.missing")
+    } else {
+        t("launcher.mods.vise.absent")
+    };
+    // (Not there yet: it goes on with the next Play, and shows so.)
+    let on = v.on || (!v.installed && v.carried);
+    let row = Row::new("VISE").dot(if on { Tone::Good } else { Tone::Idle }, false).text(state);
+    group(ui, x, at, w, vec![(row, Ctl::Switch(on, idle && v.installed, Action::Vise))]);
+}
+
+/// The player's own mods: one way in, then each with a switch.
+fn draw_own(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
+    let mut ways = vec![(Button::secondary(t("launcher.mods.import.folder")).icon(Icon::Folder).enabled(idle), Action::ModFolder)];
+    if l.installer {
+        ways.push((Button::secondary(t("launcher.mods.import.file")).icon(Icon::Add).enabled(idle), Action::ModFile));
+    }
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(Row::new(t("launcher.mods.import")).text(t("launcher.mods.import.text")), Ctl::Buttons(ways))];
+    let counts: Vec<String> = l.zipped.iter().map(|m| tf("launcher.mods.zip.files", &[&m.files.len()])).collect();
+    for (i, (m, count)) in l.zipped.iter().zip(&counts).enumerate() {
+        let mut r = Row::new(&m.name).tag(count, Tone::Idle);
+        if m.on && !l.native {
+            r = r.tag(t("launcher.mods.inactive"), Tone::Idle);
+        }
+        let remove = Button::quiet(t("launcher.pop.parts.remove_go")).enabled(idle);
+        rows.push((r, Ctl::Both(vec![(remove, Action::ZipRemove(i))], m.on, idle, Action::ZipToggle(i))));
+    }
+    // Files put into a mods folder by hand (those of a mod above are its own).
     for (fi, f) in l.folders.iter().enumerate() {
-        rows.push((Row::new(&words[fi]).note(&paths[fi]), Ctl::Buttons(vec![(open().enabled(idle), Action::OpenMods(fi))])));
         for (mi, m) in f.files.iter().enumerate() {
-            any = true;
+            if l.own.as_deref() == Some(f.path.as_path()) && l.zipped.iter().any(|z| z.files.iter().any(|rel| rel.eq_ignore_ascii_case(&m.name))) {
+                continue;
+            }
             let mut r = Row::new(&m.name);
             if let Some(hl) = m.health {
                 r = r.tag(hl.word(), if hl == Health::Inactive { Tone::Idle } else { Tone::Warn });
@@ -627,10 +774,27 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
             rows.push((r, Ctl::Switch(m.on, idle && !locked, Action::Toggle(fi, mi))));
         }
     }
-    if !any {
+    if rows.len() == 1 {
         rows.push((Row::new(t("launcher.mods.none")).enabled(false), Ctl::None));
     }
     group(ui, x, at, w, rows);
+}
+
+/// Everything few players need, folded at the page's end (2026-12-25, the
+/// owner: (words left out)
+///): the mods folders, the extra one, VISE's parts, the packs'
+/// folder and the log.
+fn draw_advanced(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
+    group(ui, x, at, w, vec![fold_row(t("launcher.hub.advanced"), "", Fold::Advanced)]);
+    if !unfolded(Fold::Advanced) {
+        return;
+    }
+    let open = || Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder).enabled(idle);
+    let paths: Vec<String> = l.folders.iter().map(|f| f.path.display().to_string()).collect();
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![];
+    for (i, (_, path)) in l.folders.iter().zip(&paths).enumerate().filter(|(_, (f, _))| !f.extra) {
+        rows.push((Row::new(t("launcher.mods.folder")).note(path), Ctl::Buttons(vec![(open(), Action::OpenMods(i))])));
+    }
     // The extra folder: vodka's "Optional. Mods here load first."; ours load it last.
     let mut b = vec![];
     if l.extra.is_some() {
@@ -638,39 +802,34 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
     }
     b.push((Button::secondary(t("launcher.mods.browse")).enabled(idle), Action::Browse));
     let extra_path = l.extra.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-    group(ui, x, at, w, vec![(Row::new(t("launcher.mods.extra")).text(t("launcher.mods.extra_note")).note(&extra_path), Ctl::Buttons(b))]);
-    draw_vise(ui, x, at, w, &l.vise, idle);
-    // Add-on data packs (2026-12-19): files served over the game's own.
-    super::addon_packs::draw_packs(ui, x, at, w, idle);
-    let foot = t("launcher.mods.footer");
-    let bw = ui.button_w(&Button::secondary(t("launcher.logs.button")));
-    ui.c.text(foot, [x + 4, *at, w - bw - 24, kit::BUTTON_H], 13, 400, kit::DIM, LINE);
-    ui.button_right(x + w, *at, &Button::secondary(t("launcher.logs.button")).icon(Icon::Page), hit(Action::Logs));
-    *at += kit::BUTTON_H + 20;
+    rows.push((Row::new(t("launcher.mods.extra")).text(t("launcher.mods.extra_note")).note(&extra_path), Ctl::Buttons(b)));
+    rows.push((Row::new(t("launcher.mods.addons")), Ctl::Buttons(vec![(open(), Action::OpenAddons)])));
+    rows.push((Row::new(t("launcher.mods.footer")), Ctl::Buttons(vec![(Button::secondary(t("launcher.logs.button")).icon(Icon::Page), Action::Logs)])));
+    group(ui, x, at, w, rows);
+    draw_vise_parts(ui, x, at, w, &l.vise, l.installer, idle);
 }
 
-fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
-    let state = if v.changed {
-        t("launcher.mods.warn.vise")
-    } else if v.installed {
-        t("launcher.mods.vise.keys")
-    } else if v.carried {
-        t("launcher.mods.vise.missing")
-    } else {
-        t("launcher.mods.vise.absent")
-    };
-    let path = v.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
-    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
-        Row::new("VISE").dot(if v.changed { Tone::Warn } else if v.on { Tone::Good } else { Tone::Idle }, false).text(state).note(&path),
-        Ctl::Switch(v.on, idle && v.installed, Action::Vise),
-    )];
+/// VISE's version, plugins and scripts (under Advanced since 2026-12-25).
+fn draw_vise_parts(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, installer: bool, idle: bool) {
     if !v.installed {
-        group(ui, x, at, w, rows);
         return;
     }
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![];
+    // Another version than ours can be updated, and an update taken back
+    // (2026-12-24, `vise_swap`).
+    let state = if v.changed { t("launcher.mods.warn.vise") } else { "" };
+    if installer && v.changed && v.carried {
+        let update = Button::secondary(t("launcher.mods.vise.update")).icon(Icon::Refresh).enabled(idle);
+        rows.push((Row::new("VISE").text(state), Ctl::Buttons(vec![(update, Action::ViseUpdate)])));
+    } else if installer && !v.changed && v.back {
+        rows.push((Row::new("VISE"), Ctl::Buttons(vec![(Button::quiet(t("launcher.pop.undo.go")).enabled(idle), Action::ViseBack)])));
+    } else if v.changed {
+        rows.push((Row::new("VISE").text(state), Ctl::None));
+    }
     let inactive = t("launcher.mods.inactive");
-    let plugins_path = v.plugins_dir.to_string_lossy();
-    rows.push((Row::new(t("launcher.mods.plugins")).note(&plugins_path), Ctl::Buttons(vec![(Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder).enabled(idle), Action::OpenPlugins)])));
+    let folder = || Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder).enabled(idle);
+    let plugins = format!("VISE: {}", t("launcher.mods.plugins"));
+    rows.push((Row::new(&plugins), Ctl::Buttons(vec![(folder(), Action::OpenPlugins)])));
     for (i, (name, _, on)) in v.plugins.iter().enumerate() {
         let mut r = Row::new(name);
         if *on && !v.on {
@@ -686,11 +845,8 @@ fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
         notes.push(t("launcher.mods.watch_off"));
     }
     let notes = notes.join(" ");
-    let scripts_path = v.scripts_dir.to_string_lossy();
-    rows.push((
-        Row::new(t("launcher.mods.scripts")).text(&notes).note(&scripts_path),
-        Ctl::Buttons(vec![(Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder).enabled(idle), Action::OpenScripts)]),
-    ));
+    let scripts = format!("VISE: {}", t("launcher.mods.scripts"));
+    rows.push((Row::new(&scripts).text(&notes), Ctl::Buttons(vec![(folder(), Action::OpenScripts)])));
     for (i, (name, _, on)) in v.scripts.iter().enumerate() {
         let mut r = Row::new(name);
         if *on && (!v.on || !v.luau) {
@@ -701,155 +857,109 @@ fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
     group(ui, x, at, w, rows);
 }
 
-/// A section's heading and a line saying what it is for (2026-12-19).
-fn heading(ui: &mut Ui, x: i32, at: &mut i32, w: i32, title: &str, about: &str) {
-    *at += ui.section(x, *at, w, title);
-    let h = ui.c.text_height(about, w - 8, 13, 400);
-    if ui.visible(*at, h) {
-        ui.c.text(about, [x + 4, *at, w - 8, h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
-    }
-    *at += h + 10;
-}
-
-/// The Saves page (2026-12-19, the owner: (words left out)
-/// 
-/// 
-///). Three sections, each with a line saying what it
-/// is: the saves the game loads (or, where there are none, the way to bring
-/// some in, the newest found offered first), saves to import, backups.
+/// The Saves page: the saves in use, one way to import others, and the backups
+/// and Photo Mode pictures folded under them. (Three sections with their
+/// explanations and paths from 2026-12-19 to 2026-12-25; the owner: (words left out)
+///, (words left out), (words left out)
+///.)
 fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State, idle: bool) {
     let c = &s.choices;
     // What the next Play does, before anything else.
     if c.import_save || c.fresh_game {
-        let what = if c.import_save {
-            mudskipper_core::i18n::format("launcher.saves.pending_from", &[&c.import_from])
-        } else {
-            t("launcher.fresh_game.short").to_owned()
-        };
+        let what = t(if c.import_save { "launcher.saves.pending" } else { "launcher.fresh_game.short" });
         group(ui, x, at, w, vec![(
-            Row::new(t("launcher.hub.pending")).dot(Tone::Busy, false).text(&what),
+            Row::new(t("launcher.hub.pending")).dot(Tone::Busy, false).text(what),
             Ctl::Buttons(vec![(Button::secondary(t("launcher.recommend.review.cancel")).enabled(idle), Action::Cancel)]),
         )]);
     }
-    // The newest save found elsewhere, offered where there are none here.
+    // The newest save found elsewhere: named, and offered first where there are none here.
     let newest_source = l.sources.iter().enumerate().filter(|(_, p)| p.newest.is_some()).max_by_key(|(_, p)| p.newest).map(|(i, _)| i);
-    heading(ui, x, at, w, t("launcher.saves.current"), t("launcher.saves.current_note"));
     let slots = slots_text(l.slots);
-    let data = l.data.display().to_string();
+    let newest = tf("launcher.saves.newest", &[&when(l.newest)]);
     let open = (Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenSaves);
     let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![];
-    let newest;
-    let empty_text;
     if l.slots > 0 {
-        newest = mudskipper_core::i18n::format("launcher.saves.newest", &[&date(l.newest)]);
         rows.push((
-            Row::new(t("launcher.saves.in_use")).dot(Tone::Good, false).tag(&slots, Tone::Accent).text(&newest).note(&data),
+            Row::new(t("launcher.saves.in_use")).dot(Tone::Good, false).tag(&slots, Tone::Accent).text(&newest),
             Ctl::Buttons(vec![open, (Button::secondary(t("launcher.hub.copy")).enabled(idle), Action::Backup)]),
         ));
-    } else {
-        empty_text = match newest_source.and_then(|i| l.sources.get(i)) {
-            Some(p) => mudskipper_core::i18n::format("launcher.saves.empty_found", &[&p.label, &date(p.newest)]),
-            None => t("launcher.saves.empty_none").to_owned(),
-        };
-        let bring = match newest_source {
-            Some(i) => (Button::primary(t("launcher.saves.import_newest")).enabled(idle && !c.import_save), Action::Import(i)),
-            None => (Button::primary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), Action::Pick),
-        };
-        rows.push((Row::new(t("launcher.saves.none")).dot(Tone::Warn, false).text(&empty_text).note(&data), Ctl::Buttons(vec![open, bring])));
-    }
-    // A fresh game only where there is something to set aside.
-    if l.slots > 0 {
+        // (A fresh game only where there is something to set aside.)
         rows.push((
-            Row::new(t("launcher.fresh_game.label")).text(t("launcher.fresh_game.short")),
+            Row::new(t("launcher.fresh_game.label")),
             Ctl::Buttons(vec![(Button::quiet(t("launcher.saves.fresh")).enabled(idle && !c.fresh_game), Action::Fresh)]),
         ));
+    } else {
+        rows.push((Row::new(t("launcher.saves.none")).dot(Tone::Idle, false).text(t("launcher.saves.none_text")), Ctl::Buttons(vec![open])));
     }
-    group(ui, x, at, w, rows);
-    // Import from another install, or any folder.
-    heading(ui, x, at, w, t("launcher.saves.import_head"), t("launcher.saves.import_note"));
-    let texts: Vec<(String, String, String)> = l
+    let pending = |p: &Path| c.import_save && Path::new(&c.import_from) == p;
+    // One button: it opens the saves found on this PC and the way to any other
+    // folder; with none found it is the folder question itself.
+    let listed = unfolded(Fold::Import) && !l.sources.is_empty();
+    let button = if l.slots > 0 { Button::secondary(t("launcher.saves.import")) } else { Button::primary(t("launcher.saves.import")) };
+    let way = if l.sources.is_empty() { Action::Pick } else { Action::Fold(Fold::Import) };
+    rows.push((
+        Row::new(t("launcher.saves.import_one")),
+        Ctl::Buttons(vec![(button.icon(if listed { Icon::Up } else { Icon::Add }).enabled(idle), way)]),
+    ));
+    let texts: Vec<(String, String)> = l
         .sources
         .iter()
         .map(|p| {
-            let mut line = mudskipper_core::i18n::format("launcher.saves.newest", &[&date(p.newest)]);
+            let mut line = tf("launcher.saves.newest", &[&when(p.newest)]);
             if p.newest.is_some() && p.newest < l.newest {
                 line = format!("{line} · {}", t("launcher.saves.older"));
             }
-            (slots_text(p.slots), line, p.path.display().to_string())
+            (slots_text(p.slots), line)
         })
         .collect();
-    let pending = |p: &Path| c.import_save && Path::new(&c.import_from) == p;
-    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = l
-        .sources
-        .iter()
-        .zip(&texts)
-        .enumerate()
-        .map(|(i, (p, (slots, line, path)))| {
+    if listed {
+        for (i, (p, (slots, line))) in l.sources.iter().zip(&texts).enumerate() {
             let mut r = Row::new(&p.label).dot(if p.newest.is_some() && p.newest < l.newest { Tone::Warn } else { Tone::Good }, false).tag(slots, Tone::Idle);
             if pending(&p.path) {
                 r = r.tag(t("launcher.hub.pending"), Tone::Busy);
             } else if Some(i) == newest_source && l.sources.len() > 1 {
                 r = r.tag(t("launcher.saves.newest_tag"), Tone::Accent);
             }
-            (r.text(line).note(path), Ctl::Buttons(vec![(Button::primary(t("launcher.saves.import")).enabled(idle && !pending(&p.path)), Action::Import(i))]))
-        })
-        .collect();
-    if l.sources.is_empty() {
-        rows.push((Row::new(t("launcher.saves.no_found")).enabled(false), Ctl::None));
+            rows.push((r.text(line), Ctl::Buttons(vec![(Button::secondary(t("launcher.saves.import_this")).enabled(idle && !pending(&p.path)), Action::Import(i))])));
+        }
+        // Any other folder: a USB drive, an old install, a copy sent by a friend.
+        rows.push((Row::new(t("launcher.saves.other")), Ctl::Buttons(vec![(Button::secondary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), Action::Pick)])));
     }
-    // Any other folder: a USB drive, an old install, a copy sent by a friend.
-    rows.push((
-        Row::new(t("launcher.saves.other")).text(t("launcher.saves.other_note")),
-        Ctl::Buttons(vec![(Button::secondary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), Action::Pick)]),
-    ));
     group(ui, x, at, w, rows);
     // Backups, newest first.
-    heading(ui, x, at, w, t("launcher.saves.backups"), t("launcher.saves.backups_note"));
-    let texts: Vec<String> = l
-        .backups
-        .iter()
-        .map(|b| {
-            let mut line = format!("{} · {}", slots_text(b.slots), t(b.reason));
-            if b.newest.is_some() {
-                line = format!("{line} · {}", mudskipper_core::i18n::format("launcher.saves.newest", &[&date(b.newest)]));
+    let count = l.backups.len().to_string();
+    let texts: Vec<String> = l.backups.iter().map(|b| format!("{} · {}", slots_text(b.slots), t(b.reason))).collect();
+    let mut rows = vec![fold_row(t("launcher.saves.backups"), &count, Fold::Backups)];
+    if unfolded(Fold::Backups) {
+        for (i, (b, line)) in l.backups.iter().zip(&texts).enumerate() {
+            let mut r = Row::new(&b.label);
+            if pending(&b.path) {
+                r = r.tag(t("launcher.hub.pending"), Tone::Busy);
             }
-            line
-        })
-        .collect();
-    if l.backups.is_empty() {
-        group(ui, x, at, w, vec![(Row::new(t("launcher.saves.no_backups")).enabled(false), Ctl::None)]);
-    } else {
-        let rows = l
-            .backups
-            .iter()
-            .zip(&texts)
-            .enumerate()
-            .map(|(i, (b, line))| {
-                let mut r = Row::new(&b.label);
-                if pending(&b.path) {
-                    r = r.tag(t("launcher.hub.pending"), Tone::Busy);
-                }
-                (
-                    r.text(line).note(t("launcher.saves.restore_note")),
-                    Ctl::Buttons(vec![
-                        (Button::quiet("").icon(Icon::Folder), Action::OpenBackup(i)),
-                        (Button::secondary(t("launcher.saves.restore")).enabled(idle && !pending(&b.path)), Action::Restore(i)),
-                    ]),
-                )
-            })
-            .collect();
-        group(ui, x, at, w, rows);
+            rows.push((
+                r.text(line),
+                Ctl::Buttons(vec![
+                    (Button::quiet("").icon(Icon::Folder), Action::OpenBackup(i)),
+                    (Button::secondary(t("launcher.saves.restore")).enabled(idle && !pending(&b.path)), Action::Restore(i)),
+                ]),
+            ));
+        }
+        if l.backups.is_empty() {
+            rows.push((Row::new(t("launcher.saves.no_backups")).enabled(false), Ctl::None));
+        }
     }
-    // The game's Photo Mode pictures (2026-12-22, vodka 0baee1c): where CMAC
-    // saves them and the way in, so the player finds them.
-    if let Some((dir, pictures)) = &l.photos {
-        heading(ui, x, at, w, t("launcher.saves.photos"), t("launcher.saves.photos_note"));
-        let dir = dir.display().to_string();
-        let count = mudskipper_core::i18n::format("launcher.saves.photos_count", &[pictures]);
-        group(ui, x, at, w, vec![(
-            Row::new(t("launcher.saves.photos_folder")).text(&count).note(&dir),
-            Ctl::Buttons(vec![(Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenPhotos)]),
-        )]);
+    group(ui, x, at, w, rows);
+    // The game's Photo Mode pictures (2026-12-22, vodka 0baee1c).
+    if let Some((_, pictures)) = &l.photos {
+        let count = pictures.to_string();
+        let mut rows = vec![fold_row(t("launcher.saves.photos"), &count, Fold::Photos)];
+        if unfolded(Fold::Photos) {
+            rows.push((
+                Row::new(t("launcher.saves.photos_folder")),
+                Ctl::Buttons(vec![(Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenPhotos)]),
+            ));
+        }
+        group(ui, x, at, w, rows);
     }
 }
 
@@ -903,6 +1013,50 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Each of `moves` in turn ([`move_new`]), or none: where one fails, those
+/// before it are moved back (2026-12-24, [`zipped`] and [`vise_swap`]).
+fn move_all(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (i, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = move_new(from, to) {
+            for (from, to) in moves[..i].iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `rel`, with `/` between its parts, under `dir`.
+fn under(dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part))
+}
+
+/// A path in `dir` where nothing is yet: `name` and `end`, else with a number.
+fn fresh(dir: &Path, name: &str, end: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}{end}"));
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = dir.join(format!("{name} ({n}){end}"));
+    }
+    path
+}
+
+/// Removes the folders that `files` (each a path under `dir`, as [`under`]
+/// takes it) stood in, where nothing is left in them; never a link, nor `dir`.
+fn tidy<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) {
+    for mut rel in files {
+        while let Some((folder, _)) = rel.rsplit_once('/') {
+            let at = under(dir, folder);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_attributes() & 0x400 == 0) {
+                let _ = fs::remove_dir(&at);
+            }
+            rel = folder;
+        }
+    }
+}
+
 /// A mod on or off: `name` and `name.disabled`.
 fn flip_mod(m: &ModFile) -> Result<()> {
     let dir = m.path.parent().unwrap_or(Path::new("."));
@@ -919,16 +1073,18 @@ fn flip_parked(dir: &Path, name: &str, path: &Path, on: bool) -> Result<()> {
     }
 }
 
+/// A folder of the player's own: no drive's top, and none of Windows' or the
+/// programs'.
+fn own_folder(dir: &Path) -> bool {
+    let lower = dir.to_string_lossy().to_ascii_lowercase();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase();
+    dir.is_absolute() && dir.parent().is_some() && !lower.starts_with(&windows) && !lower.contains(r"\program files")
+}
+
 /// An extra folder vodka would refuse: a system folder, or one with the
 /// game or a program in it.
 fn extra_ok(dir: &Path) -> bool {
-    let lower = dir.to_string_lossy().to_ascii_lowercase();
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase();
-    dir.is_absolute()
-        && dir.parent().is_some()
-        && !lower.starts_with(&windows)
-        && !lower.contains(r"\program files")
-        && !fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+    own_folder(dir) && !fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
 }
 
 fn perform(window: HWND, a: Action) -> Result<()> {
@@ -948,10 +1104,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     match a {
         Action::Refresh => {}
         Action::Logs => open_logs(window),
-        Action::Native => {
-            fs::create_dir_all(&config)?;
-            toggle(&config.join("native-mods.disabled"))?
-        }
+        Action::Fold(f) => fold(f, !unfolded(f)),
         Action::Toggle(f, m) => {
             if let Some(m) = LIB.with_borrow(|l| l.folders.get(f).and_then(|f| f.files.get(m)).cloned()) {
                 flip_mod(&m)?
@@ -974,9 +1127,61 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Clear => {
             let _ = fs::remove_file(config.join("native-mods.txt"));
         }
+        Action::ModFolder | Action::ModFile => {
+            let Some(mods) = own_mods(&config) else { return Ok(()) };
+            let from = if a == Action::ModFolder {
+                pick_folder(window, t("launcher.mods.import"))
+            } else {
+                pick_file(window, "*.zip, *.asi, *.dll\0*.zip;*.asi;*.dll\0", t("launcher.mods.import"))
+            };
+            let Some(from) = from.map(PathBuf::from) else { return Ok(()) };
+            // (What is shown is what is installed: it is read once.)
+            let files = if a == Action::ModFolder {
+                anyhow::ensure!(own_folder(&from), "{}", t("launcher.mods.extra_bad"));
+                zipped::read_folder(&from)?
+            } else if from.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
+                addons::read_zip(&from)?
+            } else {
+                vec![(from.file_name().unwrap_or_default().to_string_lossy().into_owned(), fs::read(&from)?)]
+            };
+            let plan = zipped::plan(&zipped::name_of(&from), files)?;
+            zipped::check_free(&plan, &mods)?;
+            if ask::yes(window, zip_box(&plan)) {
+                zipped::install(&plan, &config, &mods)?;
+                ask::toast(window, Tone::Good, &tf("launcher.mods.zip.installed", &[&plan.name]));
+            }
+        }
+        Action::ZipToggle(i) => {
+            if let (Some(m), Some(mods)) = (LIB.with_borrow(|l| l.zipped.get(i).cloned()), own_mods(&config)) {
+                zipped::set(&m, &mods, !m.on)?
+            }
+        }
+        Action::ZipRemove(i) => {
+            if let (Some(m), Some(mods)) = (LIB.with_borrow(|l| l.zipped.get(i).cloned()), own_mods(&config))
+                && ask::yes(window, zip_remove_box(&m.name))
+            {
+                zipped::remove(&m, &config, &mods, &local_stamp(SystemTime::now()))?;
+                ask::toast(window, Tone::Good, &tf("launcher.mods.zip.removed", &[&m.name]));
+            }
+        }
         Action::Vise => {
             if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone()) {
                 toggle(&dir.join("disabled"))?
+            }
+        }
+        Action::ViseUpdate => {
+            if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone())
+                && ask::yes(window, vise_update_box())
+            {
+                vise_swap::update(&dir, &local_stamp(SystemTime::now()), &cmac::pack::vise_files()?, &vise_swap::stock())?;
+                ask::toast(window, Tone::Good, t("launcher.mods.vise.updated"));
+            }
+        }
+        Action::ViseBack => {
+            if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone())
+                && ask::yes(window, vise_back_box())
+            {
+                vise_swap::put_back(&dir, &local_stamp(SystemTime::now()), &vise_swap::stock())?
             }
         }
         Action::Plugin(i) | Action::Script(i) => {
@@ -990,6 +1195,11 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::OpenPlugins => open(LIB.with_borrow(|l| l.vise.plugins_dir.clone()))?,
         Action::OpenScripts => open(LIB.with_borrow(|l| l.vise.scripts_dir.clone()))?,
+        Action::OpenAddons => {
+            if let Some(root) = mudskipper_menu::addon_data::root() {
+                open(root)?
+            }
+        }
         Action::OpenSaves => open(data)?,
         // (Made where it is not there yet: `open` does, so the button shows
         // the folder before the first picture too.)
@@ -1035,7 +1245,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 _ => {
                     let Some(path) = pick_folder(window, t("launcher.pick.save_title")).map(PathBuf::from) else { return Ok(()) };
                     let (slots, newest) = place_of(&path);
-                    let asked = LIB.with_borrow(|l| import_box(l, &Place { path: path.clone(), slots, newest, ..Place::default() }));
+                    let label = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+                    let asked = LIB.with_borrow(|l| import_box(l, &Place { label, path: path.clone(), slots, newest, ..Place::default() }));
                     (Some(path), asked)
                 }
             };
@@ -1055,7 +1266,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 c.import_save = true;
                 c.import_from = src.display().to_string();
                 show(window, c);
-                saved(window)
+                saved(window);
+                fold(Fold::Import, false)
             }
         }
     }
@@ -1068,8 +1280,7 @@ fn import_box(l: &Library, p: &Place) -> ask::Popup {
     let popup = ask::Popup::question(t("launcher.saves.ask_import"));
     let popup = if p.newest.is_some() && p.newest < l.newest { popup.text(tf("launcher.saves.ask_older", &[&when(l.newest)])) } else { popup };
     popup
-        .line(slots_text(p.slots), tf("launcher.saves.newest", &[&when(p.newest)]))
-        .place(p.path.display().to_string())
+        .line(if p.label.is_empty() { slots_text(p.slots) } else { format!("{}  \u{b7}  {}", p.label, slots_text(p.slots)) }, tf("launcher.saves.newest", &[&when(p.newest)]))
         .note(t("launcher.saves.ask_backup"))
         .yes(t("launcher.saves.import_head"))
         .cancel(t("launcher.pop.cancel"))
@@ -1090,6 +1301,52 @@ pub(super) fn trust_box(dir: &str) -> ask::Popup {
     ask::Popup::warning(t("launcher.pop.trust.title")).text(t("launcher.hub.trust")).place(dir).yes(t("launcher.pop.trust.go")).cancel(t("launcher.pop.cancel"))
 }
 
+/// What a ZIP would put in the mods folder, before anything is written: what
+/// loads, what else comes with it and what stays in the ZIP, every file by its
+/// name under Details.
+fn zip_box(plan: &zipped::Plan) -> ask::Popup {
+    let few = |names: &[String]| {
+        let more = if names.len() > 6 { ", \u{2026}" } else { "" };
+        format!("{}{more}", names.iter().take(6).map(String::as_str).collect::<Vec<_>>().join(", "))
+    };
+    let mut popup = ask::Popup::question(tf("launcher.mods.zip.ask", &[&plan.name])).text(t("launcher.mods.zip.trust")).line(few(&plan.loads), t("launcher.mods.zip.loads"));
+    let others = plan.files.len() - plan.loads.len();
+    if others > 0 {
+        popup = popup.line(tf("launcher.mods.zip.others", &[&others]), "");
+    }
+    if !plan.left_out.is_empty() {
+        popup = popup.line(tf("launcher.mods.zip.left_out", &[&plan.left_out.len()]), few(&plan.left_out));
+    }
+    let all: Vec<&str> = plan.files.iter().map(|(rel, _)| rel.as_str()).collect();
+    popup.details(all.join("\n")).yes(t("launcher.pop.parts.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// A ZIP's mod out of the mods folder: moved aside, never deleted.
+fn zip_remove_box(name: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.mods.zip.remove", &[&name])).icon(Icon::Delete).text(t("launcher.mods.zip.remove_text")).yes(t("launcher.pop.parts.remove_go")).cancel(t("launcher.pop.cancel"))
+}
+
+fn vise_update_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.mods.vise.update_ask")).text(t("launcher.mods.vise.update_text")).yes(t("launcher.mods.vise.update")).cancel(t("launcher.pop.cancel"))
+}
+
+fn vise_back_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.mods.vise.back_ask")).icon(Icon::Clock).text(t("launcher.mods.vise.back_text")).yes(t("launcher.pop.undo.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// The four above for a ZIP with something of everything.
+#[cfg(test)]
+pub(super) fn mod_boxes() -> [ask::Popup; 4] {
+    let file = |name: &str| (name.to_owned(), Vec::new());
+    let plan = zipped::Plan {
+        name: "Better Lamps 1.2".into(),
+        loads: vec!["lamps.asi".into(), "lamps-helper.dll".into()],
+        files: vec![file("lamps.ini"), file("lamps/textures/a-lamp-with-a-very-long-name-of-its-own.dds"), file("lamps.asi"), file("lamps-helper.dll")],
+        left_out: vec!["Better Lamps/README.txt".into(), "Better Lamps/setup.exe".into()],
+    };
+    [zip_box(&plan), zip_remove_box(&plan.name), vise_update_box(), vise_back_box()]
+}
+
 /// A new story at the next Play: the saves are moved aside, never deleted.
 pub(super) fn fresh_box() -> ask::Popup {
     ask::Popup::question(t("launcher.pop.fresh.title")).text(t("launcher.fresh_game.short")).yes(t("launcher.saves.fresh")).cancel(t("launcher.pop.cancel"))
@@ -1104,7 +1361,8 @@ pub(super) fn act(window: HWND, a: Action) {
         return;
     }
     if let Err(e) = perform(window, a) {
-        let mods = matches!(a, Action::Native | Action::Toggle(..) | Action::OpenMods(_) | Action::Browse | Action::Clear | Action::Vise | Action::Plugin(_) | Action::Script(_) | Action::OpenPlugins | Action::OpenScripts);
+        let mods = matches!(a, Action::Toggle(..) | Action::OpenMods(_) | Action::Browse | Action::Clear | Action::Vise | Action::Plugin(_) | Action::Script(_) | Action::OpenPlugins | Action::OpenScripts | Action::OpenAddons)
+            || matches!(a, Action::ModFolder | Action::ModFile | Action::ZipToggle(_) | Action::ZipRemove(_) | Action::ViseUpdate | Action::ViseBack);
         ask::tell(window, ask::failed(t(if mods { "launcher.pop.failed.mods" } else { "launcher.pop.failed.saves" }), &e));
     }
     refresh(&chosen(window));
@@ -1116,21 +1374,22 @@ pub(super) fn act(window: HWND, a: Action) {
 /// saves with other installs and backups; 2, a pending import.
 #[cfg(test)]
 pub(super) fn sample(n: u32) {
+    // (0 as the pages open; else with every folded part open.)
+    FOLDS.set([n > 0; 4]);
     let at = |s: &str| PathBuf::from(format!(r"C:\Users\Player\AppData\Local\{s}"));
     let file = |dir: &str, name: &str, on: bool, health: Option<Health>| ModFile { name: name.into(), path: at(dir).join(name), on, health };
     let day = |d: u64| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_765_000_000 + d * 86_400));
     let lib = if n == 0 {
         Library {
-            data: at(r"mudskipper\cmac\data"),
             native: true,
             folders: vec![Folder { path: at(r"mudskipper\cmac-engine\mods"), ..Folder::default() }, Folder { path: at(r"cmac\mods"), ..Folder::default() }],
+            installer: true,
             vise: Vise { carried: true, dir: Some(at(r"mudskipper\VISE")), ..Vise::default() },
             ..Library::default()
         }
     } else {
         let mods = r"mudskipper\cmac-engine\mods";
         Library {
-            data: at(r"mudskipper\cmac\data"),
             slots: 3,
             newest: day(9),
             native: true,
@@ -1147,11 +1406,17 @@ pub(super) fn sample(n: u32) {
                 Folder { path: at(r"cmac\mods"), extra: false, files: vec![file(r"cmac\mods", "FPSUnlock.asi", true, Some(Health::Shadowed))] },
             ],
             extra: None,
+            own: Some(at(r"cmac\mods")),
+            installer: true,
+            zipped: [("Better Lamps 1.2", true), ("Quiet Horns", false)]
+                .map(|(name, on)| zipped::Zipped { name: name.into(), files: vec![format!("{name}.asi"), format!("{name}.ini")], on, ..zipped::Zipped::default() })
+                .into(),
             vise: Vise {
                 dir: Some(at(r"mudskipper\VISE")),
                 installed: true,
                 carried: true,
                 on: true,
+                back: true,
                 plugins_dir: at(r"mudskipper\VISE\plugins"),
                 scripts_dir: at(r"mudskipper\VISE\scripts"),
                 plugins: vec![("vise-luau.asi".into(), PathBuf::new(), true), ("vise-menu.asi".into(), PathBuf::new(), true)],
@@ -1161,8 +1426,8 @@ pub(super) fn sample(n: u32) {
                 ..Vise::default()
             },
             warnings: vec![
-                mudskipper_core::i18n::format("launcher.mods.warn.not64", &[&at(mods).join("OldTrainer.dll").display()]),
-                mudskipper_core::i18n::format("launcher.mods.warn.shadowed", &[&at(r"cmac\mods\FPSUnlock.asi").display()]),
+                mudskipper_core::i18n::format("launcher.mods.warn.not64", &[&"OldTrainer.dll"]),
+                mudskipper_core::i18n::format("launcher.mods.warn.shadowed", &[&"FPSUnlock.asi"]),
             ],
             sources: vec![
                 Place { label: "vodka".into(), path: at(r"vodka\data"), slots: 2, newest: day(4), reason: "" },
@@ -1265,6 +1530,37 @@ mod tests {
         let two = folders[0].files.iter().find(|m| m.name == "two.asi" && m.on).unwrap().clone();
         assert!(flip_mod(&two).is_err(), "two.asi.disabled is there already");
         assert!(a.join("two.asi").is_file());
+    }
+
+    /// (2026-12-24) ZIP mods and VISE's update are there unless turned off.
+    #[test]
+    fn the_mod_installer_has_a_switch() {
+        let mut settings = std::collections::BTreeMap::new();
+        assert!(installer_on(&settings) || std::env::var_os("MUD_MOD_INSTALLER").is_some());
+        for (value, on) in [("0", false), (" Off ", false), ("no", false), ("1", true)] {
+            settings.insert("MUD_MOD_INSTALLER".to_owned(), value.to_owned());
+            assert_eq!(installer_on(&settings), on, "{value}");
+        }
+    }
+
+    /// (2026-12-24) Several files are moved together or not at all, and the
+    /// folders they leave empty go, with nothing else.
+    #[test]
+    fn files_are_moved_together_and_leave_no_empty_folders() {
+        let root = temp();
+        let dir = root.path();
+        fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        fs::write(dir.join("a/b/c/one"), b"1").unwrap();
+        fs::write(dir.join("a/two"), b"2").unwrap();
+        fs::write(dir.join("there"), b"mine").unwrap();
+        let (one, two) = (under(dir, "a/b/c/one"), under(dir, "a/two"));
+        assert!(move_all(&[(one.clone(), dir.join("moved")), (two.clone(), dir.join("there"))]).is_err());
+        assert!(one.is_file() && two.is_file() && !dir.join("moved").exists());
+        assert_eq!(fs::read(dir.join("there")).unwrap(), b"mine");
+        assert_eq!(fresh(dir, "there", ""), dir.join("there (2)"));
+        move_all(&[(one, dir.join("moved"))]).unwrap();
+        tidy(dir, ["a/b/c/one", "a/two", "there"].into_iter());
+        assert!(!dir.join("a/b").exists() && two.is_file(), "a folder with something in it stays");
     }
 
     #[test]

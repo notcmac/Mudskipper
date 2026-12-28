@@ -33,9 +33,10 @@ use windows_sys::Win32::Foundation::HWND;
 
 use super::choices::{Choices, OUTPUTS};
 use super::recommend::with_typed;
-use super::{BUSY, Job};
+use super::{BUSY, Job, cmac};
 
 pub(super) mod tool;
+pub(super) mod tune;
 
 /// The most variants beside the settings as they are, and the most results
 /// compared at once.
@@ -49,7 +50,7 @@ const WARM_S: u32 = 30;
 const CLOSE_AFTER: Duration = Duration::from_secs(6);
 
 /// What a variant may change, in the order of [`Variant`]'s places.
-pub(super) const FIELDS: [&str; 7] = [
+pub(super) const FIELDS: [&str; 8] = [
     "launcher.output.label",
     "launcher.row.upscaler",
     "setting.upscaler_mode.label",
@@ -57,6 +58,7 @@ pub(super) const FIELDS: [&str; 7] = [
     "setting.texture_detail.label",
     "launcher.bench.profile",
     "launcher.bench.field.learning",
+    "launcher.engine.label",
 ];
 const OUTPUT: usize = 0;
 const FRAME_GENERATION: usize = 3;
@@ -65,6 +67,8 @@ const PROFILE: usize = 5;
 /// A5 and §0b: a tester's off run and on run). On uses the saved tuning (`saved`): the on run
 /// measures the choices made, never tunes during it.
 const LEARNING: usize = 6;
+/// Which engine plays (2026-12-27): asked where the card has both ([`cmac::native::offered`]).
+pub(super) const ENGINE: usize = 7;
 const LEARNING_OFF: &str = "CMAC_ADAPTIVE=0;CMAC_LIBRARY=0;CMAC_TUNE=0;CMAC_CONST_LEARN=0;CMAC_LDS_AUTO_TRIM=0";
 const LEARNING_ON: &str = "CMAC_ADAPTIVE=1;CMAC_NVIDIA_NEW_WORK=1;CMAC_LIBRARY=1;CMAC_TUNE=saved;CMAC_CONST_LEARN=1;CMAC_LDS_AUTO_TRIM=1";
 
@@ -94,6 +98,7 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
         4 => of("CMAC_TEXTURE_DETAIL", &[(t("launcher.value.full"), "full"), ("-1", "1 level down"), ("-2", "2 levels down")]),
         PROFILE => vec![("Series X", String::new()), ("Series S", String::new())],
         LEARNING => vec![(t("launcher.value.off"), LEARNING_OFF.to_owned()), (t("launcher.value.on"), LEARNING_ON.to_owned())],
+        ENGINE => vec![("CMAC", String::new()), (cmac::native::NAME, String::new())],
         _ => Vec::new(),
     }
 }
@@ -102,6 +107,8 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
 /// tool's ([`tool::TRACKS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum How {
+    /// The timed test at the player's place: the page no longer offers it (2026-12-25), its results are still read.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no longer offered on the page"))]
     Here,
     Track(usize),
 }
@@ -136,6 +143,8 @@ fn applied(c: &Choices, variant: &Variant, uncapped: bool) -> Choices {
         let Some(at) = usize::from(picked).checked_sub(1) else { continue };
         if field == PROFILE {
             c.series_s = at == 1;
+        } else if field == ENGINE {
+            c.native_engine = at == 1;
         } else if let Some((_, switches)) = choices(field).get(at) {
             c.extra = with_switches(&c.extra, switches);
         }
@@ -164,6 +173,7 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
             FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
             FRAME_GENERATION => t("launcher.value.off").to_owned(),
             4 | LEARNING => t("launcher.bench.as_set").to_owned(),
+            ENGINE => (if cmac::native::chosen(c) { cmac::native::NAME } else { "CMAC" }).to_owned(),
             _ => (if c.series_s { "Series S" } else { "Series X" }).to_owned(),
         }
     };
@@ -188,6 +198,8 @@ pub(super) fn settings_of(c: &Choices, variant: &Variant, how: How) -> Vec<(&'st
     if let How::Track(_) = how {
         all[FRAME_GENERATION].1 = t("launcher.value.off").to_owned();
     }
+    // (Where there is one engine only, nobody is told which.)
+    all.retain(|(name, _)| *name != FIELDS[ENGINE] || cmac::native::offered(c));
     all
 }
 
@@ -408,6 +420,7 @@ pub(super) fn look(window: HWND) {
     let target = window as usize;
     std::thread::spawn(move || {
         tool::look();
+        tune::look();
         let all = folder().map(|f| read_all(&f)).unwrap_or_default();
         *history_now() = Some(all);
         refresh(target);
@@ -450,6 +463,8 @@ pub(super) enum Step {
     Closing,
     /// The scene tool flies.
     Flying(u32),
+    /// It flies to tune the shaders ([`tune`]): the flight's number.
+    Tuning(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,16 +516,36 @@ pub(super) fn stop() {
 /// Starts the series `plan` with the choices `c`. False where one runs, or
 /// the game or another job does.
 pub(super) fn start(window: HWND, c: Choices, plan: Plan) -> bool {
+    let first = Now { variant: 0, of: plan.variants.len() + 1, repeats: plan.repeats, step: Step::Starting };
+    run(window, first, move |target| series(target, &c, &plan))
+}
+
+/// Tunes the shaders for this PC's card over the track `track` ([`tune`], 2026-12-24); `over` is
+/// told how it ended. False as [`start`].
+pub(super) fn start_tuning(window: HWND, c: Choices, track: usize, over: fn(usize, tune::Outcome)) -> bool {
+    let at = |flight| Now { variant: 0, of: 1, repeats: 1, step: Step::Tuning(flight) };
+    run(window, at(1), move |target| {
+        let own = super::home()?.join("cmac");
+        match tune::tune(&c, track, &own, &|flight| now(target, at(flight))) {
+            Ok(outcome) => over(target, outcome),
+            Err(_) if stopping() => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    })
+}
+
+/// Has `job` run on a thread of its own as the one thing this page does.
+fn run(window: HWND, first: Now, job: impl FnOnce(usize) -> Result<()> + Send + 'static) -> bool {
     if BUSY.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
         return false;
     }
     STOP.store(false, Ordering::Release);
     *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let of = plan.variants.len() + 1;
-    now(window as usize, Now { variant: 0, of, repeats: plan.repeats, step: Step::Starting });
+    now(window as usize, first);
     let target = window as usize;
     std::thread::spawn(move || {
-        if let Err(e) = series(target, &c, &plan) {
+        if let Err(e) = job(target) {
             tracing::warn!("benchmark: {e:#}");
             *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
         }
@@ -737,7 +772,7 @@ pub(super) fn sample() -> Vec<Entry> {
         version: "2.1.3".into(),
         card: "NVIDIA GeForce RTX 5070 Ti".into(),
         picture: "2560x1440 \u{b7} DLSS \u{b7} DLSS 2x".into(),
-        settings: settings(&c, &[0, n as u8, 0, 0, 0, 0, 0]).into_iter().map(|(a, b)| (a.to_owned(), b)).collect(),
+        settings: settings(&c, &[0, n as u8, 0, 0, 0, 0, 0, 0]).into_iter().map(|(a, b)| (a.to_owned(), b)).collect(),
         runs: (0..4).map(|run| Figures { run, fps: fps + f64::from(run), low: kept(fps * 0.7), p95: kept(1200.0 / fps), p99: kept(1500.0 / fps), shown }).collect(),
         ..Entry::default()
     };
@@ -746,6 +781,7 @@ pub(super) fn sample() -> Vec<Entry> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::choices::Maker;
     use super::*;
 
     #[test]
@@ -777,7 +813,7 @@ mod tests {
         let c = Choices { extra: "CMAC_REFLEX=on; CMAC_RESOLUTION=1280x720".into(), ..Choices::default() };
         let same = applied(&c, &Variant::default(), false);
         assert_eq!((same.extra, same.series_s), (with_switches(&c.extra, "CMAC_VARIED_WEATHER=off"), c.series_s));
-        let changed = applied(&c, &[2, 0, 3, 1, 0, 2, 0], true);
+        let changed = applied(&c, &[2, 0, 3, 1, 0, 2, 0, 0], true);
         for part in ["CMAC_REFLEX=on", "CMAC_RESOLUTION=2560x1440", "CMAC_UPSCALER_SCALE=quality", "CMAC_FRAME_GENERATION=off", "CMAC_XESS_FG=0", "CMAC_FRAME_RATE=uncapped"] {
             assert_eq!(changed.extra.matches(part).count(), 1, "{part} in {}", changed.extra);
         }
@@ -787,10 +823,30 @@ mod tests {
     #[test]
     fn a_flight_counts_no_generated_frames() {
         let c = Choices { framegen: true, ..Choices::default() };
-        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0, 0], how)[FRAME_GENERATION].1.clone();
+        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0, 0, 0], how)[FRAME_GENERATION].1.clone();
         assert_eq!((how(How::Here).as_str(), how(How::Track(0)).as_str()), ("3x", t("launcher.value.off")));
-        let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0], true).extra, NO_GENERATION);
+        let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0, 0], true).extra, NO_GENERATION);
         assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
+    }
+
+    /// 2026-12-27: a variant names the engine; where only one can play, no result speaks of it.
+    #[test]
+    fn a_variant_may_play_with_the_other_engine() {
+        let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let mut other = Variant::default();
+        other[ENGINE] = 2;
+        assert!(!cmac::native::chosen(&nvidia) && cmac::native::chosen(&applied(&nvidia, &other, false)));
+        let engine = |c: &Choices, variant: &Variant| settings_of(c, variant, How::Track(0)).into_iter().find(|(name, _)| *name == FIELDS[ENGINE]).map(|(_, value)| value);
+        assert_eq!((engine(&nvidia, &Variant::default()).as_deref(), engine(&nvidia, &other).as_deref()), (Some("CMAC"), Some(cmac::native::NAME)));
+        let native = Choices { native_engine: true, ..nvidia };
+        other[ENGINE] = 1;
+        assert!(cmac::native::chosen(&applied(&native, &Variant::default(), false)) && !cmac::native::chosen(&applied(&native, &other, false)));
+        // (Both learn.)
+        let mut learns = Variant::default();
+        learns[LEARNING] = 2;
+        assert_eq!(settings(&native, &learns)[LEARNING].1, t("launcher.value.on"));
+        let amd = Choices { maker: Maker::Amd, native_engine: true, ..Choices::default() };
+        assert!(engine(&amd, &Variant::default()).is_none() && !cmac::native::chosen(&amd));
     }
 
     /// 2026-12-23, the learning plan's A5: the Learning field's off and on runs, the profile still

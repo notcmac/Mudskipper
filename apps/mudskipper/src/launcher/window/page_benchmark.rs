@@ -1,4 +1,4 @@
-//! The Benchmark page (2026-12-22): how to measure, the settings to try beside
+//! The Benchmark page (2026-12-22): the scene flight, the settings to try beside
 //! the ones in use, the results so far, and up to four of them compared. What
 //! it offers is vodka v0.9.0's benchmark page's (skuza-oss/vodka,
 //! GPL-3.0-or-later), a web page; the page and its look are ours, and the work
@@ -12,15 +12,16 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mudskipper_core::i18n::{format as tf, text as t};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DT_WORDBREAK, *};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
-use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool};
-use super::super::choices::Choices;
+use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool, tune};
+use super::super::choices::{Choices, Maker};
+use super::super::cmac;
 use super::ask;
 use super::canvas::Canvas;
 use super::kit::{self, BUTTON_H, Button, CHOICE_H, DIM, Hit, INK, Icon, LINE, NIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, Tables, Tone, Ui, with_alpha};
@@ -28,12 +29,10 @@ use super::kit::{self, BUTTON_H, Button, CHOICE_H, DIM, Hit, INK, Icon, LINE, NI
 // The page's clickable places (under `setup::BASE`).
 const START: u32 = 1;
 const STOP: u32 = 2;
-const HOW: u32 = 3;
 const TRACK: u32 = 5;
 const TOOL: u32 = 7;
 const TOOL_FOLDER: u32 = 8;
 const REPEAT: u32 = 10;
-const LENGTH: u32 = 13;
 const WARM: u32 = 16;
 const UNCAPPED: u32 = 17;
 const ADD: u32 = 18;
@@ -41,6 +40,8 @@ const COMPARE: u32 = 19;
 const BACK: u32 = 20;
 const COPY: u32 = 21;
 const SAVE: u32 = 22;
+const TUNE: u32 = 23;
+const UNTUNE: u32 = 24;
 /// A variant's: this and its place times [`PER_VARIANT`]; 0 opens it, 1
 /// removes it, then two for each of [`FIELDS`] (back, on).
 const VARIANT: u32 = 100;
@@ -48,6 +49,8 @@ const PER_VARIANT: u32 = 20;
 /// A result's: this and its place times [`PER_RESULT`].
 const RESULT: u32 = 200;
 const PER_RESULT: u32 = 4;
+/// The track the shaders are tuned over (`tool::TRACKS`): the city, where the card has most to do.
+const TUNED_OVER: usize = 4;
 /// The most results listed.
 const LISTED: usize = 100;
 
@@ -63,16 +66,15 @@ const COLOURS: [u32; COMPARED] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05];
 
 /// What the page is set to; for as long as the launcher runs.
 struct Page {
-    /// The scene flight, which needs nobody at the PC: chosen until the player
-    /// says otherwise since 2026-12-23 (the owner took it "so it would just
-    /// do it for me").
-    flight: bool,
+    /// The route flown. (Always the scene flight, which needs nobody at the PC,
+    /// since 2026-12-25; the timed test in the player's own save went from the page,
+    /// the owner: (words left out)
+    ///. Results it made are still read.)
     track: usize,
-    /// The place in [`REPEATS`] and the warm-up, of the timed test and of the
-    /// flight: a flight takes minutes, so it is one run and no warm-up.
-    repeats: [usize; 2],
-    seconds: usize,
-    warm: [bool; 2],
+    /// The place in [`REPEATS`]: a flight takes minutes, so one run and no warm-up
+    /// until the player says otherwise.
+    repeats: usize,
+    warm: bool,
     uncapped: bool,
     variants: Vec<Variant>,
     open: Option<usize>,
@@ -85,7 +87,7 @@ struct Page {
 thread_local! {
     static PAGE: RefCell<Page> = const {
         RefCell::new(Page {
-            flight: true, track: 0, repeats: [1, 0], seconds: 1, warm: [true, false], uncapped: true, variants: Vec::new(), open: None,
+            track: 0, repeats: 0, warm: false, uncapped: true, variants: Vec::new(), open: None,
             picked: Vec::new(), detail: None, comparing: false,
         })
     };
@@ -94,10 +96,10 @@ thread_local! {
 impl Page {
     fn plan(&self) -> Plan {
         Plan {
-            how: if self.flight { How::Track(self.track) } else { How::Here },
-            repeats: REPEATS[self.repeats[usize::from(self.flight)]],
-            seconds: SECONDS[self.seconds],
-            warm: self.warm[usize::from(self.flight)],
+            how: How::Track(self.track),
+            repeats: REPEATS[self.repeats],
+            seconds: SECONDS[1],
+            warm: self.warm,
             uncapped: self.uncapped,
             variants: self.variants.clone(),
         }
@@ -109,13 +111,13 @@ impl Page {
     }
 }
 
-/// Why no series can start now (`flight`: with the scene tool).
-fn blocked(c: &Choices, flight: bool) -> Option<&'static str> {
+/// Why no series can start now.
+fn blocked(c: &Choices) -> Option<&'static str> {
     if c.exe.trim().is_empty() {
         Some(t("launcher.bench.no_game"))
     } else if super::BUSY.load(Ordering::Acquire) || super::super::update::installing() {
         Some(t("launcher.bench.busy"))
-    } else if flight && !tool::view().installed {
+    } else if !tool::view().installed {
         Some(t("launcher.bench.needs_tool"))
     } else {
         None
@@ -260,11 +262,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 
 fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
     let now = benchmark::running();
-    let why = if now.is_some() { None } else { blocked(c, p.flight) };
+    let why = if now.is_some() { None } else { blocked(c) };
     // (Without its tool, the flight's button is the tool's: what stands
     // between the player and the flight is one press, and it says what.)
     let tool = tool::view();
-    let fetch = now.is_none() && p.flight && !tool.installed && !c.exe.trim().is_empty();
+    let fetch = now.is_none() && !tool.installed && !c.exe.trim().is_empty();
     let get = tf("launcher.bench.tool_get", &[&tool::SIZE_MB]);
     let (button, id) = if now.is_some() {
         (Button::secondary(t("launcher.pop.stop.go")).icon(Icon::Cancel).enabled(!benchmark::stopping()), STOP)
@@ -290,6 +292,9 @@ fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
     let on = now.is_none();
     at += card(ui, [x, at, w], t("launcher.bench.options"), &options(p, on)) + GAP;
     at += card(ui, [x, at, w], t("launcher.bench.configs"), &configurations(c, p, on)) + GAP;
+    if c.maker == Maker::NvidiaRtx {
+        at += card(ui, [x, at, w], t("launcher.tune.title"), &tuning(on && why.is_none())) + GAP;
+    }
     let latest = latest(all);
     if !latest.is_empty() {
         at += latest_card(ui, [x, at, w], &latest) + GAP;
@@ -299,7 +304,10 @@ fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
 }
 
 fn running_card(ui: &mut Ui, at: [i32; 3], now: &Now) -> i32 {
-    let title = format!("{}  ({}/{})", benchmark::variant_name(now.variant), now.variant + 1, now.of);
+    let title = match now.step {
+        Step::Tuning(_) => t("launcher.tune.title").to_owned(),
+        _ => format!("{}  ({}/{})", benchmark::variant_name(now.variant), now.variant + 1, now.of),
+    };
     let text = if benchmark::stopping() {
         t("launcher.bench.stopping").to_owned()
     } else {
@@ -312,37 +320,30 @@ fn running_card(ui: &mut Ui, at: [i32; 3], now: &Now) -> i32 {
             Step::Flying(0) => t("launcher.bench.step.warm").to_owned(),
             Step::Flying(n) => tf("launcher.bench.step.run", &[&n, &now.repeats]),
             Step::Closing => t("launcher.bench.step.closing").to_owned(),
+            Step::Tuning(n) => tf("launcher.tune.flight", &[&n, &tune::FLIGHTS]),
         }
     };
     ui.notice(at, Tone::Busy, &title, &text)
 }
 
 fn options(p: &Page, on: bool) -> Vec<Line> {
-    let words = |keys: &[&'static str]| keys.iter().map(|k| t(k).to_owned()).collect::<Vec<_>>();
-    let how = Control::Pick(words(&["launcher.bench.here", "launcher.bench.flight"]), usize::from(p.flight), HOW);
-    let mut all = vec![Line::new(t("launcher.bench.how"), t(if p.flight { "launcher.bench.flight_text" } else { "launcher.bench.here_text" }), how, on)];
-    if p.flight {
-        all.push(tool_line());
-        let long = tf("launcher.bench.flight_time", &[&tool::minutes(p.track)]);
-        all.push(Line::new(t("launcher.bench.track"), long, Control::Step(tool::track_name(tool::TRACKS[p.track]), TRACK), on));
-    }
+    let long = tf("launcher.bench.flight_time", &[&tool::minutes(p.track)]);
     let repeats = REPEATS.iter().map(u32::to_string).collect();
-    all.push(Line::new(t("launcher.bench.repeats"), t("launcher.bench.repeats_text"), Control::Pick(repeats, p.repeats[usize::from(p.flight)], REPEAT), on));
-    if !p.flight {
-        let seconds = SECONDS.iter().map(|s| format!("{s} s")).collect();
-        all.push(Line::new(t("launcher.bench.length"), "", Control::Pick(seconds, p.seconds, LENGTH), on));
-    }
-    all.push(Line::new(t("launcher.bench.warm"), t("launcher.bench.warm_text"), Control::Switch(p.warm[usize::from(p.flight)], WARM), on));
-    all.push(Line::new(t("launcher.bench.uncapped"), t("launcher.bench.uncapped_text"), Control::Switch(p.uncapped, UNCAPPED), on));
-    all
+    vec![
+        tool_line(),
+        Line::new(t("launcher.bench.track"), long, Control::Step(tool::track_name(tool::TRACKS[p.track]), TRACK), on),
+        Line::new(t("launcher.bench.repeats"), t("launcher.bench.repeats_text"), Control::Pick(repeats, p.repeats, REPEAT), on),
+        Line::new(t("launcher.bench.warm"), t("launcher.bench.warm_text"), Control::Switch(p.warm, WARM), on),
+        Line::new(t("launcher.bench.uncapped"), t("launcher.bench.uncapped_text"), Control::Switch(p.uncapped, UNCAPPED), on),
+    ]
 }
 
-/// The scene tool: what it is, how large, from where; its button downloads
-/// it, and nothing else ever does.
+/// The scene tool: what a flight does, whose tool it is, how large, from where;
+/// its button downloads it, and nothing else ever does.
 fn tool_line() -> Line {
     let view = tool::view();
     let name = format!("VIrage {}", tool::VERSION);
-    let about = tf("launcher.bench.tool_text", &[&tool::SIZE_MB, &"github.com/VIrage-bench/VIrage"]);
+    let about = format!("{}\n{}", t("launcher.bench.flight_text"), tf("launcher.bench.tool_text", &[&tool::SIZE_MB, &"github.com/VIrage-bench/VIrage"]));
     if view.installed {
         let mut line = Line::new(name, about, Control::Button(t("launcher.runtimes.open_folder").to_owned(), Icon::Folder, false, TOOL_FOLDER), true);
         line.tag = Some((t("launcher.bench.tool_there").to_owned(), Tone::Good));
@@ -359,6 +360,51 @@ fn tool_line() -> Line {
     Line::new(name, text, Control::Button(tf("launcher.bench.tool_get", &[&tool::SIZE_MB]), Icon::Down, false, TOOL), true)
 }
 
+/// The shaders tuned for this PC's own card ([`tune`], 2026-12-24): what it does, what it gained
+/// here, and its button.
+fn tuning(on: bool) -> Vec<Line> {
+    let go = Control::Button(t("launcher.tune.go").to_owned(), Icon::Stopwatch, false, TUNE);
+    let mut about = tf("launcher.tune.text", &[&tune::minutes(TUNED_OVER)]);
+    if NO_GAIN.load(Ordering::Acquire) {
+        about.push_str(&format!("\n{}", t("launcher.tune.no_gain")));
+    }
+    let mut all = vec![Line::new(t("launcher.tune.name"), about, go, on)];
+    if let Some((from, to)) = tune::gained() {
+        all[0].tag = Some((t("launcher.tune.done").to_owned(), Tone::Good));
+        let undo = Control::Button(t("launcher.tune.undo").to_owned(), Icon::Delete, false, UNTUNE);
+        all.push(Line::new(t("launcher.tune.in_use"), tf("launcher.tune.gain", &[&number(from), &number(to)]), undo, on));
+    }
+    all
+}
+
+/// About how long it takes (min): said in Settings too, by "Tune my PC".
+pub(super) fn tuning_minutes() -> u32 {
+    tune::minutes(TUNED_OVER)
+}
+
+/// Asks, and tunes. (Settings' "Tune my PC" on an RTX card is this too, 2026-12-24.)
+pub(super) fn begin_tuning(window: HWND, c: &Choices) {
+    if let Some(why) = blocked(c) {
+        return ask::toast(window, Tone::Warn, why);
+    }
+    let popup = ask::Popup::question(t("launcher.tune.title")).text(tf("launcher.tune.ask", &[&tune::minutes(TUNED_OVER)])).yes(t("launcher.tune.go")).cancel(t("launcher.pop.cancel"));
+    if !ask::yes(window, popup) {
+        return;
+    }
+    let Some(c) = super::checked(window, c.clone()) else { return };
+    if benchmark::start_tuning(window, c, TUNED_OVER, tuned) {
+        kit::scroll_to("bench", 0);
+    }
+}
+
+/// The last one found nothing better: said on its row until the launcher closes. (Nobody is at the
+/// PC when it ends, so no toast.)
+static NO_GAIN: AtomicBool = AtomicBool::new(false);
+
+fn tuned(_: usize, outcome: tune::Outcome) {
+    NO_GAIN.store(!matches!(outcome, tune::Outcome::Better { .. }), Ordering::Release);
+}
+
 /// A set of settings in a line.
 fn settings_said(c: &Choices, variant: &Variant) -> String {
     benchmark::settings(c, variant)
@@ -366,6 +412,8 @@ fn settings_said(c: &Choices, variant: &Variant) -> String {
         .enumerate()
         // (Texture detail is the engine's own row: said where a variant sets it.)
         .filter(|(field, _)| *field != 4 || variant[4] > 0)
+        // (One engine only: nothing to say.)
+        .filter(|(field, _)| *field != benchmark::ENGINE || cmac::native::offered(c))
         .map(|(_, (_, value))| value)
         .collect::<Vec<_>>()
         .join("  \u{b7}  ")
@@ -389,6 +437,9 @@ fn configurations(c: &Choices, p: &Page, on: bool) -> Vec<Line> {
             continue;
         }
         for (field, name) in FIELDS.iter().enumerate() {
+            if field == benchmark::ENGINE && !cmac::native::offered(c) {
+                continue;
+            }
             let value = match usize::from(variant[field]).checked_sub(1).and_then(|at| benchmark::choices(field).get(at).map(|(shown, _)| *shown)) {
                 Some(shown) => shown.to_owned(),
                 None => t("launcher.bench.as_set").to_owned(),
@@ -691,18 +742,23 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
             return;
         }
         COPY | SAVE => return take(window, id == SAVE),
+        TUNE => return begin_tuning(window, c),
+        UNTUNE => {
+            if let Err(why) = super::super::home().and_then(|home| tune::forget(&home.join("cmac"))) {
+                ask::tell(window, ask::failed(t("launcher.tune.undo"), &why));
+            }
+            return benchmark::look(window);
+        }
         _ => {}
     }
     if id >= RESULT {
         return pressed_result(window, ((id - RESULT) / PER_RESULT) as usize, (id - RESULT) % PER_RESULT);
     }
     PAGE.with_borrow_mut(|p| match id {
-        _ if id == HOW || id == HOW + 1 => p.flight = id != HOW,
         TRACK => p.track = (p.track + tool::TRACKS.len() - 1) % tool::TRACKS.len(),
         _ if id == TRACK + 1 => p.track = (p.track + 1) % tool::TRACKS.len(),
-        REPEAT..LENGTH => p.repeats[usize::from(p.flight)] = ((id - REPEAT) as usize).min(REPEATS.len() - 1),
-        LENGTH..WARM => p.seconds = ((id - LENGTH) as usize).min(SECONDS.len() - 1),
-        WARM => p.warm[usize::from(p.flight)] ^= true,
+        REPEAT..WARM => p.repeats = ((id - REPEAT) as usize).min(REPEATS.len() - 1),
+        WARM => p.warm = !p.warm,
         UNCAPPED => p.uncapped = !p.uncapped,
         ADD if p.variants.len() < VARIANTS => {
             p.variants.push(Variant::default());
@@ -737,12 +793,11 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     });
 }
 
-/// A press on the page's Start benchmark, and on the large button at the
-/// window's foot while this page is open (2026-12-23: that one said PLAY and
-/// started a plain game, where a player who had set a flight up pressed it).
-pub(super) fn begin(window: HWND, c: &Choices) {
+/// A press on the page's Start benchmark. (The large button at the window's foot
+/// did this too from 2026-12-23 to 2026-12-25; the owner: it is always Play.)
+fn begin(window: HWND, c: &Choices) {
     let plan = PAGE.with_borrow(Page::plan);
-    if let Some(why) = blocked(c, matches!(plan.how, How::Track(_))) {
+    if let Some(why) = blocked(c) {
         return ask::toast(window, Tone::Warn, why);
     }
     if !Path::new(&c.exe).is_file() {

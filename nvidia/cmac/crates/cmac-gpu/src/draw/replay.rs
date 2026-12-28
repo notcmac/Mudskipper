@@ -169,6 +169,12 @@ impl Built {
         if entry & crate::tablefill::INDEX != k || entry >> crate::tablefill::CLASS_SHIFT & 3 == crate::tablefill::UAV {
             return None;
         }
+        // (Made from what the filling thread told, `State::stand_told`: the line has the words.)
+        if self.from_told {
+            let line = self.told.get(i).filter(|l| l.kind() != crate::tabletold::Line::RECORD)?;
+            let [tag, _, _, _] = crate::descriptor::record_of(line.i, line.generation);
+            return Some([tag as u32, line.i, line.generation]);
+        }
         let record = (*self.records.get(i)?)?;
         Some([record[0] as u32, (record[0] >> 32) as u32, record[1] as u32])
     }

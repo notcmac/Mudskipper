@@ -1762,5 +1762,390 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x9304_0D0C, // 798 s_mul_i32 s4, s12, s13 (the list stride)
         ],
     },
+    // cmac-key:sibling-begin
+    // (Between these marks: in the key of the programs they change alone, `rules_for`.)
+    // The entries from here to the end are from Yotikz v4.3 (Kosko4578/yotikz, GPL-3.0-or-later, 743854c), with their
+    // comments, 2026-12-25; what was seen and measured in game is theirs (an RTX 4060).
+    // The soft light over time (CS_ScreenProbes_TemporalResolve, six builds): a still view
+    // stirred, the shade under a parked car darker and lighter about once a second.
+    //
+    // The light's rays are drawn at random by a pattern that comes back every 32 frames (the
+    // frame's number modulo 32 in the constants of the light's programs), and this program
+    // evens it out over n frames at most: a pixel's count of them, up to 16, less where the
+    // light is marked as changing (about 12 on a still view). Less than the pattern's length,
+    // so the pattern showed. The count is kept and stored as it is; only the weight it gives
+    // the past is that of more frames once the count is past 7: max(n, (n - 7) << 3), so
+    // 8 for 8, 40 for 12 and 72 for 16. A pixel newly seen, or whose light changes, starts
+    // from 1 as before, and the title's own cap (1 on a camera cut) holds: it is put on the
+    // count first.
+    //
+    // The stretch is the title's code with the count's "no past" test left out (such a pixel's
+    // count is 1 already), which makes room for the last three words.
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_a911b49c (34fb51b8a0312e82):
+    Code {
+        len: 7808,
+        fnv: 0xe36f_ad00_adf6_e332,
+        from: 0x10e0,
+        to: 0x114c,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0x0E46_3601, // v_mul_legacy_f32 v35, s1, v27
+            0x0E30_30FF, // v_mul_legacy_f32 v24, lit(0x41800000), v24
+            0x4180_0000,
+            0x0E30_3718, // v_mul_legacy_f32 v24, v24, v27
+            0x0E30_3001, // v_mul_legacy_f32 v24, s1, v24
+            0x2030_30F2, // v_max_f32 v24, 1.0, v24
+            0x7E30_1118, // v_cvt_i32_f32 v24, v24
+            0x2248_4B18, // v_min_i32 v36, v24, v37
+            0x7E30_0229, // v_mov_b32 v24, s41
+            0x7E4E_6729, // v_sqrt_f32 v39, v41
+            0x0236_3028, // v_cndmask_b32 v27, s40, v24, vcc_lo
+            0x7C02_52F2, // v_cmp_lt_f32 vcc_lo, 1.0, v41
+            0x7E34_672B, // v_sqrt_f32 v26, v43
+            0x2230_491B, // v_min_i32 v24, v27, v36
+            0x4A36_30C7, // v_add_nc_u32 v27, -7, v24
+            0x3436_3683, // v_lshlrev_b32 v27, 3, v27
+            0x2430_311B, // v_max_i32 v24, v27, v24
+            0x0232_4F29, // v_cndmask_b32 v25, v41, v39, vcc_lo
+            0x7C02_56F2, // v_cmp_lt_f32 vcc_lo, 1.0, v43
+            0x7E36_672A, // v_sqrt_f32 v27, v42
+            0x7E30_0B18, // v_cvt_f32_i32 v24, v24
+            0x0234_352B, // v_cndmask_b32 v26, v43, v26, vcc_lo
+            0x7C02_54F2, // v_cmp_lt_f32 vcc_lo, 1.0, v42
+            0x7E38_6716, // v_sqrt_f32 v28, v22
+            0x7E30_5718, // v_rcp_iflag_f32 v24, v24
+            0x2030_3164, // v_max_f32 v24, v100, v24
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_a911b49c (2fc5d11ece80c884): as the first.
+    Code {
+        len: 7424,
+        fnv: 0xbe04_c28d_41a2_53f7,
+        from: 0x10d0,
+        to: 0x1140,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0x0E3C_2E01, 0x0E28_28FF, 0x4180_0000, 0x0E28_2F14, 0x0E28_2801,
+            0x2028_28F2, 0x7E28_1114, 0x2240_3F14, 0x7E28_0229, 0x7E3E_6725, 0x0838_3880,
+            0x022E_2828, 0x7C02_4AF2, 0x7E2C_6727, 0x2228_4117, 0x4A2E_28C7, 0x342E_2E83,
+            0x2428_2917, 0x022A_3F25, 0x7C02_4EF2, 0x7E2E_6726, 0x7E28_0B14, 0x022C_2D27,
+            0x7C02_4CF2, 0x7E32_6712, 0x7E28_5714, 0x2028_2964,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_757be8ff (5053352ac4370ca1): as the first.
+    Code {
+        len: 10624,
+        fnv: 0xa2cc_d477_f5b6_b3e5,
+        from: 0x198c,
+        to: 0x19fc,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0x0E52_4802, 0x0E4E_28FF, 0x4180_0000, 0x0E28_4927, 0x0E28_2802,
+            0x2028_28F2, 0x7E28_1114, 0x2256_5514, 0x7E28_0229, 0x7E2A_6730, 0x0850_5080,
+            0x0228_2828, 0x7C02_60F2, 0x7E30_6732, 0x2228_5714, 0x4A54_28C7, 0x3454_5483,
+            0x2428_292A, 0x022A_2B30, 0x7C02_64F2, 0x7E48_6731, 0x7E28_0B14, 0x0230_3132,
+            0x7C02_62F2, 0x7E4A_671E, 0x7E28_5714, 0x2028_2964,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_757be8ff (2bed88a03a2f5558): as the first.
+    Code {
+        len: 11072,
+        fnv: 0xc542_ef8b_020c_5b35,
+        from: 0x1998,
+        to: 0x1a0c,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0x0E5C_5202, 0x0E34_34FF, 0x4180_0000, 0x4A36_6081, 0x0E34_531A,
+            0x0E34_3402, 0x2034_34F2, 0x7E34_111A, 0x225E_371A, 0x7E34_0229, 0x7E36_6734,
+            0x085A_5A80, 0x0234_3428, 0x7C02_68F2, 0x7E58_6736, 0x2234_5F1A, 0x4A60_34C7,
+            0x3460_6083, 0x2434_3530, 0x0236_3734, 0x7C02_6CF2, 0x7E50_6735, 0x7E34_0B1A,
+            0x023C_5936, 0x7C02_6AF2, 0x7E52_6724, 0x7E34_571A, 0x2034_3564,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), first blend: as the first.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x2cc0,
+        to: 0x2d28,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E78_7800, 0x0E82_7A00,
+            0x0E7A_78FF, 0x4180_0000, 0x4A7C_8481, 0x207A_7AF4, 0x7E7A_113D, 0x2286_7D3D,
+            0xF408_0022, 0xFA00_03A0, 0x7E7A_0219, 0x027A_7A18, 0x227A_873D, 0x4A84_7AC7,
+            0x3484_8483, 0x247A_7B42, 0x7E7A_0B3D, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190,
+            0x7E7A_573D, 0x207A_7B78,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), second blend: as the first.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x4760,
+        to: 0x47c4,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E02_0200, 0x0E60_4800,
+            0x0E46_02FF, 0x4180_0000, 0x2046_46F4, 0x7E46_1123, 0x2264_6323, 0xF408_0022,
+            0xFA00_03A0, 0x7E46_0219, 0x0246_4618, 0x2246_6523, 0x4A62_46C7, 0x3462_6283,
+            0x2446_4731, 0x7E46_0B23, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190, 0x7E46_5723,
+            0x2046_4778,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), first blend: as the first.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x2cb4,
+        to: 0x2d1c,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E80_8000, 0x0E8C_8200,
+            0x0E82_80FF, 0x4180_0000, 0x4A84_9081, 0x2082_82F4, 0x7E82_1141, 0x228E_8541,
+            0xF408_0022, 0xFA00_03A0, 0x7E82_0219, 0x0282_8218, 0x2282_8F41, 0x4A84_82C7,
+            0x3484_8483, 0x2482_8342, 0x7E82_0B41, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190,
+            0x7E82_5741, 0x2082_8378,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), second blend: as the first.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x4918,
+        to: 0x497c,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, 0xF420_0000, 0xFA00_01E8, 0xBF8C_C07F, 0x0E02_0200, 0x0E60_4A00,
+            0x0E48_02FF, 0x4180_0000, 0x2048_48F4, 0x7E48_1124, 0x2264_6324, 0xF408_0022,
+            0xFA00_03A0, 0x7E48_0219, 0x0248_4818, 0x2248_6524, 0x4A62_48C7, 0x3462_6283,
+            0x2448_4931, 0x7E48_0B24, 0xBF8C_C07F, 0xF420_0000, 0xFA00_0190, 0x7E48_5724,
+            0x2048_4978,
+        ],
+    },
+    // (2026-12-26, from Yotikz v4.4, 1f1711e2: these eight, and the last words of the eight above.)
+    // MOVING surfaces of the same six builds. The past follows a surface wherever it goes, and
+    // is dropped where the light changes in the world, not where a surface leaves a light: a
+    // person who walked out from under a street lamp kept its colour, and a shadow, for seconds.
+    // The program measures how far the surface moved by itself on the screen (the motion vector
+    // less the camera's own share) to be more lenient on depth; that length, one at a thousandth
+    // of the screen a frame and more, times 1 / (2 pi) (the inline constant) is kept in a
+    // register the program does not use, and the blends above take it as the least weight of the
+    // new light: a past of 6 frames at most on what moves a pixel or more a frame, of 12 at half
+    // that, and as long as before on what stands still.
+    //
+    // The word taken is a wait for a load, which has no meaning on the host.
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_a911b49c (34fb51b8a0312e82).
+    Code {
+        len: 7808,
+        fnv: 0xe36f_ad00_adf6_e332,
+        from: 0x614,
+        to: 0x648,
+        every_host: true,
+        words: &[
+            0x362E_46FF, 0x7FFF_FFFF, 0x3674_44FF, 0x7FFF_FFFF, 0x366E_40FF, 0x7FFF_FFFF,
+            0x7E44_4104, 0x3664_42FF, 0x7FFF_FFFF, 0xD507_8023, 0x0002_16FF, 0x4479_FFFF,
+            0x0EC8_46F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_a911b49c (2fc5d11ece80c884).
+    Code {
+        len: 7424,
+        fnv: 0xbe04_c28d_41a2_53f7,
+        from: 0x604,
+        to: 0x638,
+        every_host: true,
+        words: &[
+            0x3626_3EFF, 0x7FFF_FFFF, 0x366C_3CFF, 0x7FFF_FFFF, 0x3666_38FF, 0x7FFF_FFFF,
+            0x7E3C_4130, 0x365C_3AFF, 0x7FFF_FFFF, 0xD507_801F, 0x0002_0AFF, 0x4479_FFFF,
+            0x0EC8_3EF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_757be8ff (5053352ac4370ca1).
+    Code {
+        len: 10624,
+        fnv: 0xa2cc_d477_f5b6_b3e5,
+        from: 0xed8,
+        to: 0xedc,
+        every_host: true,
+        words: &[
+            0x0EC8_54F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_757be8ff (2bed88a03a2f5558).
+    Code {
+        len: 11072,
+        fnv: 0xc542_ef8b_020c_5b35,
+        from: 0xee8,
+        to: 0xeec,
+        every_host: true,
+        words: &[
+            0x0EC8_5CF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), first blend.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x2154,
+        to: 0x2158,
+        every_host: true,
+        words: &[
+            0x0EF0_84F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa (cf76630573822d04), second blend.
+    Code {
+        len: 21696,
+        fnv: 0x289a_67b0_863d_ef9f,
+        from: 0x3bf0,
+        to: 0x3bf4,
+        every_host: true,
+        words: &[
+            0x0EF0_62F8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), first blend.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x214c,
+        to: 0x2150,
+        every_host: true,
+        words: &[
+            0x0EF0_8CF8,
+        ],
+    },
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa (3b4f6eb5edb79848), second blend.
+    Code {
+        len: 22144,
+        fnv: 0xfbbd_54a6_8789_bfa1,
+        from: 0x3dac,
+        to: 0x3db0,
+        every_host: true,
+        words: &[
+            0x0EF0_62F8,
+        ],
+    },
+    // The tiles of burning things and of decals (CS_EntityFireClassify, CS_ProjDecalClassify;
+    // 64 x 1 x 1 threads, one console wave, one tile of 8 x 8 pixels). A tile whose marked pixels
+    // all hold what the wave's first marked lane holds (`v_readfirstlane_b32`, `v_cmp_eq_u32`, the
+    // count of the lanes that agree against the count of the marked) goes on the list of the
+    // scalarized resolve, which takes one record for the whole tile, the others on the list of the
+    // vectorized one, which takes each pixel's own.
+    //
+    // On a host of 32-lane waves each half of a tile asked its own first lane: a tile whose halves
+    // are each of one part, but not of the same, went for a tile of one part, and one half came
+    // out with the other's record: blocks of 8 x 4 pixels on a burning car, along the edges of its
+    // panels (in game, an RTX 4060, 2026-12-24).
+    //
+    // There every tile goes on the vectorized list (the lists share a buffer with room for every
+    // tile, one from each end). Of one part or not, it comes out the same by it, and without the
+    // scalarized programs' exchanges between the two halves: 167 and 199 group barriers in 37 and
+    // 39 loops for the burning, against one barrier.
+    // CS_EntityFireClassify_b6c4f632 (41aa4d3d51094531):
+    Code {
+        len: 2688,
+        fnv: 0x35ae_c75c_453d_118b,
+        from: 0x93c,
+        to: 0x940,
+        every_host: false,
+        words: &[0xBE88_0380], // s_mov_b32 s8, 0 (s_cselect_b32 s8, 1, 0)
+    },
+    // CS_ProjDecalClassify_29b8afa1 (0e90505eff274aa4):
+    Code {
+        len: 768,
+        fnv: 0xe912_9e71_94fa_7de5,
+        from: 0x1ac,
+        to: 0x1b0,
+        every_host: false,
+        words: &[0xBE84_0380], // s_mov_b32 s4, 0 (s_cselect_b32 s4, 1, 0)
+    },
+    // The reflections in glass over time (CS_TemporalResolve1_Alpha): on a still view, what the
+    // windows show kept stirring.
+    //
+    // A place has few rays a frame, and the past evens them out, as far as it can be believed: how
+    // far it lies from the mean of the rays around the place is measured against their spread, the
+    // square root of E[x2] - E[x]2 (v13, of the brightness). Where these few happen to agree, in the
+    // dark nearly everywhere, the spread is next to nothing, any past is too far off, and it is
+    // thrown away though nothing changed.
+    //
+    // The spread is at least a quarter of the mean here: the square root of E[x2] - (1 - 1/16) E[x]2.
+    // What changes by more starts afresh as before. In game, the versions by turns on a still view
+    // (an RTX 4060, 2026-12-25), the more restless quarter of the places with glass moves by 0.8 % in
+    // 8 frames against 1.7, 1.2 in 16 against 2.0. A memory of 16 frames, or the rays walking over a
+    // tile in another order, gave no more; the same floor in the opaque surfaces' program
+    // (CS_TemporalResolve2_Opaque) changed nothing there.
+    // CS_TemporalResolve1_Alpha_68979fba (34992f2b65a789a5):
+    Code {
+        len: 9728,
+        fnv: 0x4a91_3b36_d8c4_f41d,
+        from: 0x140c,
+        to: 0x1460,
+        every_host: true,
+        words: &[
+            0x0E3A_12FF, // v_mul_legacy_f32 v29, lit(0xbf700000), v9
+            0xBF70_0000,
+            0x0E3A_131D, // v_mul_legacy_f32 v29, v29, v9
+            0x563A_270E, // v_fmac_f32 v29, v14, v19
+            0x0E2C_0F07, // v_mul_legacy_f32 v22, v7, v7
+            0x0E2E_1108, // v_mul_legacy_f32 v23, v8, v8
+            0xD54B_001B, // v_fma_f32 v27, s68, v17, -0.5
+            0x03C6_2244,
+            0xD54B_001C, // v_fma_f32 v28, s69, v16, -0.5
+            0x03C6_2045,
+            0xD54B_0012, // v_fma_f32 v18, v14, v18, -v22
+            0x845A_250E,
+            0xD54B_0016, // v_fma_f32 v22, v14, v13, -v23
+            0x845E_1B0E,
+            0x2028_3680, // v_max_f32 v20, 0, v27
+            0x2026_3880, // v_max_f32 v19, 0, v28
+            0xD404_0106, // v_cmp_gt_f32 s[6:7], abs(v15), 1.0
+            0x0001_E50F,
+            0xD404_0108, // v_cmp_gt_f32 s[8:9], abs(v21), 1.0
+            0x0001_E515,
+            0x7E1A_671D, // v_sqrt_f32 v13, v29
+        ],
+    },
+    // (2026-12-26, from Yotikz `2759c07`, with its comment.)
+    // The first pass over the opaque surfaces' reflections (CS_SpatialFilter): small bright and
+    // dark squares on rough ground, in places.
+    //
+    // The rays are cast for one drawn pixel in four, and this pass gives each cell of 2 x 2
+    // drawn pixels one value, the mean of the rays of 2 to s0 cells around it, more of them the
+    // rougher the surface (v_fma v, s0 - 2, roughness, 2.0). Cells that show another surface, and
+    // rays that say little of this one, weigh nothing. Where that leaves one ray, and it met
+    // something bright, the whole cell shows it: a square of 2 x 2 drawn pixels, which the
+    // upscaler makes 4 or 5 of the screen's wide (seen in play at 1120x624 to 2560x1440).
+    //
+    // Twice the rays here: the same product and sum with the result doubled (the instruction's
+    // own output modifier). The places the loop looks at follow from the count (a Hammersley
+    // sequence over it), so all of them stay spread over the same disc. The two programs took
+    // 0.029 and 0.011 ms a frame in town (an RTX 4060, 2026-12-24).
+    // CS_SpatialFilter_Std_be0b86ce (63381c3250b287fa):
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x6e8,
+        to: 0x6f0,
+        every_host: true,
+        words: &[
+            0xD54B_0029, // v_fma_f32 v41, v41, v31, 2.0 mul:2
+            0x0BD2_3F29,
+        ],
+    },
+    // CS_SpatialFilter_be0b86ce (ff6fdf23ce0b9048):
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x264c,
+        to: 0x2654,
+        every_host: true,
+        words: &[
+            0xD54B_0012, // v_fma_f32 v18, v23, v18, 2.0 mul:2
+            0x0BD2_2517,
+        ],
+    },
+    // cmac-key:sibling-end
 ]
 }

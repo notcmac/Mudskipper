@@ -1048,13 +1048,10 @@ fn header(c: &mut Canvas, g: Geo, s: &Scene, live: Option<&Live>) {
     } else {
         say(c, t, true, 30.0, LIST_X0, 44.0, At::Left, &t.fit(true, 30.0, &v.heading, end - LIST_X0), WHITE, 1.0);
     }
-    let all = v.lines.iter().filter(|l| selectable(l)).count();
-    let at = v.lines.iter().take(v.picked + 1).filter(|l| selectable(l)).count();
     let small = g.cap(1.1);
-    let mut under = if all > 0 { format!("{at} / {all}") } else { String::new() };
-    if let Some(l) = live.filter(|l| l.output.0 > 0) {
-        under = format!("{under}  \u{b7}  {} \u{d7} {}", l.output.0, l.output.1);
-    }
+    // (The picture's size. Which row of how many one was on stood here until 2026-12-26: the
+    // pages are short now, and the slider at the list's right says it.)
+    let mut under = live.filter(|l| l.output.0 > 0).map_or_else(String::new, |l| format!("{} \u{d7} {}", l.output.0, l.output.1));
     if let Some(find) = &s.find {
         // (With nothing found it is said in the list's place.)
         under = if v.lines.is_empty() { String::new() } else { find.count.clone() };
@@ -1068,7 +1065,7 @@ fn header(c: &mut Canvas, g: Geo, s: &Scene, live: Option<&Live>) {
         say(c, small, true, 12.5, b.0 + w / 2.0, SECOND, At::Middle, tool.cap, ink, 1.0);
         say(c, small, true, 13.0, b.0 + w + 7.0, SECOND, At::Left, &tool.word, LILAC, 1.0);
     }
-    along(c, g, at, all);
+    ruled(c, g);
     // The frame rate now, beside the line of the last frames (which the stage draws).
     let Some(l) = live else { return };
     let b = graph();
@@ -1084,14 +1081,9 @@ fn header(c: &mut Canvas, g: Geo, s: &Scene, live: Option<&Live>) {
     }
 }
 
-/// How far down the page the cursor is, as a thin line under the header.
-fn along(c: &mut Canvas, g: Geo, at: usize, all: usize) {
-    if all > 0 {
-        let bar = (LIST_X0, 93.0, LIST_X1, 96.0);
-        c.round(g.b(bar), g.s(1.5), Paint::Flat(TRACK), 0.40);
-        let to = bar.0 + (bar.2 - bar.0) * (at as f32 / all as f32).clamp(0.02, 1.0);
-        c.round(g.b((bar.0, bar.1, to, bar.3)), g.s(1.5), Paint::Across(PEACH, PINK), 1.0);
-    }
+/// The thin line between a page's header and its list.
+fn ruled(c: &mut Canvas, g: Geo) {
+    c.rect(g.s(LIST_X0), g.s(94.0), g.s(LIST_X1), g.s(94.0) + 1.0, IVORY, 0.10);
 }
 
 /// What the figures at the header's right stand on.
@@ -1237,8 +1229,11 @@ fn rows(c: &mut Canvas, g: Geo, s: &Scene, p: &Pose) {
             SideLine::Row { label, dim, pending, default, .. } => {
                 let ctl = control_of(g, line);
                 let mark = s.marks.get(i).copied().unwrap_or(Mark::None);
-                let look = mark_look(s, mark, *pending);
                 let (pulse, badge) = p.pulse.filter(|x| x.0 == i).map_or((0.0, 0.0), |x| (x.1, x.2));
+                // When a change takes effect, and whether this is the default, are said on the row
+                // one is on, and where a change waits (2026-12-26, the owner: (words left out)
+                //; each row said both).
+                let look = mark_look(s, mark, *pending).filter(|_| on || *pending || badge > 0.0);
                 let accent = look.map_or(FOCUS, |l| if l.0 == DIM { PEACH } else { l.0 });
                 if pulse > 0.0 {
                     let slab = g.b((left - 4.0, top + 5.0, LIST_X1, bottom - 5.0));
@@ -1256,7 +1251,7 @@ fn rows(c: &mut Canvas, g: Geo, s: &Scene, p: &Pose) {
                     c.disc(g.s(left + 13.0), g.s(mid), g.s(r), tone, if *dim || tone == DIM { 0.55 } else { 1.0 });
                 }
                 let mut value_left = control_left(g, &ctl);
-                if *default {
+                if *default && on {
                     let t = g.cap(1.15);
                     let w = t.wide(true, 11.0, &v.words.default) + 14.0;
                     let tag = (value_left - 10.0 - w, mid - 10.0, value_left - 10.0, mid + 10.0);
@@ -1318,19 +1313,20 @@ fn rows(c: &mut Canvas, g: Geo, s: &Scene, p: &Pose) {
                         // Where the value stands among those there are, as notches under it.
                         let SideLine::Row { value, values, .. } = line else { continue };
                         let n = values.len();
-                        let notched = (3..=14).contains(&n);
+                        // (On the row one is on alone, and the value stays at one height.)
+                        let notched = on && (3..=14).contains(&n);
                         let middle = (l + r) / 2.0 + shift;
-                        say(c, g, true, 17.0, middle, if notched { mid - 4.0 } else { mid }, At::Middle, &text, value_ink, 1.0);
+                        say(c, g, true, 17.0, middle, mid - 1.0, At::Middle, &text, value_ink, 1.0);
                         if notched && let Some(at) = values.iter().position(|v| v == value) {
                             let each = (110.0 / n as f32).min(14.0);
                             let x0 = middle - each * n as f32 / 2.0;
                             for j in 0..n {
                                 let (a, b) = (x0 + each * j as f32 + 1.5, x0 + each * (j + 1) as f32 - 1.5);
-                                let y = mid + 15.0;
+                                let y = mid + 15.5;
                                 if j == at {
-                                    c.round(g.b((a, y - 1.5, b, y + 1.5)), g.s(1.5), Paint::Across(PEACH, PINK), if on { 1.0 } else { 0.75 });
+                                    c.round(g.b((a, y - 1.5, b, y + 1.5)), g.s(1.5), Paint::Across(PEACH, PINK), 1.0);
                                 } else {
-                                    c.round(g.b((a, y - 1.0, b, y + 1.0)), g.s(1.0), Paint::Flat(TRACK), if on { 0.75 } else { 0.45 });
+                                    c.round(g.b((a, y - 1.0, b, y + 1.0)), g.s(1.0), Paint::Flat(TRACK), 0.75);
                                 }
                             }
                         }
@@ -1706,8 +1702,7 @@ fn told(g: Geo, old: &Scene, new: &Scene, scroll: f32, out: &mut Vec<Area>) -> b
     if a.page != b.page || a.choosing.is_some() != b.choosing.is_some() {
         out.push(g.area((2.0, 4.0, RAIL_W, FOOT_RULE - 2.0)));
     }
-    let count = |v: &SideView| (v.lines.iter().filter(|l| selectable(l)).count(), v.lines.iter().take(v.picked + 1).filter(|l| selectable(l)).count());
-    if a.heading != b.heading || count(a) != count(b) || old.find != new.find || old.tools != new.tools {
+    if a.heading != b.heading || old.find != new.find || old.tools != new.tools {
         out.push(g.area(HEADER));
     }
     if a.lines.len() != b.lines.len() || a.heading != b.heading || old.find != new.find {

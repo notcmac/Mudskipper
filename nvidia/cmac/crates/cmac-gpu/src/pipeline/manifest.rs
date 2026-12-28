@@ -192,12 +192,14 @@ const RUNTIME_ONLY: [&str; 63] = [
 /// placed, not what a pipeline is), the composed borderless window, the streaming workers' priority and the
 /// slab for oversized ray tracing bottom levels. None
 /// reaches a pipeline's description, so setting one for play and not for a preload pass keeps the manifest.
-const RUNTIME_ONLY_VODKA_ROUND3: [&str; 13] = [
+const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
     "CMAC_VSYNC",
     "CMAC_WEATHER_FIX",
     "CMAC_KEPT_MIPS_MB",
     "CMAC_GAME_LANGUAGE",
     "CMAC_HIDE_PIPELINE_BANNER",
+    // (Ours, 2026-12-26: the picture over the black screen before the world.)
+    "CMAC_LOADING_PICTURE",
     "CMAC_MOUSE_RAW_THREAD",
     "CMAC_TURN_LIMIT",
     "CMAC_REFLEX_WITH_XEFG",
@@ -306,7 +308,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
 /// second form are extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 10] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 12] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -317,6 +319,10 @@ const RUNTIME_ONLY_BEER_RR: [&str; 10] = [
     "CMAC_RR_RAW_STOCK_ONLY",
     "CMAC_RR_RAW_FAULT",
     "CMAC_RR_RAW_GLASS_ALBEDO",
+    // (Ours, 2026-12-26: how Beer RR's own pass weighs a strong pure colour. No program of the title's.)
+    "CMAC_RR_RAW_COLOUR",
+    // (Ours, 2026-12-26: how far a lone bright ray on water is held down, in Beer RR's own pass.)
+    "CMAC_RR_RAW_WATER_HOLD",
 ];
 /// Nor do these, the round-6 upstream sync's two switches (ours, 2026-12-11): how the layer copies title
 /// memory it reads in place (`CMAC_SAFECOPY_SMALL`, beside LarpCity #4774, 8c61cff6) and whether the title's
@@ -440,13 +446,15 @@ const RUNTIME_ONLY_ROUND8_PRS: [&str; 3] = ["CMAC_TLSF_FAST_FAIL", "CMAC_TEXHEAP
 /// (`CMAC_HEAP_FEED_EARLY`, #6200), zeros for discarded pooled textures (`CMAC_DISCARD_ZEROS`, #6271), a replaced
 /// alias pool let go (`CMAC_POOL_LET_GO`, #6271) and a present's release kept to its own queue
 /// (`CMAC_PRESENT_RELEASE_SCOPED`, #6286). Kept apart so the lists above merge as they are.
-const RUNTIME_ONLY_UP8: [&str; 6] = [
+const RUNTIME_ONLY_UP8: [&str; 7] = [
     "CMAC_ALIAS_SHARE",
     "CMAC_COMMITTED_RT_PLACED_TEST",
     "CMAC_HEAP_FEED_EARLY",
     "CMAC_DISCARD_ZEROS",
     "CMAC_POOL_LET_GO",
     "CMAC_PRESENT_RELEASE_SCOPED",
+    // (Ours, 2026-12-26: how long a present waits for its queue's own waits.)
+    "CMAC_PRESENT_WAIT_MS",
 ];
 /// Nor do Kelvaroq's round-8 findings (iamdarshg/kelvaroq, GPL-3.0; ours, 2026-12-12): a card copy's room asked
 /// alone (`CMAC_CARD_ROOM_SPLIT`), a page-pool mapping committed in pieces (`CMAC_COMMIT_PIECES`) and placed
@@ -461,7 +469,7 @@ const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECE
 /// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
 /// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
 /// keeps the manifest.
-const RUNTIME_ONLY_HOST18: [&str; 17] = [
+const RUNTIME_ONLY_HOST18: [&str; 18] = [
     // (2026-12-18: where `CMAC_CARD_TIMES` writes every kind of work, `crate::cardzones`.)
     "CMAC_CARD_TIMES_FILE",
     // (2026-12-18, build 13d: the file the pipeline bound last is written to, `crate::draw`.
@@ -478,6 +486,8 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
     "CMAC_CONTAINER_INDEX",
     "CMAC_THIN_WRITER_PRIORITY",
     "CMAC_SAME_COUNT",
+    // (Its check on the card: `crate::same`, 2026-12-25.)
+    "CMAC_SAME_CHECK",
     "CMAC_FRAME_TRACE",
     "CMAC_OBJECT_SPANS",
     "CMAC_THIN_HITCH_MS",
@@ -497,7 +507,7 @@ const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"
 /// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
 /// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
 /// is recorded, where memory lies and where the picture is shown, never a pipeline's description.
-const RUNTIME_ONLY_VODKA081: [&str; 13] = [
+const RUNTIME_ONLY_VODKA081: [&str; 14] = [
     // 2026-12-21. The add-ons the player owns (cmac-hle xstore.rs, vodka's LARP_OWNED): what the store
     // answers, never a pipeline's description.
     "CMAC_OWNED",
@@ -514,6 +524,8 @@ const RUNTIME_ONLY_VODKA081: [&str; 13] = [
     // after vodka 0.8.1): the PC's memory, nothing a pipeline is described by.
     "CMAC_DRIVER_CACHE_EARLY_MB",
     "CMAC_SPLIT_MORE",
+    // 2026-12-25. The same for the reflections' programs (Darner 299129fc, 8a09eb4d): how a dispatch is executed.
+    "CMAC_SPLIT_REFLECTIONS",
     "CMAC_TITLE_WINDOW",
     "CMAC_LAYOUT_CACHE",
     "CMAC_REFRESH_SCRATCH",
@@ -557,7 +569,8 @@ const RUNTIME_ONLY_STREAM081: [&str; 12] = ["CMAC_FED_DIRECT", "CMAC_RT_TRANSIEN
 /// `crate::cardmem` `lower_frames`, vodka 82200c5 and larp-more-better v0.8.1): which levels of a read
 /// are detiled, and how many calm frames the streaming pressure waits. Bytes of textures and a count of
 /// frames, no shader and nothing a pipeline is described by. Kept apart so the other lists merge as they are.
-const RUNTIME_ONLY_TEX_DETAIL: [&str; 2] = ["CMAC_FULL_READ_REPAIR", "CMAC_STREAM_PRESSURE_CALM"];
+/// (And which levels are asked for at speed and under an upscaler, `crate::finer`, 2026-12-26.)
+const RUNTIME_ONLY_TEX_DETAIL: [&str; 4] = ["CMAC_FULL_READ_REPAIR", "CMAC_STREAM_PRESSURE_CALM", "CMAC_TEXTURES_AT_SPEED", "CMAC_TEXTURES_FOR_SCREEN"];
 /// Nor do vodka 0.8.1's CPU hot-path switches (2026-12-20): how a recorder keeps its transient
 /// tables (bd4b7c7's `LARP_COMPACT_TRANSIENT_CACHE`, runtime-only there too), never a pipeline.
 const RUNTIME_ONLY_CPU081: [&str; 1] = ["CMAC_COMPACT_TRANSIENT_CACHE"];
@@ -594,8 +607,17 @@ const RUNTIME_ONLY_INPUT090: [&str; 5] = [
 /// first runtime-only too), whether Streamline is started with frame generation off (`crate::streamline`,
 /// in vodka's list), how many manifests are kept beside this one ([`kept`]) and the clean-up of old files on
 /// request (`crate::cache_gc`). None reaches a pipeline's description. Kept apart so the lists above merge.
-const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 6] = [
+/// (Ours, 2026-12-26: which cores the driver's background threads run on, `crate::aside`, and which of the
+/// title's two programs for the sun's shadows runs, `super::full_sun`: both are made whatever it says; and what
+/// takes turns within a run, `crate::turns`.)
+const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 12] = [
+    "CMAC_ALIAS_SHARE_APART",
+    "CMAC_POOL_LIST",
+    "CMAC_TURNS",
+    "CMAC_TURNS_BLOCK",
+    "CMAC_FULL_SUN_SHADOWS",
     "CMAC_D3D12_BG_MODE",
+    "CMAC_DRIVER_THREADS_ASIDE",
     "CMAC_RTSS_HINT",
     "CMAC_SL_PRELOAD",
     "CMAC_KEEP_MANIFESTS",
@@ -650,6 +672,26 @@ const RUNTIME_ONLY_VODKA9_ENGINE: [&str; 12] = [
     "CMAC_DSTORAGE_TOPOLOGY_V2",
     "CMAC_DSTORAGE_ZLIB_RECLAIM",
 ];
+/// Nor do the guards for five crashes of the title's own code and the places for its sound (`apps/cmac`
+/// `title_guards.rs`), and the time a crash gets before the process ends (`cmac_loader` `crash_exit.rs`):
+/// none touches a shader's bytes nor how a pipeline is described.
+const RUNTIME_ONLY_TITLE_CRASHES: [&str; 12] = [
+    "CMAC_TITLE_CRASH_GUARDS",
+    "CMAC_SOUND_PLACES",
+    "CMAC_CRASH_EXIT_S",
+    // (What the title uses although it is gone, and the way of a thing just made: 2026-12-27.)
+    "CMAC_GONE_THINGS",
+    "CMAC_SCRIPT_NULL",
+    "CMAC_STILL_THINGS",
+    // (Which of its own ways the title takes without rays; its programs are the same.)
+    "CMAC_RT_OFF_SKIP",
+    "CMAC_BUFFER_PATIENCE",
+    "CMAC_STEADY_CORNERS",
+    "CMAC_PHONE_LIGHT",
+    // (What the driver is told in play, and which views a bind gives an end.)
+    "CMAC_DRIVER_WORK",
+    "CMAC_HIT_RECORD_ENDS",
+];
 /// Nor do the performance panel at the start and the FPS counter (ours, 2026-12-22, `crate::overlay`):
 /// painted and drawn by the layer's own programs over the title's picture. With their prefix below, the
 /// `CMAC_PANEL_` ones (size, corner, colour, motion): F1 and the launcher set them, and choosing another
@@ -666,7 +708,16 @@ const RUNTIME_ONLY_PANELS: [&str; 2] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER"]
 /// (`crate::draw` `settle`), where a submission's signals stand (`crate::host` `preludesplit`), which textures' second copies are followed (`crate::twingate`) and
 /// which memory a texture is read into (`crate::mips` `readpool`); how a view's shape is hashed
 /// (`crate::lmbsmall`). The same views of the same bytes; no shader's code and no pipeline's description.
-const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 19] = [
+const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 25] = [
+    // (Ours, 2026-12-28: which of the title's work on a draw the layer does itself,
+    // `crate::nativefill`, and how long a buffer's copy is known, `crate::nativefind`.)
+    "CMAC_NATIVE",
+    "CMAC_NATIVE_TABLES",
+    "CMAC_NATIVE_FINDS",
+    // (Ours, 2026-12-26: which memory the recording threads share, `crate::lean`.)
+    "CMAC_LEAN_BINDS",
+    "CMAC_TABLES_AT_FILL",
+    "CMAC_TABLES_AT_FILL_CHECK",
     "CMAC_HELD_LATELY_64",
     "CMAC_DRAW_BORROW_FED",
     "CMAC_CONSTANTS_ONCE",
@@ -760,7 +811,8 @@ const RUNTIME_ONLY_INLINE_BIND: [&str; 3] = ["CMAC_INLINE_COMPUTE_V2", "CMAC_INL
 const RUNTIME_ONLY_TUNE: [&str; 2] = ["CMAC_TUNE", "CMAC_TUNE_DRAWS"];
 /// Nor do those of vodka v0.9.0's Super Resolution beside Ray Reconstruction and of the film on wet roads
 /// (2026-12-22): what a frame's upscale records, which DLSS features are held, which textures are let go.
-const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
+/// Nor the clean-up of purple smoke (`crate::light` `smoke.rs`, 2026-12-25): a pass of ours after the title's own.
+const RUNTIME_ONLY_RR_GAPS: [&str; 9] = [
     "CMAC_RR_HOLD_FRAMES",
     "CMAC_RR_MENU_PLAIN",
     "CMAC_DLSS_KEEP_SR",
@@ -769,13 +821,18 @@ const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
     "CMAC_RR_WET_ROADS",
     "CMAC_DLSS_PRESET_AUTO",
     "CMAC_SHARPEN_TRIM",
+    "CMAC_LIGHT_SMOKE_CLEAN",
 ];
 /// Nor do the card memory budget's (vodka v0.9.0's and LARP More Better v0.8.1's card memory as one design,
 /// `crate::cardmem`, `crate::mips`; card-memory, 2026-12-22): what a budget of zero means, how much room the
 /// target and the copies leave for frame generation and the DLSS features, which look the kept textures go by,
 /// whether idle memory is trimmed by age, whether a refused allocation is tried again and whether the title's
 /// streaming pool grows. How much memory and when, no pipeline's description.
-const RUNTIME_ONLY_CARD_MEMORY: [&str; 7] = [
+/// Nor whether nearly empty texture heaps are packed (Darner bfa34126, `crate::mips` `compact.rs`, 2026-12-25):
+/// where a texture lies.
+const RUNTIME_ONLY_CARD_MEMORY: [&str; 10] = [
+    "CMAC_COMPACT_TEXTURES",
+    "CMAC_RESIDENCY_AS_WINDOWS",
     "CMAC_BUDGET_ZERO_UNKNOWN",
     "CMAC_FG_HEADROOM",
     "CMAC_FEATURE_RESERVE",
@@ -783,6 +840,7 @@ const RUNTIME_ONLY_CARD_MEMORY: [&str; 7] = [
     "CMAC_VRAM_TRIM",
     "CMAC_COMMIT_GIVE_BACK",
     "CMAC_STREAM_POOL_RAISE",
+    "CMAC_STREAM_POOL_HOLD",
 ];
 /// Nor do the savings in recording the title's ray tracing structure builds (LARP More Better v0.8.1, commit
 /// 82a3657, GPL-3.0-or-later, `crates/larp-gpu/src/rt/opt.rs`; `crate::rt` `opt`, 2026-12-22): whether the driver
@@ -803,9 +861,10 @@ const RUNTIME_ONLY_RT_NATIVE: [&str; 5] = [
 /// (`CMAC_FG_HUDLESS`, the older switch of `crate::hudless`, added in review the same day: since then it also
 /// decides a copy for Streamline's frame generation, and is the one to set if that copy is at fault. It was in
 /// no list, so setting it changed the identity the prepared pipelines are kept under.)
-const RUNTIME_ONLY_PRESENT22: [&str; 12] = [
+const RUNTIME_ONLY_PRESENT22: [&str; 13] = [
     "CMAC_FG_HUDLESS",
     "CMAC_SL_HUDLESS",
+    "CMAC_SL_PANEL_LAYER",
     "CMAC_SL_REARM",
     "CMAC_REFLEX_SIM_END",
     "CMAC_REFLEX_TIGHT_PRESENT",
@@ -817,6 +876,18 @@ const RUNTIME_ONLY_PRESENT22: [&str; 12] = [
     "CMAC_PRESENT_MAX_INFLIGHT",
     "CMAC_COLOR_FILTER",
 ];
+/// Our own low latency wait before a game tick (`crate::reflex` `own`; 2026-12-24): when a frame is begun.
+const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
+/// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
+const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
+/// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
+const RUNTIME_ONLY_STAGING: [&str; 1] = ["CMAC_STAGING_BAR"];
+/// The card's clocks behind menus and black screens (`crate::cardawake`) and a guard of the title's
+/// own code (`apps/cmac` `title_guards/node_lock.rs`), both recompdev/tequila's; 2026-12-24.
+const RUNTIME_ONLY_TEQUILA06: [&str; 2] = ["CMAC_CARD_AWAKE", "CMAC_NODE_LOCK_PAIR"];
+/// 2026-12-24. A smaller card tried on a large one: the rules for memory only. And one whose
+/// memory the processor does not map (2026-12-25).
+const RUNTIME_ONLY_CARD_LIKE: [&str; 2] = ["CMAC_CARD_LIKE_MB", "CMAC_CARD_NO_BAR"];
 /// The switches of the split lighting phase and the recording workers (`apps/cmac`
 /// `subrender/schedule.rs`, 2026-12-22): which part of the recording waits for which and when a
 /// worker wakes, and no pipeline. The last (ours, the review of the same day): whether a part of
@@ -850,6 +921,11 @@ const RUNTIME_ONLY_VODKA090_MEM: &[&str] = &[
     "CMAC_HEAPFEED_COALESCE",
     "CMAC_HEAPFEED_SHARD_INFLIGHT",
     "CMAC_HEAPFEED_FAST",
+    // (Ours, over that one, and for objects and taken buffers: `crate::same`, 2026-12-25.)
+    "CMAC_HEAP_MARK_KIB",
+    "CMAC_HEAP_SAME",
+    "CMAC_HEAP_SAME_JOIN",
+    "CMAC_OBJECT_SAME",
     "CMAC_CARD_PRELUDE",
     "CMAC_TEXTURE_ASYNC_UPLOAD",
     "CMAC_SCOPED_BARRIERS",
@@ -1810,6 +1886,11 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     if crate::lmb081::on() {
         hash.update(b"translator lmb081");
         hash.update(crate::lmb081::key());
+        // 2026-12-24. And which programs are its own beside vodka 0.7.7's.
+        if let Some(list) = crate::lmb081::list_digest() {
+            hash.update(b"these programs alone");
+            hash.update(&list);
+        }
     }
     // 2026-12-22. And an AMD card's second try with 32-lane forms while it is armed
     // (`CMAC_WAVE32_RETRY`), as `build` takes it in. Nothing where it is not (every NVIDIA card).
@@ -2001,6 +2082,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_DSTORAGE22.contains(&key.as_str())
         // (Vodka v0.9.0's engine fixes and guards, 2026-12-22.)
         && !RUNTIME_ONLY_VODKA9_ENGINE.contains(&key.as_str())
+        // (The guards for crashes of the title's own code and the end of a crash, 2026-12-26.)
+        && !RUNTIME_ONLY_TITLE_CRASHES.contains(&key.as_str())
         && !RUNTIME_ONLY_PANELS.contains(&key.as_str())
         // (The savings in recording ray tracing builds: LARP More Better v0.8.1, 2026-12-22.)
         && !RUNTIME_ONLY_RT_NATIVE.contains(&key.as_str())
@@ -2025,6 +2108,11 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CARD_MEMORY.contains(&key.as_str())
         // (2026-12-22: the present's.)
         && !RUNTIME_ONLY_PRESENT22.contains(&key.as_str())
+        && !RUNTIME_ONLY_TICK_PACE.contains(&key.as_str())
+        && !RUNTIME_ONLY_SL_CHAIN.contains(&key.as_str())
+        && !RUNTIME_ONLY_STAGING.contains(&key.as_str())
+        && !RUNTIME_ONLY_TEQUILA06.contains(&key.as_str())
+        && !RUNTIME_ONLY_CARD_LIKE.contains(&key.as_str())
         && !RUNTIME_ONLY_LIGHTSPLIT090.contains(&key.as_str())
         // (vodka v0.9.0's card memory and uploads, 2026-12-22.)
         && !RUNTIME_ONLY_VODKA090_MEM.contains(&key.as_str())
@@ -2344,6 +2432,7 @@ mod tests {
             ("CMAC_DISCARD_ZEROS", "1"),
             ("CMAC_POOL_LET_GO", "0"),
             ("CMAC_PRESENT_RELEASE_SCOPED", "0"),
+            ("CMAC_PRESENT_WAIT_MS", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
@@ -2432,9 +2521,28 @@ mod tests {
             ("CMAC_TITLE_WATCHDOG", "table-probe"),
             ("CMAC_CRASH_DETAIL", "0"),
             ("CMAC_D3D12_BG_MODE", "no-work"),
+            ("CMAC_DRIVER_THREADS_ASIDE", "0"),
+            ("CMAC_FULL_SUN_SHADOWS", "0"),
+            ("CMAC_TURNS", "nothing"),
+            ("CMAC_TURNS_BLOCK", "300"),
+            ("CMAC_ALIAS_SHARE_APART", "0"),
+            ("CMAC_POOL_LIST", "1"),
             ("CMAC_DISABLE_ECOQOS", "0"),
             ("CMAC_FRAME_BATCH_POOL", "8"),
             ("CMAC_PARACHUTE_GUARD", "1"),
+            // (The title's crashes, 2026-12-26.)
+            ("CMAC_TITLE_CRASH_GUARDS", "0"),
+            ("CMAC_SOUND_PLACES", "0"),
+            ("CMAC_GONE_THINGS", "0"),
+            ("CMAC_SCRIPT_NULL", "0"),
+            ("CMAC_STILL_THINGS", "0"),
+            ("CMAC_RT_OFF_SKIP", "0"),
+            ("CMAC_BUFFER_PATIENCE", "0"),
+            ("CMAC_STEADY_CORNERS", "0"),
+            ("CMAC_PHONE_LIGHT", "0"),
+            ("CMAC_DRIVER_WORK", "0"),
+            ("CMAC_HIT_RECORD_ENDS", "0"),
+            ("CMAC_CRASH_EXIT_S", "0"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
@@ -2725,6 +2833,8 @@ mod tests {
             .chain(RUNTIME_ONLY_PAGER090)
             .chain(RUNTIME_ONLY_DSTORAGE22)
             .chain(RUNTIME_ONLY_VODKA9_ENGINE)
+            // (2026-12-26.)
+            .chain(RUNTIME_ONLY_TITLE_CRASHES)
             .chain(RUNTIME_ONLY_PANELS)
             // (2026-12-22.)
             .chain(RUNTIME_ONLY_RT_NATIVE)
@@ -2739,6 +2849,11 @@ mod tests {
             .chain(RUNTIME_ONLY_RR_GAPS)
             .chain(RUNTIME_ONLY_CARD_MEMORY)
             .chain(RUNTIME_ONLY_PRESENT22)
+            .chain(RUNTIME_ONLY_TICK_PACE)
+            .chain(RUNTIME_ONLY_SL_CHAIN)
+            .chain(RUNTIME_ONLY_STAGING)
+            .chain(RUNTIME_ONLY_TEQUILA06)
+            .chain(RUNTIME_ONLY_CARD_LIKE)
             .chain(RUNTIME_ONLY_LIGHTSPLIT090)
             .chain(RUNTIME_ONLY_VODKA090_MEM.iter().copied())
             .chain(RUNTIME_ONLY_COPIES090)

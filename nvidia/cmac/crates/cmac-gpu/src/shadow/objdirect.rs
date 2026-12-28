@@ -180,6 +180,11 @@ pub(super) struct Write {
 /// use the copy is not in the table yet, so the cut of any submission that can use it waits
 /// for the write.
 pub(super) fn begin(shadow: &Arc<Shadow>, why: Upload) -> Option<Write> {
+    begin_with(shadow, why, shadow.len)
+}
+
+/// [`begin`] where `bytes` of the copy are to be written.
+pub(super) fn begin_with(shadow: &Arc<Shadow>, why: Upload, bytes: u64) -> Option<Write> {
     let direct = shadow.object_direct.as_deref()?;
     if !shadow.uploaded.as_ref().is_some_and(|object| object.in_class()) {
         return None;
@@ -190,7 +195,7 @@ pub(super) fn begin(shadow: &Arc<Shadow>, why: Upload) -> Option<Write> {
     drop(sends);
     let at = if may { 0 } else { 2 };
     COUNTS[at].fetch_add(1, Relaxed);
-    COUNTS[at + 1].fetch_add(shadow.len, Relaxed);
+    COUNTS[at + 1].fetch_add(bytes, Relaxed);
     Some(Write { shadow: shadow.clone(), why, _epoch: epoch? })
 }
 
@@ -201,6 +206,8 @@ impl Write {
         let shadow = &self.shadow;
         let Some(direct) = shadow.object_direct.as_deref() else { return };
         let _writing = direct.writing.lock().unwrap_or_else(|e| e.into_inner());
+        // (A first use's holds no close back: one may have come and gone already.)
+        shadow.holds.forget();
         let len = shadow.len as usize;
         // SAFETY: the copy's mapping, `len` bytes at least, alive with `shadow`; the lock keeps
         // every other writer of it away, and the card reads it only behind a cut that waits
@@ -214,6 +221,15 @@ impl Write {
         }
         drain();
         // (The epoch is left when `self` goes, behind the drain.)
+    }
+
+    /// [`Write::finish`] of `runs` alone, what the copy does not hold ([`super::closesame`]).
+    pub(super) fn finish_runs(self, same: &crate::same::Same, runs: &crate::same::Runs) {
+        let shadow = &self.shadow;
+        let Some(direct) = shadow.object_direct.as_deref() else { return };
+        let _writing = direct.writing.lock().unwrap_or_else(|e| e.into_inner());
+        same.write(shadow.start as usize, direct.map, runs);
+        drain();
     }
 }
 

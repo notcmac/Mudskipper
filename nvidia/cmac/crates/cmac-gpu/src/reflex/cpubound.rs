@@ -570,6 +570,11 @@ pub(super) fn given(last: u64) {
     p.paused = false;
 }
 
+/// Whether the driver's low latency mode is paused now ([`pace`]).
+pub(super) fn paused() -> bool {
+    pace_state().paused
+}
+
 /// A frame's present began.
 pub(super) fn presented(frame: u64) {
     PRESENTED.fetch_max(frame, Relaxed);
@@ -589,7 +594,8 @@ pub(super) fn pace(api: &Api) -> bool {
     let mut p = pace_state();
     let sleeps = should_sleep(policy(), cpu_bound_in(CPU_BOUND.load(Relaxed), p.generation), held);
     if ACTIVE.load(Relaxed) && sleeps == p.paused {
-        if super::give_mode(api, sleeps, sleeps && boost) == 0 {
+        // (Whatever the ticks do, a card kept awake stays so, `super::lift`.)
+        if super::give_mode(api, sleeps, sleeps && boost || super::GIVEN_LIFT.load(Relaxed)) == 0 {
             p.paused = !sleeps;
         } else {
             REFUSED.fetch_add(1, Relaxed);

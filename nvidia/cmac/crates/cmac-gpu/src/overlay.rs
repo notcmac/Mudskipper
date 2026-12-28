@@ -42,6 +42,9 @@ pub mod spring;
 mod glide;
 // The pop-up of an unlocked achievement, at the bottom right (2026-12-22).
 pub mod toast_achievement;
+// Mudskipper's own picture over the black screen before the world (2026-12-26).
+pub(crate) mod loading;
+mod logo;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1017,7 +1020,7 @@ fn plot_of(place: Place, number: u64) -> Option<stage::Plot> {
     }
 }
 
-pub(crate) use copy::record;
+pub(crate) use copy::{record, record_loading};
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
@@ -1473,6 +1476,24 @@ mod copy {
         }
         buffers.extend(staged.into_iter().flatten());
         (!buffers.is_empty()).then_some(buffers)
+    }
+
+    /// The picture over a black screen before the world ([`super::loading`], 2026-12-26), into
+    /// `back` as [`record`] takes it and before anything else of ours. What the list reads.
+    pub(crate) fn record_loading(
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<Held>> {
+        let (shown, looked) = super::loading::look(host, list, back, format, (width, height));
+        let mut held: Vec<Held> = looked.into_iter().map(Held).collect();
+        if let Some(picture) = super::loading::picture(shown) {
+            held.extend(super::stage::record_loading(host, &surface(list, back, format, (width, height)), &picture).into_iter().map(Held));
+        }
+        (!held.is_empty()).then_some(held)
     }
 
     /// The back buffer as the staged parts are drawn into it.

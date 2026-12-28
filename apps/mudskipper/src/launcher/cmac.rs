@@ -48,6 +48,9 @@ mod drivertidy;
 mod preparation;
 pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
 
+/// CMAC Windows (Native), the second engine to choose (2026-12-28): this one with its native parts on.
+pub(super) mod native;
+
 // (Cache packs, 2026-12-22: Settings > Advanced.)
 pub(super) mod cachepack;
 
@@ -886,6 +889,10 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     set("CMAC_DATA_DIR", own.join("data").to_string_lossy().into_owned(), "CMAC's own saves, first copied from Mudskipper's");
     set("CMAC_SHADER_REPLACE", cmac.shaders.to_string_lossy().into_owned(), "CMAC's replacement shaders");
     set("CMAC_FSR_PATH", fsr.to_string_lossy().into_owned(), "FidelityFX 2.4.0, the launcher's copy");
+    // (The engine chosen in Settings, 2026-12-28: both are this program.)
+    if native::chosen(c) {
+        set(native::SWITCH, "1".to_owned(), "the engine chosen: CMAC Windows (Native)");
+    }
     if let Some(ids) = c.owned_ids() {
         set("CMAC_OWNED", ids, "the extras turned on as owned on Home");
     }
@@ -954,7 +961,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // driver have it, else it says so and the runtime's newest runs). Upscaling
     // by FSR only: XeSS takes no version.
     if amd && upscales && !by_xess {
-        set("CMAC_FSR_VERSION", if c.fsr4 { "4" } else { "3.1" }.to_owned(), "the FSR version chosen for the AMD card");
+        // (On a card not made for FSR 4 it is 3.1 whatever was chosen, 2026-12-26.)
+        set("CMAC_FSR_VERSION", if c.uses_fsr4() { "4" } else { "3.1" }.to_owned(), "the FSR version chosen for the AMD card");
     }
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "CMAC_UPSCALER_SCALE", "the upscaler profile chosen");
@@ -1079,17 +1087,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // (2026-12-06; cmac's `menu_choices` takes `ray_tracing = 0` as
     // `CMAC_RT=off` at its start), so the F1 menu's row can change it in the
     // game; with no title folder yet it is `CMAC_RT` for the run, as before.
-    let rt_off_why = if small_card_mb().is_some() {
-        "Ray tracing Off (a card under 10.5 GB: it does not fit beside the textures)"
-    } else {
-        "Ray tracing Off chosen"
-    };
     menu.push(ForMenu {
         key: "ray_tracing",
         value: if c.ray_tracing { "1" } else { "0" }.to_owned(),
         switch: "CMAC_RT",
         switch_value: if c.ray_tracing { "hardware" } else { "off" }.to_owned(),
-        why: if c.ray_tracing { "the Ray tracing level chosen" } else { rt_off_why },
+        why: if c.ray_tracing { "the Ray tracing level chosen" } else { "Ray tracing Off chosen" },
         file: MenuFile::Menu,
     });
     if c.ray_tracing {
@@ -1211,6 +1214,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let memory_trials = keeps_memory_trials(card);
+        // 2026-12-24. The shaders this card was measured to run faster (`mudskipper tune`), beside
+        // the translator they were compared with. A list typed in Extra wins.
+        if trial.contains(&(TRANSLATOR, "vodka077")) && let Some(list) = super::benchmark::tune::saved(&own) {
+            set(super::benchmark::tune::ONLY, list.to_string_lossy().into_owned(), "the shaders tuned for this card");
+        }
         for (name, value) in trial {
             // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
             // ([`OWN_MEMORY_TRIALS`]).
@@ -1516,12 +1524,6 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
             ("rt_dynamic_shadows", "on"),
         ],
     }
-}
-
-/// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
-/// the launcher's line for a small card), else `None`.
-fn small_card_mb() -> Option<u64> {
-    crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
 }
 
 // (`stream_budget`, the title's streamed memory lowered on the command line
@@ -2471,7 +2473,8 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
-        writeln!(out, "engine         CMAC (NVIDIA RTX card: DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
+        let name = if native::chosen(c) { native::NAME } else { "CMAC" };
+        writeln!(out, "engine         {name}, NVIDIA RTX card (DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)
         writeln!(out, "engine         CMAC (AMD card: FSR, our own frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
@@ -2743,6 +2746,10 @@ fn heap_in(text: &str) -> Option<Option<u32>> {
 /// Runs `exe` with `args` as an administrator, hidden, and waits for it: its
 /// exit code, or why it did not run (Windows' prompt answered No).
 pub(super) fn elevated(exe: &Path, args: &str, window: HWND) -> std::result::Result<u32, String> {
+    // (No test ever puts Windows' question on the screen.)
+    if cfg!(test) {
+        return Err("a test asks for nothing".to_owned());
+    }
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -5470,6 +5477,15 @@ mod tests {
             assert!(!env.contains_key("CMAC_D3D12_DRED"), "crash recording is off for players (2026-12-23)");
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
         }
+        // A card not made for FSR 4 (2026-12-26): 3.1, whatever was chosen.
+        for (card, version) in [("AMD Radeon RX 7900 XTX", "3.1"), ("AMD Radeon RX 9070 XT", "4")] {
+            crate::launcher::choices::CARD_NAME.set(card.to_owned());
+            let mut c = Choices { maker: Maker::Amd, fsr: 2, fsr4: true, xess_sr: false, ..Choices::default() };
+            c.extra.clear();
+            let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            assert_eq!(env.get("CMAC_FSR_VERSION").map(String::as_str), Some(version), "{card}");
+        }
+        crate::launcher::choices::CARD_NAME.set(String::new());
         // Not upscaling: no FSR version.
         let mut c = Choices { maker: Maker::Amd, fsr: 0, ..Choices::default() };
         c.extra.clear();

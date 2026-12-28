@@ -4,7 +4,19 @@
 //!
 //! Ported from larp-more-better v0.8.1 (commit 82a3657, `crates/larp-gpu/src/rrraw/layers.rs`,
 //! GPL-3.0-or-later) on 2026-12-22. Beer RR by Beer, as credited by larp-more-better. The
-//! HLSL is theirs to the letter.
+//! HLSL is theirs but for one line.
+//!
+//! Ours (2026-12-25): a sample brighter than 48 was thrown away and came out black. Where a bright
+//! overcast sky passes that, windows and water showed black patches with torn edges in it (a
+//! player's picture, and the porch window of the house by the water at noon). It keeps its colour
+//! now and is held at 256; the opaque layer's pass never had such a bound.
+//!
+//! Ours (2026-12-26): on water a ray far brighter than the rays around it is held down to
+//! [`HOLD`] times their mean. The opaque pass weighs such a ray against its neighbours
+//! (`super::energy`); these layers took it as it was, and where one met a small distant lamp the
+//! water under a lit shore flashed white for a single frame (a player's report, seen at night from
+//! the high bridge). An evenly bright patch, a sky or a near lamp's own reflection, stays as it is.
+//! `CMAC_RR_RAW_WATER_HOLD=0`: every ray as it is, as in larp-more-better.
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_SHADER_RESOURCE_VIEW_DESC, ID3D12Resource};
@@ -35,7 +47,23 @@ static PASS: PassSlot = OnceLock::new();
 /// Makes the one pass both layers use. To be called while the title prepares
 /// (super::energy::seal).
 pub(crate) fn prepare() -> Result<(), &'static str> {
-    cached_pass(&PASS, ROOT, PACKING, SOURCE).map(|_| ())
+    let helpers = held_for(std::env::var("CMAC_RR_RAW_WATER_HOLD").ok().as_deref());
+    cached_pass(&PASS, ROOT, &helpers, SOURCE).map(|_| ())
+}
+
+/// How many times the mean of the rays around it a ray on water may be as bright. Seen from the high
+/// bridge at night (one flight each, 24 frames): 3,314 pixels flashed for one frame without it, 973
+/// at 4, 723 at 2, with the water as bright in all three.
+const HOLD: f32 = 2.0;
+
+/// What goes before [`SOURCE`] for `CMAC_RR_RAW_WATER_HOLD` as given: a number from 1 to 64, or 0
+/// for none; [`HOLD`] for anything else.
+fn held_for(asked: Option<&str>) -> String {
+    let number = asked.and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| (1.0..=64.0).contains(n));
+    if number.is_none() && asked.and_then(super::state::parse_switch) == Some(false) {
+        return PACKING.to_owned();
+    }
+    format!("#define RR_HOLD_LONE {:?}\n{PACKING}", number.unwrap_or(HOLD))
 }
 
 /// Inputs must be compute-readable and both output bindings must be in unordered-access state.
@@ -130,7 +158,34 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (word == 0xffffffffu || (filled && count == 0u && (flags & 1u) != 0u)) return;
 
     float3 color = samples[id.xy].rgb;
-    if (!all(color > -65000.0 && color < 48.0)) color = 0.0;
+    // No number and below nothing: black. Too bright, or past what the format holds: held, not black.
+    color = float3(color.r > 0.0 ? min(color.r, 65000.0) : 0.0,
+                   color.g > 0.0 ? min(color.g, 65000.0) : 0.0,
+                   color.b > 0.0 ? min(color.b, 65000.0) : 0.0);
+    float bright = max(color.r, max(color.g, color.b));
+    if (bright > 256.0) color *= 256.0 / bright;
+#ifdef RR_HOLD_LONE
+    // Water: no ray is much brighter than those around it. Fewer than eight of them tell nothing.
+    if ((flags & 1u) != 0u && bright > 0.0) {
+        bright = min(bright, 256.0);
+        float around = 0.0;
+        float rays = 0.0;
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                int2 at = int2(id.xy) + int2(dx, dy);
+                if ((dx != 0 || dy != 0) && all(at >= 0) && all(at < int2(extent))
+                    && (owners[uint2(at)] & (1u << 29u)) == 0u) {
+                    float3 other = samples[uint2(at)].rgb;
+                    float peak_there = max(other.r, max(other.g, other.b));
+                    around += peak_there > 0.0 ? min(peak_there, 256.0) : 0.0;
+                    rays += 1.0;
+                }
+            }
+        }
+        float most = RR_HOLD_LONE * around / max(rays, 1.0);
+        if (rays >= 8.0 && bright > most) color *= most / bright;
+    }
+#endif
     float scale = 1.0;
     if ((word & (1u << 31u)) != 0u) {
         uint tag = (word >> 24u) & 3u;
@@ -154,6 +209,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     if ((flags & 4u) != 0u) second_lit[id.xy] = packed;
 }
 "#;
+
+/// The brightest a sample's strongest colour comes out, its hue kept: far over a bright sky, low
+/// enough that one ray at the sun's own disc is no spark (the source's bound was 48, and black over
+/// it). The same number stands in [`SOURCE`].
+#[cfg(test)]
+const BRIGHTEST: f32 = 256.0;
 
 #[cfg(test)]
 mod tests {
@@ -329,13 +390,108 @@ mod tests {
         }
     }
 
+    /// A bright sky in a window or in water stays what it is and is no black hole; what is brighter
+    /// than any sky is held, and what is no number is black (2026-12-25).
+    #[test]
+    fn rrraw_layers_keep_a_bright_sky() {
+        let size = [8, 1];
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, PACKING, SOURCE);
+        // 2^5, 2^6 and 2^7 (the source's bound was 48); 2^8, the bound; 2^12; past what the format
+        // holds; no number; nothing.
+        let samples = [
+            r11g11b10_power(5),
+            r11g11b10_power(6),
+            r11g11b10_power(7),
+            r11g11b10_power(8),
+            r11g11b10_power(12),
+            r11g11b10_power(16),
+            u32::MAX,
+            0,
+        ];
+        let expected = [32.0, 64.0, 128.0, BRIGHTEST, BRIGHTEST, BRIGHTEST, 0.0, 0.0];
+        let samples = f.texture(size, DXGI_FORMAT_R11G11B10_FLOAT, 4, &bytes_u32(samples), READ, false);
+        let owners = f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([0x80000000; 8]), READ, false);
+        let mut results = Vec::new();
+        for layer in [Layer::Water, Layer::Alpha] {
+            let targets: [ID3D12Resource; 2] =
+                std::array::from_fn(|_| f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([7; 8]), UAV, true));
+            let inputs = Inputs {
+                samples: &samples,
+                sample_format: DXGI_FORMAT_R11G11B10_FLOAT,
+                sample_srv: None,
+                owners: &owners,
+                owner_srv: None,
+            };
+            let views = targets.each_ref().map(packed);
+            let (reads, writes, words) = bindings(layer, inputs, views, size, 0x444, 1.0).unwrap();
+            f.dispatch(&pass, &reads, &writes, &words, [1, 1], OutputState::Uav);
+            let reads = targets.each_ref().map(|out| f.read(out, 4, UAV));
+            // (The list holds no reference: the targets live until it has run.)
+            results.push((targets, reads));
+        }
+        f.run();
+        for (_targets, reads) in results {
+            for read in reads {
+                let got: Vec<f32> = read.u32_words().into_iter().map(red).collect();
+                assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() <= e / 256.0), "{got:?}");
+            }
+        }
+    }
+
+    /// A lone bright ray on water is held to the rays around it, on glass it is not; an evenly
+    /// bright patch stays as it is, and so does everything with the switch at 0 (2026-12-26).
+    #[test]
+    fn rrraw_layers_hold_a_lone_bright_ray_on_water() {
+        let size = [16, 8];
+        let at = |x: usize, y: usize| y * 16 + x;
+        // Left: rays of 1 with one of 2^7 among them. Right: an even patch of 2^5.
+        let mut samples = [r11g11b10_power(0); 128];
+        for y in 0..8 {
+            for x in 8..16 {
+                samples[at(x, y)] = r11g11b10_power(5);
+            }
+        }
+        samples[at(3, 3)] = r11g11b10_power(7);
+        for (asked, layer, lone) in [
+            (None, Layer::Water, HOLD),
+            (Some("4"), Layer::Water, 4.0),
+            (Some("0"), Layer::Water, 128.0),
+            (None, Layer::Alpha, 128.0),
+        ] {
+            let mut f = Fixture::new();
+            let pass = f.pass(ROOT, &held_for(asked), SOURCE);
+            let rays = f.texture(size, DXGI_FORMAT_R11G11B10_FLOAT, 4, &bytes_u32(samples), READ, false);
+            let owners = f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([0x80000000; 128]), READ, false);
+            let targets: [ID3D12Resource; 2] =
+                std::array::from_fn(|_| f.texture(size, DXGI_FORMAT_R32_UINT, 4, &bytes_u32([7; 128]), UAV, true));
+            let inputs = Inputs {
+                samples: &rays,
+                sample_format: DXGI_FORMAT_R11G11B10_FLOAT,
+                sample_srv: None,
+                owners: &owners,
+                owner_srv: None,
+            };
+            let (reads, writes, words) = bindings(layer, inputs, targets.each_ref().map(packed), size, 0x444, 1.0).unwrap();
+            f.dispatch(&pass, &reads, &writes, &words, [2, 1], OutputState::Uav);
+            let read = f.read(&targets[0], 4, UAV);
+            f.run();
+            let got: Vec<f32> = read.u32_words().into_iter().map(red).collect();
+            let near = |i: usize, want: f32| (got[i] - want).abs() <= want / 64.0;
+            assert!(near(at(3, 3), lone), "{asked:?}: {} for {lone}", got[at(3, 3)]);
+            assert!(near(at(0, 7), 1.0) && near(at(12, 4), 32.0), "{asked:?}: the even patches");
+        }
+        assert_eq!(held_for(Some("0")), PACKING);
+        assert_eq!(held_for(Some("nonsense")), held_for(None));
+    }
+
     /// What one layer pass takes on the card, every ray traced (made-up inputs).
     #[test]
     #[ignore = "measures the card: run alone, with no game running"]
     fn rrraw_layers_time_on_the_card() {
-        for size in [[1707, 960], [2560, 1440]] {
+        for (size, asked) in [([1707, 960], "0"), ([1707, 960], "4"), ([2560, 1440], "0"), ([2560, 1440], "4")] {
             let (mut f, card) = Fixture::on_the_card();
-            let pass = f.pass(ROOT, PACKING, SOURCE);
+            let pass = f.pass(ROOT, &held_for(Some(asked)), SOURCE);
             let mut fill = |format, value: u32, state, writable| {
                 let data = bytes_u32(std::iter::repeat_n(value, (size[0] * size[1]) as usize));
                 f.texture(size, format, 4, &data, state, writable)
@@ -363,7 +519,7 @@ mod tests {
                     OutputState::Uav,
                 );
             });
-            println!("{card}: one layer {}x{}: {ms:.3} ms", size[0], size[1]);
+            println!("{card}: water {}x{}, rays held to {asked}: {ms:.3} ms", size[0], size[1]);
         }
     }
 

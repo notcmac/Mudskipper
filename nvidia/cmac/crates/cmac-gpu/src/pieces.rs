@@ -114,7 +114,7 @@
 //! title's premises the design rests on.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -142,6 +142,9 @@ const OWN: u64 = LARGE / 2;
 /// (`crate::sparse`, `CMAC_GEOMETRY_WHOLE`).
 pub(crate) const CHUNK_NORMAL: u64 = 4 << 20;
 pub(crate) const CHUNK_TIGHT: u64 = 2 << 20;
+/// On a card whose budget is under 10 GiB (2026-12-25): in chunks of 2 MiB an 8 GB
+/// card held 290 to 376 MB of card memory with nothing in it, of 1,340.
+pub(crate) const CHUNK_SMALL: u64 = 1 << 20;
 /// How long an emptied chunk is taken to be mapped still ([`pick_place`]):
 /// under the reserved buffers' shortest idle time (vodka a9d7e41).
 const RECENT_EMPTY_MS: u64 = 450;
@@ -174,8 +177,12 @@ fn parse_chunk_override(raw: &str) -> Option<u64> {
     }
 }
 
-fn chunk_size_for(tight: bool, asked: Option<u64>) -> u64 {
-    asked.unwrap_or(if tight { CHUNK_TIGHT } else { CHUNK_NORMAL })
+fn chunk_size_for(tight: bool, small: bool, asked: Option<u64>) -> u64 {
+    asked.unwrap_or(match (tight, small) {
+        (true, true) => CHUNK_SMALL,
+        (true, false) => CHUNK_TIGHT,
+        (false, _) => CHUNK_NORMAL,
+    })
 }
 
 /// The geometry's chunk, in bytes, and whether its heaps are the small ones:
@@ -197,11 +204,11 @@ pub(crate) fn geometry_sizing() -> (u64, bool) {
     });
     // Not kept before there is a host: nothing is made with it then.
     let Some(host) = crate::host::host_if_initialized() else {
-        return (chunk_size_for(false, asked), false);
+        return (chunk_size_for(false, false, asked), false);
     };
     *SIZING.get_or_init(|| {
         let tight = geometry_heaps_on() && crate::heaps::geometry_tight(host.adapter_memory());
-        let chunk = chunk_size_for(tight, asked);
+        let chunk = chunk_size_for(tight, crate::cardmem::tight_budget(), asked);
         tracing::info!(chunk_mb = chunk >> 20, tight, asked = asked.is_some(), "streamed geometry: the chunk its memory is mapped by (CMAC_GEOMETRY_CHUNK_MB, CMAC_GEOMETRY_HEAPS)");
         (chunk, tight)
     })
@@ -230,6 +237,7 @@ pub fn open(base: usize, len: usize) {
     RANGE[0].store(base as u64, Relaxed);
     RANGE[1].store(slots * LARGE, Relaxed);
     *SHADOWS.write().unwrap_or_else(|e| e.into_inner()) = vec![None; slots as usize];
+    LENT.iter().for_each(|at| at.store(std::ptr::null_mut(), Ordering::Release));
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", slots * LARGE),
@@ -456,12 +464,6 @@ struct State {
     /// A buffer object's piece.
     by_object: crate::host::FastMap<usize, u64>,
     resting: VecDeque<(u64, Rest)>,
-    /// Copies waiting for the next submission. Only the queued bytes leave
-    /// with them: others may still be preparing uploads outside the lock
-    /// while a submission takes them (vodka 0.8.1, #3009).
-    copies: Vec<crate::host::CopyUp>,
-    preparing: u64,
-    queued: u64,
     upload: Option<Upload>,
     next_id: u64,
     large_made: u64,
@@ -528,8 +530,26 @@ fn let_go(fresh: Fresh) {
 unsafe impl Send for State {}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// Lock-free mirrors of `State::copies` non-empty and the earliest
-/// `State::resting` submission number so [`take`] skips `STATE` when idle.
+
+/// Copies waiting for the next submission. Only the queued bytes leave
+/// with them: others may still be preparing uploads outside the lock
+/// while a submission takes them (vodka 0.8.1, #3009).
+#[derive(Default)]
+struct Waiting {
+    copies: Vec<crate::host::CopyUp>,
+    preparing: u64,
+    queued: u64,
+}
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Waiting {}
+
+/// Apart from [`STATE`], so that a submission ([`take`]) waits for no thread
+/// that makes or releases pieces (from Yotikz 4.4, 1f1711e, GPL-3.0-or-later: driving, the
+/// waits for the table's lock were 5 to 10 a frame of 0.1 to 0.4 ms each there; 2026-12-26).
+/// Taken after [`STATE`]'s lock where both are held.
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting { copies: Vec::new(), preparing: 0, queued: 0 });
+/// Lock-free mirrors of `Waiting::copies` non-empty and the earliest
+/// `State::resting` submission number so [`take`] skips the locks when idle.
 static HAS_COPIES: AtomicBool = AtomicBool::new(false);
 static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Signalled when a submission took what waited.
@@ -557,9 +577,95 @@ fn view_of(p: &Piece) -> crate::amd_speed::pieces_host::pieces_lock::View {
     }
 }
 
+fn waiting() -> std::sync::MutexGuard<'static, Waiting> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How full chunks are, for [`minute`]: the chunks with anything in them, by
+/// the quarter of their units used (the last: over three quarters), and the
+/// units used in all.
+fn chunks_by_use(space: &Space, by: &mut [u64; 4], units: &mut u64) {
+    for c in 0..space.chunk_used.len() {
+        let (used, cap) = (space.chunk_used[c], space.chunk_cap(c));
+        if used == 0 || cap == 0 {
+            continue;
+        }
+        by[((used - 1) as usize * 4 / cap as usize).min(3)] += 1;
+        *units += u64::from(used);
+    }
+}
+
+/// The line of each minute of the session watch for the streamed geometry:
+/// the pieces, what they take, what of it only waits for the card, and how
+/// full the chunks with memory are, so that a log tells a title that streams
+/// more from space lost between pieces. `None` with no piece made. (Ours,
+/// 2026-12-25: on a player's 12 GB card the geometry grew from 1.05 to
+/// 2.35 GB in 40 minutes, and nothing said which it was.)
+pub(crate) fn minute() -> Option<String> {
+    let (chunk, _) = geometry_sizing();
+    let g = state();
+    let s = g.as_ref()?;
+    let (mut by, mut units, mut own, mut large) = ([0u64; 4], 0u64, 0u64, 0u64);
+    for b in s.buffers.values() {
+        match &b.space {
+            Some(space) => {
+                large += 1;
+                chunks_by_use(space, &mut by, &mut units);
+            }
+            None => own += 1,
+        }
+    }
+    let resting: u64 = s.resting.iter().map(|(_, r)| if let Rest::Units(_, _, n, _) = r { u64::from(*n) } else { 0 }).sum();
+    let (pieces, waiting) = (s.pieces.len(), s.resting.len());
+    drop(g);
+    let (held, mapped) = crate::sparse::held(crate::sparse::Class::Geometry);
+    let [heaps, _, free, _] = crate::heaps::kind_figures(crate::heaps::Kind::CardGeometryTiles);
+    let mb = |b: u64| b >> 20;
+    let used = units * UNIT;
+    Some(format!(
+        "streamed geometry: {pieces} pieces, {} MB in {large} large buffers ({} MB of it in {waiting} released pieces that wait \
+         for the card), {own} buffers of one piece; {} chunks of {} MB with something in them, {} at most a quarter full, {} a \
+         half, {} three quarters, {} more; memory on the card for them {} MB ({mapped} chunks mapped), so {} MB of it holds \
+         nothing; {heaps} heaps with {} MB more free",
+        mb(used),
+        mb(resting * UNIT),
+        by.iter().sum::<u64>(),
+        chunk >> 20,
+        by[0],
+        by[1],
+        by[2],
+        by[3],
+        mb(held),
+        mb(held.saturating_sub(used)),
+        mb(free),
+    ))
+}
+
 /// The host copy object of each slot (an own buffer's in each of its
 /// slots), read at every bind without the state's lock.
 static SHADOWS: RwLock<Vec<Option<Arc<Shadow>>>> = RwLock::new(Vec::new());
+
+/// The slots whose large buffers' copies are lent ([`lent`]): 256 GiB of addresses.
+const LENT_SLOTS: usize = 1024;
+
+/// 2026-12-26. The copy of each slot's large buffer, once made. Such a buffer is never let go
+/// (only an own one is, [`Rest::Own`]), so its copy stands for the run and every thread may
+/// read it here: at every indirect draw each of them took [`SHADOWS`]' lock and the copy's
+/// count, two lines of memory they all wrote.
+static LENT: [AtomicPtr<Arc<Shadow>>; LENT_SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; LENT_SLOTS];
+
+/// The copy [`answer`] gives for `[address, address + len)`, lent: none for a piece with a
+/// buffer of its own, and none with `CMAC_LEAN_BINDS=0` (`crate::lean`).
+#[inline]
+pub(crate) fn lent(address: u64, len: u64) -> Option<&'static Arc<Shadow>> {
+    // (A diagnostics build notes each piece asked for, which only `answer` does.)
+    if cfg!(feature = "diagnostics") || !holds(address, len) || !crate::lean::binds() {
+        return None;
+    }
+    let copy = LENT.get(slot_of(address) as usize)?.load(Ordering::Acquire);
+    // SAFETY: null, or a box `new_buffer` made and nothing frees.
+    unsafe { copy.as_ref() }
+}
 
 fn slot_of(address: u64) -> u32 {
     ((address - RANGE[0].load(Relaxed)) / LARGE) as u32
@@ -714,6 +820,9 @@ impl State {
                 self.taken[s as usize] = true;
                 if let Some(e) = shadows.get_mut(s as usize) {
                     *e = Some(shadow.clone());
+                }
+                if let Some(at) = LENT.get(s as usize).filter(|_| large) {
+                    at.store(Box::into_raw(Box::new(shadow.clone())), Ordering::Release);
                 }
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
@@ -889,11 +998,11 @@ fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
+            let (buffer, data) = crate::staging::upload_memory(host, len, crate::staging::Use::Stream)?;
             Made::Own(buffer, data)
         }
         Want::Upload => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, UPLOAD)?;
+            let (buffer, data) = crate::staging::upload_memory(host, UPLOAD, crate::staging::Use::Stream)?;
             crate::host::name(&buffer, || "the pieces' upload memory".into());
             Made::Upload(Upload { buffer, data, used: 0 })
         }
@@ -1363,7 +1472,10 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         return;
     };
     let (to, offset_in) = to;
-    s.copies.push(crate::host::CopyUp {
+    // (With the table's lock held: a piece released from here on rests until
+    // the submissions started by then have finished.)
+    let mut w = waiting();
+    w.copies.push(crate::host::CopyUp {
         class: crate::host::CopyClass::Pieces,
         to,
         from: buffer,
@@ -1371,7 +1483,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         at: offset_in + at,
         len: len as u64,
     });
-    reservation.commit(s);
+    reservation.commit(&mut w);
     HAS_COPIES.store(true, Ordering::Release);
 }
 
@@ -1479,7 +1591,7 @@ fn read_system_with(
     (read_or_zeros(into, |into| guarded(system as *const u8, into)), how)
 }
 
-impl State {
+impl Waiting {
     /// The bytes reserved: being prepared and queued for the submission.
     fn outstanding(&self) -> u64 {
         self.preparing.saturating_add(self.queued)
@@ -1503,15 +1615,15 @@ impl State {
 /// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (#3009, split
 /// upload reservations).
 struct PreparingGuard<'a> {
-    state: &'a Mutex<Option<State>>,
+    waiting: &'a Mutex<Waiting>,
     drained: &'a Condvar,
     len: u64,
 }
 
 impl PreparingGuard<'_> {
-    fn commit(&mut self, s: &mut State) {
-        s.preparing -= self.len;
-        s.queued += self.len;
+    fn commit(&mut self, w: &mut Waiting) {
+        w.preparing -= self.len;
+        w.queued += self.len;
         self.len = 0;
     }
 }
@@ -1521,11 +1633,7 @@ impl Drop for PreparingGuard<'_> {
         if self.len == 0 {
             return;
         }
-        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = g.as_mut() {
-            s.preparing -= self.len;
-        }
-        drop(g);
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).preparing -= self.len;
         self.drained.notify_all();
     }
 }
@@ -1534,21 +1642,20 @@ impl Drop for PreparingGuard<'_> {
 /// took them or a preparation was cancelled (at most a second, counted);
 /// then reserves `len` as being prepared.
 fn wait_for_room(len: u64) -> PreparingGuard<'static> {
-    reserve(&STATE, &DRAINED, len, || add(WAITS, 1))
+    reserve(&WAITING, &DRAINED, len, || add(WAITS, 1))
 }
 
 fn reserve<'a>(
-    state: &'a Mutex<Option<State>>,
+    waiting: &'a Mutex<Waiting>,
     drained: &'a Condvar,
     len: u64,
     on_wait: impl FnOnce(),
 ) -> PreparingGuard<'a> {
-    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    let busy = |g: &Option<State>| g.as_ref().is_some_and(|s| s.busy(len));
-    if busy(&g) {
+    let mut g = waiting.lock().unwrap_or_else(|e| e.into_inner());
+    if g.busy(len) {
         on_wait();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while busy(&g) {
+        while g.busy(len) {
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 add(WAIT_TIMEOUTS, 1);
@@ -1557,9 +1664,10 @@ fn reserve<'a>(
             g = drained.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
-    g.get_or_insert_with(State::default).preparing += len;
-    PreparingGuard { state, drained, len }
+    g.preparing += len;
+    PreparingGuard { waiting, drained, len }
 }
+
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
@@ -1570,15 +1678,21 @@ pub(crate) fn take() -> Vec<crate::host::CopyUp> {
     {
         return Vec::new();
     }
-    let mut g = state();
-    let Some(s) = g.as_mut() else { return Vec::new() };
-    let settled_drop = s.settle();
-    let (copies, had) = s.drain_uploads();
-    HAS_COPIES.store(false, Ordering::Release);
-    drop(g);
+    // What rested is free again, if no thread has the table: the next making
+    // and the next submission see to it as well, and this one waits for none.
+    let table = match STATE.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    let settled_drop = table.and_then(|mut g| g.as_mut().map(State::settle)).unwrap_or_default();
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    let mut w = waiting();
+    let (copies, had) = w.drain_uploads();
+    HAS_COPIES.store(false, Ordering::Release);
+    drop(w);
     if had != 0 {
         DRAINED.notify_all();
     }
@@ -2245,14 +2359,14 @@ pub(crate) fn report(frames: f64) {
     let c: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
     let per = |i: usize| c[i] as f64 / frames;
     let mb = |i: usize| c[i] as f64 / 1e6 / frames;
-    let (live, live_bytes, large, own, resting, waiting) = state().as_ref().map_or((0, 0, 0, 0, 0, 0), |s| {
+    let waiting = waiting().outstanding();
+    let (live, live_bytes, large, own, resting) = state().as_ref().map_or((0, 0, 0, 0, 0), |s| {
         (
             s.pieces.len(),
             s.pieces.values().map(|p| p.len).sum::<u64>(),
             s.buffers.values().filter(|b| b.space.is_some()).count(),
             s.buffers.values().filter(|b| b.space.is_none()).count(),
             s.resting.len(),
-            s.outstanding(),
         )
     });
     tracing::debug!(
@@ -2521,14 +2635,13 @@ mod upload_reservation_tests {
 
     #[test]
     fn submission_only_releases_queued_bytes_while_another_prepares() {
-        let state = Mutex::new(None);
+        let state = Mutex::new(Waiting::default());
         let drained = Condvar::new();
         let slow = reserve(&state, &drained, 192 << 20, || unreachable!());
         let mut fast = reserve(&state, &drained, 64 << 20, || unreachable!());
         {
-            let mut g = state.lock().unwrap();
-            let s = g.as_mut().unwrap();
-            fast.commit(s);
+            let mut s = state.lock().unwrap();
+            fast.commit(&mut s);
             assert_eq!(s.outstanding(), MOST);
             assert!(s.busy(1));
             assert_eq!(s.drain_uploads().1, 64 << 20);
@@ -2539,13 +2652,24 @@ mod upload_reservation_tests {
         }
         drop(fast);
         drop(slow);
-        assert_eq!(state.lock().unwrap().as_ref().unwrap().outstanding(), 0);
+        assert_eq!(state.lock().unwrap().outstanding(), 0);
+    }
+
+    /// On threads of their own: a submission that waited for the table would never end.
+    #[test]
+    fn a_submission_takes_the_copies_while_another_thread_has_the_table() {
+        let table = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        HAS_COPIES.store(true, Ordering::Release);
+        let (done, taken) = mpsc::channel();
+        std::thread::spawn(move || done.send(take().len()));
+        assert!(taken.recv_timeout(Duration::from_secs(10)).is_ok(), "the submission waited for the table");
+        drop(table);
     }
 
     #[test]
     fn a_cancelled_preparation_wakes_a_waiting_producer() {
         for unwind in [false, true] {
-            let state = Mutex::new(None);
+            let state = Mutex::new(Waiting::default());
             let drained = Condvar::new();
             let (waiting, ready) = mpsc::channel();
             let (done, woke) = mpsc::channel();
@@ -2566,7 +2690,7 @@ mod upload_reservation_tests {
                 woke.recv_timeout(Duration::from_millis(750)).unwrap();
             });
             let g = state.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(g.as_ref().unwrap().outstanding(), 0);
+            assert_eq!(g.outstanding(), 0);
         }
     }
 
@@ -2778,10 +2902,10 @@ mod space_tests {
 
     #[test]
     fn chunk_size_for_selects_2mib_on_tight_and_honors_valid_overrides() {
-        for (tight, default) in [(true, 2 << 20), (false, 4 << 20)] {
-            assert_eq!(chunk_size_for(tight, None), default);
+        for (tight, small, default) in [(true, true, 1 << 20), (true, false, 2 << 20), (false, false, 4 << 20)] {
+            assert_eq!(chunk_size_for(tight, small, None), default);
             for (raw, mib) in [("1", 1), ("2", 2), ("4", 4), (" 2 ", 2)] {
-                let chunk = chunk_size_for(tight, parse_chunk_override(raw));
+                let chunk = chunk_size_for(tight, small, parse_chunk_override(raw));
                 assert_eq!(chunk, mib << 20);
                 assert!(chunk.is_multiple_of(64 << 10) && LARGE.is_multiple_of(chunk));
                 let space = Space::new(chunk);
@@ -2791,7 +2915,7 @@ mod space_tests {
             }
             for invalid in ["", "0", "3", "8", "16", "-1", "2MB"] {
                 assert_eq!(parse_chunk_override(invalid), None);
-                assert_eq!(chunk_size_for(tight, parse_chunk_override(invalid)), default);
+                assert_eq!(chunk_size_for(tight, small, parse_chunk_override(invalid)), default);
             }
         }
     }

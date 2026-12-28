@@ -92,6 +92,10 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_FLIP_REBASE", "0"),
     (Speed, "CMAC_VSYNC_CAPS", "0"),
     (Speed, "CMAC_REFLEX_SIM_END", "0"),
+    (Speed, "CMAC_TICK_PACE", "0"),
+    (Speed, "CMAC_SL_SWAP_CHAIN", "always"),
+    // From tequila v0.6.0: the card's clocks stay up behind menus.
+    (Speed, "CMAC_CARD_AWAKE", "0"),
     (Speed, "CMAC_SL_REARM", "0"),
     (Speed, "CMAC_SL_REFLEX_SLEEP", "1"),
     (Speed, "CMAC_PRESENT_MAX_INFLIGHT", "0"),
@@ -132,6 +136,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Picture, "CMAC_RR_WATER", "0"),
     (Picture, "CMAC_RR_AUTO_EXPOSURE", "1"),
     (Picture, "CMAC_LIGHT_62EB", "0"),
+    (Picture, "CMAC_LIGHT_SMOKE_CLEAN", "0"),
     // Pictures of another size than 2560x1440.
     (Picture, "CMAC_OUTPUT_SIZES", "0"),
     // Streamline's frame generation without its picture without the interface.
@@ -193,6 +198,9 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_PIPELINE_FLAGS", "0"),
     // Several title lists of one submission in one host list, vodka v0.9.0's carriers.
     (Newest, "CMAC_CARRIERS", "0"),
+    // Ours: binds that write no memory the other recording threads write.
+    (Newest, "CMAC_LEAN_BINDS", "0"),
+    (Newest, "CMAC_TABLES_AT_FILL", "0"),
     // LARP More Better v0.8.1's small savings in a draw.
     (Newest, "CMAC_HELD_LATELY_64", "0"),
     (Newest, "CMAC_DRAW_BORROW_FED", "0"),
@@ -215,8 +223,10 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_HEAPFEED_COALESCE", "0"),
     (Newest, "CMAC_HEAPFEED_SHARD_INFLIGHT", "0"),
     (Newest, "CMAC_HEAPFEED_FAST", "0"),
+    (Newest, "CMAC_HEAP_SAME", "0"),
     (Newest, "CMAC_OBJECT_DIRECT", "0"),
     (Newest, "CMAC_UNLOCK_SKIP_UNCHANGED", "0"),
+    (Newest, "CMAC_OBJECT_SAME", "0"),
     // Ray tracing: recording the builds, and the triangles from NVIDIA's driver.
     (Newest, "CMAC_OPT_RT_PREBUILD_MEMO", "0"),
     (Newest, "CMAC_OPT_RT_KEPT_PLACE", "0"),
@@ -235,6 +245,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_SAFECOPY_SSE2_CUTOFF", "0"),
     (Newest, "CMAC_INDIRECT_ADAPTIVE_SPLIT", "0"),
     (Newest, "CMAC_CLAMP_HOIST", "0"),
+    (Newest, "CMAC_SPLIT_REFLECTIONS", "0"),
     (Newest, "CMAC_REFLEX_PAIRED_MARKS", "0"),
     (Newest, "CMAC_PRESENT_QUEUE", "0"),
     // What vodka v0.9.0 and LARP More Better have off and this build turned on last (2026-12-22).
@@ -257,8 +268,11 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_FEATURE_RESERVE", "0"),
     (Newest, "CMAC_KEPT_FOLLOW", "0"),
     (Newest, "CMAC_KEPT_HOLES", "auto"),
+    (Newest, "CMAC_COMPACT_TEXTURES", "0"),
+    (Newest, "CMAC_RESIDENCY_AS_WINDOWS", "0"),
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
+    (Newest, "CMAC_STREAM_POOL_HOLD", "0"),
     // (The AMD speed plan's p17-a4: off with the rest of the card-memory pieces; AMD only already.)
     (Newest, "CMAC_AMD_KEPT_MIPS_DEFAULT", "0"),
     // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,

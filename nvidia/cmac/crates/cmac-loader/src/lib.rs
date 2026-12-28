@@ -54,8 +54,11 @@ macro_rules! eprint {
 mod console_insn;
 mod crash;
 mod crash_dump;
+mod crash_exit;
 mod detour;
 mod frame_batch_take;
+mod frame_pools;
+mod gone_things;
 mod hooks;
 mod minidump;
 mod parachute_guard;
@@ -66,6 +69,8 @@ pub mod callhook;
 mod relocate;
 mod replay;
 pub mod resolve;
+mod script_guard;
+mod script_null;
 mod scrub;
 pub mod title_patches;
 /// A ceiling on the process's working set (`CMAC_WORKING_SET_MB`, off unless
@@ -85,11 +90,16 @@ pub use crash::{
     crash_report_build, locate, log_crash, log_crashes_to, note_title_output, report_crashes,
     report_unhandled, report_unhandled_crashes, tag_known_title_faults,
 };
+pub use crash_exit::{TitleFilter, end_unhandled};
 pub use scrub::folders as crash_report_folders;
 pub use after::{AfterStats, after_stats, call_after, freeze_sites};
 pub use console_insn::exchange_code;
 pub use console_insn::{ConsoleTrapStats, console_trap_stats, set_console_speed};
 pub use frame_batch_take::enable_frame_batch_take;
+pub use frame_pools::wait_for_pools;
+pub use gone_things::go_on_without_gone_things;
+pub use script_guard::guard_scripts;
+pub use script_null::answer_gone_objects;
 pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, near_data, patch, replace};
 pub use parachute_guard::enable_parachute_guard;
 pub use prepare::{PrepareError, PreparedImage, prepare};

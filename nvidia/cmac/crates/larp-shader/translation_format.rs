@@ -174,7 +174,7 @@ pub fn translator_lock(text: &str) -> Result<String, String> {
 /// The first and last line (trimmed) around code that belongs to the sibling translations.
 pub const SIBLING: [&str; 2] = ["// cmac-key:sibling-begin", "// cmac-key:sibling-end"];
 /// The source files that belong to them alone.
-pub const SIBLING_FILES: [&str; 6] = [
+pub const SIBLING_FILES: [&str; 8] = [
     "src/emit/by_hash/rr_raw.rs",
     "src/emit/lower/rr_raw.rs",
     // (Changes to single programs, which their own key has too.)
@@ -182,6 +182,9 @@ pub const SIBLING_FILES: [&str; 6] = [
     "src/emit/lower/local_wave_body.rs",
     "src/emit/by_hash/wide_tiles.rs",
     "src/emit/by_hash/wide_tile_rules.rs",
+    // (2026-12-26, `CMAC_MESH_LANES`: the listed programs' own keys have both.)
+    "src/emit/bitcode/mesh_lanes.rs",
+    "src/emit/by_hash/mesh_lanes.rs",
 ];
 
 /// The lines of `text`, line ends included, each with whether it belongs to a sibling.

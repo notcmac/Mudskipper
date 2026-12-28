@@ -3184,10 +3184,21 @@ extern "system" fn graphics_constants(this: This, slot: u32, count: u32, values:
 /// (`crate::tablefill::noted`, taken now: it is this thread's).
 fn bind_table(this: This, compute: bool, slot: u32, handle: u64) {
     let noted = crate::tablefill::noted(handle);
-    front(this).put(
-        TABLE,
-        &[u64::from(compute) | u64::from(noted.is_some()) << 1 | u64::from(slot) << 32, handle, noted.unwrap_or(0)],
-    );
+    let words = [u64::from(compute) | u64::from(noted.is_some()) << 1 | u64::from(slot) << 32, handle, noted.unwrap_or(0)];
+    if noted.is_none() {
+        front(this).put(TABLE, &words);
+        return;
+    }
+    // (And what the thread found the table to hold, `crate::tabletold`: behind the three words, the
+    // count it stands under, the table's size and its lines.)
+    crate::tabletold::taken(handle, |told| match told {
+        Some(told) => front(this).put_with(
+            TABLE,
+            &[words[0], words[1], words[2], told.moved, u64::from(told.count)],
+            &[crate::tabletold::as_bytes(&told.lines)],
+        ),
+        None => front(this).put(TABLE, &words),
+    });
 }
 extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
     bind_table(this, true, slot, handle);
@@ -3447,7 +3458,8 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
             TABLE => {
                 let (compute, noted, slot) = (w[0] & 1 != 0, w[0] & 2 != 0, (w[0] >> 32) as u32);
                 let (handle, layout) = (w[1], noted.then_some(w[2]));
-                with_state(list, |_, s| s.set_table_noted(compute, slot, handle, layout));
+                let told = (w.len() > 5).then(|| (w[3], w[4] as u32, crate::tabletold::in_words(&w[5..])));
+                with_state(list, |_, s| s.set_table_told(compute, slot, handle, layout, told));
             }
             ROOT_VIEW => {
                 let (compute, slot) = (w[0] & 1 != 0, (w[0] >> 32) as u32);

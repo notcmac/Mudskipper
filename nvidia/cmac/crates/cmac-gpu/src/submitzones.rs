@@ -212,6 +212,87 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Parts of `texture_send` and `small_send`, the two dearest preparing stages, timed with
+/// `CMAC_PREP_PLACES=1` alone and said behind the places (2026-12-26): which of them a processor
+/// slower than the card waits for.
+pub(crate) mod parts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Part {
+        /// Mip handles' uploads and copies.
+        Mips,
+        /// The texture events' uploads and slots.
+        Events,
+        /// Slots that waited for their texture's copy, and those of textures let go.
+        Slots,
+        /// Reused slots cleared.
+        Clears,
+        /// The heap's cut: the writers in place waited for.
+        CutWriters,
+        /// The heap's cut: its gathered small writes.
+        CutLand,
+        /// The heap's cut: what the lists read.
+        CutNames,
+        /// Taken buffers' and objects' bytes, their writers waited for.
+        Owned,
+        /// The heap's shards emptied.
+        Shards,
+        /// The heap's small writes made into copies.
+        Coalesce,
+        /// The heap's marks of what goes up.
+        Marks,
+        /// The heap's writers waited for.
+        Writers,
+        /// The copy lists.
+        Copies,
+        /// The copy fence's signal.
+        Signal,
+        /// Tile mappings.
+        Tiles,
+    }
+
+    const COUNT: usize = Part::Tiles as usize + 1;
+    const NAMES: [&str; COUNT] = [
+        "mip copies", "texture events", "texture slots", "clears", "cut: writers", "cut: small writes", "cut: names", "owned bytes",
+        "heap: shards", "heap: small writes joined", "heap: marks", "heap: writers", "copy lists", "copy signal", "tiles",
+    ];
+    /// Nanoseconds a part since the last line.
+    static NS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+
+    /// `f`, its time charged to `part`. (Parts do not lie in one another.)
+    pub(crate) fn timed<R>(part: Part, f: impl FnOnce() -> R) -> R {
+        if !super::places::summing() {
+            return f();
+        }
+        let from = Instant::now();
+        let r = f();
+        NS[part as usize].fetch_add(from.elapsed().as_nanos() as u64, Relaxed);
+        r
+    }
+
+    /// The parts of `frames` frames, ms a frame, the heaviest first.
+    pub(super) fn said(frames: u64) -> String {
+        words(NS.each_ref().map(|n| n.swap(0, Relaxed)), frames)
+    }
+
+    fn words(ns: [u64; COUNT], frames: u64) -> String {
+        let mut parts: Vec<(usize, f64)> =
+            ns.iter().map(|&n| n as f64 / 1e6 / frames.max(1) as f64).enumerate().filter(|p| p.1 >= 0.005).collect();
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        parts.iter().map(|&(i, ms)| format!("{} {ms:.2}", NAMES[i])).collect::<Vec<_>>().join(", ")
+    }
+
+    #[test]
+    fn the_heaviest_part_is_said_first_and_a_light_one_not() {
+        let mut ns = [0; COUNT];
+        (ns[Part::Mips as usize], ns[Part::Tiles as usize], ns[Part::Owned as usize]) = (30_000_000, 20_000, 80_000_000);
+        assert_eq!(words(ns, 100), "owned bytes 0.80, mip copies 0.30");
+        assert_eq!(words([0; COUNT], 0), "");
+    }
+}
+
 /// Lane idle2-pacing (2026-12-23, idle-2 plan item 9): the places and stages timed without the
 /// profiler, on an AMD card only (`CMAC_PREP_PLACES=0` turns it off; never on another card, whose
 /// submit path then costs one atomic load a place). Each thread charges the time since its last
@@ -264,15 +345,55 @@ pub(crate) mod places {
     fn decide() -> bool {
         // (Only a host already made: asking would make the device from the submit path.)
         let Some(host) = crate::host::host_if_initialized() else { return false };
-        let on = host.is_amd() && cmac_core::switch::on_unless_off("CMAC_PREP_PLACES");
+        let on = summing() || host.is_amd() && cmac_core::switch::on_unless_off("CMAC_PREP_PLACES");
         if STATE.compare_exchange(0, if on { 1 } else { 2 }, Relaxed, Relaxed).is_ok() && on {
             tracing::info!(
-                "prep places (CMAC_PREP_PLACES): the submit path's places timed on this AMD card; frames of {} ms or more \
+                "prep places (CMAC_PREP_PLACES): the submit path's places timed; frames of {} ms or more \
                  say their heaviest preparing stages",
                 hitch_threshold_us() / 1000
             );
         }
         on
+    }
+
+    /// `CMAC_PREP_PLACES=1` (2026-12-26): timed on any card, and every place's time a frame said
+    /// each [`SUM_MS`] ([`summed`]): where a processor slower than the card spends a frame.
+    pub(super) fn summing() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("CMAC_PREP_PLACES").is_ok_and(|v| v.trim() == "1"))
+    }
+
+    /// The time between two lines of [`summed`], ms.
+    const SUM_MS: u64 = 10_000;
+
+    /// The frames since the last line of [`summed`]: µs a place, frames, submissions, and when
+    /// they began (ms since the start).
+    static SUM: std::sync::Mutex<([u64; COUNT], u64, u64, u64)> = std::sync::Mutex::new(([0; COUNT], 0, 0, 0));
+
+    /// A frame's places added to the sums; what a line would say of them once [`SUM_MS`] have
+    /// passed: the frames, the submissions a frame, and each place that took a hundredth of a
+    /// millisecond a frame or more with its ms a frame, the heaviest first.
+    fn summed(
+        sum: &mut ([u64; COUNT], u64, u64, u64),
+        us: &[u64; COUNT],
+        submissions: u64,
+        now_ms: u64,
+    ) -> Option<(u64, f64, Vec<(usize, f64)>)> {
+        if sum.1 == 0 {
+            sum.3 = now_ms;
+        }
+        for (s, u) in sum.0.iter_mut().zip(us) {
+            *s += u;
+        }
+        (sum.1, sum.2) = (sum.1 + 1, sum.2 + submissions);
+        if now_ms.saturating_sub(sum.3) < SUM_MS {
+            return None;
+        }
+        let (all, frames, sent, _) = std::mem::replace(sum, ([0; COUNT], 0, 0, 0));
+        let mut places: Vec<(usize, f64)> =
+            all.iter().map(|&u| u as f64 / 1000.0 / frames as f64).enumerate().filter(|p| p.1 >= 0.01).collect();
+        places.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Some((frames, sent as f64 / frames as f64, places))
     }
 
     fn since_start_us(now: Instant) -> u64 {
@@ -368,6 +489,19 @@ pub(crate) mod places {
         let submissions = SUBMISSIONS.swap(0, Relaxed);
         // sc-barriers-08: the sweep's sub-steps this frame (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
         let sweep_split = crate::amd_speed::pieces_host::sweep_split::take();
+        if summing() && before != 0 && !crate::pipeline::startup_active() {
+            let said = summed(&mut SUM.lock().unwrap_or_else(|e| e.into_inner()), &us, submissions, at / 1000);
+            if let Some((frames, sent, places)) = said {
+                let name = |i: usize| mudskipper_blackbox::detect::pacing::PLACES.get(i).copied().unwrap_or("?");
+                let list: Vec<String> = places.iter().map(|&(i, ms)| format!("{} {ms:.2}", name(i))).collect();
+                tracing::info!(
+                    "prep places, ms a frame over {frames} frames with {sent:.1} submissions each: {} (CMAC_PREP_PLACES=1; \
+                     self time, summed over the submitting threads)",
+                    list.join(", ")
+                );
+                tracing::info!("prep parts of texture_send and small_send, ms a frame: {}", super::parts::said(frames));
+            }
+        }
         let thresh = hitch_threshold_us();
         let interval = at.saturating_sub(before);
         if before == 0 || thresh == 0 || interval < thresh || crate::pipeline::startup_active() {
@@ -442,6 +576,21 @@ pub(crate) mod places {
             // Nothing timed: the first places, 0 µs.
             let s = split(&[0; COUNT]);
             assert_eq!((s.prep_us, s.top, s.other), (0, [(1, 0), (2, 0)], (0, 0)));
+        }
+
+        #[test]
+        fn ten_seconds_of_frames_are_said_once_the_heaviest_place_first() {
+            let mut sum = ([0; COUNT], 0, 0, 0);
+            let mut us = [0u64; COUNT];
+            (us[Place::Steps as usize], us[Place::Execute as usize], us[Place::Lock as usize]) = (2_000, 3_000, 4);
+            assert_eq!(summed(&mut sum, &us, 6, 500), None);
+            assert_eq!(summed(&mut sum, &us, 6, 500 + SUM_MS - 1), None);
+            us[Place::Steps as usize] = 8_000;
+            let said = summed(&mut sum, &us, 9, 500 + SUM_MS);
+            assert_eq!(said, Some((3, 7.0, vec![(Place::Steps as usize, 4.0), (Place::Execute as usize, 3.0)])));
+            // The next frames begin sums of their own.
+            assert_eq!(summed(&mut sum, &us, 1, 90_000), None);
+            assert_eq!((sum.1, sum.3), (1, 90_000));
         }
 
         #[test]

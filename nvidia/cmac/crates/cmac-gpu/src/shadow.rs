@@ -66,6 +66,9 @@ pub(crate) mod trim;
 pub(crate) mod objdirect;
 /// Closes that send nothing because nothing changed (`CMAC_UNLOCK_SKIP_UNCHANGED`; vodka v0.9.0, 2026-12-22).
 mod unchanged;
+/// Closes that send only what changed (`CMAC_OBJECT_SAME`; ours, 2026-12-25).
+mod closesame;
+pub(crate) use closesame::Lent;
 
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
@@ -182,6 +185,11 @@ pub(crate) struct Shadow {
     object_direct: Option<Box<objdirect::Direct>>,
     /// Of an uploaded copy: what its newest upload carried ([`unchanged`]).
     sent: unchanged::Sent,
+    /// Of an uploaded copy and a taken buffer's: what it holds ([`closesame`]).
+    holds: closesame::Holds,
+    /// Its memory is another resource's too outside its own passes
+    /// (`crate::poolheap`): what it holds is not known.
+    shared: bool,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -341,7 +349,20 @@ fn card_memory() -> u64 {
         .and_then(|h| h.adapter())
         // SAFETY: a plain query.
         .and_then(|a| unsafe { a.GetDesc1() }.ok())
-        .map_or(0, |d| d.DedicatedVideoMemory as u64)
+        .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64))
+}
+
+/// The most bytes of copies on a card of `card` bytes of its own memory, if that is a small one: 256 MB up to
+/// 6.5 GB, 512 MB up to 8.5 GB. At 1 GB the copies took some 780 MB for good while the world was first loaded,
+/// which such a card has no room for beside the textures and the geometry; the others stay in the PC's memory.
+/// From Darner 5353ce58 (GPL-3.0-or-later), 2026-12-25.
+fn small_card_most(card: u64) -> Option<u64> {
+    match card >> 20 {
+        0 => None,
+        ..=6656 => Some(256 << 20),
+        ..=8704 => Some(512 << 20),
+        _ => None,
+    }
 }
 
 /// The smallest title buffer whose copy goes to the card's memory and the
@@ -357,6 +378,9 @@ fn card_memory() -> u64 {
 /// - `CMAC_CARD_BUFFERS_MB=<n>` and `CMAC_CARD_BUFFERS_LEAST_KB=<n>` (64
 ///   or more) name either outright, over the above.
 ///
+/// Whichever of the first two holds, a card of 6 GB takes 256 MB of copies at most and one of 8 GB 512 MB
+/// ([`small_card_most`]).
+///
 /// The layer's budget still decides each copy (`crate::cardmem::may_place`,
 /// four fifths of it).
 fn card_limits() -> (u64, u64) {
@@ -368,10 +392,10 @@ fn card_limits() -> (u64, u64) {
     // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
     let scaled = std::env::var("CMAC_CARD_BUFFERS").ok().is_none_or(|v| v.trim().eq_ignore_ascii_case("scaled"));
     let (most_mb, least_kb) = (number("CMAC_CARD_BUFFERS_MB"), number("CMAC_CARD_BUFFERS_LEAST_KB"));
-    if !scaled && most_mb.is_none() && least_kb.is_none() {
+    let card = card_memory();
+    if !scaled && most_mb.is_none() && least_kb.is_none() && card != 0 && small_card_most(card).is_none() {
         return *LIMITS.get_or_init(|| (CARD_LEAST, CARD_MOST));
     }
-    let card = card_memory();
     if card == 0 && most_mb.is_none() {
         // The host is not up: the defaults until it is.
         return (CARD_LEAST, CARD_MOST);
@@ -381,7 +405,7 @@ fn card_limits() -> (u64, u64) {
         Some(mb) => mb.max(1) << 20,
         None if scaled && gb >= 20 => 8192 << 20,
         None if scaled && gb >= 12 => 2048 << 20,
-        None => CARD_MOST,
+        None => small_card_most(card).unwrap_or(CARD_MOST),
     };
     let least = least_kb.map_or(CARD_LEAST, |kb| kb.max(64) << 10);
     *LIMITS.get_or_init(|| {
@@ -746,7 +770,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MAPPED[2].fetch_add(1, Ordering::Relaxed);
         return None;
     }
-    let made = host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true);
+    let made = (!crate::hwinfo::no_bar_for("windows"))
+        .then(|| host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true))
+        .flatten();
     if made.is_none() {
         MAPPED[0].fetch_sub(size, Ordering::Relaxed);
     } else {
@@ -3029,6 +3055,8 @@ impl Shadow {
             uploaded: None,
             object_direct: None,
             sent: unchanged::Sent::new(),
+            holds: closesame::Holds::new(),
+            shared: false,
             unzeroed: false,
             tail_zeroed: AtomicBool::new(false),
             closing: Mutex::new(()),
@@ -3119,6 +3147,7 @@ impl Shadow {
         } else {
             None
         };
+        let shared = pooled.is_some();
         let mut shadow = match direct {
             Some(slice) => Shadow::direct_copy(start, len, slice),
             None => {
@@ -3148,6 +3177,7 @@ impl Shadow {
         shadow.window = window;
         shadow.owned = true;
         shadow.taken = taken;
+        shadow.shared = shared;
         shadow.readback = readback;
         let width = shadow.copy_width();
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
@@ -3386,6 +3416,63 @@ impl Shadow {
         (from - start, (address + len).clamp(from, end) - start)
     }
 
+    /// A shader or a copy on the card is given `[address, address + len)` of the
+    /// copy to write, of the fed heap's or a taken buffer's: what the title says
+    /// it wrote there goes over from now on whether it changed or not
+    /// (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`: [`crate::same`], 2026-12-25).
+    /// Told before the list that writes is with the card.
+    #[track_caller]
+    pub(crate) fn card_may_write(&self, address: u64, len: u64) {
+        if self.fed {
+            crate::heapfeed::card_writes(address, len, std::panic::Location::caller());
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            let new = self.holds.card_writes(from, to);
+            if crate::cardzones::times() {
+                let whose = format!("a taken buffer of {:#x}", self.len);
+                crate::same::say_given(&whose, (from, to - from), new, std::panic::Location::caller());
+            }
+        }
+    }
+
+    /// What the copy is known to hold, a hash per block from its first byte on
+    /// (`CMAC_SAME_CHECK`; [`crate::same::Same::known`]).
+    pub(crate) fn known(&self) -> Option<Vec<u64>> {
+        self.holds.known()
+    }
+
+
+    /// Whether [`Shadow::card_may_write`] was told of all of
+    /// `[address, address + len)`, or need not be.
+    pub(crate) fn writes_told(&self, address: u64, len: u64) -> bool {
+        if self.fed {
+            crate::heapfeed::writes_told(address, len)
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            self.holds.told(from, to)
+        } else {
+            true
+        }
+    }
+
+    /// An unordered view of `[address, address + len)` of the copy is made. No
+    /// shader writes there until a program is bound that names the view, which
+    /// tells [`Shadow::card_may_write`], or one that may use views its bind does
+    /// not name ([`crate::same::picks`]). `shape`: what it is on the console.
+    #[track_caller]
+    pub(crate) fn view_to_write(&self, address: u64, len: u64, shape: crate::same::Shape) {
+        if self.fed {
+            crate::heapfeed::view_to_write(address, len, shape, std::panic::Location::caller());
+        } else if self.taken {
+            let (from, to) = self.inside(address as usize, len.min(self.len) as usize);
+            let new = self.holds.view_to_write(from, to, shape);
+            if new > 0 && crate::cardzones::times() {
+                let whose = format!("a taken buffer of {:#x} at {:#x}, by a view ({shape:?}),", self.len, self.start);
+                crate::same::say_given(&whose, (from, to - from), new, std::panic::Location::caller());
+            }
+        }
+    }
+
     /// Shaders of `list` may write `[address, address + len)` of the copy
     /// (unordered access): after the list's submission has run, the range
     /// is copied back into title memory, where the title reads it; until
@@ -3398,7 +3485,28 @@ impl Shadow {
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = cmac_tracy::zone_fine!("mirror: shader writes declared");
-        // (`CMAC_CUT_DIAG`, a measurement: title memory a phase writes.)
+        self.card_may_write(address, len);
+        self.written_by(list, address, len);
+    }
+
+    /// [`Shadow::gpu_writes`] for a copy on the card into `[address, address + len)`,
+    /// recorded into `list` once: of a taken buffer the range counts as the card's to
+    /// write only until the card is done with the list (`closesame`, 2026-12-25).
+    #[track_caller]
+    pub(crate) fn gpu_copies(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        let lent = (self.taken && !self.fed)
+            .then(|| closesame::lend(self, self.inside(address as usize, len.min(self.len) as usize)))
+            .flatten();
+        match lent {
+            Some(lent) => list.lends(lent),
+            None => self.card_may_write(address, len),
+        }
+        self.written_by(list, address, len);
+    }
+
+    fn written_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        // (`CMAC_CUT_DIAG`, a measurement: title memory a phase writes; both callers, as when card
+        // copies came through `gpu_writes`.)
         crate::cutdiag::reuse::touch(address, len, true);
         // (a copy shaders write is never moved by the placement mover: vodka 64253c8, 2026-12-10)
         self.place.wrote();
@@ -4939,6 +5047,8 @@ struct Kept {
 #[allow(clippy::redundant_allocation)]
 pub(crate) enum Found {
     Kept(std::rc::Rc<Arc<Shadow>>),
+    /// One that is never let go (`crate::pieces::lent`): no count at all.
+    Lent(&'static Arc<Shadow>),
     Shared(Arc<Shadow>),
 }
 
@@ -4948,6 +5058,7 @@ impl std::ops::Deref for Found {
     fn deref(&self) -> &Arc<Shadow> {
         match self {
             Found::Kept(copy) => copy,
+            Found::Lent(copy) => copy,
             Found::Shared(copy) => copy,
         }
     }
@@ -4958,6 +5069,7 @@ impl Found {
     pub(crate) fn shared(self) -> Arc<Shadow> {
         match self {
             Found::Kept(copy) => Arc::clone(&copy),
+            Found::Lent(copy) => Arc::clone(copy),
             Found::Shared(copy) => copy,
         }
     }
@@ -5342,12 +5454,15 @@ pub(crate) struct OwnedSend {
     /// The upload arena it was cut from (`crate::staging::Piece`); none for
     /// a buffer of its own, which the caller retires once it is on the queue.
     arena: Option<usize>,
+    /// One of several out of one cut, and not the one that stands for it
+    /// ([`closesame`]).
+    beside: bool,
 }
 
 impl OwnedSend {
     /// Whether `upload` is a buffer of its own (retired by the caller).
     pub(crate) fn own_buffer(&self) -> bool {
-        self.arena.is_none()
+        self.arena.is_none() && !self.beside
     }
 }
 
@@ -5605,6 +5720,10 @@ fn first_sends(
 /// `CMAC_OBJECT_SPANS` (what is kept of its last upload changes in the
 /// section that queues the next, [`owned_upload_span`]).
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    // `CMAC_OBJECT_SAME`: only what the copy does not hold, one way or the other below.
+    if matches!(why, Upload::Written) && closesame::close(shadow) {
+        return;
+    }
     // `CMAC_OBJECT_DIRECT`: in place on the card where nothing on its way sees it.
     if matches!(why, Upload::Written) && let Some(write) = objdirect::begin(shadow, why) {
         return write.finish();
@@ -5792,6 +5911,7 @@ pub(crate) fn object_spans_line(frames: f64) {
     OWNED_WRITERS.line(frames);
     objdirect::line(frames);
     unchanged::line(frames);
+    closesame::line(frames);
     if !object_spans() {
         return;
     }
@@ -5934,6 +6054,7 @@ fn owned_upload_span(shadow: &Arc<Shadow>) -> bool {
                     len: (to - from) as u64,
                     tail: 0,
                     arena,
+                    beside: false,
                 });
                 OWNED_WAITING.store(true, Ordering::Release);
                 drop(sends);
@@ -6167,7 +6288,7 @@ fn queue(sends: &mut Sends, piece: crate::staging::Piece, shadow: Arc<Shadow>) -
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
     objdirect::queued(&shadow);
     let cut = shadow.sent.cut();
-    sends.sends.push(OwnedSend { copy: shadow, upload, offset, at, len, tail, arena });
+    sends.sends.push(OwnedSend { copy: shadow, upload, offset, at, len, tail, arena, beside: false });
     OWNED_WAITING.store(true, Ordering::Release);
     (data, cut)
 }
@@ -6225,7 +6346,9 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
         OWNED_WAITING.store(false, Ordering::Release);
         let sends = std::mem::take(&mut s.sends);
         for send in &sends {
-            s.staging.taken(send.arena, number);
+            if !send.beside {
+                s.staging.taken(send.arena, number);
+            }
             objdirect::taken(&send.copy, number);
         }
         let generation = s.generation;
@@ -6389,6 +6512,9 @@ fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // A piece's address (`crate::pieces`): its buffer's host copy object.
     if crate::pieces::holds(address, len) {
+        if let Some(copy) = crate::pieces::lent(address, len) {
+            return Some(Found::Lent(copy));
+        }
         return crate::pieces::answer(address).map(Found::Shared);
     }
     // An address of the streaming allocator's arena reaching the card with
@@ -6396,6 +6522,19 @@ fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     #[cfg(feature = "diagnostics")]
     if crate::pager::in_arena(address as usize, 1) {
         crate::pieces::arena_asked(address, std::panic::Location::caller());
+    }
+    // A registered buffer this thread asked about before, with no change told there since
+    // (`CMAC_NATIVE_FINDS`, 2026-12-28): the same copy, with no lock taken.
+    if let Some(near) = crate::nativefind::find(address, end) {
+        if crate::nativefind::checking() {
+            let fresh = lookup(address, len, end, loose_ask);
+            crate::nativefind::compared(address, end, &near, fresh.as_ref());
+            return fresh.map(Found::Shared);
+        }
+        if near.noted {
+            note_small(&near.copy);
+        }
+        return Some(Found::Shared(near.copy));
     }
     // The fed heap, asked about by the thread before, the table as it was
     // then: the same copy, with no lock taken.
@@ -6865,7 +7004,11 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
                 return missed(map, address, end, len, loose_ask);
             };
             let entry = &map[&key];
+            // (2026-12-28, `crate::nativefind`: read before the entry is, whose class changes
+            // without the table's lock and is told after.)
+            let stamp = crate::nativefind::stamp(address);
             if let Some(shadow) = &entry.shadow {
+                let span = (from, until, entry.end);
                 // The fed heap, which is no buffer object's: its copy stands
                 // until the table is opened, and the thread keeps the answer
                 // (under the read lock: the count is the table's as read).
@@ -6882,11 +7025,18 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
                 }
                 match &entry.object {
                     // A buffer object in its class: its copy as made.
-                    Some(object) if object.in_class() => return Some(shadow.clone()),
+                    Some(object) if object.in_class() => {
+                        crate::nativefind::keep(address, span, stamp, shadow, false);
+                        return Some(shadow.clone());
+                    }
                     // One that left its class: once its uploaded copy is
                     // replaced (below), the mirrored copy.
                     Some(_) if shadow.uploaded.is_some() => {}
                     _ => {
+                        // (The fed heap's answer is kept above.)
+                        if !shadow.fed {
+                            crate::nativefind::keep(address, span, stamp, shadow, true);
+                        }
                         note_small(shadow);
                         return Some(shadow.clone());
                     }
@@ -8968,6 +9118,19 @@ mod scratch_tests {
 ///
 /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
 /// `shadow.rs`, 2026-12-22.
+#[cfg(test)]
+mod small_card_tests {
+    use super::small_card_most;
+
+    #[test]
+    fn copies_on_the_card_are_fewer_on_a_small_card() {
+        let most = |mb: u64| small_card_most(mb << 20).map(|b| b >> 20);
+        assert_eq!([most(0), most(4096), most(5955), most(6144)], [None, Some(256), Some(256), Some(256)]);
+        assert_eq!([most(7956), most(8192)], [Some(512); 2]);
+        assert_eq!([most(10240), most(12282), most(16303), most(24564)], [None; 4]);
+    }
+}
+
 #[cfg(test)]
 mod close_upload_tests {
     use super::*;

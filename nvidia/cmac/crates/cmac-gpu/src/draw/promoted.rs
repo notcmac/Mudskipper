@@ -1598,8 +1598,9 @@ impl State {
         let (first, last) = (address as usize, address as usize + size as usize);
         // The card's own part of the fed heap is not in title memory: copied on the card, or
         // zeros (never the fill below). The rest of the fed heap is title memory's.
+        // (2026-12-28: lent, not counted, here and below, `Memo::find_held`.)
         if crate::heapfeed::holds(address, len)
-            && let Some(shadow) = self.memo.find(address, len, super::Asker::Constants)
+            && let Some(shadow) = self.memo.find_held(address, len, super::Asker::Constants)
             && shadow.fed()
             && crate::heapfeed::touches_cards_own(address, len)
         {
@@ -1607,7 +1608,7 @@ impl State {
         }
         if crate::host::late()
             && crate::host::flights_write(first, last)
-            && let Some(shadow) = self.memo.find(address, len, super::Asker::Constants)
+            && let Some(shadow) = self.memo.find_held(address, len, super::Asker::Constants)
             && !shadow.writes_stay()
             && crate::host::flights_write_only(&shadow, first, last)
             && let Some(bound) = self.padded_on_card(list, &shadow, address, size, need)
@@ -1615,7 +1616,7 @@ impl State {
             return bound;
         }
         if (crate::regions::owned(first, size as usize) || crate::pieces::holds(address, len))
-            && let Some(shadow) = self.memo.find(address, len, super::Asker::Constants)
+            && let Some(shadow) = self.memo.find_held(address, len, super::Asker::Constants)
             && shadow.owned()
             && let Some(bound) = self.padded_on_card(list, &shadow, address, size, need)
         {

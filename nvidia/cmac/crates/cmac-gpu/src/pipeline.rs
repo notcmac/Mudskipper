@@ -488,6 +488,11 @@ pub(crate) struct Translated {
     /// Whether it can store to textures through unordered access
     /// ([`stores_images`]); true when its code is not known.
     pub(crate) stores_images: bool,
+    /// Whether it stores through a view that no table entry it names shows:
+    /// one it picks from the view heap itself ([`reads_heap`]), or a table's
+    /// entry at a place it computes. What it stores to may then be any view
+    /// there is. Which store (for a log); also where its code is not known.
+    pub(crate) picks_views: Option<Arc<crate::tune::check::sites::Picks>>,
     /// A compute program's thread-group size on the console (`numthreads`;
     /// a host group runs one console group, whatever its own size).
     pub(crate) threads: Option<[u32; 3]>,
@@ -1257,6 +1262,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores: false,
         stores_by_address: false,
         stores_images: false,
+        picks_views: None,
         threads: None,
         replaced: false,
         vodka: None,
@@ -1369,6 +1375,17 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
     let stores_images = programs.is_empty() || programs.iter().any(stores_images);
+    let some = host.slot_views.iter().any(|v| v.1 == cmac_shader::emit::EVERY_ENTRY);
+    use crate::tune::check::{Unchecked, sites};
+    let picks_views = match programs.is_empty() {
+        true => Some(sites::Picks { why: Unchecked::NotDecoded, how: "no code".to_owned(), through: crate::same::Picked::Any }),
+        false => programs
+            .iter()
+            .filter(|p| (some || reads_heap(p)) && self::stores(p))
+            .filter_map(sites::stores_to_picked)
+            .max_by_key(|picks| picks.through),
+    }
+    .map(Arc::new);
     let threads = programs.iter().find_map(|p| match p.io {
         cmac_shader::native::StageIo::Cs(cs) => Some(cs.threads),
         _ => None,
@@ -1388,7 +1405,19 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
     // (2026-12-22: and this by the record, `crate::lmb081::more_of`.)
     let lmb = crate::lmb081::more_of(&host);
     // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, lmb, dxil: Mutex::new(None) }
+    Translated {
+        host,
+        used,
+        stores,
+        stores_by_address,
+        stores_images,
+        picks_views,
+        threads,
+        replaced: false,
+        vodka,
+        lmb,
+        dxil: Mutex::new(None),
+    }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -1483,6 +1512,15 @@ fn stores_by_address(program: &cmac_shader::NativeProgram) -> bool {
     })
 }
 
+/// Whether a console program is given the view heap ([`cmac_shader::RootType::ResourceHeap`]
+/// in its layout): it can read a view's record at a place it computes, which
+/// no table of its bind names. Without it every record it reads is one of its
+/// tables', or it builds one around an address. Ours, 2026-12-25
+/// (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`).
+fn reads_heap(program: &cmac_shader::NativeProgram) -> bool {
+    program.layout.iter().any(|p| p.root == cmac_shader::RootType::ResourceHeap)
+}
+
 #[repr(C)]
 struct Pipeline {
     object: Object,
@@ -1498,10 +1536,126 @@ struct Pipeline {
     /// start if the list had it (`make::listed`), else queued when a draw
     /// first asks for it.
     quad: OnceLock<Arc<make::Pending>>,
+    /// Its program is the title's checkerboard one for the sun's shadows: the one with every pixel runs in its place ([`full_sun`]).
+    half_sun: bool,
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+/// The sun's shadows with every pixel computed (`CMAC_FULL_SUN_SHADOWS`, on
+/// unless `0`; 2026-12-26).
+///
+/// The title has two programs for them, made in every run. The one it runs,
+/// `CS_ShadowRenderTiledCascadesCB`, computes every second pixel, as on a
+/// checkerboard, and gives the pixel beside it the same value where their
+/// depths are alike. The soft edge of such a shadow is a few samples a pixel
+/// turned by a noise, which the upscaler joins over frames as long as each
+/// pixel's noise is its own; given in pairs it can come out as streaks and
+/// grain that follow the camera. The other, `CS_ShadowRenderTiledCascades`,
+/// computes every pixel. (It is not what a player saw as "the shadows build as
+/// I drive": that is the step from the first shadow map to the next, the same
+/// with both programs.) Both read the same
+/// tables under the same root signature, a thread group for each tile of the
+/// same lists. While it is not made, the title's own choice runs.
+///
+/// From Yotikz (Kosko4578/yotikz, GPL-3.0-or-later, `2759c07`),
+/// `crates/yotikz-gpu/src/pipeline.rs` `HALF_SHADOWS`, `FULL_SHADOWS`, which
+/// measured the same card time for both on an RTX 4060; here, by turns within one
+/// flight (`crate::turns`) on an RTX 5070 Ti, a frame took as long with either, to
+/// four hundredths of a millisecond.
+mod full_sun {
+    use super::{Arc, OnceLock, Shader, host, make};
+
+    const HALF: &str = "be6ce5d849d51127";
+    const FULL: &str = "191ecaed66eea3b1";
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Kind {
+        Half,
+        Full,
+        Other,
+    }
+
+    /// Which of the two a pipeline of this one program is.
+    fn kind(stage: &str, hash: &str) -> Kind {
+        match (stage, hash) {
+            ("compute", HALF) => Kind::Half,
+            ("compute", FULL) => Kind::Full,
+            _ => Kind::Other,
+        }
+    }
+
+    /// What the full program's host pipeline is made from, once the title has created it.
+    static MADE_FROM: OnceLock<Arc<make::Pending>> = OnceLock::new();
+
+    fn on(value: Option<&str>) -> bool {
+        !value.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    }
+
+    fn asked() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| on(std::env::var("CMAC_FULL_SUN_SHADOWS").ok().as_deref()))
+    }
+
+    /// Whether a pipeline of these programs is the half one, to be stood in
+    /// for; keeps the full one's as it comes by.
+    pub(super) fn created(shaders: &[Arc<Shader>], host: &Arc<make::Pending>) -> bool {
+        let [only] = shaders else { return false };
+        match kind(only.stage, &only.hash) {
+            Kind::Half => asked(),
+            Kind::Full => {
+                if asked() {
+                    let _ = MADE_FROM.set(host.clone());
+                }
+                false
+            }
+            Kind::Other => false,
+        }
+    }
+
+    /// The full program's host pipeline, once made; queued until then.
+    pub(super) fn instead<'a>() -> Option<&'a host::HostPipeline> {
+        let from = MADE_FROM.get().filter(|_| !crate::turns::on(crate::turns::Way::HalfSun))?;
+        if make::peek(from).is_none() {
+            make::hint(from);
+            return None;
+        }
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("sun shadows: every pixel computed, not a checkerboard (CMAC_FULL_SUN_SHADOWS)"));
+        make::ready(from)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_the_two_programs_of_the_suns_shadows_are_meant() {
+            assert_eq!(kind("compute", "be6ce5d849d51127"), Kind::Half);
+            assert_eq!(kind("compute", "191ecaed66eea3b1"), Kind::Full);
+            // The see-through ones' checkerboard stays the title's.
+            assert_eq!(kind("compute", "922e1d0ee1e19a85"), Kind::Other);
+            assert_eq!(kind("pixel", "be6ce5d849d51127"), Kind::Other);
+        }
+
+        #[test]
+        fn every_pixel_unless_told_off() {
+            for value in [None, Some(""), Some("1"), Some("on")] {
+                assert!(on(value), "{value:?}");
+            }
+            for value in ["0", " Off ", "false", "no"] {
+                assert!(!on(Some(value)), "{value}");
+            }
+        }
+
+        /// No full program there: the title's own runs.
+        #[test]
+        fn without_the_full_program_nothing_stands_in() {
+            assert!(MADE_FROM.get().is_none() && instead().is_none());
+        }
+    }
+}
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -1566,7 +1720,13 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    if p.half_sun
+        && let Some(full) = full_sun::instead()
+    {
+        return Some(full);
+    }
+    make::ready(&p.host)
 }
 
 /// Non-blocking peek of a title pipeline's host pipeline: returns `Some` only
@@ -1577,7 +1737,13 @@ pub(crate) fn peek_host_pipeline<'a>(this: This) -> Option<&'a host::HostPipelin
     if this.is_null() {
         return None;
     }
-    make::peek(&pipeline(this).host)
+    let p = pipeline(this);
+    if p.half_sun
+        && let Some(full) = full_sun::instead()
+    {
+        return Some(full);
+    }
+    make::peek(&p.host)
 }
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel
@@ -1822,11 +1988,14 @@ fn hand_out(
         make::created(host)
     };
     let quad = OnceLock::new();
+    // (Made and kept as ever: it runs until the other is there.)
+    let half_sun = full_sun::created(&shaders, &host);
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         host,
         quad,
+        half_sun,
         builder,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
@@ -2004,6 +2173,7 @@ pub(crate) extern "system" fn create_stream(
         }
         at = end;
     }
+    graphics.note_bias();
     // 2026-12-15. Defer allocation until the live state lookup misses.
     hand_out(shaders, Some(graphics), record, iid, out)
 }
@@ -2556,6 +2726,7 @@ mod key_and_container_tests {
             stores: false,
             stores_by_address: false,
             stores_images: false,
+            picks_views: None,
             threads: None,
             replaced: false,
             vodka: None,

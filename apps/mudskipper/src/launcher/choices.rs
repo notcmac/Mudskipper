@@ -407,11 +407,19 @@ pub(super) struct Choices {
     pub prepare_mode: u8,
     /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
     pub lazy_pipelines: bool,
-    /// The launcher's opening tune when it opens, the fish's glow following
-    /// it (2026-12-12, the user: (words left out)
-    ///; `super::music::theme`). On by default at the
-    /// user's word; Settings > Game & tools > Sound turns it off.
+    /// The engine that plays: CMAC, or CMAC Windows (Native), the same program with its native
+    /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered.
+    pub native_engine: bool,
+    /// The launcher's opening tune every time it opens, the fish's glow
+    /// following it (2026-12-12, the user: (words left out)
+    ///; `super::music::theme`). Off since
+    /// 2026-12-26, the owner: only (words left out)
+    ///; the very first opening has it whatever this says. Kept
+    /// under a name of its own then: the old one was on for everyone.
     pub theme_tune: bool,
+    /// The mudskipper in 3D as the launcher opens (2026-12-26, the owner:
+    /// (words left out); `window::film`).
+    pub opening_film: bool,
     /// The saves the next Play starts with (2026-12-12, the to-do list: "have
     /// an option to pick your save in settings before you play - make it a
     /// check that you click (one for fresh game) or one for (import game)";
@@ -885,7 +893,9 @@ impl Default for Choices {
             // 2026-12-17. Existing profiles keep full preparation and eager replay.
             prepare_mode: 0,
             lazy_pipelines: false,
-            theme_tune: true,
+            native_engine: false,
+            theme_tune: false,
+            opening_film: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
             import_save: false,
@@ -940,7 +950,8 @@ impl Choices {
     /// 3.1 on any but AMD's (FSR 4 runs on AMD's alone); no frame cap where
     /// cmac plays (2026-12-06: the user's (words left out)).
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
-        let c = Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, ..self };
+        let c = Choices { maker, dlss: maker == Maker::NvidiaRtx, ..self };
+        let c = Choices { fsr4: c.uses_fsr4(), ..c };
         let cap = UNCAPPED.into();
         // Ultra Quality only where cmac plays ([`profiles_for`], 2026-12-07).
         let fsr = if c.fsr >= profiles_for(&c) { 0 } else { c.fsr };
@@ -972,6 +983,49 @@ impl Choices {
             ..Choices::default()
         }
     }
+}
+
+impl Choices {
+    /// Whether FSR 4 can be chosen: on an AMD card made for it ([`made_for_fsr4`]; 2026-12-26,
+    /// OnlyMud: "fsr 3.1 and fsr 4 upscaler auto toggle for rdna 3 cards so it doesnt let you
+    /// choose fsr 4 ... it costs me 4 fps"). On the others FSR 3.1 is taken by itself.
+    pub(super) fn fsr4_offered(&self) -> bool {
+        self.maker == Maker::Amd && made_for_fsr4(&card_name())
+    }
+
+    /// Whether FSR 4 is what upscales with FSR here: chosen, on a card it is offered on.
+    pub(super) fn uses_fsr4(&self) -> bool {
+        self.fsr4 && self.fsr4_offered()
+    }
+}
+
+/// Whether the AMD card `name` is made for FSR 4: RDNA 4 and newer (Radeon RX 9000, Radeon AI PRO
+/// R9000). It is slower than FSR 3.1 on the ones before (RX 7000 and 6000, a Ryzen's own
+/// graphics). A name that was not read or is no Radeon's leaves it to the player, as before: the
+/// engine takes FSR 3.1 by itself where the driver has no FSR 4.
+fn made_for_fsr4(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if !upper.contains("RADEON") || upper.contains("AI PRO R9") {
+        return true;
+    }
+    let number = upper.find("RX ").map(|at| upper[at + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect::<String>());
+    number.and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 9000)
+}
+
+/// The graphics card's name, empty where none was read.
+#[cfg(not(test))]
+fn card_name() -> String {
+    crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default()
+}
+
+// (In the tests the card one of them names, not this PC's.)
+#[cfg(test)]
+thread_local! {
+    pub(super) static CARD_NAME: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+#[cfg(test)]
+fn card_name() -> String {
+    CARD_NAME.with_borrow(Clone::clone)
 }
 
 /// Whether this PC's card has 10 GB or less (`mudskipper_gpu::pc_card_is_small`);
@@ -1125,8 +1179,12 @@ impl Choices {
             _ => 0,
         };
         c.lazy_pipelines = on("lazy_pipelines", false);
+        // The engine that plays (2026-12-26).
+        c.native_engine = own.get("engine").is_some_and(|v| v == "cmac-windows");
         // The opening tune (2026-12-12).
-        c.theme_tune = on("theme_tune", c.theme_tune);
+        c.theme_tune = on("tune_every_time", c.theme_tune);
+        // The opening film (2026-12-26).
+        c.opening_film = on("opening_film", c.opening_film);
         // The saves choice for the next Play (2026-12-12): import only with
         // its folder.
         c.fresh_game = on("fresh_game", c.fresh_game);
@@ -1165,7 +1223,7 @@ impl Choices {
                 c.fsr = 0;
             }
         }
-        c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4");
+        c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4") && c.fsr4_offered();
         c.framegen = match menu.get("fsr_framegen").map(String::as_str) {
             Some("1") => true,
             Some("0") => false,
@@ -1268,8 +1326,12 @@ impl Choices {
             // 2026-12-17. These are launcher choices, separate from in-game settings.
             ("prepare_mode", match self.prepare_mode { 1 => "balanced", 2 => "fast", _ => "full" }),
             ("lazy_pipelines", bit(self.lazy_pipelines)),
+            // The engine that plays (2026-12-26).
+            ("engine", if self.native_engine { "cmac-windows" } else { "cmac" }),
             // The opening tune (2026-12-12).
-            ("theme_tune", bit(self.theme_tune)),
+            ("tune_every_time", bit(self.theme_tune)),
+            // The opening film (2026-12-26).
+            ("opening_film", bit(self.opening_film)),
             // The saves choice for the next Play (2026-12-12).
             ("fresh_game", bit(self.fresh_game)),
             ("import_save", bit(self.import_save)),
@@ -1436,7 +1498,7 @@ impl Choices {
         // AMD Anti-Lag 2 as the launcher's row says, where Mudskipper plays on
         // an AMD card (2026-12-10: the row reached cmac alone, and Mudskipper
         // kept its own default whatever it showed).
-        set("MUD_FSR_VERSION", if self.fsr4 && self.maker == Maker::Amd && !dlss { "4" } else { "3" });
+        set("MUD_FSR_VERSION", if self.uses_fsr4() && !dlss { "4" } else { "3" });
         if !(self.framegen && fsr_on) {
             set("MUD_FSR_FRAMEGEN", "0");
         }
@@ -1812,6 +1874,28 @@ mod tests {
         assert_eq!(Choices { fsr: 4, ..Choices::default() }.for_maker(Maker::NvidiaRtx).fsr, 4);
     }
 
+    /// 2026-12-26: FSR 4 on the cards made for it alone, whatever was saved or handed over.
+    #[test]
+    fn fsr_4_is_for_the_cards_made_for_it() {
+        for name in ["AMD Radeon RX 9070 XT", "AMD Radeon RX 9060 XT", "AMD Radeon RX 10070", "AMD Radeon AI PRO R9700", ""] {
+            assert!(made_for_fsr4(name), "{name}");
+        }
+        for name in ["AMD Radeon RX 7900 XTX", "AMD Radeon RX 7600", "AMD Radeon RX 6800", "AMD Radeon 780M", "AMD Radeon(TM) Graphics", "AMD Radeon PRO W7900"] {
+            assert!(!made_for_fsr4(name), "{name}");
+        }
+        let version = |c: &Choices| c.settings(false)["MUD_FSR_VERSION"].clone();
+        for (card, takes) in [("AMD Radeon RX 9070 XT", true), ("AMD Radeon RX 7900 XTX", false)] {
+            CARD_NAME.set(card.to_owned());
+            let c = Choices { fsr4: true, ..Choices::default() }.for_maker(Maker::Amd);
+            assert_eq!((c.fsr4, version(&c).as_str()), (takes, if takes { "4" } else { "3" }), "{card}");
+            // (Handed over by a profile of another card.)
+            let c = Choices { fsr4: true, ..c };
+            assert_eq!((c.uses_fsr4(), version(&c).as_str()), (takes, if takes { "4" } else { "3" }), "{card}");
+            assert!(!Choices { maker: Maker::NvidiaRtx, ..c }.fsr4_offered(), "{card}: another maker's");
+        }
+        CARD_NAME.set(String::new());
+    }
+
     #[test]
     fn the_upscaler_follows_the_cards_maker() {
         assert_eq!(Maker::of(0x1002, "AMD Radeon RX 7900 XTX"), Maker::Amd);
@@ -2036,8 +2120,10 @@ mod tests {
             // 2026-12-17. Check nondefault preparation and Play decisions together.
             prepare_mode: 1,
             lazy_pipelines: true,
-            // The opening tune turned off, kept (2026-12-12).
-            theme_tune: false,
+            native_engine: true,
+            // The opening tune at every opening, kept (2026-12-26).
+            theme_tune: true,
+            opening_film: false,
             // An import chosen for the next Play, kept with its folder (2026-12-12).
             fresh_game: false,
             import_save: true,

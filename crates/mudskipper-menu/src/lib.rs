@@ -28,6 +28,8 @@ pub mod input;
 pub mod keys;
 // 2026-12-22: LARP More Better's graphics presets, for the launcher and cmac's F1.
 pub mod lmb_presets;
+// 2026-12-26: Off on the left and On on the right, for the launcher and cmac's F1.
+pub mod order;
 pub mod paint;
 pub mod raster;
 pub mod rows;

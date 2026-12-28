@@ -629,6 +629,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "tls", "SPLIT_JOINS", ThreadScope),
     ("emit/lower.rs", "tls", "LIVE_QUADS", ThreadScope),
     ("emit/lower.rs", "module", "HOST_MAX_WAVE", Setting("max_wave")),
+    ("emit/mod.rs", "tls", "OWN_WAVES", ThreadScope),
     ("emit/lower.rs", "module", "HOST_NVIDIA", Setting("nvidia")),
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),
@@ -737,6 +738,9 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         "ON",
         EnvCache("LARP_EARLY_DEPTH_RECOVER"),
     ),
+    // (`CMAC_MESH_LANES`, 2026-12-26: in the listed programs' own keys, `mesh_lanes::feed`.)
+    ("emit/bitcode/mesh_lanes.rs", "lanes_in_one", "ON", OwnKey),
+    ("emit/bitcode/mesh_lanes.rs", "module", "SO_FAR", Diagnostics),
     ("emit/validator.rs", "module", "BLOB_VTABLE", Memo),
     ("ir.rs", "tls", "STALL_GUARD_OFF", ThreadScope),
     ("ir.rs", "tls", "STILL_WIDE", ThreadScope),
@@ -788,6 +792,7 @@ fn classified(path: &str, name: &str) -> bool {
 fn literal_switches_are_classified() {
     assert!(larp_shader::SWITCHES.windows(2).all(|w| w[0] < w[1]));
     let mut reads = vec![
+        ("emit/bitcode/mesh_lanes.rs", "std::env::var(SWITCH)"),
         ("emit/validator.rs", "std::fs::read_dir(&kits)"),
         ("emit/by_hash.rs", "std::fs::read_to_string(path)"),
         ("emit/lower.rs", "std::env::var(name)"),

@@ -169,7 +169,7 @@ fn target_for(budget: u64, headroom: u64) -> u64 {
 pub(crate) fn fresh_figures() -> Option<Figures> {
     let asked = ASKED.load(Relaxed);
     crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: crate::hwinfo::budget(if asked == 0 { system } else { system.min(asked) }),
         system,
         used,
     })
@@ -220,7 +220,7 @@ fn look() -> (Option<Figures>, u64) {
         // to 5 GB here, so the guard and the caches went by 4.25 to 4.7 GB
         // and the textures were starved ("game looks like ps1", an RTX
         // 3060 Ti; `crate::smallcard`'s comment).
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: crate::hwinfo::budget(if asked == 0 { system } else { system.min(asked) }),
         system,
         used,
     });
@@ -504,17 +504,27 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
 ///
-/// Here only with `CMAC_STREAM_PRESSURE=1` (off by default; upstream LarpCity
-/// #5690, f5fb9e26, has it always on). Taken 2026-12-10 behind this switch:
-/// the user's rule since 2026-12-08 is that nothing lowers the textures by
-/// itself for the card's size (the memory guard that dropped texture levels
-/// was removed then), and this pressure thins far textures on small cards.
-/// Off, the level stays 0 and `band_drop` is the player's texture detail.
+/// With `CMAC_STREAM_PRESSURE=1` as upstream LarpCity has it (#5690, f5fb9e26):
+/// for refused loads and from the target on. Taken 2026-12-10 behind this
+/// switch: the user's rule since 2026-12-08 is that nothing lowers the textures
+/// by itself for the card's size (the memory guard that dropped texture levels
+/// was removed then).
+///
+/// Unset, it is the last resort (2026-12-25: past the budget Windows moves the
+/// game's memory to the PC's and a 12 GB card fell to 7 frames a second): only
+/// while the card is over the budget itself and the title's pool was held to its
+/// least already (`crate::pager::hold`), far bands only, and back as soon as the
+/// use is under the target. `0`: never.
 pub(crate) fn pressure_tick(frame: u64) {
     trim::start();
+    crate::finer::frame(frame);
+    crate::patience::frame();
     crate::pager::raise::tick(frame);
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
-    if !*ON {
+    crate::pager::hold::tick(frame);
+    static ALWAYS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
+    static NEVER: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("CMAC_STREAM_PRESSURE").is_some_and(|v| !v.is_empty()) && !*ALWAYS);
+    if *NEVER {
         return;
     }
     let last = PRESSURE_FRAME.load(Relaxed);
@@ -524,11 +534,15 @@ pub(crate) fn pressure_tick(frame: u64) {
     let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
     let Ok(mut g) = PRESSURE.try_lock() else { return };
     let (p, seen) = &mut *g;
-    let refused = refused_total.saturating_sub(*seen);
+    let mut refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
     // (A budget of zero presses nothing: `pressure_figures`, 2026-12-22.)
     let card = pressure_figures(figures());
-    let card_over = card.is_some_and(|f| f.used > f.target());
+    let mut card_over = card.is_some_and(|f| f.used > f.target());
+    let past_target = card_over;
+    if !*ALWAYS {
+        (refused, card_over) = (0, card.is_some_and(|f| f.over_budget()) && crate::pager::hold::spent());
+    }
     // The calm a lowering asks for: `CMAC_STREAM_PRESSURE_CALM`, or by the
     // card's budget ([`lower_frames`]; vodka 82200c5 and larp-more-better
     // v0.8.1, GPL-3.0-or-later, 2026-12-22).
@@ -543,7 +557,12 @@ pub(crate) fn pressure_tick(frame: u64) {
         asked
     });
     let lower_after = lower_frames(*CALM, card.map(|f| f.budget));
-    let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
+    let pool_milli = match *ALWAYS {
+        true if budget != 0 => (u128::from(used) * 1000 / u128::from(budget)) as u64,
+        // (The last resort holds its level until the use is under the target.)
+        false if past_target => 1000,
+        _ => 0,
+    };
     // (`is_multiple_of` for this toolchain's clippy, 2026-12-10; upstream #5690.)
     if frame.is_multiple_of(600) {
         tracing::debug!(
@@ -859,18 +878,54 @@ mod placement_tests {
 /// writes must lie in memory of its own. Armed before there were figures, the
 /// answer stays no for the run.
 pub fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("CMAC_ALIAS_SHARE").as_deref()));
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
+    share_asked().unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
         None if crate::rrraw::armed() => *BY_BUDGET.get_or_init(|| false),
         // (Kept from the first budget that is one: a budget of zero said "shared" for the run
         // on a card with room. vodka 7b6aca2, larp-more-better v0.8.1; 2026-12-22.)
         None => cached_tight_budget(&BY_BUDGET, figures, zero_unknown()),
     })
+}
+
+/// What `CMAC_ALIAS_SHARE` says for the run, if anything.
+fn share_asked() -> Option<bool> {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("CMAC_ALIAS_SHARE").as_deref()));
+    *ASKED
+}
+
+/// Whether the alias pool's host copies share memory with those this layer reads late kept apart (`crate::poolheap`,
+/// `apart`), where [`share_pool`] does not share them (2026-12-26): on an NVIDIA card of its own memory with a budget under
+/// [`SHARE_APART_UNDER`], on Windows' own driver; in tiles only, which share a heap tile only for the very same page, so the
+/// outlines of issue 1816 have nothing to come from. LARP More Better v0.8.1 shares there too, by need (`shares_by_need`).
+/// `CMAC_ALIAS_SHARE_APART=1` or `0` says it for the run whatever the card; without it `CMAC_ALIAS_SHARE=0` shares nothing.
+/// (Both together, `CMAC_ALIAS_SHARE=0;CMAC_ALIAS_SHARE_APART=1`, try it with raw reflections on a budget under
+/// [`SHARE_UNDER`], where [`share_pool`] would share everything and those stay off.)
+pub(crate) fn share_apart() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| pack_copies_asked(std::env::var("CMAC_ALIAS_SHARE_APART").ok().as_deref()));
+    // By the first budget that is one, and then for the run, as [`share_pool`].
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        _ if share_asked() == Some(false) => false,
+        Some(&share) => share,
+        None => pressure_figures(figures()).is_some_and(|f| {
+            *BY_CARD.get_or_init(|| {
+                let nvidia = crate::host::host().is_some_and(|h| h.is_discrete_nvidia());
+                let share = shares_apart(nvidia, crate::host::on_wine(), f.budget);
+                tracing::info!(share, nvidia, budget_mb = f.budget >> 20, "alias pool: shared on a card under 14 GB, what is read late kept apart (CMAC_ALIAS_SHARE_APART)");
+                share
+            })
+        }),
+    })
+}
+
+/// [`share_apart`]'s rule by the card.
+fn shares_apart(nvidia: bool, wine: bool, budget: u64) -> bool {
+    nvidia && !wine && budget < SHARE_APART_UNDER
 }
 
 /// Parses `CMAC_ALIAS_SHARE` using the shared switch words (case-insensitive,
@@ -936,6 +991,9 @@ fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
 /// ([`share_pool`]; the default again since 2026-12-09).
 const SHARE_UNDER: u64 = 10 << 30;
 
+/// The budget under which [`share_apart`] shares: cards of 12 GB and less. (One of 16 GB has the room.)
+const SHARE_APART_UNDER: u64 = 14 << 30;
+
 /// Whether the card's budget is under 10 GiB ([`SHARE_UNDER`]) by this
 /// frame's figures (false with none): the placed textures' heaps are made
 /// smaller there (`crate::texheap`, `CMAC_TEX_POOLS`). A heap's size only;
@@ -944,6 +1002,22 @@ const SHARE_UNDER: u64 = 10 << 30;
 pub(crate) fn tight_budget() -> bool {
     // (A budget of zero is not a small card: `pressure_figures`, 2026-12-22.)
     pressure_figures(figures()).is_some_and(|f| f.budget < SHARE_UNDER)
+}
+
+/// Whether the card's budget is under `bytes`, as [`tight_budget`] asks it of
+/// 10 GiB: for what is sized for 12 GB cards too, whose budget (10.3 GB on one
+/// a player sent the log of) lies just over that line. 2026-12-25.
+pub(crate) fn budget_under(bytes: u64) -> bool {
+    pressure_figures(figures()).is_some_and(|f| f.budget < bytes)
+}
+
+/// Whether `more` bytes on the card would bring its use to the target
+/// ([`Figures::base_target`]); false with no figures. By the last look at the
+/// system where there is one: the worker that makes heaps ahead asks too, and
+/// never looks itself. 2026-12-25, for the streamed geometry's heaps
+/// (`crate::heaps`).
+pub(crate) fn near_target(more: u64) -> bool {
+    pressure_figures(last_figures().or_else(figures)).is_some_and(|f| f.used.saturating_add(more) >= f.base_target())
 }
 
 /// The bytes [`may_place`] allowed since the last look at the system.
@@ -1013,7 +1087,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB{}{}",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget < f.system { " (--card-budget or CMAC_CARD_LIKE_MB)" } else { "" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -1072,6 +1146,15 @@ mod tests {
         for auto in [None, Some(""), Some("   "), Some("auto"), Some("maybe"), Some("10"), Some(" 10 ")] {
             assert_eq!(parse_alias_share_override(auto.map(OsStr::new)), None, "{auto:?}");
         }
+    }
+
+    #[test]
+    fn a_12_gb_nvidia_card_shares_with_what_is_read_late_apart() {
+        let mb = |n: u64| n << 20;
+        assert!(shares_apart(true, false, mb(11_315)) && shares_apart(true, false, mb(7_100)));
+        assert!(!shares_apart(true, false, mb(15_227)), "a 16 GB card has the room");
+        assert!(!shares_apart(false, false, mb(11_315)), "not measured on other makers' cards");
+        assert!(!shares_apart(true, true, mb(11_315)), "nor under Wine");
     }
 
     // larp-amd b53f699's test (TibixDev, its pull request 727), 2026-12-10.

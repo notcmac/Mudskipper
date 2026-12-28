@@ -268,9 +268,14 @@ fn makes(on: bool, live: bool, asked: u32) -> bool {
 }
 
 /// How many kinds of tags are taken back where a present has no inputs: the
-/// picture without the interface is the fourth, and none with the switch off.
-pub(super) fn null_kinds(on: bool) -> usize {
-    if on { 4 } else { 3 }
+/// picture without the interface is the fourth, and none with the switch off;
+/// the settings menu's layer (`super::panel`) the fifth, only with it.
+pub(super) fn null_kinds(on: bool, layer: bool) -> usize {
+    match (on, layer) {
+        (true, true) => 5,
+        (true, false) => 4,
+        (false, _) => 3,
+    }
 }
 
 /// Vodka's, unchanged (see the head of this file).
@@ -346,7 +351,7 @@ mod tests {
             assert_eq!(on, normalize_dlssg_formats(color, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_TYPELESS));
             assert_eq!(on.hudless, color.0 as u32);
         }
-        assert_eq!((null_kinds(false), null_kinds(true)), (3, 4));
+        assert_eq!((null_kinds(false, false), null_kinds(true, false), null_kinds(true, true)), (3, 4, 5));
     }
 
     #[test]

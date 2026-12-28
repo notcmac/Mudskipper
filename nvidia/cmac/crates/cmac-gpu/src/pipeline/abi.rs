@@ -314,6 +314,7 @@ pub(crate) fn twin_sibling(stock: &Arc<Shader>, shape: &Shape, dxil: Vec<u8>, la
         stores: own.stores,
         stores_by_address: own.stores_by_address,
         stores_images: own.stores_images,
+        picks_views: own.picks_views.clone(),
         threads: own.threads,
         // (Its bind is the stock pipeline's in the check: the translation's words and views.)
         replaced: false,

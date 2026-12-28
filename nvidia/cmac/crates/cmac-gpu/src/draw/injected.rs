@@ -101,6 +101,7 @@ pub(super) const PASSES: &[Pass] = &[
     Pass { name: "depth-plane twin pass", file: "host.rs", sets: ROOT_GRAPHICS | PIPELINE | HEAPS | ARGS | FIXED, restore: Restore::Full, restore_in: "draw.rs", restored_at: "HostList::twin_out pass_state -> bind set_again" },
     Pass { name: "light passes after a dispatch", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs after the dispatch (after_foreign)" },
     Pass { name: "light chroma scrub", file: "light.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs after the dispatch (after_foreign)" },
+    Pass { name: "light smoke clean-up", file: "light/smoke.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs after the dispatch (after_foreign)" },
     Pass { name: "B3 twin check (variant, original, compare)", file: "tune/check/record.rs", sets: COMPUTE_PASS, restore: Restore::Full, restore_in: "draw/check.rs", restored_at: "draw/check.rs check_finish (after_foreign)" },
     Pass { name: "raw reflections energy pass", file: "rrraw/energy.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "draw.rs", restored_at: "draw.rs raw_dispatched (after_foreign)" },
     Pass { name: "ray reconstruction guides", file: "rr/convert.rs", sets: COMPUTE_PASS_HEAP, restore: Restore::Full, restore_in: "dlss.rs", restored_at: "dlss.rs / draw.rs keep_rr_water (after_foreign)" },
@@ -143,6 +144,8 @@ pub(super) enum Kind {
 pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("indirect.rs", 6, Kind::Injected),
     ("light.rs", 10, Kind::Injected),
+    // The purple-smoke clean-up after the see-through light's dispatch (in-dev-2.2.5, 2026-12-25).
+    ("light/smoke.rs", 3, Kind::Injected),
     // Two in `Pass::bind`; one in a self test on a list of its own.
     ("rt.rs", 3, Kind::Injected),
     // Three in `record_plane_pass`; six on the card-copy hash and compare lists the layer resets.
@@ -152,6 +155,8 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("rr/convert.rs", 3, Kind::Injected),
     ("sharpen.rs", 9, Kind::Injected),
     ("draw.rs", 4, Kind::TitleBind),
+    // Its own compute queue and list, made once (in-dev-2.2.5, `CMAC_CARD_AWAKE`).
+    ("cardawake.rs", 1, Kind::OwnList),
     ("cardsend.rs", 2, Kind::OwnList),
     ("detile_gpu.rs", 2, Kind::OwnList),
     ("host/scatter.rs", 2, Kind::OwnList),
@@ -167,6 +172,8 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("planes.rs", 3, Kind::OwnList),
     ("pipeline/prebind.rs", 1, Kind::OwnList),
     ("rt/native.rs", 3, Kind::OwnList),
+    // The picture under the menu, on the layer's overlay list; its self test on a list of its own (in-dev-2.2.5).
+    ("slfg/panel.rs", 3, Kind::OwnList),
     ("amd_speed/shader_replace/ei_micro.rs", 6, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),

@@ -290,14 +290,15 @@ impl KeptSlots<KeptResource> {
 
 /// 2026-12-19. The views bundles copied ([`HostHeap::copy_views`]): from the
 /// staged views' CPU copy, and from the shader-visible heap.
-static BUNDLE_SOURCES: [std::sync::atomic::AtomicU64; 2] =
-    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+static BUNDLE_SOURCES: [crate::lean::Tally; 2] = [const { crate::lean::Tally::new() }; 2];
 
 /// [`BUNDLE_SOURCES`]: (from the CPU copy, from the visible heap).
 pub(crate) fn bundle_sources() -> (u64, u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    (BUNDLE_SOURCES[0].load(Relaxed), BUNDLE_SOURCES[1].load(Relaxed))
+    (BUNDLE_SOURCES[0].sum(), BUNDLE_SOURCES[1].sum())
 }
+
+/// The most runs of slots [`HostHeap::copy_views`] copies by one call.
+const RUNS_AT_ONCE: usize = 32;
 
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
@@ -985,7 +986,9 @@ impl HostHeap {
                     let bytes = u64::from(cmac_shader::emit::SLOT_STRIDES_COUNT) * 4;
                     // Read by shaders, only written by the CPU: in the card's
                     // memory, as the lists' scratch memory.
-                    let made = host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes);
+                    let made = (!crate::hwinfo::no_bar_for("tables"))
+                        .then(|| host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes))
+                        .flatten();
                     let (buffer, data) = match made {
                         Some(made) => made,
                         None => host.upload_buffer(crate::hostmem::Pool::Bind, bytes)?,
@@ -2669,7 +2672,12 @@ impl HostHeap {
         {
             return false;
         }
-        let mut k = 0;
+        // 2026-12-26 (`crate::lean`): the runs of a bundle go over in one call, and are counted once.
+        let together = crate::lean::binds();
+        let mut starts = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); RUNS_AT_ONCE];
+        let mut sizes = [0u32; RUNS_AT_ONCE];
+        let mut told = [0u64; 2];
+        let (mut runs, mut from, mut k) = (0, 0, 0);
         while k < sources.len() {
             let mut n = 1;
             while k + n < sources.len() && sources[k + n] == sources[k] + n as u32 {
@@ -2679,20 +2687,39 @@ impl HostHeap {
             // the run (`super::stage::mirrored`): read here, the driver reads this heap's
             // write-combined memory one uncached load at a time.
             let source = super::stage::mirrored(sources[k], n as u32);
-            BUNDLE_SOURCES[usize::from(source.is_none())].fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-            let source = source.unwrap_or_else(|| self.visible(sources[k]));
+            told[usize::from(source.is_none())] += n as u64;
+            starts[runs] = source.unwrap_or_else(|| self.visible(sources[k]));
+            sizes[runs] = n as u32;
+            runs += 1;
+            k += n;
+            if together && runs < RUNS_AT_ONCE && k < sources.len() {
+                continue;
+            }
+            let (into, views) = (self.cpu(first + from as u32), (k - from) as u32);
             // SAFETY: slots of this live heap, the written ones held by the caller's list and
             // apart from the read ones (dynamic slots it has just taken); or the CPU copy of the
-            // read ones.
+            // read ones. The runs read are as long together as the one written.
             unsafe {
-                host.device.CopyDescriptorsSimple(
-                    n as u32,
-                    self.cpu(first + k as u32),
-                    source,
-                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                );
+                if runs == 1 {
+                    host.device.CopyDescriptorsSimple(views, into, starts[0], D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                } else {
+                    host.device.CopyDescriptors(
+                        1,
+                        &into,
+                        Some(&views),
+                        runs as u32,
+                        starts.as_ptr(),
+                        Some(sizes.as_ptr()),
+                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    );
+                }
             }
-            k += n;
+            (runs, from) = (0, k);
+        }
+        for (all, n) in BUNDLE_SOURCES.iter().zip(told) {
+            if n > 0 {
+                all.add(n);
+            }
         }
         true
     }
@@ -4677,6 +4704,11 @@ fn buffer_uav(
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { &mut desc.Anonymous.Buffer };
     let title_raw = format == DXGI_FORMAT_R32_TYPELESS && buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
+    let shape = match () {
+        () if title_raw => crate::same::Shape::Raw,
+        () if format == DXGI_FORMAT_UNKNOWN => crate::same::Shape::Records,
+        () => crate::same::Shape::Format,
+    };
     let element = if buffer.StructureByteStride > 0 {
         u64::from(buffer.StructureByteStride)
     } else if buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0 {
@@ -4754,6 +4786,9 @@ fn buffer_uav(
         return None;
     }
     let host = host()?;
+    // (`crate::same`, 2026-12-25: noted for a program that picks views by an index of its own. One
+    // that names the view tells of it when it is bound.)
+    shadow.view_to_write((address + first * unit).saturating_sub(offset), u64::from(count) * unit, shape);
     // SAFETY: a live buffer and a slot of our heap.
     unsafe {
         host.device

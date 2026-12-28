@@ -100,6 +100,9 @@ mod directslab;
 mod copyslab;
 mod bufahead;
 mod card_pool;
+// 2026-12-26: the counting build's own part, in no other build.
+#[cfg(cmac_counting)]
+pub mod counting;
 mod madeahead;
 mod nextheap;
 mod copyheaps;
@@ -178,6 +181,13 @@ mod draw;
 /// The driver's background work and the line about RTSS, once before the world
 /// (`CMAC_D3D12_BG_MODE`, `CMAC_RTSS_HINT`; from vodka v0.9.0, ported 2026-12-22).
 mod driverwork;
+/// Windows' background compiler threads kept beside the title's cores, if asked for (`CMAC_DRIVER_THREADS_ASIDE`; 2026-12-26).
+mod aside;
+// Two ways of one thing compared within one run (`CMAC_TURNS`; 2026-12-26).
+mod turns;
+pub use turns::options_lent_by;
+/// What the recording threads write to memory of one another at every bind, left out (`CMAC_LEAN_BINDS`; 2026-12-26).
+mod lean;
 mod perf_flags;
 /// The layer's sends ahead of a graphics submission in its own call (`CMAC_FOLD_SENDS`;
 /// from wizardslop ca05808, ported 2026-12-10).
@@ -190,7 +200,13 @@ pub mod dxgi;
 pub mod fence;
 pub mod frame;
 mod finals;
+// Streamed textures as sharp as their distance asks, at speed and under an upscaler (2026-12-26).
+pub mod finer;
 pub mod cardzones;
+// What the card did in each of the title's frames, for our own low latency wait (after COROQ 1.4.2; 2026-12-24).
+mod cardpace;
+// The card's clocks stay up behind menus and black screens (recompdev/tequila v0.6.0; 2026-12-24).
+mod cardawake;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
 // The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
@@ -284,7 +300,12 @@ pub mod rrraw;
 /// every test fixture that makes a WARP device, for the device's life.
 #[cfg(test)]
 pub(crate) static WARP_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub mod patience;
 mod rt;
+/// Whether ray tracing is off for this run (`CMAC_RT=off`, read once): every ray of the title's misses.
+pub fn rays_off() -> bool {
+    rt::off()
+}
 // Cut plan G-K4 / X10: the phase-78 structure builds on the second host queue (AMD, 2026-12-25).
 mod rtq;
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
@@ -306,6 +327,8 @@ mod shadow;
 mod safecopy;
 // 2026-12-18. `CMAC_SAME_COUNT`: bytes sent to the copy queue again unchanged (a measurement).
 mod sameness;
+// 2026-12-25. `CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`: only the bytes the card does not hold go over.
+mod same;
 // 2026-12-18. `CMAC_FRAME_TRACE`: a line per present to a file (a measurement).
 mod frametrace;
 /// `CMAC_PACE_EVEN=1` (off unless set): presents called no sooner than a share of their recent median interval (2026-12-18).
@@ -340,6 +363,13 @@ pub mod planes;
 mod stall;
 pub mod streamed;
 pub mod tablefill;
+/// What a table holds, told by the thread that fills it (`CMAC_TABLES_AT_FILL`; 2026-12-26).
+mod tabletold;
+/// The title's tables filled by the layer, the first part of the native path (`CMAC_NATIVE`;
+/// 2026-12-28).
+pub mod nativefill;
+/// Buffers' copies kept until something changes where they lie, its second part.
+mod nativefind;
 mod vmcalls;
 mod watch;
 pub mod wcheap;
@@ -363,7 +393,8 @@ pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_siz
 // For `cmac-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
 pub use thread_hooks::{
-    background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_topology,
+    background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_mask,
+    set_frame_topology,
 };
 pub use hostmem::title_wc_heap;
 

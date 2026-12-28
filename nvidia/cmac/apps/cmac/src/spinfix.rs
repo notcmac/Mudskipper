@@ -9,7 +9,10 @@
 //! - its job queue's pop (+0x4d9da60) tries again at once when another thread was first; here with
 //!   a pause;
 //! - its frame heap's allocation (+0x31e30) works its alignment out with 64-bit divisions; here
-//!   without. What it cannot answer goes to the title's own function.
+//!   without. What it cannot answer goes to the title's own function. A thread that asks before the
+//!   title laid the heap out waits for it instead of stopping the title (ours, 2026-12-24,
+//!   [`frameheap_awaited`]); on an AMD card the AMD guard waits instead (`CMAC_AMD_FRAMEHEAP_WAIT`,
+//!   [`frameheap_no_room`]).
 //!
 //! Each site's bytes are compared first; one that differs is left alone, the other two still go in.
 //!
@@ -748,8 +751,9 @@ extern "system" fn frameheap_alloc_hook(
 
     match frameheap_bump_cas(state_slot, size as u32, (is_reverse as u8) != 0, delta, lcm) {
         Some(offset) => (offset as u64).wrapping_add(heap_base),
+        // (2.2.5's wait for a heap not laid out yet, any card the AMD guard does not take.)
         None if !FRAMEHEAP_WAIT.load(Ordering::Relaxed) => {
-            frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
+            frameheap_unlaid_fallback(heap, heap_base, size, is_reverse, class_idx, caller_align, heap_idx)
         }
         None => frameheap_no_room(size, is_reverse, class_idx, caller_align, heap_idx, Some(lcm)),
     }
@@ -776,6 +780,28 @@ unsafe fn frameheap_slots(heap: usize) -> (u64, u64, &'static std::sync::atomic:
             state_slot,
         )
     }
+}
+
+/// The title's own function after 2.2.5's wait (in-dev-2.2.5, every card): a bump that found no
+/// room on a heap with no base waits for the title to lay it out ([`frameheap_awaited`]), then the
+/// title's function takes from it. On an AMD card with `CMAC_AMD_FRAMEHEAP_WAIT` armed the AMD
+/// guard ([`frameheap_no_room`]) waits instead and this is not called.
+fn frameheap_unlaid_fallback(
+    heap: usize,
+    heap_base: u64,
+    size: u64,
+    is_reverse: u64,
+    class_idx: u64,
+    caller_align: u64,
+    heap_idx: u64,
+) -> u64 {
+    // (Laid out meanwhile: the title's own function then takes from it.) The card last, only for a
+    // heap with no base: an AMD card keeps its own guard's way (with `CMAC_AMD_FRAMEHEAP_WAIT=0`,
+    // the title's function as before the guard).
+    if heap_base == 0 && !cmac_gpu::hwinfo::amd_card() && !frameheap_awaited(|| frameheap_laid_out(heap)) {
+        tracing::error!(heap, size, "frame heap: still not laid out, the title stops here");
+    }
+    frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
 }
 
 /// No room (or an alignment the bump does not take, `lcm` `None`), with the guard armed: on an
@@ -826,6 +852,13 @@ fn frameheap_no_room(
         if let Some(address) = served {
             return address;
         }
+        return frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx);
+    }
+    // Not the AMD guard's: a bump without room goes the way of 2.2.5 (its wait for a heap with no
+    // base, then the title's function); an alignment the bump does not take goes to the title's
+    // function, as in 2.2.5.
+    if lcm.is_some() {
+        return frameheap_unlaid_fallback(heap, heap_base, size, is_reverse, class_idx, caller_align, heap_idx);
     }
     frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
 }
@@ -917,6 +950,42 @@ fn frameheap_title_caller() -> usize {
         .map(|&f| f as usize)
         .find(|&f| f >= base && f - base < size)
         .map_or(0, |f| f - base)
+}
+
+/// Whether the title has given frame heap `heap` its memory: its buffers, its base and its room.
+fn frameheap_laid_out(heap: usize) -> bool {
+    // SAFETY: as in [`frameheap_alloc_hook`], read anew each time: another thread writes them.
+    unsafe {
+        let base = (FRAMEHEAP_BASE.load(Ordering::Relaxed) + heap * 8) as *const u64;
+        let buffer = (FRAMEHEAP_BUFFERS.load(Ordering::Relaxed)
+            + heap * FRAMEHEAP_BUFFER_STRIDE.load(Ordering::Relaxed)) as *const u64;
+        let state = &*((FRAMEHEAP_STATE.load(Ordering::Relaxed) + heap * 8) as *const std::sync::atomic::AtomicU64);
+        base.read_volatile() != 0 && buffer.read_volatile() != 0 && state.load(Ordering::Acquire) != 0
+    }
+}
+
+/// 2026-12-24 (ours). The title draws its loading screen on one thread for about two seconds before
+/// another lays the frame heaps out. A draw of that time whose shared block needs memory of them
+/// asks a heap with no room, and the title stops itself (`int3` at +0x31f50): seen in one start of
+/// 128, with every heap still zero in the dump. Such a thread waits here for the heap instead, for
+/// a bounded time: should the other thread be waiting for this one, it ends as it did before.
+/// Whether the heap was there in time.
+#[cold]
+#[inline(never)]
+fn frameheap_awaited(laid_out: impl Fn() -> bool) -> bool {
+    const MOST: std::time::Duration = std::time::Duration::from_secs(15);
+    let began = std::time::Instant::now();
+    tracing::warn!("frame heap: asked for memory before the title laid it out; this thread waits for it");
+    while !laid_out() {
+        if began.elapsed() >= MOST {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // (Its fields are written one after another.)
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    tracing::info!(ms = began.elapsed().as_millis() as u64, "frame heap: laid out, the thread goes on");
+    true
 }
 
 /// Puts the three in, unless `CMAC_TTAS_SPINFIX=0`. Call before the title runs, and after whatever
@@ -1326,6 +1395,28 @@ mod tests {
         assert_eq!(frameheap_bump_cas(&slot, 0x7fc, true, 0, 0x10), None);
         assert_eq!(frameheap_bump_cas(&slot, 0x7fc, false, 0, 0x10), None);
         assert_eq!(slot.load(Ordering::Relaxed), 0);
+    }
+
+    /// 2026-12-24. A thread that asks a frame heap for memory before another laid it out goes on
+    /// once it is there.
+    #[test]
+    fn a_draw_before_the_frame_heaps_waits_until_they_are_laid_out() {
+        let there = AtomicBool::new(false);
+        let asked = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                frameheap_awaited(|| {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    there.load(Ordering::Acquire)
+                }) && there.load(Ordering::Acquire)
+            });
+            while asked.load(Ordering::Relaxed) < 3 {
+                std::thread::yield_now();
+            }
+            assert!(!waits.is_finished(), "it went on without the heap");
+            there.store(true, Ordering::Release);
+            assert!(waits.join().unwrap());
+        });
     }
 
     #[test]

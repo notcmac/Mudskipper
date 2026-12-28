@@ -262,6 +262,15 @@ pub(crate) fn prepare(folder: &Path) {
     });
 }
 
+/// The longest a crash's report waits for its dump: nothing where none is
+/// written ([`crate::crash_exit`], 2026-12-26).
+pub(crate) fn longest_wait() -> std::time::Duration {
+    match WORKER.get() {
+        Some(Ok(worker)) => std::time::Duration::from_millis(worker.kind.wait_ms().into()),
+        _ => std::time::Duration::ZERO,
+    }
+}
+
 /// Writes a dump for the exception `info` on the thread [`prepare`] made,
 /// once per process (a second fault while dumping, or the title's filter
 /// after ours, writes none). Returns the file and its size, or why there is

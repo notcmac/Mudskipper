@@ -26,6 +26,7 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
+use crate::submitzones::parts;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -803,6 +804,23 @@ mod scopes;
 /// The copy boundary's counts and AMD switches (`CMAC_AMD_COPY_POLL`,
 /// `CMAC_AMD_COPYBACK_ORDER`, `CMAC_AMD_BUDGET_QUIET`; lane idle2-copy, 2026-12-23).
 pub(crate) mod copylane;
+/// `CMAC_SAME_CHECK`: whether the card holds what `crate::same` says (2026-12-25).
+mod samecheck;
+
+/// A write lock on what `shadow` is the copy of closes (`CMAC_SAME_CHECK`).
+pub(crate) fn same_check_watches(shadow: &std::sync::Arc<crate::shadow::Shadow>) {
+    samecheck::watches(shadow);
+}
+
+/// `CMAC_SAME_CHECK` is on.
+pub(crate) fn same_check_on() -> bool {
+    samecheck::on()
+}
+
+/// `CMAC_SAME_CHECK=2` (`samecheck::trusts`).
+pub(crate) fn same_check_trusts() -> bool {
+    samecheck::trusts()
+}
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -2527,6 +2545,11 @@ trait ReleasePayload: Send {
         false
     }
 
+    /// What it holds, for the log (`crate::releases`, 2026-12-24).
+    fn what(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Whether others hold the host object too, so that letting it go here is
     /// a count going down and not a release (asked on the thread that lands).
     fn held_elsewhere(&self) -> bool {
@@ -2951,14 +2974,15 @@ fn release_in_turns(items: Vec<ReleaseEntry>, bytes: usize) {
     for mut entry in items {
         loop {
             crate::releases::turn(until);
-            let from = std::time::Instant::now();
+            let release = crate::releases::Release::begin();
+            let (what, bytes) = (entry.object.what(), entry.bytes as u64);
             let more = entry.object.release_one();
             if !more {
                 drop(entry);
-                crate::releases::note_release(from.elapsed());
+                release.end(what, bytes);
                 break;
             }
-            crate::releases::note_release(from.elapsed());
+            release.end(what, bytes);
         }
     }
 }
@@ -4500,7 +4524,7 @@ impl Host {
         self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut held = vec![buffer];
-        held.extend(queued.into_iter().filter(|q| q.arena.is_none()).filter_map(|q| crate::heapfeed::keep_upload(q.buffer, number)));
+        held.extend(queued.into_iter().filter(|q| q.owns_buffer()).filter_map(|q| crate::heapfeed::keep_upload(q.buffer, number)));
         EARLY_BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).push((value, held));
         drop(_lock);
         release_early(self);
@@ -6558,6 +6582,9 @@ pub(crate) struct HostList {
     /// What the list's binds read of the fed heap (`crate::heapfeed::reads`,
     /// 2026-12-22).
     fed_names: crate::heapfeed::ListNames,
+    /// The ranges of taken buffers the list copies into on the card
+    /// ([`HostList::lends`]).
+    lent: Touched<Vec<crate::shadow::Lent>>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
     /// its address falls on, 0 for none: [`HostList::hold_copy`] of one of
     /// them returns with no lock. Written with `deferred` locked, and
@@ -7882,7 +7909,9 @@ pub(crate) static SCRATCH_ON_CARD: [std::sync::atomic::AtomicU64; 2] = [const { 
 /// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory.
 #[track_caller]
 fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bool)> {
-    if let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size) {
+    if !crate::hwinfo::no_bar_for("scratch")
+        && let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size)
+    {
         crate::made::at("card-mapped buffer", size);
         SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
         SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
@@ -10224,7 +10253,7 @@ static FILL_LATE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic
 /// Since the last frame-rate line: tables' constant views in the fed
 /// graphics heap read where they are, in the heap view
 /// (`crate::draw`'s `table_constants`).
-pub(crate) static CONSTANTS_IN_PLACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static CONSTANTS_IN_PLACE: crate::lean::Tally = crate::lean::Tally::new();
 /// Constant views whose bytes are in a buffer on the card
 /// (`crate::draw` `table_constants`, `root_view`). Tables' views of what
 /// flights write: bound where they are, copied for not lying on 256 bytes,
@@ -12140,7 +12169,7 @@ fn late_line(frames: f64) {
         );
         tracing::debug!(
             "  tables' constant views in the fed graphics heap, read in the heap view with no copy: {:.1} a frame",
-            CONSTANTS_IN_PLACE.swap(0, Ordering::Relaxed) as f64 / frames,
+            CONSTANTS_IN_PLACE.take() as f64 / frames,
         );
         let c: Vec<f64> = CARD_CONSTANTS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         tracing::debug!(
@@ -12614,7 +12643,7 @@ impl Host {
             Ok(HostList {
                 list,
                 deferred: Mutex::default(),
-                fed_names: Default::default(),
+                fed_names: Default::default(), lent: Default::default(),
                 // (64 places: an array that long has no `Default`, 2026-12-22.)
                 held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
@@ -12815,7 +12844,7 @@ impl Host {
         let _zone = cmac_tracy::zone!("small_and_heap_send");
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
-            crate::shadow::owned_sends(number)
+            parts::timed(parts::Part::Owned, || crate::shadow::owned_sends(number))
         } else {
             Vec::new()
         };
@@ -12882,8 +12911,8 @@ impl Host {
                 }
             }
             let copies = self.heap_scatter_ahead(number, copies);
-            let copies = self.uploads_ahead(number, copies);
-            self.copy_send_refs(number, &copies);
+            let copies = parts::timed(parts::Part::Copies, || self.uploads_ahead(number, copies));
+            parts::timed(parts::Part::Copies, || self.copy_send_refs(number, &copies));
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -12903,7 +12932,7 @@ impl Host {
             }
             if let Some((queued, _buffer)) = heap {
                 for q in queued {
-                    if q.arena.is_none()
+                    if q.owns_buffer()
                         && let Some(buffer) = crate::heapfeed::keep_upload(q.buffer, number)
                     {
                         retired_bytes = retired_bytes.saturating_add(q.len as usize);
@@ -13452,10 +13481,18 @@ impl Host {
         let _zone = cmac_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
-        self.mips_send(number);
-        if let Some(drained) = crate::texevents::take() {
-            self.texture_drain(number, drained);
-        }
+        parts::timed(parts::Part::Mips, || self.mips_send(number));
+        parts::timed(parts::Part::Events, || {
+            if let Some(drained) = crate::texevents::take() {
+                self.texture_drain(number, drained);
+            }
+        });
+        parts::timed(parts::Part::Slots, Self::texture_slots);
+    }
+
+    /// [`Host::texture_send`]'s slots whose texture is there by now, and those of textures
+    /// that no list reads any more.
+    fn texture_slots() {
         let due = crate::texevents::due();
         if !due.is_empty() {
             let began = std::time::Instant::now();
@@ -15715,7 +15752,7 @@ impl Host {
             crate::blackbox::shape::called(queue);
             crate::cardzones::calling(lists);
             let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+            self.execute_timed(queue, lists);
             return;
         }
         scopes.execute(lists, base, |call| {
@@ -15724,8 +15761,27 @@ impl Host {
             // (With `CMAC_CARD_TIMES`, the list that begins a call; lane idle2-copy, 2026-12-23.)
             crate::cardzones::calling(call);
             let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
+            self.execute_timed(queue, call);
         });
+    }
+
+    /// Sends closed lists of the title's in one call, timed on the graphics
+    /// queue while our own low latency wait goes by it (`crate::cardpace`,
+    /// 2026-12-24).
+    fn execute_timed(&self, queue: usize, lists: &[Option<ID3D12CommandList>]) {
+        // SAFETY: closed lists and our queue.
+        let send = |lists: &[Option<ID3D12CommandList>]| self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+        if queue == crate::queues::GRAPHICS {
+            crate::cardpace::sending(&self.device, &self.queues[queue], lists, send);
+        } else {
+            send(lists);
+        }
+    }
+
+    /// The title's frame has been presented: its times on the card are closed,
+    /// and those of earlier frames read (`crate::cardpace`, 2026-12-24).
+    pub(crate) fn card_frame_presented(&self) {
+        crate::cardpace::presented(|run| self.with_queue(crate::queues::GRAPHICS, |q| run(q)));
     }
 
     /// Sends a submission's `lists` to host queue `queue` and signals its
@@ -15866,6 +15922,10 @@ impl Host {
     /// so far ([`Host::order`]). `None` if there are none.
     fn flights<R>(&self, of: usize, floor: u64, f: impl FnOnce(&[(u64, Option<&Touch>)], u64) -> R) -> Option<R> {
         let latest = self.signalled[of].load(Ordering::Acquire);
+        // (Before the lock and the fence's query: Darner 153c8863, 2026-12-25.)
+        if latest <= floor {
+            return None;
+        }
         let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::other(of)];
         // SAFETY: a plain query.
         let done = unsafe { self.fences[of].GetCompletedValue() };
@@ -17139,7 +17199,7 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         // Reused copy slots' clears ahead of every upload of this submission.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         if !crate::perf_flags::opt_copy_batch() {
             timing16.enter(6);
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
@@ -17194,7 +17254,7 @@ impl Host {
         timing16.enter(8);
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         // A slot reused since the clears above: cleared ahead of its uploads.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         // (`CMAC_REBAR_FED_HEAP`, `CMAC_HEAP_DIRECT`: ahead of the last take of
         // the fed heap's copies, so that what is announced from here on goes
         // with a take whichever way it goes, 2026-12-22.)
@@ -17217,14 +17277,16 @@ impl Host {
         // concurrently with sparse/card_before/Touch::of prep work.
         // (Both timed for the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace, 2026-12-18.)
         let signalling = timing16.on().then(std::time::Instant::now);
-        self.signal_copies();
+        parts::timed(parts::Part::Signal, || self.signal_copies());
         let mapping = timing16.on().then(std::time::Instant::now);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
-        crate::sparse::send(self);
-        // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
-        crate::poolheap::send(self);
+        parts::timed(parts::Part::Tiles, || {
+            crate::sparse::send(self);
+            // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
+            crate::poolheap::send(self);
+        });
         if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
             timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
             timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
@@ -17422,6 +17484,9 @@ impl Host {
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
+            if queue == crate::queues::GRAPHICS {
+                samecheck::after(self);
+            }
             let sent = Sent {
                 number: this_submission,
                 queue,
@@ -18222,6 +18287,10 @@ impl HostList {
         self._alive.used();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.fed_names.clear();
+        // (While the list still holds the copies: none goes with what it lent.)
+        if let Some(mut lent) = self.lent.if_touched() {
+            lent.clear();
+        }
         // Before the locks below, so that it ends after them.
         let _scope = crate::releases::ReleaseScope::enter();
         // 2026-12-22. What the list was the last to hold, its own uploads and
@@ -18749,7 +18818,6 @@ impl HostList {
             let mut named = self.record.named();
             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
         }
-        crate::cardzones::own(self, "layer: depth textures and their twins");
         // 2026-12-22, `CMAC_TWIN_ASKED_GATE`: a colour twin no shader can reach is not copied.
         if crate::twingate::idle(twin) {
             if crate::cutdiag::on() {
@@ -18770,6 +18838,11 @@ impl HostList {
                 }
                 return true;
             }
+        }
+        // (By texture, way and the program bound last, 2026-12-25 (2.2.5's `CMAC_CARD_TIMES` mark); behind
+        // the gates, so what is not copied here has no mark; ahead of the batch below, not inside it.)
+        if !drawn {
+            crate::cardzones::twin(self, &depth.texture, twin.through.is_some(), sub, colour);
         }
         // sc-gpu-20, `CMAC_AMD_TWIN_BARRIER_BATCH` (AMD): a stencil twin's adjacent transitions in one call each
         // side of the copies; not with `CMAC_CUT_DIAG`, whose read-back copies the through buffer in between.
@@ -19252,6 +19325,12 @@ impl HostList {
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
         self.deferred.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The list copies on the card into the range `lent` stands for, which it
+    /// holds until its last submission is done or it goes (2026-12-25).
+    pub(crate) fn lends(&self, lent: crate::shadow::Lent) {
+        self.lent.lock().unwrap_or_else(|e| e.into_inner()).push(lent);
     }
 
     /// What the list's binds read of the fed heap (`crate::heapfeed::reads`).
@@ -21790,7 +21869,7 @@ const BUFFERS_GENERATING: u32 = 3;
 /// without. (Its other half, only the pacer presenting, is not ported: this
 /// tree's pacer is a later one.) (2026-12-22: three without it too, [`BUFFERS`].)
 fn buffers() -> u32 {
-    if crate::slfg::ready() {
+    if crate::slfg::owns_chain() {
         return crate::slfg::buffers();
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
@@ -22193,7 +22272,8 @@ fn present_max_inflight() -> usize {
     });
     paced_in_flight(
         explicit,
-        crate::slfg::live(),
+        // (Our own wait keeps the queue short too: `crate::reflex`, 2026-12-24.)
+        crate::slfg::live() || crate::reflex::own_wait(),
         !crate::frame::generation_paces(),
         crate::reflex::presenting(),
         buffers(),
@@ -22542,6 +22622,9 @@ impl Meter {
         // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, GPL-3.0-or-later,
         // after recompdev/tequila; 2026-12-11).
         hitch_line(self.presented, now);
+        if self.presented.is_some() {
+            crate::cardawake::presented(crate::draw::drawn(), now);
+        }
         self.frame_at(hwnd, now);
     }
 
@@ -22554,6 +22637,7 @@ impl Meter {
             interval = now - before;
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             crate::pipeline::frame_presented(now - before);
+            crate::turns::presented(now - before);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "cmac_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -26022,6 +26106,28 @@ impl Host {
             window_destroyed(p.hwnd.0);
             *presenter = None;
         }
+        // Frame generation through Streamline turned on or off since: its swap chain costs the card
+        // a stand at every present, so it is ours only while it is on (`crate::slfg`, 2026-12-24).
+        // Let go as for another window; the one made below is of the other kind.
+        #[cfg(feature = "diagnostics")]
+        crate::slfg::flip_for_a_test();
+        if crate::slfg::chain_to_change()
+            && let Some(p) = presenter.as_ref()
+        {
+            settle_now(WHY_SYNC);
+            crate::dlssfg::prepare_change(true)?;
+            if !present_queue_idle(p.present_queue.as_deref(), frame, None) {
+                return None;
+            }
+            crate::framewarp::before_resize();
+            tracing::info!(
+                frame,
+                frame_generation = crate::dlssfg::asked_count(),
+                "swap chain: made again, frame generation through Streamline was turned on or off"
+            );
+            crate::slfg::chain_let_go();
+            *presenter = None;
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -26420,6 +26526,10 @@ impl Host {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                 }
             }
+            // For the settings menu's own layer below (`crate::slfg::panel`, 2026-12-26): only
+            // where the two pictures are alike but for what is laid over them, so not with a
+            // warped one.
+            let bare = apart.clone().filter(|_| warped.is_none() && apart_from.is_none());
             if apart.is_some() {
                 copy.hold(Box::new((apart, apart_from)));
             }
@@ -26452,14 +26562,30 @@ impl Host {
                     warped: warped.is_some(),
                 });
             }
-            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
+            // (Before the world a black screen gets a picture of ours, `crate::overlay::loading`,
+            // 2026-12-26. Once the world was seen this is one flag.)
+            let before_world = !crate::overlay::loading::over();
+            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown || before_world);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);
                 list.ResourceBarrier(&[transition(&back, before, after)]);
             }
+            let under =
+                if before_world { crate::overlay::record_loading(self, list, &back, format, width, height) } else { None };
             // The layer's panel over the frame, if one shows.
             let overlay =
                 if overlay_shown { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            // (The back buffer is still a copy's destination where a panel was drawn.)
+            if let Some(bare) = bare.as_ref().filter(|_| overlay.is_some()) {
+                crate::slfg::panel::record(self, list, &back, bare, [width, height], format);
+            }
+            let overlay = match (under, overlay) {
+                (Some(mut under), Some(over)) => {
+                    under.extend(over);
+                    Some(under)
+                }
+                (under, over) => under.or(over),
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // The pop watch (`CMAC_POP_WATCH`, the master plan's S4.1,
@@ -26724,6 +26850,7 @@ impl Host {
                         .cast::<IDXGISwapChain3>()?
                 }
                 (None, None) => {
+                    crate::slfg::chain_let_go();
                     let own = crate::present_queue::create(
                         &self.device,
                         crate::present_queue::Chain {
@@ -26782,7 +26909,12 @@ impl Host {
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
+            // (Once a window: a swap chain made again for the same one, as frame generation is
+            // turned on or off, leaves it as the player has it since. 2026-12-24.)
+            static ASKED_OF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let first = ASKED_OF.swap(hwnd.0 as usize, Ordering::Relaxed) != hwnd.0 as usize;
             match display_mode.as_str() {
+                _ if !first => {}
                 "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         Some(hwnd),
@@ -27503,7 +27635,7 @@ impl Host {
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+            .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64))
     }
 
     /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]), as read
@@ -27781,6 +27913,9 @@ impl Host {
     fn mapped_kind(&self) -> Option<MappedKind> {
         static KIND: OnceLock<Option<MappedKind>> = OnceLock::new();
         *KIND.get_or_init(|| {
+            if crate::hwinfo::no_bar() {
+                return None;
+            }
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -28152,7 +28287,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        crate::residency::set_heap(&self.device, &heap, crate::residency::written_heap());
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
@@ -28186,7 +28321,7 @@ impl Host {
             Some(heap) => {
                 crate::hostmem::heap(pool, &heap);
                 // As the shader-writable buffers placed in it would be, committed.
-                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+                crate::residency::set_heap(&self.device, &heap, crate::residency::written_heap());
                 Some(heap)
             }
             None => {
@@ -28461,7 +28596,7 @@ extern "system" fn window_proc(
 }
 
 /// For the procedure of a window (the title's, through `cmac-hle`, or
-/// ours), before anything else sees `message`: true if it is Alt+Enter in
+/// ours), before anything else sees `message`: true if it is F11 or Alt+Enter in
 /// the window the picture is shown in, which then goes no further. The key
 /// switches that window between how it was and a borderless window over
 /// its monitor ([`switch_borderless`]). The swap chain is not touched: its
@@ -28570,22 +28705,10 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         }
         return false;
     }
-    // Alt held: bit 29 of the key's flags.
-    const ALT: isize = 1 << 29;
-    // The key was already down: a repeat.
-    const REPEAT: isize = 1 << 30;
-    const VK_RETURN: usize = 0x0D;
-    let enter = match message {
-        WM_SYSKEYDOWN => wparam == VK_RETURN,
-        // The character the key makes, which the default procedure would
-        // turn into the window menu's key.
-        WM_SYSCHAR => wparam == usize::from(b'\r'),
-        _ => false,
-    };
-    if !enter || lparam & ALT == 0 || hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
+    let Some(switches) = full_screen_key(message, wparam, lparam).filter(|_| hwnd as usize == SHOWN_IN.load(Ordering::Acquire)) else {
         return false;
-    }
-    if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
+    };
+    if switches {
         // On the window's own thread and synchronous: the style and place
         // are changed and `WINDOWED` updated before it returns (only the
         // menu's and the start's switches are posted, as `WM_APP_*`).
@@ -28593,6 +28716,28 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         report_key_switch(ON_ALT_ENTER.get());
     }
     true
+}
+
+/// Whether a message is one of the keys for the full screen, F11 or Alt+Enter (F11 since
+/// 2026-12-27, as in the launcher's window): `Some(true)` switches the window, `Some(false)` is
+/// what else comes of such a key while it is down, which goes no further.
+fn full_screen_key(message: u32, wparam: usize, lparam: isize) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    // Alt held: bit 29 of the key's flags.
+    const ALT: isize = 1 << 29;
+    // The key was already down: a repeat.
+    const REPEAT: isize = 1 << 30;
+    const VK_RETURN: usize = 0x0D;
+    const VK_F11: usize = 0x7A;
+    let first = lparam & REPEAT == 0;
+    match message {
+        WM_KEYDOWN if wparam == VK_F11 => Some(first),
+        WM_SYSKEYDOWN if wparam == VK_RETURN && lparam & ALT != 0 => Some(first),
+        // The character the key makes, which the default procedure would
+        // turn into the window menu's key.
+        WM_SYSCHAR if wparam == usize::from(b'\r') && lparam & ALT != 0 => Some(false),
+        _ => None,
+    }
 }
 
 /// Gives `switched` what the window is after the key's switch: borderless
@@ -29244,7 +29389,24 @@ pub(crate) fn is_nvidia_blackwell_description(description: &str) -> bool {
 
 #[cfg(test)]
 mod borderless_tests {
-    use super::Borderless;
+    use super::{Borderless, full_screen_key};
+
+    #[test]
+    fn f11_and_alt_enter_switch_once_for_each_press() {
+        const ALT: isize = 1 << 29;
+        const REPEAT: isize = 1 << 30;
+        let (down, up, sys_down, sys_char) = (0x0100, 0x0101, 0x0104, 0x0106);
+        assert_eq!(full_screen_key(down, 0x7A, 1), Some(true));
+        assert_eq!(full_screen_key(down, 0x7A, 1 | REPEAT), Some(false));
+        assert_eq!(full_screen_key(up, 0x7A, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT), Some(true));
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT | REPEAT), Some(false));
+        assert_eq!(full_screen_key(sys_char, 0x0D, ALT), Some(false));
+        // Enter alone, and the keys beside F11, are the title's.
+        assert_eq!(full_screen_key(down, 0x0D, 1), None);
+        assert_eq!(full_screen_key(down, 0x79, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, 0), None);
+    }
 
     fn short(exact: bool, composed: bool, wine: bool) -> bool {
         Borderless {
@@ -29953,7 +30115,7 @@ pub(crate) mod pix_test_support {
             // (Our recording wrapper, R5-3 merge, 2026-12-07.)
             list: crate::rec::Rec::from_parts(list, list7),
             deferred: Mutex::default(),
-            fed_names: Default::default(),
+            fed_names: Default::default(), lent: Default::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
             used_lately: std::array::from_fn(|_| UsedSet::default()),

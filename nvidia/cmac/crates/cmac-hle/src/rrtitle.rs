@@ -944,10 +944,11 @@ unsafe fn put_back(base: usize, mode: TitleMode) -> Result<usize, String> {
 }
 
 /// The title's render thread begins a frame: the frame reset [`stand_down`] asked for is requested
-/// here, once, on the thread and at the point `cmac_gpu::dlss::render_frame_begins` explains. One
-/// atomic load without one due.
+/// here, once, on the thread and at the point `cmac_gpu::dlss::render_frame_begins` explains, and not
+/// before the world is up either: a reset while the title loads crashes it (2026-12-26). One atomic
+/// load without one due.
 pub fn render_frame_begins() {
-    if RESET_DUE.load(Relaxed) && RESET_DUE.swap(false, Acquire) {
+    if RESET_DUE.load(Relaxed) && cmac_gpu::overlay::toast_achievement::world_shown() && RESET_DUE.swap(false, Acquire) {
         let base = BASE.load(Relaxed);
         if base != 0 {
             // SAFETY: the title's own request byte in its mapped image (the armed build's), which its

@@ -298,6 +298,9 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
             // to be so with the program's name (the warm-up's tells nothing).
             Some(f) if disturbed || (report.status == Status::Complete && code == 0) => {
                 entry.runs.push(Figures { run, ..f });
+                if let Err(e) = cmac::learning::ended_by_tool(&own.join("cache")) {
+                    tracing::warn!("the tuner's note of the flight was not changed: {e:#}");
+                }
                 if disturbed && run > 0 {
                     entry.status = Status::Disturbed;
                     entry.note = tf("launcher.bench.disturbed_by", &[&busy_programs(&runs)]);
@@ -333,7 +336,7 @@ fn busy_programs(runs: &Path) -> String {
 
 /// The names in the samples taken over the limits during the flight, each with
 /// half a processor thread or more of its own on average. (Windows' own
-/// `System` and `dwm` work for the game too: not named.)
+/// `System`, `dwm` and `Memory Compression` work for the game too: not named.)
 fn busiest(samples: &str) -> Vec<String> {
     let mut found: Vec<(String, f64)> = Vec::new();
     let mut taken = 0.0;
@@ -347,7 +350,7 @@ fn busiest(samples: &str) -> Vec<String> {
         for p in sample.get("top_cpu").map(json::Json::items).unwrap_or_default() {
             let name = p.get("Name").and_then(json::Json::text).unwrap_or("").split('#').next().unwrap_or("");
             let used = p.get("PercentProcessorTime").and_then(json::Json::number).unwrap_or(0.0);
-            if name.is_empty() || matches!(name, "System" | "dwm" | "csrss" | "Idle") {
+            if name.is_empty() || matches!(name, "System" | "dwm" | "csrss" | "Idle" | "Memory Compression") {
                 continue;
             }
             match found.iter_mut().find(|(n, _)| n == name) {

@@ -1006,9 +1006,75 @@ pub(crate) fn release_held(by: Releaser) {
     }
 }
 
+/// How long a present waits for what its queue stands at, before the queue
+/// runs on without it (`CMAC_PRESENT_WAIT_MS`; `0`: not at all, as before
+/// 2026-12-26).
+///
+/// The title's graphics lists of a frame wait for a word in memory that a job
+/// of its CPU stores once it has written what they read ([`watch_values`]).
+/// Most often it is there before the present; now and then it was not, and the
+/// present sent the lists on all the same: the card then read a frame's data
+/// half written, which it mostly survives and sometimes does not. In all three
+/// logs of a card that hung in the world (0x887A0006: ours of 2026-12-25 and
+/// 26, a player's of the 25th) a queue had been sent on so; in both of ours
+/// that was in the very moment the card stopped. The console's present waits
+/// behind its queue; so does this one now, for as long as the job can take.
+const PRESENT_WAIT_MS: u64 = 100;
+
+fn present_wait() -> std::time::Duration {
+    static MOST: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let ms = std::env::var("CMAC_PRESENT_WAIT_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(PRESENT_WAIT_MS);
+        std::time::Duration::from_millis(ms.min(1000))
+    })
+}
+
+/// Presents in a row whose wait was for nothing.
+static WAITED_IN_VAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How long this present may wait, `in_vain` of those before it having waited
+/// for nothing: a value nobody stores must not cost every frame its time.
+fn present_patience(most: std::time::Duration, in_vain: u32) -> std::time::Duration {
+    if in_vain < 4 { most } else { most.min(std::time::Duration::from_millis(2)) }
+}
+
+/// Whether `this` still holds something back.
+fn stands(this: This) -> bool {
+    lock(&WAITING).contains(&(this as usize)) && !lock(&queue(this).held).is_empty()
+}
+
+/// A present has waited `long` for what its queue stood at, which came (`met`)
+/// or did not.
+fn present_waited(long: std::time::Duration, met: bool) {
+    static TIMES: AtomicU64 = AtomicU64::new(0);
+    static VAIN: AtomicU64 = AtomicU64::new(0);
+    static LONGEST: AtomicU64 = AtomicU64::new(0);
+    if met {
+        WAITED_IN_VAIN.store(0, Ordering::Relaxed);
+    } else {
+        WAITED_IN_VAIN.fetch_add(1, Ordering::Relaxed);
+        VAIN.fetch_add(1, Ordering::Relaxed);
+    }
+    let us = long.as_micros() as u64;
+    let longest = LONGEST.fetch_max(us, Ordering::Relaxed).max(us);
+    let times = TIMES.fetch_add(1, Ordering::Relaxed) + 1;
+    if times <= 8 || times.is_power_of_two() || !met && VAIN.load(Ordering::Relaxed) <= 16 {
+        tracing::info!(
+            times,
+            us,
+            met,
+            longest_us = longest,
+            in_vain = VAIN.load(Ordering::Relaxed),
+            "queues: a present waited for what its queue stood at (CMAC_PRESENT_WAIT_MS=0: the queue runs on at once)"
+        );
+    }
+}
+
 /// At a present: runs the normal pass (when `late`) and then allows the
 /// presenting queue past unmet waits. A single `RELEASING` guard keeps the
 /// two passes together so late mode submits ready producers first.
+/// Since 2026-12-26 the presenting queue gets [`present_wait`] to pass them
+/// as it should first, looked at again every 50 microseconds with no lock held.
 // From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06 (ExzoTikStyle, vanya890, TankTopGorilla, mihalij): a
 // present forces the held work of its own queue alone (2026-12-12, round 8).
 fn release_held_at_present_inner(
@@ -1020,11 +1086,31 @@ fn release_held_at_present_inner(
         return;
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
-    let guard = releasing(Releaser::Present);
+    let mut guard = releasing(Releaser::Present);
     before_drain();
     RECHECK.store(false, Ordering::SeqCst);
     if late {
         drain_held(None);
+        if stands(presenting) {
+            let began = std::time::Instant::now();
+            let most = present_patience(present_wait(), WAITED_IN_VAIN.load(Ordering::Relaxed));
+            while !most.is_zero() {
+                drop(guard);
+                if began.elapsed() < std::time::Duration::from_micros(100) {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_micros(50));
+                }
+                guard = releasing(Releaser::Present);
+                RECHECK.store(false, Ordering::SeqCst);
+                drain_held(None);
+                let met = !stands(presenting);
+                if met || began.elapsed() >= most {
+                    present_waited(began.elapsed(), met);
+                    break;
+                }
+            }
+        }
     }
     // (`CMAC_PRESENT_RELEASE_SCOPED`, LarpCity #6286 c9d026b06, 2026-12-12, round 8.)
     drain_held(Some(if present_release_scoped() { presenting as usize } else { EVERY_QUEUE }));
@@ -1782,11 +1868,12 @@ extern "system" fn present(
     // gate's store before the present; on the console the present simply
     // runs once the queue has passed the gate. Serving that faithfully
     // means a present held in the queue behind the wait and made by another
-    // thread once the queue reaches it. The layer instead runs, at the
-    // present, the work still held by the presenting queue, passing unmet
-    // waits. The log shows "a wait for a memory value was not met at a
-    // present" (the first 16) and "a queue still held a submission at a
-    // present" (once).
+    // thread once the queue reaches it. The layer instead waits here for the
+    // gate ([`present_wait`], 2026-12-26: without that the card hung now and
+    // then), and only where it does not come runs the work still held by the
+    // presenting queue, passing unmet waits. The log shows "a wait for a
+    // memory value was not met at a present" (the first 16) and "a queue
+    // still held a submission at a present" (once).
     release_held_at_present(this, crate::host::late());
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
@@ -1860,6 +1947,7 @@ extern "system" fn present(
         let mut reflex = crate::reflex::present_begin();
         let shown = host.present(&texture, &over, frame, &mut reflex);
         reflex.finish();
+        host.card_frame_presented();
         #[cfg(feature = "diagnostics")]
         blinks(frame, resource, shown);
         #[cfg(not(feature = "diagnostics"))]
@@ -2890,6 +2978,69 @@ mod tests {
             assert_eq!(release_com(presenting_done), 0);
             assert_eq!(release_com(other_done), 0);
         }
+    }
+
+    /// A present waits for the word its queue stands at, stored by another thread with no call of ours
+    /// behind it; a word nobody stores holds it no longer than it may, and the queue then runs on.
+    #[test]
+    fn a_present_waits_for_the_word_its_queue_stands_at() {
+        use std::time::{Duration, Instant};
+        let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static WORD: AtomicU64 = AtomicU64::new(0);
+        WORD.store(0, Ordering::Release);
+        WAITED_IN_VAIN.store(0, Ordering::Relaxed);
+        let desc = QueueDesc { kind: 0, priority: 0, flags: 0, nodes: 0 };
+        let mut q: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q), S_OK);
+        let mut done: This = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut done), S_OK);
+        let stand = |value: u64| {
+            const EQUAL: u32 = 3;
+            let wait = crate::list::ValueWait::for_test(WORD.as_ptr() as u64, EQUAL, value, Some(u32::MAX));
+            lock(&queue(q).held).push(Held::Value(wait));
+            let mut waiting = lock(&WAITING);
+            if !waiting.contains(&(q as usize)) {
+                waiting.push(q as usize);
+            }
+            drop(waiting);
+            assert_eq!(signal(q, done, value), S_OK);
+        };
+
+        stand(1);
+        let store = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            WORD.store(1, Ordering::Release);
+        });
+        let began = Instant::now();
+        release_held_at_present(q, true);
+        assert!(began.elapsed() >= Duration::from_millis(15), "it ran on after {:?}", began.elapsed());
+        assert_eq!((WORD.load(Ordering::Acquire), crate::fence::value(done)), (1, 1));
+        assert_eq!(WAITED_IN_VAIN.load(Ordering::Relaxed), 0);
+        store.join().expect("stored");
+
+        // Nobody stores it: the queue runs on all the same, and after a few in a row at once.
+        for n in 2..8u64 {
+            stand(n);
+            let began = Instant::now();
+            release_held_at_present(q, true);
+            assert_eq!(crate::fence::value(done), n);
+            if n < 6 {
+                assert!(began.elapsed() >= present_wait(), "{n}: {:?}", began.elapsed());
+            }
+        }
+        assert_eq!(WAITED_IN_VAIN.load(Ordering::Relaxed), 6);
+        assert_eq!(present_patience(present_wait(), 3), present_wait());
+        assert_eq!(present_patience(present_wait(), 4), Duration::from_millis(2));
+        assert!(present_patience(Duration::ZERO, 9).is_zero());
+        WAITED_IN_VAIN.store(0, Ordering::Relaxed);
+
+        // SAFETY: live objects of this test; slot 2 of a COM table is Release.
+        let release_com = |obj: This| unsafe {
+            let rel: extern "system" fn(This) -> u32 = std::mem::transmute(*(*obj).table().add(2));
+            rel(obj)
+        };
+        assert_eq!(release_com(q), 0);
+        assert_eq!(release_com(done), 0);
     }
 
     /// Suspend returns only once what was sent to the card has landed: with

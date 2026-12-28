@@ -203,6 +203,11 @@ pub(super) fn effects(c: &Choices, own: &Path) -> String {
     if here || menus.iter().any(|text| super::ini_value(text, "aniso16").as_deref() == Some("0")) {
         values.push("aniso0".to_owned());
     }
+    // 2026-12-24. And which shaders were tuned for this card (`mudskipper tune`): the list's own
+    // name says what is in it.
+    if let Some(list) = launcher::benchmark::tune::saved(own).and_then(|p| Some(p.file_stem()?.to_str()?.to_owned())) {
+        values.push(list);
+    }
     // (The engine's status file is this PC's: never read in a test.)
     let tuning_key = if cfg!(test) { None } else { super::learning::status(c).map(|s| s.tuning_key) };
     values.extend(learning_words(&c.extra, c.maker, tuning_key));

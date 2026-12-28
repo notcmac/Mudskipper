@@ -76,6 +76,11 @@ const GAP: i32 = 14;
 const BETWEEN: i32 = 10;
 /// A name's most characters (`profiles::NAME_MOST`).
 const TYPED_MOST: usize = 32;
+/// The most of a player's own words about a problem ([`Popup::story`]), and
+/// the lines of them in sight.
+const STORY_MOST: usize = 600;
+const STORY_LINES: usize = 4;
+const STORY_STEP: i32 = 21;
 
 /// How an answer looks: what it does, what it takes away, or neither.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +112,9 @@ pub(super) struct Popup {
     answers: Vec<Answer>,
     enter: i32,
     job: bool,
+    /// The line to type in is a few lines for one's own words, and this
+    /// stands in it, quietly, while nothing is written.
+    story: String,
 }
 
 impl Popup {
@@ -123,6 +131,7 @@ impl Popup {
             answers: Vec::new(),
             enter: IDCANCEL,
             job: false,
+            story: String::new(),
         }
     }
 
@@ -205,6 +214,13 @@ impl Popup {
         self
     }
 
+    /// Room for a few lines of one's own words instead of a name's one line;
+    /// `hint` stands in it while it is empty.
+    pub(super) fn story(mut self, hint: impl Into<String>) -> Popup {
+        self.story = hint.into();
+        self
+    }
+
     /// The answer `id` (Windows' own numbers), to the right of those before.
     fn answer(mut self, id: i32, label: impl Into<String>, kind: Kind) -> Popup {
         self.answers.push(Answer { id, label: label.into(), kind });
@@ -245,7 +261,13 @@ impl Popup {
         self.answer(IDOK, label, Kind::Plain)
     }
 
-    /// "Make a bug report" (`IDHELP`), beside the answer that closes.
+    /// "Open Discord" (`IDIGNORE`): Enter's too.
+    pub(super) fn discord(mut self) -> Popup {
+        self.enter = IDIGNORE;
+        self.answer(IDIGNORE, t("launcher.problem.discord"), Kind::Go)
+    }
+
+    /// "Report this problem" (`IDHELP`), beside the answer that closes.
     pub(super) fn report(self) -> Popup {
         self.answer(IDHELP, t("launcher.crash.report"), Kind::Go)
     }
@@ -369,12 +391,14 @@ pub(super) fn tell(window: HWND, popup: Popup) {
     }
 }
 
-/// A message shown; its "Make a bug report" makes one ([`Popup::report`]),
-/// its "Copy diagnostics" the short text ([`Popup::copy_report`]).
+/// A message shown; its "Report this problem" makes a report
+/// ([`Popup::report`]), its "Copy diagnostics" the short text
+/// ([`Popup::copy_report`]), its "Open Discord" leads there.
 fn said(window: HWND, popup: Popup) {
     match ask(window, popup) {
         IDHELP => bug_report(window),
         IDRETRY => copy_report(window, &chosen(window)),
+        IDIGNORE => open_link(window, DISCORD_URL),
         _ => {}
     }
 }
@@ -507,6 +531,13 @@ pub(super) fn key(window: HWND, msg: u32, key: usize, held: bool) {
         return pressed(window, IDCANCEL);
     }
     if msg == WM_CHAR {
+        // (Ctrl+V, where there is room for more than a name.)
+        const PASTE: usize = 0x16;
+        if key == PASTE && OPEN.with_borrow(|c| c.as_ref().is_some_and(|c| c.typed.is_some() && !c.popup.story.is_empty())) {
+            let text = kit::pasted_text(window).unwrap_or_default();
+            OPEN.with_borrow_mut(|c| c.iter_mut().for_each(|c| words_put(c, &text)));
+            return again(window);
+        }
         OPEN.with_borrow_mut(|c| c.iter_mut().for_each(|c| typed(c, key as u32)));
         return again(window);
     }
@@ -557,17 +588,28 @@ fn round(order: &[Hit], from: Option<Hit>, back: bool) -> Option<Hit> {
 
 /// A character typed in the box's line.
 fn typed(card: &mut Card, key: u32) {
+    let most = if card.popup.story.is_empty() { TYPED_MOST } else { STORY_MOST };
     let Some(s) = card.typed.as_mut() else { return };
     if key == 8 {
         s.pop();
     } else if let Some(ch) = char::from_u32(key).filter(|ch| !ch.is_control())
-        && s.chars().count() < TYPED_MOST
+        && s.chars().count() < most
     {
         s.push(ch);
     } else {
         return;
     }
     card.fault.clear();
+}
+
+/// Words put in at once (pasted): every break and tab in them is a space.
+fn words_put(card: &mut Card, text: &str) {
+    for word in text.split_whitespace() {
+        if card.typed.as_ref().is_some_and(|s| !s.is_empty() && !s.ends_with(' ')) {
+            typed(card, ' ' as u32);
+        }
+        word.chars().for_each(|ch| typed(card, ch as u32));
+    }
 }
 
 /// The job is over, or its bar is gone (the game is starting): a box about
@@ -726,10 +768,13 @@ fn body(ui: &mut Ui, card: &Card, [x, y, w]: [i32; 3], job: Option<&Progress>, p
         at += h + GAP;
     }
     if let Some(typed) = &card.typed {
-        if paint {
-            input(ui, typed, [x, at, w, 40], !card.fault.is_empty());
+        let h = if p.story.is_empty() { 40 } else { STORY_LINES as i32 * STORY_STEP + 22 };
+        if paint && p.story.is_empty() {
+            input(ui, typed, [x, at, w, h], !card.fault.is_empty());
+        } else if paint {
+            story(ui, typed, &p.story, [x, at, w, h]);
         }
-        at += 40;
+        at += h;
         if card.fault.is_empty() {
             at += GAP;
         } else {
@@ -823,6 +868,48 @@ fn input(ui: &mut Ui, typed: &str, at: Rect, wrong: bool) {
     ui.c.text(typed, [from, y, text_w + 8, h], 15, 500, INK, LINE);
     ui.c.fill_rect_argb([from + text_w + 1, y + 10, 2, h - 20], with_alpha(ROSE_BRIGHT, 1.0));
     ui.clip_end();
+}
+
+/// The room for one's own words: their last [`STORY_LINES`] lines, or `hint`
+/// while there are none.
+fn story(ui: &mut Ui, typed: &str, hint: &str, at: Rect) {
+    let [x, y, w, h] = at;
+    ui.c.round_argb(at, 8, with_alpha(FIELD, 1.0));
+    ui.c.round_argb(at, 8, 0x4000_0000);
+    ui.c.stroke_round_argb(at, 8, 1.5, with_alpha(ROSE, 0.75));
+    let room = w - 32;
+    if typed.is_empty() {
+        ui.c.text(hint, [x + 16, y + 11, room, h - 22], 15, 400, DIM, DT_WORDBREAK);
+    }
+    let lines = wrapped(ui.c, typed, room, 15, 500);
+    let shown = &lines[lines.len().saturating_sub(STORY_LINES)..];
+    for (n, line) in shown.iter().enumerate() {
+        ui.c.text(line, [x + 14, y + 11 + n as i32 * STORY_STEP, room + 8, STORY_STEP], 15, 500, INK, LINE);
+    }
+    // The place where the next letter goes.
+    let (n, end) = shown.last().map_or((0, 0), |line| (shown.len() as i32 - 1, ui.c.text_width(line, 15, 500)));
+    ui.c.fill_rect_argb([x + 14 + end, y + 12 + n * STORY_STEP, 2, STORY_STEP - 3], with_alpha(ROSE_BRIGHT, 1.0));
+}
+
+/// `text`'s lines, each no wider than `width`, broken between its words
+/// where it can be. Every character is in one of them, the spaces too.
+fn wrapped(c: &Canvas, text: &str, width: i32, size: i32, weight: i32) -> Vec<String> {
+    let fits = |s: &str| c.text_width(s.trim_end(), size, weight) <= width;
+    let mut lines = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        let line = lines.last_mut().expect("one line at least");
+        let longer = format!("{line}{word}");
+        if fits(&longer) {
+            *line = longer;
+            continue;
+        }
+        let pieces = if fits(word) { vec![word.to_owned()] } else { cut(word, fits) };
+        if line.is_empty() {
+            lines.pop();
+        }
+        lines.extend(pieces);
+    }
+    lines
 }
 
 /// The running job: its step, how far it is and its bar, as in the bottom bar
@@ -1136,7 +1223,7 @@ pub(super) fn is_answer(id: i32) -> bool {
 #[cfg(test)]
 pub(super) fn words_of(p: &Popup) -> Vec<&str> {
     let lines = p.lines.iter().flat_map(|(name, about)| [name.as_str(), about.as_str()]);
-    [p.title.as_str(), &p.text, &p.note, &p.place, &p.details].into_iter().chain(lines).chain(p.answers.iter().map(|a| a.label.as_str())).filter(|s| !s.is_empty()).collect()
+    [p.title.as_str(), &p.text, &p.note, &p.place, &p.details, &p.story].into_iter().chain(lines).chain(p.answers.iter().map(|a| a.label.as_str())).filter(|s| !s.is_empty()).collect()
 }
 
 /// Toasts for the pictures; none: no toast.
@@ -1167,12 +1254,16 @@ pub(super) fn misfits(ui: &mut Ui, popup: &Popup) -> Vec<String> {
     words(&popup.title, column, 19, 600);
     words(&popup.text, column, 15, 400);
     words(&popup.note, column, 13, 400);
+    words(&popup.story, column - 32, 15, 400);
     for (name, about) in &popup.lines {
         words(name, column - 46, 14, 600);
         words(about, column - 46, 13, 400);
     }
     if stacked && widths.iter().any(|&bw| bw > w - 2 * PAD) || !stacked && widths.iter().sum::<i32>() > w - 2 * PAD {
         found.push("the answers".to_owned());
+    }
+    if ui.c.text_height(&popup.story, column - 32, 15, 400) > STORY_LINES as i32 * STORY_STEP {
+        found.push("the hint".to_owned());
     }
     found
 }
@@ -1252,6 +1343,23 @@ mod tests {
     }
 
     /// Messages come in the order they were sent, the same one once.
+    /// One's own words: more of them than a name has, broken between the
+    /// words, and what is pasted is one run of words.
+    #[test]
+    fn a_story_takes_a_few_lines() {
+        let mut c = card(Popup::info("What went wrong?").story("For example").ok("Make").cancel("Back"), Some(""));
+        assert_eq!(c.popup.enter, IDOK);
+        "black windows ".chars().for_each(|ch| typed(&mut c, ch as u32));
+        words_put(&mut c, "in the rain,\r\n\tby the  docks");
+        assert_eq!(c.typed.as_deref(), Some("black windows in the rain, by the docks"));
+        words_put(&mut c, &"w".repeat(2 * STORY_MOST));
+        assert_eq!(c.typed.as_ref().map(|s| s.chars().count()), Some(STORY_MOST));
+        // A name's line stays a name's.
+        let mut c = card(Popup::info("Name").ok("Save"), Some(""));
+        "w".repeat(99).chars().for_each(|ch| typed(&mut c, ch as u32));
+        assert_eq!(c.typed.as_ref().map(|s| s.chars().count()), Some(TYPED_MOST));
+    }
+
     #[test]
     fn messages_wait_their_turn() {
         let mut later = VecDeque::new();

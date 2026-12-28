@@ -75,10 +75,12 @@ These steps apply when the unhandled exception in `crashes.log` names `amdxc64.d
 
 ### G. Title-image read at `+0x56edab` on Windows
 
-Look for an unhandled exception at `cmac-image-b99f876b74d4a77f.dll+0x56edab` reading `0xe`. Windows logs from the RX 6600, RX 9070 XT and GeForce RTX 3060 12 GB share the next two title frames, `+0x258e252` and `+0x1def3d3`. On the RX 9070 XT and RTX 3060, the startup pipeline queue had already drained. [RX 6600 report](https://github.com/larpcity/larp/issues/1618) · [RX 9070 XT logs](https://github.com/larpcity/larp/issues/2559#issuecomment-7488571634) · [RTX 3060 log](https://github.com/larpcity/larp/issues/4606)
+**Fixed in this build** (`CMAC_GONE_THINGS`, on unless `0`). An unhandled exception at `cmac-image-b99f876b74d4a77f.dll+0x56edab` reading `0xe` ended the game while it loaded, on cards of both makers (RX 6600, RX 9070 XT, RTX 3060 12 GB).
 
-The startup message ending in `(CMAC_COMPILER_GUARD=0: not)` means the guard setting is on. It handles near-null access violations in `amdxc64.dll` while a pipeline worker is compiling. For a matching title-image read, keep the output of `cmac.exe zip-logs` with the build and the point at which the crash occurred. Upstream tracks it in [issue #2801](https://github.com/larpcity/larp/issues/2801); the cause is still under investigation.
+- **Exact Cause:** the title asks what kind an object that was just streamed in is, and finds it in none of its tables. Every other place that asks this can live with "no kind"; this one reads through the missing entry. On the console the tables are always filled first.
+- **What happens now:** the object has no kind, and loading goes on. `play.log` then has a line with `gone things:`. Eighteen more places of this sort are answered the same way. If the game still ends at this address, `play.log` says at the start how many of the places are known (`the title goes on at N of N places`): send it with `cmac.exe zip-logs`.
 
+The startup message ending in `(CMAC_COMPILER_GUARD=0: not)` belongs to something else: near-null access violations inside `amdxc64.dll` while a pipeline worker is compiling.
 ---
 
 ### F. High Memory Use: Commit and the Page File

@@ -110,7 +110,10 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
-    ui.c.text(engine_tag(), [58, 28, SIDE_W - 62 - BACK_W, 16], 12, 600, ROSE, LINE);
+    // (Whole, up to the back arrow: the longer of the two names a little smaller.)
+    let (tag, room) = (engine_tag(&s.choices), SIDE_W - 54 - BACK_W);
+    let size = [12, 11].into_iter().find(|&size| ui.c.text_width(tag, size, 600) <= room).unwrap_or(10);
+    ui.c.text(tag, [58, 28, room, 16], size, 600, ROSE, LINE);
     // One step back, before the tabs, on every page there is somewhere to go
     // back from (2026-12-23, the owner: (words left out)
     //). Its place is kept where it does not show: nothing moves.
@@ -229,8 +232,8 @@ fn without_maker(name: &str) -> &str {
 
 /// The left panel's foot's height (2026-12-11: Discord, GitHub, then the
 /// small Info button with the version beside it; 170 with a large Info
-/// button on top before).
-const FOOT_H: i32 = 116;
+/// button on top before; "Report a problem" over them since 2026-12-26).
+const FOOT_H: i32 = 158;
 
 /// The heading of one of the left panel's cards (Your PC, Next run): an
 /// icon and the name in the rose, from `top` in the card at `x`, `w` wide.
@@ -279,7 +282,7 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([shift, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
     ui.c.fill_rect_argb([shift + SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
     let (x, w) = (shift + 12, SIDE_W - 24);
-    let foot = bottom - FOOT_H;
+    let foot = bottom - FOOT_H + 42;
 
     // Your PC, in a card: each value under its name, on two lines where it
     // is long. (A little tighter since 2026-12-11, for "Next run" under it.)
@@ -303,8 +306,11 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     // and a quiet "Change" that opens Settings. It ends over the foot,
     // whatever is left out at the end where a language's rows are long.
     let next = top + card_h + 10;
-    next_run(ui, [x, next, w, foot - 12 - next], &super::next_run_rows(&s.choices));
+    next_run(ui, [x, next, w, foot - 42 - 12 - next], &super::next_run_rows(&s.choices));
 
+    // (2026-12-26, the user: a report that is (words left out): one click from
+    // every page.)
+    ui.button([x, foot - 42, w, 36], &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
     // The foot, from the top down: Discord, GitHub, then Info, small as the
     // bottom bar's chips, beside the version (2026-12-11, the user: (words left out)
     //;
@@ -761,12 +767,6 @@ fn playing_button(ui: &mut Ui, at: Rect, shown: super::super::stop::Shown) {
     }
 }
 
-/// Whether PLAY's place starts a benchmark: on that page, with nothing under
-/// way (2026-12-23).
-pub(super) fn measures(s: &State) -> bool {
-    s.page == Page::Benchmark && s.progress.is_none() && !BUSY.load(Ordering::Acquire)
-}
-
 /// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
@@ -818,8 +818,8 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], 13, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
         ui.c.gradient_h_argb(at, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
         ui.c.stroke_round_argb(at, 10, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
-        // (On the Benchmark page it starts the benchmark, and says so.)
-        let label = t(if measures(s) { "launcher.bench.go" } else { "launcher.play.label" });
+        // (PLAY on every page, the Benchmark page's too since 2026-12-25.)
+        let label = t("launcher.play.label");
         let size = [23, 20, 17, 15, 13].into_iter().find(|&size| ui.c.width_in(kit::Face::Heading, label, size, 600) <= at[2] - 56).unwrap_or(12);
         let text_w = ui.c.width_in(kit::Face::Heading, label, size, 600);
         let from = at[0] + (at[2] - text_w - 26) / 2;

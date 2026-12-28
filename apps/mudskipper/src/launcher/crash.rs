@@ -287,7 +287,7 @@ mod tests {
         }
         for key in ["launcher.crash.device_lost.fix", "launcher.crash.nvidia_driver.fix"] {
             let text = i18n::english(key).expect("its words");
-            assert!(!text.to_ascii_lowercase().contains("frame generation") && text.contains("Bug report"), "{key}: {text}");
+            assert!(!text.to_ascii_lowercase().contains("frame generation") && text.contains("Report a problem"), "{key}: {text}");
         }
     }
 
