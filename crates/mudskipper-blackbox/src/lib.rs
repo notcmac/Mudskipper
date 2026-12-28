@@ -36,7 +36,8 @@ pub mod upgrade;
 
 pub use read::Session;
 pub use schema::{
-    AUX_FRAMES, AUX_NOTE, AUX_SWITCH, COLS, COUNTERS, Col, CounterDef, EventId, EventKind, EventRec, FrameRec, Kind, SCHEMA_VERSION, StrId,
+    AMD_PROMOTE_PAST, AMD_PROMOTE_TOLD, AUX_FRAMES, AUX_NOTE, AUX_SWITCH, COLS, COUNTERS, Col, CounterDef, EventId, EventKind, EventRec, FrameRec, Kind,
+    PIPELINE_GUARD_CRASHED, PIPELINE_GUARD_DROPPED, PIPELINE_GUARD_HUNG, PIPELINE_GUARD_SKIPPED, PIPELINE_GUARD_SKIPPED_ANY, SCHEMA_VERSION, StrId,
     Unit, flags, pack_fmt_w_h, unpack_fmt_w_h,
 };
 pub use store::Stats;

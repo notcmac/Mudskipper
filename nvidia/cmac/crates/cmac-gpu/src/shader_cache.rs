@@ -242,7 +242,6 @@ fn say_mesh_lanes() {
     }
 }
 // cmac-key:sibling-end
-
 // cmac-key:added-begin
 /// 2026-12-18. `CMAC_MESH_FOLD` (`cmac_shader::emit::mesh_fold_enabled`): what the fold came to
 /// for the mesh programs translated in this run so far (a program found in the cache is not

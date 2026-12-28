@@ -11,9 +11,20 @@
 //! For a program whose code is replaced (`Translated::replaced`) the writes are the
 //! replacement's: v1 refuses them at the bind (`draw/check.rs`), review B §4.2.
 //!
+//! 2026-12-26 (the AMD speed plan's p05-s3 twin, `crate::amd_speed::shader_replace::p05s3_twin`):
+//! two rules beyond v1's, [`Rules`], taken only by that twin (AMD only, off by default). The
+//! tuning keeps [`Rules::V1`] on every card, so its verdicts stay as they were:
+//! - a far jump (`s_getpc_b64`, `s_add_u32`/`s_sub_u32` of a literal, the carry, `s_setpc_b64`)
+//!   whose target is an instruction of the program is control flow, not "not decoded": the same
+//!   idiom `cmac_shader::gfx10`'s decoder and `ir::build` follow ([`far_jump_resolves`], read again
+//!   here since that one is private to the translator, whose sources stay as they are);
+//! - a buffer integer atomic whose operation commutes (add, sub, min, max, and, or, xor) and that
+//!   returns nothing (no `glc`) leaves the same bytes in any order, so it is an output traced like
+//!   a store ([`order_free_atomic`]).
+//!
 //! Cache: NONE.
 
-use cmac_shader::gfx10::{Encoding, Fields, decode};
+use cmac_shader::gfx10::{Encoding, Fields, Instruction, decode};
 use cmac_shader::resource::{Address, CODE, MEMORY, Resources, Role, Source};
 use cmac_shader::{HwStage, NativeProgram, RootType};
 
@@ -29,15 +40,38 @@ pub(crate) enum Sites {
     No(Unchecked),
 }
 
+/// What the classifier takes beyond v1 (p05-s3, 2026-12-26). Both off for the tuning, so its
+/// verdicts on every card stay as they were; both on for the p05-s3 twin alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Rules {
+    /// An `s_setpc_b64` whose far jump resolves ([`far_jump_resolves`]) is control flow.
+    pub(crate) far_jumps: bool,
+    /// A buffer integer atomic that commutes and returns nothing ([`order_free_atomic`]) is an
+    /// output traced like a store.
+    pub(crate) order_free_atomics: bool,
+}
+
+impl Rules {
+    /// v1's rules: the tuning's, on every card.
+    pub(crate) const V1: Rules = Rules { far_jumps: false, order_free_atomics: false };
+    /// The p05-s3 twin's (`CMAC_AMD_P05S3_TWIN`, AMD only).
+    pub(crate) const P05S3_TWIN: Rules = Rules { far_jumps: true, order_free_atomics: true };
+}
+
 /// The verdict of the first compute, vertex, pixel or mesh program of a container's `DXIL` part,
 /// whose translation has the root SRVs `root_srvs` (`Translated::host.root_srvs`; the
 /// [`heap_picked_by_strides`] rule).
 pub(crate) fn classify_container(container: &[u8], root_srvs: &[u8]) -> Sites {
+    classify_container_with(container, root_srvs, Rules::V1)
+}
+
+/// [`classify_container`] with `rules` ([`Rules::V1`] there).
+pub(crate) fn classify_container_with(container: &[u8], root_srvs: &[u8], rules: Rules) -> Sites {
     use cmac_shader::{Container, FourCC};
     let programs = Container::parse(container).ok().and_then(|c| cmac_shader::native_programs(c.part(FourCC::DXIL)?.data).ok());
     let Some(programs) = programs else { return Sites::No(Unchecked::NotDecoded) };
     match programs.iter().find(|p| matches!(p.stage, HwStage::Cs | HwStage::Ps | HwStage::Vs | HwStage::Ms)) {
-        Some(p) => heap_picked_by_strides(classify(p), root_srvs),
+        Some(p) => heap_picked_by_strides(classify_with(p, rules), root_srvs),
         None => Sites::No(Unchecked::NotDecoded),
     }
 }
@@ -104,6 +138,89 @@ fn kind(encoding: Encoding, name: Option<&str>, gds: bool) -> Kind {
     }
 }
 
+/// [`kind`] of decoded instruction `i` under `rules`: `far` says the instruction is an
+/// `s_setpc_b64` whose far jump resolves ([`far_jump_resolves`]). With [`Rules::V1`] exactly
+/// [`kind`].
+fn kind_with(i: &Instruction, gds: bool, rules: Rules, far: bool) -> Kind {
+    match kind(i.encoding, i.name(), gds) {
+        Kind::NotDecoded if rules.far_jumps && far => Kind::None,
+        Kind::Atomics if rules.order_free_atomics && order_free_atomic(i) => Kind::Store,
+        k => k,
+    }
+}
+
+/// The buffer atomics whose final bytes do not depend on the order the lanes and groups reach
+/// them: integer operations that commute and associate (wrap-around add and sub, min, max, and,
+/// or, xor). Not swap or compare-swap, not the float forms (NaN and signed zero), not `inc`/`dec`
+/// (their wrap bound makes the order count), not `csub` (it clamps at 0).
+const ORDER_FREE_ATOMICS: [&str; 18] = [
+    "buffer_atomic_add",
+    "buffer_atomic_sub",
+    "buffer_atomic_smin",
+    "buffer_atomic_umin",
+    "buffer_atomic_smax",
+    "buffer_atomic_umax",
+    "buffer_atomic_and",
+    "buffer_atomic_or",
+    "buffer_atomic_xor",
+    "buffer_atomic_add_x2",
+    "buffer_atomic_sub_x2",
+    "buffer_atomic_smin_x2",
+    "buffer_atomic_umin_x2",
+    "buffer_atomic_smax_x2",
+    "buffer_atomic_umax_x2",
+    "buffer_atomic_and_x2",
+    "buffer_atomic_or_x2",
+    "buffer_atomic_xor_x2",
+];
+
+/// Whether `i` is a buffer (MUBUF) atomic of [`ORDER_FREE_ATOMICS`] that returns nothing: no
+/// `glc` (bit 14 of its first word, as `cmac_shader::gfx10`'s fields read it), so no lane sees the
+/// value before it and the program's bytes after the dispatch are the same in any order.
+fn order_free_atomic(i: &Instruction) -> bool {
+    let glc = i.words.as_slice().first().is_none_or(|w| w >> 14 & 1 != 0);
+    i.encoding == Encoding::Mubuf && !glc && i.name().is_some_and(|n| ORDER_FREE_ATOMICS.contains(&n))
+}
+
+/// Whether the `s_setpc_b64` at `code[at]` (the program's instructions sorted by offset, as
+/// `decode` gives them and `ir::build` reads them) is the compiler's far jump to an instruction of
+/// the program: straight before it, `s_getpc_b64 s[n:n+1]`, then `s_add_u32` or `s_sub_u32 sn, sn,
+/// <literal>` (a carry into s(n+1) may sit between), and the target, the address after the
+/// `s_getpc_b64` plus the signed literal, is an instruction's first byte. The same idiom and
+/// reach (four instructions back) as `cmac_shader::gfx10`'s private `far_jump`; any other
+/// `s_setpc_b64` (a handover through registers) is not one.
+fn far_jump_resolves(code: &[Instruction], at: usize) -> bool {
+    let Some(setpc) = code.get(at) else { return false };
+    let Some(&first) = setpc.words.as_slice().first() else { return false };
+    let n = first & 0xFF;
+    let mut delta = None;
+    let mut end = setpc.offset;
+    for prev in code[..at].iter().rev().take(4) {
+        if prev.offset + 4 * prev.words.len() != end {
+            return false;
+        }
+        let Some(&w) = prev.words.as_slice().first() else { return false };
+        let (sdst, ssrc0, ssrc1) = ((w >> 16) & 0x7F, w & 0xFF, (w >> 8) & 0xFF);
+        match (prev.encoding, prev.name()) {
+            (Encoding::Sop2, Some(op @ ("s_add_u32" | "s_sub_u32"))) if sdst == n && ssrc0 == n && ssrc1 == 0xFF && delta.is_none() => {
+                // The low dword of a signed 64-bit offset: a backward jump adds a negative one.
+                let Some(&literal) = prev.words.as_slice().get(1) else { return false };
+                let literal = i64::from(literal as i32);
+                delta = Some(if op == "s_add_u32" { literal } else { -literal });
+            }
+            (Encoding::Sop1, Some("s_getpc_b64")) if sdst == n => {
+                let Some(delta) = delta else { return false };
+                // `s_getpc_b64` gives the address of the instruction after it.
+                let target = prev.offset as i64 + 4 + delta;
+                return code.binary_search_by_key(&target, |i| i.offset as i64).is_ok();
+            }
+            _ => {}
+        }
+        end = prev.offset;
+    }
+    false
+}
+
 /// The worse of two refusals (the order of design-b3 §3.2's table).
 fn worse(a: Option<Unchecked>, b: Unchecked) -> Option<Unchecked> {
     let rank = |u: Unchecked| match u {
@@ -121,16 +238,24 @@ fn worse(a: Option<Unchecked>, b: Unchecked) -> Option<Unchecked> {
 }
 
 /// The verdict of one console program.
+#[cfg(test)]
 pub(crate) fn classify(native: &NativeProgram) -> Sites {
+    classify_with(native, Rules::V1)
+}
+
+/// [`classify`] with `rules` ([`Rules::V1`] there).
+pub(crate) fn classify_with(native: &NativeProgram, rules: Rules) -> Sites {
     // A first pass over the raw code, as `crate::pipeline::stores` reads it: refusals that need
     // no tracing (and code the IR may not take).
     let Ok(code) = decode(&native.code) else { return Sites::No(Unchecked::NotDecoded) };
     let mut refusal = None;
     let mut lds_atomics = false;
-    for i in &code {
+    for (at, i) in code.iter().enumerate() {
         // (A DS instruction's GDS bit: bit 17 of its first word, as `gfx10`'s fields read it.)
         let gds = i.encoding == Encoding::Ds && i.words.as_slice().first().is_some_and(|w| w >> 17 & 1 != 0);
-        match kind(i.encoding, i.name(), gds) {
+        // (Looked for only where the rule may take it: v1 reads nothing more.)
+        let far = rules.far_jumps && i.encoding == Encoding::Sop1 && i.name() == Some("s_setpc_b64") && far_jump_resolves(&code, at);
+        match kind_with(i, gds, rules, far) {
             Kind::NotDecoded => refusal = worse(refusal, Unchecked::NotDecoded),
             Kind::ByAddress => refusal = worse(refusal, Unchecked::ByAddress),
             Kind::Atomics => refusal = worse(refusal, Unchecked::Atomics),
@@ -150,7 +275,8 @@ pub(crate) fn classify(native: &NativeProgram) -> Sites {
     let mut stores = 0u32;
     for (b, block) in p.blocks.iter().enumerate() {
         for (k, inst) in block.insts.iter().enumerate() {
-            if kind(inst.machine.encoding, inst.machine.name(), false) != Kind::Store {
+            // (With the twin's rules an order-free atomic is traced here as a store is.)
+            if kind_with(&inst.machine, false, rules, false) != Kind::Store {
                 continue;
             }
             stores += 1;
@@ -523,6 +649,75 @@ mod tests {
     #[test]
     fn buffer_atomic_is_atomics() {
         assert_eq!(classify(&program(&fixed(), &mubuf(0x32, 0, 0, 8), false)), Sites::No(Unchecked::Atomics));
+    }
+
+    /// SOP1 `s_getpc_b64 s[n:n+1]`.
+    const fn s_getpc_b64(n: u8) -> u32 {
+        0xBE80_0000 | (n as u32) << 16 | 0x1F << 8
+    }
+
+    /// SOP1 `s_setpc_b64 s[n:n+1]`.
+    const fn s_setpc_b64(n: u8) -> u32 {
+        0xBE80_0000 | 0x20 << 8 | n as u32
+    }
+
+    /// The compiler's far jump through s[14:15] to the instruction right after it: `s_getpc_b64`
+    /// (at G, gives G+4), `s_add_u32 s14, s14, 16`, `s_addc_u32 s15, s15, 0`, `s_setpc_b64` (at
+    /// G+16): the target G+20 is the next instruction. `literal` other than 16 lands elsewhere.
+    fn far_jump(literal: u32) -> Vec<u32> {
+        vec![s_getpc_b64(14), sop2(0x00, 14, 14, 0xFF), literal, sop2(0x04, 15, 15, 0x80), s_setpc_b64(14)]
+    }
+
+    /// p05-s3 (u-twin §2 fix 1): a far jump that resolves is control flow with the twin's rules;
+    /// v1's rules (the tuning's, every card) still refuse it; an `s_setpc_b64` with no far jump
+    /// before it stays not decoded with either.
+    #[test]
+    fn a_resolved_far_jump_is_control_flow_with_the_twin_rules_only() {
+        let p = program(&fixed(), &far_jump(16), false);
+        assert_eq!(classify(&p), Sites::No(Unchecked::NotDecoded), "v1 unchanged");
+        assert_eq!(classify_with(&p, Rules::V1), Sites::No(Unchecked::NotDecoded));
+        assert_eq!(classify_with(&p, Rules::P05S3_TWIN), Sites::Yes { lds_atomics: false, stores: 1 });
+        // The far jump's own reader: the setpc is the 5th instruction of the body.
+        let code = decode(&p.code).unwrap();
+        let at = code.iter().position(|i| i.name() == Some("s_setpc_b64")).unwrap();
+        assert!(far_jump_resolves(&code, at));
+        // A target past the code does not decode at all, with either rules.
+        let outside = program(&fixed(), &far_jump(0x1000), false);
+        assert_eq!(classify_with(&outside, Rules::P05S3_TWIN), Sites::No(Unchecked::NotDecoded));
+        // The reader alone, on a list cut before the setpc's run: no getpc in reach.
+        assert!(!far_jump_resolves(&code[at..], 0));
+        assert!(!far_jump_resolves(&code, code.len()));
+        // A handover through registers: no getpc/add before the setpc.
+        let bare = program(&fixed(), &[s_setpc_b64(14)], false);
+        assert_eq!(classify_with(&bare, Rules::P05S3_TWIN), Sites::No(Unchecked::NotDecoded));
+        assert_eq!(classify(&bare), Sites::No(Unchecked::NotDecoded));
+    }
+
+    /// p05-s3 (u-twin §2 fix 2): a buffer integer add that returns nothing (no glc) is an output
+    /// traced like a store with the twin's rules (two outputs: it and the store, both through the
+    /// fixed entry); with glc, a swap, a compare-swap or a float min it stays order-dependent; v1
+    /// refuses every one.
+    #[test]
+    fn a_no_return_integer_buffer_atomic_is_an_output_with_the_twin_rules_only() {
+        let add = program(&fixed(), &mubuf(0x32, 0, 0, 8), false);
+        assert_eq!(classify(&add), Sites::No(Unchecked::Atomics), "v1 unchanged");
+        assert_eq!(classify_with(&add, Rules::P05S3_TWIN), Sites::Yes { lds_atomics: false, stores: 2 });
+        // umax_x2 and xor too.
+        for op in [0x38, 0x3B, 0x52, 0x5B] {
+            assert_eq!(classify_with(&program(&fixed(), &mubuf(op, 0, 0, 8), false), Rules::P05S3_TWIN), Sites::Yes { lds_atomics: false, stores: 2 }, "{op:#x}");
+        }
+        let mut glc = mubuf(0x32, 0, 0, 8);
+        glc[0] |= 1 << 14;
+        assert_eq!(classify_with(&program(&fixed(), &glc, false), Rules::P05S3_TWIN), Sites::No(Unchecked::Atomics), "returns a value");
+        // swap, cmpswap, csub, inc, fmin: order-dependent.
+        for op in [0x30, 0x31, 0x34, 0x3C, 0x3F] {
+            assert_eq!(classify_with(&program(&fixed(), &mubuf(op, 0, 0, 8), false), Rules::P05S3_TWIN), Sites::No(Unchecked::Atomics), "{op:#x}");
+        }
+        // The raw rule.
+        let i = decode(&mubuf(0x32, 0, 0, 8).iter().chain([&S_ENDPGM]).flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        assert!(order_free_atomic(&i[0]));
+        assert_eq!(kind_with(&i[0], false, Rules::V1, false), Kind::Atomics);
+        assert_eq!(kind_with(&i[0], false, Rules::P05S3_TWIN, false), Kind::Store);
     }
 
     #[test]

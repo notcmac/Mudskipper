@@ -30,7 +30,8 @@ pub(super) struct Picked<'a> {
 
 /// [`pick`] for a direct dispatch, with the self-tuning's siblings (`crate::tune::siblings`): with none made in the
 /// run (every run with `CMAC_TUNE` off) one load more than [`pick`], and exactly [`pick`]'s choice. Beer RR's programs
-/// are never tuned; indirect dispatches keep [`pick`] (they run the original).
+/// are never tuned; indirect dispatches keep [`pick`] (they run the original; a forced sibling only with
+/// `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card, [`pick_indirect`]).
 #[inline]
 pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
     let today = pick(p, beer);
@@ -40,7 +41,66 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
     {
         return Picked { p: t.bind.unwrap_or(today), hooks: today, ticket: t.ticket, check: t.check };
     }
+    // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's shadow check of 39f0 around the stock
+    // pipeline's own dispatch, which runs as today; only where the stock pipeline is what runs today, so the bind is
+    // the plain translation's. One load more without it, on every card.)
+    if !beer
+        && crate::amd_speed::shader_replace::p05s3_twin::ready()
+        && std::ptr::eq(today, p)
+        && let Some(check) = crate::amd_speed::shader_replace::p05s3_twin::pick(p)
+    {
+        return Picked { p: today, hooks: today, ticket: None, check: Some(check) };
+    }
     Picked { p: today, hooks: today, ticket: None, check: None }
+}
+
+/// What an indirect dispatch of stock pipeline `stock` binds, `today` being [`pick`]'s choice for it
+/// (2026-12-26, the AMD speed plan's p02-s1, `crate::amd_speed::draw_indirect::indirect_siblings`):
+/// with `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card its forced sibling where the layout is today's,
+/// else `today`. Everything but the bind keeps reading `today` (the hooks stay on stock). Off, and
+/// on any other card: `today`, after three loads.
+#[inline]
+pub(super) fn pick_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline, beer: bool) -> &'a HostPipeline {
+    use crate::amd_speed::draw_indirect::indirect_siblings as is;
+    let on = is::SWITCH.on();
+    if !is::looks(beer, crate::tune::siblings::ready(), on, !on && crate::amd_speed::w0::on()) {
+        return today;
+    }
+    forced_indirect(stock, today, on)
+}
+
+/// [`pick_indirect`] once it looks: `on` the switch (off: the W0 census alone, nothing bound).
+#[inline(never)]
+fn forced_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline, on: bool) -> &'a HostPipeline {
+    use crate::amd_speed::draw_indirect::indirect_siblings as is;
+    let Some(f) = crate::tune::siblings::forced_indirect(stock) else { return today };
+    f.seen();
+    if !on {
+        is::seen_off();
+        return today;
+    }
+    let Some(sibling) = f.sibling else {
+        is::refused(is::Cause::NotMade);
+        return today;
+    };
+    if let Some(cause) = is::refusal(&indirect_layout(today), &indirect_layout(sibling)) {
+        is::refused(cause);
+        return today;
+    }
+    f.taken();
+    is::taken();
+    sibling
+}
+
+/// What an indirect dispatch of `p` binds by ([`pick_indirect`]'s layout check).
+fn indirect_layout(p: &HostPipeline) -> crate::amd_speed::draw_indirect::indirect_siblings::Layout {
+    use windows::core::Interface;
+    crate::amd_speed::draw_indirect::indirect_siblings::Layout {
+        root: p.root.as_raw() as usize,
+        user_data: p.stages.first().and_then(|s| s.user_data),
+        group_base: group_base(p),
+        writes_buffers: crate::indirect::PipelineFlags::of(p).writes_buffers,
+    }
 }
 
 /// The pipeline a draw of `p` binds: its inline sibling where one was made before the world
@@ -80,6 +140,8 @@ fn pick_tuned_pair(p: &HostPipeline) -> &HostPipeline {
     let picked = crate::tune::siblings::pick_draw(p, !std::ptr::eq(today, p));
     let bind = picked.as_ref().and_then(|t| t.bind);
     TUNE_PICK.set(picked);
+    // (sc-everything-08's counts, CMAC_AMD_W0_COUNTERS on an AMD card; nothing off.)
+    crate::amd_speed::draw_indirect::tune_pick::picked(bind.is_some());
     bind.unwrap_or(today)
 }
 

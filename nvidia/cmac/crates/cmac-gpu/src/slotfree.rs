@@ -405,6 +405,24 @@ fn finish_send(push: usize, ready: ReadyBatch, early: u64, waited_frames: u64) {
     // freed and nothing has taken since; a compare-and-exchange loop on the
     // pool's list, on any thread.
     let push: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(push) };
+    // sc-barriers-11 (`CMAC_AMD_SLOT_BATCH`, an AMD card only; the timer alone with the W0
+    // counters): both off, and on every other card, the loop below is the one it was.
+    let batch = crate::amd_speed::descriptors::SLOT_BATCH.on();
+    if crate::amd_speed::descriptors::slot_batch_timed(batch, crate::amd_speed::w0::on()) {
+        let started = std::time::Instant::now();
+        let mut skipped = 0u64;
+        for &slot in ready.iter() {
+            crate::texevents::slot_returning(slot);
+            if batch {
+                skipped += u64::from(crate::descriptor::view_slot_returning_by_bit(slot));
+            } else {
+                crate::descriptor::view_slot_returning(slot);
+            }
+            push(slot);
+        }
+        crate::amd_speed::descriptors::slot_batch(batch, ready.len() as u64, skipped, started.elapsed());
+        return;
+    }
     for &slot in ready.iter() {
         // Before the push: once the pool has the slot, a view written there
         // on another thread is made at once and must find no hold.

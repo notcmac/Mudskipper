@@ -33,13 +33,42 @@ fn place(args: &str) -> Option<(&str, u32)> {
     (any && bytes % 4 == 0 && bytes < 36).then_some((name, bytes / 4))
 }
 
+/// The line that opens a block of the AMD register step (`6d7fe7745ab9c6d8`, 2026-12-25).
+const AMD_REGS_IFDEF: &str = "#ifdef CMAC_AMD_REGS_6D7F";
+
+/// Where [`rewrite`] is about an [`AMD_REGS_IFDEF`] block: outside one, in its left-out part, or in
+/// its `#else` part (kept).
+#[derive(Clone, Copy)]
+enum AmdRegs {
+    Outside,
+    Skipped,
+    Kept,
+}
+
 /// `source` with the driver's triangles in place of the copy's; why not, with the line.
 pub(crate) fn rewrite(source: &str) -> Result<String, String> {
     let mut out = String::with_capacity(source.len());
     let mut in_lookup = false;
+    // 2026-12-25. The AMD register step's blocks (`#ifdef CMAC_AMD_REGS_6D7F`, an AMD build only)
+    // are left out of the native form, which is NVIDIA's; their `#else` parts stay, as the native
+    // form had them before. Blank lines in their place keep the line numbers.
+    let mut amd_regs = AmdRegs::Outside;
     let (mut pools, mut lookups, mut triangles, mut asks, mut tests, mut reads) = (0, 0, 0, 0, 0, 0);
     for (n, line) in source.lines().enumerate() {
         let bad = |what: &str| format!("line {}: {what}: {}", n + 1, line.trim());
+        let directive = line.trim();
+        let (next, skip) = match (amd_regs, directive) {
+            (AmdRegs::Outside, AMD_REGS_IFDEF) => (AmdRegs::Skipped, true),
+            (AmdRegs::Skipped, "#else") => (AmdRegs::Kept, true),
+            (AmdRegs::Skipped | AmdRegs::Kept, "#endif") => (AmdRegs::Outside, true),
+            (AmdRegs::Skipped, _) => (AmdRegs::Skipped, true),
+            (state, _) => (state, false),
+        };
+        amd_regs = next;
+        if skip {
+            out.push('\n');
+            continue;
+        }
         if in_lookup {
             in_lookup = line != "}";
             out.push('\n');

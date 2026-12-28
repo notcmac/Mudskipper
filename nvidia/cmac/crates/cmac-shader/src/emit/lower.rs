@@ -41,6 +41,14 @@ mod rr_raw;
 #[path = "lower/local_wave_body.rs"]
 mod local_wave_body;
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+/// 2026-12-26 (the AMD speed plan's p05-a5, `CMAC_AMD_HALF_ALU_FMA`): native half fma in 59b1,
+/// a child module likewise (`emit/amd_speed/tt_half_fma.rs`).
+#[path = "amd_speed/tt_half_fma_lower.rs"]
+mod tt_half_fma_lower;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 // cmac-key:added-begin
 /// 2026-12-17. Table constant views bound as root constant buffer views
 /// (`CMAC_PROMOTE_BINDINGS`, off unless set; from vodka 0.7.2), a child module likewise.
@@ -1005,6 +1013,43 @@ struct MeshAllocPlan {
     early_return_empty: bool,
 }
 
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin overhaul
+/// pipe-3 (2026-12-27, `CMAC_AMD_LOOP_CAPS`): [`super::amd_speed::overhaul_caps::cap_test`]'s
+/// operations as DXIL, in block `c`.
+struct CapBuild<'m> {
+    m: &'m mut super::bitcode::Module,
+    c: usize,
+}
+
+impl super::amd_speed::overhaul_caps::CapOps for CapBuild<'_> {
+    type Bool = V;
+    type Int = V;
+    fn add_one(&mut self, n: V) -> V {
+        let one = self.m.i32(1);
+        self.m.bin(self.c, Bin::Add, n, one)
+    }
+    fn at_least(&mut self, n: V, limit: V) -> V {
+        self.m.cmp(self.c, pred::IUGE, n, limit)
+    }
+    fn below(&mut self, n: V, limit: V) -> V {
+        self.m.cmp(self.c, pred::IULT, n, limit)
+    }
+    fn or(&mut self, a: V, b: V) -> V {
+        self.m.bin(self.c, Bin::Or, a, b)
+    }
+    fn and(&mut self, a: V, b: V) -> V {
+        self.m.bin(self.c, Bin::And, a, b)
+    }
+    fn select(&mut self, c: V, t: V, f: V) -> V {
+        self.m.select(self.c, c, t, f)
+    }
+    fn constant(&mut self, v: bool) -> V {
+        self.m.bool(v)
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -1189,6 +1234,17 @@ struct Lower<'a> {
     vote_alike: Option<super::alike::Alike>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, the cut plan's P11-K6): what every
+    /// lane of the console wave holds alike, where one host wave is one console wave, for
+    /// [`Self::smem`]'s first-lane addresses ([`super::scalar_reads`]); `None` unless the switch
+    /// takes the program (or `alike` found nothing). The counts for the black box: `Some` while
+    /// the switch takes the program.
+    scalar_alike: Option<super::alike::Alike>,
+    scalar_reads: Option<super::scalar_reads::ScalarReadCounts>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The program tests float classes (`v_cmp_class_*`, `v_cmpx_class_*`): `FAST_MUL_LEGACY`
     /// keeps the legacy product's tests then. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
     /// f9586a2, as at v0.5.2 (2026-12-10).
@@ -1273,6 +1329,13 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-27 (the next plan's pipe-3, `CMAC_AMD_LOOP_CAPS`, `amd_speed::overhaul_caps`): the
+    /// capped loops whose cap is tested at their one exiting block.
+    head_caps: Vec<super::amd_speed::overhaul_caps::Site>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     // cmac-key:sibling-begin
@@ -1337,6 +1400,17 @@ struct Lower<'a> {
     /// `CMAC_F16_NATIVE` active: the 16-bit float narrowings emitted ([`Self::f16_bits`]).
     /// (From vodka b766927, after GIMZZY; 2026-12-10.)
     f16_sites: super::f16native::Sites,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only): the sites of native 16-bit add,
+    /// subtract and multiply ([`super::half_alu`]); `None` unless it takes the program.
+    half_alu: Option<super::half_alu::HalfAluSites>,
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`, an AMD host only): each narrowing to nearest even
+    /// also makes its widen's f32 ([`super::bitcode::opt::half_value`]); false unless it takes
+    /// the program.
+    half_value: bool,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 /// Whether MODE.IEEE is known at compilation, defined by the running program,
@@ -6502,6 +6576,39 @@ impl<'a> Lower<'a> {
         };
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, off unless the switch names the
+        // program; the cut plan's P11-K6): a compute program whose one host wave is one console
+        // wave (no exchange, no halves, no local waves, and `UNIFORM_FIRST`'s wave test: the
+        // declared wave is the console's, or a wave32 console wave on a host of 32-lane waves)
+        // asks `alike` what every lane holds alike, for `smem`'s first-lane
+        // addresses. Elsewhere, and for every other program, nothing is asked.
+        let scalar_takes = super::scalar_reads::takes(super::by_hash::current_hash());
+        let scalar_alike = if scalar_takes
+            && exchange.is_none()
+            && halves.is_none()
+            && !LOCAL_WAVES.get()
+            && matches!(x.native.io, StageIo::Cs(_))
+            && (s.wave_size == Some(if p.wave64 { 64 } else { 32 }) || (!p.wave64 && host_uses_wave32()))
+        {
+            super::alike::find(p, x.st, &x.res.waterfall.reads)
+        } else {
+            None
+        };
+        let scalar_reads = scalar_takes.then(|| super::scalar_reads::ScalarReadCounts {
+            proved: scalar_alike.is_some(),
+            ..Default::default()
+        });
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1, a diagnostics build with K6 on the program: its sites' strike
+        // tally starts empty for this lowering.)
+        super::amd_speed::lower_diag::begin_program(cfg!(feature = "diagnostics") && scalar_takes);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (vodka f9586a2, as at v0.5.2: see `has_class_check`, 2026-12-10)
         let has_class_check = insts().any(|i| {
             matches!(
@@ -6600,6 +6707,12 @@ impl<'a> Lower<'a> {
             vote_alike,
             // cmac-key:new-work-end
             // cmac-key:sibling-end
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin tune
+            scalar_alike,
+            scalar_reads,
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             has_class_check,
             batch_slots: if LOCAL_WAVES.get() { None } else { batch_slots },
             lane_batch: HashMap::new(),
@@ -6646,6 +6759,11 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            head_caps: Vec::new(),
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             rules: super::by_hash::current(),
             meets: Vec::new(),
             // cmac-key:sibling-begin
@@ -6676,6 +6794,12 @@ impl<'a> Lower<'a> {
             user_zero: None,
             user_zero_loading: false,
             f16_sites: Default::default(),
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin half-alu
+            half_alu: super::half_alu::takes(super::by_hash::current_hash()).then(Default::default),
+            half_value: super::bitcode::opt::half_value::takes(super::by_hash::current_hash()),
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
         }
     }
 
@@ -7295,12 +7419,53 @@ impl<'a> Lower<'a> {
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
             let header = p.blocks[b].preds.iter().any(|&q| back(q))
                 && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin diag
+            // (2026-12-27, nvref-5 / pipe-1, `CMAC_DIAG_NO_LOOP_CAPS`: no loop counter; a diagnostics
+            // build's offline translate only, never run.)
+            // (2026-12-27, cfg-3 gate 3: `CMAC_DIAG_NO_LOOP_CAPS=b:<blocks>` takes out only the caps of
+            // those console loop headers, and each header's cap is told, so one loop's cap can be
+            // measured alone.)
+            // (pipe-3's probe, 2026-12-27: `k:abort` / `k:folded` take out one kind of cap alone: an
+            // unconditional back edge leaves through the program's end, a conditional one has the cap
+            // folded into its own test, `exit`.)
+            let header = header && {
+                // (one rule with pipe-3's plan, `overhaul_caps::back_kind`: any unconditional back
+                // edge makes the cap an abort-form one)
+                let backs: Vec<usize> = p.blocks[b].preds.iter().copied().filter(|&q| back(q)).collect();
+                let jumps = backs.iter().filter(|&&q| matches!(self.x.st.exits[q], LaneExit::Jump(_))).count();
+                let folded = super::amd_speed::overhaul_caps::back_kind(jumps, backs.len())
+                    == Err(super::amd_speed::overhaul_caps::Kept::Folded);
+                let kind = if folded { super::amd_speed::lower_diag::CapKind::Folded } else { super::amd_speed::lower_diag::CapKind::Abort };
+                !super::amd_speed::lower_diag::cap_taken_out(super::by_hash::current_hash(), b, kind)
+            };
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             if header {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-27, the next plan's pipe-3: in a program the overhaul arms with
+        // `CMAC_AMD_LOOP_CAPS` on, the loops with one exiting block that every way round passes
+        // have their cap tested there, `amd_speed::overhaul_caps`; not with the loop report.)
+        if super::amd_speed::overhaul::takes(super::amd_speed::overhaul::LOOP_CAPS) && !super::loop_report() {
+            let headers: HashSet<usize> = self.counters.keys().copied().collect();
+            let (taken, kept) =
+                super::amd_speed::overhaul_caps::plan_all(p, &self.x.st.exits, &self.rpo, &self.x.st.wide, &headers);
+            super::amd_speed::overhaul::told(&super::amd_speed::overhaul::TransformNote {
+                program: super::by_hash::current_hash(),
+                transform: super::amd_speed::overhaul::LOOP_CAPS,
+                sites: taken.len() as u32,
+                left: kept,
+            });
+            self.head_caps = taken;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
             // (every region lies behind its branch, `ir::unfit`)
@@ -7525,6 +7690,21 @@ impl<'a> Lower<'a> {
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, `CMAC_AMD_SCALAR_READS`: the program's first-lane scalar reads, told by its
+        // latest lowering; `emit/new_work/scalar_reads.rs`.)
+        if let Some(counts) = self.scalar_reads {
+            super::scalar_reads::survey(super::by_hash::current_hash(), counts);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1: the program's strike tally, told.)
+        super::amd_speed::lower_diag::end_program(super::by_hash::current_hash());
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
             // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later).
@@ -7556,6 +7736,21 @@ impl<'a> Lower<'a> {
         let promoted =
             promote::lowered(&self.promoted_cbvs, &root_cbvs, &self.promoted_tables, &table_views, &self.promoted_srvs, &root_srvs);
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: the program's native sites and the ones it kept, by
+        // its latest lowering, for the host's note and the black box)
+        if let Some(sites) = self.half_alu.take() {
+            super::half_alu::survey(super::by_hash::current_hash(), sites);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: the lowering's native fma sites, told)
+        super::amd_speed::translator_tune::half_fma::lowered(super::by_hash::current_hash());
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         Ok(Lowered {
             #[cfg(all(test, windows))]
             blocks_and_phis,
@@ -9101,8 +9296,56 @@ impl<'a> Lower<'a> {
         };
         let ops = (self.s.m.inst_count() - before) as u64;
         self.f16_sites.add(kind, exact, rtz, live, ops);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_VALUE`: beside a narrowing to nearest even, the f32 its
+        // widen gives, for `bitcode::opt::half_value`; an exact site's f32 is that f32 itself.)
+        if self.half_value && live && !rtz {
+            let value = if exact { f } else { self.half_value_of(f) };
+            self.s.m.half_values.push((r, value, exact));
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         r
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`). The f32 the widen of `f`'s f16 narrowing to nearest
+    /// even gives, but for a NaN, by f32 operations (`bitcode::opt::half_value::value_bits`, its
+    /// model): `(|f| + c) - c` with `c = 2^(e + 13)`, `e` `|f|`'s exponent held to -14..15, past
+    /// the largest half an infinity, the sign put back.
+    fn half_value_of(&mut self, f: V) -> V {
+        use super::bitcode::opt::half_value::{HIGH_EXP, LOW_EXP, MAX_HALF, SHIFT_EXP};
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let m = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, x, m);
+        let lo = k(self, LOW_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[e, lo]);
+        let hi = k(self, HIGH_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[e, hi]);
+        let shift = k(self, SHIFT_EXP);
+        let e = self.s.m.bin(c, Bin::Add, e, shift);
+        let step = self.as_float(e);
+        let a = self.as_float(a);
+        let up = self.s.m.bin(c, Bin::Add, a, step);
+        let r = self.s.m.bin(c, Bin::Sub, up, step);
+        let max = self.s.m.f32(MAX_HALF.to_bits());
+        let over = self.s.m.cmp(c, pred::OGT, r, max);
+        let inf = self.s.m.f32(0x7F80_0000);
+        let r = self.s.m.select(c, over, inf, r);
+        let r = self.as_int(r);
+        let m = k(self, 0x8000_0000);
+        let sign = self.s.m.bin(c, Bin::And, x, m);
+        let r = self.s.m.bin(c, Bin::Or, r, sign);
+        self.as_float(r)
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 
     /// [`Self::f16_emulated`]'s result by a shorter sequence of operations D3D fixes
     /// exactly (integers, bit casts, `Round_ne`/`Round_z` to an integer, `fptoui` of an
@@ -10305,6 +10548,15 @@ impl<'a> Lower<'a> {
         if self.unguarded {
             return Ok(None);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_EXEC_GUARDS`: a diagnostics build's offline translate
+        // only, not exact, never run.)
+        if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::ExecGuards) {
+            return Ok(None);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let g = match self.x.st.guards[b][i] {
             None => None,
             Some(g) => Some(self.boolean(g, self.cur)?),
@@ -12103,6 +12355,13 @@ impl<'a> Lower<'a> {
                 for k in 0..w {
                     let p = dword(self, off + 4 * k);
                     let x = self.s.m.load(self.cur, p);
+                    // cmac-key:sibling-begin
+                    // cmac-key:new-work-begin keys
+                    // (2026-12-26, the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`: 39f0's
+                    // loop bound read through the first lane on an AMD host, `x` as it was elsewhere.)
+                    let x = super::amd_speed::translator_tune::bound(&mut self.s, self.cur, inst, u32::from(n), x);
+                    // cmac-key:new-work-end
+                    // cmac-key:sibling-end
                     self.write(inst, Reg::V(reg + n), x, guard);
                     n += 1;
                 }
@@ -13315,6 +13574,66 @@ impl<'a> Lower<'a> {
             let so = self.operand(inst, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, the cut plan's P11-K6): an
+        // address the code computes, every console value of which `alike` holds at this block
+        // (the `soffset` register, the descriptor's computed offset), is one value in every lane
+        // that runs the load: read through the first lane, the same value, so the host compiler
+        // may load it once for the wave (`emit/new_work/scalar_reads.rs`).
+        if let Some(counts) = self.scalar_reads.as_mut()
+            && !matches!(addr, V::Const(_))
+        {
+            counts.sites += 1;
+            let at = self.cur_ir;
+            let dynamic = match &src {
+                Source::Built { address, .. } => address.dynamic,
+                _ => None,
+            };
+            let soffset_value = match *soffset {
+                Operand::Scalar { code: NULL, .. } | Operand::Const(_) | Operand::Literal(_) => Some(None),
+                Operand::Scalar { code, .. } => inst.read(Reg::S(code)).map(Some),
+                _ => None,
+            };
+            let held = match (&self.scalar_alike, soffset_value) {
+                (Some(a), Some(so)) => so.into_iter().chain(dynamic).all(|v| a.holds(v, at)),
+                _ => false,
+            };
+            if held {
+                counts.first_lane += 1;
+                self.s.flags |= flags::WAVE_OPS;
+                let i32t = self.s.t.i32;
+                addr = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[addr]);
+            } else {
+                counts.left += 1;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1 + mem-4 step 1, a diagnostics build: the first rule `alike`
+        // struck each computed-address K6 site's values by; changes nothing.)
+        if super::amd_speed::lower_diag::counting() && self.scalar_reads.is_some() && !matches!(addr, V::Const(_)) {
+            let at = self.cur_ir;
+            let dynamic = match &src {
+                Source::Built { address, .. } => address.dynamic,
+                _ => None,
+            };
+            let soffset_value = match *soffset {
+                Operand::Scalar { code: NULL, .. } | Operand::Const(_) | Operand::Literal(_) => Some(None),
+                Operand::Scalar { code, .. } => inst.read(Reg::S(code)).map(Some),
+                _ => None,
+            };
+            let why = match (&self.scalar_alike, soffset_value) {
+                (Some(a), Some(so)) => so.into_iter().chain(dynamic).find_map(|v| a.strike_of(v, at)),
+                (None, _) => Some(super::amd_speed::lower_diag::Strike::Other),
+                (_, None) => Some(super::amd_speed::lower_diag::Strike::Other),
+            };
+            super::amd_speed::lower_diag::site(why);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if matches!(src, Source::Built { address, .. } if address.param == CODE) {
             // A descriptor built around a table in the code.
             for k in 0..count {
@@ -13832,6 +14151,12 @@ impl<'a> Lower<'a> {
                 let writes = |i: &Inst| i.writes.iter().any(|w| w.1 == value && matches!(w.0, Reg::V(_)));
                 self.x.p.blocks[b].insts.iter().any(writes)
             });
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin diag
+            // (2026-12-27, nvref-5, `CMAC_DIAG_NO_FIRST_LANE`: the per-lane term as is; offline only.)
+            let per_lane = per_lane && !super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::FirstLane);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             if per_lane {
                 self.s.flags |= flags::WAVE_OPS;
                 let i32t = self.s.t.i32;
@@ -14661,6 +14986,14 @@ impl<'a> Lower<'a> {
                 self.s.m.bin(b, Bin::Add, addr, off)
             };
             let off_max = self.s.m.known_u32_max(a, 12);
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            // (2026-12-27, the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: in a translation whose
+            // overhaul key named it, the read through the view's shared bound; the form below is
+            // then dead and the clean-up drops it.)
+            let shared = shift.and_then(|(shift, shift_max)| self.shared_bound(a, shift, shift_max));
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let (a, proven) = match (shift, direct_shift) {
                 (Some((shift, shift_max)), _) => (
                     self.shifted_bounded(a, shift, shift_max),
@@ -14669,6 +15002,11 @@ impl<'a> Lower<'a> {
                 (None, Some(bias)) => (self.s.m.bin(b, Bin::Add, a, bias), off_max <= 0x7fff_ffb0),
                 (None, None) => (a, off_max <= 0x7fff_ffc0),
             };
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            let (a, proven) = shared.map_or((a, proven), |s| (s, true));
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let mask = (1u8 << n) - 1;
             let r = self.s.raw_buffer_load_i32(b, h, a, mask, 4, proven);
             for j in 0..n {
@@ -15311,6 +15649,39 @@ impl<'a> Lower<'a> {
         self.s.m.extract(c, r, 0)
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-27 (the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`, an armed program's translation
+    /// alone): the clamped byte of a raw read at `off` through a view that begins `shift` bytes
+    /// early (at most `shift_max`), as `umin(off, 0x7fff_ffc0 - shift) + shift`, the bound the
+    /// view's reads share; the same byte as [`Self::shifted_bounded`] then the clamp
+    /// (`overhaul_xlate`'s proof). `None` where the transform is not taken, today's form has no
+    /// wrap guard, or the shift is not bounded to the cap (counted as left).
+    fn shared_bound(&mut self, off: V, shift: V, shift_max: u32) -> Option<V> {
+        use super::bitcode::opt::overhaul_xlate as xl;
+        use super::amd_speed::overhaul as oh;
+        if !oh::takes(oh::SHARED_BOUNDS) {
+            return None;
+        }
+        match xl::shared_bound_applies(self.s.m.known_u32_max(off, 12), shift_max) {
+            xl::SharedBound::NotGuarded => None,
+            xl::SharedBound::Left => {
+                xl::count_shared(false);
+                None
+            }
+            xl::SharedBound::Shared => {
+                xl::count_shared(true);
+                let c = self.cur;
+                let cap = self.s.m.i32(xl::RAW_CAP);
+                let bound = self.s.m.bin(c, Bin::Sub, cap, shift);
+                let i32t = self.s.t.i32;
+                let low = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[off, bound]); // UMin
+                Some(self.s.m.bin(c, Bin::Add, low, shift))
+            }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The byte offset `off` through a raw view that begins `shift` bytes
     /// early (bounded by `shift_max`), in the current block: `off + shift`, or
     /// `off` itself where the sum passes 2^32.
@@ -15590,6 +15961,12 @@ impl<'a> Lower<'a> {
             }
             RootType::ResourceHeap => match super::shader::view_title_limit() {
                 0 => index,
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin diag
+                // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: no title-limit clamp; offline only.)
+                _ if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) => index,
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 limit => {
                     // (`dx.op.binary` UMin, as `Shader::heap_handle` clamps)
                     let end = self.s.m.i32(limit);
@@ -17125,6 +17502,55 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): whether a site of [`super::half_alu::KINDS`]'s `kind`
+    /// with output modifier `omod` and clamp `clamp` is lowered natively here (the program taken,
+    /// MODE's 16-bit rounding known to be to nearest even, no modifier), counted either way.
+    fn half_alu_takes(&mut self, omod: u8, clamp: bool, kind: usize) -> bool {
+        let round16 = self.float_mode.round16;
+        let Some(sites) = self.half_alu.as_mut() else { return false };
+        sites.count(kind, super::half_alu::kept_reason(omod, clamp, round16))
+    }
+
+    /// The 16-bit bits in the low bits of `h` (an i32 under 0x1_0000) as a native half.
+    fn half_of_bits(&mut self, h: V) -> V {
+        let c = self.cur;
+        let (half, i16t) = (self.s.m.half(), self.s.m.int(16));
+        let bits = self.s.m.cast(c, Cast::Trunc, h, i16t);
+        self.s.m.cast(c, Cast::Bitcast, bits, half)
+    }
+
+    /// A native half's bits, zero-extended into an i32.
+    fn bits_of_half(&mut self, r: V) -> V {
+        let c = self.cur;
+        let i16t = self.s.m.int(16);
+        let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
+        let i32t = self.s.t.i32;
+        self.s.m.cast(c, Cast::ZExt, bits, i32t)
+    }
+
+    /// An f16 source as a native half, its abs/neg modifiers applied to the bits (as the card
+    /// does; for every non-NaN half the value [`Self::half_fsrc`]'s f32 forms give). Ported from
+    /// larp-more-better v0.8.1 (GPL-3.0), `half_hsrc`.
+    fn half_native_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        let Fields::Valu(v) = &inst.fields else {
+            unreachable!()
+        };
+        let mut h = self.half_src(inst, k)?;
+        let c = self.cur;
+        if v.abs >> k & 1 != 0 {
+            let m = self.s.m.i32(0x7FFF);
+            h = self.s.m.bin(c, Bin::And, h, m);
+        }
+        if v.neg >> k & 1 != 0 {
+            let m = self.s.m.i32(0x8000);
+            h = self.s.m.bin(c, Bin::Xor, h, m);
+        }
+        Ok(self.half_of_bits(h))
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// 16-bit operations, computed in f32 or i32: f16 sums, differences and
     /// products are exact there and round once to f16 (f32 has the 2 x 11 +
     /// 2 bits that make double rounding harmless); `None` if `name` is none.
@@ -17231,6 +17657,29 @@ impl<'a> Lower<'a> {
             let f = self.fsrc(inst, 0)?;
             return float_result(self, f);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only, off unless the switch takes the
+        // program): a sum, difference or product rounded to nearest even, with no output
+        // modifier and no clamp, as one flag-less native half operation (the correctly rounded
+        // half, which today's f32 op and narrowing give too; `emit/new_work/half_alu.rs`).
+        // Ported from larp-more-better v0.8.1 (GPL-3.0), `valu16_op`'s native branch.
+        if self.half_alu.is_some()
+            && let Some(kind) = super::half_alu::kind_of(name)
+            && self.half_alu_takes(v.omod, v.clamp, kind)
+        {
+            let (a, b) = (self.half_native_src(inst, 0)?, self.half_native_src(inst, 1)?);
+            let r = match name {
+                "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
+                "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
+                "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
+                _ => self.s.m.bin(c, Bin::Mul, a, b),
+            };
+            let h = self.bits_of_half(r);
+            return self.write_half(inst, h, guard);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if float2.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
             let r = match name {
@@ -17243,6 +17692,14 @@ impl<'a> Lower<'a> {
             };
             return float_result(self, r);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: 59b1's fma / fmac as one native half fma)
+        if let Some(done) = self.tt_half_fma(inst, name, guard) {
+            return done;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if float3.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
             let acc = if matches!(name, "v_fmac_f16" | "v_mac_f16") {
@@ -17523,6 +17980,53 @@ impl<'a> Lower<'a> {
         }
         let c = self.cur;
         let f32t = self.s.t.f32;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only, off unless the switch takes the
+        // program): a packed sum or product rounded to nearest even, without clamp, as a native
+        // half operation for each half, `neg`/`neg_hi` applied to the bits.
+        if self.half_alu.is_some()
+            && let Some(kind) = super::half_alu::kind_of(&format!("v_pk_{op}"))
+            && self.half_alu_takes(v.omod, v.clamp, kind)
+        {
+            let mut halves = Vec::new();
+            for high in [false, true] {
+                let neg = if high { v.neg_hi } else { v.neg };
+                let mut xs = Vec::new();
+                for k in 0..2 {
+                    let mut h = self.packed_src(inst, k, high, true)?;
+                    if neg >> k & 1 != 0 {
+                        let m = self.s.m.i32(0x8000);
+                        h = self.s.m.bin(c, Bin::Xor, h, m);
+                    }
+                    xs.push(self.half_of_bits(h));
+                }
+                let r = if op == "add_f16" {
+                    self.s.m.bin(c, Bin::Add, xs[0], xs[1])
+                } else {
+                    self.s.m.bin(c, Bin::Mul, xs[0], xs[1])
+                };
+                halves.push(self.bits_of_half(r));
+            }
+            let k16 = self.s.m.i32(16);
+            let hi = self.s.m.bin(c, Bin::Shl, halves[1], k16);
+            let r = self.s.m.bin(c, Bin::Or, halves[0], hi);
+            let Some(Operand::Vector { reg, .. }) = v.dst else {
+                return Err("a packed result outside a VGPR");
+            };
+            self.write(inst, Reg::V(reg), r, guard);
+            return Ok(());
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, p05-a5, `CMAC_AMD_HALF_ALU_FMA`: 59b1's packed fma as native half fmas)
+        if let Some(done) = self.tt_half_fma_packed(inst, op, guard) {
+            return done;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let mut halves = Vec::new();
         for high in [false, true] {
             let mut xs = Vec::new();
@@ -19758,7 +20262,23 @@ impl<'a> Lower<'a> {
             if let Some((shift, shift_max)) = self.view_shift_bounded(src, !uav)? {
                 let off_max = self.s.m.known_u32_max(off, 12);
                 raw_in_bounds = off_max <= 0x7fff_ffc0u32.saturating_sub(shift_max);
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (2026-12-27, the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: a plain raw load
+                // alone (no store, atomic, byte, format or typed access, whose offsets are not
+                // only the clamped address) through the view's shared bound.)
+                let plain = !store && atomic.is_none() && narrow.is_none() && format.is_none() && !typed;
+                let shared = if plain { self.shared_bound(off, shift, shift_max) } else { None };
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 off = self.shifted_bounded(off, shift, shift_max);
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                if let Some(s) = shared {
+                    (off, raw_in_bounds) = (s, true);
+                }
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
             } else if let Some(bias) = root_bias {
                 let off_max = self.s.m.known_u32_max(off, 12);
                 raw_in_bounds = off_max <= 0x7fff_ffb0;
@@ -20513,6 +21033,15 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin overhaul
+            // (pipe-3: the back edge of a loop whose cap the header tests only counts.)
+            LaneExit::Jump(t) if self.head_caps.iter().any(|s| s.header == t) && self.rpo[t] <= self.rpo[b] => {
+                self.count_only(t);
+                Term::Br(self.block[t].expect("reachable"))
+            }
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
                 let abort = self.abort_block();
@@ -20622,9 +21151,22 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (pipe-3: an exiting block whose loop's cap it tests also leaves where the
+                // header's count has reached the limit.)
+                let (cond, cap_over) = self.head_cap_cond(b, taken, cond);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin overhaul
+                // (pipe-3: that way out ends the lanes the limit stopped, before the loop's exit.)
+                let (t, f) = self.head_cap_edges(b, taken, (t, f), cap_over);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 for (to, via) in [(taken, t), (not_taken, f)] {
                     if !back(self, to) {
                         // From an edge block, or from here.
@@ -20712,6 +21254,69 @@ impl<'a> Lower<'a> {
         over
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// pipe-3 (2026-12-27, `CMAC_AMD_LOOP_CAPS`): a back edge to header `to` whose cap the header
+    /// tests ([`Self::head_caps`]): the count goes up, nothing is compared.
+    fn count_only(&mut self, to: usize) {
+        let c = self.cur;
+        let (phi, _) = self.counters[&to];
+        let one = self.s.m.i32(1);
+        let next = self.s.m.bin(c, Bin::Add, phi, one);
+        self.counters.get_mut(&to).expect("header").1.push((next, self.cur));
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::LatchCountsOnly);
+    }
+
+    /// pipe-3: exiting block `b`'s condition (`taken` where it holds) with its loop's cap, and the
+    /// lanes the cap stops (which leave by the way out too). With [`Site::next`] the test is the back
+    /// edge's own, moved up (the next pass's count; a lane leaving by its own test is not stopped, as
+    /// it never reached the back edge); else this pass's count, which no lane reached before (the
+    /// back edge stopped it). Unchanged for any other block.
+    ///
+    /// [`Site::next`]: super::amd_speed::overhaul_caps::Site::next
+    fn head_cap_cond(&mut self, b: usize, taken: usize, cond: V) -> (V, Option<(usize, V)>) {
+        let Some(site) = self.head_caps.iter().find(|s| s.exiting == b).copied() else { return (cond, None) };
+        let (phi, _) = self.counters[&site.header];
+        let limit = super::amd_speed::overhaul_caps::limit(
+            super::loop_limit(),
+            LOOP_LIMIT,
+            self.s.pixel,
+            self.s.mesh.is_some() || self.s.threads.is_none(),
+        );
+        let limit = self.s.m.i32(limit);
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::Test { next: site.next });
+        let mut ops = CapBuild { m: &mut self.s.m, c: self.cur };
+        let (cond, stop) =
+            super::amd_speed::overhaul_caps::cap_test(&mut ops, site.next, site.out == taken, cond, phi, limit);
+        (cond, Some((site.out, stop)))
+    }
+
+    /// pipe-3: the exiting block's way out first ends the lanes the cap stopped (the program's end,
+    /// [`Self::abort_block`]), the others go on to the loop's exit as before: a block of its own on
+    /// that edge, which the exit's joins take as the edge's block.
+    fn head_cap_edges(&mut self, b: usize, taken: usize, (t, f): (usize, usize), cap: Option<(usize, V)>) -> (usize, usize) {
+        let Some((out, stop)) = cap else { return (t, f) };
+        let via = if out == taken { t } else { f };
+        let abort = self.abort_block();
+        let e = self.s.m.new_block();
+        self.s.m.terminate(e, Term::CondBr(stop, abort, via));
+        #[cfg(test)]
+        super::amd_speed::overhaul_caps::test_saw(super::amd_speed::overhaul_caps::Shape::Edge {
+            ends_at_abort: self.s.m.term(abort).is_some_and(|t| matches!(t, Term::Ret)),
+            goes_on: via == self.block[out].expect("reachable") || self.edges.get(&(b, out)) == Some(&via),
+            out_taken: out == taken,
+        });
+        if via == self.block[out].expect("reachable") {
+            // no edge block: this one is the edge's
+            self.edges.insert((b, out), e);
+        }
+        if out == taken { (e, f) } else { (t, e) }
+    }
+
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
     fn abort_block(&mut self) -> usize {
         if let Some(a) = self.abort {
@@ -21925,6 +22530,108 @@ mod int_image_load_tests {
                     }
                 }
             }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): `body` (after the image load into v5, root constants in
+    /// v1..v4, v0 stored) lowered with the switch as `switch` and `prelude` before the load: the
+    /// DXIL, the sites the lowering surveyed, and the container's `SFI0` feature word.
+    fn half_alu_cs(
+        switch: super::super::half_alu::Switch,
+        prelude: &[u32],
+        body: &[u32],
+    ) -> (Vec<u8>, Option<super::super::half_alu::HalfAluSites>, u64) {
+        let _ = super::super::half_alu::take_last();
+        let lowered = super::super::half_alu::with_switch(switch, || {
+            lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), body)
+        });
+        let sites = super::super::half_alu::take_last();
+        let at = lowered.dxil.windows(4).position(|w| w == b"SFI0").expect("an SFI0 part");
+        let sfi0 = u64::from_le_bytes(lowered.dxil[at + 8..at + 16].try_into().unwrap());
+        (lowered.dxil, sites, sfi0)
+    }
+
+    /// The native form is taken only with the switch on, only to nearest even, and marks the
+    /// container's native 16-bit operations; with the switch off, or where every site keeps
+    /// today's lowering, the DXIL is byte for byte today's. The validator, where the SDK has it,
+    /// takes the native form.
+    #[test]
+    fn half_alu_takes_rne_sites_and_leaves_every_other_form_as_it_was() {
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0; v0 = v1 - v0 (subrev)
+        let scalar = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2), vop2(0x34, 0, 0, V + 1)];
+        // v_pk_mul_f16 v0, v0, v1 and v_pk_add_f16 v0, v0, v2 (op_sel_hi on every source)
+        let vop3p = |op: u32, src0: u32, src1: u32| [0xCC00_0000 | op << 16 | 1 << 14, 3 << 27 | src1 << 9 | src0];
+        let mut body = scalar.to_vec();
+        body.extend_from_slice(&vop3p(0x10, 256, 257));
+        body.extend_from_slice(&vop3p(0x0F, 256, 258));
+        let (stock, none, stock_sfi0) = half_alu_cs(Switch::Off, &[], &body);
+        assert_eq!(none, None, "off: nothing surveyed");
+        assert_eq!(stock_sfi0 & 0x4_0000, 0);
+        let (native, sites, sfi0) = half_alu_cs(Switch::All, &[], &body);
+        let sites = sites.expect("surveyed");
+        assert_eq!(sites.native, [1, 1, 1, 1, 1, 1], "{sites:?}");
+        assert_eq!(sites.kept_total(), 0);
+        assert_ne!(native, stock);
+        assert_ne!(sfi0 & 0x4_0000, 0, "native 16-bit operations marked");
+        // (the hash a test translates under is 0: a list without it takes nothing)
+        let (other, none, _) = half_alu_cs(Switch::Programs(vec![0x59b1_ba49_4f18_c894]), &[], &body);
+        assert!(none.is_none() && other == stock, "another program's list");
+        // s_round_mode 0xC (16-bit toward zero): every site kept, today's DXIL
+        let rtz = [0xBFA4_000C, 0xBF80_0007];
+        let (stock_rtz, _, _) = half_alu_cs(Switch::Off, &rtz, &body);
+        let (kept, sites, sfi0) = half_alu_cs(Switch::All, &rtz, &body);
+        let sites = sites.expect("surveyed");
+        assert_eq!((sites.native_total(), sites.kept[0]), (0, 6), "{sites:?}");
+        assert_eq!(kept, stock_rtz, "nothing taken: today's DXIL");
+        assert_eq!(sfi0 & 0x4_0000, 0);
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            let mut copy = native.clone();
+            v.validate(&mut copy).expect("the native half form validates");
+            let mut copy = stock.clone();
+            v.validate(&mut copy).expect("today's form validates");
+        }
+    }
+
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`): a narrowing read again by a 16-bit op is widened from
+    /// the value form, only with the switch on; off, or where every narrowing rounds toward zero,
+    /// the DXIL is byte for byte today's. The validator, where the SDK has it, takes the form.
+    #[test]
+    fn half_value_reads_the_value_form_only_where_it_is_taken() {
+        use super::super::bitcode::opt::half_value;
+        use super::super::f16native::{F16Native, with_mode};
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0 (each reads the last one's narrowed half)
+        let body = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2)];
+        let run = |switch: Switch, prelude: &[u32]| {
+            let _ = half_value::take_last();
+            let dxil = with_mode(F16Native::Live, || {
+                half_value::with_switch(switch, || lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), &body).dxil)
+            });
+            (dxil, half_value::take_last())
+        };
+        let (stock, none) = run(Switch::Off, &[]);
+        assert_eq!(none, None, "off: nothing done");
+        let (value, counts) = run(Switch::All, &[]);
+        let counts = counts.expect("taken");
+        assert!(counts.made >= 3 && counts.widens >= 2, "{counts:?}");
+        assert_ne!(value, stock);
+        let (other, none) = run(Switch::Programs(vec![0x17e7_3620_4a05_a105]), &[]);
+        assert!(none.is_none() && other == stock, "another program's list");
+        // s_round_mode 0xC (16-bit toward zero): no value form made, today's DXIL
+        let rtz = [0xBFA4_000C, 0xBF80_0007];
+        let (stock_rtz, _) = run(Switch::Off, &rtz);
+        let (kept, counts) = run(Switch::All, &rtz);
+        assert_eq!(counts.map(|c| (c.made, c.widens)), Some((0, 0)));
+        assert_eq!(kept, stock_rtz, "nothing taken: today's DXIL");
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            let mut copy = value.clone();
+            v.validate(&mut copy).expect("the value form validates");
         }
     }
     // cmac-key:new-work-end

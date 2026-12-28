@@ -37,6 +37,10 @@
 //!
 //! Enabled by default; set `CMAC_RESIDENCY_PRIORITY=0` (or `off`/`false`/`no`)
 //! to disable for A/B testing.
+//!
+//! With `CMAC_AMD_RESIDENCY_SKIP` on an AMD card (sc-streaming-28, off by default) the host
+//! device's `ID3D12Device1` is cast once and kept (`crate::amd_speed::texture_upload`); off, and on
+//! every other card, every call casts as before. The priorities themselves do not change.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -264,17 +268,53 @@ pub(crate) fn set_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Prior
     }
 }
 
+/// sc-streaming-28 (`CMAC_AMD_RESIDENCY_SKIP`, AMD cards only, off by default): the first device's
+/// `ID3D12Device1`, kept with that device's address. Written only with the switch on.
+static DEVICE1: OnceLock<(usize, ID3D12Device1)> = OnceLock::new();
+
+/// The kept `ID3D12Device1` for `device` (cast and kept on the first call); `None` for another
+/// device than the kept one, or where the cast fails (the caller then casts as before).
+fn kept_device1<'a>(kept: &'a OnceLock<(usize, ID3D12Device1)>, device: &ID3D12Device) -> Option<&'a ID3D12Device1> {
+    let at = device.as_raw() as usize;
+    let (kept_at, device1) = match kept.get() {
+        Some(k) if k.0 == at => {
+            crate::amd_speed::texture_upload::residency_cast_saved();
+            return Some(&k.1);
+        }
+        Some(k) => k,
+        None => {
+            let device1 = device.cast::<ID3D12Device1>().ok()?;
+            kept.get_or_init(|| (at, device1))
+        }
+    };
+    (*kept_at == at).then_some(device1)
+}
+
+/// `priority` is the tier (counted); `raw` the value set, which for a heap may have its size added
+/// ([`Priority::raw_of_heap`]).
 fn set_pageable(device: &ID3D12Device, pageable: &ID3D12Pageable, priority: Priority, raw: D3D12_RESIDENCY_PRIORITY) {
+    if crate::amd_speed::texture_upload::RESIDENCY_SKIP.on()
+        && let Some(device1) = kept_device1(&DEVICE1, device)
+    {
+        set_pageable_on(device1, pageable, priority, raw);
+        return;
+    }
     let Ok(device1) = device.cast::<ID3D12Device1>() else {
         if SUPPORTED.swap(false, Ordering::Relaxed) {
             tracing::info!("residency: ID3D12Device1 unavailable; leaving default residency priorities");
         }
         return;
     };
+    set_pageable_on(&device1, pageable, priority, raw);
+}
+
+fn set_pageable_on(device1: &ID3D12Device1, pageable: &ID3D12Pageable, priority: Priority, raw: D3D12_RESIDENCY_PRIORITY) {
     let objects = [Some(pageable.clone())];
     let priorities = [raw];
+    let began = crate::amd_speed::texture_upload::residency_begin();
     // SAFETY: `objects` and `priorities` are valid 1-element arrays backed by a live pageable.
     let result = unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
+    crate::amd_speed::texture_upload::residency_done(began, result.is_ok());
     match result {
         Ok(()) => {
             COUNTS[priority.bucket()].fetch_add(1, Ordering::Relaxed);
@@ -320,7 +360,41 @@ mod tests {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
-    use super::{Priority, as_windows, counts, flag_on, for_texture_flags, set_heap, set_resource, windows_high};
+    use super::{
+        DEVICE1, Priority, as_windows, counts, flag_on, for_texture_flags, kept_device1, set_heap, set_resource,
+        windows_high,
+    };
+    use crate::amd_speed::texture_upload::RESIDENCY_SKIP;
+
+    /// sc-streaming-28 off (another card, or the switch not set): the device is cast every call as
+    /// before and nothing is kept.
+    #[test]
+    fn residency_skip_off_keeps_no_device() {
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                // (CMAC_AMD_RESIDENCY_SKIP is not set in tests.)
+                assert!(!RESIDENCY_SKIP.on());
+            });
+        }
+        assert!(!crate::amd_speed::on_for(true, false));
+        assert!(DEVICE1.get().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn the_kept_device1_is_the_cast_one_on_hardware() {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device1;
+        use windows::core::Interface;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12CreateDevice failed");
+        let device = device.expect("D3D12 device missing");
+        let kept = std::sync::OnceLock::new();
+        let first = kept_device1(&kept, &device).expect("ID3D12Device1").as_raw();
+        let cast = device.cast::<ID3D12Device1>().expect("ID3D12Device1");
+        assert_eq!(first, cast.as_raw());
+        assert_eq!(kept_device1(&kept, &device).map(Interface::as_raw), Some(first));
+    }
 
     /// What Windows already ranks highest is found by its flags, and a heap's size counts as Windows counts
     /// it.

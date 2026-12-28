@@ -57,6 +57,17 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    // 2026-12-27 (the cold-cache flights): the cache folder this run uses, and what named it,
+    // on runs that play the title only. In this log, never in the startup report (its privacy).
+    // (Its kind from the folder: the launcher always sets `CMAC_CACHE_DIR`.)
+    let cache_from = cmac_core::config::cache_from(
+        std::env::var_os("CMAC_CACHE_DIR").as_deref(),
+        &cfg.cache_dir,
+        cmac_core::config::launcher_base().as_deref(),
+    );
+    if execute {
+        println!("{}", cache_line(&cfg.cache_dir, cache_from));
+    }
     // The black box (Mudskipper's recorder, one session file a run in
     // `%LOCALAPPDATA%\mudskipper\blackbox`; `MUD_BB=0` turns it off;
     // 2026-12-22): from here on, on runs that play the title only.
@@ -67,6 +78,7 @@ pub fn run(
             build: &ours,
             game_hash: &hash,
             game_build: build.map_or("unknown", |b| b.label),
+            cache_from: cache_from.word(),
         });
         // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
         // `CMAC_PLACE_MOVE` among them), for a lost card's report.
@@ -106,6 +118,12 @@ pub fn run(
     // Its counts in the launcher's `learning.txt` (written by the library, if on): nothing while
     // the tuning is off.
     cmac_hle::modules::dstorage::add_learning_status(cmac_gpu::tune::learning_status);
+    // The speed plan's sc-everything-13 (CMAC_AMD_TLS_PLAN_PARALLEL, AMD only, off by default):
+    // the direct reads' commit timed phase by phase, and planned on a worker; nothing unless asked.
+    let tls_plan = cmac_gpu::amd_speed::loader_title::tls_plan();
+    if tls_plan != (false, false) {
+        cmac_loader::set_tls_plan(tls_plan.0, tls_plan.1, cmac_gpu::amd_speed::loader_title::tls_planned);
+    }
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(cmac_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its
@@ -342,6 +360,16 @@ pub fn run(
     folders.extend(own.as_deref().map(|own| ("<cmac>", own)));
     cmac_loader::crash_report_folders(&folders);
     cmac_loader::crash_report_build(&format!("{} {}", crate::header::build_name(), crate::header::commit()));
+    // The speed plan's sc-streaming-23 (CMAC_AMD_EXTRQ_THUNK, AMD only, off by default): the
+    // console traps counted apart and the immediate extrq made a call; nothing unless asked.
+    let console_plan = cmac_gpu::amd_speed::loader_title::console_plan();
+    if console_plan != (false, false) {
+        cmac_loader::set_console_speed(console_plan.0, console_plan.1);
+        cmac_gpu::amd_speed::loader_title::console_ready(console_plan, || {
+            let s = cmac_loader::console_trap_stats();
+            [s.extrq_imm, s.extrq_reg, s.insertq_imm, s.insertq_reg, s.other, s.extrq_thunks, s.extrq_refused]
+        });
+    }
     cmac_loader::report_crashes();
     cmac_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     // A dump of every thread beside it when the frames stop, before the
@@ -478,7 +506,15 @@ pub fn run(
     crate::structure_pool::install(&hash, image.base());
     // Its lock, job queue and frame heap without their hot spots (`CMAC_TTAS_SPINFIX`, on unless `0`):
     // after the parts above, which compare the lock's first bytes.
-    crate::spinfix::install(&hash, image.base());
+    crate::spinfix::install(&hash, image.base(), image.info().size_of_image as usize);
+    // 2026-12-26 (AMD only, with the frame heap start-up guard's switch): the crash report tags the
+    // title's two known start-up and teleport faults, so a crash there is not blamed on a switch
+    // (`cmac_loader::tag_known_title_faults`). The card is asked at the report, never here, and only
+    // as already known (`spinfix::card_known_amd`): another card, or `CMAC_AMD_FRAMEHEAP_WAIT=0`,
+    // reports as before.
+    if crate::spinfix::frameheap_wait_switched_on() {
+        cmac_loader::tag_known_title_faults(crate::spinfix::card_known_amd);
+    }
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::mapmouse::install(image.base()) };
@@ -565,6 +601,16 @@ pub fn run(
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     // (Upstream #2248, taken with main to f9fca02, 2026-12-08.)
+    // The speed plan's sc-everything-11 (CMAC_AMD_AFTER_FROZEN, AMD only, off by default): the
+    // call_after sites read without their lock from here on; nothing unless asked for.
+    let after_plan = cmac_gpu::amd_speed::loader_title::after_plan();
+    if after_plan != (false, false) {
+        let frozen = cmac_loader::freeze_sites(after_plan.0, after_plan.1);
+        cmac_gpu::amd_speed::loader_title::after_frozen(after_plan, frozen, |take| {
+            let s = cmac_loader::after_stats(take);
+            [s.sites, s.frozen, s.calls, s.lock_waits, s.frozen_reads]
+        });
+    }
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
     // SAFETY: imports are bound; from here on we run title code.
     let main =
@@ -583,6 +629,8 @@ pub fn run(
     // The learning library's last learning flushed and its status file written, before the
     // black box closes; nothing with the library off (2026-12-23).
     cmac_hle::modules::dstorage::library_at_exit();
+    // The frame heap start-up guard's count (AMD only, armed): its line and meta (2026-12-27).
+    crate::spinfix::frameheap_wait_at_end();
     // The black box's last second and the run's report (2026-12-22).
     cmac_gpu::blackbox::stop();
     Ok(())
@@ -656,6 +704,12 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
     assert!(!uses_native_ultrawide((3840, 2160)));
     assert!(!uses_native_ultrawide((2560, 800)));
     assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
+}
+
+/// The start line naming the cache folder `dir` and its kind (`from`): `cache`, the folder,
+/// then the kind's word (`cmac_core::config::cache_from`, unit-tested there). Pure.
+fn cache_line(dir: &Path, from: cmac_core::config::CacheFrom) -> String {
+    format!("cache          {} ({})", dir.display(), from.word())
 }
 
 /// The folder compiled pipelines are kept in: `CMAC_PIPELINE_CACHE_DIR`,

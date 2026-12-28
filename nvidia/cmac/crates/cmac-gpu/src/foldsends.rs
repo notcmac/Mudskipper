@@ -215,6 +215,8 @@ pub(crate) fn flush(why: usize) -> Vec<ID3D12CommandList> {
     if !out.is_empty() {
         COUNTS[why].fetch_add(1, Relaxed);
         COUNTS[n::FLUSHED].fetch_add(out.len() as u64, Relaxed);
+        // (sc-cpu-01, CMAC_AMD_TILES_FIRST / CMAC_AMD_W0_COUNTERS on AMD: the tile splits counted.)
+        crate::amd_speed::pieces_host::tiles_first::flushed(why == n::FLUSH_TILES);
     }
     out
 }

@@ -149,6 +149,9 @@ pub(crate) fn resolved(this: This, kind: u32, first: u32, n: u32) -> Option<(Arc
         return None;
     }
     let heap = heap(this).filter(|h| h.desc.kind == HEAP_OCCLUSION)?;
+    if crate::queryreport::on() {
+        crate::queryreport::resolve(u64::from(n));
+    }
     let end = first.saturating_add(n);
     let inside = end.min(heap.desc.count);
     count(C_RESOLVED_BEYOND, u64::from(end - inside.max(first)));
@@ -162,6 +165,9 @@ pub(crate) fn resolved(this: This, kind: u32, first: u32, n: u32) -> Option<(Arc
 pub(crate) fn landed(at: usize) -> u64 {
     // SAFETY: an answer of a heap the resolving list holds.
     let value = unsafe { &*(at as *const AtomicU64) }.load(Ordering::Relaxed);
+    if crate::queryreport::on() {
+        crate::queryreport::landed(value);
+    }
     #[cfg(feature = "diagnostics")]
     {
         // SAFETY: the answer's pending word follows it.
@@ -197,6 +203,9 @@ pub(crate) struct OnList {
     /// True once any occlusion query segment/open query was recorded on the
     /// list since its last reset (even after `EndQuery` / `close` cleared `open`).
     touched: std::sync::atomic::AtomicBool,
+    /// p07-s1 counter (`CMAC_AMD_W0_COUNTERS`, AMD only): the list's pipeline statistics
+    /// stretches (`crate::amd_speed::submission::pipe_stats`); untouched otherwise.
+    pub(crate) stats: crate::amd_speed::submission::pipe_stats::OnList,
 }
 
 impl OnList {
@@ -230,6 +239,12 @@ struct Queries {
     open: Vec<Open>,
     /// The host slot of the segment open now.
     segment: Option<u32>,
+    /// Cut plan X13 (`crate::queryreport`, AMD, its switches on alone): the host list's count of
+    /// commands right after the open segment's `BeginQuery`, the title draws noted in it, and the
+    /// render phase it was begun in (the report's).
+    mark: u64,
+    seg_draws: u64,
+    seg_phase: u8,
     /// Answers the list's steps name, each once.
     held: Vec<Arc<Answers>>,
 }
@@ -290,9 +305,30 @@ impl Queries {
         }
     }
 
+    /// At a title Begin or End with the open queries changing (`left_open`: some are open after
+    /// it): whether the open segment is kept open across it (`CMAC_AMD_QUERY_IDLE_KEEP`, AMD;
+    /// `crate::queryreport`'s notes say why that is exact): only where nothing was recorded into
+    /// the list since its `BeginQuery`. Counted for the report.
+    fn keep_across(&self, list: &crate::host::HostList, left_open: bool) -> bool {
+        if self.segment.is_none() || !left_open || !crate::queryreport::commands_counted() {
+            return false;
+        }
+        if !crate::queryreport::idle(list.list.commands(), self.mark, self.seg_draws > 0) {
+            return false;
+        }
+        let keep = crate::queryreport::keep_on();
+        if crate::queryreport::on() {
+            crate::queryreport::idle_boundary(keep);
+        }
+        keep
+    }
+
     /// Ends the open segment, if any: its count goes to every open query.
     fn end_segment(&mut self, list: &crate::host::HostList) {
         let Some(slot) = self.segment.take() else { return };
+        if crate::queryreport::on() {
+            crate::queryreport::host_end(self.seg_phase, self.seg_draws);
+        }
         let chunk = &self.chunks[(slot / CHUNK) as usize];
         // SAFETY: an open list; our heap, the slot begun on it.
         unsafe {
@@ -336,6 +372,13 @@ impl Queries {
                 .BeginQuery(&chunk.heap, windows::Win32::Graphics::Direct3D12::D3D12_QUERY_TYPE_OCCLUSION, slot % CHUNK)
         };
         self.segment = Some(slot);
+        // (Cut plan X13: the count of commands with the `BeginQuery` in it, for `keep_across`.)
+        self.mark = list.list.commands();
+        self.seg_draws = 0;
+        if crate::queryreport::on() {
+            self.seg_phase = crate::queryreport::phase();
+            crate::queryreport::host_begin(self.seg_phase);
+        }
     }
 }
 
@@ -428,7 +471,14 @@ pub(crate) fn begin(list: &crate::host::HostList, heap: This, kind: u32, index: 
     let mut q = list.queries().state();
     list.queries().touched.store(true, Ordering::Relaxed);
     q.hold(&heap.answers);
-    q.end_segment(list);
+    if crate::queryreport::on() {
+        crate::queryreport::title(true, q.open.len());
+    }
+    // Some query is open after a Begin (this one, or those of a full set).
+    let keep = q.keep_across(list, true);
+    if !keep {
+        q.end_segment(list);
+    }
     // Begun again while open: what it counted so far is not its answer.
     if let Some(at) = q.open.iter().position(|o| Arc::ptr_eq(&o.answers, &heap.answers) && o.index == index) {
         q.open.remove(at);
@@ -437,7 +487,9 @@ pub(crate) fn begin(list: &crate::host::HostList, heap: This, kind: u32, index: 
     if q.open.len() >= OPEN_MOST {
         count(C_FULL, 1);
         list.defer_write(heap.answers.answer(index) as *mut u8, crate::queue::Written::Own(OLD), 8);
-        q.begin_segment(list);
+        if !keep {
+            q.begin_segment(list);
+        }
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -456,7 +508,9 @@ pub(crate) fn begin(list: &crate::host::HostList, heap: This, kind: u32, index: 
         cut: false,
         lost: false,
     });
-    q.begin_segment(list);
+    if !keep {
+        q.begin_segment(list);
+    }
     list.queries().open.store(true, Ordering::Relaxed);
 }
 
@@ -470,6 +524,9 @@ pub(crate) fn end(list: &crate::host::HostList, heap: This, kind: u32, index: u3
     let mut q = list.queries().state();
     list.queries().touched.store(true, Ordering::Relaxed);
     q.hold(&heap.answers);
+    if crate::queryreport::on() {
+        crate::queryreport::title(false, 0);
+    }
     match q.open.iter().position(|o| Arc::ptr_eq(&o.answers, &heap.answers) && o.index == index) {
         None => {
             // Begun on another list, or not at all: not counted here.
@@ -477,11 +534,17 @@ pub(crate) fn end(list: &crate::host::HostList, heap: This, kind: u32, index: u3
             list.defer_write(heap.answers.answer(index) as *mut u8, crate::queue::Written::Own(OLD), 8);
         }
         Some(at) => {
-            q.end_segment(list);
+            // Kept open only where others stay open: draws with no query open must not count.
+            let keep = q.keep_across(list, q.open.len() > 1);
+            if !keep {
+                q.end_segment(list);
+            }
             let mut o = q.open.remove(at);
             q.flush(list, &mut o);
             finish(list, &o);
-            q.begin_segment(list);
+            if !keep {
+                q.begin_segment(list);
+            }
         }
     }
     list.queries().open.store(!q.open.is_empty(), Ordering::Relaxed);
@@ -509,6 +572,7 @@ pub(crate) fn drawn(list: &crate::host::HostList, ran: bool, what: impl FnOnce()
         o.draws += 1;
         o.recorded += u64::from(ran);
     }
+    q.seg_draws += u64::from(ran);
     drop(q);
     #[cfg(feature = "diagnostics")]
     {
@@ -575,6 +639,8 @@ fn drain_open<T>(open: &mut Vec<T>, mut finish: impl FnMut(T)) {
 /// old answer, and the counts are resolved into the chunks' buffers.
 pub(crate) fn close(list: &crate::host::HostList) {
     use windows::Win32::Graphics::Direct3D12::D3D12_QUERY_TYPE_OCCLUSION;
+    // (p07-s1 counter: its open stretch ends and is resolved; nothing on a list it never touched.)
+    crate::amd_speed::submission::pipe_stats::close(list);
     let mut q = list.queries().state();
     if q.used == 0 && q.open.is_empty() {
         return;
@@ -590,6 +656,9 @@ pub(crate) fn close(list: &crate::host::HostList) {
         );
     });
     let used = q.used;
+    if crate::queryreport::on() && used > 0 {
+        crate::queryreport::closed(u64::from(used), u64::from(used.div_ceil(CHUNK)));
+    }
     for (i, chunk) in q.chunks.iter().enumerate() {
         let from = i as u32 * CHUNK;
         if from >= used {
@@ -606,6 +675,8 @@ pub(crate) fn close(list: &crate::host::HostList) {
 
 /// `list` is reset: its slots are free, the answers it held let go.
 pub(crate) fn reset(list: &crate::host::HostList) {
+    // (p07-s1 counter: the list's stretches land; nothing on a list it never touched.)
+    crate::amd_speed::submission::pipe_stats::reset(list);
     let mut q = list.queries().state();
     q.used = 0;
     q.segment = None;

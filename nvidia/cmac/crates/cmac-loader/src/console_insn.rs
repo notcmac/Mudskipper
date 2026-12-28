@@ -33,6 +33,9 @@
 //! site: it becomes a call to native code ([`insertq_thunk`]).
 
 mod insertq_thunk;
+// The AMD speed plan's sc-streaming-23 (off unless the app asks).
+mod speed;
+pub use speed::{ConsoleTrapStats, console_trap_stats, set_console_speed};
 
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
@@ -775,6 +778,7 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     if let Some(kind) = BY_KIND.get(op.tally()) {
         kind.fetch_add(1, Relaxed);
     }
+    speed::counted(op);
     let count = EMULATED.fetch_add(1, Relaxed) + 1;
     if count == 1 {
         // When the first was done, for the rate in the report (2026-12-12);
@@ -905,6 +909,13 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
             }
         }
         Op::Extrq { dst, field } => {
+            // The speed plan's sc-streaming-23: off unless the app asked.
+            if let Field::Immediate { len, index } = field
+                && speed::extrq_thunk()
+            {
+                // SAFETY: the instruction the processor ran, ending at `next`.
+                unsafe { insertq_thunk::patch_extrq(ctx.Rip, next, dst, len, index) };
+            }
             // SAFETY: an exception's context carries the XMM registers.
             let xmm = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
             let (len, index) = match field {

@@ -416,6 +416,12 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
     Ok(data)
 }
 
+/// Whether the title's CPU reads texture `resource` (a buffer is kept for it; risk-2,
+/// `crate::amd_speed::readback`).
+pub(crate) fn kept_for(resource: usize) -> bool {
+    kept().by_resource.contains_key(&resource)
+}
+
 /// The title released `resource`: its buffer goes ([`release`]).
 pub(crate) fn forget(resource: usize) {
     if !kept().by_resource.contains_key(&resource) {

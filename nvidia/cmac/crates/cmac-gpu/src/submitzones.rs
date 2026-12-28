@@ -487,6 +487,8 @@ pub(crate) mod places {
         let before = FRAME_AT.swap(at, Relaxed);
         let us: [u64; COUNT] = US.each_ref().map(|c| c.swap(0, Relaxed));
         let submissions = SUBMISSIONS.swap(0, Relaxed);
+        // sc-barriers-08: the sweep's sub-steps this frame (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+        let sweep_split = crate::amd_speed::pieces_host::sweep_split::take();
         if summing() && before != 0 && !crate::pipeline::startup_active() {
             let said = summed(&mut SUM.lock().unwrap_or_else(|e| e.into_inner()), &us, submissions, at / 1000);
             if let Some((frames, sent, places)) = said {
@@ -518,6 +520,7 @@ pub(crate) mod places {
                 submissions,
             );
         }
+        crate::amd_speed::pieces_host::sweep_split::note(interval, us[Place::Sweep as usize], &sweep_split);
         let ms_now = at / 1000;
         let said = SAID_AT.load(Relaxed);
         if (said != 0 && ms_now.saturating_sub(said) < 1000) || SAID_AT.compare_exchange(said, ms_now, Relaxed, Relaxed).is_err() {
@@ -540,6 +543,7 @@ pub(crate) mod places {
             name(s.other.0),
             ms(s.other.1),
         );
+        crate::amd_speed::pieces_host::sweep_split::say(interval, us[Place::Sweep as usize], &sweep_split);
     }
 
     #[cfg(test)]

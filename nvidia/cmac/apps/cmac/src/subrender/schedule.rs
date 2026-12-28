@@ -3509,6 +3509,11 @@ struct BlockOrderState {
     lock: Mutex<()>,
     wake: Condvar,
     waiters: AtomicU32,
+    /// sc-barriers-05 (AMD, `CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS`): the blocks a
+    /// later part still waits for; all of them unless the switch is on an AMD
+    /// card. A wait for a block outside it is skipped and counted here.
+    mask: AtomicU64,
+    skipped: [AtomicU32; 64],
 }
 
 impl BlockOrderState {
@@ -3527,6 +3532,8 @@ impl BlockOrderState {
             lock: Mutex::new(()),
             wake: Condvar::new(),
             waiters: AtomicU32::new(0),
+            mask: AtomicU64::new(cmac_gpu::amd_speed::registry::BLOCK_ORDER_ALL),
+            skipped: [const { AtomicU32::new(0) }; 64],
         }
     }
 
@@ -3616,6 +3623,11 @@ impl BlockOrderState {
         if block >= 64 || earlier & (1u64 << block) == 0 || ready() {
             return 0;
         }
+        // sc-barriers-05: all blocks unless the AMD switch names some.
+        if self.mask.load(Ordering::Relaxed) & (1u64 << block) == 0 {
+            self.skipped[block].fetch_add(1, Ordering::Relaxed);
+            return 0;
+        }
         let start = std::time::Instant::now();
         let deadline = start + cap;
         let mut g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -3678,7 +3690,20 @@ impl BlockOrderState {
         let take = |c: &AtomicU64| c.swap(0, Ordering::Relaxed);
         let (gave_up, waited_us, longest_us) = (take(&self.gave_up), take(&self.waited_us), take(&self.longest_us));
         let sets = take(&self.sets);
-        if sets == 0 && events == 0 && waited == 0 {
+        // sc-barriers-05: nothing is ever skipped with every block waiting.
+        let mut skipped_text = String::new();
+        let mut skipped = 0u64;
+        for (block, count) in self.skipped.iter().enumerate() {
+            let n = count.swap(0, Ordering::Relaxed);
+            if n != 0 {
+                skipped += u64::from(n);
+                if !skipped_text.is_empty() {
+                    skipped_text.push_str(", ");
+                }
+                skipped_text.push_str(&format!("{block:#04x} {n}"));
+            }
+        }
+        if sets == 0 && events == 0 && waited == 0 && skipped == 0 {
             return None;
         }
         let ever = self.late_ever.fetch_add(events, Ordering::Relaxed) + events;
@@ -3694,6 +3719,18 @@ impl BlockOrderState {
                 waited_us as f64 / 1000.0,
                 longest_us as f64 / 1000.0,
                 BLOCK_ORDER_CAP.as_millis(),
+            ));
+        }
+        let mask = self.mask.load(Ordering::Relaxed);
+        if mask != cmac_gpu::amd_speed::registry::BLOCK_ORDER_ALL {
+            line.push_str("; ");
+            line.push_str(&cmac_gpu::amd_speed::registry::block_order_minute(
+                mask,
+                waited_us,
+                skipped,
+                &skipped_text,
+                events,
+                &late,
             ));
         }
         Some(line)
@@ -4623,6 +4660,11 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
                         BlockOrder::Count => 1,
                         BlockOrder::Wait => 2,
                     };
+                    // sc-barriers-05: read only when parts wait; every block
+                    // unless `CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS` is on an AMD card.
+                    if armed == 2 {
+                        BLOCK_ORDER.mask.store(cmac_gpu::amd_speed::registry::block_order_mask(), Ordering::Relaxed);
+                    }
                     BLOCK_ORDER_ARMED.store(armed, Ordering::Release);
                     tracing::info!(
                         "lighting split: a shared block that a later part sets before an earlier part of the frame binds it {} \
@@ -6621,6 +6663,49 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no part waited for its block");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn block_order_mask_is_every_block_off_and_skips_only_the_unlisted_blocks_on() {
+        use cmac_gpu::amd_speed::registry::{BLOCK_ORDER_ALL, BLOCK_ORDER_DEFAULT_MASK};
+        // Off (the default, and every non-AMD card): every block, and the
+        // minute line is today's, with nothing skipped.
+        let off = BlockOrderState::new();
+        assert_eq!(off.mask.load(Ordering::Relaxed), BLOCK_ORDER_ALL);
+        off.bound(0x34, 1, 1, true);
+        off.next_set();
+        let written = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let part = scope.spawn(|| off.in_order(0x34, 2, NO_CAP_IN_A_TEST, || written.load(Ordering::SeqCst)));
+            wait_until_a_part_waits_for_a_block(&off);
+            written.store(true, Ordering::SeqCst);
+            off.wake();
+            assert!(finished(part) > 0, "off: 0x34 still waits");
+        });
+        assert_eq!(off.skipped.each_ref().map(|n| n.load(Ordering::Relaxed)).iter().sum::<u32>(), 0);
+        off.set(0x34, 1, 2, false);
+        let line = off.minute(BlockOrder::Wait).unwrap();
+        assert!(!line.contains("amd.block_order_mask"), "{line}");
+        // On (AMD, default list): 0x34 is skipped at once and counted; 0x2b waits.
+        let on = BlockOrderState::new();
+        on.mask.store(BLOCK_ORDER_DEFAULT_MASK, Ordering::Relaxed);
+        on.bound(0x34, 1, 1, true);
+        on.bound(0x2B, 1, 1, true);
+        on.next_set();
+        assert_eq!(on.in_order(0x34, 2, NO_CAP_IN_A_TEST, || false), 0);
+        assert_eq!(on.in_order(0x34, 3, NO_CAP_IN_A_TEST, || false), 0);
+        assert_eq!(on.skipped[0x34].load(Ordering::Relaxed), 2);
+        assert_eq!(on.waits[0x34].load(Ordering::Relaxed), 0);
+        assert!(on.in_order(0x2B, 2, std::time::Duration::from_millis(1), || false) > 0);
+        assert_eq!(on.waits[0x2B].load(Ordering::Relaxed), 1);
+        // Out-of-order sets are still counted for a skipped block.
+        on.set(0x34, 2, 2, false);
+        on.bound(0x34, 1, 2, false);
+        assert_eq!(late(&on, 2, 0x34), 1);
+        let line = on.minute(BlockOrder::Wait).unwrap();
+        assert!(line.contains("; amd.block_order_mask (0x01, 0x2b, 0x2f): block order: waited "), "{line}");
+        assert!(line.ends_with(" ms, skipped by mask 2 (0x34 2), out-of-order sets per block: 0x34 (B 1)"), "{line}");
+        assert_eq!(on.skipped[0x34].load(Ordering::Relaxed), 0, "the minute starts the count again");
     }
 
     #[test]

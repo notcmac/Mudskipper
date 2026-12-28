@@ -47,6 +47,61 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Which cache folder [`Config::load`] took, by kind (2026-12-27, the cold-cache flights: the
+/// start line and the black box's `cache.from` say it; the path itself is never a meta). The
+/// launcher always sets `CMAC_CACHE_DIR`, so the kind is worked out from the folder, not from
+/// whether the variable is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheFrom {
+    /// The launcher's own, `<user base>\mudskipper\cmac\cache` (or under the old user folder
+    /// name, `revictory`): what the launcher hands every run unless a folder is typed.
+    LauncherDefault,
+    /// `CMAC_CACHE_DIR` not set (or empty once its spaces and quotes are gone): the engine's
+    /// default folder.
+    EngineDefault,
+    /// Any other folder: typed in the launcher's Extra, or set by hand.
+    Elsewhere,
+}
+
+impl CacheFrom {
+    /// The word for the start line and the black box.
+    pub fn word(self) -> &'static str {
+        match self {
+            CacheFrom::LauncherDefault => "launcher-default",
+            CacheFrom::EngineDefault => "engine-default",
+            CacheFrom::Elsewhere => "elsewhere",
+        }
+    }
+}
+
+/// The launcher's user folder names under its user base (`mudskipper_core::config`'s
+/// `USER_DIR` and `OLD_USER_DIR`).
+const LAUNCHER_USER_DIRS: [&str; 2] = ["mudskipper", "revictory"];
+
+/// The kind of the cache folder `dir` that [`Config::load`] took, for the value `env` of
+/// `CMAC_CACHE_DIR` (read as [`env_path_value`] reads it) and the launcher's user base `base`
+/// ([`launcher_base`]). Folders are compared without case, as Windows does. Pure.
+pub fn cache_from(env: Option<&OsStr>, dir: &Path, base: Option<&Path>) -> CacheFrom {
+    if env.and_then(env_path_value).is_none() {
+        return CacheFrom::EngineDefault;
+    }
+    let folded = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let dir = folded(dir);
+    let launcher = base.is_some_and(|base| {
+        LAUNCHER_USER_DIRS.iter().any(|name| folded(&base.join(name).join("cmac").join("cache")) == dir)
+    });
+    if launcher { CacheFrom::LauncherDefault } else { CacheFrom::Elsewhere }
+}
+
+/// The launcher's user base, found as the launcher finds it (`mudskipper_core::config`'s
+/// `user_base`): `LOCALAPPDATA`, else `XDG_CACHE_HOME`, else `.cache` in `HOME`.
+pub fn launcher_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+}
+
 /// What asked for a pipelines folder other than `<cache>/pipelines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelinesFrom {
@@ -133,6 +188,27 @@ mod tests {
 
     fn env(v: &str) -> Option<&OsStr> {
         Some(OsStr::new(v))
+    }
+
+    #[test]
+    fn the_cache_folder_says_which_kind_it_is() {
+        let base = Path::new(r"C:\base\Local");
+        let own = base.join("mudskipper").join("cmac").join("cache");
+        let own_s = own.to_string_lossy().into_owned();
+        let engine = Path::new(r"C:\base\Local\cmac\cache");
+        assert_eq!(cache_from(None, engine, Some(base)), CacheFrom::EngineDefault);
+        assert_eq!(cache_from(env(""), engine, Some(base)), CacheFrom::EngineDefault);
+        assert_eq!(cache_from(env("  \"\"  "), engine, Some(base)), CacheFrom::EngineDefault, "only spaces and quotes");
+        assert_eq!(cache_from(env(&own_s), &own, Some(base)), CacheFrom::LauncherDefault);
+        let upper = PathBuf::from(own_s.to_uppercase());
+        assert_eq!(cache_from(env(&own_s), &upper, Some(base)), CacheFrom::LauncherDefault, "no case, as Windows");
+        let old = base.join("revictory").join("cmac").join("cache");
+        assert_eq!(cache_from(env("x"), &old, Some(base)), CacheFrom::LauncherDefault, "the old user folder");
+        assert_eq!(cache_from(env(r"D:\cold"), Path::new(r"D:\cold"), Some(base)), CacheFrom::Elsewhere);
+        assert_eq!(cache_from(env(&own_s), &own, None), CacheFrom::Elsewhere, "no base known");
+        assert_eq!(CacheFrom::LauncherDefault.word(), "launcher-default");
+        assert_eq!(CacheFrom::EngineDefault.word(), "engine-default");
+        assert_eq!(CacheFrom::Elsewhere.word(), "elsewhere");
     }
 
     #[test]

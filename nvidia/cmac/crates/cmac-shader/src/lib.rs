@@ -300,6 +300,85 @@ pub fn amd_sources() -> &'static [&'static str] {
     &[include_str!("emit/wave32_retry.rs")]
 }
 
+// cmac-key:new-work-begin keys
+/// 2026-12-26 (the AMD speed plan's registry step 0). The translator lanes' files (`emit::amd_speed`):
+/// in no key, as they change no translation yet; a lane whose code does moves its file to the list
+/// that keys it (`amd_sources`, or a later switch's) with that code.
+pub fn amd_speed_sources() -> &'static [&'static str] {
+    &[
+        include_str!("emit/amd_speed/mod.rs"),
+        include_str!("emit/amd_speed/translator_pipeline.rs"),
+        include_str!("emit/amd_speed/translator_tune.rs"),
+        include_str!("emit/amd_speed/tt_wave_count.rs"),
+        include_str!("emit/amd_speed/tt_half_fma.rs"),
+        include_str!("emit/amd_speed/tt_half_fma_lower.rs"),
+        // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
+        // programs it arms with this file's code itself.)
+        include_str!("emit/amd_speed/overhaul.rs"),
+        // (2026-12-27, the next plan's wave N2: the overhaul's transforms, in the overhaul's code
+        // (`overhaul::FILES`), so they key the armed programs alone.)
+        include_str!("emit/amd_speed/overhaul_xlate.rs"),
+        // (2026-12-27, the next plan's pipe-3: the single-exit cap form, in the overhaul's code.)
+        include_str!("emit/amd_speed/overhaul_caps.rs"),
+        // (2026-12-27, the next plan's lows-8: the default move's pin, no translation; kept out
+        // of the overhaul's code so it moves no armed program's key.)
+        include_str!("emit/amd_speed/overhaul_pin.rs"),
+        // (2026-12-27, the next plan's nvref-5 and uniform-3: the lowering diagnostics, offline
+        // only and in no key; their hooks lie in `diag` regions.)
+        include_str!("emit/amd_speed/lower_diag.rs"),
+        // (2026-12-27, the next plan's dk-2: views in the root signature, which keys the programs it
+        // takes with this file's code itself.)
+        include_str!("emit/amd_speed/root_views.rs"),
+    ]
+}
+
+/// 2026-12-27 (the next plan's nvref-5 and uniform-3). The tag of the new-work regions that hold
+/// the lowering diagnostics' hooks (`emit::amd_speed::lower_diag`): no part's and not the
+/// overhaul's, so no digest at all takes their lines. Their switches (`CMAC_DIAG_NO_*`) are read
+/// only by a diagnostics build's offline translate (`cmac translate --host`), never in play, so a
+/// translation they change is never kept under a key.
+pub const NEW_WORK_DIAG: &str = "diag";
+
+/// 2026-12-27 (the next plan's scale-2). The tag of the new-work regions that hold the translator
+/// overhaul's hooks (`emit::amd_speed::overhaul`): no part's, so no part digest and no stock,
+/// sibling or feature digest takes their lines; the overhaul keys the programs it arms itself.
+pub const NEW_WORK_OVERHAUL: &str = "overhaul";
+
+/// 2026-12-27 (review of the next plan's scale-2). The digest of the overhaul's code, which an
+/// armed program's key takes (`emit::amd_speed::overhaul::key_for`): every code line in a
+/// [`NEW_WORK_OVERHAUL`] region of every translator source list (the transforms' lowering hooks,
+/// which no other digest takes), and every code line of the overhaul's own files
+/// (`emit::amd_speed::overhaul::FILES`). An edit to a transform re-keys the armed programs alone.
+pub fn overhaul_code() -> &'static [u8; 32] {
+    static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let keyed = new_work_keyed().chain(amd_speed_sources().iter().copied()).chain(new_work_sources().iter().copied());
+        overhaul_digest(keyed, emit::amd_speed::overhaul::FILES.iter().copied())
+    })
+}
+
+/// [`overhaul_code`] with `keyed` as the sources whose overhaul regions it takes and `own` as the
+/// overhaul's own files (pure).
+pub fn overhaul_digest<'a>(keyed: impl Iterator<Item = &'a str>, own: impl Iterator<Item = &'a str>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac overhaul 1");
+    for source in keyed {
+        let code: String = marked_lines(source)
+            .filter(|l| l.new_work == Some(Some(NEW_WORK_OVERHAUL)) && is_code(l.text))
+            .flat_map(|l| [l.text.trim_end(), "\n"])
+            .collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    for source in own {
+        let code: String = source.lines().filter(|l| is_code(l)).flat_map(|l| [l.trim_end(), "\n"]).collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+// cmac-key:new-work-end
+
 // cmac-key:sibling-end
 /// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
 /// later switch as set, and the later sources' code. `None` with all of them off: the keys are
@@ -339,6 +418,15 @@ pub fn later_key_for(on: bool, value: impl Fn(&str) -> Option<Vec<u8>>) -> Optio
 
 /// Every line of code of `source`, the added ones too, whatever is switched on.
 fn full_code_of(source: &str) -> String {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin keys
+    // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`). Without the sibling lines of a later
+    // source: what only an AMD host runs there is keyed in the rules digest of each program it
+    // takes (`emit::lower::promote::amd_feed`), so the later key of every card stays as it was.
+    // No later source had a sibling line before, so no later key moves for this line.
+    let source = &stock_of(source);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let mut code = String::with_capacity(source.len());
     for line in source.lines() {
         let line = line.trim_end();
@@ -669,10 +757,29 @@ pub enum NewWorkPart {
     /// 2026-12-23. The wave-vote fold, `CMAC_VOTE_FOLD` (`emit/new_work/vote_fold.rs`): an AMD
     /// host's own switch, read by the translator, keyed by `emit::vote_fold_key` while armed.
     VoteFold,
+    /// 2026-12-25. One site per mesh output, `CMAC_AMD_MESH_ONE_SITE` (`emit/new_work/mesh_one_site.rs`):
+    /// an AMD host's own switch, keyed in the rules digest of each program it takes.
+    MeshOneSite,
+    /// 2026-12-25. The signed-zero fix-ups dropped, `CMAC_AMD_ZERO_SIGN`
+    /// (`emit/bitcode/opt/zero_sign.rs`, the cut plan's X3): an AMD host's own switch, read by
+    /// the translator, keyed in the rules digest of each program it takes.
+    ZeroSign,
+    /// 2026-12-25. Native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`
+    /// (`emit/new_work/half_alu.rs`): an AMD host's own switch, read by the translator, keyed in
+    /// the rules digest of each program it takes (`emit::half_alu::feed`).
+    HalfAlu,
 }
 
 impl NewWorkPart {
-    pub const ALL: [NewWorkPart; 4] = [NewWorkPart::LdsTrim, NewWorkPart::ConstLearn, NewWorkPart::Tune, NewWorkPart::VoteFold];
+    pub const ALL: [NewWorkPart; 7] = [
+        NewWorkPart::LdsTrim,
+        NewWorkPart::ConstLearn,
+        NewWorkPart::Tune,
+        NewWorkPart::VoteFold,
+        NewWorkPart::MeshOneSite,
+        NewWorkPart::ZeroSign,
+        NewWorkPart::HalfAlu,
+    ];
 
     /// Its bit in `emit::set_new_work`'s word.
     pub const fn bit(self) -> u8 {
@@ -683,6 +790,14 @@ impl NewWorkPart {
             // (no part of `cmac-gpu`'s `new_work` and never in `emit::set_new_work`'s word: the
             // fold has its own switch; a bit past `cmac-gpu`'s parts, so none is taken for it)
             NewWorkPart::VoteFold => 1 << 5,
+            // (likewise its own switch, never in that word)
+            NewWorkPart::MeshOneSite => 1 << 6,
+            // (likewise its own switch, never in that word: the next bit past the mesh one-site's)
+            NewWorkPart::ZeroSign => 1 << 7,
+            // (likewise its own switch, never in that word: the word is a u8 and bits 5-7 are taken,
+            // so the one bit left that no part here has; `cmac-gpu`'s library prefetch sub-part has
+            // it in the layer's word, which this part never enters)
+            NewWorkPart::HalfAlu => 1 << 4,
         }
     }
 
@@ -693,6 +808,9 @@ impl NewWorkPart {
             NewWorkPart::ConstLearn => "const-learn",
             NewWorkPart::Tune => "tune",
             NewWorkPart::VoteFold => "vote-fold",
+            NewWorkPart::MeshOneSite => "mesh-one-site",
+            NewWorkPart::ZeroSign => "zero-sign",
+            NewWorkPart::HalfAlu => "half-alu",
         }
     }
 }
@@ -712,9 +830,27 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/lab.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/sel.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/search_cost.rs")),
+    // (2026-12-25: the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/guard_sel.rs")),
+    // (2026-12-25: the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/gather_hoist.rs")),
+    // (2026-12-25: the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/one_exit.rs")),
+    // (2026-12-25: the cut plan's P11-K6, `CMAC_AMD_SCALAR_READS`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/scalar_reads.rs")),
+    // (2026-12-25: the cut plan's X15, `CMAC_AMD_DEAD_LDS`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/dead_lds.rs")),
     (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`.)
     (NewWorkPart::VoteFold, include_str!("emit/new_work/vote_fold.rs")),
+    // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`.)
+    (NewWorkPart::MeshOneSite, include_str!("emit/new_work/mesh_one_site.rs")),
+    // (2026-12-25: the signed-zero fix-ups, `CMAC_AMD_ZERO_SIGN`.)
+    (NewWorkPart::ZeroSign, include_str!("emit/bitcode/opt/zero_sign.rs")),
+    // (2026-12-25: native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`.)
+    (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_alu.rs")),
+    // (2026-12-25: the value form of a narrowing only widened again, `CMAC_AMD_HALF_VALUE`.)
+    (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_value.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
@@ -734,7 +870,7 @@ fn new_work_keyed() -> impl Iterator<Item = &'static str> {
 /// with its [`NewWorkPart::tag`], and every line of its own files, without whole-line comments
 /// and blank lines.
 pub fn new_work_code(part: NewWorkPart) -> &'static [u8; 32] {
-    static CODES: [std::sync::OnceLock<[u8; 32]>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static CODES: [std::sync::OnceLock<[u8; 32]>; 7] = [const { std::sync::OnceLock::new() }; 7];
     CODES[part as usize].get_or_init(|| {
         let own = NEW_WORK_FILES.iter().filter(|f| f.0 == part).map(|f| f.1);
         new_work_digest(part, new_work_keyed(), own)
@@ -801,6 +937,38 @@ mod new_work_tests {
         assert_ne!(sibling_digest([before.as_str()].into_iter()), sibling_digest([sibling.as_str()].into_iter()));
     }
 
+    /// 2026-12-27 (the next plan's nvref-5 / uniform-3): a `diag` region's lines are in no digest:
+    /// not the stock code, the sibling code, a feature's, a part's, nor the overhaul's.
+    #[test]
+    fn diag_lines_are_in_no_digest() {
+        let before = format!("fn f() -> u32 {{\n    1\n}}\n{BEGIN}fn hook() {{ local_body::go(); wide::go(); full_res::go(); }}\n{END}");
+        let after = with_new_work(&before, NEW_WORK_DIAG, "if diag_off(Feature::LoopCaps) { local_body::go(); }");
+        assert_ne!(before, after);
+        assert_eq!(code_of(&before), code_of(&after));
+        assert_eq!(stock_of(&before), stock_of(&after));
+        assert_eq!(sibling_digest([before.as_str()].into_iter()), sibling_digest([after.as_str()].into_iter()));
+        for feature in Feature::ALL {
+            let own = feature.files();
+            assert_eq!(
+                feature_digest(feature, [before.as_str()].into_iter(), own.into_iter()),
+                feature_digest(feature, [after.as_str()].into_iter(), own.into_iter()),
+                "{feature:?}"
+            );
+        }
+        for part in NewWorkPart::ALL {
+            assert_ne!(part.tag(), NEW_WORK_DIAG, "{part:?}");
+            let digest = |s: &str| new_work_digest(part, [s].into_iter(), std::iter::empty());
+            assert_eq!(digest(&before), digest(&after), "{part:?}");
+        }
+        assert_ne!(NEW_WORK_DIAG, NEW_WORK_OVERHAUL);
+        assert_ne!(NEW_WORK_DIAG, NEW_WORK_KEYS);
+        let none: [&str; 0] = [];
+        assert_eq!(
+            overhaul_digest([before.as_str()].into_iter(), none.into_iter()),
+            overhaul_digest([after.as_str()].into_iter(), none.into_iter())
+        );
+    }
+
     #[test]
     fn a_part_takes_the_untagged_lines_and_its_own_tagged_ones() {
         let base = format!("fn f() {{}}\n{BEGIN}fn g() {{}}\n{END}");
@@ -838,14 +1006,54 @@ mod new_work_tests {
 
     #[test]
     fn the_part_bits_are_the_layers_and_the_begin_line_takes_a_tag() {
-        // (the wave-vote fold's bit, 32, is no layer part's: it has its own switch)
-        assert_eq!(NewWorkPart::ALL.map(NewWorkPart::bit), [1, 4, 8, 32]);
+        // (the wave-vote fold's bit, 32, the mesh one-site bit, 64, the zero-sign bit, 128, and the
+        // half-alu bit, 16, are no layer part's: each has its own switch)
+        assert_eq!(NewWorkPart::ALL.map(NewWorkPart::bit), [1, 4, 8, 32, 64, 128, 16]);
         assert_eq!(NewWorkPart::ALL.iter().fold(0, |a, p| a | p.bit()) & 0b10, 0, "bit 1 is the library's");
         assert_eq!(new_work_begin("// cmac-key:new-work-begin"), Some(None));
         assert_eq!(new_work_begin("// cmac-key:new-work-begin tune"), Some(Some("tune")));
         assert_eq!(new_work_begin("// cmac-key:new-work-beginx"), None);
         assert_eq!(new_work_begin("// cmac-key:sibling-begin"), None);
         assert_eq!(new_work_sources().len(), NEW_WORK_FILES.len());
+    }
+
+    /// Review of scale-2 (2026-12-27): a line in an overhaul region moves the overhaul's digest
+    /// alone: not the stock code, the text without siblings, the sibling code, any part's digest
+    /// or any feature's; an edit inside the region moves it again. The overhaul's own files too.
+    #[test]
+    fn an_overhaul_region_moves_the_overhaul_digest_alone() {
+        let base = format!("fn f() -> u32 {{\n    1\n}}\n{BEGIN}fn hook() {{ local_body::go(); wide::go(); full_res::go(); }}\n{END}");
+        let one = with_new_work(&base, NEW_WORK_OVERHAUL, "let pressure = transform::run(1);");
+        let two = with_new_work(&base, NEW_WORK_OVERHAUL, "let pressure = transform::run(2);");
+        let oh = |s: &str| overhaul_digest([s].into_iter(), std::iter::empty());
+        assert_ne!(oh(&base), oh(&one), "a hook added");
+        assert_ne!(oh(&one), oh(&two), "a hook edited");
+        assert_ne!(
+            overhaul_digest([one.as_str()].into_iter(), ["fn a() {}\n"].into_iter()),
+            overhaul_digest([one.as_str()].into_iter(), ["fn b() {}\n"].into_iter()),
+            "its own file"
+        );
+        for s in [&one, &two] {
+            assert_eq!(code_of(&base), code_of(s));
+            assert_eq!(stock_of(&base), stock_of(s));
+            assert_eq!(sibling_digest([base.as_str()].into_iter()), sibling_digest([s.as_str()].into_iter()));
+            for part in NewWorkPart::ALL {
+                assert_ne!(part.tag(), NEW_WORK_OVERHAUL);
+                let d = |x: &str| new_work_digest(part, [x].into_iter(), std::iter::empty());
+                assert_eq!(d(&base), d(s), "{part:?}");
+            }
+            for feature in Feature::ALL {
+                let own = feature.files();
+                assert_eq!(
+                    feature_digest(feature, [base.as_str()].into_iter(), own.into_iter()),
+                    feature_digest(feature, [s.as_str()].into_iter(), own.into_iter()),
+                    "{feature:?}"
+                );
+            }
+        }
+        // A part's own tagged line is not the overhaul's.
+        let tune = with_new_work(&base, NewWorkPart::Tune.tag(), "let tune = 1;");
+        assert_eq!(oh(&base), oh(&tune));
     }
 
     /// Review waves 0-2 [keys]: the keys' own lines (tag [`NEW_WORK_KEYS`]) are no part's, and

@@ -94,6 +94,8 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 use crate::host::HostList;
+// p10-s3 (AMD speed plan): the sampled barrier class of the card's times, diagnostics build only.
+use crate::amd_speed::barrier_tally::class as barrier_class;
 
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
@@ -241,6 +243,12 @@ impl Texture {
     pub(crate) fn resource(&self) -> *mut core::ffi::c_void {
         self.resource
     }
+}
+
+/// For tests: a texture barrier on no live texture.
+#[cfg(test)]
+pub(crate) fn test_texture(sync: [u32; 2], access: [u32; 2], layout: [u32; 2], sub: [u32; 6]) -> Texture {
+    Texture { sync, access, layout, resource: std::ptr::dangling_mut::<u8>().cast(), sub, flags: 0 }
 }
 
 /// Every subresource of a texture, as a barrier's range.
@@ -574,6 +582,7 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
     use windows::core::Interface;
     let resource = texture.texture.as_raw();
     let (common, write) = (LAYOUT_COMMON, LAYOUT_DEPTH_STENCIL_WRITE);
+    crate::amd_speed::barrier_tally::depth_written_pair();
     [
         Texture {
             sync: [SYNC_ALL, SYNC_DEPTH_STENCIL],
@@ -587,6 +596,38 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
             sync: [SYNC_DEPTH_STENCIL, SYNC_ALL],
             access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON],
             layout: [write, common],
+            resource,
+            sub: WHOLE,
+            flags: 0,
+        },
+    ]
+}
+
+/// p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD only): the barriers that take the whole of a depth
+/// texture from host side `before` (layout, access, sync: where the title's barriers left it) to
+/// the common layout for a copy into it and back, around a copy out of its twin recorded late
+/// (`crate::host::HostList::twin_out_late`). As [`depth_written`], with a copy in place of the
+/// pass; a side that waits for nothing (sync NONE) waits for all here.
+pub(crate) fn depth_copy_pair(texture: &crate::resource::HostTexture, before: (u32, u32, u32)) -> [Texture; 2] {
+    use windows::core::Interface;
+    copy_pair_of(texture.texture.as_raw(), before)
+}
+
+fn copy_pair_of(resource: *mut core::ffi::c_void, (layout, access, sync): (u32, u32, u32)) -> [Texture; 2] {
+    let sync = if sync == SYNC_NONE { SYNC_ALL } else { sync };
+    [
+        Texture {
+            sync: [sync, SYNC_COPY],
+            access: [access, ACCESS_COPY_DEST],
+            layout: [layout, LAYOUT_COMMON],
+            resource,
+            sub: WHOLE,
+            flags: 0,
+        },
+        Texture {
+            sync: [SYNC_COPY, sync],
+            access: [ACCESS_COPY_DEST, access],
+            layout: [LAYOUT_COMMON, layout],
             resource,
             sub: WHOLE,
             flags: 0,
@@ -680,11 +721,41 @@ pub(crate) fn barrier_merge_enabled() -> bool {
 /// their other half it cannot stand for. The way of `CMAC_BARRIER_MERGE=0`, which let the
 /// halves go too ([`merge_globals`] always kept them).
 fn full_beside_splits(kept: &mut Vec<Global>) -> bool {
+    unmarked(kept, full_beside_splits_marked)
+}
+
+/// `f` over `kept` with every entry unmarked (no twin global narrowed: `crate::barriers::held`'s
+/// joins, and tests), on this thread's scratch marks, so the call allocates nothing.
+fn unmarked<R>(kept: &mut Vec<Global>, f: fn(&mut Vec<Global>, &mut Vec<bool>) -> R) -> R {
+    thread_local! {
+        static MARKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    MARKS.with_borrow_mut(|marks| {
+        marks.clear();
+        marks.resize(kept.len(), false);
+        f(kept, marks)
+    })
+}
+
+/// [`full_beside_splits`] with each entry's twin mark (`twin`, as long as `kept`) kept beside it;
+/// [`FULL`]'s is false.
+fn full_beside_splits_marked(kept: &mut Vec<Global>, twin: &mut Vec<bool>) -> bool {
+    debug_assert_eq!(kept.len(), twin.len());
     if !kept.contains(&FULL) {
         return false;
     }
-    kept.retain(|&g| has_split(g));
+    let mut w = 0;
+    for r in 0..kept.len() {
+        if has_split(kept[r]) {
+            kept[w] = kept[r];
+            twin[w] = twin[r];
+            w += 1;
+        }
+    }
+    kept.truncate(w);
+    twin.truncate(w);
     kept.insert(0, FULL);
+    twin.insert(0, false);
     true
 }
 
@@ -695,26 +766,32 @@ fn full_beside_splits(kept: &mut Vec<Global>) -> bool {
 /// another of the call ([`sync_covers`], [`access_covers`]) goes (of exact duplicates the
 /// first stays). Split halves take part in neither step.
 fn merge_globals(kept: &mut Vec<Global>) {
+    unmarked(kept, merge_globals_marked)
+}
+
+/// [`merge_globals`] with each entry's twin mark (`twin`, as long as `kept`: a global narrowed to a
+/// depth texture's colour twin's accesses, `crate::amd_speed::barrier_tally::twin_narrow`) kept
+/// beside it. Two entries merge only when their marks agree, so a narrowed twin global never takes
+/// an access union with a global of another origin (np-narrow candidate C, 2026-12-27); with no
+/// entry marked (the switch off, any card but AMD's) it is the merge of before.
+fn merge_globals_marked(kept: &mut Vec<Global>, twin: &mut Vec<bool>) {
+    debug_assert_eq!(kept.len(), twin.len());
     if kept.len() <= 1 {
         return;
     }
-    if kept.contains(&FULL) {
-        let splits: Vec<Global> = kept.iter().copied().filter(|&g| has_split(g)).collect();
-        kept.clear();
-        kept.push(FULL);
-        kept.extend(splits);
+    if full_beside_splits_marked(kept, twin) {
         return;
     }
     // 1. Same sync masks: one entry with both accesses.
-    let mut merged: Vec<Global> = Vec::with_capacity(kept.len());
-    for &g in kept.iter() {
+    let mut merged: Vec<(Global, bool)> = Vec::with_capacity(kept.len());
+    for (&g, &t) in kept.iter().zip(twin.iter()) {
         if has_split(g) {
-            merged.push(g);
+            merged.push((g, t));
             continue;
         }
         let mut combined = false;
-        for prev in &mut merged {
-            if has_split(*prev) || prev.sync != g.sync {
+        for (prev, prev_twin) in &mut merged {
+            if has_split(*prev) || prev.sync != g.sync || *prev_twin != t {
                 continue;
             }
             if let (Some(before), Some(after)) =
@@ -729,7 +806,7 @@ fn merge_globals(kept: &mut Vec<Global>) {
             }
         }
         if !combined {
-            merged.push(g);
+            merged.push((g, t));
         }
     }
     // 2. Entries another covers on both sides go. Only entries still kept cover.
@@ -742,13 +819,55 @@ fn merge_globals(kept: &mut Vec<Global>) {
             && access_covers(a.access[1], b.access[1])
     };
     kept.clear();
-    for g in merged {
+    twin.clear();
+    for (g, t) in merged {
         if kept.iter().any(|&k| covers(k, g)) {
             continue;
         }
-        kept.retain(|&k| !covers(g, k));
+        let mut w = 0;
+        for r in 0..kept.len() {
+            if !covers(g, kept[r]) {
+                kept[w] = kept[r];
+                twin[w] = twin[r];
+                w += 1;
+            }
+        }
+        kept.truncate(w);
+        twin.truncate(w);
         kept.push(g);
+        twin.push(t);
     }
+}
+
+/// The shader stages a SyncAfter may name for [`uav_after`]: vertex, pixel, compute, all shading
+/// and non-pixel shading (0x2000).
+const UAV_AFTER_SYNCS: u32 =
+    SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING | SYNC_COMPUTE_SHADING | SYNC_ALL_SHADING | 0x2000;
+
+/// Cut plan X9a (PO-K11), `CMAC_AMD_GLOBAL_UAV_AFTER` (`crate::barriercut`): a global barrier from
+/// UNORDERED_ACCESS exactly to SHADER_RESOURCE alone, whose SyncAfter names shader stages alone,
+/// with UNORDERED_ACCESS added after; `None` for any other.
+///
+/// Exact: an access added after only widens what the barrier makes visible (the writes it waits
+/// for are those of its scope before, unchanged), and a barrier writes no byte. The pair stays one
+/// a global barrier takes (both are accesses of the unordered-access layout, [`LAYOUTS`] 0). Split
+/// halves are not touched: their two halves must keep the same accesses.
+pub(crate) fn uav_after(g: Global) -> Option<Global> {
+    let shading_only = g.sync[1] != 0 && g.sync[1] & !UAV_AFTER_SYNCS == 0;
+    (!has_split(g) && g.access[0] == ACCESS_UNORDERED_ACCESS && g.access[1] == ACCESS_SHADER_RESOURCE && shading_only)
+        .then_some(Global { sync: g.sync, access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE] })
+}
+
+/// [`uav_after`] over a call's global barriers, in place: how many it widened.
+fn widen_uav_after(kept: &mut [Global]) -> u32 {
+    let mut n = 0;
+    for g in kept {
+        if let Some(wide) = uav_after(*g) {
+            *g = wide;
+            n += 1;
+        }
+    }
+    n
 }
 
 impl Global {
@@ -936,12 +1055,43 @@ pub(crate) struct Read {
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN` (AMD): host depth textures with a stencil twin that an
+    /// entry (not one into unordered access the twin is given the texture at) leaves where they
+    /// can be written, or discards; and host textures of the alias pool an entry takes out of
+    /// the undefined layout. Applied to the list's marks behind the copies out
+    /// (`crate::twinfast`).
+    twin_layouts: Vec<usize>,
+    pool_taken: Vec<usize>,
+    /// p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): while a slot is active
+    /// (`crate::amd_speed::twin_frame::out_skip::live`), the entries of textures with a twin:
+    /// their place in `textures` and their title layouts ([`Read::out_skip_entries`]). Empty
+    /// otherwise.
+    out_skip: Vec<(usize, [u32; 2])>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
     /// Texture entries given COPY on the host on a side ([`copy_widened`]), and of them those
     /// whose sync named graphics stages alone (`tally`, lane idle-barriers, 2026-12-23).
     copy_widened: [u32; 2],
+    /// sc-barriers-15 (AMD speed plan, `crate::amd_speed::barrier_tally`): whether this call is
+    /// counted (`CMAC_AMD_W0_COUNTERS` on an AMD card).
+    count: bool,
+    /// A twin mark for each of `kept` (as long as it; np-narrow, 2026-12-27, in place of a list of
+    /// places, which a merge or a drop could leave pointing at another entry). Up to
+    /// [`Read::host_access`]: taken from a texture entry with a twin (set only while counted or
+    /// narrowed); from it on: narrowed to the twin's accesses, which [`merge_globals_marked`] never
+    /// merges with an entry of another mark. All false with both switches off.
+    kept_twin: Vec<bool>,
+    /// sc-gpu-18, `CMAC_AMD_TWIN_GLOBAL_NARROW` (AMD only, off by default): the globals marked in
+    /// `kept_twin` that [`Read::host_access`] would give any access are narrowed to the twin's
+    /// own accesses instead (`crate::amd_speed::barrier_tally::twin_narrow`).
+    narrow: bool,
+    /// sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP` (AMD only, off by default): whether the switch is
+    /// on for this call, and the terminal entries that may keep the title's after side (places in
+    /// `textures`, the after access `side` gave), given it back in [`title_groups`]
+    /// (`crate::amd_speed::barrier_tally::terminal_keep`).
+    keep_terminal: bool,
+    terminal_keeps: Vec<(usize, u32)>,
     /// The places in `textures` of the entries whose texture is
     /// [`Taken::Cleared`]: each is recorded first as a barrier to
     /// RENDER_TARGET, its subresources cleared to zero, then taken on to the
@@ -977,8 +1127,16 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.copies.clear();
     read.says.clear();
     read.twins.clear();
+    read.twin_layouts.clear();
+    read.pool_taken.clear();
+    read.out_skip.clear();
     read.refused = 0;
     read.copy_widened = [0; 2];
+    read.count = crate::amd_speed::barrier_tally::on();
+    read.narrow = crate::amd_speed::barrier_tally::twin_narrow::on();
+    read.keep_terminal = crate::amd_speed::barrier_tally::terminal_keep::on();
+    read.terminal_keeps.clear();
+    read.kept_twin.clear();
     read.zeroed.clear();
     read.copied.clear();
     #[cfg(feature = "diagnostics")]
@@ -989,6 +1147,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     if groups.is_null() || count > MOST_GROUPS {
         #[cfg(feature = "diagnostics")]
         stats::add(stats::UNKNOWN_GROUPS, 1);
+        crate::amd_speed::barrier_tally::full(read.count);
         read.keep(FULL);
     } else {
         // SAFETY: the title passes `count` groups.
@@ -1005,6 +1164,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
             if group.records.is_null() || group.count == 0 || group.count > MOST_RECORDS {
                 #[cfg(feature = "diagnostics")]
                 stats::add(stats::UNKNOWN_GROUPS, 1);
+                crate::amd_speed::barrier_tally::full(read.count);
                 read.keep(FULL);
                 continue;
             }
@@ -1051,6 +1211,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
                 _ => {
                     #[cfg(feature = "diagnostics")]
                     stats::add(stats::UNKNOWN_GROUPS, 1);
+                    crate::amd_speed::barrier_tally::full(read.count);
                     read.keep(FULL);
                 }
             }
@@ -1099,12 +1260,45 @@ impl Read {
     /// keep their syncs, which order, and name any access before and
     /// after.
     fn host_access(&mut self) {
-        for g in &mut self.kept {
+        // (sc-barriers-15: of the rewritten globals, those taken from texture entries with a twin,
+        // counted only.)
+        // (sc-gpu-18, `CMAC_AMD_TWIN_GLOBAL_NARROW`, AMD only: such a global taken from a texture
+        // entry with a twin is narrowed to the twin's accesses in place of any access.)
+        let mut twin = 0u32;
+        let mut twin_common = 0u32;
+        let mut narrowed = 0u32;
+        // (np-narrow: of the twin globals left COMMON, those left so for a sync outside the pairs.)
+        let mut skipped = 0u32;
+        // (One mark an entry: `keep` pushes both; a test may give `kept` alone.)
+        self.kept_twin.resize(self.kept.len(), false);
+        for (g, mark) in self.kept.iter_mut().zip(self.kept_twin.iter_mut()) {
+            // From here the mark says "narrowed" (`kept_twin`).
+            let is_twin = std::mem::take(mark) && (self.count || self.narrow);
             if !g.global_takes() {
+                if self.narrow
+                    && is_twin
+                    && let Some((sync, access)) = crate::amd_speed::barrier_tally::twin_narrow::narrow(g.sync)
+                {
+                    g.sync = sync;
+                    g.access = access;
+                    *mark = true;
+                    narrowed += 1;
+                    continue;
+                }
+                if self.narrow && is_twin && crate::amd_speed::barrier_tally::twin_narrow::outside(g.sync) {
+                    skipped += 1;
+                    // (np-n1risk: the pattern that blocked it, before the access becomes COMMON.)
+                    crate::amd_speed::barrier_tally::twin_blocked::global(g.sync, g.access);
+                }
                 g.access = [ACCESS_COMMON, ACCESS_COMMON];
                 self.any_access += 1;
+                twin += u32::from(self.count && is_twin);
+                twin_common += u32::from(is_twin);
             }
         }
+        crate::amd_speed::barrier_tally::twin_narrow::note(self.narrow, twin_common, narrowed, skipped);
+        crate::amd_speed::barrier_tally::any_access(self.count, u64::from(twin), u64::from(self.any_access - twin));
+        crate::amd_speed::barrier_tally::terminal_keep::rewrites(self.keep_terminal, self.any_access);
         #[cfg(feature = "diagnostics")]
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
     }
@@ -1117,21 +1311,23 @@ impl Read {
     /// the host. Coalescing them after [`Self::widen`] and [`Self::host_access`]
     /// sends only the minimal incomparable set to `ID3D12GraphicsCommandList7::Barrier`.
     fn coalesce_globals(&mut self) {
+        self.kept_twin.resize(self.kept.len(), false);
         if self.kept.len() <= 1 {
             return;
         }
         // `CMAC_BARRIER_MERGE` (default on): same-sync entries merged and aggregate
         // scopes counted too. `0`: this subsumption alone, as before.
         if barrier_merge_enabled() {
-            merge_globals(&mut self.kept);
+            merge_globals_marked(&mut self.kept, &mut self.kept_twin);
             return;
         }
-        if full_beside_splits(&mut self.kept) {
+        if full_beside_splits_marked(&mut self.kept, &mut self.kept_twin) {
             return;
         }
+        // (The twin marks move with their entries: `kept_twin`.)
         let mut write = 0usize;
         for read in 0..self.kept.len() {
-            let g = self.kept[read];
+            let (g, t) = (self.kept[read], self.kept_twin[read]);
             if self.kept[..write].iter().any(|prev| prev.subsumes(g)) {
                 continue;
             }
@@ -1139,13 +1335,16 @@ impl Read {
             for i in 0..write {
                 if !g.subsumes(self.kept[i]) {
                     self.kept[keep] = self.kept[i];
+                    self.kept_twin[keep] = self.kept_twin[i];
                     keep += 1;
                 }
             }
             self.kept[keep] = g;
+            self.kept_twin[keep] = t;
             write = keep + 1;
         }
         self.kept.truncate(write);
+        self.kept_twin.truncate(write);
     }
 
     /// One texture entry of a group, as a barrier on the texture's host
@@ -1167,6 +1366,23 @@ impl Read {
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (sc-barriers-15, AMD speed plan, counted only: a terminal entry `after_side` widened, a
+        // depth entry `side` took to the common layout.)
+        crate::amd_speed::barrier_tally::texture_entry(
+            self.count,
+            terminal && after.0 != LAYOUT_UNDEFINED,
+            depth_unordered && r.layout.contains(&LAYOUT_UNORDERED_ACCESS),
+        );
+        // (sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`, AMD only: a terminal entry of a texture with
+        // no twin that the layer does not copy may keep the title's after side; given it back in
+        // `title_groups` where the call allows.)
+        if self.keep_terminal && terminal && after.0 != LAYOUT_UNDEFINED {
+            use crate::amd_speed::barrier_tally::terminal_keep;
+            if terminal_keep::entry(twin.is_some(), &copy) == terminal_keep::Entry::Keep {
+                let title = side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+                self.terminal_keeps.push((self.textures.len(), title.1));
+            }
+        }
         // (Lane idle-barriers: what the COPY bit added, counted in every build.)
         let widened = [(r.sync[0], before.2), (r.sync[1], after.2)].map(|(title, host)| copy_widened(title, host));
         if let Some(graphics) = widened.iter().flatten().copied().reduce(|a, b| a && b) {
@@ -1182,9 +1398,23 @@ impl Read {
         let again = self.copies.last().is_some_and(|last| std::sync::Arc::ptr_eq(last, &copy));
         let at = self.copies.len() - usize::from(again);
         if let Some(twin) = twin {
+            // (p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): kept for `out_skip_entries` while a slot is
+            // active; one load with none.)
+            if crate::amd_speed::twin_frame::out_skip::live() {
+                self.out_skip.push((self.textures.len(), r.layout));
+            }
             // The twin has its own transitions around the generated copy. A
             // global barrier cannot express a depth-to-colour layout change.
+            let at_global = self.kept.len();
+            // (np-n1risk, `CMAC_AMD_TWIN_GLOBAL_NARROW` (AMD) only: an entry whose sync is outside the
+            // allow list, counted by pattern with its layouts.)
+            if self.narrow && crate::amd_speed::barrier_tally::twin_narrow::outside(r.sync) {
+                crate::amd_speed::barrier_tally::twin_blocked::entry(r.sync, r.access, r.layout);
+            }
             self.take(Global { sync: r.sync, access: r.access });
+            if (self.count || self.narrow) && self.kept.len() > at_global {
+                self.kept_twin[at_global] = true;
+            }
             let [from, to] = r.layout;
             // A depth plane twin made at its first view (`crate::resource::Twin::plane_or_make`):
             // made here if a view of the plane is registered, whatever list makes its slot, so
@@ -1199,11 +1429,27 @@ impl Read {
             if to == LAYOUT_UNORDERED_ACCESS || from == LAYOUT_UNORDERED_ACCESS {
                 crate::twingate::look(&twin, r.resource);
             }
-            if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
+            // L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: an entry that leaves a stencil twin's texture
+            // where it can be written (the copy out's own included), or discards it, makes the
+            // list's mark of it dirty; not the entry into unordered access whose copy in asks it.
+            let into = to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED);
+            if !into
+                && twin.through.is_some()
+                && crate::twinfast::entry_dirties(from, to, r.flags)
+                && crate::twinfast::clean_on()
+            {
+                self.twin_layouts.push(copy.texture.as_raw() as usize);
+            }
+            if into {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((false, at, twin, r.sub));
             }
+        }
+        // (L-K6 (a): a member of the alias pool taken into use may take the pages of a pooled
+        // depth texture with a stencil twin.)
+        if r.layout[0] == LAYOUT_UNDEFINED && copy.pooled() && crate::twinfast::clean_on() {
+            self.pool_taken.push(copy.texture.as_raw() as usize);
         }
         let mut zeros = false;
         // (Only an entry out of the undefined layout takes a texture into use: the others cost no query of the
@@ -1273,6 +1519,32 @@ impl Read {
         }
     }
 
+    /// p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): each kept entry ([`Read::out_skip`]) told to its
+    /// depth texture's slot, with its host sides (`crate::amd_speed::twin_frame::out_skip::entry`):
+    /// the copies out owed, to record now, ahead of the call's copies out and barriers. An entry
+    /// whose own copy out is recorded late and that waits for nothing (sync NONE) is made to wait
+    /// for all work ahead of it ([`wait_for_the_memory`]), so its layout change follows that copy
+    /// on the same list (counted, `out_skip::widened`).
+    pub(crate) fn out_skip_entries(&mut self, list: &HostList) -> Vec<crate::amd_speed::twin_frame::out_skip::Late> {
+        let at = list as *const HostList as usize;
+        let mut late = Vec::new();
+        let kept: Vec<(usize, [u32; 2])> = std::mem::take(&mut self.out_skip);
+        for (i, layout) in kept {
+            let t = &self.textures[i];
+            let copy = &self.copies[self.says[i].0];
+            let (before, after) = ((t.layout[0], t.access[0], t.sync[0]), (t.layout[1], t.access[1], t.sync[1]));
+            let whole = t.sub == WHOLE;
+            if let Some(owed) = crate::amd_speed::twin_frame::out_skip::entry(at, copy, layout, before, after, whole) {
+                if self.textures[i].sync[0] == SYNC_NONE {
+                    wait_for_the_memory(&mut self.textures[i]);
+                    crate::amd_speed::twin_frame::out_skip::widened();
+                }
+                late.push(owed);
+            }
+        }
+        late
+    }
+
     /// In a host list that holds another title recording before this one (2026-12-22): an
     /// entry that waits for nothing, of a texture the list names already, waits for all work
     /// ahead of it. In a list of its own the recording would have begun another
@@ -1292,6 +1564,7 @@ impl Read {
     fn keep(&mut self, g: Global) {
         self.orders_indirect |= g.orders_indirect();
         self.kept.push(g);
+        self.kept_twin.push(false);
     }
 
     /// One entry of a group: kept, dropped, or made [`FULL`].
@@ -1299,6 +1572,7 @@ impl Read {
         if !g.known() {
             #[cfg(feature = "diagnostics")]
             stats::add(stats::UNKNOWN_VALUES, 1);
+            crate::amd_speed::barrier_tally::full(self.count);
             self.keep(FULL);
         } else if g.sync[0] == SYNC_NONE {
             self.dropped[0] += 1;
@@ -1424,6 +1698,9 @@ pub(crate) enum Wait {
     /// Before the byte dump's copies (`CMAC_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
+    /// 2026-12-25. Before a read-back copy of `CMAC_CUT_DIAG` (`crate::cutdiag::readback`): as
+    /// the dump's, anything before; the copy after.
+    CutDiag,
 }
 
 impl Wait {
@@ -1447,6 +1724,7 @@ impl Wait {
     /// - Before a distant window draw: the culling's compute writes before;
     ///   the argument fetch and the shaders' reads after.
     /// - Before the dump's copies: anything before; the copies after.
+    /// - Before a cut diag read-back: the same.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
     /// D3D12 refuses another (the list does not close; vkd3d-proton takes
@@ -1468,6 +1746,7 @@ impl Wait {
             },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::CutDiag => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
     }
 
@@ -1482,6 +1761,7 @@ impl Wait {
             Wait::BufferCopyAfter => "after a copy of buffers on the card",
             Wait::WindowMask => "before a distant window draw",
             Wait::Dump => "before the dump's copies of the draw above",
+            Wait::CutDiag => "before a cut diag read-back",
         }
     }
 
@@ -1493,7 +1773,7 @@ impl Wait {
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter | Wait::BufferCopyAfter => stats::SITE_COPY_AFTER,
             Wait::WindowMask => stats::SITE_WINDOW_MASK,
-            Wait::Dump => stats::SITE_DUMP,
+            Wait::Dump | Wait::CutDiag => stats::SITE_DUMP,
         }
     }
 }
@@ -1527,7 +1807,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
+    let sampled = barrier_class::before(list, barrier_class::Kind::Wait);
     record(counted(list), &[wait.global()], &[]);
+    barrier_class::after(list, sampled);
 }
 
 /// [`wait`] for a wait with no other that belongs to it: nothing is held for
@@ -1537,7 +1819,9 @@ pub(crate) fn wait_alone(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
+    let sampled = barrier_class::before(list, barrier_class::Kind::Wait);
     record(counted(list), &[wait.global()], &[]);
+    barrier_class::after(list, sampled);
 }
 
 /// The list is told that `wait` is recorded, and a diagnostics build notes it.
@@ -1739,7 +2023,9 @@ pub(crate) fn card_copy_before(list: &HostList, source: &ID3D12Resource, writers
     if count > 0 {
         counted(list);
     }
+    let sampled = count > 0 && barrier_class::before(list, barrier_class::Kind::CardCopy);
     record_copy_barriers(list.list.list7(), &barriers[..count]);
+    barrier_class::after(list, sampled);
 }
 
 /// After it.
@@ -1749,7 +2035,9 @@ pub(crate) fn card_copy_after(list: &HostList, source: &ID3D12Resource, writers:
     if count > 0 {
         counted(list);
     }
+    let sampled = count > 0 && barrier_class::before(list, barrier_class::Kind::CardCopy);
     record_copy_barriers(list.list.list7(), &barriers[..count]);
+    barrier_class::after(list, sampled);
 }
 
 /// One `Barrier` call of the buffer barriers `buffers`; no call for none.
@@ -2078,6 +2366,15 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.widen();
         read.host_access();
         read.coalesce_globals();
+        // Cut plan X9a, `CMAC_AMD_GLOBAL_UAV_AFTER` (AMD): unordered access after too, where the
+        // entry goes from unordered access to shader reads alone ([`uav_after`]).
+        if crate::barriercut::uav_after_on() {
+            let widened = widen_uav_after(&mut read.kept);
+            crate::barriercut::note_uav_after(widened, read.kept.len());
+        }
+        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: the globals and texture barriers as the
+        // host is given them, kept for a Close that fails; off, one load and nothing kept.)
+        list.close_globals().note(crate::amd_speed::barrier_tally::close_fail::on(), &read.kept, &read.kept_twin, &read.textures);
         // 2026-12-22, `CMAC_CARRIERS` (`crate::host::carrying`). Such a call is recorded at once,
         // as it would be with its entry that waits for nothing (`held`'s `alone`).
         let hold = if list.follows_another() && read.wait_for_carried(list) { held::Hold::No } else { hold };
@@ -2114,8 +2411,31 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.state_layouts(layout_join(), |at, texture, written, terminal| {
             list.stated(&read.copies[at], texture, written, terminal);
         });
+        // (Speed plan p04-s3, CMAC_AMD_TWIN_OUT_SKIP on AMD: a slot's depth texture told what the
+        // call's entries do to it, ahead of the copies out; a copy out owed recorded ahead of the
+        // call's barriers. Nothing is kept while no slot is active.)
+        if !read.out_skip.is_empty() {
+            for late in read.out_skip_entries(list) {
+                list.twin_out_late(late);
+            }
+        }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
+        }
+        // L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: behind the copies out (which set the list's marks)
+        // and ahead of the copies in (which ask them), what the call's entries do to them.
+        if list.twin_marked() {
+            for &depth in &read.twin_layouts {
+                list.twin_layout(depth);
+            }
+            for &member in &read.pool_taken {
+                list.twin_aliased(Some(member));
+            }
+        }
+        // (Speed plan p04-a1, CMAC_AMD_TWIN_IN_SKIP on AMD: behind the copies out, the list's held
+        // copies into depth twins recorded ahead of this call's barriers.)
+        for due in crate::amd_speed::twin_frame::twin_skip::at_barrier(list as *const HostList as usize) {
+            list.twin_in_late(due);
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next call.)
@@ -2128,6 +2448,19 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
             if read.zeroed.is_empty() && read.copied.is_empty() {
+                // (sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`, AMD only: the kept terminal entries,
+                // where the call copies no twin and is recorded at once; ahead of the range join.)
+                if read.keep_terminal {
+                    use crate::amd_speed::barrier_tally::terminal_keep;
+                    let held_back = hold == held::Hold::Yes && read.twins.is_empty() && held::deep();
+                    let call = terminal_keep::call_for(
+                        !read.twins.is_empty(),
+                        !held_back,
+                        crate::cutdiag::on(),
+                        terminal_keep::HOOKS_APPLIED,
+                    );
+                    terminal_keep::apply(list.id(), &mut read.textures, &read.terminal_keeps, call);
+                }
                 // 2026-12-15: keep index-sensitive clear, copy and twin paths intact.
                 if read.textures.len() > 1 && read.twins.is_empty() && crate::rev5::ranges() {
                     let before = read.textures.len();
@@ -2138,9 +2471,12 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                     let (holder, list7) = list.list.holding();
                     holder.title(list7, read.direct, &read.kept, &mut read.textures);
                 } else {
+                    let sampled = barrier_class::before(list, barrier_class::Kind::Title);
                     record(counted(list), &read.kept, &read.textures);
+                    barrier_class::after(list, sampled);
                 }
             } else {
+                crate::amd_speed::barrier_tally::terminal_keep::not_recorded_at_once(read.keep_terminal, read.terminal_keeps.len());
                 zero_textures(list, read);
             }
             #[cfg(feature = "diagnostics")]
@@ -2153,6 +2489,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.textures.clear();
         read.copies.clear();
         read.twins.clear();
+        read.twin_layouts.clear();
+        read.pool_taken.clear();
+        read.terminal_keeps.clear();
         read.orders_indirect
     })
 }
@@ -2842,7 +3181,9 @@ pub(crate) fn sync_wait(list: &HostList) {
     list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    let sampled = barrier_class::before(list, barrier_class::Kind::Title);
     record(counted(list), &[FULL], &[]);
+    barrier_class::after(list, sampled);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
 }
@@ -3667,9 +4008,11 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
         NumBarriers: barriers.len() as u32,
         Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
     };
+    let sampled = barrier_class::before(list, barrier_class::Kind::Buffers);
     // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
     // `barriers` outlives the call, and the caller holds the resources.
     unsafe { list.list.list7().Barrier(&[group]) };
+    barrier_class::after(list, sampled);
 }
 
 pub(crate) mod groups;
@@ -3812,6 +4155,252 @@ mod tests {
         assert_eq!(g.sync, [D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 as u32, indirect_and_shaders as u32]);
         let reads = D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
         assert_eq!(g.access, [D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 as u32, reads as u32]);
+    }
+
+    /// X9a: only UNORDERED_ACCESS -> SHADER_RESOURCE alone with a shader-stage SyncAfter is
+    /// widened, only on its access after, and the widened pair is one D3D12 takes and one that
+    /// covers the old (so it orders all the old one did).
+    #[test]
+    fn uav_after_widens_only_unordered_to_shader_reads() {
+        let uav = ACCESS_UNORDERED_ACCESS;
+        let srv = ACCESS_SHADER_RESOURCE;
+        for sync_after in [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING, SYNC_ALL_SHADING, SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING, 0x2000] {
+            let g = Global { sync: [SYNC_COMPUTE_SHADING, sync_after], access: [uav, srv] };
+            let wide = uav_after(g).expect("widened");
+            assert_eq!(wide.sync, g.sync, "syncs unchanged");
+            assert_eq!(wide.access, [uav, uav | srv]);
+            assert!(wide.global_takes());
+            assert!(access_covers(wide.access[1], g.access[1]) && wide.access[0] == g.access[0]);
+        }
+        for g in [
+            // Another access before or after.
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, uav] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav | srv, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, srv | ACCESS_INDIRECT_ARGUMENT] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [ACCESS_COMMON, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, ACCESS_COMMON] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [ACCESS_COPY_DEST, srv] },
+            // A SyncAfter of more than shader stages, of none, or ALL.
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_EXECUTE_INDIRECT], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_COPY], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_RAYTRACING], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_NONE], access: [uav, srv] },
+            // A split half.
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_SPLIT], access: [uav, srv] },
+            Global { sync: [SYNC_SPLIT, SYNC_COMPUTE_SHADING], access: [uav, srv] },
+            FULL,
+        ] {
+            assert_eq!(uav_after(g), None, "{g:?}");
+        }
+        let mut kept = vec![
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, uav] },
+            FULL,
+        ];
+        assert_eq!(widen_uav_after(&mut kept), 1);
+        assert_eq!(kept[0].access, [uav, uav | srv]);
+        assert_eq!(kept[1].access, [uav, uav]);
+        assert_eq!(kept[2], FULL);
+    }
+
+    /// sc-gpu-08 step 1, `CMAC_AMD_TERMINAL_KEEP`: off an AMD card (and unset) a call keeps no
+    /// terminal entry, so its after side is `after_side`'s widened one, as before; the scope-cut
+    /// bit is the title's either way; and the kept side is exactly the title's (`side`'s).
+    #[test]
+    fn terminal_keep_off_amd_leaves_the_widened_after_side() {
+        use crate::amd_speed::barrier_tally::terminal_keep;
+        crate::amd_speed::test_card(false, || {
+            assert!(!terminal_keep::on());
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.keep_terminal);
+            assert!(r.terminal_keeps.is_empty());
+        });
+        // A terminal entry (SyncAfter NONE, NO_ACCESS, a defined layout): widened today, and the
+        // scope-cut bit is set whatever becomes of the side.
+        let (widened, terminal) = after_side(LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE, false);
+        assert!(terminal);
+        assert_eq!(widened, (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL));
+        let title = side(LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE, false);
+        assert_eq!(title, (LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE));
+        // A call that may not keep: the barrier is the widened one, bit for bit.
+        let entry = test_texture([SYNC_ALL, widened.2], [ACCESS_COMMON, widened.1], [LAYOUT_GENERIC_READ, widened.0], WHOLE);
+        let mut textures = [entry];
+        let call = terminal_keep::call_for(false, true, false, false);
+        assert_eq!(terminal_keep::apply(u64::MAX - 11, &mut textures, &[(0, title.1)], call), 0);
+        assert_eq!((textures[0].sync, textures[0].access, textures[0].layout), (entry.sync, entry.access, entry.layout));
+        assert!(!terminal_keep::holds_kept(u64::MAX - 11));
+        // A call that may: the after side is the title's own, nothing else moves.
+        let call = terminal_keep::call_for(false, true, false, true);
+        assert_eq!(terminal_keep::apply(u64::MAX - 12, &mut textures, &[(0, title.1)], call), 1);
+        assert_eq!(textures[0].sync, [SYNC_ALL, SYNC_NONE]);
+        assert_eq!(textures[0].access, [ACCESS_COMMON, ACCESS_NO_ACCESS]);
+        assert_eq!(textures[0].layout, entry.layout);
+        assert!(terminal_keep::holds_kept(u64::MAX - 12));
+    }
+
+    /// sc-barriers-15: counting (the AMD speed plan's W0 counters) changes no global barrier, and
+    /// off an AMD card a call is not counted at all, so its globals are the ones of before.
+    #[test]
+    fn barrier_tally_counting_leaves_the_globals_as_they_were() {
+        // (It counts into the lane's process-wide counters: it takes turns with their off test.)
+        let _turn = crate::amd_speed::barrier_tally::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let globals = [
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_ALL], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON] },
+            Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] },
+            Global { sync: [SYNC_ALL, SYNC_ALL], access: [u32::MAX, ACCESS_COMMON] },
+        ];
+        let run = |count: bool, twin: bool| {
+            let mut r = Read { count, ..Default::default() };
+            for g in globals {
+                let at = r.kept.len();
+                r.take(g);
+                if twin && r.count && r.kept.len() > at {
+                    r.kept_twin[at] = true;
+                }
+            }
+            r.host_access();
+            (r.kept, r.any_access)
+        };
+        let plain = run(false, false);
+        assert_eq!(plain.1, 1);
+        assert_eq!(plain.0[2], FULL);
+        assert_eq!(run(true, true), plain);
+        assert_eq!(run(true, false), plain);
+        crate::amd_speed::test_card(false, || {
+            assert!(!crate::amd_speed::barrier_tally::on());
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.count);
+            assert_eq!(r.kept, vec![FULL]);
+        });
+    }
+
+    /// sc-gpu-18: off (unset, or any card but AMD's) the twin globals are given any access as
+    /// before; on, only twin globals D3D12 takes no global of are narrowed, buffer globals stay.
+    /// np-narrow (2026-12-27): a twin global whose sync names a bit the narrowed accesses do not
+    /// pair with (DEPTH_STENCIL here) stays COMMON too; only the marked ones narrowed keep a mark.
+    #[test]
+    fn twin_global_narrow_off_leaves_the_globals_and_on_narrows_twins_only() {
+        let globals = [
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_COMPUTE_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS] },
+            Global { sync: [SYNC_DEPTH_STENCIL, SYNC_ALL], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] },
+            Global { sync: [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS] },
+        ];
+        let run = |narrow: bool| {
+            let mut r = Read { narrow, ..Default::default() };
+            for (n, g) in globals.into_iter().enumerate() {
+                let at = r.kept.len();
+                r.take(g);
+                // The first, third and fourth come from texture entries with a twin; the second a buffer's.
+                if n != 1 && (r.count || r.narrow) && r.kept.len() > at {
+                    r.kept_twin[at] = true;
+                }
+            }
+            r.host_access();
+            (r.kept, r.any_access, r.kept_twin)
+        };
+        let off = run(false);
+        assert_eq!(off.1, 3);
+        assert_eq!(off.0[0], Global { sync: globals[0].sync, access: [ACCESS_COMMON, ACCESS_COMMON] });
+        assert_eq!(off.0[1], Global { sync: globals[1].sync, access: [ACCESS_COMMON, ACCESS_COMMON] });
+        assert_eq!(off.0[2], globals[2]);
+        assert_eq!(off.0[3], Global { sync: globals[3].sync, access: [ACCESS_COMMON, ACCESS_COMMON] });
+        assert_eq!(off.2, vec![false; 4]);
+        let on = run(true);
+        assert_eq!(on.1, 2);
+        let copies = ACCESS_COPY_SOURCE | ACCESS_COPY_DEST;
+        let shaders = ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE;
+        // Depth stencil before: not narrowed (no ordering bit dropped, no copy-only access beside it).
+        assert_eq!(on.0[0], off.0[0]);
+        assert_eq!(on.0[1], off.0[1]);
+        assert_eq!(on.0[2], off.0[2]);
+        assert_eq!(
+            on.0[3],
+            Global {
+                sync: [SYNC_PIXEL_SHADING | SYNC_COPY, SYNC_COMPUTE_SHADING | SYNC_COPY],
+                access: [shaders | copies, shaders | copies],
+            }
+        );
+        assert!(on.0[3].global_takes());
+        assert_eq!(on.2, vec![false, false, false, true]);
+        // The skipped one is the one outside the pairs, the buffer's is not a twin's.
+        assert!(crate::amd_speed::barrier_tally::twin_narrow::outside(globals[0].sync));
+        assert!(!crate::amd_speed::barrier_tally::twin_narrow::outside(globals[3].sync));
+        // Off an AMD card a read call never narrows, whatever is set.
+        crate::amd_speed::test_card(false, || {
+            let mut r = Read::default();
+            self::read(0, std::ptr::null(), &mut r);
+            assert!(!r.narrow);
+        });
+    }
+
+    /// np-narrow candidate C (2026-12-27): a narrowed twin global meeting a global of the same
+    /// syncs from elsewhere is not merged with it (the union would name an access beside the twin's
+    /// syncs that narrowing never chose); unmarked, the two merge as before. Marks move with their
+    /// entries through the merge, the FULL case and the merge-off subsumption.
+    #[test]
+    fn a_narrowed_twin_global_is_not_merged_with_another() {
+        let copies = ACCESS_COPY_SOURCE | ACCESS_COPY_DEST;
+        let shaders = ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE;
+        let sync = [SYNC_PIXEL_SHADING | SYNC_COPY, SYNC_COMPUTE_SHADING | SYNC_COPY];
+        let twin = Global { sync, access: [shaders | copies, shaders | copies] };
+        let other = Global { sync, access: [ACCESS_CONSTANT_BUFFER, ACCESS_CONSTANT_BUFFER] };
+        // Unmarked: one entry with the union (D3D12 takes it: the constant buffer has no layout).
+        let mut plain = vec![other, twin];
+        merge_globals(&mut plain);
+        let union = Global { sync, access: [shaders | copies | ACCESS_CONSTANT_BUFFER, shaders | copies | ACCESS_CONSTANT_BUFFER] };
+        assert_eq!(plain, vec![union]);
+        // Marked: both stay as they were, each with its own mark, in either order.
+        for (kept, marks) in [(vec![other, twin], vec![false, true]), (vec![twin, other], vec![true, false])] {
+            let (mut k, mut m) = (kept.clone(), marks.clone());
+            merge_globals_marked(&mut k, &mut m);
+            assert_eq!((k, m), (kept, marks));
+        }
+        // Two narrowed twins of the same syncs are one entry, still marked.
+        let (mut k, mut m) = (vec![twin, twin], vec![true, true]);
+        merge_globals_marked(&mut k, &mut m);
+        assert_eq!((k, m), (vec![twin], vec![true]));
+        // A covered entry goes with its mark; a covering FULL takes no mark.
+        let (mut k, mut m) = (vec![twin, other, Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_COMMON, ACCESS_COMMON] }], vec![true, false, false]);
+        merge_globals_marked(&mut k, &mut m);
+        assert_eq!((k, m), (vec![FULL], vec![false]));
+        // FULL beside a split half (the merge-off way too): the half keeps its mark.
+        let split = Global { sync: [SYNC_COMPUTE_SHADING, SYNC_SPLIT], access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let (mut k, mut m) = (vec![twin, split, FULL], vec![true, true, false]);
+        assert!(full_beside_splits_marked(&mut k, &mut m));
+        assert_eq!((k, m), (vec![FULL, split], vec![false, true]));
+    }
+
+    /// np-narrow review finding 5: end to end through [`Read::host_access`] then
+    /// [`Read::coalesce_globals`] (the merge on, its default, or off: both keep the marks with their
+    /// entries), the narrowed twin global keeps its mark and stays apart from a global of the same
+    /// syncs from elsewhere; a second twin global of the same entry fields joins it.
+    #[test]
+    fn marks_stay_with_their_entries_from_host_access_through_coalesce() {
+        let copies = ACCESS_COPY_SOURCE | ACCESS_COPY_DEST;
+        let shaders = ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE;
+        let twin_entry = Global { sync: [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_UNORDERED_ACCESS] };
+        let narrowed_sync = [SYNC_PIXEL_SHADING | SYNC_COPY, SYNC_COMPUTE_SHADING | SYNC_COPY];
+        let other = Global { sync: narrowed_sync, access: [ACCESS_CONSTANT_BUFFER, ACCESS_CONSTANT_BUFFER] };
+        let mut r = Read { narrow: true, ..Default::default() };
+        for (g, twin) in [(twin_entry, true), (other, false), (twin_entry, true)] {
+            let at = r.kept.len();
+            r.take(g);
+            if twin && r.kept.len() > at {
+                r.kept_twin[at] = true;
+            }
+        }
+        r.host_access();
+        assert_eq!(r.kept_twin, vec![true, false, true]);
+        r.coalesce_globals();
+        assert_eq!(r.kept.len(), r.kept_twin.len());
+        let narrowed = Global { sync: narrowed_sync, access: [shaders | copies, shaders | copies] };
+        let mut got: Vec<(Global, bool)> = r.kept.iter().copied().zip(r.kept_twin.iter().copied()).collect();
+        got.sort_by_key(|(_, t)| *t);
+        assert_eq!(got, vec![(other, false), (narrowed, true)]);
     }
 
     #[test]
@@ -4350,5 +4939,25 @@ mod tests {
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, true), Some(RtvKind::Texture2DArray));
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE3D, true), Some(RtvKind::Texture3D));
         assert_eq!(rtv_kind(D3D12_RESOURCE_DIMENSION_BUFFER, false), None);
+    }
+
+    /// p04-s3: the pair around a late copy out goes from where the title left the depth texture
+    /// to the copy's side and back, the whole texture, as `depth_written`'s pair does for the pass.
+    #[test]
+    fn a_late_copy_out_takes_the_depth_texture_to_the_copy_and_back() {
+        let resource = std::ptr::dangling_mut::<u8>().cast();
+        let before = (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING);
+        let [to, back] = copy_pair_of(resource, before);
+        assert_eq!((to.layout, to.access, to.sync), ([LAYOUT_SHADER_RESOURCE, LAYOUT_COMMON], [ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST], [SYNC_ALL_SHADING, SYNC_COPY]));
+        for t in [to, back] {
+            assert_eq!((t.sub, t.flags, t.resource()), (WHOLE, 0, resource));
+        }
+        // The way back is the way there, reversed.
+        let rev = |a: [u32; 2]| [a[1], a[0]];
+        assert_eq!((back.layout, back.access, back.sync), (rev(to.layout), rev(to.access), rev(to.sync)));
+        // A side that waits for nothing waits for all.
+        let [to, back] = copy_pair_of(resource, (LAYOUT_COMMON, ACCESS_NO_ACCESS, SYNC_NONE));
+        assert_eq!((to.sync, back.sync), ([SYNC_ALL, SYNC_COPY], [SYNC_COPY, SYNC_ALL]));
+        assert_eq!((to.access[0], back.access[1]), (ACCESS_NO_ACCESS, ACCESS_NO_ACCESS));
     }
 }

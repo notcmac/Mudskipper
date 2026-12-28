@@ -1044,16 +1044,62 @@ pub(crate) fn changed(start: u64, end: u64) {
 /// The texture that a view at each of `addresses` shows may be another from
 /// now on (the registry's entry there, a texture object, a placed
 /// texture): as [`changed`], but no buffer's copy is ([`buffer_seq`]).
+/// With `CMAC_AMD_TELL_BATCH` on (AMD only, sc-streaming-20) more than one
+/// address is told by [`tell_many`]: each lock once for them all.
 pub(crate) fn textures_changed(addresses: &[u64]) {
+    if addresses.len() > 1 && crate::amd_speed::memory_shadow::TELL_BATCH.on() {
+        let ranges: Vec<(u64, u64)> = addresses.iter().map(|&at| (at, at.saturating_add(1))).collect();
+        tell_many(&ranges, false);
+        return;
+    }
     for &at in addresses {
         tell(at, at.saturating_add(1), false);
     }
 }
 
+/// [`changed`] of each of `ranges` (start, end), in order. With
+/// `CMAC_AMD_TELL_BATCH` on (AMD only, sc-streaming-20) and more than one,
+/// told by [`tell_many`]; else one by one, as [`changed`] does.
+pub(crate) fn changed_many(ranges: &[(u64, u64)]) {
+    if ranges.len() > 1 && crate::amd_speed::memory_shadow::TELL_BATCH.on() {
+        tell_many(ranges, true);
+        return;
+    }
+    for &(start, end) in ranges {
+        tell(start, end, true);
+    }
+}
+
+/// A table entry a change met: its key cleared if it still answers.
+fn clear_entry(e: Option<&Entry>, generation: u32) {
+    if let Some(e) = e {
+        let key = e.key.load(Acquire);
+        if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
+            moved_now();
+            count(N::Cleared);
+        }
+    }
+}
+
+/// A view kept by address a change met: said on the view, once.
+fn meet_kept(kept: &Kept) {
+    if !kept.met.swap(true, AcqRel) {
+        moved_now();
+        count(N::MetPlaced);
+    }
+}
+
 fn tell(start: u64, end: u64, buffer: bool) {
+    let mut seen = crate::amd_speed::memory_shadow::TellSeen::default();
+    tell_one(start, end, buffer, &mut seen);
+    crate::amd_speed::memory_shadow::tell_seen(&seen);
+}
+
+fn tell_one(start: u64, end: u64, buffer: bool, seen: &mut crate::amd_speed::memory_shadow::TellSeen) {
     if end <= start {
         return;
     }
+    seen.ranges += 1;
     // (Before the buffers' count, 2026-12-28: who has seen that one sees where the change was.)
     if buffer {
         crate::nativefind::told(start, end);
@@ -1073,31 +1119,20 @@ fn tell(start: u64, end: u64, buffer: bool) {
     // (After the count: a making that does not find this here sees it in
     // the log, [`take_kept`].)
     if let Some(ranged) = RANGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let (looked, searched) = ranged.meeting(start, end, |i, &generation| {
-            if let Some(e) = entry_made(i) {
-                let key = e.key.load(Acquire);
-                if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-                    moved_now();
-                    count(N::Cleared);
-                }
-            }
-        });
+        let (looked, searched) = ranged.meeting(start, end, |i, &generation| clear_entry(entry_made(i), generation));
         count_n(N::Looked, looked);
         count_n(N::Searched, searched);
+        seen.looked += looked;
+        seen.searched += searched;
     }
     // The same for the entries of placed textures and mip handles.
     if let Some(ranged) = RANGED_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let (looked, searched) = ranged.meeting(start, end, |i, &generation| {
-            if let Some(e) = PLACED_TABLE.made(i) {
-                let key = e.key.load(Acquire);
-                if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-                    moved_now();
-                    count(N::Cleared);
-                }
-            }
-        });
+        let (looked, searched) =
+            ranged.meeting(start, end, |i, &generation| clear_entry(PLACED_TABLE.made(i), generation));
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
+        seen.looked_placed += looked;
+        seen.searched += searched;
     }
     // The views kept by address whose range it meets: said on the view,
     // which answers no more ([`take_placed`] makes it again at its next
@@ -1107,21 +1142,20 @@ fn tell(start: u64, end: u64, buffer: bool) {
     // (After the count, as above. Nothing is dropped here: the index lets
     // go of a view only where its map does.)
     if let Some(ranged) = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let (looked, searched) = ranged.meeting(start, end, |_, kept| {
-            if !kept.met.swap(true, AcqRel) {
-                moved_now();
-                count(N::MetPlaced);
-            }
-        });
+        let (looked, searched) = ranged.meeting(start, end, |_, kept| meet_kept(kept));
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
+        seen.looked_placed += looked;
+        seen.searched += searched;
     }
+    seen.locks += 4;
     // The views of per-frame memory it meets: their slots are their sets'
     // no more. None lies outside the memory the sets' views have lain in.
     // (Read after the count: a view made there meanwhile sees the change
     // in the log, [`FrameSet::add`].)
     if FRAMED_FROM.load(SeqCst) >= end || FRAMED_TO.load(SeqCst) <= start {
         count(N::PastFrames);
+        seen.past_frames += 1;
         return;
     }
     let Some(heap) = heap() else { return };
@@ -1139,13 +1173,16 @@ fn tell(start: u64, end: u64, buffer: bool) {
             }
         }
     }
+    seen.locks += 1;
     let filter = frame_filter();
     for set in stack_sets[..stack_len].iter().flatten().chain(&spill) {
         if filter && !set.filter.may_meet(start, end) {
             continue;
         }
         let inner = set.inner.lock().unwrap_or_else(|e| e.into_inner());
+        seen.locks += 1;
         count_n(N::LookedFramed, inner.ranges.len() as u64);
+        seen.looked_framed += inner.ranges.len() as u64;
         for &(from, to, slot) in &inner.ranges {
             if from < end
                 && start < to
@@ -1156,6 +1193,119 @@ fn tell(start: u64, end: u64, buffer: bool) {
             }
         }
     }
+}
+
+/// sc-streaming-20 (2026-12-26, `CMAC_AMD_TELL_BATCH`, AMD only): what
+/// [`tell`] does for each of `ranges`, with each lock taken once for them
+/// all instead of once a range. The log gets the same changes with the same
+/// counts in the same order ([`SEQ`], [`BUFFER_SEQ`] as many times), and
+/// the same entries, views and slots are cleared or met: each range's count
+/// still comes before any view it meets is cleared (all the counts first,
+/// under one hold of the log), so a making that does not find a change here
+/// sees it in the log, as before. Ranges with `end <= start` are passed
+/// over, as [`tell`] passes them.
+fn tell_many(ranges: &[(u64, u64)], buffer: bool) {
+    let mut seen = crate::amd_speed::memory_shadow::TellSeen::default();
+    tell_many_seen(ranges, buffer, &mut seen);
+    crate::amd_speed::memory_shadow::tell_seen(&seen);
+}
+
+fn tell_many_seen(ranges: &[(u64, u64)], buffer: bool, seen: &mut crate::amd_speed::memory_shadow::TellSeen) {
+    let live: Vec<(u64, u64)> = ranges.iter().copied().filter(|&(start, end)| end > start).collect();
+    if live.is_empty() {
+        return;
+    }
+    let n = live.len() as u64;
+    seen.ranges += n;
+    seen.batched += n;
+    // What the ranges one by one would have taken: four locks each, and the
+    // open sets' with each set's met for each range past the frames' check.
+    let mut one_by_one = 4 * n;
+    {
+        let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        for &(start, end) in &live {
+            if buffer {
+                BUFFER_SEQ.fetch_add(1, SeqCst);
+            }
+            let seq = SEQ.fetch_add(1, SeqCst) + 1;
+            log_change(&mut log, (seq, start, end));
+        }
+    }
+    if let Some(ranged) = RANGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        for &(start, end) in &live {
+            let (looked, searched) =
+                ranged.meeting(start, end, |i, &generation| clear_entry(entry_made(i), generation));
+            count_n(N::Looked, looked);
+            count_n(N::Searched, searched);
+            seen.looked += looked;
+            seen.searched += searched;
+        }
+    }
+    if let Some(ranged) = RANGED_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        for &(start, end) in &live {
+            let (looked, searched) =
+                ranged.meeting(start, end, |i, &generation| clear_entry(PLACED_TABLE.made(i), generation));
+            count_n(N::LookedPlaced, looked);
+            count_n(N::Searched, searched);
+            seen.looked_placed += looked;
+            seen.searched += searched;
+        }
+    }
+    if let Some(ranged) = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        for &(start, end) in &live {
+            let (looked, searched) = ranged.meeting(start, end, |_, kept| meet_kept(kept));
+            count_n(N::LookedPlaced, looked);
+            count_n(N::Searched, searched);
+            seen.looked_placed += looked;
+            seen.searched += searched;
+        }
+    }
+    let mut locks = 4;
+    let framed: Vec<(u64, u64)> = live
+        .iter()
+        .copied()
+        .filter(|&(start, end)| {
+            let past = FRAMED_FROM.load(SeqCst) >= end || FRAMED_TO.load(SeqCst) <= start;
+            if past {
+                count(N::PastFrames);
+                seen.past_frames += 1;
+            }
+            !past
+        })
+        .collect();
+    let heap = if framed.is_empty() { None } else { heap() };
+    if let Some(heap) = heap {
+        let sets: Vec<Arc<FrameSet>> =
+            OPEN_SETS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+        locks += 1;
+        one_by_one += framed.len() as u64;
+        let filter = frame_filter();
+        for set in &sets {
+            let met: Vec<(u64, u64)> =
+                framed.iter().copied().filter(|&(start, end)| !filter || set.filter.may_meet(start, end)).collect();
+            if met.is_empty() {
+                continue;
+            }
+            let inner = set.inner.lock().unwrap_or_else(|e| e.into_inner());
+            locks += 1;
+            one_by_one += met.len() as u64;
+            for &(start, end) in &met {
+                count_n(N::LookedFramed, inner.ranges.len() as u64);
+                seen.looked_framed += inner.ranges.len() as u64;
+                for &(from, to, slot) in &inner.ranges {
+                    if from < end
+                        && start < to
+                        && heap.owner[slot as usize].compare_exchange(set.serial, 0, AcqRel, Relaxed).is_ok()
+                    {
+                        moved_now();
+                        count(N::Cleared);
+                    }
+                }
+            }
+        }
+    }
+    seen.locks += locks;
+    seen.saved += one_by_one.saturating_sub(locks);
 }
 
 /// How often a record's staged slot as [`quick`] gives it, or as [`take`]
@@ -4052,5 +4202,105 @@ mod tests {
              old p50={op50:.2}us p95={op95:.2}us p99={op99:.2}us allocs={old_allocs} bytes={old_bytes} max_pages={old_max_pages} max_retired={old_max_retired} | \
              new p50={np50:.2}us p95={np95:.2}us p99={np99:.2}us allocs={new_allocs} bytes={new_bytes} max_pages={new_max_pages} max_retired={new_max_retired}"
         );
+    }
+
+    /// sc-streaming-20 (2026-12-26): the oracle of `CMAC_AMD_TELL_BATCH`. The same views at two
+    /// places, the same changes told one by one at the first and batched at the second
+    /// ([`tell_many`]): the same counts ([`seq`], [`buffer_seq`]), the same log, the same entry
+    /// keys cleared and the same views kept by address met, and the same looks counted. (Alone in
+    /// a process: the tables and the log are the process's.)
+    #[test]
+    fn tell_many_is_tell_one_by_one() {
+        const NAME: &str = "descriptor::stage::tests::tell_many_is_tell_one_by_one";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        // Views: (start, end) of table entries, of placed-texture entries, of views kept by address.
+        let table = [(0x1000, 0x1100), (0x10c0, 0x2000), (0x4000, 0x4001), (0x9000, 0x9800)];
+        let placed = [(0x1000, 0x1001), (0x3000, 0x3100), (0x4000, 0x4100)];
+        let by_address = [(0x1080, 0x1100), (0x5000, 0x5010)];
+        // Changes: overlapping, empty, one byte (a texture's), none met, the same twice.
+        let changes = [(0x1000, 0x1001), (0x10f0, 0x10f0), (0x10f0, 0x1200), (0x3100, 0x3101), (0x8000, 0x8001), (0x4000, 0x4001), (0x4000, 0x4001), (0x5008, 0x5009)];
+        let set_up = |base: u64, first: u32| -> (Vec<u32>, Vec<u32>, Vec<Arc<Kept>>) {
+            let shift = |(a, b): (u64, u64)| (a + base, b + base);
+            let t: Vec<u32> = (0..table.len() as u32).map(|k| first + k).collect();
+            for (k, &r) in table.iter().enumerate() {
+                put_entry(&TABLE, &RANGED, t[k], 0, 1 << 32 | 7, Some(shift(r)));
+            }
+            let p: Vec<u32> = (0..placed.len() as u32).map(|k| first + 16 + k).collect();
+            for (k, &r) in placed.iter().enumerate() {
+                put_entry(&PLACED_TABLE, &RANGED_ENTRIES, p[k], 0, 1 << 32 | 7, Some(shift(r)));
+            }
+            let kept: Vec<Arc<Kept>> = by_address
+                .iter()
+                .enumerate()
+                .map(|(k, &r)| {
+                    let kept = fake_kept(1 << 32 | 7, Some(shift(r)));
+                    let (a, b) = shift(r);
+                    RANGED_PLACED
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(Ranged::default)
+                        .insert(base + k as u64, kept.clone(), a, b);
+                    kept
+                })
+                .collect();
+            (t, p, kept)
+        };
+        let (one, two) = (0x7_0000_0000u64, 0x9_0000_0000u64);
+        let first = set_up(one, 0x3E_0000);
+        let second = set_up(two, 0x3E_0100);
+        let state = |(t, p, kept): &(Vec<u32>, Vec<u32>, Vec<Arc<Kept>>)| {
+            let keys: Vec<u64> = t.iter().map(|&i| TABLE.entry(i).unwrap().key.load(Acquire)).collect();
+            let placed: Vec<u64> = p.iter().map(|&i| PLACED_TABLE.entry(i).unwrap().key.load(Acquire)).collect();
+            let met: Vec<bool> = kept.iter().map(|k| k.met.load(Acquire)).collect();
+            (keys, placed, met)
+        };
+        for buffer in [true, false] {
+            let shifted = |base: u64| changes.map(|(a, b)| (a + base, b + base));
+            // One by one, as `changed` / `textures_changed` with the switch off.
+            let (s0, b0) = (seq(), buffer_seq());
+            let mut seen_one = crate::amd_speed::memory_shadow::TellSeen::default();
+            for (a, b) in shifted(one) {
+                tell_one(a, b, buffer, &mut seen_one);
+            }
+            let (s1, b1) = (seq(), buffer_seq());
+            let log_one = changes_in(s0, s1).expect("in the log");
+            // Batched.
+            let mut seen_many = crate::amd_speed::memory_shadow::TellSeen::default();
+            tell_many_seen(&shifted(two), buffer, &mut seen_many);
+            let (s2, b2) = (seq(), buffer_seq());
+            let log_many = changes_in(s1, s2).expect("in the log");
+            assert_eq!(s1 - s0, s2 - s1, "as many counts");
+            assert_eq!(s1 - s0, 7, "the empty change is passed over");
+            assert_eq!(b1 - b0, b2 - b1, "as many buffer counts");
+            let back = |log: Vec<(u64, u64)>, base: u64| log.into_iter().map(|(a, b)| (a - base, b - base)).collect::<Vec<_>>();
+            assert_eq!(back(log_one, one), back(log_many, two), "the same log, in the same order");
+            assert_eq!(state(&first), state(&second), "the same keys cleared and views met");
+            let looks = |s: &crate::amd_speed::memory_shadow::TellSeen| {
+                (s.ranges, s.looked, s.looked_placed, s.looked_framed, s.searched, s.past_frames)
+            };
+            assert_eq!(looks(&seen_one), looks(&seen_many), "the same looks");
+            assert_eq!(seen_one.batched, 0);
+            assert_eq!(seen_many.batched, 7);
+            // No device here: four locks a change one by one, four for the batch.
+            assert_eq!(seen_one.locks, 4 * 7);
+            assert_eq!((seen_many.locks, seen_many.saved), (4, 4 * 7 - 4));
+        }
+        let (keys, placed, met) = state(&first);
+        assert_eq!(keys, vec![0, 0, 0, 1 << 32 | 7], "the met entries cleared, the other kept");
+        assert_eq!(placed, vec![0, 1 << 32 | 7, 0]);
+        assert_eq!(met, vec![true, true]);
+    }
+
+    /// sc-streaming-20: with `CMAC_AMD_TELL_BATCH` unset (every card), `textures_changed` and
+    /// `changed_many` tell one range at a time, as before (the counts and the log as one by one).
+    #[test]
+    fn tell_batch_is_off_unset_on_every_card() {
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                assert!(!crate::amd_speed::memory_shadow::TELL_BATCH.on());
+            });
+        }
     }
 }

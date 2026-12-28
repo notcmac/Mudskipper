@@ -280,6 +280,8 @@ fn keep(own: &Path, card: &str, text: &str) -> Result<PathBuf> {
 
 struct Flights<'a> {
     c: &'a Choices,
+    /// The launcher's window, for the flights' preparation progress (`tool::fly`).
+    window: usize,
     track: usize,
     dir: PathBuf,
     made: u32,
@@ -348,7 +350,7 @@ impl Flights<'_> {
             c.extra = with_typed(&c.extra, "CMAC_CARD_TIMES_FILE", Some(&file.to_string_lossy()));
         }
         let plan = Plan { how: How::Track(self.track), repeats: 1, seconds: 0, warm: false, uncapped: true, variants: Vec::new() };
-        tool::fly(&c, self.track, &plan, &dir, entry, &|_| ())?;
+        tool::fly(self.window, &c, self.track, &plan, &dir, entry, &|_| ())?;
         if stopping() {
             bail!("stopped");
         }
@@ -412,13 +414,13 @@ pub(in crate::launcher) fn forget(own: &Path) -> Result<()> {
 }
 
 /// Tunes the shaders for this PC's card with the choices `c` over the track `track`.
-pub(in crate::launcher) fn tune(c: &Choices, track: usize, own: &Path, say: &dyn Fn(u32)) -> Result<Outcome> {
+pub(in crate::launcher) fn tune(c: &Choices, track: usize, own: &Path, window: usize, say: &dyn Fn(u32)) -> Result<Outcome> {
     ensure!(c.maker == Maker::NvidiaRtx, "this needs an NVIDIA RTX card: other cards do not use the translator it compares with");
     let (_, card, _) = super::super::pc::pc().card.as_ref().context("no graphics card found")?;
     TUNING.store(true, Ordering::Release);
     let _tuning = Tuning;
     let stamp = super::super::local_stamp(std::time::SystemTime::now());
-    let mut f = Flights { c, track, dir: folder()?.join(format!("tune-{stamp}")), made: 0, disturbed: 0, say };
+    let mut f = Flights { c, window, track, dir: folder()?.join(format!("tune-{stamp}")), made: 0, disturbed: 0, say };
     println!("Tuning the shaders for {card}: about {FLIGHTS} flights, {} minutes. Leave the PC alone until it is done.", minutes(track));
 
     // What runs now, without any list. (The first flight of each is slow: its shaders are made.)

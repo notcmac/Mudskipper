@@ -1496,6 +1496,14 @@ struct Structure {
     compacted: Option<(Arc<PostBuild>, u32)>,
     /// An updated structure: where the card writes its newest update's compacted size.
     updated: Option<(Arc<PostBuild>, u32)>,
+    /// sc-gpu-15: a compaction copy's result, a clone of one, or an update of one. The
+    /// compacted-size qword an update of it takes is kind (1) of
+    /// `crate::amd_speed::twin_frame::PostSlots`. Bookkeeping only: nothing recorded reads it.
+    of_compaction: bool,
+    /// sc-gpu-15 (`CMAC_AMD_RT_SKIP_DEAD_POST`): its newest update's compacted-size slot was left
+    /// out (and it is not `compactable`); a clone carries it. A compaction copy of it is a reader
+    /// of the skipped slot (`crate::amd_speed::twin_frame::post_skip::reader`). Never set off.
+    post_skipped: bool,
 }
 
 /// What a top level rebuilt over itself (the same name, the same memory) held before the
@@ -3163,6 +3171,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     // the call begins.
     let scratches: Vec<u64> = (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
     let mut jobs = Vec::new();
+    // (`CMAC_CUT_DIAG`, a measurement: the structures built, as title ranges at their host
+    // sizes, `crate::cutdiag::reuse`.)
+    let mut dests: Vec<(u64, u64)> = Vec::new();
     for i in 0..count {
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
@@ -3185,6 +3196,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
+            if crate::cutdiag::on() {
+                dests.push((dest, dest.saturating_add(need)));
+            }
             if let Placement::Block(block, span) = placement {
                 job.block = Some(block);
                 job.span = span.map(|s| (s, need));
@@ -3193,7 +3207,24 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             jobs.push(job);
         }
     }
+    if crate::cutdiag::on() {
+        cut_reuse(&dests, &scratches);
+    }
     record(list, jobs, false);
+}
+
+/// `CMAC_CUT_DIAG` (a measurement, `crate::cutdiag::reuse`): a title build call's structures
+/// (`dests`), and the title ranges it reads as the call's jobs noted them ([`COPIES`]), those
+/// at one of the call's scratch addresses (`scratches`) apart.
+fn cut_reuse(dests: &[(u64, u64)], scratches: &[u64]) {
+    let (mut scratch, mut inputs) = (Vec::new(), Vec::new());
+    COPIES.with(|c| {
+        for (_, at, len) in c.borrow().iter() {
+            let span = (*at, at.saturating_add(*len));
+            if scratches.contains(at) { scratch.push(span) } else { inputs.push(span) }
+        }
+    });
+    crate::cutdiag::reuse::built(dests, &scratch, &inputs);
 }
 
 /// The scratch the title gave the build of the structure at `dest`: its address `at` in the
@@ -3735,6 +3766,8 @@ fn land_prebuilt_compactions() {
                     prebuilt_source: PrebuiltSource::Other,
                     compacted: None,
                     updated: None,
+                    of_compaction: true,
+                    post_skipped: false,
                 };
                 from += s.size;
                 to += c.size;
@@ -3977,9 +4010,19 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     }
     // The compacted size when this copy compacts, read once (the card writes it), and the
     // bytes the copy needs: the map is not held over the title's arena entries ([`placed`]).
+    // (sc-gpu-15, `CMAC_AMD_RT_SKIP_DEAD_POST`: a compaction copy of a structure whose slot was
+    // skipped reads that slot; it is a clone, as for an unflagged source, counted after the read.
+    // Never set off: one bool read.)
+    let mut read_skipped = false;
     let sized = map_read().as_ref().and_then(|m| m.get(&source)).map(|from| {
         let compact = (mode == COMPACT)
             .then(|| {
+                if from.post_skipped {
+                    // (It is not `compactable` either: counted as the unflagged sources are.)
+                    read_skipped = true;
+                    C[C_COMPACT_UNFLAGGED].fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
                 if !from.compactable {
                     C[C_COMPACT_UNFLAGGED].fetch_add(1, Ordering::Relaxed);
                     return None;
@@ -3993,6 +4036,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             .flatten();
         (compact, compact.unwrap_or(from.size), from.top, from.gpu)
     });
+    if read_skipped {
+        crate::amd_speed::twin_frame::post_skip::reader();
+    }
     let Some((compact, size, source_top, source_gpu)) = sized else {
         C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
@@ -4001,18 +4047,29 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     // At the destination, in its block, when it fits the range the title gave it; a bottom
     // level that does not, in a range of a slab.
     let Some(placement) = placed(dest, size, source_top, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+        // (sc-gpu-15: a reader's clone refused a place, counted; never set off.)
+        if read_skipped {
+            crate::amd_speed::twin_frame::post_skip::reader_refused();
+        }
         return;
     };
     let (resource, gpu, span, lease) = match placement {
         Placement::Block(block, span) => (block, dest, span, None),
         Placement::Slab => {
             let Some(lease) = Lease::take(size, compact.is_some()).map(Arc::new) else {
+                if read_skipped {
+                    crate::amd_speed::twin_frame::post_skip::reader_refused();
+                }
                 map().as_mut().and_then(|m| gone(m, dest));
                 return;
             };
             (lease.resource.clone(), lease.gpu, None, Some(lease))
         }
     };
+    // (sc-gpu-15: a compaction copy whose source took a skipped update between the sizing above
+    // and the record, so the recheck below drops it: a reader of the skipped slot, counted after
+    // the closure, outside the map's lock. Never set off: no source is `post_skipped` off.)
+    let mut raced_skip = false;
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -4031,6 +4088,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             Some(_) => (from.updatable, false, None, None),
             None => (from.updatable, from.compactable, from.compacted.clone(), from.updated.clone()),
         };
+        // (sc-gpu-15: a compaction's result, or a clone of one.)
+        let of_compaction = compact.is_some() || from.of_compaction;
+        // (sc-gpu-15: a clone keeps its source's skipped slot; a compaction's result has none.)
+        let post_skipped = compact.is_none() && from.post_skipped;
         if let Some(n) = compact {
             C[C_COMPACTED].fetch_add(1, Ordering::Relaxed);
             C[C_COMPACTED_FROM].fetch_add(from.size, Ordering::Relaxed);
@@ -4049,6 +4110,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             || compact.unwrap_or(from.size) != size
             || (compact.is_some() && (!from.compactable || from.compacted_size() != compact))
         {
+            raced_skip = compact.is_some() && from.post_skipped;
             gone(m, dest);
             return;
         }
@@ -4142,6 +4204,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 prebuilt_source: PrebuiltSource::Other,
                 compacted,
                 updated,
+                of_compaction,
+                post_skipped,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -4159,6 +4223,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             });
         }
     });
+    if raced_skip {
+        crate::amd_speed::twin_frame::post_skip::reader_raced();
+    }
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
     }
@@ -4829,7 +4896,20 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     if jobs.is_empty() {
         return;
     }
+    // (`CMAC_CUT_DIAG`: the refreshes below are the builds', not the title's work.)
+    let _building = crate::cutdiag::on().then(crate::cutdiag::reuse::building);
     let Some(ready) = made() else { return };
+    // `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, AMD cards, off unless set): the builds of a
+    // phase-78 call on a side list of their own, run on the second host queue; the refreshes of
+    // their inputs stay on the title's host list before them.
+    let jobs = if crate::rtq::on() {
+        match side_build(ready, list, jobs, rehydrate, &copies) {
+            Ok(()) => return,
+            Err(jobs) => jobs,
+        }
+    } else {
+        jobs
+    };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         // (Lane idle2-rtbar, AMD cards: what stands behind the call on its list, read before its
         // own uploads; should those end the tail of the call before, they parted the two, [`join`].)
@@ -4856,6 +4936,82 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `CMAC_AMD_RT_BUILD_QUEUE` ([`record`]): records `jobs`, a build call's on title list `list`, on
+/// a side list cut out of it (`crate::list::side_record`) when the call may move
+/// (`crate::rtq::decide`), counted either way; the jobs back where it stays inline. The input
+/// copies (`copies`) are brought up to date on the title's host list before the side list, as
+/// inline, and held by the side list until it has run.
+fn side_build(
+    ready: &Ready,
+    list: usize,
+    jobs: Vec<Job>,
+    rehydrate: bool,
+    copies: &[(Arc<crate::shadow::Shadow>, u64, u64)],
+) -> Result<(), Vec<Job>> {
+    let this = list as crate::object::This;
+    let compute_list = crate::list::host_list(this).is_some_and(|l| l.on_compute());
+    let mut memory: Vec<crate::rtq::Memory> = copies
+        .iter()
+        .map(|(copy, at, len)| crate::rtq::Memory {
+            fed: copy.fed() || crate::heapfeed::holds(*at, *len),
+            pieces: crate::pieces::holds(*at, *len),
+            cards_own: crate::heapfeed::touches_cards_own(*at, *len),
+        })
+        .collect();
+    let mut scratch = true;
+    for job in &jobs {
+        match &job.scratch {
+            Some((at, len, Some(_))) => memory.push(crate::rtq::Memory {
+                fed: crate::heapfeed::holds(*at, *len),
+                pieces: crate::pieces::holds(*at, *len),
+                cards_own: crate::heapfeed::touches_cards_own(*at, *len),
+            }),
+            _ => scratch = false,
+        }
+    }
+    let call = crate::rtq::Call {
+        phase: crate::cutdiag::phase(),
+        rehydrate,
+        compute_list,
+        // (Title lists written down, `CMAC_DEFER_LISTS`, are covered: `side_record` cuts the
+        // list of ours at the translation's point.)
+        other_path: crate::rtq::other_path(!crate::host::late(), crate::queues::one_queue(), compact_prebuilt_on()),
+        scratch,
+        memory: &memory,
+    };
+    if let Err(keep) = crate::rtq::decide(&call) {
+        crate::rtq::recorded(Some(keep));
+        return Err(jobs);
+    }
+    let order_of = scoped::Order::of(copies);
+    let mut held = Some(jobs);
+    let cut = crate::list::side_record(this, |l: &HostList, side: &HostList| {
+        let Some(jobs) = held.take() else { return };
+        for (copy, at, len) in copies {
+            copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
+            // (The side list reads the copy's buffer: held until it has run.)
+            side.hold(Box::new(copy.clone()));
+            side.keep(&copy.buffer);
+        }
+        // SAFETY: an open list. What the graphics queue wrote before is ordered by the fence wait
+        // on the second queue; this keeps the builds behind it where the side list runs inline.
+        unsafe { side.list.ResourceBarrier(&[uav_barrier()]) };
+        record_jobs(ready, side, jobs, rehydrate, order_of, None);
+    });
+    match cut {
+        Ok(()) => {
+            crate::rtq::recorded(None);
+            Ok(())
+        }
+        Err((f, why)) => {
+            // (Not called: the jobs are still held here.)
+            drop(f);
+            crate::rtq::recorded(Some(why));
+            Err(held.take().unwrap_or_default())
+        }
     }
 }
 
@@ -5167,13 +5323,26 @@ fn record_jobs(
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
+    // sc-gpu-15 (`CMAC_AMD_RT_SKIP_DEAD_POST` on an AMD card, not latched off): a bottom level's
+    // dead slot is left out ([`post_skip::dead`]), and the buffer below is made at the first job
+    // that still takes a slot, before the map's lock (none where every slot is dead). Off: false,
+    // and the buffer is made here as always.
+    use crate::amd_speed::twin_frame::post_skip;
+    let skip = post_skip::on();
     // A qword of the call's post-build buffer for each structure built with ALLOW_COMPACTION
     // (one taken by a structure skipped below stays unused).
-    let post = {
-        let compactable = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
-        (compactable > 0).then(|| post_build(compactable)).flatten()
-    };
+    let post_qwords = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
+    let mut post = if skip { None } else { (post_qwords > 0).then(|| post_build(post_qwords)).flatten() };
+    // (sc-gpu-15: whether the buffer was made, or tried; always with the skip off.)
+    let mut post_tried = !skip;
+    // (sc-gpu-15: the call's slots left out.)
+    let mut post_skipped_slots = 0u32;
     let mut slots = 0u32;
+    // sc-gpu-15 (`CMAC_AMD_W0_COUNTERS` on an AMD card alone): the call's slots by kind.
+    let w0 = crate::amd_speed::w0::on();
+    // (sc-gpu-15: `Structure::of_compaction` is kept for the counter or the skip; off as before.)
+    let track = w0 || skip;
+    let mut post_slots = crate::amd_speed::twin_frame::PostSlots::default();
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
@@ -5205,8 +5374,12 @@ fn record_jobs(
                     s.lease.clone(),
                     s.build_flags,
                     s.geom_sig,
+                    // (sc-gpu-15: of a compaction, read with the skip on alone; off false, unread.)
+                    skip && s.of_compaction,
                 )
             });
+            // (sc-gpu-15, the skip on alone: the structure's `of_compaction` as read here.)
+            let mapped_of_compaction = mapped.as_ref().is_some_and(|s| s.8);
             let mut flags = job.flags;
             let geom_sig = geom_signature(job.top, job.count, &job.geometries);
             let update = flags & 0x20 != 0;
@@ -5254,6 +5427,20 @@ fn record_jobs(
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
                 },
             };
+            // sc-gpu-15 (the skip on alone): whether its slot is dead, from the map as read above
+            // (`mapped`; checked again under the lock below); and the post-build buffer made at
+            // the first job that still takes a slot, before the lock, at the size made eagerly
+            // off. Only with `CMAC_BLAS_SLAB` on: a reader's clone is at the uncompacted size,
+            // which may not fit the title's range, and only the slab takes it then ([`placed`]).
+            // Off: `dead` false, the buffer made above.
+            let post_asked = !job.posts.is_empty();
+            let dead = skip
+                && blas_slab()
+                && post_skip::dead(true, updating, compactable, job.top, rehydrate, post_asked, mapped_of_compaction);
+            if !post_tried && post_skip::takes_slot(compactable, dead) {
+                post_tried = true;
+                post = (post_qwords > 0).then(|| post_build(post_qwords)).flatten();
+            }
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
             let Some((resource, gpu, lease)) = placed else {
@@ -5347,8 +5534,8 @@ fn record_jobs(
                 }
                 range
             };
-            // Its compacted size's qword.
-            let slot = post.as_ref().filter(|_| compactable).map(|p| {
+            // Its compacted size's qword (none for a dead one, sc-gpu-15; off: `compactable`).
+            let slot = post.as_ref().filter(|_| post_skip::takes_slot(compactable, dead)).map(|p| {
                 slots += 1;
                 (p.clone(), slots - 1)
             });
@@ -5363,6 +5550,21 @@ fn record_jobs(
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
+            // (sc-gpu-15: an update of a compaction's result stays one; a full build is not one.)
+            // (Kept for the counter or the skip, `track`; off `w0` alone, as before.)
+            let of_compaction = track && updating && m.get(&job.dest).is_some_and(|s| s.of_compaction);
+            // (sc-gpu-15, the skip on: the job's counts, kind (1) as the lock shows it; a dead job
+            // whose structure is no longer of a compaction is a recheck miss, and still gets no
+            // slot and is not compactable, so any reader of it is caught at its copy.)
+            if skip {
+                let now = post_skip::kind1(updating, compactable, rehydrate, post_asked, of_compaction);
+                post_skip::job(post_skip::tally(dead, job.top, now));
+                post_skipped_slots += u32::from(dead);
+            }
+            // (A dead job's slot is still a kind (1) slot to the counter, the one it would take.)
+            if w0 && (at.is_some() || dead) {
+                post_slots.slot(updating, of_compaction, post_asked);
+            }
             // A top level rebuilt over itself: what the build before held stays kept by the
             // lists that read it until this list's submission has finished.
             let prev = if job.top && prev_keep() {
@@ -5392,12 +5594,16 @@ fn record_jobs(
                     prev,
                     range,
                     ranges,
-                    compactable,
+                    // (sc-gpu-15: a dead one is not compacted, its slot being left out; off
+                    // `compactable`.)
+                    compactable: post_skip::takes_slot(compactable, dead),
                     // 2026-12-17. Only this call's own static rehydrate
                     // ranges are covered by the deferred PostLanded.
                     prebuilt_source: PrebuiltSource::build(rehydrate, job.top, flags),
                     compacted,
                     updated,
+                    of_compaction,
+                    post_skipped: dead,
                 },
             );
             descs.push((
@@ -5457,6 +5663,14 @@ fn record_jobs(
             }
         }
     }
+    if skip {
+        // (Left with no buffer: every slot dead, so none was tried; a failed `post_build`,
+        // C_NO_MEMORY, is not one.)
+        post_skip::call(post_skipped_slots, !post_tried);
+    }
+    if w0 {
+        crate::amd_speed::twin_frame::rt_post_call(post_slots);
+    }
     if descs.is_empty() {
         give_back(&mut taken);
         return passes;
@@ -5507,6 +5721,18 @@ fn record_jobs(
             (!fits).then_some(RtWhy::Overlap)
         });
         joined = taken.is_some() && why_adjacent.is_none();
+    }
+    // (`CMAC_CUT_DIAG`, a measurement for G-K8: an adjacent call kept apart by its decode alone,
+    // and whether it would pass the rest of the join's checks; `crate::cutdiag`.)
+    if crate::cutdiag::on() && why == Some(RtWhy::Decode) {
+        let adjacent = match (behind, &carry) {
+            (Some((holder, RtEntry::Adjacent)), Some(carry)) if join::decode_alone(&jobs, rehydrate) => Some(
+                join::own_why(scratch.is_some(), post.is_some(), join::one_global(&before)).is_none()
+                    && join::fits(&holder.rt_carried(), carry),
+            ),
+            _ => None,
+        };
+        crate::cutdiag::rt_decode(adjacent);
     }
     // (What the run wrote and read, this call's aside, for the counts and the holder: what was
     // taken back where it joins; with the switch off, where it could have, what the holder kept,

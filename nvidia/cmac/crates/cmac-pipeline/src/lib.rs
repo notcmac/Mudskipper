@@ -13,7 +13,7 @@ mod cache;
 // A cache pack, the player's own cache in one file to carry.
 pub mod packfile;
 
-pub use cache::{Cache, CacheKey};
+pub use cache::{Cache, CacheKey, Unsynced};
 
 /// A deterministic transformation of one input into one output.
 pub trait Converter: Send + Sync {

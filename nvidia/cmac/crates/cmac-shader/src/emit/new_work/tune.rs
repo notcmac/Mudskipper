@@ -45,8 +45,8 @@
 //! | Knob | Values | Passes | Exact? |
 //! |---|---|---|---|
 //! | `wave_uniform` | on | WAVE_UNIFORM (compute only) | B3 required |
-//! | `hoist` | all / budget 4 / budget 16 | HOIST, the budget in `opt.rs` | B3 required |
-//! | `place` | one dword / four lanes | PLACE (+ FOUR_LANE) | B3 required |
+//! | `hoist` | all / budget 4 / budget 16 / all with view reads (2026-12-25) | HOIST, the budget and the view reads in `opt.rs` | B3 required |
+//! | `place` | one dword / four lanes / first lane | PLACE (+ FOUR_LANE; first lane: + `descriptor_op`'s first-lane arm) | B3 required |
 //! | `dom_loads` | on | DOM_LOADS | B3 required |
 //! | `raw_width` | join / join + narrow / narrow | WIDE + RAW_READS, NARROW | B3 required |
 //! | `sampler_waterfall_drop` | on | SAMPLER_WATERFALL (compute only) | B3 required |
@@ -96,11 +96,23 @@ const TUNE_TAG: u64 = 0x414d_4454_554e_0001;
 /// `MAX_CS_LDS_DWORDS`).
 pub const MAX_LDS_FLOOR_DWORDS: u16 = 8192;
 
-/// The bits of [`AmdKnobs::word`] that carry no knob of B1 (yet): 2 `wave32_forms` (put off),
-/// 31 for design-px §2.2's optional `inline_form`. Bit 5 (was `lds_meet_all`, dropped) and 20-28
-/// carry the pass knobs since wave 3 ([`PassKnobs`]), 29-30 the pass set's index since wave 5
-/// ([`OptSet`]).
-pub const RESERVED_BITS: u32 = 1 << 2 | 1 << 31;
+/// The bits of [`AmdKnobs::word`] that carry no knob of B1: none since 2026-12-25. Bit 2 (kept
+/// for `wave32_forms`, put off) is the place knob's atomic merge since 2026-12-25 (the cut plan's
+/// PO-K8, [`MERGE_ATOMICS_BIT`]). Bit 5 (was `lds_meet_all`, dropped) and 20-28 carry the pass knobs since wave 3
+/// ([`PassKnobs`]), 29-30 the pass set's index since wave 5 ([`OptSet`]); 31 (was kept for
+/// design-px §2.2's optional `inline_form`) the hoist knob's view-read form since 2026-12-25
+/// (the cut plan's PO-K1 step 3, [`Hoist::AllViews`]), taken only with hoist's bits at 1.
+pub const RESERVED_BITS: u32 = 0;
+
+/// 2026-12-25 (the cut plan's PO-K8). The bit of [`AmdKnobs::word`] that adds to the place knob
+/// (any of its forms; without one the word is refused) the neighbour merge of a splat's atomics
+/// ([`PassKnobs::merge_atomics`], `opt.rs` `merge_neighbour_atomics`).
+pub const MERGE_ATOMICS_BIT: u32 = 1 << 2;
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). The bit of [`AmdKnobs::word`] that makes the hoist
+/// knob's [`Hoist::All`] its view-read form [`Hoist::AllViews`] (with hoist's bits 20-21 at 1
+/// only: any other hoist value with it is refused).
+pub const HOIST_VIEWS_BIT: u32 = 1 << 31;
 
 /// The pass words of the pass set ([`OptSet`]), by its index in [`AmdKnobs::word`] (bits 29-30):
 /// 0 none (the process word), 1 `0x500E08FF` (AMD's default `0x7f` with INT_RANGE, GUARDS,
@@ -184,13 +196,24 @@ pub enum Hoist {
     Budget4,
     /// At most 16.
     Budget16,
+    /// 2026-12-25 (the cut plan's PO-K1 step 3, the bilateral grid fd46520032208bed). [`Hoist::All`],
+    /// and a texel read of a shader-resource texture (`dx.op.textureLoad`) whose operands are made
+    /// outside the loop moves out of it from any block of the loop, where the loop writes no memory
+    /// but group memory (`opt.rs` `is_view_texel_read`, `loop_writes_group_memory_only`). Exact:
+    /// a view the program reads as a shader resource is never written while it runs (a D3D12
+    /// subresource is in a read-only state or unordered access, never both, for one dispatch), the
+    /// loop itself writes none, so every pass's read gives the one value the read before the loop
+    /// gives; a texel read never faults (out of range or through the null view it gives zeros) and
+    /// asks nothing of other lanes, so reading it on a path the loop would not have read it changes
+    /// nothing either. Word: hoist's bits at 1 and [`HOIST_VIEWS_BIT`].
+    AllViews,
 }
 
 impl Hoist {
     /// The most instructions `hoist_loop_invariant` moves in one program (`None`: no limit).
     pub const fn budget(self) -> Option<u32> {
         match self {
-            Hoist::All => None,
+            Hoist::All | Hoist::AllViews => None,
             Hoist::Budget4 => Some(4),
             Hoist::Budget16 => Some(16),
         }
@@ -204,6 +227,11 @@ pub enum Place {
     OneDword,
     /// PLACE and FOUR_LANE: table reads of up to four dwords move too.
     FourLane,
+    /// 2026-12-25 (the cut plan's X5). PLACE without FOUR_LANE, and an AMD host's first-lane read
+    /// of a draw-invariant heap index is a helper of its handle (`opt.rs` `descriptor_op`): the
+    /// index, the read, the clamp and the handle move out of loops and merge as one chain. The
+    /// read itself is kept. Value 3 of the place bits (reserved before).
+    FirstLane,
 }
 
 /// The raw-load-width knob.
@@ -228,6 +256,11 @@ pub struct PassKnobs {
     pub raw_width: Option<RawWidth>,
     pub sampler_waterfall_drop: bool,
     pub interval_scan: bool,
+    /// 2026-12-25 (the cut plan's PO-K8). With the place knob only ([`MERGE_ATOMICS_BIT`]): a
+    /// splat's no-return atomics of one value (max, min, and, or) on a texel and on its right-hand
+    /// neighbour, each behind its own branch, merge across neighbouring lanes where their
+    /// addresses meet (`opt.rs` `merge_neighbour_atomics` says why that is exact).
+    pub merge_atomics: bool,
 }
 
 impl PassKnobs {
@@ -240,14 +273,15 @@ impl PassKnobs {
         raw_width: None,
         sampler_waterfall_drop: false,
         interval_scan: false,
+        merge_atomics: false,
     };
 
     pub fn is_empty(&self) -> bool {
         *self == PassKnobs::default()
     }
 
-    /// Their bits of [`AmdKnobs::word`]: 5 interval scan, 20-21 hoist (1 all, 2 budget 4, 3
-    /// budget 16), 22-23 place (1 one dword, 2 four lanes; 3 reserved), 24 dom loads, 25-26 raw
+    /// Their bits of [`AmdKnobs::word`]: 2 the atomic merge (with place's bits only), 5 interval scan, 20-21 hoist (1 all, 2 budget 4, 3
+    /// budget 16; 1 with bit 31 the view-read form), 22-23 place (1 one dword, 2 four lanes, 3 first lane), 24 dom loads, 25-26 raw
     /// width (1 join, 2 join + narrow, 3 narrow), 27 wave uniform, 28 sampler waterfall drop.
     pub fn word(&self) -> u32 {
         let hoist = match self.hoist {
@@ -255,11 +289,13 @@ impl PassKnobs {
             Some(Hoist::All) => 1,
             Some(Hoist::Budget4) => 2,
             Some(Hoist::Budget16) => 3,
+            Some(Hoist::AllViews) => 1 | HOIST_VIEWS_BIT >> 20,
         };
         let place = match self.place {
             None => 0,
             Some(Place::OneDword) => 1,
             Some(Place::FourLane) => 2,
+            Some(Place::FirstLane) => 3,
         };
         let raw = match self.raw_width {
             None => 0,
@@ -267,7 +303,8 @@ impl PassKnobs {
             Some(RawWidth::JoinNarrow) => 2,
             Some(RawWidth::Narrow) => 3,
         };
-        u32::from(self.interval_scan) << 5
+        u32::from(self.merge_atomics) << 2
+            | u32::from(self.interval_scan) << 5
             | hoist << 20
             | place << 22
             | u32::from(self.dom_loads) << 24
@@ -277,18 +314,26 @@ impl PassKnobs {
     }
 
     fn from_word(word: u32) -> Result<PassKnobs, Refusal> {
-        let hoist = match word >> 20 & 3 {
-            0 => None,
-            1 => Some(Hoist::All),
-            2 => Some(Hoist::Budget4),
-            _ => Some(Hoist::Budget16),
+        let hoist = match (word >> 20 & 3, word & HOIST_VIEWS_BIT != 0) {
+            (0, false) => None,
+            (1, false) => Some(Hoist::All),
+            (2, false) => Some(Hoist::Budget4),
+            (3, false) => Some(Hoist::Budget16),
+            (1, true) => Some(Hoist::AllViews),
+            // (the view-read form is hoist's "all" only)
+            _ => return Err(Refusal::Reserved),
         };
         let place = match word >> 22 & 3 {
             0 => None,
             1 => Some(Place::OneDword),
             2 => Some(Place::FourLane),
-            _ => return Err(Refusal::Reserved),
+            _ => Some(Place::FirstLane),
         };
+        // (2026-12-25, PO-K8: the atomic merge is a form of the place knob)
+        let merge_atomics = word & MERGE_ATOMICS_BIT != 0;
+        if merge_atomics && place.is_none() {
+            return Err(Refusal::Reserved);
+        }
         let raw_width = match word >> 25 & 3 {
             0 => None,
             1 => Some(RawWidth::Join),
@@ -303,6 +348,7 @@ impl PassKnobs {
             raw_width,
             sampler_waterfall_drop: word >> 28 & 1 != 0,
             interval_scan: word >> 5 & 1 != 0,
+            merge_atomics,
         })
     }
 
@@ -318,7 +364,7 @@ impl PassKnobs {
             w |= HOIST;
         }
         match self.place {
-            Some(Place::OneDword) => w = (w | PLACE) & !FOUR_LANE,
+            Some(Place::OneDword | Place::FirstLane) => w = (w | PLACE) & !FOUR_LANE,
             Some(Place::FourLane) => w |= PLACE | FOUR_LANE,
             None => {}
         }
@@ -346,7 +392,10 @@ impl PassKnobs {
         match knob {
             Knob::WaveUniform => p.wave_uniform = self.wave_uniform,
             Knob::HoistInvariant => p.hoist = self.hoist,
-            Knob::PlaceDescriptors => p.place = self.place,
+            Knob::PlaceDescriptors => {
+                p.place = self.place;
+                p.merge_atomics = self.merge_atomics;
+            }
             Knob::DomLoads => p.dom_loads = self.dom_loads,
             Knob::RawLoadWidth => p.raw_width = self.raw_width,
             Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop = self.sampler_waterfall_drop,
@@ -361,7 +410,13 @@ impl PassKnobs {
     fn changes(&self, knob: Knob, base: u32) -> bool {
         let only = self.only(knob);
         let budget = knob == Knob::HoistInvariant && self.hoist.is_some_and(|h| h.budget().is_some());
-        budget || (only.apply(base) ^ base) & knob.pass_bits() != 0
+        // (2026-12-25: so does hoist's view-read form)
+        let budget = budget || (knob == Knob::HoistInvariant && self.hoist == Some(Hoist::AllViews));
+        // (the first-lane form changes what PLACE does even where PLACE is on, as a budget does)
+        let first_lane = knob == Knob::PlaceDescriptors && self.place == Some(Place::FirstLane);
+        // (and so does its atomic merge, 2026-12-25 PO-K8)
+        let first_lane = first_lane || (knob == Knob::PlaceDescriptors && self.merge_atomics);
+        budget || first_lane || (only.apply(base) ^ base) & knob.pass_bits() != 0
     }
 }
 
@@ -412,7 +467,7 @@ impl AmdKnobs {
 
     /// The 32-bit knob word (`cmac-gpu`'s `VariantId::knobs`, the black box's 875 `knobs`):
     /// bits 0-1 the declared wave (0 none, 1 = 32, 2 = 64), 3-4 split joins (0 inherit, 1
-    /// per-lane, 2 widened), 6-19 the group-memory floor in dwords (0 none), 5 and 20-28 the
+    /// per-lane, 2 widened), 6-19 the group-memory floor in dwords (0 none), 2, 5 and 20-28 the
     /// pass knobs ([`PassKnobs::word`]), 29-30 the pass set's index ([`OptSet::index`], 0 none);
     /// [`RESERVED_BITS`] zero.
     pub fn word(&self) -> u32 {
@@ -447,9 +502,7 @@ impl AmdKnobs {
     /// The vector of a knob word; [`Refusal::Reserved`] for a reserved bit, a value no knob has,
     /// or a floor over [`MAX_LDS_FLOOR_DWORDS`] (a word of a later build, or damaged).
     pub fn from_word(word: u32) -> Result<AmdKnobs, Refusal> {
-        if word & RESERVED_BITS != 0 {
-            return Err(Refusal::Reserved);
-        }
+        // (no reserved bit is left since 2026-12-25, PO-K8: [`RESERVED_BITS`] is 0)
         let declared_wave = match word & 3 {
             0 => None,
             1 => Some(DeclaredWave::W32),
@@ -973,6 +1026,9 @@ thread_local! {
     static IN_BASE: Cell<bool> = const { Cell::new(false) };
     /// What the hoist budget leaves in the module being optimised (`None`: no budget).
     static HOIST_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+    /// 2026-12-25 (PO-K1 step 3). The view reads hoist's view-read form moved in the module being
+    /// optimised (each once), and its moves (a read moved out of two nested loops moves twice).
+    static VIEW_READS: std::cell::RefCell<(Vec<u32>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
 }
 
 #[cfg(test)]
@@ -1186,6 +1242,53 @@ fn base_passes() -> u32 {
     crate::scope::with_cell(&IN_BASE, true, super::shader_opt)
 }
 
+/// 2026-12-25 (the cut plan's X5). Whether `opt.rs` `descriptor_op` takes an AMD host's first-lane
+/// read of a heap index as a helper: inside a tuned scope whose place knob is
+/// [`Place::FirstLane`], with the part on, on an AMD host ([`pass_knobs_here`]). False everywhere
+/// else after one thread-local read, so no stock translation, other program or NVIDIA card sees it.
+pub(in crate::emit) fn place_first_lane() -> bool {
+    pass_knobs_here().is_some_and(|p| p.place == Some(Place::FirstLane))
+}
+
+/// What the first-lane form did to each program's first-lane reads, by program: the last
+/// clean-up's counts ([`note_first_lane`]), at most [`MOST_FIRST_LANE_NOTES`] programs.
+static FIRST_LANE_NOTES: std::sync::Mutex<Vec<(u64, FirstLaneNote)>> = std::sync::Mutex::new(Vec::new());
+
+/// The most programs [`FIRST_LANE_NOTES`] keeps (`cmac-gpu`'s forced entries are at most 24).
+const MOST_FIRST_LANE_NOTES: usize = 64;
+
+/// 2026-12-25 (the cut plan's X5). What `place_descriptors` did with the first-lane form to one
+/// program's first-lane reads (`opt.rs`): `placed` moved to a common dominator outside loops (each
+/// one read now serving every place it stood), `merged` gone into such a read, `left` where they
+/// were (an index that is not draw-invariant, or nothing to move). Every read is kept: `merged`
+/// reads are the same read, now once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstLaneNote {
+    pub placed: u32,
+    pub merged: u32,
+    pub left: u32,
+}
+
+/// Records `counts` (placed, merged, left) for the program emitted on this thread (`opt.rs`'s
+/// `place_descriptors`, only with [`place_first_lane`]): the last clean-up's counts stand.
+pub(in crate::emit) fn note_first_lane(counts: [u32; 3]) {
+    let program = by_hash::current_hash();
+    let note = FirstLaneNote { placed: counts[0], merged: counts[1], left: counts[2] };
+    let mut all = FIRST_LANE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = all.iter_mut().find(|(p, _)| *p == program) {
+        slot.1 = note;
+    } else if all.len() < MOST_FIRST_LANE_NOTES {
+        all.push((program, note));
+    }
+}
+
+/// What the first-lane form did to `program`'s first-lane reads in its last tuned translation, if
+/// one was made with it in this process ([`FirstLaneNote`]; `cmac-gpu`'s black box event 980).
+pub fn first_lane_note(program: u64) -> Option<FirstLaneNote> {
+    let all = FIRST_LANE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| *p == program).map(|(_, n)| *n)
+}
+
 /// `emit::shader_opt`'s answer inside a tuned scope with pass knobs or a pass set: the program's
 /// own word ([`AmdKnobs::pass_word`] of the process word). `None` everywhere else, after one
 /// thread-local read, so no other program, host or key sees it.
@@ -1213,6 +1316,95 @@ pub(crate) fn sampler_waterfall(collapse: bool, compute: bool) -> bool {
 /// a scope with one).
 pub(in crate::emit) fn hoist_begin() {
     HOIST_LEFT.set(pass_knobs_here().and_then(|p| p.hoist).and_then(Hoist::budget));
+    VIEW_READS.with_borrow_mut(|v| *v = (Vec::new(), 0));
+}
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). Whether `opt.rs` `hoist_loop_invariant` may move a
+/// shader-resource texel read out of a loop that writes only group memory: inside a tuned scope
+/// whose hoist knob is [`Hoist::AllViews`], with the part on, on an AMD host
+/// ([`pass_knobs_here`]). False everywhere else after one thread-local read, so no stock
+/// translation, other program or NVIDIA card sees it.
+pub(in crate::emit) fn hoist_view_reads() -> bool {
+    pass_knobs_here().is_some_and(|p| p.hoist == Some(Hoist::AllViews))
+}
+
+/// 2026-12-25 (the cut plan's PO-K8). Whether `opt.rs` `merge_neighbour_atomics` runs: inside a
+/// tuned scope whose place knob carries the atomic merge ([`MERGE_ATOMICS_BIT`]), with the part on,
+/// on an AMD host ([`pass_knobs_here`]). False everywhere else after one thread-local read, so no
+/// stock translation, other program or NVIDIA card sees it.
+pub(in crate::emit) fn merge_atomics() -> bool {
+    pass_knobs_here().is_some_and(|p| p.merge_atomics && p.place.is_some())
+}
+
+/// 2026-12-25 (the cut plan's PO-K8). What the atomic merge did in one program's clean-up
+/// (`opt.rs` `merge_neighbour_atomics`): `pairs` pairs of atomic sites (a texel's and its
+/// right-hand neighbour's) that now merge across neighbouring lanes, `sites` the atomic sites
+/// they cover, `reads` the cross-lane reads made for them. Every atomic site is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AtomicMergeNote {
+    pub pairs: u32,
+    pub sites: u32,
+    pub reads: u32,
+}
+
+static ATOMIC_MERGE_NOTES: std::sync::Mutex<Vec<(u64, AtomicMergeNote)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records `note` for the program emitted on this thread (only with [`merge_atomics`]).
+pub(in crate::emit) fn note_atomic_merge(note: AtomicMergeNote) {
+    let program = by_hash::current_hash();
+    let mut all = ATOMIC_MERGE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = all.iter_mut().find(|(p, _)| *p == program) {
+        slot.1 = note;
+    } else if all.len() < MOST_FIRST_LANE_NOTES {
+        all.push((program, note));
+    }
+}
+
+/// What the atomic merge did in `program`'s last tuned translation that merged a pair, if one was
+/// made with it in this process ([`AtomicMergeNote`]; `cmac-gpu`'s black box event 995).
+pub fn atomic_merge_note(program: u64) -> Option<AtomicMergeNote> {
+    let all = ATOMIC_MERGE_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| *p == program).map(|(_, n)| *n)
+}
+
+/// What hoist's view-read form did in each program, by program: the last clean-up's counts that
+/// moved one ([`note_view_read`]), at most [`MOST_FIRST_LANE_NOTES`] programs.
+static VIEW_READ_NOTES: std::sync::Mutex<Vec<(u64, ViewReadNote)>> = std::sync::Mutex::new(Vec::new());
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). What hoist's view-read form did in one program's
+/// clean-up (`opt.rs` `hoist_loop_invariant`): `reads` texel reads of shader-resource views moved
+/// out of loops (each counted once), `moves` their moves (out of each loop of a nest). Every read
+/// is kept, once, before the loop; what is made from it moves by hoist's own rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewReadNote {
+    pub reads: u32,
+    pub moves: u32,
+}
+
+/// In `hoist_loop_invariant`, a view read `inst` moved out of a loop of the program emitted on this
+/// thread (only with [`hoist_view_reads`]): counted, and the program's note updated.
+pub(in crate::emit) fn note_view_read(inst: u32) {
+    let note = VIEW_READS.with_borrow_mut(|(seen, moves)| {
+        if !seen.contains(&inst) {
+            seen.push(inst);
+        }
+        *moves += 1;
+        ViewReadNote { reads: seen.len() as u32, moves: *moves }
+    });
+    let program = by_hash::current_hash();
+    let mut all = VIEW_READ_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = all.iter_mut().find(|(p, _)| *p == program) {
+        slot.1 = note;
+    } else if all.len() < MOST_FIRST_LANE_NOTES {
+        all.push((program, note));
+    }
+}
+
+/// What hoist's view-read form did in `program`'s last tuned translation that moved a read, if
+/// one was made with it in this process ([`ViewReadNote`]; `cmac-gpu`'s black box event 988).
+pub fn view_read_note(program: u64) -> Option<ViewReadNote> {
+    let all = VIEW_READ_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| *p == program).map(|(_, n)| *n)
 }
 
 /// In `hoist_loop_invariant`, before an instruction moves out of its loop: whether the budget
@@ -1422,7 +1614,6 @@ mod tests {
                     for passes in some_passes() {
                         for opt_set in [None, Some(OptSet::Wide), Some(OptSet::GuardSide)] {
                             let k = AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes, opt_set };
-                            assert_eq!(k.word() & RESERVED_BITS, 0);
                             assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
                         }
                     }
@@ -1433,12 +1624,23 @@ mod tests {
         for passes in all_passes() {
             let k = AmdKnobs { passes, ..AmdKnobs::default() };
             assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
-            assert_eq!(k.word() & !(1 << 5 | 0x1ff0_0000), 0, "{k:?}: the pass bits only");
+            assert_eq!(k.word() & !(MERGE_ATOMICS_BIT | 1 << 5 | 0x1ff0_0000 | HOIST_VIEWS_BIT), 0, "{k:?}: the pass bits only");
         }
         assert_eq!(AmdKnobs::default().word(), 0);
         assert!(AmdKnobs::from_word(0).unwrap().is_empty());
-        // Bit 2 and 31 stay reserved (`wave32_forms`, design-px §2.2's `inline_form`), as does place's 3.
-        for bad in [1 << 2, 1 << 31, 3 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
+        // Bit 2 is the place knob's atomic merge since 2026-12-25 (PO-K8), with place's bits only:
+        // alone it is refused. 11bb's AMD default 0x400000 with it is 0x400004.
+        assert_eq!(
+            AmdKnobs::from_word(0x40_0004).map(|k| (k.passes.place, k.passes.merge_atomics)),
+            Ok((Some(Place::OneDword), true))
+        );
+        // Place's 3 is the first-lane form since 2026-12-25
+        // (the cut plan's X5); bit 31 is hoist's view-read form since 2026-12-25 (PO-K1 step 3),
+        // with hoist's bits at 1 only: alone or with a budget it is refused.
+        assert_eq!(AmdKnobs::from_word(3 << 22).map(|k| k.passes.place), Ok(Some(Place::FirstLane)));
+        assert_eq!(AmdKnobs::from_word(1 << 31 | 1 << 20).map(|k| k.passes.hoist), Ok(Some(Hoist::AllViews)));
+        assert_eq!(AmdKnobs::from_word(0x8050_0000).map(|k| (k.passes.hoist, k.passes.place)), Ok((Some(Hoist::AllViews), Some(Place::OneDword))));
+        for bad in [MERGE_ATOMICS_BIT, MERGE_ATOMICS_BIT | 1 << 20, 1 << 31, 1 << 31 | 2 << 20, 1 << 31 | 3 << 20, 1 << 31 | 1 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
             assert_eq!(AmdKnobs::from_word(bad), Err(Refusal::Reserved), "{bad:#x}");
         }
         // The word stays B1's 32 bits: `cmac-gpu`'s `VariantId` puts the replacement beside it.
@@ -1470,8 +1672,8 @@ mod tests {
 
     // ---- the pass knobs (wave 3) ----
 
-    fn hoists() -> [Option<Hoist>; 4] {
-        [None, Some(Hoist::All), Some(Hoist::Budget4), Some(Hoist::Budget16)]
+    fn hoists() -> [Option<Hoist>; 5] {
+        [None, Some(Hoist::All), Some(Hoist::Budget4), Some(Hoist::Budget16), Some(Hoist::AllViews)]
     }
 
     fn raws() -> [Option<RawWidth>; 4] {
@@ -1483,7 +1685,7 @@ mod tests {
         let mut all = Vec::new();
         for wave_uniform in [false, true] {
             for hoist in hoists() {
-                for place in [None, Some(Place::OneDword), Some(Place::FourLane)] {
+                for place in [None, Some(Place::OneDword), Some(Place::FourLane), Some(Place::FirstLane)] {
                     for dom_loads in [false, true] {
                         for raw_width in raws() {
                             for sampler_waterfall_drop in [false, true] {
@@ -1496,7 +1698,14 @@ mod tests {
                                         raw_width,
                                         sampler_waterfall_drop,
                                         interval_scan,
+                                        merge_atomics: false,
                                     });
+                                    // (2026-12-25, PO-K8: place's atomic merge, with place only)
+                                    if place.is_some() {
+                                        let mut p = *all.last().expect("pushed");
+                                        p.merge_atomics = true;
+                                        all.push(p);
+                                    }
                                 }
                             }
                         }

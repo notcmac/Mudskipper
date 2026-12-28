@@ -398,8 +398,10 @@ pub(crate) fn minute() -> String {
     let least = SLOTS_LEAST.swap(u32::MAX, Relaxed);
     let totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner()).said();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let line = line(&last.0, &now, free, least, (last.1, premises), crate::descriptor::stage::in_use(), &totals);
+    let mut line = line(&last.0, &now, free, least, (last.1, premises), crate::descriptor::stage::in_use(), &totals);
     *last = (now, premises);
+    // The speed plan's kept-drop fields (p17-a1): only with `CMAC_AMD_W0_COUNTERS` on an AMD card.
+    crate::amd_speed::mips::minute(&mut line);
     line
 }
 

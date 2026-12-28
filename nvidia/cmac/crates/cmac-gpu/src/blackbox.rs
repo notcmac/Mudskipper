@@ -50,6 +50,10 @@ pub struct RunInfo<'a> {
     /// The game program's hash and its build's name (`unknown` where not known).
     pub game_hash: &'a str,
     pub game_build: &'a str,
+    /// The cache folder's kind (`cmac_core::config::CacheFrom::word`: `launcher-default`,
+    /// `engine-default` or `elsewhere`), kept as the meta `cache.from` (2026-12-27, the
+    /// cold-cache flights). Never a path.
+    pub cache_from: &'a str,
 }
 
 /// The columns this engine leaves 0 for want of a source (the report names
@@ -99,6 +103,7 @@ pub fn start(info: &RunInfo<'_>) {
             bb::set_meta("game.hash", info.game_hash);
             bb::set_meta("game.build", info.game_build);
             bb::set_meta("exe.build", info.build);
+            bb::set_meta("cache.from", info.cache_from);
             if let Some(id) = exe_id() {
                 bb::set_meta("exe.id", &id);
             }
@@ -111,9 +116,14 @@ pub fn start(info: &RunInfo<'_>) {
             }
             bb::on_tick(Box::new(tick));
             // The online detectors (verdicts while the run goes on).
+            crate::amd_speed::registry::before_online_detectors(); // sc-diagnostics-05: off = today's pass
+            crate::amd_speed::risk_start(); // np-n1risk: soak mode, validation items; off = nothing
             mudskipper_blackbox::detect::install_online();
-            // A killed run's report, written a minute in.
-            report_missing_later();
+            // A killed run's report, written a minute in (sc-streaming-25: by the launcher before the
+            // start instead, on AMD with CMAC_AMD_BB_REPORT_AT_START; `cache_async::launcher_wrote_report`).
+            if !crate::amd_speed::cache_async::launcher_wrote_report() {
+                report_missing_later();
+            }
             tracing::info!(path = %path.display(), switches = switches.len(), "black box: session file {}", path.display());
         }
         Ok(None) => {}
@@ -131,6 +141,9 @@ pub fn stop() {
     if let Some(line) = status_line() {
         tracing::info!("{line} (stopping)");
     }
+    shader_census("the run's end");
+    crate::amd_speed::registry::before_bb_stop(); // sc-diagnostics-08: off = today's exit
+    crate::amd_speed::risk_stop(); // np-n1risk: soak result, validation verdicts; off = nothing
     bb::stop();
     match mudskipper_blackbox::report::write_latest() {
         Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: report {}", page.display()),
@@ -148,7 +161,12 @@ pub fn failed(what: &str) {
     shape::at_loss();
     if bb::running() {
         // (2026-12-22: with the memory paths that were live, [`note_memory_path`].)
-        let note = format!("{what}\nmemory paths: {}", memory_paths_text());
+        let mut note = format!("{what}\nmemory paths: {}", memory_paths_text());
+        // (risk-3, `CMAC_AMD_SOAK` (AMD): the soak's attribution; off, nothing.)
+        if let Some(soak) = crate::amd_speed::soak::removal_note(what) {
+            note.push_str("\n");
+            note.push_str(&soak);
+        }
         bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], &note);
         stop();
     }
@@ -214,6 +232,22 @@ pub(crate) fn note_list_shapes(p: [u64; 4], frames: u64, extra: bool) {
     bb::event_with(bb::EventKind::ListShapes, aux, bb::StrId::NONE, p);
 }
 
+/// `crate::queues::handoffs_report`'s window (`CMAC_CARD_TIMES`' report, any build; cut plan
+/// T7, 2026-12-25): the hand-offs between the host queues a frame as `queue_handoffs` (959),
+/// the words `queues::handoffs_payload` packed; `aux` the window's frames.
+pub(crate) fn note_queue_handoffs(p: [u64; 4], frames: u64) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16;
+    bb::event_with(bb::EventKind::QueueHandoffs, aux, bb::StrId::NONE, p);
+}
+
+/// `crate::rtq::line`'s window (`CMAC_AMD_RT_BUILD_QUEUE`, AMD cards; cut plan G-K4, 2026-12-25):
+/// the phase-78 builds moved to the second host queue a frame as `rt_build_queue` (979), the words
+/// `rtq::payload` packed; `aux` the window's frames.
+pub(crate) fn note_rt_build_queue(p: [u64; 4], frames: u64) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16;
+    bb::event_with(bb::EventKind::RtBuildQueue, aux, bb::StrId::NONE, p);
+}
+
 /// Once a run, at the first carriers line (`host::carrying::line`; idle-2 lane LISTS,
 /// 2026-12-23): `carriers_state` (945). `aux` bit 0 `CMAC_CARRIERS` asked for, bit 1 on,
 /// bit 2 an AMD card; `text` why it was refused ("" where it was not); the refusal's code
@@ -270,6 +304,97 @@ pub(crate) fn note_rt_join(p: [[u64; 4]; 3]) {
     bb::event_with(bb::EventKind::BarrierRuns, 0, bb::StrId::NONE, p[2]);
 }
 
+// ---- the cut plan's tooling (`CMAC_CUT_DIAG`, AMD cards; `crate::cutdiag`, 2026-12-25) ----
+
+/// `crate::cutdiag::reuse`'s window (G-K4): title memory of the phase-78 builds met by the
+/// watched phases' title work (`cut_reuse`, 960).
+pub(crate) fn note_cut_reuse(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutReuse, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag`'s G-K8 window: decode-blocked build calls, adjacent, would fit, frames
+/// (`cut_rt_decode`, 961).
+pub(crate) fn note_cut_rt_decode(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutRtDecode, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::indirect`'s window, one phase's indirect mesh executions (G-K6; `cut_indirect`,
+/// 962; `aux` the phase).
+pub(crate) fn note_cut_indirect(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutIndirect, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::queryreport`'s window, one phase's occlusion queries on the host, or the run's line
+/// (`aux` 256) (cut plan X13, `CMAC_AMD_QUERY_REPORT`; `amd_query_report`, 1001).
+pub(crate) fn note_amd_query_report(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::AmdQueryReport, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::twins`'s window, one depth texture with a twin (L-K6, PO-M1; `cut_twin`, 963;
+/// `aux` its number).
+pub(crate) fn note_cut_twin(number: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutTwin, number, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::twins`, once a run: `PSSpecifiedStencilRefSupported` (`cut_caps`, 964).
+pub(crate) fn note_cut_caps(stencil_ref: u64) {
+    bb::event_with(bb::EventKind::CutCaps, 0, bb::StrId::NONE, [stencil_ref, 0, 0, 0]);
+}
+
+/// `crate::twinfast`'s window (L-K6, `CMAC_AMD_TWIN_CLEAN` / `CMAC_AMD_TWIN_STENCILREF`; `twin_cut`, 975).
+pub(crate) fn note_twin_cut(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::TwinCut, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::twinreaders`'s window, one per depth texture and per reader listed (PO-M1,
+/// `CMAC_TWIN_READERS`; `twin_readers`, 998).
+pub(crate) fn note_twin_readers(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::TwinReaders, aux, bb::StrId::NONE, p);
+}
+
+/// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
+/// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
+pub(crate) fn note_barrier_cut(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::BarrierCut, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cardzones::by_name_report`'s window (cut plan T2 for the sums:
+/// `CMAC_CARD_TIMES_BY_NAME`; `card_times_by_name`, 996).
+pub(crate) fn note_card_times_by_name(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CardTimesByName, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
+pub(crate) fn note_cut_bake(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::bakeprobe`'s window, one watched program (PO-K3, `CMAC_AMD_BAKE_PROBE`; `amd_bake_probe`, 994;
+/// `aux` the reason bits).
+pub(crate) fn note_amd_bake_probe(why: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::AmdBakeProbe, why, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::groups`'s window, one program read back (T8; `cut_groups`, 966; `aux` its phase).
+pub(crate) fn note_cut_groups(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutGroups, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::groups`: a long card stretch with its program's groups (T8; `cut_stretch`, 967).
+pub(crate) fn note_cut_stretch(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutStretch, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::quads`'s window, one pixel program (G-P7-I2; `cut_quads`, 968).
+pub(crate) fn note_cut_quads(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutQuads, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::present`'s window (PO-M8; `cut_present`, 969).
+pub(crate) fn note_cut_present(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutPresent, 0, bb::StrId::NONE, p);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32
@@ -282,6 +407,44 @@ pub(crate) fn note_rt_state_texture(n: &crate::rtstate::Noted) {
     bb::event_with(bb::EventKind::RtStateTexture, n.aux(), text, [u64::from(n.desc.format), u64::from(n.desc.flags), layouts, access]);
 }
 
+// ---- the translations' census (AMD, 2026-12-25: the cut plan's X12 T4 and T6) ----
+
+/// How many of the f16 narrowing's per-program lines the log takes at info (the rest at debug).
+const F16_LINES_SAID: usize = 40;
+
+/// On an AMD card, at the fence before the world and at the run's end (`when`): the f16
+/// narrowing's tally (`cmac_shader::emit::f16_native_summary` and its per-program lines, most
+/// narrowings first, which nothing called before) and the mesh programs' output sites
+/// (`crate::meshsites`), into the log and the metas `shader.f16_native` and `shader.mesh_sites`.
+/// Both count the programs translated in this run (a translation the cache served is not
+/// lowered, so not in the f16 tally: a run after a cache change, or `cmac translate --host`,
+/// counts them all). Nothing on another card.
+pub(crate) fn shader_census(when: &str) {
+    if !crate::hwinfo::amd_card() {
+        return;
+    }
+    if let Some(summary) = cmac_shader::emit::f16_native_summary() {
+        tracing::info!("translations at {when}: {summary}");
+        for (i, line) in cmac_shader::emit::f16_native_programs().iter().enumerate() {
+            if i < F16_LINES_SAID {
+                tracing::info!("{line}");
+            } else {
+                tracing::debug!("{line}");
+            }
+        }
+        if bb::running() {
+            bb::set_meta("shader.f16_native", &summary);
+        }
+    }
+    if let Some(sites) = crate::meshsites::summary() {
+        tracing::info!("translations at {when}: mesh output sites (the K3 guard): {sites}");
+    }
+    if cmac_shader::emit::mesh_one_site_armed() {
+        let c = cmac_shader::emit::mesh_one_site_counts();
+        tracing::info!("translations at {when}: one site per mesh output (CMAC_AMD_MESH_ONE_SITE): {}", mesh_one_site_counts_text(&c));
+    }
+}
+
 // ---- the translator's second try with 32-lane forms (AMD) ----
 
 /// The host is made (`host.rs`, the card's vendor known): on an AMD card of 64-lane waves the
@@ -290,6 +453,7 @@ pub(crate) fn note_rt_state_texture(n: &crate::rtstate::Noted) {
 /// `shader.wave32_retry` says whether it is armed (on an AMD card only; nothing on NVIDIA).
 pub(crate) fn wave32_retry_start(is_amd: bool) {
     cmac_shader::emit::set_wave32_retry_note(wave32_retry);
+    crate::amd_speed::translator_pipeline::start(is_amd); // sc-gpu-23: skips + timed second tries -> log + event 704
     if !is_amd {
         return;
     }
@@ -379,6 +543,963 @@ fn the_vote_fold_meta_names_its_programs() {
     assert_eq!(
         vote_fold_switch_text(&cmac_shader::emit::parse_vote_fold(Some("39f0e9aeb156a61c"))),
         "on (1 programs: 39f0e9aeb156a61c)"
+    );
+}
+
+// ---- one site per mesh output (AMD, 2026-12-25: the cut plan's G-K3) ----
+
+/// The host is made: on an AMD card the translator's one-site rewrite of mesh outputs
+/// (`CMAC_AMD_MESH_ONE_SITE`, `cmac_shader::emit`) may be armed; each mesh program it looks at
+/// is logged and recorded ([`mesh_one_site`]). The meta `shader.mesh_one_site` says whether it is
+/// armed and for which programs (on an AMD card only; nothing on NVIDIA, where it never runs).
+pub(crate) fn mesh_one_site_start(is_amd: bool) {
+    cmac_shader::emit::set_mesh_one_site_note(mesh_one_site);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::mesh_one_site_armed();
+    let what = mesh_one_site_switch_text(&cmac_shader::emit::mesh_one_site_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::MESH_ONE_SITE_SWITCH, "translator: one site per mesh output: {what}");
+    bb::set_meta("shader.mesh_one_site", &what);
+}
+
+/// The meta's words for the switch and its VGPR ceiling.
+fn mesh_one_site_switch_text((s, vgprs): &(cmac_shader::emit::MeshOneSiteSwitch, u16)) -> String {
+    use cmac_shader::emit::MeshOneSiteSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => format!("on (every mesh program of at most {vgprs} console VGPRs)"),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// What one mesh program came to, in words.
+fn mesh_one_site_text(n: &cmac_shader::emit::MeshOneSiteNote) -> String {
+    use cmac_shader::emit::MeshOneSiteOutcome as O;
+    let program = format!("{:016x}", n.program);
+    match n.outcome {
+        O::Merged(m) => format!(
+            "program {program}: rewritten, {} sites merged ({} emitIndices sites made one, {} outputs of {} store sites made one each)",
+            m.sites_merged(),
+            m.emit_sites,
+            m.outputs,
+            m.output_sites
+        ),
+        O::Refused(why) => format!("program {program}: left as it was ({why})"),
+    }
+}
+
+/// One mesh program the rewrite looked at (`cmac_shader::emit::MeshOneSiteNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::mesh_one_site`; its shape says whether it was
+/// rewritten) and the meta `shader.mesh_one_site.counts` (`programs N, rewritten N, sites merged N`).
+fn mesh_one_site(n: &cmac_shader::emit::MeshOneSiteNote) {
+    let c = n.counts;
+    let message = mesh_one_site_text(n);
+    let rewritten = matches!(n.outcome, cmac_shader::emit::MeshOneSiteOutcome::Merged(_));
+    tracing::info!(program = format!("{:016x}", n.program), rewritten, "translator mesh one site: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"mesh_one_site", &[u8::from(rewritten)]]);
+        bb::log_event(3, "cmac_shader::mesh_one_site", shape, &message);
+        bb::set_meta("shader.mesh_one_site.counts", &mesh_one_site_counts_text(&c));
+    }
+}
+
+fn mesh_one_site_counts_text(c: &cmac_shader::emit::MeshOneSiteCounts) -> String {
+    format!("programs {}, rewritten {}, sites merged {}", c.programs, c.rewritten, c.sites_merged)
+}
+
+/// 2026-12-25. The rewrite's metas and lines name the programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_mesh_one_site_words_name_programs_and_sites() {
+    use cmac_shader::emit::{MeshOneSiteCounts, MeshOneSiteMerged, MeshOneSiteNote, MeshOneSiteOutcome as O, MeshOneSiteSwitch as S};
+    assert_eq!(mesh_one_site_switch_text(&(S::Off, 104)), "off");
+    assert_eq!(mesh_one_site_switch_text(&(S::All, 104)), "on (every mesh program of at most 104 console VGPRs)");
+    assert_eq!(
+        mesh_one_site_switch_text(&(cmac_shader::emit::parse_mesh_one_site(Some("c89489afd89ee7f0")), 104)),
+        "on (1 programs: c89489afd89ee7f0)"
+    );
+    let counts = MeshOneSiteCounts { programs: 2, rewritten: 1, sites_merged: 3 };
+    let m = MeshOneSiteMerged { emit_sites: 3, outputs: 1, output_sites: 2 };
+    let n = MeshOneSiteNote { program: 0xc894_89af_d89e_e7f0, outcome: O::Merged(m), counts };
+    assert_eq!(
+        mesh_one_site_text(&n),
+        "program c89489afd89ee7f0: rewritten, 3 sites merged (3 emitIndices sites made one, 1 outputs of 2 store sites made one each)"
+    );
+    let r = MeshOneSiteNote { outcome: O::Refused("no return"), ..n };
+    assert_eq!(mesh_one_site_text(&r), "program c89489afd89ee7f0: left as it was (no return)");
+    assert_eq!(mesh_one_site_counts_text(&counts), "programs 2, rewritten 1, sites merged 3");
+}
+
+// ---- the translator's signed-zero fix-ups (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's signed-zero pass (`CMAC_AMD_ZERO_SIGN`,
+/// `cmac_shader::emit`, the cut plan's X3) may be armed; each program it looks at is logged and
+/// recorded ([`zero_sign`]). The meta `shader.zero_sign` says whether it is armed and for which
+/// programs (on an AMD card only; nothing on NVIDIA, where the fix-ups are never made).
+pub(crate) fn zero_sign_start(is_amd: bool) {
+    cmac_shader::emit::set_zero_sign_note(zero_sign);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::zero_sign_armed();
+    let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
+    tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
+    bb::set_meta("shader.zero_sign", &what);
+    bb::set_meta("shader.zero_sign.list", &list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default()));
+}
+
+/// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
+/// its AMD default list is what runs (`half_alu`, `zero_sign`, `amd_promote_cbvs`, `guard_selects`).
+const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
+
+/// 2026-12-25. Which list a run used, for the metas `shader.half_alu.list` and
+/// `shader.zero_sign.list`: `the AMD default` (the switch unset), or `explicit: NAME=value`.
+fn list_text(name: &str, default: bool) -> String {
+    list_words(name, default, std::env::var(name).ok().as_deref())
+}
+
+fn list_words(name: &str, default: bool, value: Option<&str>) -> String {
+    match (default, value) {
+        (true, _) | (false, None) => "the AMD default".to_owned(),
+        (false, Some(v)) => format!("explicit: {name}={v}"),
+    }
+}
+
+/// `what`, and where the switch is unset (`default`) that its list is the AMD default.
+/// (Also `crate::queryreport`'s `CMAC_AMD_QUERY_IDLE_KEEP`, 2026-12-26.)
+pub(crate) fn by_default(what: String, default: bool) -> String {
+    if default { format!("{what}, the AMD default: {AMD_DEFAULT_WORDS}") } else { what }
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn zero_sign_switch_text(s: &cmac_shader::emit::ZeroSignSwitch) -> String {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the pass looked at (`cmac_shader::emit::ZeroSignNote`): a log line, a `log_event`
+/// (level 3, target `cmac_shader::zero_sign`; its shape says whether any fix-up was kept) and the
+/// meta `shader.zero_sign.counts` updated.
+fn zero_sign(n: &cmac_shader::emit::ZeroSignNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} signed-zero fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 operand), {} kept",
+        c.sites, c.dead, c.signs, c.kept
+    );
+    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, "translator zero sign: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"zero_sign", &[u8::from(c.kept > 0)]]);
+        bb::log_event(3, "cmac_shader::zero_sign", shape, &message);
+        bb::set_meta(
+            "shader.zero_sign.counts",
+            &format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept),
+        );
+    }
+}
+
+/// 2026-12-25. The pass's meta names the switch's programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_zero_sign_meta_names_its_programs() {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    assert_eq!(zero_sign_switch_text(&S::Off), "off");
+    assert_eq!(zero_sign_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
+        "on (1 programs: fd46520032208bed)"
+    );
+    let default = cmac_shader::emit::parse_zero_sign_with_default(None);
+    assert_eq!(
+        by_default(zero_sign_switch_text(&default), true),
+        "on (1 programs: fd46520032208bed), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+    );
+    assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", true, None), "the AMD default");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", false, Some("off")), "explicit: CMAC_AMD_ZERO_SIGN=off");
+    assert_eq!(
+        list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),
+        "explicit: CMAC_AMD_HALF_ALU=59b1ba494f18c894,71883e40620a567a"
+    );
+}
+
+// ---- the translator's promoted constant views by program (AMD, 2026-12-25, cut plan X6) ----
+
+/// The host is made: on an AMD card the translator's promoted constant views by program
+/// (`CMAC_AMD_PROMOTE_CBVS`, `cmac_shader::emit`, the cut plan's X6) may be armed; each program
+/// it takes is logged and recorded ([`amd_promote`]). The meta `shader.amd_promote_cbvs` says
+/// whether it is armed and for which programs (an AMD card only; nothing on NVIDIA).
+pub(crate) fn amd_promote_start(is_amd: bool) {
+    cmac_shader::emit::set_amd_promote_note(amd_promote);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::amd_promote_armed();
+    let what = by_default(amd_promote_text(cmac_shader::emit::amd_promote_switch(), armed), cmac_shader::emit::amd_promote_from_default());
+    tracing::info!(
+        armed,
+        switch = cmac_shader::emit::AMD_PROMOTE_SWITCH,
+        cap = cmac_shader::emit::AMD_ROOT_CAP,
+        "translator: table constant views read only at fixed offsets promoted to root views under the root cap: {what}"
+    );
+    bb::set_meta("shader.amd_promote_cbvs", &what);
+}
+
+/// The meta's words: `off`, `on (N programs: ...)`, or `off (CMAC_PROMOTE_BINDINGS is on) ...`.
+fn amd_promote_text(list: &[u64], armed: bool) -> String {
+    if list.is_empty() {
+        return "off".to_owned();
+    }
+    let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+    let names = format!("{} programs: {}", list.len(), names.join(", "));
+    if armed { format!("on ({names})") } else { format!("off: CMAC_PROMOTE_BINDINGS is on ({names})") }
+}
+
+/// What the compiler guard says of a pipeline ([`pipeline_guard`]; the next plan's c11, 2026-12-27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardWhat {
+    /// The driver's compiler taken as hung on it this run (`n` the seconds).
+    Hung,
+    /// The driver's compiler crashed on it this run.
+    Crashed,
+    /// Left out by a `warm-bad.txt` line naming its very form.
+    Skipped,
+    /// Left out by a line naming no form: every form of it.
+    SkippedAnyForm,
+    /// Its draws and dispatches dropped so far (`n`).
+    Dropped,
+}
+
+/// The `pipeline_guard` event's words: the key's first 8 bytes, the first two 16-digit hex
+/// program hashes `programs` names (`[compute 5a51983c7d66607b]`), and `n`.
+fn pipeline_guard_words(key: &[u8; 16], programs: &str, n: u64) -> [u64; 4] {
+    let mut hashes = programs
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .filter(|t| t.len() == 16)
+        .filter_map(|t| u64::from_str_radix(t, 16).ok());
+    let head = u64::from_be_bytes(key[..8].try_into().expect("8 bytes"));
+    [head, hashes.next().unwrap_or(0), hashes.next().unwrap_or(0), n]
+}
+
+/// A pipeline the driver's compiler hung or crashed on, one left out for it (`warm-bad.txt`), or
+/// its draws and dispatches dropped so far: a `pipeline_guard` event (991) and the meta's line.
+pub(crate) fn pipeline_guard(what: GuardWhat, key: &[u8; 16], programs: &str, n: u64) {
+    if !bb::running() {
+        return;
+    }
+    let aux = match what {
+        GuardWhat::Hung => bb::PIPELINE_GUARD_HUNG,
+        GuardWhat::Crashed => bb::PIPELINE_GUARD_CRASHED,
+        GuardWhat::Skipped => bb::PIPELINE_GUARD_SKIPPED,
+        GuardWhat::SkippedAnyForm => bb::PIPELINE_GUARD_SKIPPED_ANY,
+        GuardWhat::Dropped => bb::PIPELINE_GUARD_DROPPED,
+    };
+    bb::event_with(bb::EventKind::PipelineGuard, aux, bb::intern(programs), pipeline_guard_words(key, programs, n));
+    if what != GuardWhat::Dropped {
+        bb::set_meta("pipeline.guard", &format!("{what:?} {programs}"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_pipeline_guard_words_name_the_key_and_programs() {
+    let key = [0x45, 0x39, 0xab, 0x0e, 0xdf, 0x09, 0x3f, 0xa2, 0x5d, 0x31, 0xd5, 0xd1, 0x96, 0xfd, 0xd0, 0x65];
+    assert_eq!(pipeline_guard_words(&key, "[compute 5a51983c7d66607b]", 124), [0x4539_ab0e_df09_3fa2, 0x5a51_983c_7d66_607b, 0, 124]);
+    let two = pipeline_guard_words(&key, "[vertex 0123456789abcdef, pixel fedcba9876543210]", 7);
+    assert_eq!((two[1], two[2], two[3]), (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 7));
+}
+
+/// The meta's count of binds past a view, and the first such bind told.
+static AMD_PROMOTE_PAST: AtomicU64 = AtomicU64::new(0);
+
+/// One program the promotion took (`cmac_shader::emit::AmdPromoteNote`): a log line and an
+/// `amd_promote_cbvs` event (981, `AMD_PROMOTE_TOLD`).
+fn amd_promote(n: &cmac_shader::emit::AmdPromoteNote) {
+    let program = format!("{:016x}", n.program);
+    let message = if n.views.is_empty() {
+        format!("program {program}: left as it was ({}), {} root DWORDs, {} views read at computed offsets", n.left, n.fixed, n.computed)
+    } else {
+        let views: Vec<String> = n.views.iter().map(|v| format!("b{} = s{}+{} (fixed reads to byte {})", v.0, v.1, v.2, v.3)).collect();
+        format!(
+            "program {program}: {} views promoted ({}), root DWORDs {} -> {}, {} views read at computed offsets left out",
+            n.views.len(),
+            views.join(", "),
+            n.fixed,
+            n.dwords,
+            n.computed
+        )
+    };
+    tracing::info!(program, views = n.views.len(), dwords = n.dwords, "translator amd promote cbvs: {message}");
+    if bb::running() {
+        let text = if n.left.is_empty() { bb::StrId::NONE } else { bb::intern(n.left) };
+        let first = n.views.first().copied().unwrap_or_default();
+        let p = [
+            n.program,
+            ((n.views.len() as u64) << 32) | u64::from(n.dwords),
+            (u64::from(first.1) << 32) | u64::from(first.2),
+            (u64::from(first.3) << 32) | u64::from(n.computed),
+        ];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_TOLD, text, p);
+    }
+}
+
+/// A bind of a view promoted by program (`CMAC_AMD_PROMOTE_CBVS`) shorter than the stage's reads
+/// at fixed offsets (`draw::promoted`, bound with zeros after its bytes): counted, warned once,
+/// and an `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`) for the first and each 1,024th.
+/// Nothing unless armed: with `CMAC_PROMOTE_BINDINGS` such binds are that switch's own.
+pub(crate) fn amd_promote_past(slot: u8, entry: u32, end: u32, size: u32) {
+    if !cmac_shader::emit::amd_promote_armed() {
+        return;
+    }
+    let n = AMD_PROMOTE_PAST.fetch_add(1, Relaxed) + 1;
+    if n == 1 {
+        tracing::warn!(
+            slot,
+            entry,
+            end,
+            size,
+            "promoted constant views (CMAC_AMD_PROMOTE_CBVS): a view is shorter than its program's fixed reads;              they read zeros past it where the switch off reads the bytes behind it: pictures may differ"
+        );
+    }
+    if (n == 1 || n.is_multiple_of(1024)) && bb::running() {
+        let p = [0, n, (u64::from(slot) << 32) | u64::from(entry), (u64::from(end) << 32) | u64::from(size)];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_PAST, bb::StrId::NONE, p);
+        bb::set_meta("shader.amd_promote_cbvs.past_view", &n.to_string());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_amd_promote_meta_names_its_programs() {
+    assert_eq!(amd_promote_text(&[], false), "off");
+    assert_eq!(amd_promote_text(&[0x8bbc_bda6_008e_aa37], true), "on (1 programs: 8bbcbda6008eaa37)");
+    assert!(amd_promote_text(&[7], false).starts_with("off: CMAC_PROMOTE_BINDINGS is on"));
+}
+
+// ---- the translator's views in the root signature by program (AMD, 2026-12-27, the next plan's dk-2) ----
+
+/// The host is made: on an AMD card the translator's views in the root signature
+/// (`CMAC_AMD_ROOT_VIEWS`, `cmac_shader::emit::amd_speed::root_views`) may be armed; each program it
+/// takes is logged with its root views planned and spilled ([`root_views`]). The meta
+/// `shader.amd_root_views` says whether it is armed and for which programs (an AMD card only).
+pub(crate) fn root_views_start(is_amd: bool) {
+    use cmac_shader::emit::amd_speed::root_views as rv;
+    rv::set_note(root_views);
+    if !is_amd {
+        return;
+    }
+    let what = rv::text(&rv::setting(), true, cmac_shader::emit::promote_bindings_switch());
+    tracing::info!(armed = rv::armed(), switch = rv::SWITCH, cap = cmac_shader::emit::AMD_ROOT_CAP, "translator: views in the root signature by program: {what}");
+    bb::set_meta("shader.amd_root_views", &what);
+}
+
+/// One program the planner took (`root_views::Note`): a log line, and the meta
+/// `shader.amd_root_views.planned` with the totals so far (programs planned, views planned, places
+/// spilled). No event of its own (the spare codes are used up).
+fn root_views(n: &cmac_shader::emit::amd_speed::root_views::Note) {
+    use cmac_shader::emit::amd_speed::root_views as rv;
+    let program = format!("{:016x}", n.program);
+    tracing::info!(program, planned = n.planned.len(), spilled = n.spilled, dwords = n.dwords, "translator amd root views: {}", n.line());
+    if bb::running() {
+        let (programs, views, spilled) = rv::totals(&rv::notes());
+        bb::set_meta("shader.amd_root_views.planned", &root_views_totals_text(programs, views, spilled));
+    }
+}
+
+/// The totals meta's words (pure).
+fn root_views_totals_text(programs: u32, views: u32, spilled: u32) -> String {
+    format!("programs {programs}, root views planned {views}, spilled {spilled}")
+}
+
+/// The meta's count of binds past a view of the root views by program.
+static ROOT_VIEWS_PAST: AtomicU64 = AtomicU64::new(0);
+
+/// A bind of a raw root view shorter than the stage's fixed reads (bound with zeros after its
+/// bytes), or of a table view whose entry names bytes by their place in the heap (bound to the
+/// null view), while `CMAC_AMD_ROOT_VIEWS` is armed; and (2026-12-27, the review of dk-2) a raw
+/// root view whose bytes could not be had or whose record has no view where the list names bytes
+/// by their place (zeros), a table view whose table has no list at the bind (the null view;
+/// `size` [`TABLE_NO_LIST`]), and a dk-2 program's constant view past its bytes: counted, warned
+/// once, and an
+/// `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`, its past-view form: first word 1) for the
+/// first and each 1,024th, and the meta `shader.amd_root_views.past_view`. Nothing unless armed.
+pub(crate) fn root_views_past(slot: u8, entry: u32, end: u32, size: u32) {
+    if !cmac_shader::emit::amd_speed::root_views::armed() {
+        return;
+    }
+    let n = ROOT_VIEWS_PAST.fetch_add(1, Relaxed) + 1;
+    if n == 1 {
+        tracing::warn!(
+            slot,
+            entry,
+            end,
+            size,
+            "views in the root signature (CMAC_AMD_ROOT_VIEWS): a view bound past its bytes or a table entry with no slot; they read zeros where the switch off reads other bytes: pictures may differ"
+        );
+    }
+    if n == 1 || n.is_multiple_of(1024) {
+        if bb::running() {
+            let p = [1, n, (u64::from(slot) << 32) | u64::from(entry), (u64::from(end) << 32) | u64::from(size)];
+            bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_PAST, bb::StrId::NONE, p);
+        }
+        bb::set_meta("shader.amd_root_views.past_view", &n.to_string());
+    }
+}
+
+/// 2026-12-27 (the review of dk-2). Whether binds past a view are counted for `CMAC_AMD_ROOT_VIEWS`
+/// (armed): the bind paths ask before a look of their own.
+pub(crate) fn root_views_counting() -> bool {
+    cmac_shader::emit::amd_speed::root_views::armed()
+}
+
+/// [`root_views_past`]'s `size` for a table view bound to the null view whose entry the list names
+/// by its place in the heap.
+pub(crate) const TABLE_BY_PLACE: u32 = 0;
+/// [`root_views_past`]'s `size` for a table view bound to the null view whose table has no list at
+/// the bind.
+pub(crate) const TABLE_NO_LIST: u32 = 1;
+
+/// Whether a table view bound to the null view (`draw::promoted`: `word`, the list's word for its
+/// entry; `placed`, whether its table has a list at the bind) may read other than the unpromoted
+/// read: bytes named by their place ([`TABLE_BY_PLACE`]) or no list ([`TABLE_NO_LIST`]); `None` for
+/// an entry past its placed table, which reads the null view both ways. Pure.
+pub(crate) fn table_view_inexact(word: Option<u32>, placed: bool) -> Option<u32> {
+    match (word, placed) {
+        (Some(_), _) => Some(TABLE_BY_PLACE),
+        (None, false) => Some(TABLE_NO_LIST),
+        (None, true) => None,
+    }
+}
+
+/// 2026-12-27 (the review of dk-2). Whether a promoted constant view's bind past its bytes is
+/// dk-2's (`CMAC_AMD_ROOT_VIEWS`) rather than X6's: dk-2 armed and naming the stage's program
+/// (`program`, its hash in hex), a compute stage, as `cmac_shader`'s `dk2_takes` asks. Asked only
+/// on a bind past a view.
+pub(crate) fn root_views_owns(compute: bool, program: &str) -> bool {
+    root_views_owns_with(&cmac_shader::emit::amd_speed::root_views::setting(), root_views_counting(), compute, program)
+}
+
+/// [`root_views_owns`] with the setting and whether it is armed given. Pure.
+fn root_views_owns_with(setting: &cmac_shader::emit::amd_speed::root_views::Setting, armed: bool, compute: bool, program: &str) -> bool {
+    armed && compute && u64::from_str_radix(program, 16).is_ok_and(|hash| setting.names(hash))
+}
+
+#[cfg(test)]
+#[test]
+fn a_past_bind_is_dk2s_only_for_a_compute_program_it_names_armed() {
+    use cmac_shader::emit::amd_speed::root_views::Setting;
+    let named = Setting::Programs(vec![0x5a51]);
+    assert!(root_views_owns_with(&named, true, true, "0000000000005a51"));
+    assert!(!root_views_owns_with(&named, false, true, "0000000000005a51"), "not armed");
+    assert!(!root_views_owns_with(&named, true, false, "0000000000005a51"), "not a compute stage");
+    assert!(!root_views_owns_with(&named, true, true, "0000000000005a52"), "another program");
+    assert!(!root_views_owns_with(&named, true, true, "not hex"));
+    assert!(root_views_owns_with(&Setting::Auto, true, true, "0000000000000001"));
+    assert!(!root_views_owns_with(&Setting::Off, true, true, "0000000000005a51"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_null_table_view_is_inexact_by_place_or_with_no_list() {
+    assert_eq!(table_view_inexact(Some(cmac_shader::emit::BYTES_IN_HEAP | 3), true), Some(TABLE_BY_PLACE));
+    assert_eq!(table_view_inexact(None, false), Some(TABLE_NO_LIST));
+    assert_eq!(table_view_inexact(None, true), None, "an entry past its placed table reads the null view both ways");
+}
+
+#[cfg(test)]
+#[test]
+fn the_root_views_totals_meta_says_planned_and_spilled() {
+    assert_eq!(root_views_totals_text(2, 3, 5), "programs 2, root views planned 3, spilled 5");
+    // Off unless armed: a past bind counts nothing on a process without the switch.
+    if std::env::var_os(cmac_shader::emit::amd_speed::root_views::SWITCH).is_none() {
+        let before = ROOT_VIEWS_PAST.load(Relaxed);
+        root_views_past(1, 2, 64, 16);
+        assert_eq!(ROOT_VIEWS_PAST.load(Relaxed), before);
+    }
+}
+
+// ---- the translator's value form of an f16 narrowing (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's value form (`CMAC_AMD_HALF_VALUE`,
+/// `cmac_shader::emit`, the cut plan's X2) may be armed; each program it takes is logged and
+/// recorded ([`half_value`]). The meta `shader.half_value` says whether it is armed and for
+/// which programs (on an AMD card only; never armed on another).
+pub(crate) fn half_value_start(is_amd: bool) {
+    cmac_shader::emit::set_half_value_note(half_value);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::half_value_armed();
+    let what = half_alu_text(&cmac_shader::emit::half_value_switch(), Ok(armed));
+    tracing::info!(armed, switch = cmac_shader::emit::HALF_VALUE_SWITCH, "translator: f16 widens of a narrowing read its f32 value form: {what}");
+    bb::set_meta("shader.half_value", &what);
+}
+
+/// One program the value form took (`cmac_shader::emit::HalfValueNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::half_value`; its shape says whether any widen
+/// read one) and the meta `shader.half_value.counts` updated.
+fn half_value(n: &cmac_shader::emit::HalfValueNote) {
+    let (c, t) = (n.counts, n.totals);
+    let message = half_value_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), made = c.made, widens = c.widens, "translator half value: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"half_value", &[u8::from(c.widens > 0)]]);
+        bb::log_event(3, "cmac_shader::half_value", shape, &message);
+        bb::set_meta("shader.half_value.counts", &format!("programs {}, value forms {}, widens {}", t.programs, t.made, t.widens));
+    }
+}
+
+fn half_value_text(n: &cmac_shader::emit::HalfValueNote) -> String {
+    format!("program {:016x}: {} value forms made, {} widens read one", n.program, n.counts.made, n.counts.widens)
+}
+
+/// 2026-12-25. The value form's words name programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_half_value_words_name_programs() {
+    use cmac_shader::emit::{HalfValueCounts, HalfValueNote, HalfValueTotals};
+    let n = HalfValueNote {
+        program: 0x17e7_3620_4a05_a105,
+        counts: HalfValueCounts { made: 140, widens: 120 },
+        totals: HalfValueTotals { programs: 1, made: 140, widens: 120 },
+    };
+    assert_eq!(half_value_text(&n), "program 17e736204a05a105: 140 value forms made, 120 widens read one");
+}
+
+// ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card with native 16-bit operations the translator's native half
+/// form (`CMAC_AMD_HALF_ALU`, `cmac_shader::emit::half_alu`) may be armed; each program it takes
+/// is logged and recorded ([`half_alu`]). The meta `shader.half_alu` says whether it is armed,
+/// for which programs, or why it is refused (with the switch on), and whether the list is the
+/// AMD default (the switch unset). Nothing on another card with the switch off or unset.
+pub(crate) fn half_alu_start(is_amd: bool) {
+    cmac_shader::emit::set_half_alu_note(half_alu);
+    // (2026-12-27, the next plan's uniform-3 step 1: a diagnostics build's K6 strike tallies.)
+    cmac_shader::emit::amd_speed::lower_diag::set_note(lowering_diag);
+    let switch = cmac_shader::emit::half_alu_switch();
+    let default = cmac_shader::emit::half_alu_from_default();
+    // (the AMD default is nothing to refuse on another maker's card: said only on AMD's)
+    if !is_amd && (switch == cmac_shader::emit::HalfAluSwitch::Off || default) {
+        return;
+    }
+    let what = by_default(half_alu_text(&switch, cmac_shader::emit::half_alu_state()), default);
+    let armed = cmac_shader::emit::half_alu_armed();
+    if armed || switch == cmac_shader::emit::HalfAluSwitch::Off {
+        tracing::info!(armed, switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    } else {
+        tracing::warn!(switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    }
+    bb::set_meta("shader.half_alu", &what);
+    bb::set_meta("shader.half_alu.list", &list_text(cmac_shader::emit::HALF_ALU_SWITCH, default));
+}
+
+/// The meta's words: `off`, `on (every program)`, `on (N programs: ...)`, or `refused: <why>
+/// (switch: ...)`.
+fn half_alu_text(s: &cmac_shader::emit::HalfAluSwitch, state: Result<bool, cmac_shader::emit::HalfAluRefusal>) -> String {
+    use cmac_shader::emit::HalfAluSwitch as S;
+    let switch = match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    };
+    match state {
+        Err(why) => format!("refused: {} (switch {switch})", why.text()),
+        Ok(_) => switch,
+    }
+}
+
+/// One program the native half form took (`cmac_shader::emit::HalfAluNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::half_alu`; its shape says whether any site went
+/// native) and the meta `shader.half_alu.counts` (`programs N, native N, kept N`) updated.
+fn half_alu(n: &cmac_shader::emit::HalfAluNote) {
+    let c = n.counts;
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} native half sites ({}), {} kept on the f32 form ({})",
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
+    tracing::info!(program, native = n.sites.native_total(), kept = n.sites.kept_total(), "translator half alu: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"half_alu", &[u8::from(n.sites.native_total() > 0)]]);
+        bb::log_event(3, "cmac_shader::half_alu", shape, &message);
+        bb::set_meta("shader.half_alu.counts", &format!("programs {}, native {}, kept {}", c.programs, c.native, c.kept));
+    }
+}
+
+/// 2026-12-27 (the next plan's uniform-3 step 1 + mem-4 step 1). One K6 program's strike tally,
+/// from a diagnostics build (`cmac_shader::emit::amd_speed::lower_diag`): a log line and the meta
+/// `shader.lowering_diag` (its last program's line). Never in another build: the translator counts
+/// only in a diagnostics build, with `CMAC_AMD_SCALAR_READS` on an AMD card.
+fn lowering_diag(_program: u64, _tally: &cmac_shader::emit::amd_speed::lower_diag::StrikeTally, line: &str) {
+    tracing::info!("translator: {line}");
+    if bb::running() {
+        bb::set_meta("shader.lowering_diag", line);
+    }
+}
+
+/// 2026-12-25. The native half form's meta names its programs, or why it is refused.
+#[cfg(test)]
+#[test]
+fn the_half_alu_meta_names_its_programs_or_its_refusal() {
+    use cmac_shader::emit::{HalfAluRefusal as R, HalfAluSwitch as S};
+    assert_eq!(half_alu_text(&S::Off, Ok(false)), "off");
+    assert_eq!(half_alu_text(&S::All, Ok(true)), "on (every program)");
+    let list = cmac_shader::emit::parse_half_alu(Some("59b1ba494f18c894"));
+    assert_eq!(half_alu_text(&list, Ok(true)), "on (1 programs: 59b1ba494f18c894)");
+    assert_eq!(
+        half_alu_text(&list, Err(R::No16BitOps)),
+        "refused: the device has no native 16-bit shader operations (switch on (1 programs: 59b1ba494f18c894))"
+    );
+    let default = cmac_shader::emit::parse_half_alu_with_default(None);
+    assert_eq!(
+        by_default(half_alu_text(&default, Ok(true)), true),
+        "on (6 programs: 5964b734c70b91eb, 59b1ba494f18c894, 659fe9cae59dbd88, 7115e46a79c78f98, 71883e40620a567a, \
+         b8ca32a6899b87fb), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+    );
+}
+
+// ---- the translator's guarded-write selects (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's guarded-write selects by program
+/// (`CMAC_AMD_GUARD_SELECTS`, `cmac_shader::emit`, the cut plan's X7) may be armed; each program
+/// it names is logged and recorded as it is translated ([`guard_sel`]). The meta
+/// `shader.guard_selects` says whether it is armed and for which programs and forms (on an AMD
+/// card only; another card reads the switch and takes nothing).
+pub(crate) fn guard_sel_start(is_amd: bool) {
+    cmac_shader::emit::set_guard_sel_note(guard_sel);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::guard_sel_armed();
+    let what = by_default(guard_sel_switch_text(cmac_shader::emit::guard_sel_switch()), cmac_shader::emit::guard_sel_from_default());
+    tracing::info!(armed, switch = cmac_shader::emit::GUARD_SELECTS_SWITCH, "translator: guarded-write selects by program: {what}");
+    bb::set_meta("shader.guard_selects", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>=<form>, ...)`.
+fn guard_sel_switch_text(s: &cmac_shader::emit::GuardSelSwitch) -> String {
+    use cmac_shader::emit::GuardSelSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> =
+                list.iter().map(|(h, f)| format!("{h:016x}={}", cmac_shader::emit::guard_sel_form_text(*f))).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::GuardSelNote`): a log line,
+/// event 982 `guard_selects` with a note, and the meta `shader.guard_selects.counts` updated.
+fn guard_sel(n: &cmac_shader::emit::GuardSelNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let form = cmac_shader::emit::guard_sel_form_text(n.form);
+    let message = format!(
+        "program {program}: form {form}; {} if-regions, {} selects made phis, {} instructions moved",
+        c.regions, c.selects, c.sunk
+    );
+    tracing::info!(program, form, regions = c.regions, selects = c.selects, sunk = c.sunk, "translator guard selects: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(n.form), u64::from(c.regions) << 32 | u64::from(c.selects), u64::from(c.sunk)];
+        bb::event_note(bb::EventKind::GuardSelects, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.guard_selects.counts",
+            &format!("programs {}, if-regions {}, selects made phis {}, moved {}", t.programs, t.regions, t.selects, t.sunk),
+        );
+    }
+}
+
+/// 2026-12-25. The guarded-write selects' meta names its programs and forms the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_guard_selects_meta_names_its_programs_and_forms() {
+    use cmac_shader::emit::GuardSelSwitch as S;
+    assert_eq!(guard_sel_switch_text(&S::Off), "off");
+    assert_eq!(
+        guard_sel_switch_text(&cmac_shader::emit::parse_guard_sel(Some("a53a7977fe762268=gs+if,9a33a94e28209a2f=s"))),
+        "on (2 programs: 9a33a94e28209a2f=s, a53a7977fe762268=g+s+i+if)"
+    );
+}
+
+// ---- the translator's loop-invariant arithmetic by program (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's narrowed loop hoist by program
+/// (`CMAC_AMD_GATHER_HOIST`, `cmac_shader::emit`, the cut plan's P11-K1) may be armed; each program
+/// it names is logged and recorded as it is translated ([`gather_hoist`]). The meta
+/// `shader.gather_hoist` says whether it is armed and for which programs (on an AMD card only;
+/// another card reads the switch and takes nothing).
+pub(crate) fn gather_hoist_start(is_amd: bool) {
+    cmac_shader::emit::set_gather_hoist_note(gather_hoist);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::gather_hoist_armed();
+    let what = gather_hoist_switch_text(cmac_shader::emit::gather_hoist_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::GATHER_HOIST_SWITCH, "translator: loop-invariant arithmetic hoisted by program: {what}");
+    bb::set_meta("shader.gather_hoist", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>, ...)`.
+fn gather_hoist_switch_text(s: &cmac_shader::emit::GatherHoistSwitch) -> String {
+    use cmac_shader::emit::GatherHoistSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+// ---- the translator's group memory nothing reads (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's dead group memory by program
+/// (`CMAC_AMD_DEAD_LDS`, `cmac_shader::emit`, the cut plan's X15) may be armed; each program it
+/// names is logged and recorded as it is translated ([`dead_lds`]). The meta `shader.dead_lds`
+/// says whether it is armed and for which programs (on an AMD card only; another card reads the
+/// switch and takes nothing).
+pub(crate) fn dead_lds_start(is_amd: bool) {
+    cmac_shader::emit::set_dead_lds_note(dead_lds);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::dead_lds_armed();
+    let what = by_default(dead_lds_switch_text(&cmac_shader::emit::dead_lds_switch()), cmac_shader::emit::dead_lds_from_default());
+    tracing::info!(armed, switch = cmac_shader::emit::DEAD_LDS_SWITCH, "translator: group memory nothing reads, by program: {what}");
+    bb::set_meta("shader.dead_lds", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn dead_lds_switch_text(s: &cmac_shader::emit::DeadLdsSwitch) -> String {
+    use cmac_shader::emit::DeadLdsSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+// ---- the translator's first-lane scalar reads (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's first-lane scalar reads by program
+/// (`CMAC_AMD_SCALAR_READS`, `cmac_shader::emit`, the cut plan's P11-K6) may be armed; each
+/// program it names is logged and recorded as it is translated ([`scalar_reads`]). The meta
+/// `shader.amd_scalar_reads` says whether it is armed and for which programs (on an AMD card
+/// only; another card reads the switch and takes nothing).
+pub(crate) fn scalar_reads_start(is_amd: bool) {
+    cmac_shader::emit::set_scalar_reads_note(scalar_reads);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::scalar_reads_armed();
+    let what = scalar_reads_switch_text(cmac_shader::emit::scalar_reads_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::SCALAR_READS_SWITCH, "translator: first-lane scalar reads by program: {what}");
+    bb::set_meta("shader.amd_scalar_reads", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>, ...)`.
+fn scalar_reads_switch_text(s: &cmac_shader::emit::ScalarReadsSwitch) -> String {
+    use cmac_shader::emit::ScalarReadsSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::GatherHoistNote`): a log line,
+/// event 985 `gather_hoist` with a note, and the meta `shader.gather_hoist.counts` updated.
+fn gather_hoist(n: &cmac_shader::emit::GatherHoistNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} loop-invariant arithmetic instructions moved before their loops, {} reads or handles kept in them",
+        c.moved, c.kept
+    );
+    tracing::info!(program, moved = c.moved, kept = c.kept, "translator gather hoist: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.moved), u64::from(c.kept), t.programs];
+        bb::event_note(bb::EventKind::GatherHoist, bb::StrId::NONE, p, &message);
+        bb::set_meta("shader.gather_hoist.counts", &format!("programs {}, moved {}, kept {}", t.programs, t.moved, t.kept));
+    }
+}
+
+/// 2026-12-25. The gather hoist's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_gather_hoist_meta_names_its_programs() {
+    use cmac_shader::emit::GatherHoistSwitch as S;
+    assert_eq!(gather_hoist_switch_text(&S::Off), "off");
+    assert_eq!(
+        gather_hoist_switch_text(&cmac_shader::emit::parse_gather_hoist(Some("915ed81ea580a276"))),
+        "on (1 programs: 915ed81ea580a276)"
+    );
+}
+
+// ---- the translator's one-exit loops (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's one-exit loops by program
+/// (`CMAC_AMD_ONE_EXIT`, `cmac_shader::emit`, the cut plan's P11-K9) may be armed; each program it
+/// names is logged and recorded as it is translated ([`one_exit`]). The meta `shader.one_exit`
+/// says whether it is armed and for which programs (on an AMD card only).
+pub(crate) fn one_exit_start(is_amd: bool) {
+    cmac_shader::emit::set_one_exit_note(one_exit);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::one_exit_armed();
+    let what = by_default(one_exit_switch_text(cmac_shader::emit::one_exit_switch()), cmac_shader::emit::one_exit_from_default());
+    tracing::info!(armed, switch = cmac_shader::emit::ONE_EXIT_SWITCH, "translator: one-exit loops by program: {what}");
+    bb::set_meta("shader.one_exit", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>=<form>, ...)`.
+fn one_exit_switch_text(s: &cmac_shader::emit::OneExitSwitch) -> String {
+    use cmac_shader::emit::OneExitSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> =
+                list.iter().map(|(h, f)| format!("{h:016x}={}", cmac_shader::emit::one_exit_form_text(*f))).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::OneExitNote`): a log line,
+/// event 986 `one_exit` with a note, and the meta `shader.one_exit.counts` updated.
+fn one_exit(n: &cmac_shader::emit::OneExitNote) {
+    use cmac_shader::emit::OneExitOutcome as O;
+    let program = format!("{:016x}", n.program);
+    let form = cmac_shader::emit::one_exit_form_text(n.form);
+    let (taken, wide) = match n.outcome {
+        O::Taken { wide } => (true, wide),
+        O::Kept { wide } => (false, wide),
+    };
+    let message = if taken {
+        format!("program {program}: form {form}; one exit, {wide} mask branches taken by the whole wave")
+    } else {
+        format!("program {program}: form {form}; kept as before ({wide} mask branches found; the form refused or had none)")
+    };
+    tracing::info!(program, form, taken, wide, "translator one exit: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(n.form), u64::from(taken), u64::from(wide)];
+        bb::event_note(bb::EventKind::OneExit, bb::StrId::NONE, p, &message);
+        let c = n.counts;
+        bb::set_meta(
+            "shader.one_exit.counts",
+            &format!("taken {}, kept {}, branches wave-wide {}", c.taken, c.kept, c.wide),
+        );
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::DeadLdsNote`): a log line,
+/// event 989 `dead_lds` with a note, and the meta `shader.dead_lds.counts` updated.
+fn dead_lds(n: &cmac_shader::emit::DeadLdsNote) {
+    let program = format!("{:016x}", n.program);
+    let (kept, dwords, stores, message) = match n.outcome {
+        Ok(s) => (
+            0,
+            s.dwords,
+            s.stores,
+            format!("program {program}: {} dwords of group memory nothing reads dropped ({} stores, {} pointers)", s.dwords, s.stores, s.pointers),
+        ),
+        Err(k) => (k.code(), 0, 0, format!("program {program}: group memory kept ({})", k.words())),
+    };
+    tracing::info!(program, kept, dwords, stores, "translator dead group memory: {message}");
+    if bb::running() {
+        let t = n.totals;
+        let p = [n.program, kept, u64::from(dwords) << 32 | u64::from(stores), t.stripped << 32 | (t.programs & 0xffff_ffff)];
+        bb::event_note(bb::EventKind::DeadLds, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.dead_lds.counts",
+            &format!("programs {}, dropped {}, dwords {}, stores {}", t.programs, t.stripped, t.dwords, t.stores),
+        );
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::ScalarReadNote`): a log
+/// line, event 987 `amd_scalar_reads` with a note, and the meta `shader.amd_scalar_reads.counts`
+/// updated.
+fn scalar_reads(n: &cmac_shader::emit::ScalarReadNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} scalar loads at a computed address, {} read through the first lane, {} left; proof {}",
+        c.sites,
+        c.first_lane,
+        c.left,
+        if c.proved { "ran" } else { "not run (one host wave is not one console wave)" }
+    );
+    tracing::info!(program, sites = c.sites, first_lane = c.first_lane, left = c.left, proved = c.proved, "translator scalar reads: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.first_lane) << 32 | u64::from(c.left), u64::from(c.proved)];
+        bb::event_note(bb::EventKind::AmdScalarReads, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_scalar_reads.counts",
+            &format!("programs {}, sites {}, first lane {}, left {}", t.programs, t.sites, t.first_lane, t.left),
+        );
+    }
+}
+
+/// 2026-12-25. The one-exit meta names its programs and forms the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_one_exit_meta_names_its_programs_and_forms() {
+    use cmac_shader::emit::OneExitSwitch as S;
+    assert_eq!(one_exit_switch_text(&S::Off), "off");
+    assert_eq!(
+        one_exit_switch_text(&cmac_shader::emit::parse_one_exit(Some("d9978c76c746d809,982f3cccd5c04294=all"))),
+        "on (2 programs: 982f3cccd5c04294=all, d9978c76c746d809=loop)"
+    );
+}
+
+/// 2026-12-25. The first-lane scalar reads' meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_scalar_reads_meta_names_its_programs() {
+    use cmac_shader::emit::ScalarReadsSwitch as S;
+    assert_eq!(scalar_reads_switch_text(&S::Off), "off");
+    assert_eq!(
+        scalar_reads_switch_text(&cmac_shader::emit::parse_scalar_reads(Some("9c15f00bc28065f6,0d6e8ac93ccea91b"))),
+        "on (2 programs: 0d6e8ac93ccea91b, 9c15f00bc28065f6)"
+    );
+}
+
+/// 2026-12-25. The dead group memory's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_dead_lds_meta_names_its_programs() {
+    use cmac_shader::emit::DeadLdsSwitch as S;
+    assert_eq!(dead_lds_switch_text(&S::Off), "off");
+    assert_eq!(dead_lds_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        dead_lds_switch_text(&cmac_shader::emit::parse_dead_lds(Some("f607780aa8e502d0,3592426e3e9142d8"))),
+        "on (2 programs: 3592426e3e9142d8, f607780aa8e502d0)"
     );
 }
 
@@ -782,6 +1903,7 @@ fn status_line() -> Option<String> {
 /// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
 fn tick(t: &bb::Tick<'_>) {
     shape::tick();
+    crate::amd_speed::registry::online_tick(t.now_us); // sc-diagnostics-05: event 974 + line once a minute while timed
     // (The streaming's minute and ten-second events, 898/903/480, AMD only.)
     storage::tick(t.now_us);
     static SAID_AT: AtomicU64 = AtomicU64::new(0);
@@ -898,6 +2020,13 @@ fn dwm_text() -> String {
     if seen { "dwm.exe running".to_owned() } else { "not seen".to_owned() }
 }
 
+/// 2026-12-27 (the next plan's risk-10 and lows-4): the driver stamp an offline verdict carries,
+/// the same card and words as the black box header's `gpu` and `driver` (`pc`), asked without a
+/// device: `<card>, driver <version>`, or `unknown`.
+pub fn driver_stamp() -> String {
+    card().map_or_else(|| "unknown".to_owned(), |(name, _, driver)| format!("{name}, driver {driver}"))
+}
+
 /// The card of the most memory, asked without a device: name, bytes of its
 /// own memory, the user-mode driver's version.
 fn card() -> Option<(String, u64, String)> {
@@ -923,3 +2052,9 @@ fn card() -> Option<(String, u64, String)> {
 
 #[cfg(test)]
 mod tests;
+
+/// 2026-12-25 (the cut plan's stall fix): a speed switch's state in this run, as a meta
+/// (`speed.<name>`: `on` or `off`), so a black box says which of the AMD defaults ran.
+pub(crate) fn note_speed_switch(name: &str, on: bool) {
+    bb::set_meta(&format!("speed.{name}"), if on { "on" } else { "off" });
+}

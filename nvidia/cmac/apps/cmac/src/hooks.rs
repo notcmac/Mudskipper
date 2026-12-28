@@ -1976,6 +1976,13 @@ thread_local! {
     static GLOBAL_TABLE_SETS: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((usize::MAX, 0)) };
 }
 
+/// Whether this thread is inside a global table rewrite ([`GLOBAL_TABLE_GATE`]: its writer and a
+/// stripe held for writing). For `spinfix`'s frame heap wait (2026-12-26), whose log says a wait
+/// there may hold up the thread that would set the heap up.
+pub(crate) fn inside_global_table_gate() -> bool {
+    GLOBAL_TABLE_INSIDE.get() != 0
+}
+
 impl GlobalTableGate {
     pub(crate) const fn new() -> Self {
         Self { writer: std::sync::Mutex::new(()), blocks: [const { BlockGate(std::sync::RwLock::new(())) }; 64] }

@@ -86,6 +86,8 @@ fn registered() -> Vec<&'static str> {
     all.extend_from_slice(cmac_shader::amd_sources());
     // (2026-12-23, plan §2.1: the learning-and-tuning work's own files, in its parts' digests only.)
     all.extend_from_slice(cmac_shader::new_work_sources());
+    // (2026-12-26: the AMD speed plan's translator lanes, in no key while they change no translation.)
+    all.extend_from_slice(cmac_shader::amd_speed_sources());
     all
 }
 

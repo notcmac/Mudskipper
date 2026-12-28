@@ -669,6 +669,20 @@ pub(crate) struct State {
     /// 2026-12-22. The fixed-function state a title recording before this one may have left on
     /// the host list both are in, until this one's first draw ([`State::settle_inherited`]).
     inherited: u8,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): the list's last indirect mesh execution,
+    /// for the next one's adjacency and pipeline run (`crate::cutdiag::indirect`).
+    cut_prev: crate::cutdiag::indirect::Prev,
+    /// 2026-12-25, cut plan X9c (`CMAC_AMD_WINDOW_MASK_ONCE`): the indirect execution just recorded
+    /// was a distant window draw, with the list's dispatches at its wait; its call marks the list
+    /// when it is done ([`State::take_window_drawn`]).
+    window_drawn: Option<u64>,
+    /// 2026-12-26, the AMD speed plan's p08-s2 (`CMAC_AMD_W0_COUNTERS` on an AMD card, counts only):
+    /// the last target set and pipeline set, for `crate::amd_speed::draw_indirect`. Read nowhere else.
+    w0: crate::amd_speed::draw_indirect::Track,
+    /// 2026-12-26, the AMD speed plan's p08-s4 (`CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card): what the
+    /// host list was given by the last target set, for `crate::amd_speed::draw_indirect::same_targets`.
+    /// Untouched while the switch is off.
+    same_targets: crate::amd_speed::draw_indirect::same_targets::Same,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -3318,10 +3332,25 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 
 /// Draws recorded on the host GPU since the last frame line.
 static DRAWN: crate::lean::Tally = crate::lean::Tally::new();
+/// The AMD-only `CMAC_AMD_COUNTER_SHARDS` shared counter for draws (sc-barriers-10): used only
+/// while that switch is on (AMD card, asked); off it stays 0 and every draw goes to [`DRAWN`].
+static DRAWN_SHARDED: AtomicU64 = AtomicU64::new(0);
+
+/// One draw: to the AMD counter shards when that switch is on, else to the lean tally.
+#[inline]
+fn count_draw() {
+    if crate::amd_speed::barrier_tally::shards::on() {
+        crate::amd_speed::barrier_tally::shards::drawn(&DRAWN_SHARDED);
+    } else {
+        DRAWN.add(1);
+    }
+}
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.sum()
+    DRAWN
+        .sum()
+        .wrapping_add(crate::amd_speed::barrier_tally::shards::read(&DRAWN_SHARDED, crate::amd_speed::barrier_tally::shards::DRAWN))
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -3900,9 +3929,24 @@ fn dropped(pipeline: usize) {
 
 /// Dispatches run on the host so far.
 static DISPATCHED: crate::lean::Tally = crate::lean::Tally::new();
+/// The AMD-only `CMAC_AMD_COUNTER_SHARDS` shared counter for dispatches (see [`DRAWN_SHARDED`]).
+static DISPATCHED_SHARDED: AtomicU64 = AtomicU64::new(0);
+
+/// One dispatch: to the AMD counter shards when that switch is on, else to the lean tally.
+#[inline]
+fn count_dispatch() {
+    if crate::amd_speed::barrier_tally::shards::on() {
+        crate::amd_speed::barrier_tally::shards::dispatched(&DISPATCHED_SHARDED);
+    } else {
+        DISPATCHED.add(1);
+    }
+}
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.sum()
+    DISPATCHED.sum().wrapping_add(crate::amd_speed::barrier_tally::shards::read(
+        &DISPATCHED_SHARDED,
+        crate::amd_speed::barrier_tally::shards::DISPATCHED,
+    ))
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -4077,12 +4121,17 @@ struct Sent {
     writes: [(u64, u64); 2],
     /// The parameters the bind under way has set or found set.
     visited: u64,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): by bind point, what was sent since it was
+    /// last taken ([`Sent::changed`]): `crate::cutdiag::indirect`'s `CONSTANTS`, `VIEWS`, `TABLES`,
+    /// `SIGNATURE` bits. A bit or'd in where an argument is sent; nothing else reads it.
+    changed: [u8; 2],
 }
 
 impl Sent {
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     fn begin(&mut self, compute: bool) {
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::SIGNATURE;
         self.had[usize::from(compute)].iter_mut().for_each(|h| h.kind = 0);
         self.stale[usize::from(compute)] = 0;
     }
@@ -4129,6 +4178,19 @@ impl Sent {
         }
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG`: what was sent at the bind point since the last ask (bits of
+    /// `crate::cutdiag::indirect`), taken.
+    fn changed(&mut self, compute: bool) -> u8 {
+        std::mem::take(&mut self.changed[usize::from(compute)])
+    }
+
+    /// 2026-12-26, the AMD speed plan's p08-s2 (`CMAC_AMD_W0_COUNTERS`, counts only): the constants
+    /// the list has at `param` as last sent, if known.
+    fn previous(&self, compute: bool, param: u32) -> Option<&[u32]> {
+        let had = self.had[usize::from(compute)].get(param as usize)?;
+        (had.kind == Arg::Constants as u8).then_some(had.words.as_slice())
+    }
+
     fn forget(&mut self, compute: bool, param: u32) {
         if let Some(h) = self.had[usize::from(compute)].get_mut(param as usize) {
             h.kind = 0;
@@ -4162,6 +4224,7 @@ impl Sent {
         }
         (had.kind, had.value) = (kind as u8, value);
         add(if table { N::RootTables } else { N::RootViews }, 1);
+        self.changed[usize::from(compute)] |= if table { crate::cutdiag::indirect::TABLES } else { crate::cutdiag::indirect::VIEWS };
         let l = &list.list;
         // SAFETY: the caller's.
         unsafe {
@@ -4214,6 +4277,7 @@ impl Sent {
         }
         let changed = &values[range.clone()];
         add(N::RootConstants, 1);
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::CONSTANTS;
         let (l, count, offset) = (&list.list, changed.len() as u32, range.start as u32);
         // SAFETY: the caller covers the parameter. Words outside the span are
         // already set on this list for this signature and bind point.
@@ -4467,6 +4531,9 @@ pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 mod inline_bind;
 // 2026-12-23: the self-tuning shaders' exactness check, its outputs and halves (B3; `crate::tune::check`).
 mod check;
+/// np-n1risk risk-8: every pass injected into a title list, and what it restores (tests).
+#[cfg(test)]
+mod injected;
 pub(crate) use check::CheckAsk;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
@@ -4661,6 +4728,17 @@ impl State {
         }
     }
 
+    /// The bind's heap rule: when the title's heaps are not the list's, `set` sets them, and both
+    /// root signatures are forgotten (a heap change drops them and their arguments). (np-n1risk
+    /// risk-8: named so `injected`'s tests run the same rule.)
+    fn bind_heaps_if_changed(&mut self, set: impl FnOnce(&[usize; 2])) {
+        if self.host_heaps != self.heaps {
+            set(&self.heaps);
+            self.host_heaps = self.heaps;
+            self.host_roots = [0; 2];
+        }
+    }
+
     pub(crate) fn reset(&mut self, pipeline: This) {
         if !std::mem::take(&mut self.recycled_clean) {
             self.clear();
@@ -4774,6 +4852,10 @@ impl State {
             kept_binds: _,
             recycled_clean,
             inherited,
+            cut_prev,
+            window_drawn,
+            w0,
+            same_targets,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4870,6 +4952,10 @@ impl State {
         host_views.clear();
         *recycled_clean = false;
         *inherited = 0;
+        *cut_prev = Default::default();
+        *window_drawn = None;
+        *w0 = Default::default();
+        same_targets.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -5062,6 +5148,11 @@ impl State {
         let Quad::Pixels(pixels, _partial) = class else {
             return (p, false);
         };
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-P7-I2: by pixel program, how it is drawn.)
+        let cut = crate::cutdiag::on().then(|| {
+            let program = p.stages.last().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            move |how: crate::cutdiag::quads::Drawn| crate::cutdiag::quads::drawn(program, pixels.count_ones(), how)
+        });
         #[cfg(feature = "diagnostics")]
         {
             quad_count(QuadN::Pixels0 as usize + pixels.count_ones() as usize, 1);
@@ -5074,6 +5165,9 @@ impl State {
             (Some(v), _) if v.rects == p.rects && v.mesh == p.mesh => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
+                if let Some(cut) = cut {
+                    cut(crate::cutdiag::quads::Drawn::Variant);
+                }
                 self.quad_bits = pixels;
                 (v, false)
             }
@@ -5081,6 +5175,9 @@ impl State {
                 let hidden = hidden_while_pending(class, || variant);
                 #[cfg(feature = "diagnostics")]
                 quad_count(if hidden { QuadN::Skipped } else { QuadN::Whole }, 1);
+                if let Some(cut) = cut {
+                    cut(if hidden { crate::cutdiag::quads::Drawn::Hidden } else { crate::cutdiag::quads::Drawn::Whole });
+                }
                 (p, hidden)
             }
         }
@@ -5218,6 +5315,11 @@ impl State {
         if self.depth_view.is_some_and(|record| crate::resource::depth_and_unordered(record.resource)) {
             crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
         }
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: identical re-sets, on the full
+        // view descriptions.)
+        if crate::amd_speed::w0::on() {
+            self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
+        }
         self.targets_viewed(list);
     }
 
@@ -5236,8 +5338,18 @@ impl State {
         // Ray Reconstruction's G-buffer watch: only while it is asked.
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
         let mut gb_slots: Vec<(usize, u32)> = Vec::new();
+        // (2026-12-26, p08-s4, `CMAC_AMD_SKIP_SAME_TARGETS` on an AMD card: the words of this set,
+        // to leave it out when the host list has them already. Off: one atomic load.)
+        let same_on = crate::amd_speed::draw_indirect::same_targets::SWITCH.on();
+        if same_on {
+            self.same_targets.begin(list.id());
+        }
         for record in &self.target_views {
-            let Some(texture) = crate::resource::host_resource(record.resource) else {
+            let host_texture = crate::resource::host_resource(record.resource);
+            if same_on {
+                self.same_targets.target(record, host_texture.map_or(0, |t| t.as_raw() as usize));
+            }
+            let Some(texture) = host_texture else {
                 if collect_rr {
                     gb_slots.push((0, 0));
                 }
@@ -5273,6 +5385,11 @@ impl State {
             let dd = record.depth_desc();
             gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
             self.depth_state = depth_state(texture, dd.as_ref());
+            // (2026-12-25, `CMAC_CUT_DIAG`: a depth texture with a twin bound, L-K6.)
+            crate::cutdiag::twins::depth_used(texture.as_raw() as usize, self.depth_state == DEPTH_WRITE, false);
+            // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: any depth bind, read-only or not, makes a stencil
+            // twin of it dirty.)
+            list.twin_bound(texture.as_raw() as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))
@@ -5290,16 +5407,27 @@ impl State {
             }
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
-        // SAFETY: an open list; the views were just made. (State alone:
-        // `crate::rec`.)
-        unsafe {
-            list.list.quiet().OMSetRenderTargets(
-                rtvs.len() as u32,
-                (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
-                false,
-                dsv.as_ref().map(std::ptr::from_ref),
-            )
+        // (p08-s4: the host list has every view of this set already, so the call is left out; the
+        // state above is as for a set made.)
+        let leave_out = same_on && {
+            let depth = self.depth_view.as_ref().map(|r| {
+                (r, crate::resource::host_resource(r.resource).map_or(0, |t| t.as_raw() as usize))
+            });
+            self.same_targets.depth(rtvs.len(), depth);
+            self.same_targets.decide()
         };
+        if !leave_out {
+            // SAFETY: an open list; the views were just made. (State alone:
+            // `crate::rec`.)
+            unsafe {
+                list.list.quiet().OMSetRenderTargets(
+                    rtvs.len() as u32,
+                    (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
+                    false,
+                    dsv.as_ref().map(std::ptr::from_ref),
+                )
+            };
+        }
         self.scratch.rtvs = rtvs;
     }
 
@@ -5400,6 +5528,16 @@ impl State {
         }
     }
 
+    /// A pass of ours recorded inside the dispatch's preparing (the indirect clamp, its check,
+    /// p12-g2's count) set its own compute root signature and pipeline: the bind that follows
+    /// sets the title's again, and with the signature every compute root argument
+    /// (`Sent::begin`). The clamp run stays: it is what the shared clamp is. (np-n1risk risk-8:
+    /// named so `injected`'s tests run the same code.)
+    fn own_compute_set(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+    }
+
     /// Work of the layer's recorded on the host list set its own compute root signature and
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
@@ -5436,15 +5574,7 @@ impl State {
     }
 
     fn set_again(&mut self, list: &HostList) {
-        self.clamp_run = None;
-        self.host_pipeline = 0;
-        self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
-        self.input_vertex = None;
-        self.input_index = None;
-        self.host_vertex.list = None;
-        // (The title's scissor rectangles are set below.)
-        self.quad_hidden = false;
+        self.forget_binds();
         if self.targets_set {
             self.targets_viewed(list);
         } else {
@@ -5452,6 +5582,8 @@ impl State {
             // of the pass that draws a twin into its depth plane).
             // SAFETY: an open list.
             unsafe { list.list.quiet().OMSetRenderTargets(0, None, false, None) };
+            // (p08-s2's count: a target set of ours; nothing while `CMAC_AMD_W0_COUNTERS` is off.)
+            crate::amd_speed::draw_indirect::own_targets_set();
         }
         if self.topology_set {
             emit_topology(list, self.topology);
@@ -5471,6 +5603,24 @@ impl State {
         if let Some([min, max]) = self.depth_bounds {
             crate::draw::depth_bounds(list, min, max);
         }
+    }
+
+    /// [`Self::set_again`]'s first half: nothing the host list has set is known any more, so the
+    /// next bind sets the heaps, both root signatures (and with them every root argument) and the
+    /// pipeline, and the next draw its vertex and index buffers. (np-n1risk risk-8: named so
+    /// `injected`'s tests run the same code.)
+    fn forget_binds(&mut self) {
+        self.clamp_run = None;
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.host_heaps = [0; 2];
+        self.input_vertex = None;
+        self.input_index = None;
+        self.host_vertex.list = None;
+        // (The title's scissor rectangles are set below.)
+        self.quad_hidden = false;
+        // (p08-s4: the host list has other targets or none, so the set below is always made.)
+        self.same_targets.forget();
     }
 
     /// The user-data value of a root argument, as translated shaders read
@@ -5965,10 +6115,19 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
+        let base = p;
         let (p, hidden) = self.quad_pipeline(p);
+        let quad = p;
         // (Its inline sibling, where the start made one: `CMAC_INLINE_GRAPHICS_BIND=1`, 2026-12-22.)
         let p = inline_bind::pick_pair(p);
         *tile &= p.tile_pso.is_some() && p.rects && !mesh && !indexed && self.topology == RECTANGLES;
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: the variant's cause, for its bind.)
+        if crate::amd_speed::w0::on() {
+            use crate::amd_speed::draw_indirect::{CAUSE_QUAD, CAUSE_SIBLING, CAUSE_TILE};
+            self.w0.cause = if std::ptr::eq(base, quad) { 0 } else { CAUSE_QUAD }
+                | if std::ptr::eq(quad, p) { 0 } else { CAUSE_SIBLING }
+                | if *tile { CAUSE_TILE } else { 0 };
+        }
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
         let bound = self.bind_variant(list, p, false, *tile);
         drop(timed);
@@ -6192,6 +6351,16 @@ impl State {
     /// 2026-12-15: when alternating direct and indirect tile draws the two
     /// PSOs share roots. Always cache and retain the one actually submitted.
     fn bind_variant(&mut self, list: &HostList, p: &HostPipeline, compute: bool, tile: bool) -> bool {
+        // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the program whose shader writes the bind notes,
+        // for the read-back writers' tally; off, one load.)
+        let _readback = crate::amd_speed::readback::on().then(|| {
+            let program = if compute {
+                p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+            } else {
+                check::pixel_program(p)
+            };
+            crate::amd_speed::readback::binding(program)
+        });
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out
@@ -6224,11 +6393,21 @@ impl State {
         if self.inherited != 0 && !compute {
             self.settle_inherited(list);
         }
-        if compute || crate::cardzones::draws_by_pipeline() {
+        // (2026-12-25, cut plan T2: by pass alone on an AMD card, a run of dispatches of one
+        // family in one phase takes one mark, `crate::cardzones::dispatches_by_family`.)
+        if compute && crate::cardzones::dispatches_by_family() {
+            crate::cardzones::own(list, crate::cardzones::family_mark(p));
+        } else if (compute || crate::cardzones::draws_by_pipeline()) && crate::cardzones::marks_by_name() {
+            // (2026-12-25, the same for the sums, `CMAC_CARD_TIMES_BY_NAME` on an AMD card: pipelines
+            // of the same programs one after another take one mark.)
+            crate::cardzones::mark_by_name(list, selected.as_raw() as u64, p);
+        } else if compute || crate::cardzones::draws_by_pipeline() {
             crate::cardzones::mark(list, selected.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
+        // (p07-s1 counter: a stretch of another render phase begins here; AMD with `CMAC_AMD_W0_COUNTERS` only.)
+        crate::amd_speed::submission::pipe_stats::bind(list);
         // (`CMAC_RT_STATE_LOG`, a measurement: the program behind the textures just noted.)
         if crate::rtstate::on() {
             crate::rtstate::bound(|| crate::cardzones::pipeline(p));
@@ -6241,10 +6420,10 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetHeaps);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
-        if self.host_heaps != self.heaps {
+        self.bind_heaps_if_changed(|title_heaps| {
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut n = 0usize;
-            for &h in &self.heaps {
+            for &h in title_heaps {
                 if h != 0
                     && let Some(host_heap) = crate::descriptor::heap(h as This).host()
                 {
@@ -6257,9 +6436,7 @@ impl State {
             }
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
-            self.host_heaps = self.heaps;
-            self.host_roots = [0; 2];
-        }
+        });
         drop(timed);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::SetRoot);
         let root = p.root.as_raw() as usize;
@@ -6287,7 +6464,14 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         drop(timed);
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: the variant's cause, taken by the bind.)
+        let w0_cause = if crate::amd_speed::w0::on() { Some(std::mem::take(&mut self.w0.cause)) } else { None };
         if self.host_pipeline != selected.as_raw() as usize {
+            // (p08-s2: what this pipeline set is, by cause.)
+            // (gaps-3: not the set that puts back the draw's pipeline after our empty count.)
+            if let Some(cause) = w0_cause.filter(|_| self.w0.title_set()) {
+                self.w0.pipeline_set(compute, self.pipeline, selected.as_raw() as usize, p, cause);
+            }
             // (2026-12-18, `CMAC_LAST_PIPELINE`: noted before the call, marked after it.)
             let noted = last_set::setting(compute, &p.name, selected.as_raw() as usize, (root, root_set), self.host_pipeline);
             // (Timed for `CMAC_THIN_HITCH_MS`; a slow one is said with whether the pipeline was bound
@@ -6523,7 +6707,7 @@ impl State {
                 [0; PROMOTED_ROWS_WORDS]
             } else {
                 let _timed = promoted::times::part(promoted::times::CONSTANTS);
-                self.bind_promoted(list, compute, &stage.promoted_cbvs)
+                self.bind_promoted(list, compute, &stage.promoted_cbvs, &stage.shader.hash)
             };
             let (promoted_shifts, promoted_rows) = match direct {
                 Some(found) => {
@@ -6590,6 +6774,12 @@ impl State {
                 }
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
+                }
+                // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: which words changed, by source.)
+                if crate::amd_speed::w0::on() {
+                    let old = self.sent.previous(compute, param);
+                    let user = &stage.translated().host.user_data;
+                    crate::amd_speed::draw_indirect::root_words(compute, old, &values, user, &made);
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
@@ -7470,6 +7660,129 @@ impl State {
         stores
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG` (PO-K3, a measurement): the compute root arguments as the title
+    /// set them, with the title memory at root views and tables (`crate::cutdiag::bake`).
+    fn cut_inputs(&self) -> Vec<crate::cutdiag::bake::Input> {
+        use crate::cutdiag::bake::{Input, TABLE_BYTES, VIEW_BYTES, title_bytes};
+        self.compute
+            .iter()
+            .map(|r| match r {
+                Root::None => Input::None,
+                Root::Table(at) => Input::Table(*at, title_bytes(*at, TABLE_BYTES)),
+                Root::Constants(words) => Input::Words(words.clone()),
+                Root::Inline(n, words) => Input::Words(words[..usize::from(*n).min(3)].to_vec()),
+                Root::Four(words) => Input::Words(words.to_vec()),
+                Root::View(at, _) => Input::View(*at, title_bytes(*at, VIEW_BYTES)),
+            })
+            .collect()
+    }
+
+    /// 2026-12-25, `CMAC_AMD_BAKE_PROBE` (PO-K3, a measurement): what a watched bake reads and
+    /// writes, from the program's own list of the entries it uses (`crate::bakeprobe`): the group
+    /// counts, root constants, the bytes of each buffer view it reads (up to the end of its fixed
+    /// reads where it has no computed one, else the whole view and its size), its destination
+    /// (the record and the host texture), or a reason it is not followed. And the destination's
+    /// host texture (0: none known).
+    fn bake_parts(&self, t: &crate::pipeline::Translated, groups: [u32; 3]) -> (Vec<crate::bakeprobe::Part>, usize) {
+        use crate::bakeprobe::{
+            CARDS_OWN, MOST_BYTES, NO_VIEW, OTHER_KIND, Part, ROOT_VIEW, SHORT_VIEW, STORES, TOO_BIG, UAV_BUFFER,
+            UNREADABLE,
+        };
+        let bytes = |at: u64, n: u64| {
+            let mut b = vec![0u8; n as usize];
+            (at != 0 && crate::host::read_title(at as *const u8, &mut b)).then_some(b)
+        };
+        let mut parts = vec![Part::Words(groups.to_vec())];
+        let mut dest = 0usize;
+        if t.stores || t.stores_by_address {
+            parts.push(Part::Unknown(STORES));
+        }
+        for (slot, r) in self.compute.iter().enumerate() {
+            let used = || t.used.iter().filter(move |u| usize::from(u.slot) == slot);
+            match r {
+                Root::None => {}
+                Root::Constants(words) => parts.push(Part::Words(words.clone())),
+                Root::Inline(n, words) => parts.push(Part::Words(words[..usize::from(*n).min(3)].to_vec())),
+                Root::Four(words) => parts.push(Part::Words(words.to_vec())),
+                Root::View(..) => {
+                    if used().next().is_some() {
+                        parts.push(Part::Unknown(ROOT_VIEW));
+                    }
+                }
+                Root::Table(table) => {
+                    for u in used().filter(|u| u.root == RootType::Table) {
+                        let handle = table + u64::from(u.table_offset_dwords) * 4;
+                        let Some(view) = crate::descriptor::view(handle) else {
+                            parts.push(Part::Unknown(NO_VIEW));
+                            continue;
+                        };
+                        match u.kind {
+                            ResourceType::Uav => {
+                                let texture = match &view {
+                                    View::Unordered(r, _, desc)
+                                        if crate::resource::buffer_bytes(*r as This).is_none() && desc.is_none_or(|d| d[1] != 1) =>
+                                    {
+                                        crate::resource::host_copy_made(*r as This)
+                                    }
+                                    View::Placed(true, resource, _) if resource[0] != 1 => None,
+                                    _ => {
+                                        parts.push(Part::Unknown(UAV_BUFFER));
+                                        continue;
+                                    }
+                                };
+                                let record = bytes(handle, u64::from(u.dwords.max(1)) * 4).unwrap_or_default();
+                                let pooled = texture.as_ref().is_some_and(|c| crate::poolheap::pooled(&c.texture));
+                                dest = texture.as_ref().map_or(0, |c| c.texture.as_raw() as usize);
+                                parts.push(Part::Dest(record, dest, pooled));
+                            }
+                            ResourceType::Srv | ResourceType::Cbv => {
+                                let range = match &view {
+                                    View::Constant(at, size) => Some((*at, u64::from(*size))),
+                                    View::Shader(r, None) => crate::resource::buffer_bytes(*r as This).map(|(p, n)| (p as u64, n)),
+                                    v => crate::descriptor::host::buffer_range(v),
+                                };
+                                let Some((at, len)) = range else {
+                                    parts.push(Part::Unknown(OTHER_KIND));
+                                    continue;
+                                };
+                                // The end of its fixed reads, where it has no read at a computed offset.
+                                let fixed = t
+                                    .host
+                                    .constant_reads
+                                    .iter()
+                                    .find(|c| usize::from(c.0) == slot && c.1 == u.table_offset_dwords && c.3 == 0)
+                                    .map(|c| u64::from(c.2));
+                                let (n, size) = match fixed {
+                                    Some(end) if end > len => {
+                                        parts.push(Part::Unknown(SHORT_VIEW));
+                                        continue;
+                                    }
+                                    Some(end) => (end, None),
+                                    None if len > MOST_BYTES => {
+                                        parts.push(Part::Unknown(TOO_BIG));
+                                        continue;
+                                    }
+                                    None => (len, Some(len)),
+                                };
+                                if crate::heapfeed::touches_cards_own(at, n) {
+                                    parts.push(Part::Unknown(CARDS_OWN));
+                                    continue;
+                                }
+                                match bytes(at, n) {
+                                    Some(b) => parts.push(Part::Read(size, b)),
+                                    None if n == 0 => parts.push(Part::Read(size, Vec::new())),
+                                    None => parts.push(Part::Unknown(UNREADABLE)),
+                                }
+                            }
+                            _ => parts.push(Part::Unknown(OTHER_KIND)),
+                        }
+                    }
+                }
+            }
+        }
+        (parts, dest)
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -7524,10 +7837,25 @@ impl State {
         // 2026-12-22, `CMAC_DEEP_BARRIERS`: the title's barriers held back are recorded for a dispatch,
         // and what they give the graphics shaders waits for the first command after it.
         let dispatching = list.list.dispatching();
+        // (Speed plan p09-a4(ii), CMAC_AMD_SHADOW_TWIN_SKIP on AMD: the depth copy's held twin copy in left out.)
+        // (audit P3: its arguments are worked out only when the switch is on.)
+        let shadow = crate::amd_speed::twin_frame::shadow_skip::asked_on() && crate::amd_speed::twin_frame::shadow_skip::arm(
+            list as *const HostList as usize,
+            hooks.stages.first().map(|s| s.shader.hash.as_str()),
+            p.stages.first().map(|s| s.shader.hash.as_str()),
+            p.stages.first().and_then(|s| s.translated().threads),
+            raw.is_none() && picked.check.is_none(),
+            stream::depth_read_sticky(),
+            if threads { groups_of(hooks, [x, y, z]) } else { [x, y, z] },
+        );
         // (`CMAC_THIN_HITCH_MS`, a measurement, for diagnosis: the parts of a slow dispatch, 2026-12-18.)
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
         let bound = self.bind(list, p, true);
         drop(timed);
+        // (Speed plan p09-a4(ii): settled after the bind; a failed bind records the held copies as before.)
+        for due in crate::amd_speed::twin_frame::shadow_skip::bound(shadow, bound) {
+            list.twin_in_late(due);
+        }
         if !bound {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -7536,6 +7864,29 @@ impl State {
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: does ec982aaa's grid cover its destination.)
+        if let Some(stage) = hooks.stages.first()
+            && crate::amd_speed::twin_frame::census::depth_copy(&stage.shader.hash)
+        {
+            let (_, dest) = self.bake_parts(stage.translated(), [x, y, z]);
+            crate::amd_speed::twin_frame::census::depth_copy_dispatched(dest, [x, y, z], stage.translated().threads);
+        }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-K3: a watched program's inputs.)
+        if crate::cutdiag::on()
+            && let Some(program) = hooks.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok())
+            && crate::cutdiag::bake::watched(program)
+        {
+            crate::cutdiag::bake::dispatched(program, &self.cut_inputs(), [x, y, z]);
+        }
+        // (2026-12-25, `CMAC_AMD_BAKE_PROBE`, a measurement for PO-K3: the bytes a watched bake reads.)
+        if crate::bakeprobe::on()
+            && let Some(stage) = hooks.stages.first()
+            && let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok()
+            && crate::bakeprobe::watched(program)
+        {
+            let (parts, dest) = self.bake_parts(stage.translated(), [x, y, z]);
+            crate::bakeprobe::baked(program, &parts, dest);
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -7631,7 +7982,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.add(1);
+        count_dispatch();
     }
 
     /// The host `Dispatch` of `x` × `y` × `z` groups of bound pipeline `p`: in parts where its program takes the number
@@ -8523,7 +8874,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.add(1);
+            count_draw();
             true
         } else {
             false
@@ -8789,6 +9140,10 @@ impl State {
         let t = stage.translated();
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: shader reads noted while the
+        // tables are built are this stage's program's.)
+        let _twin_stage =
+            crate::twinreaders::on().then(|| crate::twinreaders::stage(self.pipeline, stage.translated(), compute));
         let Some(heap) = (match self.heaps[0] {
             0 => None,
             h => Some(crate::descriptor::heap(h as This)),
@@ -10543,7 +10898,7 @@ impl State {
             if crate::rrraw::armed() && vertices == 3 && instances == 1 {
                 self.raw_trace_drawn(list);
             }
-            DRAWN.add(1);
+            count_draw();
         }
         self.queried(list, ran);
         if !ran {
@@ -10558,6 +10913,10 @@ impl State {
     /// the host pipeline's depth, stencil and blend state and the targets
     /// it drew into (diagnostics).
     pub(crate) fn queried(&self, list: &HostList, ran: bool) {
+        // (Cut plan X13, `CMAC_AMD_QUERY_REPORT` alone: the title draws by phase.)
+        if crate::queryreport::on() {
+            crate::queryreport::draw(list.queries().open());
+        }
         if !list.queries().open() {
             return;
         }
@@ -10570,6 +10929,14 @@ impl State {
             ),
             _ => "not drawn".to_owned(),
         });
+    }
+
+    /// Cut plan X9c: at the end of a title indirect execution's call, after everything it recorded
+    /// (its query included), a distant window draw's marks its list (`crate::rec::Rec::window_drawn`).
+    pub(crate) fn take_window_drawn(&mut self, list: &HostList) {
+        if let Some(dispatches) = self.window_drawn.take() {
+            list.list.window_drawn(dispatches);
+        }
     }
 
     /// Whether the bound pipeline completes rectangles itself, in the
@@ -10859,7 +11226,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.add(1);
+            count_draw();
         }
         self.queried(list, ran);
         if !ran {
@@ -10963,8 +11330,11 @@ impl State {
         }
         // Beer RR's sibling, as at a direct dispatch ([`Self::dispatch`]).
         let raw = if kind == DISPATCH && crate::rrraw::armed() { self.raw_dispatch(p) } else { None };
-        let p = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
-        let p = inline_bind::pick(p, raw.is_some());
+        let stock = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
+        let p = inline_bind::pick(stock, raw.is_some());
+        // (2026-12-26, p02-s1, `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card: a forced sibling is bound
+        // in `p`'s place; every hook below keeps reading `p`. Off, and on any other card: `p`.)
+        let bound = if kind == DISPATCH { inline_bind::pick_indirect(stock, p, raw.is_some()) } else { p };
         let flags = crate::indirect::PipelineFlags::of(p);
         if kind == DISPATCH && p.hair_resolve {
             self.note_hair_tables();
@@ -11011,6 +11381,14 @@ impl State {
         let exempt = based.and(flags.bound);
         // One holds it all: executed as made, unclamped.
         let running = self.split_parts(p, &flags, based.is_some() && exempt.is_none());
+        // Cut plan PO-K4, `CMAC_AMD_HEATHAZE_UNSPLIT` (AMD): HeatHaze's in-scattering in one part,
+        // as made, where its record's bound at the render size stays under the margin
+        // (`crate::barriercut`, `State::haze_parts`).
+        let running = if running > 1 && based.is_some() && exempt.is_none() && crate::barriercut::haze_on() {
+            self.haze_parts(p, running)
+        } else {
+            running
+        };
         let exempt = if running == 1 { Some(crate::indirect::Bound::Screen) } else { exempt };
         let parts = based
             .filter(|_| exempt.is_none())
@@ -11021,8 +11399,23 @@ impl State {
         // dispatch wrote the arguments and what the shaders read ([`needs_window_mask_wait`]).
         // The wait counts as a write of buffer memory (`HostList::noted_barrier`), so no
         // argument sent before it is taken as sent still.
+        //
+        // Cut plan X9c, `CMAC_AMD_WINDOW_MASK_ONCE` (AMD): left out where the list holds nothing
+        // recorded since the last window draw's call, whose wait ordered every compute write before
+        // it for every fetch and read after it, this draw's too (`crate::barriercut`). The barrier
+        // is still noted, so the list's argument and constant caches do as with the wait.
         if flags.window_mask {
-            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+            let once = crate::barriercut::window_on();
+            let (redundant, marked) = if once { list.list.window_since() } else { (false, false) };
+            if redundant {
+                list.noted_barrier();
+            } else {
+                crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+            }
+            if once {
+                crate::barriercut::note_window(redundant, !marked);
+                self.window_drawn = Some(list.list.dispatches());
+            }
         }
         // (2026-12-28: the title's own record is executed in the buffer of its host copy, which is
         // lent like the copy: `None` here. Its count was taken and given back at every indirect draw.)
@@ -11070,10 +11463,28 @@ impl State {
             let checked = exempt.is_some() && crate::indirect::record_check(list, (bounded.as_ref().unwrap_or(&args.buffer), at), flags.check_tag);
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
-            // (A clamp or a check bound its own compute pipeline and root.)
-            if !unclamped || checked {
-                self.host_pipeline = 0;
-                self.host_roots[1] = 0;
+            // (2026-12-26, p12-g2, `CMAC_AMD_W0_COUNTERS` on an AMD card: one group of ours counts
+            // the title's records that run no group. Off, and on any other card, nothing.
+            // 2026-12-27, gaps-3: the indirect draws' records that draw nothing too, by kind and
+            // phase; the draw's graphics pipeline is bound again below, as the cleared pipeline
+            // says.)
+            let counted = matches!(kind, DISPATCH | DRAW | INDEXED | MESH)
+                && crate::amd_speed::w0::on()
+                && crate::indirect::empty_count(
+                    list,
+                    kind,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                    self.pipeline,
+                );
+            // (A clamp, a check or a count bound its own compute pipeline and root.)
+            if !unclamped || checked || counted {
+                self.own_compute_set();
+                // (gaps-3: the draw's pipeline set again below is ours, not the title's, for p08-s2.)
+                if counted && kind != DISPATCH {
+                    self.w0.own_rebind();
+                }
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
@@ -11099,7 +11510,7 @@ impl State {
             DISPATCH => {
                 // (`CMAC_THIN_HITCH_MS`: a draw's bind is timed in its preparing.)
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
-                let bound = self.bind(list, p, true);
+                let bound = self.bind(list, bound, true);
                 drop(timed);
                 if bound {
                     // Ray Reconstruction's hooks, as at a direct dispatch: in the
@@ -11226,6 +11637,41 @@ impl State {
         drop(dispatching);
         drop(timed);
         crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
+        // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: records by writer, and stride.)
+        if crate::amd_speed::w0::on() {
+            let count_gpu = counter.as_ref().map(|(s, _)| s.only_held());
+            crate::amd_speed::draw_indirect::indirect(kind, stride, max, args.only_held(), count_gpu);
+        }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-K6: the indirect mesh execution by
+        // phase, `crate::cutdiag::indirect`.)
+        if kind == MESH && crate::cutdiag::on() {
+            let call = crate::cutdiag::indirect::Call {
+                pipeline: self.pipeline,
+                arguments,
+                stride,
+                max,
+                counted: counter.is_some(),
+                args_place: args.placement(),
+                count_place: counter.as_ref().map(|(s, _)| s.placement()),
+                changed: self.sent.changed(false),
+                root_params: self.graphics.len(),
+            };
+            self.cut_prev = crate::cutdiag::indirect::note(self.cut_prev, call);
+        }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for T8 / P11-N1: the group counts of phase
+        // 11's indirect dispatches and HeatHaze's, read back from the card after the execution.)
+        if kind == DISPATCH && crate::cutdiag::on() {
+            let program = p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            if crate::cutdiag::groups::wanted(program, crate::cutdiag::phase()) {
+                crate::cutdiag::groups::executed(
+                    list,
+                    program,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                );
+            }
+        }
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {
@@ -11253,9 +11699,9 @@ impl State {
             }
         }
         if kind == DISPATCH {
-            DISPATCHED.add(1);
+            count_dispatch();
         } else {
-            DRAWN.add(1);
+            count_draw();
         }
         Prepare::Ready
     }
@@ -11346,6 +11792,9 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
+    // p12-s1: the water gathers' groups, as their checks read them (nothing unless
+    // `CMAC_AMD_W0_COUNTERS` on an AMD card).
+    crate::amd_speed::draw_indirect::gather_report(frames);
 }
 
 /// Where a compute pipeline's program takes the number of its first thread

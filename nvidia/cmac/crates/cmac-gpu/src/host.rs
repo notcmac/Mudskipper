@@ -2035,9 +2035,14 @@ fn should_sweep_before_submit(behind: bool, now: u64, last_swept: u64) -> bool {
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 fn sweep() {
+    // sc-barriers-08: the sweep's sub-steps timed (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+    use crate::amd_speed::pieces_host::sweep_split::{Split, Step};
+    let mut split = Split::start();
     tick();
+    split.mark(Step::Tick);
     // Staged views, every few frames (`crate::descriptor::stage`).
     crate::descriptor::stage::sweep();
+    split.mark(Step::StageSweep);
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
@@ -2048,25 +2053,41 @@ fn sweep() {
     {
         return;
     }
+    split.body();
     crate::pipeline::save_lists_soon();
+    split.mark(Step::SaveLists);
     crate::commit::sample();
+    split.mark(Step::CommitSample);
     crate::shadow::let_go_idle();
+    split.mark(Step::ShadowLetGo);
     // Idle copy slabs.
     crate::ownedslab::sweep();
+    split.mark(Step::OwnedSlab);
     crate::madeahead::second();
+    split.mark(Step::MadeAhead);
     // The ray tracing builds' spare temporaries, let go of under pressure.
     crate::rt::trim_transients();
+    split.mark(Step::RtTrim);
     // The card's idle spare heap of buffers, on a card under 10 GiB at the target.
     crate::heaps::trim_idle_card_spare();
+    split.mark(Step::SpareTrim);
     crate::commit::valve();
+    split.mark(Step::CommitValve);
     crate::resource::sweep_placed();
+    split.mark(Step::SweepPlaced);
     crate::texevents::prune_stale(crate::frame::current());
+    split.mark(Step::TexPrune);
     crate::watch::prune_journal();
+    split.mark(Step::WatchPrune);
     let finished = finished();
     crate::mips::readpool::trim_idle();
+    split.mark(Step::ReadPool);
     crate::shadow::trim_uploads(finished, now);
+    split.mark(Step::ShadowTrim);
     crate::heapfeed::trim_uploads(finished, now);
+    split.mark(Step::HeapfeedTrim);
     crate::releases::report(now);
+    split.mark(Step::ReleasesReport);
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -2084,6 +2105,40 @@ pub(crate) fn started() -> u64 {
 pub(crate) fn d3d12_debug_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_D3D12_DEBUG"))
+}
+
+/// np-narrow (2026-12-27): the black box's meta `d3d12.debug_layer` at device creation: `off`
+/// (not asked), `on`, or `not available <HRESULT>` (`failed`: the code the interface call answered,
+/// 0 for no interface; 0x887A002D is a missing SDK component: `DXGIDebug.dll` of Windows'
+/// "Graphics Tools", or the layer file beside `D3D12Core.dll`). np-r3fix (2026-12-27): `cause`
+/// (`crate::debuglayer::Missing::word`) is appended where it is known. Pure.
+fn debug_layer_meta(asked: bool, failed: Option<i32>, cause: Option<&str>) -> String {
+    match (asked, failed, cause) {
+        (false, _, _) => "off".to_owned(),
+        (true, None, _) => "on".to_owned(),
+        (true, Some(code), None) => format!("not available {:#010x}", code as u32),
+        (true, Some(code), Some(cause)) => format!("not available {:#010x} {cause}", code as u32),
+    }
+}
+
+#[cfg(test)]
+mod debug_layer_meta_tests {
+    #[test]
+    fn the_meta_names_what_the_layer_did() {
+        assert_eq!(super::debug_layer_meta(false, Some(1), Some("x")), "off");
+        assert_eq!(super::debug_layer_meta(true, None, None), "on");
+        assert_eq!(super::debug_layer_meta(true, Some(0x887A_002Du32 as i32), None), "not available 0x887a002d");
+        assert_eq!(super::debug_layer_meta(true, Some(0), None), "not available 0x00000000");
+    }
+
+    #[test]
+    fn the_meta_carries_a_known_cause() {
+        let word = crate::debuglayer::Missing::GraphicsTools.word();
+        assert_eq!(
+            super::debug_layer_meta(true, Some(crate::debuglayer::SDK_COMPONENT_MISSING), Some(word)),
+            "not available 0x887a002d graphics-tools-missing"
+        );
+    }
 }
 
 /// `CMAC_D3D12_GBV`: whether GPU-based validation is asked for, which acts
@@ -3239,6 +3294,8 @@ pub(crate) fn log_removal_context() {
     }
     tracing::error!("device removal: {}", removal_context());
     crate::tdr::note_removal();
+    // (2026-12-27, the next plan's scale-7: the overhaul's armed programs, named when any are.)
+    crate::amd_speed::overhaul_fallback::note_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -3688,6 +3745,7 @@ fn card_clock_line(frames: f64, ms: f64, draws: f64) -> Option<f64> {
     let ready = CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed));
     crate::rev4::second(frames, ms, draws, ready.then_some(figures));
     if !ready {
+        crate::amd_speed::pieces_host::card_clock_off::second(frames);
         return None;
     }
     let busy = if ms > 0.0 { (100.0 * (1.0 - figures[0] / ms)).clamp(0.0, 100.0) } else { 0.0 };
@@ -3730,7 +3788,7 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
 fn busy_text(busy: Option<f64>) -> String {
     match busy {
         Some(busy) => format!("the card about {busy:.0}% busy"),
-        None => "the card's busy share unknown (no card clock)".to_owned(),
+        None => crate::amd_speed::pieces_host::card_clock_off::busy_unknown().to_owned(),
     }
 }
 
@@ -3883,6 +3941,16 @@ static ON_FAILURE: OnceLock<fn(&str) -> !> = OnceLock::new();
 /// Sets what a host GPU failure does (the runtime's crash report).
 pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
+}
+
+/// Whether the failure being reported is a lost card (the device removed), set by [`end_run`]
+/// before it calls the report (risk-3: `crate::amd_speed::soak` tells a lost card from any other
+/// host failure).
+static CARD_REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host GPU failure being reported is a lost card ([`CARD_REMOVED`]).
+pub(crate) fn card_removed() -> bool {
+    CARD_REMOVED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What the runtime prints with the diagnostics report, after the GPU side's
@@ -4161,6 +4229,9 @@ fn fail_with(code: windows::core::HRESULT, text: String, runs: Option<&[&HostLis
 /// Says `text` with the debug layer's first error and ends the process ([`fail`]); `removed`: the
 /// card is lost.
 fn end_run(host: Option<&Host>, mut text: String, removed: bool) -> ! {
+    if removed {
+        CARD_REMOVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(host) = host {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
@@ -4606,6 +4677,8 @@ pub(crate) fn host() -> Option<&'static Host> {
                     note_native_16bit(&host.device);
                     // (The pipeline of `CMAC_HEAP_SCATTER`, off unless asked for, 2026-12-22.)
                     scatter::prewarm(&host);
+                    // np-keptlive: CMAC_AMD_TEST_VRAM_FILL_MB, a test switch (AMD only; unset: nothing).
+                    crate::amd_speed::mips::vram_fill::start(&host.device, host.is_amd());
                     Some(host)
                 }
                 Err(refusal) => {
@@ -4706,7 +4779,7 @@ fn a_run_without_a_device_says_why_and_what_to_check() {
 /// only on Windows AMD GPUs without native `SV_Barycentrics` (RDNA 1 / RX 5000),
 /// where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
 /// `createHandleFromHeap(..., nonUniform=true)` feeding implicit-LOD samples (#417).
-fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
+pub(crate) fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
     is_amd && !wine && missing_barycentrics
 }
 
@@ -5375,9 +5448,48 @@ fn create() -> windows::core::Result<Host> {
         // The debug layer under its switch, in every build: a fault that
         // shows only at a release build's frame times is looked for there.
         let debug = d3d12_debug_on();
+        // (np-narrow, 2026-12-27: the black box's meta `d3d12.debug_layer`, so a verdict that needs
+        // the layer reads whether it came on from the report; any card, a meta entry only.)
+        if !debug && mudskipper_blackbox::running() {
+            mudskipper_blackbox::set_meta("d3d12.debug_layer", &debug_layer_meta(false, None, None));
+        }
         if debug {
+            // np-r3fix (2026-12-27): what the loader is asked for and what is on disk, read
+            // before the call; the cause of a failure and the paths used, after it.
+            let seen = crate::debuglayer::look();
             let mut layer: Option<ID3D12Debug> = None;
-            match D3D12GetDebugInterface(&mut layer) {
+            let got = D3D12GetDebugInterface(&mut layer);
+            let code = match &got {
+                Ok(()) => (layer.is_none()).then_some(0),
+                Err(e) => Some(e.code().0),
+            };
+            // The SDK folder counts only when the loaded runtime came from it (review, 2026-12-27).
+            let core = crate::debuglayer::module_path(c"D3D12Core.dll");
+            let seen = seen.settled(core.as_deref());
+            let cause = code.and_then(|c| crate::debuglayer::missing(c, seen.dxgidebug, seen.layers_file));
+            tracing::info!(
+                "D3D12 debug layer: paths (CMAC_D3D12_DEBUG): {}",
+                crate::debuglayer::paths_text(
+                    &seen,
+                    core.as_deref(),
+                    crate::debuglayer::module_path(c"d3d12SDKLayers.dll").as_deref(),
+                )
+            );
+            if let Some(cause) = cause {
+                tracing::warn!("D3D12 debug layer: not available (CMAC_D3D12_DEBUG): {}", cause.advice());
+            }
+            // (risk-7: what the layer did, for a validation flight's verdict; a store.)
+            crate::amd_speed::validate::note_layer(match (code, cause) {
+                (None, _) => crate::amd_speed::validate::Layer::On,
+                (Some(_), c) => crate::amd_speed::validate::Layer::NotAvailable(c.map(crate::debuglayer::Missing::word)),
+            });
+            if mudskipper_blackbox::running() {
+                mudskipper_blackbox::set_meta(
+                    "d3d12.debug_layer",
+                    &debug_layer_meta(true, code, cause.map(crate::debuglayer::Missing::word)),
+                );
+            }
+            match got {
                 Ok(()) => match &layer {
                     Some(l) => {
                         l.EnableDebugLayer();
@@ -5399,6 +5511,8 @@ fn create() -> windows::core::Result<Host> {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
                     d1.SetEnableGPUBasedValidation(true);
                     tracing::info!("D3D12 debug layer: GPU-based validation on (CMAC_D3D12_GBV)");
+                    // (risk-7: for a validation flight's verdict; a store.)
+                    crate::amd_speed::validate::note_gbv(true);
                 } else {
                     tracing::warn!(
                         "D3D12 debug layer: GPU-based validation not available (CMAC_D3D12_GBV)"
@@ -5475,6 +5589,11 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        // (risk-7: a layer with no info queue has no message read, so it is no layer for a
+        // validation flight's verdict; a store.)
+        if debug {
+            crate::amd_speed::validate::note_queue(messages.is_some());
+        }
         // With Streamline's frame generation the direct queue is made through
         // its device proxy (the native queue behind it is ours to submit on).
         let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
@@ -5520,6 +5639,8 @@ fn create() -> windows::core::Result<Host> {
         // before the passes are first read: logged here, with a warning where they were not.
         let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // sc-barriers-20: nothing unless AMD and CMAC_AMD_CACHE_NOSYNC (cache_async::on_host).
+        crate::amd_speed::cache_async::on_host(is_amd);
         // 2026-12-23. The learning parts (`crate::new_work`): resolved with the vendor, before any
         // translation is keyed. On another card than AMD's with nothing given, all off as before.
         crate::new_work::resolve_at_host(is_amd);
@@ -5531,6 +5652,10 @@ fn create() -> windows::core::Result<Host> {
         // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
         // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.
         cmac_shader::emit::set_host_amd_pre_rdna4(crate::amdgen::host_pre_rdna4(ids));
+        // 2026-12-27 (the next plan's risk-1). An AMD RDNA 3 card (its device id): the area-2
+        // translator defaults go on there alone. Said with the vendor, before any translation is
+        // keyed; false on every card not AMD's.
+        cmac_shader::emit::amd_speed::set_host_rdna3(crate::amdgen::host_rdna3(ids));
         // 2026-12-23. The self-tuning shaders (`CMAC_TUNE`, `crate::tune`): the saved choices read, the last end
         // judged, the run's mode fixed and its siblings planned, before any pipeline is made. With the tuning off (every
         // card until its gate) nothing is read or written.
@@ -5541,6 +5666,45 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-23. An AMD card: the translator's wave-vote fold (`CMAC_VOTE_FOLD`, off unless
         // the switch names it), logged and put in the black box per program.
         crate::blackbox::vote_fold_start(is_amd);
+        // 2026-12-25. An AMD card: one site per mesh output (`CMAC_AMD_MESH_ONE_SITE`, off
+        // unless the switch names programs or `all`), logged and put in the black box per program.
+        crate::blackbox::mesh_one_site_start(is_amd);
+        // 2026-12-25. An AMD card: the translator's signed-zero fix-ups dropped where exact
+        // (`CMAC_AMD_ZERO_SIGN`, off unless the switch names programs), logged per program.
+        crate::blackbox::zero_sign_start(is_amd);
+        // 2026-12-25. An AMD card: the translator's guarded-write selects by program
+        // (`CMAC_AMD_GUARD_SELECTS`, off unless the switch names programs), logged per program.
+        crate::blackbox::guard_sel_start(is_amd);
+        // 2026-12-25 (the cut plan's P11-K1): an AMD card's loop-invariant arithmetic out of loops
+        // by program (`CMAC_AMD_GATHER_HOIST`, off unless the switch names programs), logged per program.
+        crate::blackbox::gather_hoist_start(is_amd);
+        // 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD card's divergent loops
+        // with one exit by program, logged and put in the black box per program.
+        crate::blackbox::one_exit_start(is_amd);
+        // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
+        // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
+        crate::blackbox::scalar_reads_start(is_amd);
+        // 2026-12-26 (the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`): 39f0's loop bound
+        // read through the first lane, logged and put in the black box (event 721).
+        crate::amd_speed::translator_tune::start(is_amd);
+        // 2026-12-25 (the cut plan's X15). An AMD card: group memory nothing reads dropped by
+        // program (`CMAC_AMD_DEAD_LDS`, off unless the switch names programs), logged per program.
+        crate::blackbox::dead_lds_start(is_amd);
+        // 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD card's table constant views
+        // read only at fixed offsets promoted to root views by program, logged per program.
+        crate::blackbox::amd_promote_start(is_amd);
+        // 2026-12-27 (the next plan's dk-2, `CMAC_AMD_ROOT_VIEWS`, off unless set): an AMD card's
+        // views in the root signature by program, the root views planned and spilled logged per program.
+        crate::blackbox::root_views_start(is_amd);
+        // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
+        // shader operations said to the translator with the vendor, before any translation is
+        // keyed (`None`, the query failing, refuses the native half form); then logged and put
+        // in the black box per program.
+        cmac_shader::emit::set_host_native_16bit(native_16bit_supported(&device));
+        crate::blackbox::half_alu_start(is_amd);
+        // 2026-12-25 (the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`, off unless the
+        // switch names programs): logged and put in the black box per program.
+        crate::blackbox::half_value_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
@@ -5769,6 +5933,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(()) => {
+                        driver_markers(&dev, vendor);
                         tracing::info!(
                             adapter = %name,
                             vendor = format_args!("{vendor:#06x}"),
@@ -5806,6 +5971,65 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     Ok(device)
+}
+
+/// 2026-12-24, for profiling only: `CMAC_DRIVER_MARKERS=1` (off by default;
+/// AMD cards only) asks the runtime to send the lists' annotations
+/// (`BeginEvent`, `SetMarker`; the title's, with `CMAC_PIX_MARKERS=1`) to
+/// the driver too, so AMD's GPU profiler shows them as pass names:
+/// `ID3D12DeviceTools2::SetUserDefinedAnnotationMode(DRIVER_RETAIL)`. Only
+/// runtimes 1.721 and newer have that interface (`CMAC_AGILITY_PREVIEW` in
+/// the program); with an older one the query fails and this says so.
+fn driver_markers(device: &ID3D12Device, vendor: u32) {
+    if vendor != 0x1002 || !cmac_core::switch::on("CMAC_DRIVER_MARKERS") {
+        return;
+    }
+    /// `IID_ID3D12DeviceTools2` (d3d12.h of 1.722.1-preview).
+    const IID_DEVICE_TOOLS2: windows::core::GUID = windows::core::GUID::from_u128(0x0edb4324_20a7_45ed_8016_c317a073be33);
+    /// Its slots: IUnknown's 3, `SetNextAllocationAddress`,
+    /// `GetApplicationSpecificDriverState`, `GetApplicationSpecificDriverBlobStatus`,
+    /// then `SetUserDefinedAnnotationMode`.
+    const SET_ANNOTATION_MODE: usize = 6;
+    /// `D3D12_USER_DEFINED_ANNOTATION_MODE_DRIVER_RETAIL`.
+    const DRIVER_RETAIL: i32 = 1;
+    let mut tools: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: a live device; QueryInterface writes an owned pointer or null.
+    let queried = unsafe { device.query(&IID_DEVICE_TOOLS2, &mut tools) };
+    if queried.is_err() || tools.is_null() {
+        tracing::warn!(
+            hr = format_args!("{:#010x}", queried.0),
+            "driver markers (CMAC_DRIVER_MARKERS): the runtime has no ID3D12DeviceTools2 (1.721 or newer needed: CMAC_AGILITY_PREVIEW); not sent"
+        );
+        return;
+    }
+    type SetMode = unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows::core::HRESULT;
+    type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+    // SAFETY: `tools` is an ID3D12DeviceTools2; its vtable holds the slots above.
+    let hr = unsafe {
+        let vtable = *(tools as *const *const usize);
+        let set: SetMode = std::mem::transmute(*vtable.add(SET_ANNOTATION_MODE));
+        let release: Release = std::mem::transmute(*vtable.add(2));
+        let hr = set(tools, DRIVER_RETAIL);
+        release(tools);
+        hr
+    };
+    DRIVER_MARKERS.store(hr.is_ok(), Ordering::Relaxed);
+    tracing::info!(
+        hr = format_args!("{:#010x}", hr.0),
+        "driver markers (CMAC_DRIVER_MARKERS): annotations go to the driver too (DRIVER_RETAIL), for AMD's GPU profiler; \
+         the card timer's marks (CMAC_CARD_PASS_TIMES) are sent as markers"
+    );
+}
+
+/// Whether [`driver_markers`] turned the annotations to the driver on (an
+/// AMD card, `CMAC_DRIVER_MARKERS`, a runtime that has the call): the card
+/// timer's marks (`crate::cardzones`) then go to the lists as markers too.
+static DRIVER_MARKERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`DRIVER_MARKERS`].
+#[inline]
+pub(crate) fn driver_markers_on() -> bool {
+    DRIVER_MARKERS.load(Ordering::Relaxed)
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -6286,6 +6510,13 @@ pub(crate) struct HostList {
     /// signature, pipeline, target, viewport, scissor and topology
     /// ([`HostList::pass_state_left`]).
     pass_state: std::sync::atomic::AtomicBool,
+    /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: the stencil twins whose copy out this recording made,
+    /// clean or why not (`crate::twinfast`).
+    twin_marks: crate::twinfast::ListMarks,
+    /// np-narrow: the last title globals recorded into it, kept only while
+    /// `CMAC_AMD_TWIN_GLOBAL_NARROW` is on, for a Close that fails
+    /// (`crate::amd_speed::barrier_tally::close_fail`).
+    close_globals: crate::amd_speed::barrier_tally::close_fail::Ring,
     /// How often the last use of a texture the list names changed
     /// ([`HostList::uses_key`]), and how often to one that writes it
     /// ([`HostList::texture_writes`]).
@@ -6323,6 +6554,9 @@ pub(crate) struct HostList {
     rt_write: std::sync::atomic::AtomicBool,
     /// Ray-tracing writes noted ([`HostList::rt_write_epoch`]); never reset.
     rt_write_epoch: std::sync::atomic::AtomicU64,
+    /// A side list of ray-tracing structure builds (`crate::rtq`, `CMAC_AMD_RT_BUILD_QUEUE`): a
+    /// graphics submission sends it to the second host queue ([`Host::execute_late_group`]).
+    side: std::sync::atomic::AtomicBool,
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
@@ -6545,6 +6779,32 @@ float plane(float4 p : SV_Position) : SV_Depth {
     return twin.Load(int4(int2(p.xy), 0, 0));
 }
 "#;
+/// L-K6 (b), `CMAC_AMD_TWIN_STENCILREF` (AMD, 2026-12-25): the pass's pixel shaders that also
+/// give the stencil twin's texel (R8_UINT, t1) as SV_StencilRef, which the pipeline writes with
+/// "always" / "replace" and masks of 0xFF: the stencil plane gets the twin's 8 bits, as the
+/// copies through the buffer give it. The depth is as [`PLANE_STEPS`] and [`PLANE_FLOATS`].
+pub(crate) const PLANE_STEPS_STENCIL: &str = r#"
+Texture2DArray<uint> twin : register(t0);
+Texture2DArray<uint> stencil : register(t1);
+struct Out { float depth : SV_Depth; uint stencil : SV_StencilRef; };
+Out plane(float4 p : SV_Position) {
+    Out o;
+    o.depth = float(twin.Load(int4(int2(p.xy), 0, 0))) * asfloat(0x37800080);
+    o.stencil = stencil.Load(int4(int2(p.xy), 0, 0));
+    return o;
+}
+"#;
+pub(crate) const PLANE_FLOATS_STENCIL: &str = r#"
+Texture2DArray<float> twin : register(t0);
+Texture2DArray<uint> stencil : register(t1);
+struct Out { float depth : SV_Depth; uint stencil : SV_StencilRef; };
+Out plane(float4 p : SV_Position) {
+    Out o;
+    o.depth = twin.Load(int4(int2(p.xy), 0, 0));
+    o.stencil = stencil.Load(int4(int2(p.xy), 0, 0));
+    return o;
+}
+"#;
 
 /// Views of twins the pass reads, in a heap of ours used as a ring.
 /// shortcut: a view must last until its list has run; with a pass for
@@ -6553,15 +6813,16 @@ float plane(float4 p : SV_Position) : SV_Depth {
 const PLANE_VIEWS: u32 = 256;
 
 /// What the pass draws with: the heap of its views of twins, and per kind
-/// of twin (16-bit steps or floats) and depth format the root signature
-/// and pipeline, made when first needed (`None`: the host refused).
+/// of twin (16-bit steps or floats), depth format and stencil output (L-K6
+/// (b)) the root signature and pipeline, made when first needed (`None`:
+/// the host refused).
 struct PlanePass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
     gpu: u64,
     step: u32,
     next: AtomicU32,
-    made: Mutex<Vec<(bool, i32, Option<PlanePipeline>)>>,
+    made: Mutex<Vec<(bool, i32, bool, Option<PlanePipeline>)>>,
 }
 
 /// The pass's root signature and pipeline for one kind of twin and one
@@ -6652,33 +6913,41 @@ pub(crate) fn compile(
 
 impl PlanePass {
     /// The root signature and pipeline for a twin of 16-bit steps (`steps`)
-    /// or of floats and the depth format `format`.
-    fn pipeline(&self, steps: bool, format: DXGI_FORMAT) -> Option<PlanePipeline> {
+    /// or of floats, the depth format `format`, and with `stencil` the
+    /// stencil twin's texel written as the stencil (L-K6 (b)).
+    fn pipeline(&self, steps: bool, format: DXGI_FORMAT, stencil: bool) -> Option<PlanePipeline> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (steps, format.0)) {
+        if let Some((_, _, _, pipeline)) = made.iter().find(|m| (m.0, m.1, m.2) == (steps, format.0, stencil)) {
             return pipeline.clone();
         }
-        let pipeline = match Self::make(steps, format) {
+        let pipeline = match Self::make(steps, format, stencil) {
             Ok(pipeline) => Some(pipeline),
             Err(e) => {
                 tracing::warn!(
                     error = %e,
                     steps,
                     format = format.0,
-                    "depth planes: no pipeline to draw one from its twin; such planes stay as they are"
+                    stencil,
+                    "depth planes: no pipeline to draw one from its twin; such planes stay as they are \
+                     (with the stencil: the stencil twin is copied through its buffer, as before)"
                 );
                 None
             }
         };
-        made.push((steps, format.0, pipeline.clone()));
+        made.push((steps, format.0, stencil, pipeline.clone()));
         pipeline
     }
 
-    fn make(steps: bool, format: DXGI_FORMAT) -> windows::core::Result<PlanePipeline> {
+    fn make(steps: bool, format: DXGI_FORMAT, stencil: bool) -> windows::core::Result<PlanePipeline> {
         use windows::core::s;
         let device = &host().ok_or_else(windows::core::Error::empty)?.device;
         let vs = compile(PLANE_CORNERS, s!("corner"), s!("vs_5_1"))?;
-        let source = if steps { PLANE_STEPS } else { PLANE_FLOATS };
+        let source = match (steps, stencil) {
+            (true, false) => PLANE_STEPS,
+            (false, false) => PLANE_FLOATS,
+            (true, true) => PLANE_STEPS_STENCIL,
+            (false, true) => PLANE_FLOATS_STENCIL,
+        };
         let ps = compile(source, s!("plane"), s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
             pShaderBytecode: bytes.as_ptr().cast(),
@@ -6689,7 +6958,8 @@ impl PlanePass {
         unsafe {
             let range = D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                NumDescriptors: 1,
+                // (t0 the depth plane's twin; t1 the stencil twin.)
+                NumDescriptors: 1 + u32::from(stencil),
                 BaseShaderRegister: 0,
                 RegisterSpace: 0,
                 OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
@@ -6716,13 +6986,9 @@ impl PlanePass {
                     DepthClipEnable: true.into(),
                     ..Default::default()
                 },
-                // Every texel is written; stencil stays off.
-                DepthStencilState: D3D12_DEPTH_STENCIL_DESC {
-                    DepthEnable: true.into(),
-                    DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
-                    DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS,
-                    ..Default::default()
-                },
+                // Every texel is written; stencil stays off, or with `stencil`
+                // every texel's stencil is replaced by the shader's.
+                DepthStencilState: plane_depth_stencil(stencil),
                 PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
                 DSVFormat: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
@@ -6737,33 +7003,91 @@ impl PlanePass {
     }
 }
 
-/// Records into `list` the pass that draws `plane`, the twin of the depth
-/// plane of `depth`, into that plane: `depth` in the depth-write state,
-/// `plane` readable by pixel shaders. The pass sets the list's descriptor
-/// heap, graphics root signature, pipeline, depth target, viewport,
-/// scissor and topology and puts none of them back: the list records
-/// nothing of the title's after it, or has the title's state set again
-/// (`HostList::pass_state_left`).
-fn record_plane_pass(
-    list: &ID3D12GraphicsCommandList,
-    depth: &ID3D12Resource,
-    plane: &ID3D12Resource,
-) {
-    let (Some(host), Some(pass)) = (host(), plane_pass()) else {
-        return;
-    };
-    // SAFETY: live resources.
-    let (of, twin) = unsafe { (depth.GetDesc(), plane.GetDesc()) };
-    // An R16 typeless twin (53) holds steps, read as R16_UINT (57); an R32
-    // typeless one floats, read as R32_FLOAT (41). The depth view names
-    // the depth-stencil format of the texture's family (44: 45, 19: 20).
+/// What the pass draws a depth plane's twin of description `twin` into the
+/// texture of description `of` with: whether the twin holds 16-bit steps,
+/// and the depth view's format. An R16 typeless twin (53) holds steps, read
+/// as R16_UINT (57); an R32 typeless one floats, read as R32_FLOAT (41). The
+/// depth view names the depth-stencil format of the texture's family (44:
+/// 45, 19: 20).
+fn plane_pass_kind(of: &D3D12_RESOURCE_DESC, twin: &D3D12_RESOURCE_DESC) -> (bool, DXGI_FORMAT) {
     let steps = twin.Format.0 == 53;
     let format = DXGI_FORMAT(match of.Format.0 {
         44 => 45,
         19 => 20,
         typed => typed,
     });
-    let Some((root, pipeline)) = pass.pipeline(steps, format) else {
+    (steps, format)
+}
+
+/// The pass's depth and stencil state: the depth test "always" writing every
+/// texel; the stencil off, or with `stencil` (L-K6 (b)) "always" and
+/// "replace" on both faces with masks of 0xFF, so every texel's stencil is
+/// the shader's SV_StencilRef whatever was there.
+fn plane_depth_stencil(stencil: bool) -> D3D12_DEPTH_STENCIL_DESC {
+    let replace = D3D12_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D12_STENCIL_OP_REPLACE,
+        StencilDepthFailOp: D3D12_STENCIL_OP_REPLACE,
+        StencilPassOp: D3D12_STENCIL_OP_REPLACE,
+        StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+    };
+    D3D12_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
+        DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+        StencilEnable: stencil.into(),
+        StencilReadMask: if stencil { 0xFF } else { 0 },
+        StencilWriteMask: if stencil { 0xFF } else { 0 },
+        FrontFace: if stencil { replace } else { D3D12_DEPTH_STENCILOP_DESC::default() },
+        BackFace: if stencil { replace } else { D3D12_DEPTH_STENCILOP_DESC::default() },
+    }
+}
+
+/// L-K6 (b), `CMAC_AMD_TWIN_STENCILREF`: whether the pass can draw the
+/// stencil twin of `twin` into the stencil plane of `depth` in place of the
+/// copies through the buffer: the depth plane's twin is made (else no pass
+/// runs), `depth` is not multisampled, has mips and slices, and the pass's
+/// pipeline with the stencil output was made. Asked before the copy is left
+/// out, so a pass that could not draw the stencil never stands in for it.
+fn stencil_ref_ready(depth: &ID3D12Resource, twin: &crate::resource::Twin) -> Result<(), crate::twinfast::Copies> {
+    use crate::twinfast::Copies;
+    let plane = twin.plane_if_made().ok_or(Copies::NoPlane)?;
+    // SAFETY: live resources.
+    let (of, plane_desc) = unsafe { (depth.GetDesc(), plane.texture.GetDesc()) };
+    if of.SampleDesc.Count != 1 {
+        return Err(Copies::Samples);
+    }
+    if of.DepthOrArraySize == 0 || of.MipLevels == 0 {
+        return Err(Copies::NoPlane);
+    }
+    let (steps, format) = plane_pass_kind(&of, &plane_desc);
+    match (host(), plane_pass()) {
+        (Some(_), Some(pass)) if pass.pipeline(steps, format, true).is_some() => Ok(()),
+        _ => Err(Copies::Pipeline),
+    }
+}
+
+/// Records into `list` the pass that draws `plane`, the twin of the depth
+/// plane of `depth`, into that plane: `depth` in the depth-write state,
+/// `plane` readable by pixel shaders. The pass sets the list's descriptor
+/// heap, graphics root signature, pipeline, depth target, viewport,
+/// scissor and topology and puts none of them back: the list records
+/// nothing of the title's after it, or has the title's state set again
+/// (`HostList::pass_state_left`). With `stencil` (L-K6 (b), the stencil
+/// twin, readable by pixel shaders too) the pass also writes each texel's
+/// stencil from it: only after [`stencil_ref_ready`] said yes.
+fn record_plane_pass(
+    list: &ID3D12GraphicsCommandList,
+    depth: &ID3D12Resource,
+    plane: &ID3D12Resource,
+    stencil: Option<&ID3D12Resource>,
+) {
+    let (Some(host), Some(pass)) = (host(), plane_pass()) else {
+        return;
+    };
+    // SAFETY: live resources.
+    let (of, twin) = unsafe { (depth.GetDesc(), plane.GetDesc()) };
+    let (steps, format) = plane_pass_kind(&of, &twin);
+    let Some((root, pipeline)) = pass.pipeline(steps, format, stencil.is_some()) else {
         return;
     };
     let slices = u32::from(of.DepthOrArraySize);
@@ -6785,7 +7109,12 @@ fn record_plane_pass(
     }
     for slice in 0..slices {
         for mip in 0..mips {
-            let slot = pass.next.fetch_add(1, Ordering::Relaxed) % PLANE_VIEWS;
+            // (Two slots one after the other with a stencil twin: never the ring's last.)
+            let slot = if stencil.is_some() {
+                pass.next.fetch_add(2, Ordering::Relaxed) % (PLANE_VIEWS - 1)
+            } else {
+                pass.next.fetch_add(1, Ordering::Relaxed) % PLANE_VIEWS
+            };
             let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
                 Format: DXGI_FORMAT(if steps { 57 } else { 41 }),
                 ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
@@ -6826,6 +7155,13 @@ fn record_plane_pass(
                 host.device
                     .CreateShaderResourceView(plane, Some(&view), cpu);
                 crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
+                if let Some(stencil) = stencil {
+                    // The stencil twin (R8 typeless, 60) read as R8_UINT (62), its mip and slice.
+                    let view = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: DXGI_FORMAT(62), ..view };
+                    let next = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + pass.step as usize };
+                    host.device.CreateShaderResourceView(stencil, Some(&view), next);
+                    crate::shows::wrote(next, Some(stencil), "as a pass's view of a stencil twin");
+                }
                 list.SetGraphicsRootDescriptorTable(0, gpu);
                 list.OMSetRenderTargets(0, None, false, Some(&target));
                 list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -6950,7 +7286,7 @@ fn record_twin_copy(
     // SAFETY: an open list and live resources; the buffer was made as big
     // as these footprints, and rests in the common state between copies.
     unsafe {
-        list.ResourceBarrier(&[transition(through, common, dest)]);
+        crate::amd_speed::barrier_tally::twin_batch::put_now(list, transition(through, common, dest));
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
             list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None);
@@ -6960,7 +7296,7 @@ fn record_twin_copy(
             let index = first_to + i as u32;
             list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
         }
-        list.ResourceBarrier(&[transition(through, source, common)]);
+        crate::amd_speed::barrier_tally::twin_batch::put(list, transition(through, source, common));
     }
 }
 
@@ -12136,6 +12472,8 @@ impl Host {
                 on_compute: std::sync::atomic::AtomicBool::new(false),
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
+                twin_marks: crate::twinfast::ListMarks::default(),
+                close_globals: Default::default(),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 prelude,
@@ -12147,6 +12485,7 @@ impl Host {
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
+                side: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 carrying: Default::default(),
@@ -12172,6 +12511,10 @@ impl Host {
     fn card_clock(&self) -> Option<&'static CardClock> {
         static CLOCK: OnceLock<CardClock> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
+        // sc-barriers-21: the clock left out (`CMAC_AMD_CARD_CLOCK_OFF` on AMD only): no threads, no marks.
+        if crate::amd_speed::pieces_host::card_clock_off::off() {
+            return None;
+        }
         let clock = CLOCK.get_or_init(|| CardClock {
             host: self.fences.clone(),
             state: Mutex::new(ClockState::new()),
@@ -12258,9 +12601,10 @@ impl Host {
         out
     }
 
-    /// With `CMAC_CARD_TIMES`, behind submission `number`'s title lists on
-    /// their queue: the read-backs of the timestamps of `stamped`, the title
-    /// lists it sends, that their closes left to it
+    /// With `CMAC_CARD_TIMES` or `CMAC_CARD_PASS_TIMES` (`crate::cardzones::resolve_once`),
+    /// behind submission `number`'s title lists on their queue: the
+    /// read-backs of the timestamps of `stamped`, the title lists it sends,
+    /// that their closes left to it
     /// (`crate::cardzones::resolve_all`; 2026-12-23, idle-gap plan M2). One
     /// of the small lists, kept until the submission has finished, timed as
     /// the layer's own work. `None` where no list could be had or nothing
@@ -12585,7 +12929,11 @@ impl Host {
             None => self.closed_list(crate::allocators::COPY)?,
         };
         match crate::submitzones::host(|| crate::allocators::open(crate::allocators::COPY, &list)) {
-            Ok(lease) => Some((lease, list)),
+            Ok(lease) => {
+                // (p14-a1 counter: the copy list's start timestamp; AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+                crate::amd_speed::submission::syncs::copy_begin(&self.device, &self.copy_queue, &list);
+                Some((lease, list))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "copy queue: no list");
                 None
@@ -12693,6 +13041,7 @@ impl Host {
                             }
                             emit_run(&list, r_idx, &mut local);
                         }
+                        crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                         list.Close()?;
                         crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                         self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -12726,6 +13075,7 @@ impl Host {
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     emit_run(&list, r_idx, &mut local);
+                    crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                     list.Close()?;
                     crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                     self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -12790,6 +13140,7 @@ impl Host {
         // SAFETY: an open copy list on its own lease, kept below.
         let sent = unsafe {
             crate::submitzones::host(|| -> windows::core::Result<()> {
+                crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
                 list.Close()?;
                 crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                 self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -13112,6 +13463,8 @@ impl Host {
             return;
         }
         let _zone = cmac_tracy::zone!("mips: the handles' copies");
+        // The speed plan's list counters (p15-a1): a clock only with CMAC_AMD_W0_COUNTERS on an AMD card.
+        let w0_list = crate::amd_speed::mips::list_began();
         struct Seen {
             hosted: std::sync::Arc<Hosted>,
             texture: ID3D12Resource,
@@ -13216,7 +13569,8 @@ impl Host {
         let waves = mips_waves();
         // 2026-12-15: no grouping without the per-span retirement policy.
         // One operation per wave remains a strict opt-out.
-        let grouped = waves && crate::rev7::stream() && crate::rev5::stream();
+        // p15-a3: CMAC_AMD_DETILE_GROUP groups the card's pieces without the trial bundles.
+        let grouped = waves && ((crate::rev7::stream() && crate::rev5::stream()) || crate::detile_gpu::grouping_alone());
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
         // subresources inside them.
@@ -13423,13 +13777,15 @@ impl Host {
             crate::foldsends::mips_sent(*handle);
         }
         keep_small(number, (lease, list), Vec::new());
+        crate::amd_speed::mips::list_sent(number, w0_list, &ops, resolved.len());
         // Until this submission has finished (it is counted started).
         retire_unique_upload_buffers(buffers);
         // The GPU detiles' scratch outputs, each arena once: the hold beside each buffer
         // keeps its arena alive until this submission has finished, as the upload buffers
         // above. 2026-12-15: each streaming range has its own owner. Even if two ranges
         // share a resource, neither may be recycled before this fence.
-        if crate::rev5::stream() {
+        // p15-a3: each piece's range retired with this submission whenever the ranges order is on.
+        if crate::rev5::stream() || crate::detile_gpu::grouping_alone() {
             if !gpu_holds.is_empty() {
                 retire(gpu_holds);
             }
@@ -13492,6 +13848,9 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 crate::barriers::record_textures(&list, &to_copy);
+                if crate::amd_speed::texture_upload::split_on() {
+                    crate::cardzones::layer_mark(&list, crate::amd_speed::texture_upload::OBJECT_COPY_ROW);
+                }
                 for u in &uploads {
                     for &(subresource, footprint) in &u.copies {
                         let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -13506,6 +13865,9 @@ impl Host {
                         };
                         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                     }
+                }
+                if crate::amd_speed::texture_upload::split_on() {
+                    crate::cardzones::layer_mark(&list, crate::amd_speed::texture_upload::OBJECT_BACK_ROW);
                 }
                 crate::barriers::record_textures(&list, &back);
                 // A subresource in a layout that holds a copy's write has no barrier
@@ -15138,6 +15500,8 @@ impl Host {
         // SAFETY: our queue and its fence.
         self.with_queue(queue, |q| unsafe { q.Signal(&self.fences[queue], value) })?;
         self.signalled[queue].store(value, Ordering::Release);
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::host_signal(queue);
         crate::blackbox::shape::signalled(queue, value);
         Ok(value)
     }
@@ -15150,6 +15514,7 @@ impl Host {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
             crate::cardzones::calling(lists);
+            let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
             self.execute_timed(queue, lists);
             return;
         }
@@ -15158,6 +15523,7 @@ impl Host {
             crate::blackbox::shape::called(queue);
             // (With `CMAC_CARD_TIMES`, the list that begins a call; lane idle2-copy, 2026-12-23.)
             crate::cardzones::calling(call);
+            let _driver = crate::amd_speed::submission::syncs::driver(); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only, else None.)
             self.execute_timed(queue, call);
         });
     }
@@ -15632,6 +15998,112 @@ impl Host {
         after: [u64; 2],
         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
     ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
+        // `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, AMD cards, off unless set): a graphics
+        // submission with side lists of structure builds, or owing a wait for builds sent, goes
+        // in steps. Without the switch: as it was, one load.
+        if queue != crate::queues::GRAPHICS || !crate::rtq::on() {
+            return self.execute_late_group_one(lists, order, queue, after, submitted);
+        }
+        let owed = self.rt_owed();
+        let plan = crate::rtq::plan(
+            &order,
+            |i| lists[i].host().rtq_run(),
+            owed > 0,
+            !crate::queues::one_queue(),
+        );
+        match plan {
+            crate::rtq::Plan::Whole => self.execute_late_group_one(lists, order, queue, after, submitted),
+            crate::rtq::Plan::Inline { wait, sides } => {
+                // Side lists inline: they are structure writes, behind the builds owed.
+                if wait {
+                    let why = if sides > 0 { crate::rtq::Behind::Kept } else { crate::rtq::Behind::Phase };
+                    crate::rtq::waited(why, self.order(crate::queues::GRAPHICS, owed, crate::queues::WHY_SHARED));
+                }
+                crate::rtq::sent_inline(sides);
+                self.execute_late_group_one(lists, order, queue, after, submitted)
+            }
+            crate::rtq::Plan::Steps(steps) => self.execute_rt_steps(lists, steps, after, submitted),
+        }
+    }
+
+    /// The compute queue's fence value behind the side lists of structure builds sent so far that
+    /// the graphics queue still owes a wait for (`crate::rtq::OWED`), or 0: none sent, the wait
+    /// placed already, or the card has run them.
+    fn rt_owed(&self) -> u64 {
+        let owed = crate::rtq::OWED.load(Ordering::Acquire);
+        if owed == 0 {
+            return 0;
+        }
+        let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::GRAPHICS];
+        if waited >= owed || self.completed_fence(crate::queues::COMPUTE) >= owed {
+            return 0;
+        }
+        owed
+    }
+
+    /// A graphics submission of `lists` sent in `steps` (`crate::rtq::plan`): graphics steps as
+    /// submissions of their own, each side list as a compute queue submission behind the graphics
+    /// queue's work sent before it, and the graphics queue's waits for the builds where the plan
+    /// puts them. The submission lock is held from the first step to the last, so nothing goes
+    /// between them.
+    fn execute_rt_steps<'a>(
+        &'a self,
+        lists: Vec<crate::list::Detached>,
+        steps: Vec<crate::rtq::Step>,
+        after: [u64; 2],
+        mut submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
+    ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
+        use crate::queues::{COMPUTE, GRAPHICS};
+        use crate::rtq::Step;
+        let mut slots: Vec<Option<crate::list::Detached>> = lists.into_iter().map(Some).collect();
+        for step in steps {
+            match step {
+                Step::Graphics(places) => {
+                    let beside = self.rt_owed() > 0;
+                    let taken: Vec<crate::list::Detached> = places.iter().filter_map(|&i| slots[i].take()).collect();
+                    let n = taken.len();
+                    if beside {
+                        crate::rtq::beside(n);
+                    }
+                    submitted = self.execute_late_group_one(taken, (0..n).collect(), GRAPHICS, after, submitted);
+                }
+                Step::Side(place) => {
+                    let Some(side) = slots[place].take() else { continue };
+                    // Behind everything sent to the graphics queue so far: the work before the
+                    // builds in this submission (each signal is made under the submission lock).
+                    let behind = submitted
+                        .as_ref()
+                        .map_or_else(|| self.signalled[GRAPHICS].load(Ordering::Acquire), |s| s[GRAPHICS]);
+                    submitted = self.execute_late_group_one(vec![side], vec![0], COMPUTE, [behind, 0], submitted);
+                    let value = submitted
+                        .as_ref()
+                        .map_or_else(|| self.signalled[COMPUTE].load(Ordering::Acquire), |s| s[COMPUTE]);
+                    crate::rtq::OWED.fetch_max(value, Ordering::AcqRel);
+                    crate::rtq::sent_beside();
+                }
+                Step::Wait(why) => {
+                    let owed = crate::rtq::OWED.load(Ordering::Acquire);
+                    crate::rtq::waited(why, self.order(GRAPHICS, owed, crate::queues::WHY_SHARED));
+                }
+            }
+        }
+        // (Lists no step names: none today; taken lists that ran nothing go back.)
+        let left: Vec<crate::list::Detached> = slots.into_iter().flatten().collect();
+        if !left.is_empty() {
+            crate::list::recycle(left, &[]);
+        }
+        submitted
+    }
+
+    /// One submission of [`Host::execute_late_group`]'s, as it was before `crate::rtq`.
+    fn execute_late_group_one<'a>(
+        &'a self,
+        lists: Vec<crate::list::Detached>,
+        order: Vec<usize>,
+        queue: usize,
+        after: [u64; 2],
+        submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
+    ) -> Option<std::sync::MutexGuard<'a, [u64; 2]>> {
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return submitted;
@@ -15912,8 +16384,12 @@ impl Host {
     /// immediately when no flights are in the air, or after [`SWEEP_SETTLE_MS`]
     /// while flights stay in the air.
     fn sweep(&self, late: bool) {
+        // sc-barriers-08: the sweep's sub-steps timed (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+        let mut split = crate::amd_speed::pieces_host::sweep_split::Split::start();
         release_early(self);
+        split.mark(crate::amd_speed::pieces_host::sweep_split::Step::ReleaseEarly);
         tick();
+        split.mark(crate::amd_speed::pieces_host::sweep_split::Step::Tick);
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the
@@ -16108,6 +16584,11 @@ impl Host {
                 }
             }
         }
+        // sc-cpu-01 (`CMAC_AMD_TILES_FIRST`, AMD only): the new tile mappings go now, before any
+        // list is held, so their send splits nothing off (`foldsends::n::FLUSH_TILES`); unmaps stay.
+        if crate::amd_speed::pieces_host::tiles_first::send_first(self, folding) {
+            self.copies_behind_tiles();
+        }
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
@@ -16301,13 +16782,18 @@ impl Host {
                 firsts.push(first);
             }
             let repeat = list.repeat();
-            if repeat.again
-                && repeat.syncs
+            let syncs = repeat.again && repeat.syncs;
+            // (p11-s4 / F0149, CMAC_AMD_FOLD_BARRIER_LISTS on AMD only: the wait goes at the start of the prelude.)
+            let fold_sync = crate::amd_speed::submission::fold_lists::sync_on_prelude(syncs);
+            let folded = if fold_sync { list.prelude(&mut noted, true) } else { None };
+            if syncs
+                && folded.is_none()
                 && let Some(sync) = self.sync_list(this_submission)
             {
                 lists.push(Some(sync));
             }
-            if let Some(prelude) = list.prelude(&mut noted) {
+            let prelude = if fold_sync { folded } else { list.prelude(&mut noted, false) };
+            if let Some(prelude) = prelude {
                 lists.push(Some(prelude));
             }
             crate::cardzones::layers_before(i, queue);
@@ -16385,8 +16871,9 @@ impl Host {
             }
             crate::rec::extra_sent(sent);
         }
-        // With `CMAC_CARD_TIMES`: the read-backs of the title lists' timestamps, once for the
-        // submission and behind its lists (`crate::cardzones::resolve_all`; 2026-12-23).
+        // With `CMAC_CARD_TIMES` (by pass, `CMAC_CARD_PASS_TIMES`, too since 2026-12-25): the
+        // read-backs of the title lists' timestamps, once for the submission and behind its
+        // lists (`crate::cardzones::resolve_all`; 2026-12-23).
         if resolving
             && crate::cardzones::unresolved(stamped.iter().copied())
             && let Some(read_backs) = self.read_backs_list(this_submission, &stamped)
@@ -17108,6 +17595,14 @@ impl Host {
                     };
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
+                        // (risk-3, `CMAC_AMD_SOAK` (AMD): with no marker texts (`hw`), the stopped
+                        // list's pipelines are the nearest names of what it ran; off, as before.)
+                        if markers.is_empty()
+                            && crate::amd_speed::soak::on()
+                            && let Some(r) = run
+                        {
+                            text.push_str(&format!(", the stopped list's pipelines {:?}", r.pipeline_names()));
+                        }
                     } else if let Some(r) = run {
                         let pipelines = r.pipeline_names();
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
@@ -17142,6 +17637,10 @@ impl Host {
                     let text = String::from_utf8_lossy(text);
                     let text = text.trim_end_matches('\0');
                     tracing::warn!(id = m.ID.0, severity = m.Severity.0, "D3D12 debug layer: {text}");
+                    // (risk-7, `CMAC_AMD_VALIDATE` (AMD): counted by severity for the items' verdicts.)
+                    if crate::amd_speed::validate::on() {
+                        crate::amd_speed::validate::message(m.Severity.0, m.ID.0);
+                    }
                     if m.Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 && first_error.is_none() {
                         first_error = Some(text.to_owned());
                     }
@@ -17335,6 +17834,13 @@ impl HostList {
     /// What the close of a title recording records, whether or not another one
     /// goes on in the list ([`carrying`]).
     fn prepare_close(&self) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): what is still held is recorded at the close.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
+            self.twin_in_late(due);
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a slot whose last entry the list holds is no longer
+        // raced; off, one load.
+        crate::amd_speed::twin_frame::out_skip::at_close(self as *const Self as usize);
         crate::query::close(self);
         self.card_budget_out();
         // The fills held for the close (`crate::fillclose`), on the thread
@@ -17355,6 +17861,13 @@ impl HostList {
 
     /// The native close, behind [`HostList::prepare_close`].
     fn close_native(&self) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a carried list closed by `close_left_open` too.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_close(self as *const Self as usize) {
+            self.twin_in_late(due);
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a slot whose last entry the list holds is no longer
+        // raced; off, one load.
+        crate::amd_speed::twin_frame::out_skip::at_close(self as *const Self as usize);
         crate::cardzones::close(self);
         // (The self-tuning duel's and listing's pairs into their read-back; one load with none.)
         crate::cardzones::duel::close(self);
@@ -17373,11 +17886,19 @@ impl HostList {
         self.list.closing();
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.raw().Close() } {
+            // (np-narrow: the line and black-box 759 on any card, the list's last globals while
+            // `CMAC_AMD_TWIN_GLOBAL_NARROW` keeps them; the failure itself is as before.)
+            let said = crate::amd_speed::barrier_tally::close_fail::failed(&self.close_globals, e.code().0);
             fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
+                "a host command list did not close ({e}): a command recorded into it was invalid ({said})"
             ));
         }
         self.closed_side(LEASE_LIST);
+    }
+
+    /// np-narrow: the list's last title globals (`crate::amd_speed::barrier_tally::close_fail`).
+    pub(crate) fn close_globals(&self) -> &crate::amd_speed::barrier_tally::close_fail::Ring {
+        &self.close_globals
     }
 
     /// Opens the list for recording on one of this thread's allocators,
@@ -17405,6 +17926,12 @@ impl HostList {
         // (`CMAC_AMD_BUDGET_QUIET`: the budget is in the common state again, whether or not
         // `clear` ran; lane idle2-copy review, 2026-12-23.)
         self.deferred().budget_unordered = false;
+        // (L-K6 (a): a new recording has no copy out of a twin yet.)
+        self.twin_marks.clear();
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
+        crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
+        // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: a reopened list has recorded no global.)
+        self.close_globals.clear(crate::amd_speed::barrier_tally::close_fail::on());
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -17510,6 +18037,7 @@ impl HostList {
         self.pass_state.store(false, Ordering::Relaxed);
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
+        self.side.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         self.carries_nothing();
@@ -17551,6 +18079,29 @@ impl HostList {
         self.rt_write_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Marks the list a side list of ray-tracing structure builds (`crate::rtq`): a graphics
+    /// submission sends it to the second host queue. Until the list is cleared.
+    pub(crate) fn mark_side(&self) {
+        self.side.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the list is a side list of ray-tracing structure builds ([`HostList::mark_side`]).
+    pub(crate) fn is_side(&self) -> bool {
+        self.side.load(Ordering::Relaxed)
+    }
+
+    /// How the list goes in a graphics submission that may send side lists (`crate::rtq::plan`).
+    fn rtq_run(&self) -> crate::rtq::Run {
+        use crate::rtq::{Behind, Run};
+        if self.is_side() {
+            return Run::Side;
+        }
+        if self.rt_read.load(Ordering::Relaxed) || self.rt_write.load(Ordering::Relaxed) {
+            return Run::Behind(Behind::Structures);
+        }
+        if crate::rtq::beside_only(self.list.phases()) { Run::Beside } else { Run::Behind(Behind::Phase) }
+    }
+
     /// 2026-12-20. How many ray-tracing writes the list has noted: a consumer compares it
     /// to tell a structure write since.
     #[inline(always)]
@@ -17576,7 +18127,30 @@ impl HostList {
     /// first ([`Named::last`]).
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn uses(&self, resource: crate::object::This, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> bool {
+        // p04-a1 + p09-a4(ii) (`CMAC_AMD_TWIN_IN_SKIP`, `CMAC_AMD_SHADOW_TWIN_SKIP`, AMD): a held copy
+        // into the depth texture's twin recorded ahead of the use; off, nothing held.
+        for due in crate::amd_speed::twin_frame::twin_skip::at_use_as(self as *const Self as usize, copy.texture.as_raw() as usize, wanted) {
+            self.twin_in_late(due);
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): a use of a depth texture whose copy out was left out
+        // gets the copy first (and the slot trips) unless it is unordered access inside a window; off,
+        // one load.
+        if let Some(late) = crate::amd_speed::twin_frame::out_skip::at_use(self as *const Self as usize, copy, wanted) {
+            self.twin_out_late(late);
+        }
         copy.note_drawn();
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
+        // twin was copied out into it. One byte load with the switch off.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::used(copy.texture.as_raw() as usize, wanted);
+        }
+        // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: a use that writes the texture makes a stencil twin of
+        // it dirty; ahead of the short way out below. One load with no twin marked.)
+        if wanted & WRITE_STATES != 0 {
+            self.twin_marks.written(copy.texture.as_raw() as usize);
+            // (PO-K3, `CMAC_AMD_BAKE_PROBE`: a write of the last bake's destination, counted.)
+            crate::bakeprobe::written(copy.texture.as_raw() as usize);
+        }
         let legal = legal_for(copy.flags(), wanted);
         // Not for a copy of the layer's own (`own_use`), a use that writes for the
         // copy-back, or diagnostics builds (2026-12-10).
@@ -17829,8 +18403,7 @@ impl HostList {
             from
         };
         let barrier = transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32));
-        // SAFETY: an open list and a live texture.
-        unsafe { self.list.ResourceBarrier(&[barrier]) };
+        crate::amd_speed::barrier_tally::twin_batch::put(&self.list, barrier);
     }
 
     /// Before the close: every texture of the layer's own the list has out
@@ -17859,18 +18432,49 @@ impl HostList {
         self.record.twins().entry(std::sync::Arc::as_ptr(twin) as usize).or_insert_with(|| twin.clone());
     }
 
+    /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: depth texture `depth` (its host texture) is bound as a
+    /// depth target on the list.
+    #[inline]
+    pub(crate) fn twin_bound(&self, depth: usize) {
+        self.twin_marks.bound(depth);
+    }
+
+    /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: a barrier entry of the title's on the list leaves depth
+    /// texture `depth` (its host texture) where it can be written, or discards it.
+    #[inline]
+    pub(crate) fn twin_layout(&self, depth: usize) {
+        self.twin_marks.layout(depth);
+    }
+
+    /// L-K6 (a): a member of the alias pool (its host texture, `None` for a legacy aliasing
+    /// barrier) is taken into use on the list.
+    #[inline]
+    pub(crate) fn twin_aliased(&self, member: Option<usize>) {
+        self.twin_marks.aliased(member);
+    }
+
+    /// Whether a twin of this list has a clean mark (L-K6 (a)).
+    #[inline]
+    pub(crate) fn twin_marked(&self) -> bool {
+        self.twin_marks.any()
+    }
+
     /// Records the copy of the subresources `sub` of depth texture `depth`
     /// into its colour twin (`colour`) or of the twin's into the depth
     /// texture, the depth texture in the common layout
     /// (`crate::barriers`); the twin from its resting state and back.
     /// False, counted and said once, for a range of a depth texture with a
-    /// stencil plane: its planes' twins are copied whole.
+    /// stencil plane: its planes' twins are copied whole. With `drawn` (a
+    /// copy out, L-K6 (b)) the stencil twin's bytes are left to the pass that
+    /// draws the depth plane's twin ([`HostList::twin_out`]), and nothing is
+    /// copied here.
     fn twin_copy(
         &self,
         depth: &std::sync::Arc<crate::resource::HostTexture>,
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
         colour: bool,
+        drawn: bool,
     ) -> bool {
         const UNORDERED_ACCESS: u32 = 0x8;
         const COPY_DEST: u32 = 0x400;
@@ -17895,14 +18499,62 @@ impl HostList {
         }
         // 2026-12-22, `CMAC_TWIN_ASKED_GATE`: a colour twin no shader can reach is not copied.
         if crate::twingate::idle(twin) {
+            if crate::cutdiag::on() {
+                crate::cutdiag::twins::copied(self, depth, twin, colour, true, false);
+            }
             return true;
         }
-        // (By texture, way and the program bound last, 2026-12-25; behind the gate, so what is
-        // not copied has no mark.)
-        crate::cardzones::twin(self, &depth.texture, twin.through.is_some(), sub, colour);
-        self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
-        record_twin_copy(&self.list, depth, twin, sub, colour);
-        self.own_use(&twin.colour, UNORDERED_ACCESS);
+        let twin_key = std::sync::Arc::as_ptr(twin) as usize;
+        // 2026-12-25, L-K6 (a), `CMAC_AMD_TWIN_CLEAN` (AMD): the copy into a stencil twin whose
+        // copy out this list made, with nothing since that could write either side
+        // (`crate::twinfast`), moves the bytes the twin holds: left out.
+        if colour && twin.through.is_some() && crate::twinfast::clean_on() {
+            let taken = self.twin_marks.take_in(twin_key, sub == crate::barriers::WHOLE);
+            crate::twinfast::note_in(taken);
+            if taken.is_ok() {
+                if crate::cutdiag::on() {
+                    crate::cutdiag::twins::copied(self, depth, twin, colour, false, false);
+                }
+                return true;
+            }
+        }
+        // (By texture, way and the program bound last, 2026-12-25 (2.2.5's `CMAC_CARD_TIMES` mark); behind
+        // the gates, so what is not copied here has no mark; ahead of the batch below, not inside it.)
+        if !drawn {
+            crate::cardzones::twin(self, &depth.texture, twin.through.is_some(), sub, colour);
+        }
+        // sc-gpu-20, `CMAC_AMD_TWIN_BARRIER_BATCH` (AMD): a stencil twin's adjacent transitions in one call each
+        // side of the copies; not with `CMAC_CUT_DIAG`, whose read-back copies the through buffer in between.
+        let _batch = crate::amd_speed::barrier_tally::twin_batch::open(
+            &self.list,
+            twin.through.is_some() && !drawn && !crate::cutdiag::on(),
+        );
+        if !drawn {
+            self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
+            record_twin_copy(&self.list, depth, twin, sub, colour);
+        }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for L-K6 and PO-M1: the copy, and a
+        // stencil twin's bytes read back; none where the pass draws them, which fills no buffer.)
+        if crate::cutdiag::on() {
+            crate::cutdiag::twins::copied(self, depth, twin, colour, false, !drawn);
+        }
+        // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: the copy out, after which the
+        // depth texture's uses are counted.)
+        if !colour && crate::twinreaders::on() {
+            crate::twinreaders::out(depth, twin);
+        }
+        if !drawn {
+            self.own_use(&twin.colour, UNORDERED_ACCESS);
+        }
+        // L-K6 (a): a whole copy out of a stencil twin leaves the plane with the twin's bytes.
+        if !colour && twin.through.is_some() && sub == crate::barriers::WHOLE && crate::twinfast::clean_on() {
+            self.twin_marks.out(
+                twin_key,
+                depth.texture.as_raw() as usize,
+                twin.colour.texture.as_raw() as usize,
+                depth.pooled(),
+            );
+        }
         true
     }
 
@@ -17915,10 +18567,44 @@ impl HostList {
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
-        if self.twin_copy(depth, twin, sub, true) {
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): the twin of a depth texture owed its bytes holds what
+        // the copy in would give it: left out, ahead of p04-a1 (which then holds nothing). A slot that
+        // trips here gets its owed copy out first, so the copy in moves the twin's own bytes back;
+        // off, `(false, None)`.
+        match crate::amd_speed::twin_frame::out_skip::at_in(self as *const Self as usize, depth, twin, sub) {
+            (true, _) => return,
+            (false, Some(late)) => self.twin_out_late(late),
+            (false, None) => {}
+        }
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): the copy in held until a use; off, false.
+        if crate::amd_speed::twin_frame::twin_skip::defer(self as *const Self as usize, depth, twin, sub) {
+            return;
+        }
+        if self.twin_copy(depth, twin, sub, true, false) {
             #[cfg(feature = "diagnostics")]
             crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
         }
+    }
+
+    /// p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`): a held copy in, recorded now (`crate::amd_speed::twin_frame::twin_skip`).
+    pub(crate) fn twin_in_late(&self, due: crate::amd_speed::twin_frame::twin_skip::Due) {
+        if self.twin_copy(&due.depth, &due.twin, due.sub, true, false) {
+            #[cfg(feature = "diagnostics")]
+            crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
+        }
+    }
+
+    /// p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`): a copy out left out, recorded now, ahead of a reader
+    /// (`crate::amd_speed::twin_frame::out_skip`): the depth texture taken from the layout it is in
+    /// (`late.before`) to the copy's and back around today's copy out.
+    pub(crate) fn twin_out_late(&self, late: crate::amd_speed::twin_frame::out_skip::Late) {
+        let [to, back] = crate::barriers::depth_copy_pair(&late.depth, late.before);
+        crate::barriers::record_textures(&self.list, &[to]);
+        if self.twin_copy(&late.depth, &late.twin, crate::barriers::WHOLE, false, false) {
+            #[cfg(feature = "diagnostics")]
+            crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
+        }
+        crate::barriers::record_textures(&self.list, &[back]);
     }
 
     /// Ahead of a barrier of the title's that takes the subresources `sub`
@@ -17929,15 +18615,47 @@ impl HostList {
     /// DEPTH_STENCIL_WRITE for it and back; the pass leaves the list with
     /// its own state, which the next draw or dispatch replaces with the
     /// title's before it sets anything ([`HostList::pass_state_left`]).
+    /// With `CMAC_AMD_TWIN_STENCILREF` (L-K6 (b), AMD) the pass also draws
+    /// the stencil twin into the stencil plane where it can
+    /// ([`stencil_ref_ready`]), in place of the copies through the buffer.
     pub(crate) fn twin_out(
         &self,
         depth: &std::sync::Arc<crate::resource::HostTexture>,
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
+        // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a window with no use of the depth texture leaves the
+        // pair out; else a held copy in is recorded first. Off: nothing held, `(false, None)`.
+        match crate::amd_speed::twin_frame::twin_skip::at_out(self as *const Self as usize, twin, sub) {
+            (true, _) => {
+                // (p04-s3, `CMAC_AMD_TWIN_OUT_SKIP` (AMD): its slot sees this copy out handled; off,
+                // one load.)
+                if let Some(late) = crate::amd_speed::twin_frame::out_skip::out_elsewhere(self as *const Self as usize, depth) {
+                    self.twin_out_late(late);
+                }
+                return;
+            }
+            (false, Some(due)) => self.twin_in_late(due),
+            (false, None) => {}
+        }
+        // p04-s3 (`CMAC_AMD_TWIN_OUT_SKIP`, AMD): an armed one-plane twin's copy out left out where
+        // nothing reads the depth texture (a reader gets it late, `twin_out_late`); off, false at its
+        // first loads.
+        if crate::amd_speed::twin_frame::out_skip::at_out(self as *const Self as usize, depth, twin, sub) {
+            return;
+        }
         const UNORDERED_ACCESS: u32 = 0x8;
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
-        if !self.twin_copy(depth, twin, sub, false) {
+        let drawn = twin.through.is_some()
+            && sub == crate::barriers::WHOLE
+            && !crate::twingate::idle(twin)
+            && crate::twinfast::stencil_ref_on()
+            && {
+                let ready = stencil_ref_ready(&depth.texture, twin);
+                crate::twinfast::note_out(ready);
+                ready.is_ok()
+            };
+        if !self.twin_copy(depth, twin, sub, false, drawn) {
             return;
         }
         #[cfg(feature = "diagnostics")]
@@ -17946,12 +18664,28 @@ impl HostList {
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);
-            self.own_use(plane, PIXEL_SHADER_RESOURCE);
-            record_plane_pass(&self.list, &depth.texture, &plane.texture);
-            self.own_use(plane, UNORDERED_ACCESS);
+            // (sc-gpu-20, `CMAC_AMD_TWIN_BARRIER_BATCH` (AMD): each pair of own_use transitions in
+            // one call; the enhanced depth barriers stay apart.)
+            {
+                let _batch = crate::amd_speed::barrier_tally::twin_batch::open(&self.list, drawn);
+                self.own_use(plane, PIXEL_SHADER_RESOURCE);
+                if drawn {
+                    self.own_use(&twin.colour, PIXEL_SHADER_RESOURCE);
+                }
+            }
+            record_plane_pass(&self.list, &depth.texture, &plane.texture, drawn.then_some(&twin.colour.texture));
+            {
+                let _batch = crate::amd_speed::barrier_tally::twin_batch::open(&self.list, drawn);
+                self.own_use(plane, UNORDERED_ACCESS);
+                if drawn {
+                    self.own_use(&twin.colour, UNORDERED_ACCESS);
+                }
+            }
             crate::barriers::record_textures(&self.list, &[back]);
         });
         self.pass_state.store(true, Ordering::Relaxed);
+        // (p08-s2's count: the pass set targets of ours on the title's list; nothing while CMAC_AMD_W0_COUNTERS is off.)
+        crate::amd_speed::draw_indirect::own_targets_set();
     }
 
     /// Before a draw or dispatch sets anything on the list: whether the
@@ -17965,7 +18699,7 @@ impl HostList {
     /// At submission: the list that runs just before this one with the
     /// fills done on the card ([`fill_late`]), if it has any. What it
     /// reads goes into `noted`.
-    fn prelude(&self, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
+    fn prelude(&self, noted: &mut PreludeNotes, sync_first: bool) -> Option<ID3D12CommandList> {
         let _zone = cmac_tracy::zone!("list prelude");
         let fills = std::mem::take(&mut *self.card_fills.lock().unwrap_or_else(|e| e.into_inner()));
         noted.read.extend(fills.iter().map(|(_, _, shadow, _, _)| std::sync::Arc::as_ptr(shadow) as usize));
@@ -17981,6 +18715,10 @@ impl HostList {
         let recorded = unsafe {
             self.open_side(LEASE_PRELUDE, list).and_then(|()| {
                 crate::cardzones::layer(list, false, "layer: preludes");
+                // (p11-s4 / F0149: the title's wait for earlier work, ahead of the prelude's own barriers.)
+                if sync_first {
+                    crate::amd_speed::submission::fold_lists::record_sync(list);
+                }
                 // Behind what the flights' shaders wrote to the copies,
                 // into the scratch (a GPU upload heap's buffer, in the
                 // common state, taken to the copy state by the copy),
@@ -18098,16 +18836,19 @@ impl HostList {
         } else {
             std::borrow::Cow::Borrowed(name)
         };
-        crate::pix::with_utf16_nul(&text, |wide| {
-            // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
-            unsafe {
-                self.list.SetMarker(
-                    crate::pix::METADATA_UNICODE,
-                    Some(wide.as_ptr().cast()),
-                    (wide.len() * 2) as u32,
-                );
-            }
-        });
+        // (sc-everything-16, `CMAC_AMD_RGP_MARKS` (AMD): the marker as ANSI for RGP; off, as before.)
+        if !crate::amd_speed::shader_replace::rgp_marks::title_to_host(&self.list, false, &text) {
+            crate::pix::with_utf16_nul(&text, |wide| {
+                // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
+                unsafe {
+                    self.list.SetMarker(
+                        crate::pix::METADATA_UNICODE,
+                        Some(wide.as_ptr().cast()),
+                        (wide.len() * 2) as u32,
+                    );
+                }
+            });
+        }
         if let Some(mut notes) = notes {
             notes.push((text.into_owned(), None));
         }
@@ -18115,16 +18856,19 @@ impl HostList {
 
     /// Records a title PIX `BeginEvent` with UTF-16LE NUL-terminated `name`.
     pub(crate) fn pix_begin_event(&self, name: &str) {
-        crate::pix::with_utf16_nul(name, |wide| {
-            // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
-            unsafe {
-                self.list.BeginEvent(
-                    crate::pix::METADATA_UNICODE,
-                    Some(wide.as_ptr().cast()),
-                    (wide.len() * 2) as u32,
-                );
-            }
-        });
+        // (sc-everything-16, `CMAC_AMD_RGP_MARKS` (AMD): the event as ANSI for RGP; off, as before.)
+        if !crate::amd_speed::shader_replace::rgp_marks::title_to_host(&self.list, true, name) {
+            crate::pix::with_utf16_nul(name, |wide| {
+                // SAFETY: an open host list; the runtime copies the UTF-16LE buffer on record.
+                unsafe {
+                    self.list.BeginEvent(
+                        crate::pix::METADATA_UNICODE,
+                        Some(wide.as_ptr().cast()),
+                        (wide.len() * 2) as u32,
+                    );
+                }
+            });
+        }
         self.pix_depth.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -18770,6 +19514,9 @@ impl HostList {
                     asked[1].fetch_max(u64::from(words.add(8).read_volatile()), Ordering::Relaxed);
                     asked[2].fetch_max(u64::from(words.add(9).read_volatile()), Ordering::Relaxed);
                 }
+                // p12-s1 / p12-g2: the gathers' and empty dispatches' counts (words 10-25), taken and
+                // zeroed; nothing unless CMAC_AMD_W0_COUNTERS on an AMD card.
+                crate::amd_speed::draw_indirect::take_tag_words(words);
                 for k in 0..10 {
                     words.add(k).write_volatile(0);
                 }
@@ -18820,6 +19567,10 @@ impl HostList {
         unsafe {
             self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             self.list.list7().WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
+            // p12-s1 / p12-g2: the counts' words too; `None` off, so no command.
+            if let Some(more) = crate::amd_speed::draw_indirect::tag_zeros(at) {
+                self.list.list7().WriteBufferImmediate(more.len() as u32, more.as_ptr(), None);
+            }
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -18847,7 +19598,8 @@ impl HostList {
         // recording's zeroing takes it; a recording that goes on in the same native list
         // (`CMAC_CARRIERS`) takes it from unordered access (`Deferred::budget_unordered`; the
         // first recording of a carried list cannot know at its close that one will follow).
-        if copylane::budget_quiet() {
+        // (p12-g2: with CMAC_AMD_W0_COUNTERS on an AMD card the copy back carries the counts, so it stays.)
+        if copylane::budget_quiet() && !crate::amd_speed::w0::on() {
             self.deferred().budget_unordered = true;
             return;
         }
@@ -18860,7 +19612,8 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
             // The budget spent too, for the frame line (`BUDGET_SPENT`).
-            self.list.CopyBufferRegion(mapped, 0, card, 0, 40);
+            // (p12-s1 / p12-g2: the counts' words too with them on; 40 bytes off, as before.)
+            self.list.CopyBufferRegion(mapped, 0, card, 0, crate::amd_speed::draw_indirect::budget_copy_bytes(40));
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -21536,7 +22289,18 @@ impl Meter {
         // The self-tuning (`CMAC_TUNE`, 2026-12-23): the duel's frame, the checks in flight read back. Two loads with
         // nothing running (every run with the tuning off).
         crate::tune::siblings::frame(interval);
+        // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's checks read back, its window line.
+        // One load without it, on every card.)
+        crate::amd_speed::shader_replace::p05s3_twin::frame();
         crate::rtstate::frame();
+        crate::cutdiag::frame();
+        crate::twinreaders::frame();
+        // (sc-gpu-15 and the twin-frame lane's windows: nothing unless an AMD speed switch is on.)
+        crate::amd_speed::twin_frame::rt_post_frame();
+        crate::bakeprobe::frame();
+        crate::queryreport::frame();
+        crate::twinfast::frame();
+        crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -21619,6 +22383,8 @@ impl Meter {
             );
         }
         late_line(frames);
+        // sc-barriers-12: the value watcher's met wakes (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+        crate::amd_speed::pieces_host::value_watch::second(frames);
         #[cfg(feature = "diagnostics")]
         crate::queues::line(frames);
         #[cfg(feature = "diagnostics")]
@@ -21708,6 +22474,7 @@ impl Meter {
             crate::pager::line(frames);
             crate::mips::line(frames);
             crate::rec::line(frames);
+            crate::rtq::line(frames);
             crate::barriers::held::line(frames);
             // (Lane idle-barriers: the layer's own barriers, every build, a window of 5 s.)
             crate::barriers::tally::line(frames);
@@ -21798,6 +22565,8 @@ impl Meter {
             crate::made::log(line_frames);
             crate::allocators::log(line_frames);
             carrying::line(line_frames);
+            // sc-streaming-08 step 1: "heap pass settle: waits N, >2 ms M, longest X ms" (AMD counters only).
+            crate::amd_speed::texture_upload::heap_pass_settle_line(line_frames);
             {
                 let why = [0, 1, 2, 3, 4].map(|i| {
                     crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / line_frames
@@ -21892,7 +22661,17 @@ impl Meter {
             crate::list::record_priority_line();
             crate::cardzones::report();
             crate::rtstate::report();
+            crate::cutdiag::report();
+            // (2026-12-27, c11: the draws and dispatches dropped for the compiler guard's left-out pipelines.)
+            crate::pipeline::guard_report();
+            crate::bakeprobe::report();
+            crate::queryreport::report();
+            crate::twinfast::report();
+            crate::twinreaders::report();
+            crate::amd_speed::twin_frame::rt_post_window();
+            crate::barriercut::report();
             crate::foldsends::report();
+            crate::amd_speed::pieces_host::tiles_first::say();
             // (`CMAC_ASYNC_COMPUTE=report`'s counts, `crate::computecheck`;
             // 2026-12-10.)
             crate::computecheck::report();
@@ -25309,8 +26088,14 @@ impl Host {
             // For Streamline's DLSS-G, the same picture once more without what goes over
             // it from here on: the interface planes and our own panel, card and notices.
             let apart = if streamline { crate::slfg::interface::target([width, height], format) } else { None };
+            let cut_apart = apart.is_some();
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                // (p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the present's copy named as the source's reader.)
+                crate::amd_speed::twin_frame::layer_read(
+                    windows::core::Interface::as_raw(warped.as_ref().unwrap_or(texture)) as usize,
+                    crate::amd_speed::twin_frame::LayerReader::PresentCopy,
+                );
                 list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
                 if let Some(apart) = &apart {
                     let (from, rests) = match &apart_from {
@@ -25370,6 +26155,16 @@ impl Host {
                 crate::capture::read_back(&self.device, list, &back)
             });
             let overlay_shown = crate::overlay::shown();
+            // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-M8: the path this present took.)
+            if crate::cutdiag::on() {
+                crate::cutdiag::present::presented(crate::cutdiag::present::Path {
+                    whole,
+                    planes: over.len().min(255) as u8,
+                    panel: overlay_shown,
+                    apart: cut_apart,
+                    warped: warped.is_some(),
+                });
+            }
             // (Before the world a black screen gets a picture of ours, `crate::overlay::loading`,
             // 2026-12-26. Once the world was seen this is one flag.)
             let before_world = !crate::overlay::loading::over();
@@ -28881,6 +29676,8 @@ pub(crate) mod pix_test_support {
             on_compute: std::sync::atomic::AtomicBool::new(false),
             dirty: std::sync::atomic::AtomicBool::new(false),
             pass_state: std::sync::atomic::AtomicBool::new(false),
+            twin_marks: crate::twinfast::ListMarks::default(),
+            close_globals: Default::default(),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
             prelude: OnceLock::new(),
@@ -28892,6 +29689,7 @@ pub(crate) mod pix_test_support {
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
             rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
+            side: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),
             carrying: Default::default(),

@@ -580,6 +580,299 @@ pub(super) mod gpu {
         }
     }
 
+    // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`, `lower::promote::amd_guarded`). A
+    // program the AMD switch takes: a view read only at a fixed offset is promoted exactly as
+    // `CMAC_PROMOTE_BINDINGS` promotes it (the same code, byte for byte, so the card test below
+    // covers its reads), under the root cap; a view read at a computed offset is left out and
+    // the translation is the one without the switch, byte for byte; and with the switch off
+    // nothing changes.
+    #[test]
+    fn the_amd_switch_promotes_only_views_read_at_fixed_offsets_and_as_promotion_does() {
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote};
+        use super::super::{PROMOTED_CBV_BASE, with_promotion};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {});
+            let unasked = build();
+            assert!(unasked.promoted.is_empty());
+            assert_eq!(with_amd_promote(false, build), unasked, "computed {computed}: off changes nothing");
+            let amd = with_amd_promote(true, build);
+            if computed {
+                assert_eq!(amd, unasked, "a view read at a computed offset is left as it was");
+                continue;
+            }
+            assert_eq!(amd.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+            let promoted = with_promotion(true, build);
+            assert_eq!(amd.dxil, promoted.dxil, "the same code as the promotion's own");
+            assert_eq!(amd.promoted, promoted.promoted);
+            let read = amd.constant_reads.iter().find(|r| (r.0, r.1) == (1, 8)).expect("the read is noted");
+            assert_eq!((read.2, read.3), (16, 0));
+            // Within the cap, counted as the host declares it.
+            let user = amd.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+            let lists = u32::from(amd.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+            let dwords = super::super::root_dwords_of(user, &amd.root_cbvs, &amd.root_srvs, &[]) + lists;
+            assert!(dwords <= AMD_ROOT_CAP, "{dwords} root DWORDs");
+        }
+    }
+
+    // 2026-12-27 (the next plan's dk-2, `amd_speed::root_views`, `lower::promote::dk2_guarded`). A
+    // program it takes on an AMD host: a constant view read only at a fixed offset is promoted as X6
+    // promotes it (the same code, byte for byte); a raw buffer read only at fixed offsets becomes a
+    // raw root view where the cap leaves room, else it is spilled; a view read at a computed offset
+    // is left as it was; the root signature stays at or under the cap; and with the switch off, or
+    // on another maker's host, the translation is the one without it, byte for byte.
+    #[test]
+    fn the_root_views_planner_promotes_under_the_cap_and_changes_nothing_off() {
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote};
+        use super::super::{PROMOTED_CBV_BASE, PROMOTED_SRV_BASE};
+        const P: u64 = 0xd2d2_0000_0000_0a01;
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        for kind in [ResourceType::Cbv, ResourceType::Srv] {
+            for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+                let mut body = descriptor.to_vec();
+                body.extend([0xf424_0406, offset]);
+                body.push(vop1(0x001, 0, sgpr(17)));
+                let build = |setting: Setting, amd: bool| {
+                    let _hash = super::super::by_hash::enter_hash(P);
+                    test_host(amd, || rv::test_setting(setting, || build_cs_with_table_entry(&body, false, Some((8, kind)), |_| {})))
+                };
+                let at = format!("{kind:?} computed {computed}");
+                let unasked = build(Setting::Off, true);
+                assert!(unasked.promoted.is_empty(), "{at}");
+                assert_eq!(build(Setting::Programs(vec![P + 1]), true), unasked, "{at}: another program's list changes nothing");
+                assert_eq!(build(Setting::Auto, false), unasked, "{at}: another maker's host changes nothing");
+                let on = build(Setting::Programs(vec![P]), true);
+                let user = on.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+                let lists = u32::from(on.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+                let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &on.root_uavs)
+                    + lists
+                    + on.root_uavs.len() as u32
+                    + super::super::lower::promote::table_view_dwords(&on.promoted);
+                assert!(dwords <= AMD_ROOT_CAP, "{at}: {dwords} root DWORDs");
+                let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+                if computed {
+                    assert_eq!(on, unasked, "{at}: a view read at a computed offset is left as it was");
+                    assert!(note.planned.is_empty(), "{at}");
+                    continue;
+                }
+                match kind {
+                    ResourceType::Cbv => {
+                        assert_eq!(on.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)], "{at}");
+                        let x6 = with_amd_promote(true, || build(Setting::Off, true));
+                        assert_eq!(on.dxil, x6.dxil, "{at}: the same code as X6's");
+                        assert_eq!(note.planned.len(), 1);
+                        assert_eq!(note.planned[0].0, rv::Kind::Cbv);
+                    }
+                    _ => {
+                        // (Room for it: the raw view must be promoted, at the first register.)
+                        assert!(note.fixed + 2 <= AMD_ROOT_CAP, "{at}: {note:?}");
+                        assert_eq!(on.promoted.srvs.len(), 1, "{at}: {note:?}");
+                        assert_eq!((on.promoted.srvs[0].0, on.promoted.srvs[0].1, on.promoted.srvs[0].2), (PROMOTED_SRV_BASE, 1, 1), "{at}");
+                        assert_ne!(on.dxil, unasked.dxil, "{at}");
+                        assert_eq!(note.planned.len(), 1, "{at}");
+                        assert_eq!(note.planned[0].0, rv::Kind::Raw);
+                        assert_eq!(note.spilled, 0, "{at}");
+                    }
+                }
+                assert!(note.dwords <= AMD_ROOT_CAP, "{at}: {note:?}");
+            }
+        }
+    }
+
+    // 2026-12-27 (the review of dk-2). A texture loaded at a fixed place of a table and sampled, in a
+    // program dk-2 takes on an AMD host: the planner binds it as a root table of one view (`t0` of the
+    // promoted tables' space, its table's root parameter 1, entry 1, a 2D texture), the only view
+    // planned, at or under the cap; with the switch off, naming another program, or on another
+    // maker's host, the translation is the one without it, byte for byte.
+    #[test]
+    fn the_root_views_planner_binds_a_table_texture_as_a_table_of_one_view() {
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, table_view_dwords};
+        const P: u64 = 0xd2d2_0000_0000_0a02;
+
+        // s_load_dwordx8 s[12:19] from table slot 1, entry 1; an immediate clamp sampler with point
+        // filters in s[20:23]; image_sample_lz v0 at (v1, v2) (as the table texture test above).
+        let mut body = vec![0x3D << 26 | 0x03 << 18 | 12 << 6 | 4 >> 1, 125 << 25 | 32];
+        for (reg, word) in [(20, 0x92), (21, 2 << 20), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body.extend([0x3C << 26 | 0x27 << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+        let build = |setting: Setting, amd: bool| {
+            let _hash = super::super::by_hash::enter_hash(P);
+            test_host(amd, || {
+                rv::test_setting(setting, || {
+                    build_cs_full(&body, false, [1, 1, 1], false, false, Some((8, ResourceType::Srv)), (|_| {}, |_| {}))
+                })
+            })
+        };
+        let unasked = build(Setting::Off, true);
+        assert!(unasked.promoted.is_empty());
+        assert!(unasked.slot_views.contains(&(1, 1)), "{:?}", unasked.slot_views);
+        assert_eq!(build(Setting::Programs(vec![P + 1]), true), unasked, "another program's list changes nothing");
+        assert_eq!(build(Setting::Auto, false), unasked, "another maker's host changes nothing");
+        let on = build(Setting::Programs(vec![P]), true);
+        assert_eq!(on.promoted.table_srvs, [(0, 1, 1, 2)]);
+        assert!(on.promoted.cbvs.is_empty() && on.promoted.srvs.is_empty() && on.promoted.table_uavs.is_empty());
+        assert_ne!(on.dxil, unasked.dxil);
+        assert!(!on.slot_views.contains(&(1, 1)), "{:?}", on.slot_views);
+        let user = on.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+        let lists = u32::from(on.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+        let dwords = super::super::root_dwords_of(user, &on.root_cbvs, &on.root_srvs, &on.root_uavs)
+            + lists
+            + on.root_uavs.len() as u32
+            + table_view_dwords(&on.promoted);
+        assert!(dwords <= AMD_ROOT_CAP, "{dwords} root DWORDs");
+        let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+        assert_eq!(note.planned.len(), 1, "{note:?}");
+        assert_eq!((note.planned[0].0, note.planned[0].2, note.planned[0].3), (rv::Kind::Table, 1, 1));
+        assert_eq!(note.dwords, dwords, "{note:?}");
+        assert_eq!(note.left, "");
+    }
+
+    // 2026-12-27 (the review of dk-2). A second lowering that comes out past the cap (forced:
+    // `with_dk2_over`, a DWORD past it at every try) has its room cut and is planned again, until no
+    // view fits (this program has room for one try before that): it is left as it was; in a program X6
+    // takes too, X6's guarded lowering then runs as without dk-2: X6's promotion, byte for byte, and
+    // X6's own note.
+    #[test]
+    fn a_program_past_the_root_cap_falls_back_and_keeps_x6s_form() {
+        use super::super::PROMOTED_CBV_BASE;
+        use super::super::amd_speed::root_views::{self as rv, Setting};
+        use super::super::amd_speed::test_host;
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote, with_dk2_over, x6_note_for_tests};
+        const P: u64 = 0xd2d2_0000_0000_0a03;
+
+        let mut body = s_load_dwordx4(12, 4).to_vec();
+        body[1] |= 32; // table slot 1, entry 1
+        body.extend([0xf424_0406, (125 << 25) | 8]);
+        body.push(vop1(0x001, 0, sgpr(17)));
+        let build = |setting: Setting, x6: bool, over: u32| {
+            let _hash = super::super::by_hash::enter_hash(P);
+            test_host(true, || {
+                with_amd_promote(x6, || {
+                    with_dk2_over(over, || {
+                        rv::test_setting(setting, || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {}))
+                    })
+                })
+            })
+        };
+        let unasked = build(Setting::Off, false, 0);
+        assert!(unasked.promoted.is_empty());
+        // dk-2 alone, past the cap at every try: as it was.
+        let past = build(Setting::Programs(vec![P]), false, 1);
+        assert_eq!(past, unasked, "past the cap: the form without the switch");
+        let note = rv::notes().into_iter().find(|n| n.program == P).expect("the program is told");
+        assert!(note.fixed + 2 <= AMD_ROOT_CAP, "the first try had room: {note:?}");
+        assert_eq!(note.left, "no view fits under the root cap", "the room was cut after the try past the cap");
+        assert!(note.planned.is_empty(), "{note:?}");
+        // Not past it: promoted.
+        assert_eq!(build(Setting::Programs(vec![P]), false, 0).promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+        // X6 takes it too: dk-2's fallback is X6's form, with X6's note.
+        let x6 = build(Setting::Off, true, 0);
+        assert_eq!(x6.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+        let both = build(Setting::Programs(vec![P]), true, 1);
+        assert_eq!(both, x6, "dk-2 left it: X6's promotion stands");
+        let (views, left) = x6_note_for_tests(P).expect("X6 told of the program");
+        assert_eq!(views, [(1, 1)]);
+        assert_eq!(left, "");
+    }
+
+    /// dk-2's lines in `promote.rs` leave X6's code digest as it was before them (pinned at
+    /// 53bb8232, the branch's base), so X6's programs keep their keys. Moved once on purpose
+    /// (2026-12-27, after bf8cd20d): 9938 joined `AMD_PROMOTE_DEFAULT`, so X6's programs move
+    /// their keys once in this release (was 4a5bafdcb47f0b86003b4f9af6551c83bf50c04e3f28258145e70a0edb725fbe).
+    #[test]
+    fn the_root_views_lines_leave_x6s_code_digest_as_it_was() {
+        let hex: String = super::super::lower::promote::x6_code_for_tests().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, X6_CODE_AT_BASE);
+    }
+
+    const X6_CODE_AT_BASE: &str = "7472226936a27fe95548f8e97003762f2d2b7edd8f0c534e60375d3fac609f91";
+
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // 2026-12-25 (cut plan P11-K6, `CMAC_AMD_SCALAR_READS`, `emit/new_work/scalar_reads.rs`). A
+    // scalar buffer load at a register offset (`s0`, a root constant: the same in every lane)
+    // in a program the switch names reads its address through the first lane, on a wave32 host
+    // whose wave is the console's; at a fixed offset, with the switch off or naming another
+    // program, the translation is the one without the switch, byte for byte.
+    #[test]
+    fn the_amd_scalar_reads_take_only_computed_addresses_alike_in_every_lane() {
+        use super::super::scalar_reads::{self as sr, Switch};
+        const P: u64 = 0x5ca1_ab1e_0000_0c6d;
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        // s_buffer_load_dwordx2 s[16:17], s[12:15], immediate 8 or register s0; `v0` is s17.
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = |switch: Switch| {
+                let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+                let _hash = super::super::by_hash::enter_hash(P);
+                let out = sr::with_switch(switch, || {
+                    build_cs_with_table_entry(&body, false, Some((8, ResourceType::Srv)), |_| {})
+                });
+                lower::TEST_HOST_WAVE32.set(was);
+                out
+            };
+            let off = build(Switch::Off);
+            let other = build(Switch::Programs(vec![P + 1]));
+            assert_eq!(off, other, "computed {computed}: another program's list changes nothing");
+            let on = build(Switch::Programs(vec![P]));
+            let counts = sr::programs().into_iter().find(|p| p.0 == P).map(|p| p.1).expect("the program is told");
+            assert!(counts.proved, "one host wave is one console wave here");
+            if computed {
+                assert_eq!((counts.sites, counts.first_lane, counts.left), (1, 1, 0));
+                assert_ne!(on.dxil, off.dxil, "the address is read through the first lane");
+            } else {
+                assert_eq!((counts.sites, counts.first_lane, counts.left), (0, 0, 0));
+                assert_eq!(on, off, "a fixed offset is uniform already: nothing changes");
+            }
+        }
+    }
+
+    /// Why the first-lane address is exact: for an address `a` the same in every running lane of
+    /// a 32- or 64-lane wave, the first running lane's value is `a`, whatever the lanes that do
+    /// not run hold (each non-empty active set, the empty set aside: code runs only with a lane).
+    #[test]
+    fn a_first_lane_read_of_a_value_alike_in_every_running_lane_is_the_value() {
+        let first = |active: u64, lanes: &[u32; 64]| lanes[active.trailing_zeros() as usize];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        for width in [32u32, 64] {
+            let full = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+            for _ in 0..4096 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let active = x & full;
+                if active == 0 {
+                    continue;
+                }
+                let a = (x >> 32) as u32;
+                let mut lanes = [0u32; 64];
+                for (l, v) in lanes.iter_mut().enumerate() {
+                    *v = if active >> l & 1 == 1 { a } else { (x as u32).wrapping_mul(l as u32 + 1) };
+                }
+                assert_eq!(first(active, &lanes), a, "{active:#x}");
+            }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
+
     // 2026-12-17. And on the card: the promoted read gives the dwords of the buffer bound at
     // its root view, at a fixed offset and at one a root constant gives.
     #[test]
@@ -1894,6 +2187,53 @@ pub(super) mod gpu {
                             );
                         }
                     }
+                }
+            }
+        }
+
+        /// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`). Lowered through the translator:
+        /// a max or min whose zero's sign is lost before the store (Exp, Log, `v_cvt_u32`) loses
+        /// its fix-up, and runs bit for bit as with it on every pair of edge values; one stored as
+        /// it is, or the divisor of `v_rcp_f32`, keeps it (the same DXIL).
+        #[test]
+        fn zero_sign_drops_only_fixups_whose_sign_is_lost() {
+            use crate::emit::bitcode::opt::zero_sign::{Switch, with_switch};
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            let dxil = |on: bool, body: &[u32]| {
+                let switch = if on { Switch::All } else { Switch::Off };
+                with_switch(switch, || with_float_bits(0, || build_valu_cs(body).dxil))
+            };
+            let run = |on: bool, body: &[u32]| {
+                let switch = if on { Switch::All } else { Switch::Off };
+                with_switch(switch, || eval_shader(0, body, &cases))
+            };
+            for (op, name) in [(0x10u32, "max"), (0x0F, "min")] {
+                let m = vop2(op, 0, 2, vgpr(1));
+                // v_exp_f32 0x25, v_log_f32 0x27, v_cvt_u32_f32 0x07
+                for (what, body) in [
+                    ("exp", vec![m, vop1(0x025, 0, vgpr(0))]),
+                    ("log", vec![m, vop1(0x027, 0, vgpr(0))]),
+                    ("cvt_u32", vec![m, vop1(0x007, 0, vgpr(0))]),
+                ] {
+                    assert_ne!(dxil(false, &body), dxil(true, &body), "{name} then {what}: the fix-up goes");
+                    let (off, on) = (run(false, &body), run(true, &body));
+                    for ((label, a_res), (_, b_res)) in off.iter().zip(on.iter()) {
+                        for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(a_res.iter().zip(b_res.iter())) {
+                            assert!(
+                                bits_match_nan_aware(g1, g0),
+                                "{label} {name} then {what} ({a:#010x}, {b:#010x}): dropped {g1:#010x}, kept {g0:#010x}"
+                            );
+                        }
+                    }
+                }
+                // stored as it is; the divisor of a reciprocal (v_rcp_f32 0x2A): kept
+                for (what, body) in [("store", vec![m]), ("rcp", vec![m, vop1(0x02A, 0, vgpr(0))])] {
+                    assert_eq!(dxil(false, &body), dxil(true, &body), "{name} then {what}: the fix-up stays");
                 }
             }
         }
@@ -4075,6 +4415,29 @@ pub(super) mod gpu {
         // And without the switch nothing is folded: the same bytes as before.
         let (again, _) = lower_title_mesh(true);
         assert_eq!(again.dxil, inst_mesh.dxil);
+
+        // 4. 2026-12-25, `CMAC_AMD_MESH_ONE_SITE` (`bitcode::opt::mesh_one_site`, the cut plan's
+        //    G-K3): both programs come out of the finished module with one `emitIndices` site
+        //    and pass the validator; the switch taking another program, or off, leaves the
+        //    bytes as they were.
+        use super::super::bitcode::opt::mesh_one_site::{Switch as OneSite, with_switch};
+        let emits = |listing: &str| listing.matches("[Int(169),").count();
+        for (instanced, before, sites) in [(false, &std_mesh, 2), (true, &inst_mesh, 3)] {
+            let (_, _) = lower_title_mesh(instanced);
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), sites, "{listing}");
+            // (the program being lowered here has the hash 0)
+            let (one, _) = with_switch(OneSite::Programs(vec![0]), 0, || lower_title_mesh(instanced));
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), 1, "{listing}");
+            validate_dxil(&one.dxil, "the mesh program with one site per output");
+            assert_ne!(one.dxil, before.dxil);
+            let (other, _) = with_switch(OneSite::Programs(vec![7]), 0, || lower_title_mesh(instanced));
+            assert_eq!(other.dxil, before.dxil);
+            // (`all` gates by the console VGPRs, which a lowering outside `emit` does not say)
+            let (all, _) = with_switch(OneSite::All, 255, || lower_title_mesh(instanced));
+            assert_eq!(all.dxil, before.dxil);
+        }
     }
 
     // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): runs of float atomic min/max on one
@@ -4327,6 +4690,263 @@ pub(super) mod gpu {
             small_umins + 1,
             "small constant offset must omit UMin(0x7fffffc0) while dynamic offset keeps it (small={small_umins}, dyn={dyn_umins})"
         );
+    }
+
+    /// 2026-12-27 (the next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`): S3's dynamic-offset read
+    /// through a table's raw view, lowered stock and then in a translation whose overhaul key
+    /// named the transform. Stock keeps the wrap guard (a compare and a select a read); the
+    /// shared bound has neither, the same number of loads and UMins (its own bound in place of
+    /// the clamp), and validates. A program keyed without it is stock to the byte.
+    #[test]
+    fn dk1_shared_bound_drops_the_wrap_guard_of_an_armed_read_alone() {
+        use super::super::amd_speed::overhaul as oh;
+        const P: u64 = 0xd1c1_0000_0000_0001;
+        let lower_once = || -> (lower::Lowered, Vec<String>, String) {
+            let smem_load = [(0x3Du32 << 26) | (0x08 << 18) | (16u32 << 6) | (8u32 >> 1), (4u32 << 25) | 16];
+            let mut words: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
+            words.extend_from_slice(&s_load_dwordx4(8, 0));
+            words.extend_from_slice(&s_load_dwordx4(12, 2));
+            words.extend_from_slice(&smem_load);
+            words.push(vop1(0x001, 0, 16));
+            words.extend_from_slice(&buffer_store_dword(0, 12, 0));
+            words.push(S_ENDPGM);
+            let table = |user_data, slot| RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data,
+                slot,
+            };
+            let used = |kind, user_data, slot| UsedResource {
+                kind,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data,
+                slot,
+            };
+            let native = NativeProgram {
+                stage: HwStage::Cs,
+                wave64: false,
+                vgprs: 2,
+                layout: vec![
+                    table(0, 0),
+                    table(2, 1),
+                    RootParam {
+                        root: RootType::Constants,
+                        table_offset_dwords: 0,
+                        sgprs: 1,
+                        base_register: 0,
+                        user_data: 4,
+                        slot: 2,
+                    },
+                ],
+                used: vec![used(ResourceType::Srv, 0, 0), used(ResourceType::Uav, 2, 1)],
+                io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+            let st = structure::structure(&p).expect("structure");
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource");
+            let stage_io = io::raise(&p, &native).expect("io");
+            let (lowered, ops) = super::super::shader::recording(|| {
+                lower::lower(&lower::Parts {
+                    native: &native,
+                    p: &p,
+                    st: &st,
+                    io: &stage_io,
+                    res: &res,
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    prims: Vec::new(),
+                    mesh_stride: 0,
+                })
+                .expect("lower")
+            });
+            (lowered, ops, super::super::shader::LISTING.with(|l| l.take()))
+        };
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |transforms: &[&'static str]| oh::test_setting(oh::Setting::Off, || oh::test_keyed(P, transforms, lower_once));
+        let (stock, stock_ops, stock_text) = keyed(&[]);
+        let (shared, shared_ops, shared_text) = keyed(&[oh::SHARED_BOUNDS]);
+        // Another program's key named it; this one (P) is not armed (the setting pinned off).
+        let (again, _, _) = oh::test_setting(oh::Setting::Off, || {
+            oh::test_keyed(P ^ 1, &[oh::SHARED_BOUNDS], || {
+                let _h = super::super::by_hash::enter_hash(P);
+                lower_once()
+            })
+        });
+        let count = |text: &str, op: &str| text.lines().filter(|l| l.contains(&format!("= {op}("))).count();
+        let count_ops = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        assert!(count(&stock_text, "Select") >= 1 && count(&stock_text, "Cmp") >= 1, "stock: the wrap guard\n{stock_text}");
+        assert_eq!(count(&shared_text, "Select") + 1, count(&stock_text, "Select"), "shared: no wrap select\n{shared_text}");
+        assert_eq!(count(&shared_text, "Cmp") + 1, count(&stock_text, "Cmp"), "shared: no wrap compare\n{shared_text}");
+        assert_eq!(count_ops(&shared_ops, "rawBufferLoad.i32"), count_ops(&stock_ops, "rawBufferLoad.i32"));
+        assert_eq!(count_ops(&shared_ops, "binary.i32"), count_ops(&stock_ops, "binary.i32"), "the view's bound in place of the clamp");
+        assert_ne!(shared.dxil, stock.dxil);
+        assert_eq!(again.dxil, stock.dxil, "not armed: stock to the byte");
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = shared.dxil.clone();
+            v.validate(&mut copy).expect("the shared-bound read validates");
+        }
+    }
+
+    /// dk-1's vector-memory test program (2026-12-27, review of dk-1): `body` after a table's SRV
+    /// descriptor in `s[8:11]` (user data 0), a table's UAV one in `s[12:15]` (user data 2) and a
+    /// root constant in `s4` (user data 4), lowered: the result, the operations made, the listing.
+    fn dk1_lower(body: &[u32]) -> (lower::Lowered, Vec<String>, String) {
+        let mut words: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 0));
+        words.extend_from_slice(&s_load_dwordx4(12, 2));
+        words.extend_from_slice(body);
+        words.push(S_ENDPGM);
+        let table = |user_data, slot| RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data, slot };
+        let used = |kind, user_data, slot| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data,
+            slot,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 4,
+            layout: vec![
+                table(0, 0),
+                table(2, 1),
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 2 },
+            ],
+            used: vec![used(ResourceType::Srv, 0, 0), used(ResourceType::Uav, 2, 1)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource");
+        let stage_io = io::raise(&p, &native).expect("io");
+        let (lowered, ops) = super::super::shader::recording(|| {
+            lower::lower(&lower::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            })
+            .expect("lower")
+        });
+        (lowered, ops, super::super::shader::LISTING.with(|l| l.take()))
+    }
+
+    /// 2026-12-27 (review of dk-1, finding 1): the vector-memory site. Two `buffer_load_dword
+    /// offen` at a root constant (and 16 past it) through a table's raw view lose their wrap
+    /// guards (each an unsigned-less-than compare and a select today) in a translation keyed with
+    /// the transform, with the same loads and one bound for the view after the clean-up; a byte
+    /// load and a dword store at that offset (not plain loads) keep theirs: a program of either
+    /// alone is stock to the byte with the transform keyed, and beside a plain load the byte
+    /// load's guard stays.
+    #[test]
+    fn dk1_shared_bound_takes_a_plain_vector_load_and_leaves_bytes_and_stores() {
+        use super::super::amd_speed::overhaul as oh;
+        const P: u64 = 0xd1c1_0000_0000_0002;
+        // The wrap compare (`pred::IULT`) and the view's bound (`RAW_CAP - shift`) as listed.
+        let wraps = |text: &str| text.lines().filter(|l| l.contains("= Cmp(36,")).count();
+        let bounds = |text: &str| text.lines().filter(|l| l.contains("= Bin(Sub, Int(2147483584),")).count();
+        let count_ops = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
+        let mov_v1_s4 = [vop1(0x001, 1, sgpr(4))];
+        let load_dword = offen(mubuf(0x0C, 0, 1, 8, false, 0)); // buffer_load_dword v0, v1, s[8:11], 0 offen
+        let load_dword_16 = offen(mubuf(0x0C, 3, 1, 8, false, 16)); // buffer_load_dword v3, v1, s[8:11], 0 offen offset:16
+        let load_ubyte = offen(mubuf(0x08, 2, 1, 8, false, 0)); // buffer_load_ubyte v2, v1, s[8:11], 0 offen
+        let store_offen = offen(mubuf(0x1C, 0, 1, 12, false, 0)); // buffer_store_dword v0, v1, s[12:15], 0 offen
+        let (store_v0, store_v2, store_v3) = (buffer_store_dword(0, 12, 0), buffer_store_dword(2, 12, 4), buffer_store_dword(3, 12, 8));
+        let program = |parts: &[&[u32]]| -> Vec<u32> { parts.iter().flat_map(|p| p.iter().copied()).collect() };
+        let plain = program(&[&mov_v1_s4, &load_dword, &load_dword_16, &store_v0, &store_v3]);
+        let both = program(&[&mov_v1_s4, &load_dword, &load_ubyte, &store_v2, &store_v0]);
+        let byte = program(&[&mov_v1_s4, &load_ubyte, &store_v2]);
+        let store = program(&[&mov_v1_s4, &[vop1(0x001, 0, sgpr(4))], &store_offen]);
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |body: &[u32], transforms: &[&'static str]| {
+            oh::test_setting(oh::Setting::Off, || oh::test_keyed(P, transforms, || dk1_lower(body)))
+        };
+        let (stock, stock_ops, stock_text) = keyed(&plain, &[]);
+        let (shared, shared_ops, shared_text) = keyed(&plain, &[oh::SHARED_BOUNDS]);
+        assert_eq!((wraps(&stock_text), bounds(&stock_text)), (2, 0), "stock: a guard a read\n{stock_text}");
+        assert_eq!((wraps(&shared_text), bounds(&shared_text)), (0, 1), "shared: no guard, one bound\n{shared_text}");
+        assert_eq!(count_ops(&shared_ops, "rawBufferLoad.i32"), count_ops(&stock_ops, "rawBufferLoad.i32"));
+        assert_ne!(shared.dxil, stock.dxil);
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = shared.dxil.clone();
+            v.validate(&mut copy).expect("the shared-bound vector loads validate");
+        }
+        let (stock, _, stock_text) = keyed(&both, &[]);
+        let (shared, _, shared_text) = keyed(&both, &[oh::SHARED_BOUNDS]);
+        assert_eq!((wraps(&stock_text), bounds(&stock_text)), (1, 0), "stock: one guard (the clean-up merges the two)\n{stock_text}");
+        assert_eq!((wraps(&shared_text), bounds(&shared_text)), (1, 1), "the byte load keeps its guard\n{shared_text}");
+        assert_ne!(shared.dxil, stock.dxil);
+        for (what, body) in [("byte load", &byte), ("store", &store)] {
+            let (stock, _, stock_text) = keyed(body, &[]);
+            let (shared, _, _) = keyed(body, &[oh::SHARED_BOUNDS]);
+            assert_eq!(wraps(&stock_text), 1, "{what}: guarded today\n{stock_text}");
+            assert_eq!(shared.dxil, stock.dxil, "{what}: left as it was");
+        }
+    }
+
+    /// 2026-12-27 (C11 promotion): 15c3's default row carries dk-1 and loop caps together, a pair
+    /// never flown together. A program with both sites (a guarded raw read through a table's view
+    /// and a `while (s6 < s4)` loop with a quiet body), keyed with 15c3's row: both transforms run
+    /// (both notes told, for this program), the result validates, and it differs from each
+    /// single-transform form and from stock.
+    #[test]
+    fn c15c3_row_runs_shared_bounds_and_loop_caps_together() {
+        use super::super::amd_speed::overhaul as oh;
+        const P15C3: u64 = 0x15c3_4c90_6ac8_b908;
+        let row = oh::transforms_for(P15C3);
+        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS]);
+        let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
+        let mut body: Vec<u32> = vec![vop1(0x001, 1, sgpr(4))]; // 0: v_mov v1, s4
+        body.extend_from_slice(&offen(mubuf(0x0C, 0, 1, 8, false, 0))); // 1-2: buffer_load_dword v0, v1, s[8:11] offen
+        body.push(s_mov_b32(6, 128)); // 3: s6 = 0
+        body.push(sopc(0x09, 6, 4)); // 4: header: s_cmp_ge_u32 s6, s4
+        body.push(sopp(0x05, 3)); // 5: s_cbranch_scc1 -> 9
+        body.push(vop1(0x001, 2, sgpr(6))); // 6: v_mov v2, s6 (quiet)
+        body.push(sop2(0x00, 6, 6, 129)); // 7: s_add_u32 s6, s6, 1
+        body.push(sopp(0x02, -5)); // 8: s_branch -> 4
+        body.extend_from_slice(&buffer_store_dword(0, 12, 0)); // 9-10
+        body.extend_from_slice(&buffer_store_dword(2, 12, 4)); // 11-12
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |transforms: &[&'static str]| {
+            oh::test_take_told();
+            let (lowered, _, text) = oh::test_setting(oh::Setting::Off, || oh::test_keyed(P15C3, transforms, || dk1_lower(&body)));
+            (lowered.dxil, text, oh::test_take_told())
+        };
+        let (stock, _, stock_told) = keyed(&[]);
+        let (bounds, _, _) = keyed(&[oh::SHARED_BOUNDS]);
+        let (caps, _, _) = keyed(&[oh::LOOP_CAPS]);
+        let (both, both_text, told) = keyed(row);
+        assert!(stock_told.is_empty(), "stock: no transform told: {stock_told:?}");
+        let note = |t: &str| told.iter().find(|n| n.transform == t && n.program == P15C3).copied();
+        let shared = note(oh::SHARED_BOUNDS).expect("the shared bounds' note");
+        let capped = note(oh::LOOP_CAPS).expect("the loop caps' note");
+        assert!(shared.sites >= 1, "a read shared: {shared:?}\n{both_text}");
+        assert_eq!(capped.sites, 1, "the loop taken: {capped:?}");
+        for (what, other) in [("stock", &stock), ("shared bounds alone", &bounds), ("loop caps alone", &caps)] {
+            assert_ne!(&both, other, "both against {what}");
+        }
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = both.clone();
+            v.validate(&mut copy).expect("15c3's row (both transforms) validates");
+        }
     }
 
     /// `v_mul_legacy_f32` gives +0 whenever a factor is ±0, whatever the sign of the

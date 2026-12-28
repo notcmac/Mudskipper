@@ -203,6 +203,8 @@ pub(crate) struct Made {
     /// The first 16 bytes of the BLAKE3 of the stock and of the sibling's host code (B5's DXIL rule).
     pub(crate) orig: [u8; 16],
     pub(crate) var: [u8; 16],
+    /// 2026-12-25 (the cut plan's PO-K7). With a rewrite chain: what it did (sites by rule, cost).
+    pub(crate) rewrite: Option<cmac_shader::emit::RewriteOutcome>,
 }
 
 fn dxil_hash(bytes: &[u8]) -> [u8; 16] {
@@ -238,10 +240,16 @@ pub(crate) fn tuned_sibling(
         return Err(Refused::NotStock("a sibling"));
     }
     let container = stock.load_container_vec().ok_or(Refused::NotStock("no container"))?;
+    let mut rewrite = None;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
             match chain {
-                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
+                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain)
+                    .map(|t| {
+                        rewrite = Some(t.outcome);
+                        t.shader
+                    })
+                    .map_err(|e| e.refusal.words().to_owned()),
                 None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
             }
         })
@@ -270,7 +278,61 @@ pub(crate) fn tuned_sibling(
     // (Its card time apart from the original's: `crate::cardzones` names a pipeline by this at its first mark.)
     let _ = pipeline.card_name.set(Box::leak(format!("{} ~t{label}", stock.hash).into_boxed_str()));
     super::prebind::ahead(&pipeline);
-    Ok(Made { pipeline, orig, var })
+    Ok(Made { pipeline, orig, var, rewrite })
+}
+
+/// p05-s3 (2026-12-26, `CMAC_AMD_P05S3_TWIN`, `crate::amd_speed::shader_replace::p05s3_twin`): stock
+/// program `stock`'s sibling whose code is `dxil` (39f0's hand build), every other part of the plain
+/// translation kept: the same host interface, so the same root signature object and the same bind
+/// as the stock pipeline `shape` describes. Never bound for play: only B3's shadow check runs it,
+/// on the stock pipeline's bound arguments. `label` names it for the host and the card times.
+pub(crate) fn twin_sibling(stock: &Arc<Shader>, shape: &Shape, dxil: Vec<u8>, label: &str) -> Result<HostPipeline, Refused> {
+    let own = stock.translated().ok_or(Refused::NotStock("no translation"))?;
+    if own.replaced {
+        // (The twin compares the hand build with the plain translation: with the program replaced
+        // for play, CMAC_AMD_39F0_HAND or a folder's file, the original is no longer that.)
+        return Err(Refused::NotStock("a replacement"));
+    }
+    if own.vodka.is_some() || own.lmb.is_some() {
+        return Err(Refused::NotStock("another translator"));
+    }
+    if dxil.is_empty() {
+        return Err(Refused::NotTranslated("no code".to_owned()));
+    }
+    let stock_code = stock.dxil_bytes_for(false, false).ok_or(Refused::NotStock("no code"))?;
+    if *stock_code == *dxil {
+        return Err(Refused::SameAsStock);
+    }
+    let mut host = own.host.clone();
+    host.dxil = dxil;
+    let variant = Translated {
+        host,
+        used: own.used.clone(),
+        stores: own.stores,
+        stores_by_address: own.stores_by_address,
+        stores_images: own.stores_images,
+        picks_views: own.picks_views.clone(),
+        threads: own.threads,
+        // (Its bind is the stock pipeline's in the check: the translation's words and views.)
+        replaced: false,
+        vodka: None,
+        lmb: None,
+        dxil: std::sync::Mutex::new(None),
+    };
+    if let Some(field) = abi_difference(own, &variant) {
+        return Err(Refused::Abi(field));
+    }
+    let made = {
+        let _compile = super::guard::Compile::begin();
+        HostPipeline::new(&[Shader::raw_sibling(stock, variant)], None, false)
+    };
+    let pipeline = made.ok_or(Refused::ByTheHost)?;
+    if let Some(field) = pipeline_difference(shape, &Shape::of(&pipeline)) {
+        return Err(Refused::Pipeline(field));
+    }
+    crate::host::name(&pipeline.pso, || format!("{} {label}", stock.hash));
+    let _ = pipeline.card_name.set(Box::leak(format!("{} ~{label}", stock.hash).into_boxed_str()));
+    Ok(pipeline)
 }
 
 #[cfg(test)]

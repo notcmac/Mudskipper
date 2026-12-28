@@ -53,11 +53,16 @@ pub(crate) enum Doing {
     /// event (`crate::fence`; argument: the value; 2026-12-22, the black
     /// box's named waits).
     TitleFenceWait,
+    /// A host list's close waiting for the frame's pass over the view heap
+    /// (`crate::draw` `settle_before_close`; argument: the pass owed). Noted
+    /// only with the AMD speed plan's counters on (sc-streaming-08 step 1,
+    /// `crate::amd_speed::texture_upload::heap_pass_settle`, 2026-12-26).
+    HeapPassSettle,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 13] = [
+        const ALL: [Doing; 14] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -71,6 +76,7 @@ impl Doing {
             Doing::PipelineWait,
             Doing::PipelineMake,
             Doing::TitleFenceWait,
+            Doing::HeapPassSettle,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -90,11 +96,18 @@ struct Slot {
     arg: AtomicU64,
     /// Milliseconds since the process's clock began, as [`COARSE`] had it.
     since: AtomicU64,
+    /// When the thread last took lock 0 / 1 of [`TAKER`] ([`COARSE`] + 1; 0: never), stamped
+    /// only with `CMAC_AMD_TAKER_SLOTS` on an AMD card (sc-memory-05,
+    /// `crate::amd_speed::texture_upload::TAKER_SLOTS`); 0 otherwise and never read.
+    took_at: [AtomicU64; 2],
     /// Notes made ([`doing`]) and locks taken ([`took`]) by the thread
     /// (diagnostics; only the thread itself counts, with a plain store).
     #[cfg(feature = "diagnostics")]
     counts: [AtomicU64; 2],
 }
+
+// Still one line a slot with `took_at` (sc-memory-05) and the diagnostics counts.
+const _: () = assert!(std::mem::size_of::<Slot>() == 64);
 
 static SLOT: [Slot; SLOTS] = [const {
     Slot {
@@ -102,6 +115,7 @@ static SLOT: [Slot; SLOTS] = [const {
         what: AtomicU32::new(0),
         arg: AtomicU64::new(0),
         since: AtomicU64::new(0),
+        took_at: [const { AtomicU64::new(0) }; 2],
         #[cfg(feature = "diagnostics")]
         counts: [const { AtomicU64::new(0) }; 2],
     }
@@ -183,6 +197,10 @@ fn zone(what: Doing) -> cmac_tracy::Zone {
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
         Doing::TitleFenceWait => at!("wait: the title's thread for a fence"),
+        // (The close's own zone, "list: close behind the heap pass", stays
+        // around it in `settle_before_close`: none of its own, so the profile
+        // reads the same with the counters on.)
+        Doing::HeapPassSettle => return cmac_tracy::Zone::off(),
     })
 }
 
@@ -234,6 +252,10 @@ pub(crate) fn named_group(what: Doing) -> Option<usize> {
         Doing::TitleFenceWait => Some(1),
         Doing::LineWait | Doing::WideWait => Some(2),
         Doing::PipelineWait | Doing::PipelineMake => Some(3),
+        // Timed by its own lane (`crate::amd_speed::texture_upload`), not here:
+        // a fifth group would change the `stall_waits` event's words on every
+        // card (sc-streaming-08 step 1, 2026-12-26).
+        Doing::HeapPassSettle => None,
         _ => None,
     }
 }
@@ -280,6 +302,20 @@ pub(crate) fn took(which: usize) {
     #[cfg(feature = "diagnostics")]
     if let Some(s) = slot() {
         s.counts[1].store(s.counts[1].load(Relaxed) + 1, Relaxed);
+    }
+    // sc-memory-05 (`CMAC_AMD_TAKER_SLOTS`, AMD only, off by default): the stamp goes into this
+    // thread's own line; `TAKER` is stamped too only with the counters on (for the report's
+    // comparison) or by a thread with no slot. Off: as before.
+    if crate::amd_speed::texture_upload::TAKER_SLOTS.on()
+        && let Some(s) = slot()
+    {
+        let at = coarse() + 1;
+        if s.took_at[which].load(Relaxed) != at {
+            s.took_at[which].store(at, Relaxed);
+        }
+        if !crate::amd_speed::w0::on() {
+            return;
+        }
     }
     let (thread, at) = (u64::from(thread_id()), coarse());
     if TAKER[which][0].load(Relaxed) != thread {
@@ -577,8 +613,14 @@ fn report(why: &str) -> (String, Vec<String>) {
     // signal a queue holds behind a wait (`crate::queue::held_report`).
     let queues = crate::queue::held_report();
     let locks = crate::watch::locks_state();
+    // sc-memory-05: with `CMAC_AMD_TAKER_SLOTS` on the last taker is the newest slot stamp (or
+    // `TAKER`, stamped then only by threads with no slot, when newer); the line reads as before.
+    let slots = crate::amd_speed::texture_upload::TAKER_SLOTS.on().then(|| taker_slots(taken));
     let taker = |w: usize| {
-        let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));
+        let (t, at) = match &slots {
+            Some(r) => (u64::from(r.slots[w].thread), r.slots[w].at),
+            None => (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed)),
+        };
         format!("last taken by thread {t} \"{}\" {} ms ago", name_of(t as u32), now.saturating_sub(at))
     };
     let head = format!(
@@ -592,13 +634,64 @@ fn report(why: &str) -> (String, Vec<String>) {
         locks.2
     );
     lines.extend(queues);
+    if let Some(r) = &slots {
+        crate::amd_speed::texture_upload::taker_report(r);
+    }
     (head, lines)
+}
+
+/// The last taker of each lock from the first `taken` slots' stamps (sc-memory-05, only with
+/// `CMAC_AMD_TAKER_SLOTS` on). With the counters on `TAKER` is kept beside them for the
+/// comparison; without, it holds only slotless threads' takes and joins the scan.
+fn taker_slots(taken: usize) -> crate::amd_speed::texture_upload::TakerReport {
+    use crate::amd_speed::texture_upload::{TakerReport, last_taker};
+    let kept = crate::amd_speed::w0::on();
+    let shared = |w: usize| (TAKER[w][0].load(Relaxed) as u32, TAKER[w][1].load(Relaxed));
+    let one = |w: usize| {
+        let stamps = SLOT[..taken].iter().map(|s| (s.thread.load(Relaxed), s.took_at[w].load(Relaxed)));
+        last_taker(stamps, (!kept).then(|| shared(w)))
+    };
+    TakerReport {
+        slots: [one(0), one(1)],
+        shared: kept.then(|| [shared(0).0, shared(1).0]),
+        scanned: taken as u32,
+    }
 }
 
 // The tests last in the file (clippy's own fix, the same behaviour; 2026-12-08).
 #[cfg(test)]
 mod tests {
-    use super::{parse_stall_s, stack_reason_at, stacks_report};
+    use super::{Doing, named_group, parse_stall_s, stack_reason_at, stacks_report};
+
+    /// The heap pass settle's note reads back as itself in a report, and is in
+    /// no named group, so the `stall_waits` event keeps its words (2026-12-26).
+    #[test]
+    fn the_heap_pass_settle_is_read_back_and_in_no_named_group() {
+        assert_eq!(Doing::from(Doing::HeapPassSettle as u32), Doing::HeapPassSettle);
+        assert_eq!(Doing::from(Doing::TitleFenceWait as u32), Doing::TitleFenceWait);
+        assert_eq!(Doing::from(99), Doing::Nothing);
+        assert_eq!(named_group(Doing::HeapPassSettle), None);
+        assert_eq!(named_group(Doing::CardWait), Some(0));
+        assert_eq!(named_group(Doing::PipelineMake), Some(3));
+    }
+
+    /// sc-memory-05 off (the switch not set, on any card): `took` stamps the shared `TAKER` as
+    /// before and never this thread's slot, and the report reads `TAKER`.
+    #[test]
+    fn took_off_path_stamps_taker_and_not_the_slot() {
+        use std::sync::atomic::Ordering::Relaxed;
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || {
+                assert!(!crate::amd_speed::texture_upload::TAKER_SLOTS.on());
+                super::took(1);
+                let s = super::slot().expect("a slot for the test thread");
+                assert_eq!(s.took_at[1].load(Relaxed), 0);
+                assert_eq!(s.took_at[0].load(Relaxed), 0);
+                // Never put back to 0 once stamped (other tests may stamp it too).
+                assert_ne!(super::TAKER[1][0].load(Relaxed), 0);
+            });
+        }
+    }
 
     #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {

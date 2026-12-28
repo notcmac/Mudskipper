@@ -1,0 +1,418 @@
+//! The AMD speed plan's `translator-tune` lane (`research/speed-plan/exec/lanes.md` section 4, row 14):
+//! its black-box codes 721-728 (`mudskipper_blackbox::schema::reserved_events`), recorded through
+//! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
+//! [`super::w0::on`].
+//!
+//! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
+//! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
+//! [`half_fma_note`]). 725-728 are free.
+//!
+//! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
+//! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
+//! when the program is keyed with the switch on and each time a lowering does it. Logged as
+//! "39f0 loop bound: ...", recorded as event 721, meta `amd.39f0_hoist`. Whether the driver then
+//! keeps the bound in a register, and the scratch loads left in the loop, are RGA's to say (Stage C
+//! pre-flight): the run can only say what the translator made.
+
+use cmac_shader::emit::amd_speed::translator_tune as tt;
+
+/// sc-gpu-07's counter (`CMAC_AMD_WAVE_SKIP_COUNT`): a53a's whole-wave `m == 0` at its big
+/// legacy-product selects.
+pub mod wave_count;
+
+/// Event 721: the 39f0 loop bound form. `aux` = [`tt::HoistKind::code`] (0 armed, 1 read through
+/// the first lane); words: program hash, bounds read through the first lane so far, the site's
+/// byte offset, the site's dword.
+pub const EVENT_39F0_HOIST: u16 = 721;
+
+/// The host is made (`host.rs`, beside the other translator notes): on an AMD card with
+/// `CMAC_AMD_39F0_HOIST_BOUND` set, the translator's note is registered and the switch said.
+/// Nothing on another card or with the switch unset (no log line, no meta, no event).
+pub fn start(is_amd: bool) {
+    wave_count::start(is_amd);
+    half_fma_start(is_amd);
+    overhaul_start(is_amd);
+    if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
+        return;
+    }
+    tt::set_note(hoist_note);
+    tracing::info!(switch = tt::HOIST_BOUND, "39f0 loop bound: armed (read through the first lane at {:#x} dword {}), in register: RGA", tt::BOUND_AT, tt::BOUND_DWORD);
+    mudskipper_blackbox::set_meta("amd.39f0_hoist", "armed, not yet lowered");
+}
+
+/// Whether [`start`] registers anything: an AMD card and the switch on. Pure.
+pub const fn start_plan(is_amd: bool, on: bool) -> bool {
+    is_amd && on
+}
+
+/// The log line's words for a note.
+pub fn hoist_text(n: &tt::HoistNote) -> String {
+    match n.kind {
+        tt::HoistKind::Armed => format!(
+            "39f0 loop bound: program {:016x} keyed with the switch on, first-lane read due at {:#x} dword {}",
+            n.program, n.at, n.dword
+        ),
+        tt::HoistKind::Wrapped => format!(
+            "39f0 loop bound: in register yes (first-lane read at {:#x} dword {}, lowerings {}), scratch loads in loop: RGA",
+            n.at, n.dword, n.wraps
+        ),
+    }
+}
+
+/// The translator's note (`tt::set_note`): a log line, event 721 and the meta.
+fn hoist_note(n: &tt::HoistNote) {
+    let text = hoist_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), wraps = n.wraps, "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_39F0_HOIST, n.kind.code(), [n.program, n.wraps, n.at as u64, u64::from(n.dword)]);
+        let meta = match n.kind {
+            tt::HoistKind::Armed => "armed, not yet lowered".to_owned(),
+            tt::HoistKind::Wrapped => format!("read through the first lane, lowerings {}", n.wraps),
+        };
+        mudskipper_blackbox::set_meta("amd.39f0_hoist", &meta);
+    }
+}
+
+/// Event 724: p05-a5's native half fma in 59b1 (`CMAC_AMD_HALF_ALU_FMA`). `aux` =
+/// [`hf::FmaKind::code`] (0 armed: keyed with the switch on, once; 1 a lowering surveyed); words:
+/// program hash, native `v_fma_f16` | `v_fmac_f16` << 32, native `v_pk_fma_f16` | kept << 32,
+/// lowerings so far.
+pub const EVENT_HALF_FMA: u16 = 724;
+
+use cmac_shader::emit::amd_speed::translator_tune::half_fma as hf;
+
+/// p05-a5 at the host's start: on an AMD card with the switch on (set, or the translator's AMD
+/// default since 2026-12-27, `crate::amd_speed::translator_switch`), the translator's note is
+/// registered and the switch said. Nothing on another card or with the switch off.
+fn half_fma_start(is_amd: bool) {
+    if !start_plan(is_amd, crate::amd_speed::translator_switch(hf::SWITCH)) {
+        return;
+    }
+    hf::set_note(half_fma_note);
+    tracing::info!(switch = hf::SWITCH, "half fma: armed for 59b1 (native v_fma_f16, rounded once as the console)");
+    mudskipper_blackbox::set_meta("amd.half_alu_fma", "armed, not yet lowered");
+}
+
+/// The log line's words for a note.
+pub fn half_fma_text(n: &hf::FmaNote) -> String {
+    match n.kind {
+        hf::FmaKind::Armed => format!("half fma: program {:016x} keyed with the switch on, native v_fma_f16 due", n.program),
+        hf::FmaKind::Lowered => format!(
+            "half fma: program {:016x} native v_fma_f16 sites {} ({}), kept {} ({}), lowerings {}",
+            n.program,
+            n.sites.native_total(),
+            n.sites.native_text(),
+            n.sites.kept_total(),
+            n.sites.kept_text(),
+            n.counts.lowerings
+        ),
+    }
+}
+
+/// Event 724's words for a note.
+pub fn half_fma_words(n: &hf::FmaNote) -> [u64; 4] {
+    let s = &n.sites;
+    [
+        n.program,
+        u64::from(s.native[0]) | u64::from(s.native[1]) << 32,
+        u64::from(s.native[2]) | u64::from(s.kept_total()) << 32,
+        n.counts.lowerings,
+    ]
+}
+
+/// The translator's note (`hf::set_note`): a log line, event 724 and the meta.
+fn half_fma_note(n: &hf::FmaNote) {
+    let text = half_fma_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_HALF_FMA, n.kind.code(), half_fma_words(n));
+        let meta = match n.kind {
+            hf::FmaKind::Armed => "armed, not yet lowered".to_owned(),
+            hf::FmaKind::Lowered => format!("native {}, kept {}, lowerings {}", n.counts.native, n.counts.kept, n.counts.lowerings),
+        };
+        mudskipper_blackbox::set_meta("amd.half_alu_fma", &meta);
+    }
+}
+
+use cmac_shader::emit::amd_speed::overhaul as oh;
+
+/// The next plan's scale-2 and risk-1 at the host's start (2026-12-27): on an AMD card, one log
+/// line and the meta `amd.overhaul` say the generation gate and the overhaul's armed list, and the
+/// translator's note is registered (a line per armed program keyed). Since scale-7/scale-8
+/// (2026-12-27) the line and the meta say the rollout rung, and event 938 records it when a
+/// program is armed (`super::overhaul_fallback::armed_event`). Nothing on another card (the
+/// NVIDIA log is as it was).
+fn overhaul_start(is_amd: bool) {
+    if !is_amd {
+        return;
+    }
+    oh::set_note(overhaul_note);
+    oh::set_transform_note(transform_note);
+    let start = OverhaulStart::now();
+    let text = start.text();
+    tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), rung = start.rung.code(), "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul", &text);
+    super::overhaul_fallback::armed_event(&start.armed, start.unread.len(), start.rung, start.rdna3);
+}
+
+/// The overhaul's facts at the start (typed; its words are [`Self::text`]): the generation gate,
+/// the setting read, the armed programs and the words of the switch that were not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverhaulStart {
+    /// An RDNA 3 card: area-2 defaults may go on.
+    pub rdna3: bool,
+    pub setting: oh::Setting,
+    pub armed: Vec<u64>,
+    pub unread: Vec<String>,
+    /// The rollout rung (scale-8, `PLAN.md` 4c).
+    pub rung: oh::Rung,
+    /// The hand transforms switched on (wave N2, `oh::HAND`): they run in the armed programs alone.
+    pub hand: Vec<&'static str>,
+    /// The hand transforms set to an off word (2026-12-27): taken out of the default rows.
+    pub off: Vec<&'static str>,
+    /// Each armed program's transforms (C11 default rows, 2026-12-27; with the hand switches in
+    /// [`Self::now`]): which program carries which transform this run.
+    pub rows: Vec<(u64, Vec<&'static str>)>,
+}
+
+impl OverhaulStart {
+    /// The facts of `setting` (and its `unread` words) on a host that is AMD's (`amd`) and RDNA 3
+    /// (`rdna3`) or not (pure).
+    pub fn of(setting: oh::Setting, unread: Vec<String>, amd: bool, rdna3: bool) -> Self {
+        let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
+        let rung = oh::Rung::of(&setting, amd, rdna3);
+        let rows = armed.iter().map(|&h| (h, oh::transforms_for(h).to_vec())).collect();
+        Self { rdna3, setting, armed, unread, rung, hand: Vec::new(), off: Vec::new(), rows }
+    }
+
+    /// This process's facts (the translator's host and the environment's setting); also the
+    /// offline `cmac translate --host amd-*` line.
+    pub fn now() -> Self {
+        use cmac_shader::emit::amd_speed as tr;
+        let (setting, unread) = oh::setting();
+        let of = Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3());
+        let rows = of.armed.iter().map(|&h| (h, oh::transforms_now(h))).collect();
+        Self { hand: oh::hand_on(), off: oh::hand_off(), rows, ..of }
+    }
+
+    /// The line's words.
+    pub fn text(&self) -> String {
+        let gate = if self.rdna3 { "RDNA 3: area-2 defaults may go on" } else { "not RDNA 3: area-2 defaults stay stock" };
+        let list = if self.armed.is_empty() {
+            "none".to_owned()
+        } else {
+            self.armed.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(", ")
+        };
+        let setting = match self.setting {
+            oh::Setting::Unset => "unset",
+            oh::Setting::Off => "off",
+            oh::Setting::Default => "on (the default list)",
+            oh::Setting::Programs(_) => "programs named",
+        };
+        let mut text = format!("translator overhaul: {gate}; {setting}, {}, armed {} ({list})", self.rung.words(), self.armed.len());
+        if !self.unread.is_empty() {
+            text.push_str(&format!("; unread words in {}: {}", oh::SWITCH, self.unread.join(" ")));
+        }
+        if !self.hand.is_empty() {
+            text.push_str(&format!("; transforms on (armed programs alone): {}", self.hand.join(", ")));
+        }
+        if !self.off.is_empty() {
+            text.push_str(&format!("; transforms switched off (out of the default rows): {}", self.off.join(", ")));
+        }
+        if !self.rows.is_empty() {
+            let rows: Vec<String> = self
+                .rows
+                .iter()
+                .map(|(h, t)| format!("{h:016x} {}", if t.is_empty() { "none".to_owned() } else { t.join("+") }))
+                .collect();
+            text.push_str(&format!("; transforms by program: {}", rows.join(", ")));
+        }
+        text
+    }
+}
+
+/// The note's words (pure).
+pub fn overhaul_text(n: &oh::OverhaulNote) -> String {
+    format!(
+        "translator overhaul: program {:016x} keyed with its own overhaul key, transforms {}, keys made so far {}",
+        n.program, n.transforms, n.keyed
+    )
+}
+
+/// A transform run's words (pure): the program, the transform, the sites rewritten and left, and
+/// the process's totals.
+pub fn transform_text(n: &oh::TransformNote, totals: (u64, u64)) -> String {
+    format!(
+        "translator overhaul: program {:016x} transform {}: {} sites rewritten, {} left; {} runs, {} sites so far",
+        n.program, n.transform, n.sites, n.left, totals.0, totals.1
+    )
+}
+
+/// The next plan's dk-1 (`CMAC_AMD_SHARED_BOUNDS`) line of a program (pure): the raw reads it
+/// moved to their view's one bound and those it left; `None` for any other transform.
+pub fn shared_bounds_text(n: &oh::TransformNote) -> Option<String> {
+    (n.transform == oh::SHARED_BOUNDS).then(|| {
+        format!(
+            "bounds shared: program {:016x}, {} raw reads through their view's one bound (2 instructions a read), {} left (shift not bounded to 2 GiB)",
+            n.program, n.sites, n.left
+        )
+    })
+}
+
+/// The translator's transform note (`oh::set_transform_note`): a log line and the meta
+/// `amd.overhaul_transform` (wave N2; no new event: the speed plan's spares are used).
+fn transform_note(n: &oh::TransformNote) {
+    let text = transform_text(n, oh::transform_totals());
+    tracing::info!(program = format!("{:016x}", n.program), transform = n.transform, sites = n.sites, "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul_transform", &text);
+    // (The next plan's dk-1, `CMAC_AMD_SHARED_BOUNDS`: its own line and meta per program, "bounds
+    // shared", beside the transform's.)
+    if let Some(line) = shared_bounds_text(n) {
+        tracing::info!(program = format!("{:016x}", n.program), reads = n.sites, left = n.left, "{line}");
+        mudskipper_blackbox::set_meta("amd.shared_bounds", &line);
+    }
+}
+
+/// The translator's note (`oh::set_note`): a log line and the meta.
+fn overhaul_note(n: &oh::OverhaulNote) {
+    let text = overhaul_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    mudskipper_blackbox::set_meta("amd.overhaul_keyed", &text);
+}
+
+/// This lane's rows on the `CMAC_CARD_TIMES` costs line ([`super::card_rows`]): none (p02-g2 is
+/// judged per program on 39f0's own row). With the switch on, the line says whether 39f0 was
+/// read through the first lane ("no" when armed but never lowered with it).
+pub fn card_rows(frames: f64, rows: &mut Vec<super::CardRow>) {
+    wave_count::card_rows(frames, rows);
+    static FMA_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let f = hf::counts();
+    if f.armed && !FMA_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!("half fma: programs {}, native v_fma_f16 sites {}, kept {}, lowerings {} (59b1's own row judges it)", f.programs, f.native, f.kept, f.lowerings);
+    }
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let c = tt::counts();
+    if c.armed && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let yes = if c.wraps > 0 { "yes" } else { "no" };
+        tracing::info!("39f0 loop bound: in register {yes} (first-lane reads {}), scratch loads in loop: RGA", c.wraps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_starts_off_amd_or_with_the_switch_off() {
+        assert!(!start_plan(false, false));
+        assert!(!start_plan(false, true), "NVIDIA: nothing registered");
+        assert!(!start_plan(true, false));
+        assert!(start_plan(true, true));
+        // The switch itself: off on another card whatever is set.
+        assert!(!crate::amd_speed::on_for(true, false));
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(tt::HOIST_BOUND)));
+    }
+
+    #[test]
+    fn the_code_is_the_lanes_and_the_line_says_yes() {
+        assert!(crate::amd_speed::plan_code(EVENT_39F0_HOIST));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_39F0_HOIST), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(728));
+        let n = tt::HoistNote { program: tt::BOUND_PROGRAM, kind: tt::HoistKind::Wrapped, wraps: 2, at: 0x978, dword: 1 };
+        assert!(hoist_text(&n).starts_with("39f0 loop bound: in register yes"));
+        let a = tt::HoistNote { kind: tt::HoistKind::Armed, ..n };
+        assert!(hoist_text(&a).contains("39f0e9aeb156a61c"));
+        assert_eq!((tt::HoistKind::Armed.code(), tt::HoistKind::Wrapped.code()), (0, 1));
+    }
+
+    /// scale-2 / risk-1: the start's facts, typed (no log text is read; review finding 7).
+    #[test]
+    fn the_overhaul_start_names_the_gate_and_the_armed_programs() {
+        const A: u64 = 0x39f0_e9ae_b156_a61c;
+        let named = oh::Setting::Programs(vec![A, 1]);
+        let none = OverhaulStart::of(oh::Setting::Unset, vec![], true, false);
+        assert_eq!((none.rdna3, none.armed.as_slice()), (false, &[][..]));
+        let two = OverhaulStart::of(named.clone(), vec!["nope".to_owned()], true, true);
+        assert_eq!((two.rdna3, two.armed.as_slice(), two.unread.as_slice()), (true, &[A, 1][..], &["nope".to_owned()][..]));
+        // Scale-8: the rung, in the line and the meta (two named: rungs 2-3; one: rung 1; none: no rung).
+        assert_eq!((two.rung, none.rung), (oh::Rung::List, oh::Rung::None));
+        assert_eq!(OverhaulStart::of(oh::Setting::Programs(vec![A]), vec![], true, false).rung, oh::Rung::One);
+        // NVIDIA / another card: nothing armed, whatever is set.
+        assert!(OverhaulStart::of(named, vec![], false, false).armed.is_empty());
+        // Unset on RDNA 3: the default list (C11, 2026-12-27), each with its row.
+        let table = OverhaulStart::of(oh::Setting::Unset, vec![], true, true);
+        assert_eq!(table.armed, oh::DEFAULT_ARMED);
+        assert_eq!(table.rung, oh::Rung::Table);
+        assert_eq!(table.rows.len(), oh::DEFAULT_ARMED.len());
+        assert!(table.rows.iter().all(|(h, t)| t.as_slice() == oh::transforms_for(*h)));
+        assert_eq!(none.rows, vec![], "nothing armed: no rows");
+        assert!(OverhaulStart::of(oh::Setting::Unset, vec![], false, true).rows.is_empty(), "NVIDIA: no rows");
+        // Wave N2: `of` says no hand transform; the hand list is typed beside it.
+        assert!(two.hand.is_empty());
+        let with = OverhaulStart { hand: vec![oh::SCALAR_WRAP], ..two };
+        assert_eq!(with.hand, [oh::SCALAR_WRAP]);
+    }
+
+    /// Wave N2: a transform run's note carries the program, the transform and its sites.
+    #[test]
+    fn a_transform_note_is_typed() {
+        let n = oh::TransformNote { program: 0x17af_15c4_015c_b4b6, transform: oh::SCALAR_WRAP, sites: 4, left: 1 };
+        assert_eq!((n.sites, n.left, n.transform), (4, 1, "scalar_wrap"));
+        assert!(!transform_text(&n, (1, 4)).is_empty());
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::SCALAR_WRAP && *switch == "CMAC_AMD_SCALAR_WRAP"));
+    }
+
+    /// dk-1: the shared bounds have their own hand switch and their own per-program line; no
+    /// other transform has that line.
+    #[test]
+    fn the_shared_bounds_note_is_its_own() {
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::SHARED_BOUNDS && *switch == "CMAC_AMD_SHARED_BOUNDS"));
+        let n = oh::TransformNote { program: 0x915e_d81e_a580_a276, transform: oh::SHARED_BOUNDS, sites: 7, left: 2 };
+        assert!(shared_bounds_text(&n).is_some());
+        assert!(shared_bounds_text(&oh::TransformNote { transform: oh::SCALAR_WRAP, ..n }).is_none());
+    }
+
+    /// Review finding 2: the host decides a translator switch as the translator does, so a
+    /// translator default is on here exactly where it is on there (59b1's half fma was on in the
+    /// translator on every AMD card while this crate's table said off), and never off AMD.
+    #[test]
+    fn a_translator_switch_is_decided_as_the_translator_decides_it() {
+        use cmac_shader::emit::amd_speed as tr;
+        let names: Vec<&str> = tr::AMD_DEFAULT_ON
+            .iter()
+            .chain(tr::AMD_DEFAULT_ON_RDNA3)
+            .chain(tr::KEYED_SWITCHES)
+            .chain(tr::UNKEYED_SWITCHES)
+            .copied()
+            .collect();
+        for name in names {
+            for rdna3 in [false, true] {
+                assert_eq!(crate::amd_speed::translator_on_for(name, None, rdna3, true), tr::default_asked(name, rdna3), "{name} unset, rdna3 {rdna3}");
+                assert!(!crate::amd_speed::translator_on_for(name, None, rdna3, false), "{name}: never off AMD");
+                assert!(!crate::amd_speed::translator_on_for(name, Some("0"), rdna3, true), "{name}: an off word wins");
+                assert!(crate::amd_speed::translator_on_for(name, Some("1"), rdna3, true), "{name}: an on word");
+                assert!(!crate::amd_speed::translator_on_for(name, Some("1"), rdna3, false), "{name}: an on word, not AMD");
+            }
+        }
+        // The case the review found: unset on AMD, 59b1's half fma is on (its note is registered).
+        assert!(crate::amd_speed::translator_on_for(hf::SWITCH, None, false, true));
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&hf::SWITCH), "not in the card table: the translator's own");
+    }
+
+    #[test]
+    fn half_fma_is_off_on_nvidia_and_its_event_is_the_lanes() {
+        // NVIDIA / another card: the switch is off whatever is set, so nothing is registered.
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(hf::SWITCH)));
+        assert!(!start_plan(false, true));
+        assert!(crate::amd_speed::plan_code(EVENT_HALF_FMA));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_HALF_FMA), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(721));
+        let sites = hf::FmaSites { native: [30, 6, 20], kept: [1, 0, 2, 0] };
+        let counts = hf::FmaCounts { armed: true, programs: 1, native: 56, kept: 3, lowerings: 2 };
+        let n = hf::FmaNote { program: hf::PROGRAMS[0], kind: hf::FmaKind::Lowered, sites, counts };
+        assert_eq!(
+            half_fma_text(&n),
+            "half fma: program 59b1ba494f18c894 native v_fma_f16 sites 56 (v_fma_f16 30, v_fmac_f16 6, v_pk_fma_f16 20), kept 3 (rtz 1, omod 2), lowerings 2"
+        );
+        assert_eq!(half_fma_words(&n), [hf::PROGRAMS[0], 30 | 6 << 32, 20 | 3 << 32, 2]);
+        assert_eq!((hf::FmaKind::Armed.code(), hf::FmaKind::Lowered.code()), (0, 1));
+    }
+}

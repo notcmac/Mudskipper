@@ -462,10 +462,15 @@ fn call(what: &'static str, name: &str) -> Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        CALLS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|c| (c.0, c.3) != (self.0, self.1));
+        let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        // (risk-3, `CMAC_AMD_SOAK` (AMD): the last creation that ended, for a lost card's note; off,
+        // one load.)
+        if crate::amd_speed::soak::on()
+            && let Some(c) = calls.iter().find(|c| (c.0, c.3) == (self.0, self.1))
+        {
+            crate::amd_speed::soak::made(c.1, &c.2);
+        }
+        calls.retain(|c| (c.0, c.3) != (self.0, self.1));
     }
 }
 
@@ -1176,6 +1181,7 @@ pub(super) fn finish_preload(limit: Duration) -> bool {
         drain_ms = began.elapsed().as_millis() as u64,
         "pipeline preparation: writer and sampler status"
     );
+    note_queue(crate::amd_speed::cache_async::BlobAt::Preparation);
     ready
 }
 
@@ -1238,6 +1244,7 @@ fn send(job: Job) -> bool {
                     Job::Created => {
                         let _ = persist_lists(super::make::entered_world());
                         say("a save of the list");
+                        note_queue(crate::amd_speed::cache_async::BlobAt::Save);
                     }
                 }
             }
@@ -1326,6 +1333,18 @@ pub(crate) fn end() {
         std::thread::sleep(Duration::from_millis(10));
     }
     say("the end");
+    note_queue(crate::amd_speed::cache_async::BlobAt::End);
+}
+
+/// sc-barriers-19 (the AMD speed plan): the writer's counts in the black box (`amd.blob_queue`),
+/// on an AMD card with `CMAC_AMD_W0_COUNTERS`; nothing otherwise (the counts are not read).
+fn note_queue(at: crate::amd_speed::cache_async::BlobAt) {
+    crate::amd_speed::cache_async::note_blob_queue(at, || crate::amd_speed::cache_async::BlobQueue {
+        queued: ACCEPTED.load(Relaxed),
+        written: COUNTS.written.load(Relaxed),
+        left: COUNTS.queue.load(Relaxed),
+        peak: COUNTS.queue_peak.load(Relaxed),
+    });
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the
@@ -1383,6 +1402,7 @@ fn say(at: &str) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
     say("the diagnostics report");
+    note_queue(crate::amd_speed::cache_async::BlobAt::Report);
 }
 
 #[cfg(test)]

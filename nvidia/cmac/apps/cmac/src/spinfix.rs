@@ -11,7 +11,8 @@
 //! - its frame heap's allocation (+0x31e30) works its alignment out with 64-bit divisions; here
 //!   without. What it cannot answer goes to the title's own function. A thread that asks before the
 //!   title laid the heap out waits for it instead of stopping the title (ours, 2026-12-24,
-//!   [`frameheap_awaited`]).
+//!   [`frameheap_awaited`]); on an AMD card the AMD guard waits instead (`CMAC_AMD_FRAMEHEAP_WAIT`,
+//!   [`frameheap_no_room`]).
 //!
 //! Each site's bytes are compared first; one that differs is left alone, the other two still go in.
 //!
@@ -148,6 +149,211 @@ static FRAMEHEAP_BUFFERS: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_STATE: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_BUFFER_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_ALLOC_ORIG: AtomicUsize = AtomicUsize::new(0);
+
+// 2026-12-26 (the AMD speed plan's start-up guard, AMD cards only; the user approved it): a title
+// thread can ask a frame heap for room before the title has set the heap up (its init,
+// title+0xcc8170, and the first turn of its frame ring, title+0x26784b0, have not run: base and
+// state word 0). The title's allocator then breaks at its own `int3` (title+0x31f50), with no
+// debugger an unhandled 0x80000003 (flight XKWs2; `research/speed-plan/exec/crash-xkw.md`).
+// There, and only there, a thread waits for the heap to be set up (Sleep(0), then Sleep(1), at
+// most `FRAMEHEAP_WAIT_CAP`) and takes the normal path; after the cap it falls back as before.
+// `CMAC_AMD_FRAMEHEAP_WAIT=0` leaves it out; another card never has it. The switch alone arms it at
+// install (no card is asked there, so a run on another card asks nothing new); the card is asked
+// only in the cold path, for a heap not set up, when the host device is usually made.
+const FRAMEHEAP_WAIT_OPT: &str = "CMAC_AMD_FRAMEHEAP_WAIT";
+/// The longest a thread waits for its heap to be set up.
+const FRAMEHEAP_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(2);
+/// Looks with `Sleep(0)` before the wait moves to `Sleep(1)`.
+const FRAMEHEAP_WAIT_YIELDS: u32 = 64;
+/// The black box's code (the speed plan registry's spare 939, `amd.frameheap_uninit_wait`).
+const FRAMEHEAP_WAIT_CODE: u16 = 939;
+/// Armed at install: the switch not turned off and the frame heap's detour in (the card is asked
+/// in [`frameheap_no_room`]).
+static FRAMEHEAP_WAIT: AtomicBool = AtomicBool::new(false);
+/// The title's image (base, size), for the caller's offset in the log.
+static FRAMEHEAP_TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
+static FRAMEHEAP_TITLE_SIZE: AtomicUsize = AtomicUsize::new(0);
+/// The heaps whose wait was logged (one bit a heap).
+static FRAMEHEAP_WAIT_SAID: AtomicU64 = AtomicU64::new(0);
+/// Waits in this run.
+static FRAMEHEAP_WAITS: AtomicU64 = AtomicU64::new(0);
+/// The time waited in this run, all waits (µs).
+static FRAMEHEAP_WAITED_US: AtomicU64 = AtomicU64::new(0);
+/// The waits that reached the cap in this run.
+static FRAMEHEAP_WAIT_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// The black box's meta with the guard's count (`armed, waits N, ...`).
+const FRAMEHEAP_WAIT_META: &str = "amd.frameheap_wait";
+/// Held while a wait adds to the counters and writes the meta, and while the minute line reads them
+/// and writes it, so the meta always ends with the newest count (two waits at once, or a wait and the
+/// minute line, cannot leave an older count last). Cold path: only waits and the minute line take it.
+static FRAMEHEAP_WAIT_COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The guard's count as text (`armed, waits N, ...`). Pure.
+fn frameheap_wait_text(waits: u64, waited_us: u64, timeouts: u64) -> String {
+    format!("armed, waits {waits}, waited {:.1} ms, at the cap {timeouts}", waited_us as f64 / 1000.0)
+}
+
+/// One wait added to the run's count: (waits, time waited in µs, waits at the cap) before it, the
+/// wait's time and its outcome, to the count after it. The counts saturate; only a wait that reached
+/// the cap counts as one at the cap. Pure.
+fn frameheap_wait_tally(prev: (u64, u64, u64), us: u64, outcome: WaitOutcome) -> (u64, u64, u64) {
+    let (waits, waited_us, timeouts) = prev;
+    (
+        waits.saturating_add(1),
+        waited_us.saturating_add(us),
+        timeouts.saturating_add(u64::from(outcome == WaitOutcome::TimedOut)),
+    )
+}
+
+/// The guard's summary (the minute line, the run's end line and the meta): `None` unless it is
+/// `armed` on a card known to be AMD's (`amd`), so another card or the switch off says nothing new.
+/// Pure.
+fn frameheap_wait_summary(armed: bool, amd: Option<bool>, waits: u64, waited_us: u64, timeouts: u64) -> Option<String> {
+    (armed && amd == Some(true)).then(|| frameheap_wait_text(waits, waited_us, timeouts))
+}
+
+/// [`frameheap_wait_summary`] from this run's counters.
+fn frameheap_wait_summary_now() -> Option<String> {
+    frameheap_wait_summary(
+        FRAMEHEAP_WAIT.load(Ordering::Acquire),
+        cmac_gpu::hwinfo::amd_card_if_known(),
+        FRAMEHEAP_WAITS.load(Ordering::Relaxed),
+        FRAMEHEAP_WAITED_US.load(Ordering::Relaxed),
+        FRAMEHEAP_WAIT_TIMEOUTS.load(Ordering::Relaxed),
+    )
+}
+
+/// The minute line (`cmac_gpu::also_each_minute`, registered with the guard armed): the summary,
+/// also kept as the meta [`FRAMEHEAP_WAIT_META`]; nothing on another card.
+fn frameheap_wait_minute() -> Option<String> {
+    let text = {
+        let _count = FRAMEHEAP_WAIT_COUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let text = frameheap_wait_summary_now()?;
+        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &text);
+        text
+    };
+    Some(format!("frameheap_uninit_wait: {text} ({FRAMEHEAP_WAIT_OPT}=0 leaves the wait out)"))
+}
+
+/// The run's end, before the black box stops (`run`): the summary in the log and the meta, as the
+/// minute line; nothing with the guard off or on another card.
+pub fn frameheap_wait_at_end() {
+    if let Some(line) = frameheap_wait_minute() {
+        tracing::info!("{line} (the run's end)");
+    }
+}
+
+/// Whether the guard is armed: an AMD card and `CMAC_AMD_FRAMEHEAP_WAIT` not turned off. Pure.
+const fn frameheap_wait_armed(amd: bool, not_off: bool) -> bool {
+    amd && not_off
+}
+
+/// A heap the title has not set up yet: no base and an empty state word. Pure.
+const fn frameheap_unset(base: u64, state: u64) -> bool {
+    base == 0 && state == 0
+}
+
+/// A heap the title has set up: its base and its state word written (the init, then the first
+/// turn of the frame ring). Pure.
+const fn frameheap_ready(base: u64, state: u64) -> bool {
+    base != 0 && state != 0
+}
+
+/// What the wait does after `looks` looks and `waited`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitStep {
+    /// `Sleep(0)`: gives the rest of the slice to a ready thread.
+    Yield,
+    /// `Sleep(1)`.
+    Sleep1,
+    /// The cap: no more waiting.
+    GiveUp,
+}
+
+/// The step after `looks` looks and `waited`. Pure.
+fn frameheap_wait_step(looks: u32, waited: std::time::Duration) -> WaitStep {
+    if waited >= FRAMEHEAP_WAIT_CAP {
+        WaitStep::GiveUp
+    } else if looks < FRAMEHEAP_WAIT_YIELDS {
+        WaitStep::Yield
+    } else {
+        WaitStep::Sleep1
+    }
+}
+
+/// How a wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitOutcome {
+    /// The heap was set up, and the title's own function serves it (an alignment the bump does not
+    /// take exactly, `frameheap_lcm_exact` `None`).
+    TitleServes = 0,
+    /// The heap was set up and the request fitted.
+    Served = 1,
+    /// The heap was set up but the request did not fit: the title's own path, as before.
+    NoRoom = 2,
+    /// The cap passed first: the title's own path, as before.
+    TimedOut = 3,
+}
+
+/// Waits until `read` (base, state) says the heap is set up, or the cap passes; `waited` is the
+/// time so far and `pause` sleeps a step. Whether it was set up, and the looks taken.
+fn frameheap_wait_until_ready(
+    mut read: impl FnMut() -> (u64, u64),
+    mut waited: impl FnMut() -> std::time::Duration,
+    mut pause: impl FnMut(WaitStep),
+) -> (bool, u32) {
+    let mut looks = 0u32;
+    loop {
+        let (base, state) = read();
+        if frameheap_ready(base, state) {
+            return (true, looks);
+        }
+        match frameheap_wait_step(looks, waited()) {
+            WaitStep::GiveUp => return (false, looks),
+            step => pause(step),
+        }
+        looks = looks.saturating_add(1);
+    }
+}
+
+/// The outcome of a wait that ended `ready` (or not) and whose second try `served` (or not);
+/// `bumped` whether a second try was ours to make (an exact alignment). Pure.
+const fn frameheap_wait_outcome(ready: bool, bumped: bool, served: bool) -> WaitOutcome {
+    match (ready, bumped, served) {
+        (false, ..) => WaitOutcome::TimedOut,
+        (true, false, _) => WaitOutcome::TitleServes,
+        (true, true, true) => WaitOutcome::Served,
+        (true, true, false) => WaitOutcome::NoRoom,
+    }
+}
+
+/// The black box's `aux`: the outcome (bits 0-1), from the top (bit 2), the heap (bits 3-10),
+/// waited inside a global table rewrite (bit 11). Pure.
+const fn frameheap_wait_aux(outcome: WaitOutcome, reverse: bool, heap: usize, in_gate: bool) -> u16 {
+    let heap = if heap > 0xFF { 0xFF } else { heap as u16 };
+    (outcome as u16) | ((reverse as u16) << 2) | (heap << 3) | ((in_gate as u16) << 11)
+}
+
+/// The wait and its second try: waits until `read` says the heap is set up (or the cap), then
+/// `bump` (`None` when the alignment is not ours to take: the title's own function serves). The
+/// outcome, the address served, and the looks taken.
+fn frameheap_wait_and_serve(
+    read: impl FnMut() -> (u64, u64),
+    waited: impl FnMut() -> std::time::Duration,
+    pause: impl FnMut(WaitStep),
+    bump: Option<impl FnOnce() -> Option<u64>>,
+) -> (WaitOutcome, Option<u64>, u32) {
+    let (ready, looks) = frameheap_wait_until_ready(read, waited, pause);
+    let bumped = bump.is_some();
+    let served = if ready { bump.and_then(|bump| bump()) } else { None };
+    (frameheap_wait_outcome(ready, bumped, served.is_some()), served, looks)
+}
+
+/// Whether this is the first wait logged for `heap` (one bit a heap; 63 and up share a bit).
+fn frameheap_first_for_heap(said: &AtomicU64, heap: usize) -> bool {
+    let bit = 1u64 << heap.min(63);
+    said.fetch_or(bit, Ordering::Relaxed) & bit == 0
+}
 
 fn ttas_spinfix_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -529,12 +735,34 @@ extern "system" fn frameheap_alloc_hook(
     let table_align =
         unsafe { *((FRAMEHEAP_ALIGN_TABLE.load(Ordering::Relaxed) + class * 8) as *const u64) };
     let Some(lcm) = frameheap_lcm_exact(table_align, caller_align) else {
+        if FRAMEHEAP_WAIT.load(Ordering::Relaxed) {
+            return frameheap_no_room(size, is_reverse, class_idx, caller_align, heap_idx, None);
+        }
         return frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx);
     };
 
     let heap = (heap_idx as u32) as usize;
     // SAFETY: `g_frameheap` arrays are indexed by `heap_idx` (`u32`).
-    let (delta, heap_base, state_slot) = unsafe {
+    let (delta, heap_base, state_slot) = unsafe { frameheap_slots(heap) };
+
+    match frameheap_bump_cas(state_slot, size as u32, (is_reverse as u8) != 0, delta, lcm) {
+        Some(offset) => (offset as u64).wrapping_add(heap_base),
+        // (2.2.5's wait for a heap not laid out yet, any card the AMD guard does not take.)
+        None if !FRAMEHEAP_WAIT.load(Ordering::Relaxed) => {
+            frameheap_unlaid_fallback(heap, heap_base, size, is_reverse, class_idx, caller_align, heap_idx)
+        }
+        None => frameheap_no_room(size, is_reverse, class_idx, caller_align, heap_idx, Some(lcm)),
+    }
+}
+
+/// The heap's alignment delta, base and state word, as the title's allocator reads them.
+///
+/// # Safety
+/// The frame heap's globals are published ([`install`]) and `heap` is a `heap_idx` the title passed.
+#[inline(always)]
+unsafe fn frameheap_slots(heap: usize) -> (u64, u64, &'static std::sync::atomic::AtomicU64) {
+    // SAFETY: as the caller promises.
+    unsafe {
         let bias = *((FRAMEHEAP_BIAS.load(Ordering::Relaxed) + heap * 4) as *const u32) as u64;
         let heap_base = *((FRAMEHEAP_BASE.load(Ordering::Relaxed) + heap * 8) as *const u64);
         let buf_base = *((FRAMEHEAP_BUFFERS.load(Ordering::Relaxed)
@@ -547,17 +775,177 @@ extern "system" fn frameheap_alloc_hook(
             heap_base,
             state_slot,
         )
-    };
-
-    match frameheap_bump_cas(state_slot, size as u32, (is_reverse as u8) != 0, delta, lcm) {
-        Some(offset) => (offset as u64).wrapping_add(heap_base),
-        // (Laid out meanwhile: the title's own function then takes from it.)
-        None if heap_base == 0 && !frameheap_awaited(|| frameheap_laid_out(heap)) => {
-            tracing::error!(heap, size, "frame heap: still not laid out, the title stops here");
-            frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
-        }
-        None => frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx),
     }
+}
+
+/// The title's own function after 2.2.5's wait (in-dev-2.2.5, every card): a bump that found no
+/// room on a heap with no base waits for the title to lay it out ([`frameheap_awaited`]), then the
+/// title's function takes from it. On an AMD card with `CMAC_AMD_FRAMEHEAP_WAIT` armed the AMD
+/// guard ([`frameheap_no_room`]) waits instead and this is not called.
+fn frameheap_unlaid_fallback(
+    heap: usize,
+    heap_base: u64,
+    size: u64,
+    is_reverse: u64,
+    class_idx: u64,
+    caller_align: u64,
+    heap_idx: u64,
+) -> u64 {
+    // (Laid out meanwhile: the title's own function then takes from it.) The card last, only for a
+    // heap with no base: an AMD card keeps its own guard's way (with `CMAC_AMD_FRAMEHEAP_WAIT=0`,
+    // the title's function as before the guard).
+    if heap_base == 0 && !cmac_gpu::hwinfo::amd_card() && !frameheap_awaited(|| frameheap_laid_out(heap)) {
+        tracing::error!(heap, size, "frame heap: still not laid out, the title stops here");
+    }
+    frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
+}
+
+/// No room (or an alignment the bump does not take, `lcm` `None`), with the guard armed: on an
+/// AMD card a heap not set up yet is waited for ([`frameheap_wait_and_serve`]) and asked again;
+/// anything else, another card, or a wait that ends at the cap goes to the title's own function as
+/// before.
+#[cold]
+#[inline(never)]
+fn frameheap_no_room(
+    size: u64,
+    is_reverse: u64,
+    class_idx: u64,
+    caller_align: u64,
+    heap_idx: u64,
+    lcm: Option<u64>,
+) -> u64 {
+    let heap = (heap_idx as u32) as usize;
+    // SAFETY: as in the hook.
+    let (_, heap_base, state_slot) = unsafe { frameheap_slots(heap) };
+    // The card last: only a heap not set up asks it (another card's full heap goes on as before).
+    if frameheap_unset(heap_base, state_slot.load(Ordering::Acquire))
+        && frameheap_wait_armed(cmac_gpu::hwinfo::amd_card(), FRAMEHEAP_WAIT.load(Ordering::Relaxed))
+    {
+        let reverse = (is_reverse as u8) != 0;
+        let in_gate = crate::hooks::inside_global_table_gate();
+        let start = std::time::Instant::now();
+        let (outcome, served, looks) = frameheap_wait_and_serve(
+            // SAFETY: the globals of `frameheap_slots`; volatile, so each look reads the title's word again.
+            || unsafe {
+                let base = ((FRAMEHEAP_BASE.load(Ordering::Relaxed) + heap * 8) as *const u64).read_volatile();
+                let state = (*((FRAMEHEAP_STATE.load(Ordering::Relaxed) + heap * 8)
+                    as *const std::sync::atomic::AtomicU64))
+                    .load(Ordering::Acquire);
+                (base, state)
+            },
+            || start.elapsed(),
+            frameheap_pause,
+            lcm.map(|lcm| {
+                move || {
+                    // SAFETY: as in the hook; read again now that the title has written them.
+                    let (delta, base, slot) = unsafe { frameheap_slots(heap) };
+                    frameheap_bump_cas(slot, size as u32, reverse, delta, lcm)
+                        .map(|offset| (offset as u64).wrapping_add(base))
+                }
+            }),
+        );
+        frameheap_wait_said(heap, size, reverse, start.elapsed(), looks, outcome, in_gate);
+        if let Some(address) = served {
+            return address;
+        }
+        return frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx);
+    }
+    // Not the AMD guard's: a bump without room goes the way of 2.2.5 (its wait for a heap with no
+    // base, then the title's function); an alignment the bump does not take goes to the title's
+    // function, as in 2.2.5.
+    if lcm.is_some() {
+        return frameheap_unlaid_fallback(heap, heap_base, size, is_reverse, class_idx, caller_align, heap_idx);
+    }
+    frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
+}
+
+/// One step of the wait: `Sleep(0)` or `Sleep(1)`.
+fn frameheap_pause(step: WaitStep) {
+    let ms = match step {
+        WaitStep::Yield => 0,
+        WaitStep::Sleep1 => 1,
+        WaitStep::GiveUp => return,
+    };
+    // SAFETY: no pointers.
+    unsafe { windows_sys::Win32::System::Threading::Sleep(ms) };
+}
+
+/// The wait's black-box event (`amd.frameheap_uninit_wait`, every wait) and its log line (once a
+/// heap, and every wait that reached the cap).
+fn frameheap_wait_said(
+    heap: usize,
+    size: u64,
+    reverse: bool,
+    waited: std::time::Duration,
+    looks: u32,
+    outcome: WaitOutcome,
+    in_gate: bool,
+) {
+    // SAFETY: no arguments.
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let frame = cmac_hle::frames_begun();
+    let caller = frameheap_title_caller();
+    let us = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+    // The count and the meta under one lock, so the meta ends with the newest count whatever ends
+    // the run. (Here the card is AMD's and the guard armed: the wait asked the card.)
+    let n = {
+        let _count = FRAMEHEAP_WAIT_COUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = (
+            FRAMEHEAP_WAITS.load(Ordering::Relaxed),
+            FRAMEHEAP_WAITED_US.load(Ordering::Relaxed),
+            FRAMEHEAP_WAIT_TIMEOUTS.load(Ordering::Relaxed),
+        );
+        let (n, total_us, timeouts) = frameheap_wait_tally(prev, us, outcome);
+        FRAMEHEAP_WAITS.store(n, Ordering::Relaxed);
+        FRAMEHEAP_WAITED_US.store(total_us, Ordering::Relaxed);
+        FRAMEHEAP_WAIT_TIMEOUTS.store(timeouts, Ordering::Relaxed);
+        cmac_gpu::amd_speed::meta(FRAMEHEAP_WAIT_META, &frameheap_wait_text(n, total_us, timeouts));
+        n
+    };
+    cmac_gpu::amd_speed::event(
+        FRAMEHEAP_WAIT_CODE,
+        frameheap_wait_aux(outcome, reverse, heap, in_gate),
+        [size, us, u64::from(thread) | (frame.min(0xFFFF_FFFF) << 32), caller as u64],
+    );
+    if frameheap_first_for_heap(&FRAMEHEAP_WAIT_SAID, heap) || outcome == WaitOutcome::TimedOut {
+        tracing::warn!(
+            "frameheap_uninit_wait: heap {heap} asked for before the title set it up: size {size:#x}, \
+             from the top {reverse}, caller title+{caller:#x}, thread {thread}, frame {frame}, \
+             waited {:.1} ms ({looks} looks){}, {} (wait {n} of the run; {FRAMEHEAP_WAIT_OPT}=0 leaves the wait out)",
+            waited.as_secs_f64() * 1000.0,
+            if in_gate {
+                " inside a global table rewrite (its writer and a stripe held: a set-up that binds through \
+                 that gate waits for this wait)"
+            } else {
+                ""
+            },
+            match outcome {
+                WaitOutcome::TitleServes => "set up: the title's own function serves it",
+                WaitOutcome::Served => "served after the set-up",
+                WaitOutcome::NoRoom => "set up, but no room: the title's own path",
+                WaitOutcome::TimedOut => "not set up within 2 s: the title's own path (its frame heap break follows)",
+            },
+        );
+    }
+}
+
+/// The first return address on this thread's stack in the title's image, as an offset in it (0 when
+/// none is found): the title's call into the frame heap.
+fn frameheap_title_caller() -> usize {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut std::ffi::c_void, hash: *mut u32) -> u16;
+    }
+    let base = FRAMEHEAP_TITLE_BASE.load(Ordering::Relaxed);
+    let size = FRAMEHEAP_TITLE_SIZE.load(Ordering::Relaxed);
+    let mut frames = [std::ptr::null_mut(); 16];
+    // SAFETY: room for the frames asked for.
+    let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+    frames[..usize::from(n)]
+        .iter()
+        .map(|&f| f as usize)
+        .find(|&f| f >= base && f - base < size)
+        .map_or(0, |f| f - base)
 }
 
 /// Whether the title has given frame heap `heap` its memory: its buffers, its base and its room.
@@ -597,8 +985,9 @@ fn frameheap_awaited(laid_out: impl Fn() -> bool) -> bool {
 }
 
 /// Puts the three in, unless `CMAC_TTAS_SPINFIX=0`. Call before the title runs, and after whatever
-/// compares the lock's first bytes (`cmac_hle::water_order`, `cmac_hle::weather`).
-pub fn install(blake3_hex: &str, base: usize) {
+/// compares the lock's first bytes (`cmac_hle::water_order`, `cmac_hle::weather`). `size` is the
+/// title image's size (for the frame heap wait's caller, AMD only).
+pub fn install(blake3_hex: &str, base: usize, size: usize) {
     if !ttas_spinfix_enabled() {
         tracing::info!("hook: the title's lock, job queue and frame heap left as they are ({TTAS_SPINFIX_OPT}=0)");
         return;
@@ -642,6 +1031,28 @@ pub fn install(blake3_hex: &str, base: usize) {
             "hook: {TTAS_SPINFIX_OPT} partial status: lock={lock_ok:?}, mpmc={mpmc_ok:?}, frameheap={heap_ok:?}"
         ),
     }
+    // The start-up guard (AMD only, on unless `CMAC_AMD_FRAMEHEAP_WAIT=0`): only with the frame
+    // heap's detour in. Armed by the switch alone and silent here: the card is asked only in the
+    // cold path (`frameheap_no_room`), so off, or on any other card, nothing is said or asked.
+    if heap_ok.is_ok() && cmac_core::switch::on_unless_off(FRAMEHEAP_WAIT_OPT) {
+        FRAMEHEAP_TITLE_BASE.store(base, Ordering::Relaxed);
+        FRAMEHEAP_TITLE_SIZE.store(size, Ordering::Relaxed);
+        FRAMEHEAP_WAIT.store(true, Ordering::Release);
+        // Its count each minute (`armed, waits N`), said only once the card is known to be AMD's.
+        cmac_gpu::also_each_minute(frameheap_wait_minute);
+    }
+}
+
+/// Whether the start-up guard's switch armed it (the frame heap's detour in, `CMAC_AMD_FRAMEHEAP_WAIT`
+/// not `0`), any card: for the crash report's known title faults, which ask the card themselves.
+pub fn frameheap_wait_switched_on() -> bool {
+    FRAMEHEAP_WAIT.load(Ordering::Acquire)
+}
+
+/// Whether the card is known to be AMD's without asking one (`cmac_gpu::hwinfo::amd_card_if_known`):
+/// the crash report's test for its known title faults (`cmac_loader::tag_known_title_faults`).
+pub fn card_known_amd() -> bool {
+    cmac_gpu::hwinfo::amd_card_if_known() == Some(true)
 }
 
 /// Each loader call compares its own exact entry bytes before writing. A mismatch
@@ -791,6 +1202,195 @@ mod tests {
         assert_eq!(off, 0x100);
         assert_eq!(slot.load(Ordering::Relaxed) as u32, 0x140);
         assert_eq!(frameheap_bump_cas(&slot, 8192, false, 0, 0x100), None);
+    }
+
+    /// The start-up guard's decisions: armed only on AMD with the switch not off; a heap waited for
+    /// only with base and state 0, served once both are written.
+    #[test]
+    fn frameheap_wait_is_armed_on_amd_and_only_for_a_heap_not_set_up() {
+        assert!(frameheap_wait_armed(true, true));
+        assert!(!frameheap_wait_armed(false, true), "another card: as before");
+        assert!(!frameheap_wait_armed(true, false), "CMAC_AMD_FRAMEHEAP_WAIT=0: as before");
+        assert!(!frameheap_wait_armed(false, false));
+
+        assert!(frameheap_unset(0, 0));
+        assert!(!frameheap_unset(0x1000, 0), "a base: set up, a full heap is the title's");
+        assert!(!frameheap_unset(0, 4096 << 32));
+        assert!(!frameheap_unset(0x1000, (4096 << 32) | 0x40));
+
+        assert!(frameheap_ready(0x1000, 4096 << 32));
+        assert!(!frameheap_ready(0x1000, 0), "the base before the first ring turn: not yet");
+        assert!(!frameheap_ready(0, 4096 << 32), "a state without a base would give pointers near 0");
+    }
+
+    #[test]
+    fn frameheap_wait_steps_yield_then_sleep_then_give_up_at_the_cap() {
+        use std::time::Duration;
+        assert_eq!(frameheap_wait_step(0, Duration::ZERO), WaitStep::Yield);
+        assert_eq!(frameheap_wait_step(FRAMEHEAP_WAIT_YIELDS - 1, Duration::from_millis(1)), WaitStep::Yield);
+        assert_eq!(frameheap_wait_step(FRAMEHEAP_WAIT_YIELDS, Duration::from_millis(1)), WaitStep::Sleep1);
+        assert_eq!(frameheap_wait_step(5000, Duration::from_millis(1999)), WaitStep::Sleep1);
+        assert_eq!(frameheap_wait_step(5000, FRAMEHEAP_WAIT_CAP), WaitStep::GiveUp);
+        assert_eq!(frameheap_wait_step(0, FRAMEHEAP_WAIT_CAP), WaitStep::GiveUp, "the cap wins over the yields");
+        assert_eq!(FRAMEHEAP_WAIT_CAP, Duration::from_secs(2));
+    }
+
+    /// The wait on a fake clock: each look reads again, set up after a few looks; never set up ends
+    /// at the cap; already set up takes no pause.
+    #[test]
+    fn frameheap_wait_rereads_until_set_up_or_the_cap() {
+        use std::time::Duration;
+        let mut looks = 0u32;
+        let mut pauses = Vec::new();
+        let (ready, n) = frameheap_wait_until_ready(
+            || {
+                looks += 1;
+                match looks {
+                    1..=3 => (0, 0),
+                    4 => (0x1000, 0),
+                    _ => (0x1000, 4096 << 32),
+                }
+            },
+            || Duration::ZERO,
+            |step| pauses.push(step),
+        );
+        assert!(ready);
+        assert_eq!((n, looks), (4, 5));
+        assert_eq!(pauses, [WaitStep::Yield; 4]);
+
+        let now = std::cell::Cell::new(Duration::ZERO);
+        let mut slept = 0u32;
+        let (ready, n) = frameheap_wait_until_ready(
+            || (0, 0),
+            || now.get(),
+            |step| {
+                slept += 1;
+                let step = if step == WaitStep::Yield { Duration::from_micros(10) } else { Duration::from_millis(1) };
+                now.set(now.get() + step);
+            },
+        );
+        let now = now.get();
+        assert!(!ready);
+        assert_eq!(n, slept);
+        assert!(now >= FRAMEHEAP_WAIT_CAP && now < FRAMEHEAP_WAIT_CAP + Duration::from_millis(2), "{now:?}");
+
+        let (ready, n) =
+            frameheap_wait_until_ready(|| (0x1000, 1 << 32), || unreachable!("no clock"), |_| unreachable!("no pause"));
+        assert!(ready);
+        assert_eq!(n, 0);
+    }
+
+    /// 2026-12-27 (next plan item 8): the guard's count is said only armed on a card known to be
+    /// AMD's, and says the waits, the time and the waits at the cap.
+    #[test]
+    fn frameheap_wait_summary_only_armed_on_a_known_amd_card() {
+        assert_eq!(frameheap_wait_summary(false, Some(true), 3, 1500, 0), None, "switch off");
+        assert_eq!(frameheap_wait_summary(true, Some(false), 0, 0, 0), None, "another card");
+        assert_eq!(frameheap_wait_summary(true, None, 0, 0, 0), None, "card not known yet");
+        assert_eq!(
+            frameheap_wait_summary(true, Some(true), 0, 0, 0).as_deref(),
+            Some("armed, waits 0, waited 0.0 ms, at the cap 0")
+        );
+        assert_eq!(
+            frameheap_wait_summary(true, Some(true), 4, 2_501_300, 1).as_deref(),
+            Some("armed, waits 4, waited 2501.3 ms, at the cap 1")
+        );
+    }
+
+    /// 2026-12-27 (review of item 8): one wait adds one wait and its time; only a wait at the cap
+    /// adds one at the cap; the counts saturate.
+    #[test]
+    fn frameheap_wait_tally_counts_each_wait() {
+        assert_eq!(frameheap_wait_tally((0, 0, 0), 1500, WaitOutcome::Served), (1, 1500, 0));
+        assert_eq!(frameheap_wait_tally((1, 1500, 0), 2_000_000, WaitOutcome::TimedOut), (2, 2_001_500, 1));
+        assert_eq!(frameheap_wait_tally((2, 10, 1), 5, WaitOutcome::NoRoom), (3, 15, 1));
+        assert_eq!(frameheap_wait_tally((3, 15, 1), 0, WaitOutcome::TitleServes), (4, 15, 1));
+        assert_eq!(
+            frameheap_wait_tally((u64::MAX, u64::MAX - 1, u64::MAX), u64::MAX, WaitOutcome::TimedOut),
+            (u64::MAX, u64::MAX, u64::MAX),
+            "saturates"
+        );
+        assert_eq!(frameheap_wait_text(4, 2_501_300, 1), "armed, waits 4, waited 2501.3 ms, at the cap 1");
+    }
+
+    #[test]
+    fn frameheap_wait_outcome_aux_and_once_a_heap() {
+        assert_eq!(frameheap_wait_outcome(true, true, true), WaitOutcome::Served);
+        assert_eq!(frameheap_wait_outcome(true, true, false), WaitOutcome::NoRoom);
+        assert_eq!(frameheap_wait_outcome(true, false, false), WaitOutcome::TitleServes);
+        assert_eq!(frameheap_wait_outcome(false, true, false), WaitOutcome::TimedOut);
+        assert_eq!(frameheap_wait_outcome(false, false, false), WaitOutcome::TimedOut);
+        assert_eq!(frameheap_wait_outcome(false, true, true), WaitOutcome::TimedOut);
+
+        assert_eq!(frameheap_wait_aux(WaitOutcome::Served, false, 0, false), 1);
+        assert_eq!(frameheap_wait_aux(WaitOutcome::TitleServes, false, 2, false), 2 << 3);
+        assert_eq!(frameheap_wait_aux(WaitOutcome::TimedOut, true, 1, false), 3 | 4 | 8);
+        assert_eq!(frameheap_wait_aux(WaitOutcome::NoRoom, false, 5, false), 2 | (5 << 3));
+        assert_eq!(frameheap_wait_aux(WaitOutcome::TimedOut, true, 1, true), 3 | 4 | 8 | (1 << 11), "in the gate");
+        assert_eq!(frameheap_wait_aux(WaitOutcome::Served, false, 1000, false) >> 3, 0xFF, "a big index is capped");
+        assert!(frameheap_wait_aux(WaitOutcome::TimedOut, true, 1000, true) < 0x8000, "aux has 15 bits");
+
+        let said = AtomicU64::new(0);
+        assert!(frameheap_first_for_heap(&said, 1));
+        assert!(!frameheap_first_for_heap(&said, 1));
+        assert!(frameheap_first_for_heap(&said, 0));
+        assert!(frameheap_first_for_heap(&said, 70));
+        assert!(!frameheap_first_for_heap(&said, 63), "63 and up share a bit");
+    }
+
+    /// The proof of the wait: a heap the "title" sets up late on another thread (only after the
+    /// waiter has looked a few times; base, then state, as its frame ring turn does) is waited for
+    /// with the real sleeps and then served from the heap set up: the outcome is `Served`, not
+    /// only "no crash". (The clock stays at 0, so no timing decides the test.) With an alignment
+    /// not ours, the same wait hands the request to the title's own function.
+    #[test]
+    fn frameheap_wait_serves_a_heap_set_up_late() {
+        use std::time::Duration;
+        static BASE: AtomicU64 = AtomicU64::new(0);
+        static STATE: AtomicU64 = AtomicU64::new(0);
+        static LOOKED: AtomicU32 = AtomicU32::new(0);
+        let title = std::thread::spawn(|| {
+            while LOOKED.load(Ordering::Acquire) < 3 {
+                std::thread::yield_now();
+            }
+            BASE.store(0x10_0000, Ordering::Release);
+            STATE.store(0x1000 << 32, Ordering::Release);
+        });
+        let (outcome, served, looks) = frameheap_wait_and_serve(
+            || {
+                let words = (BASE.load(Ordering::Acquire), STATE.load(Ordering::Acquire));
+                LOOKED.fetch_add(1, Ordering::AcqRel);
+                words
+            },
+            || Duration::ZERO,
+            frameheap_pause,
+            Some(|| {
+                frameheap_bump_cas(&STATE, 0x40, false, 0, 0x10).map(|o| (o as u64) + BASE.load(Ordering::Acquire))
+            }),
+        );
+        title.join().unwrap();
+        assert_eq!(outcome, WaitOutcome::Served);
+        let address = served.expect("served from the heap set up");
+        assert!((0x10_0000..0x10_1000).contains(&address), "{address:#x}");
+        assert!(looks >= 2, "it waited ({looks} looks)");
+
+        let (outcome, served, _) = frameheap_wait_and_serve(
+            || (0x10_0000, 0x1000 << 32),
+            || Duration::ZERO,
+            |_| {},
+            None::<fn() -> Option<u64>>,
+        );
+        assert_eq!((outcome, served), (WaitOutcome::TitleServes, None));
+    }
+
+    /// The bump on a heap not set up finds no room in both directions, as the title's own code does:
+    /// the only case the guard waits on.
+    #[test]
+    fn frameheap_bump_on_a_heap_not_set_up_finds_no_room() {
+        let slot = AtomicU64::new(0);
+        assert_eq!(frameheap_bump_cas(&slot, 0x7fc, true, 0, 0x10), None);
+        assert_eq!(frameheap_bump_cas(&slot, 0x7fc, false, 0, 0x10), None);
+        assert_eq!(slot.load(Ordering::Relaxed), 0);
     }
 
     /// 2026-12-24. A thread that asks a frame heap for memory before another laid it out goes on

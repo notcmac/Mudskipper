@@ -73,8 +73,11 @@ impl State {
         if owed == 0 || COMPLETED.load(Acquire) >= owed {
             return;
         }
+        // sc-streaming-08 step 1: noted (Doing::HeapPassSettle) and timed with the AMD counters on; None otherwise.
+        let _settle = crate::amd_speed::texture_upload::heap_pass_settle(owed);
         let _zone = cmac_tracy::zone!("list: close behind the heap pass");
         if !wait(&COMPLETED, &WHOLE_PASS, owed, LONGEST) {
+            crate::amd_speed::texture_upload::heap_pass_settle_gave_up();
             static SAID: Once = Once::new();
             SAID.call_once(|| {
                 tracing::warn!("draw: a list closed without the frame's pass over the view heap, which nobody finished (said once)")

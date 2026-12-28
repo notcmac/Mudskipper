@@ -41,6 +41,11 @@
 //! Cache: NONE. No translator code (B1's tuned translations are its own keys); nothing here moves
 //! a key on either card maker. No switch of its own: `CMAC_TUNE`'s part (`crate::tune::on`), held
 //! on every card until Gate B; with it off nothing here is planned, queued, made or asked.
+//! 2026-12-25 (the cut plan's X4b): `CMAC_TUNE_FORCE` (`super::forced`, unset by default) plans
+//! forced programs on an AMD card with or without `CMAC_TUNE`: one sibling each, made without the
+//! tuning's records, bound from the first frame ([`make_forced`], [`close_preparation`], [`pick`]).
+//! 2026-12-25 (X5): a forced pixel program too, through B2g's graphics arm ([`made_draw`],
+//! [`make_draw`], [`pick_draw`]) with or without `CMAC_TUNE_DRAWS`.
 //!
 //! Not in v1 (design-b2 §4, review B §3.7): folder (`replacement`) recipes, indirect dispatches
 //! (they run the original), and a tuned translation kept in the shader cache (made again at each
@@ -160,6 +165,14 @@ pub(crate) struct Entry {
     draw: AtomicBool,
     /// Its graphics pipelines taken (at most [`MOST_DRAW_PIPELINES`]).
     draw_pipelines: AtomicU8,
+    /// 2026-12-25 (the cut plan's X4b). A `CMAC_TUNE_FORCE` entry (`super::forced`): its one sibling
+    /// is made without the tuning's records and runs from the first frame; nothing tests or duels it.
+    forced: bool,
+    /// 2026-12-26 (the AMD speed plan's p02-s1, [`forced_indirect`]). A forced entry's indirect
+    /// dispatches seen, and those that bound its sibling: counted only with
+    /// `CMAC_AMD_INDIRECT_SIBLINGS` or `CMAC_AMD_W0_COUNTERS` on an AMD card (0 otherwise).
+    indirect_seen: AtomicU64,
+    indirect_taken: AtomicU64,
 }
 
 impl Entry {
@@ -180,7 +193,15 @@ impl Entry {
             dispatches: AtomicU64::new(0),
             draw: AtomicBool::new(false),
             draw_pipelines: AtomicU8::new(0),
+            forced: false,
+            indirect_seen: AtomicU64::new(0),
+            indirect_taken: AtomicU64::new(0),
         }
+    }
+
+    /// A forced entry's: `variant` its one sibling ([`Entry::forced`]).
+    fn forced(program: u64, variant: VariantId) -> Entry {
+        Entry { forced: true, ..Entry::new(program, &[variant]) }
     }
 
     /// Sibling `slot` (1..=[`MOST_SIBLINGS`]) if made.
@@ -198,6 +219,9 @@ impl Entry {
 static TABLE: OnceLock<Vec<&'static Entry>> = OnceLock::new();
 /// The plan has programs: the publish hook looks (one load otherwise).
 static PLANNED: AtomicBool = AtomicBool::new(false);
+/// 2026-12-25 (the cut plan's X5). A `CMAC_TUNE_FORCE` entry is in the plan: the graphics arm of
+/// [`made`] looks for forced pixel programs with `CMAC_TUNE_DRAWS` off as well.
+static FORCED_ANY: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Any sibling made by the fence: dispatches ask (one `Acquire` load otherwise).
 static READY: AtomicBool = AtomicBool::new(false);
@@ -264,11 +288,85 @@ pub(crate) fn start(card: super::file::Card) {
     super::use_defaults(default_candidates);
     super::use_dispatches(dispatches_of);
     super::open(card);
-    if !super::on() || super::mode() == super::Mode::Off {
+    let forced = forced_at_start(card.vendor);
+    let tuning = super::on() && super::mode() != super::Mode::Off;
+    if !tuning && forced.is_empty() {
         return;
     }
-    let chosen = super::chosen();
-    plan(&capped(&chosen, &|p, v| super::may_run_live(p, v, LiveUse::Chosen), tuning_programs(super::mode())));
+    let chosen = if tuning {
+        capped(&super::chosen(), &|p, v| super::may_run_live(p, v, LiveUse::Chosen), tuning_programs(super::mode()))
+    } else {
+        Vec::new()
+    };
+    plan(&chosen, forced);
+}
+
+/// 2026-12-25 (the cut plan's X4b). The `CMAC_TUNE_FORCE` entries a card of `vendor` takes (an AMD
+/// card's only), logged with what was refused, and the meta `shader.tune.forced`. Nothing is
+/// said with nothing forced, nor of the AMD default (the switch unset) on another card.
+fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
+    let (all, refused) = super::forced::entries();
+    let default = super::forced::from_default();
+    if (all.is_empty() && refused.is_empty()) || (default && vendor != 0x1002) {
+        return &[];
+    }
+    for r in refused {
+        tracing::warn!(switch = super::forced::SWITCH, "self-tuning siblings: a forced entry refused: {r}");
+    }
+    let taken = super::forced::for_vendor(vendor, all);
+    // (2026-12-26: an entry's rewrite chain too, `+r<chain>`: the AMD default's e622 has one)
+    let name = |f: &super::forced::Forced| {
+        let chain = if f.chain != 0 { format!("+r{:x}", f.chain) } else { String::new() };
+        format!("{:016x}={:#010x}{chain}", f.program, f.knobs)
+    };
+    // (2026-12-27, gain5-1a review: CMAC_AMD_SERIAL_PLACE's own entries apart, named by their
+    // switch, so they are not folded into the AMD default's count.)
+    let (serial, base): (Vec<_>, Vec<_>) = taken.iter().partition(|f| super::forced::from_serial_place(f.program));
+    let names: Vec<String> = base.iter().map(|f| name(f)).collect();
+    let line = if taken.is_empty() && !all.is_empty() {
+        format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
+    } else {
+        let serial = if serial.is_empty() {
+            String::new()
+        } else {
+            let s: Vec<String> = serial.iter().map(|f| name(f)).collect();
+            format!("; {} forced by {}: {}", s.len(), super::forced::SERIAL_PLACE, s.join(" "))
+        };
+        format!(
+            "{} programs forced{}: {}{serial}; {} entries refused",
+            base.len(),
+            if default { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() },
+            if names.is_empty() { "-".to_owned() } else { names.join(" ") },
+            refused.len()
+        )
+    };
+    tracing::info!(switch = super::forced::SWITCH, "self-tuning siblings: {line}");
+    if bb::running() {
+        bb::set_meta("shader.tune.forced", &line);
+    }
+    // (2026-12-27, the next plan's gain5-1a: which of its entries this card took, its own line and meta.)
+    if vendor == 0x1002 && crate::amd_speed::switch(super::forced::SERIAL_PLACE) {
+        let extra = super::forced::parse(super::forced::SERIAL_PLACE_ENTRIES).0;
+        let took: Vec<String> = extra
+            .iter()
+            .map(|e| {
+                // (2026-12-27 review: list membership only; whether the sibling was made and used
+                // on the indirect path is for the 862/863 notes and the per-program sibling lines.)
+                let mine = super::forced::of(e.program, taken) == Some(*e);
+                format!("{:016x} {}", e.program, if mine { "in the forced list" } else { "NOT in the forced list" })
+            })
+            .collect();
+        let line = format!(
+            "serial-chain place word 0x400000 (gain5-1a): {} (list only; made/used: the 862/863 notes forced by {})",
+            took.join(", "),
+            super::forced::SERIAL_PLACE
+        );
+        tracing::info!(switch = super::forced::SERIAL_PLACE, "self-tuning siblings: {line} (AMD only; indirect dispatches need CMAC_AMD_INDIRECT_SIBLINGS)");
+        if bb::running() {
+            bb::set_meta("amd.serial_place", &line);
+        }
+    }
+    taken
 }
 
 /// Whether the host is an AMD card (false before the host device).
@@ -276,12 +374,16 @@ fn amd() -> bool {
     crate::host::host().is_some_and(|h| h.is_amd())
 }
 
-/// The plan of `chosen` (B5's list: the adopted first, then the candidates).
-fn plan(chosen: &[(u64, VariantId)]) {
+/// The plan of `chosen` (B5's list: the adopted first, then the candidates) and the `forced`
+/// entries, which take their programs' places ([`forced_plan`]).
+fn plan(chosen: &[(u64, VariantId)], forced: &[super::forced::Forced]) {
     let table = TABLE.get_or_init(|| {
-        let by = plan_of(chosen);
-        by.into_iter().map(|(p, v)| &*Box::leak(Box::new(Entry::new(p, &v)))).collect()
+        forced_plan(plan_of(chosen), forced)
+            .into_iter()
+            .map(|(p, v, f)| &*Box::leak(Box::new(if f { Entry::forced(p, v[0]) } else { Entry::new(p, &v) })))
+            .collect()
     });
+    FORCED_ANY.store(table.iter().any(|e| e.forced), Relaxed);
     PLANNED.store(!table.is_empty(), Release);
     let line = plan_line(table.iter().map(|e| (e.program, e.sibs.len())), super::mode());
     tracing::info!("self-tuning siblings: {line}");
@@ -335,6 +437,16 @@ pub(super) fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)>
     }
     by.sort_by_key(|(p, _)| *p);
     by
+}
+
+/// [`plan_of`]'s programs with the `forced` ones (true: forced, one variant): a forced program
+/// leaves the tuning's plan, so nothing tests or duels it; sorted by program.
+fn forced_plan(by: Vec<(u64, Vec<VariantId>)>, forced: &[super::forced::Forced]) -> Vec<(u64, Vec<VariantId>, bool)> {
+    let mut out: Vec<(u64, Vec<VariantId>, bool)> =
+        by.into_iter().filter(|(p, _)| super::forced::of(*p, forced).is_none()).map(|(p, v)| (p, v, false)).collect();
+    out.extend(forced.iter().map(|f| (f.program, vec![f.variant()], true)));
+    out.sort_by_key(|(p, ..)| *p);
+    out
 }
 
 /// [`plan_of`]'s tuning cap: `chosen` comes adopted-first; the programs past the first `most`
@@ -395,7 +507,11 @@ pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], 
             make: Box::new(move || make_one(e, slot, &shader, &shape)),
             crashed: Box::new(move || {
                 refuse(7);
-                super::refused(program, v, super::Refusal::CompileCrash);
+                if e.forced {
+                    forced_not_made(program, v, "the compiler crashed making it");
+                } else {
+                    super::refused(program, v, super::Refusal::CompileCrash);
+                }
             }),
         });
         if !job {
@@ -415,6 +531,10 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     let program = e.program;
     if CLOSED.load(Acquire) {
         LATE.fetch_add(1, Relaxed);
+        return;
+    }
+    if e.forced {
+        make_forced(e, slot, stock, shape);
         return;
     }
     // B3's classifier, once a program: what it cannot check is never tuned.
@@ -518,6 +638,164 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     }
 }
 
+/// 2026-12-25 (the cut plan's X4b). [`make_one`] of a forced entry: B1's translation with the
+/// entry's word, the same ABI and pipeline checks, but no classifier, no record of the tuning's
+/// (`tune::making`, `made`), and the translator's tuning part on for this translation alone (the
+/// thread's parts, `cmac_shader::emit::with_new_work`), so it takes effect with `CMAC_TUNE` off as
+/// well. The sibling is the program's choice ([`USE_CHOICE`]); [`close_preparation`] points the
+/// program at it.
+fn make_forced(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
+    let v = e.sibs[usize::from(slot) - 1].variant;
+    let program = e.program;
+    let chain = forced_chain(program);
+    let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
+        _ => return forced_not_made(program, v, "no knob B1 takes"),
+    };
+    if MADE.load(Relaxed) >= MOST_PSOS {
+        refuse(5);
+        return forced_not_made(program, v, "the siblings' pipelines are all taken");
+    }
+    let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
+    let label = match chain {
+        Some(c) => format!("{slot} {:08x} r{:x} forced", v.knobs, c.word()),
+        None => format!("{slot} {:08x} forced", v.knobs),
+    };
+    match cmac_shader::emit::with_new_work(parts, || abi::tuned_sibling(stock, shape, knobs, chain, &label)) {
+        Ok(made) => {
+            if let (Some(c), Some(outcome)) = (chain, made.rewrite) {
+                forced_chain_made(program, c, &outcome);
+            }
+            let _g = lock(&PUBLISH);
+            if CLOSED.load(Acquire) {
+                LATE.fetch_add(1, Relaxed);
+                return forced_not_made(program, v, "made after the fence");
+            }
+            let sib = &e.sibs[usize::from(slot) - 1];
+            if sib.made.set(Box::leak(Box::new(made.pipeline))).is_ok() {
+                sib.usable.store(USE_CHOICE, Relaxed);
+                MADE.fetch_add(1, Relaxed);
+            }
+        }
+        Err(why) => {
+            refuse(why.lane());
+            forced_not_made(program, v, &format!("{why:?}"));
+        }
+    }
+}
+
+/// 2026-12-25 (the cut plan's PO-K7). A forced entry's rewrite chain (`super::forced`), for
+/// `program` (forced on this card: [`forced_at_start`] took the same entries).
+fn forced_chain(program: u64) -> Option<cmac_shader::emit::RewriteChain> {
+    super::forced::of(program, &super::forced::entries().0).and_then(super::forced::Forced::rewrite_chain)
+}
+
+/// 2026-12-25 (the cut plan's PO-K7). A forced sibling made with a rewrite chain: a log line and
+/// event 993 `tune_forced_chain` (the program, the chain's word, the sites, the module's cost
+/// before and after, 32 bits each, saturating).
+pub(crate) fn forced_chain_made(program: u64, chain: cmac_shader::emit::RewriteChain, outcome: &cmac_shader::emit::RewriteOutcome) {
+    tracing::info!(
+        program = %format!("{program:016x}"),
+        chain = %format!("r{:x}", chain.word()),
+        sites = outcome.total(),
+        cost_before = outcome.score_before,
+        cost_after = outcome.score_after,
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced rewrite chain made the program's sibling ({}; every value kept)",
+        super::forced::chain_sites_words(outcome)
+    );
+    if bb::running() {
+        let sat = |x: u64| x.min(u64::from(u32::MAX));
+        let p = [program, chain.word(), u64::from(outcome.total()), sat(outcome.score_before) << 32 | sat(outcome.score_after)];
+        bb::event_with(bb::EventKind::TuneForcedChain, 0, bb::intern(&format!("{program:016x}")), p);
+    }
+}
+
+/// A forced entry not made (`why`): a warning, and event 863 `tuning_reject` (reason
+/// `TRANSLATION`, the note naming the switch). It runs the stock pipeline.
+fn forced_not_made(program: u64, v: VariantId, why: &str) {
+    tracing::warn!(
+        program = %format!("{program:016x}"),
+        knobs = %format!("{:#010x}", v.knobs),
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced sibling not made, the program runs as it is ({why})"
+    );
+    if bb::running() {
+        let e = ev::TuningReject { knob: ev::knob::SEVERAL, reason: ev::reject::TRANSLATION, nvidia: !amd(), program, ..Default::default() };
+        let (aux, p) = e.event();
+        // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE.)
+        let by = if super::forced::from_serial_place(program) { super::forced::SERIAL_PLACE } else { super::forced::SWITCH };
+        let note = format!("variant {:016x} forced by {by}: not made ({why})", v.pack());
+        bb::event_raw(ev::TuningReject::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
+    }
+}
+
+/// A forced sibling became its program's slot: event 862 `tuning_choice` with no proof (the
+/// black box's verdict that a choice ran without one follows, as it should; the AMD default's,
+/// whose note says so, are counted on an info line of their own), the note naming the switch.
+fn forced_chosen(program: u64, v: VariantId) {
+    tracing::info!(
+        program = %format!("{program:016x}"),
+        knobs = %format!("{:#010x}", v.knobs),
+        switch = super::forced::SWITCH,
+        "self-tuning siblings: a forced sibling runs in place of the program from the first frame"
+    );
+    if bb::running() {
+        let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
+        let (aux, p) = e.event();
+        // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE, never the AMD default.)
+        let by = super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default());
+        let note = format!("variant {:016x} forced by {by}", v.pack());
+        bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
+    }
+    // 2026-12-25 (the cut plan's X5): with place's first-lane form, what its translation did to the
+    // program's first-lane heap-index reads: a line and event 980 `tune_first_lane`.
+    if let Some(n) = cmac_shader::emit::tune_first_lane_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            placed = n.placed,
+            merged = n.merged,
+            left = n.left,
+            "self-tuning siblings: the forced first-lane form placed the program's first-lane heap reads (every read kept)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.placed), u64::from(n.merged), u64::from(n.left)];
+            bb::event_with(bb::EventKind::TuneFirstLane, 0, bb::intern(&format!("{program:016x}")), p);
+        }
+    }
+    // 2026-12-25 (the cut plan's PO-K1 step 3): with hoist's view-read form, the texel reads of
+    // shader-resource views its translation moved out of loops: a line and event 988 `tune_view_reads`.
+    if let Some(n) = cmac_shader::emit::tune_view_read_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            reads = n.reads,
+            moves = n.moves,
+            knobs = %format!("{:#010x}", v.knobs),
+            "self-tuning siblings: the forced view-read form moved the program's shader-resource texel reads out of its loops (every read kept, once)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.reads), u64::from(n.moves), u64::from(v.knobs)];
+            bb::event_with(bb::EventKind::TuneViewReads, 0, bb::intern(&format!("{program:016x}")), p);
+        }
+    }
+    // 2026-12-25 (the cut plan's PO-K8): with the place knob's atomic merge, the splat's atomic
+    // sites its translation merged across neighbouring lanes: a line and event 995 `tune_atomic_merge`.
+    if let Some(n) = cmac_shader::emit::tune_atomic_merge_note(program) {
+        tracing::info!(
+            program = %format!("{program:016x}"),
+            pairs = n.pairs,
+            sites = n.sites,
+            reads = n.reads,
+            knobs = %format!("{:#010x}", v.knobs),
+            "self-tuning siblings: the forced atomic merge merges the program's splat atomics across neighbouring lanes where their addresses meet (every site kept, the same memory written)"
+        );
+        if bb::running() {
+            let p = [program, u64::from(n.pairs), u64::from(n.reads), u64::from(v.knobs)];
+            bb::event_with(bb::EventKind::TuneAtomicMerge, 0, bb::intern(&format!("{program:016x}")), p);
+        }
+    }
+}
+
 /// The fence before the world (`pipeline/make.rs`, after inline_v2's): nothing is made from
 /// here on; the adopted siblings become their programs' slots; event 876. Waits for nothing.
 pub(crate) fn close_preparation() {
@@ -553,6 +831,14 @@ pub(crate) fn close_preparation() {
         }
     }
     for e in frozen.iter().map(|&(_, e)| e).chain(draw_programs.iter().copied()) {
+        if e.forced {
+            if let Some(s) = e.sibs.first().filter(|s| s.made.get().is_some() && s.usable.load(Relaxed) == USE_CHOICE) {
+                set_current(e, 1, 1);
+                forced_chosen(e.program, s.variant);
+                current += 1;
+            }
+            continue;
+        }
         for (i, s) in e.sibs.iter().enumerate() {
             if s.usable.load(Relaxed) == USE_CHOICE && s.made.get().is_some() && super::may_run_live(e.program, s.variant, LiveUse::Chosen) {
                 set_current(e, i as u8 + 1, 1);
@@ -566,6 +852,8 @@ pub(crate) fn close_preparation() {
     let _ = FROZEN.set(frozen);
     READY.store(any, Release);
     let draws_any = !draws.is_empty();
+    // (sc-everything-08: with CMAC_AMD_TUNE_PICK_FILTER on an AMD card, the rows' filter; off, nothing.)
+    crate::amd_speed::draw_indirect::tune_pick::freeze(draws.iter().map(|s| s.pso));
     let draw_line = draws_line(draws.len(), draw_programs.len());
     let _ = FROZEN_DRAWS.set(draws);
     DRAWS_READY.store(draws_any, Release);
@@ -661,6 +949,9 @@ pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
     let pso = stock.pso.as_raw() as usize;
     let e = frozen(pso)?;
     e.dispatches.fetch_add(1, Relaxed);
+    if e.forced {
+        return e.sibling(e.current.load(Relaxed)).map(|bind| Pick { bind: Some(bind), ticket: None, check: None });
+    }
     if super::ACTIVE.load(Relaxed) == e.program {
         if check::wants(pso) {
             return Some(Pick { bind: None, ticket: None, check: check_for(e) });
@@ -680,6 +971,57 @@ pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
         0 => None,
         k => Some(Pick { bind: e.sibling(k), ticket: None, check: None }),
     }
+}
+
+/// 2026-12-26 (the AMD speed plan's p02-s1, `crate::amd_speed::draw_indirect::indirect_siblings`).
+/// What an indirect dispatch of stock pipeline `stock` may take, once [`ready`]: a forced entry
+/// (`CMAC_TUNE_FORCE` or the AMD default) with its slot's sibling (`None`: not made, or not its
+/// program's slot). `None` for a pipeline that is not a forced entry's, with nothing counted or
+/// asked of the tuning: a tuned (not forced) entry's ticket, check and duel are the direct path's
+/// alone ([`pick`]), so an indirect dispatch never takes one.
+pub(crate) fn forced_indirect(stock: &HostPipeline) -> Option<ForcedIndirect> {
+    let e = frozen(stock.pso.as_raw() as usize).filter(|e| e.forced)?;
+    Some(ForcedIndirect { e, sibling: e.sibling(e.current.load(Relaxed)) })
+}
+
+/// A forced entry an indirect dispatch found ([`forced_indirect`]).
+pub(crate) struct ForcedIndirect {
+    e: &'static Entry,
+    /// The sibling it would bind (`None`: not made, or the program's slot is the original).
+    pub(crate) sibling: Option<&'static HostPipeline>,
+}
+
+impl ForcedIndirect {
+    /// The indirect dispatch is counted as seen.
+    pub(crate) fn seen(&self) {
+        self.e.indirect_seen.fetch_add(1, Relaxed);
+    }
+
+    /// The indirect dispatch binds the sibling: counted as the program's dispatch, as [`pick`]
+    /// counts a direct one (the scheduler's parking reads it), and as taken.
+    pub(crate) fn taken(&self) {
+        self.e.dispatches.fetch_add(1, Relaxed);
+        self.e.indirect_taken.fetch_add(1, Relaxed);
+    }
+}
+
+/// 2026-12-26 (p02-s1). The forced compute entries with a sibling made, by program: (program,
+/// direct dispatches that bound it, indirect dispatches seen, indirect dispatches that bound it).
+/// The indirect counts stay 0 unless `CMAC_AMD_INDIRECT_SIBLINGS` or `CMAC_AMD_W0_COUNTERS` is on.
+pub(crate) fn forced_census() -> Vec<(u64, u64, u64, u64)> {
+    let Some(f) = FROZEN.get() else { return Vec::new() };
+    let mut out: Vec<(u64, u64, u64, u64)> = f
+        .iter()
+        .map(|&(_, e)| e)
+        .filter(|e| e.forced && e.sibs.iter().any(|s| s.made.get().is_some()))
+        .map(|e| {
+            let taken = e.indirect_taken.load(Relaxed);
+            (e.program, e.dispatches.load(Relaxed).saturating_sub(taken), e.indirect_seen.load(Relaxed), taken)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup_by_key(|r| r.0);
+    out
 }
 
 /// The check the gate gave for `e`: the twin check until it passed, then the sibling under test.
@@ -741,7 +1083,8 @@ pub(crate) struct DrawMaker {
     pub(crate) draw: PipelineMaker,
 }
 
-pub(crate) type PixelMaker = fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
+pub(crate) type PixelMaker =
+    fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs, Option<cmac_shader::emit::RewriteChain>) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
 pub(crate) type PipelineMaker = fn(&Arc<Shader>, &Arc<Shader>, &GraphicsState, &str) -> Option<HostPipeline>;
 
 /// B2g's identity rows: why a graphics pipeline or a pixel sibling is not tuned (design-px §3).
@@ -944,11 +1287,22 @@ pub(crate) struct DrawFacts {
     pub(crate) lean: bool,
     /// One vertex and one pixel stage of the title's own programs, with its graphics state.
     pub(crate) two_stages: bool,
+    /// 2026-12-25 (the cut plan's X5): one mesh and one pixel stage (no amplification stage) of the
+    /// title's own programs, with its graphics state: what a forced pixel program takes besides
+    /// [`Self::two_stages`] ([`forced_hook_row`]).
+    pub(crate) mesh_pair: bool,
 }
 
 impl DrawFacts {
     fn of(p: &HostPipeline, shaders: &[Arc<Shader>], state: bool) -> DrawFacts {
         let stages_are = |names: &[&str]| p.stages.len() == names.len() && p.stages.iter().zip(names).all(|(s, n)| s.shader.stage == *n);
+        let own = |names: &[&str]| {
+            state
+                && stages_are(names)
+                && shaders.len() == 2
+                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
+                && p.stages.iter().all(|s| s.shader.container_len() != 0)
+        };
         DrawFacts {
             mesh: p.mesh,
             beer: p.raw.is_some(),
@@ -956,11 +1310,8 @@ impl DrawFacts {
             tile: p.tile_pso.is_some(),
             inline: p.stages.iter().any(|s| s.inline.plan.is_some()),
             lean: p.stages.iter().any(|s| s.lean.is_some() || s.fallback),
-            two_stages: state
-                && stages_are(&["vertex", "pixel"])
-                && shaders.len() == 2
-                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
-                && p.stages.iter().all(|s| s.shader.container_len() != 0),
+            two_stages: own(&["vertex", "pixel"]),
+            mesh_pair: p.mesh && own(&["mesh", "pixel"]),
         }
     }
 }
@@ -980,6 +1331,18 @@ pub(crate) fn hook_row(f: &DrawFacts) -> Option<DrawRow> {
     .into_iter()
     .find(|(failed, _)| *failed)
     .map(|(_, row)| row)
+}
+
+/// 2026-12-25 (the cut plan's X5). [`hook_row`] for a forced pixel program (`CMAC_TUNE_FORCE`): a
+/// mesh + pixel pipeline is taken as a vertex + pixel one is. Its sibling is made by the same
+/// maker (`pipeline/make.rs` `tuned_draw`: `HostPipeline::new` of the stock first stage, the
+/// variant's pixel stage and the stock state, which builds a mesh pipeline for a mesh stage), the
+/// pixel stage's signatures and flags byte-equal to the stock's and the pipeline's rows
+/// ([`draw_row`]) equal; mesh dispatches, direct and indirect, pick in `prepare_variant` as draws
+/// do. Every other row stands (Beer RR, quad, tile, inline, lean, other stages).
+pub(crate) fn forced_hook_row(f: &DrawFacts) -> Option<DrawRow> {
+    let mesh_pair = f.mesh && f.mesh_pair;
+    hook_row(&DrawFacts { mesh: f.mesh && !mesh_pair, two_stages: f.two_stages || mesh_pair, ..*f })
 }
 
 /// The first of the input signature, the output signature and the shader flags in which the
@@ -1030,21 +1393,29 @@ pub(crate) fn draw_row(a: &DrawShape, b: &DrawShape) -> Option<DrawRow> {
 
 /// The graphics arm of [`made`]: the stock graphics pipeline `p` (made of `shaders` and `state`,
 /// known by `key`) of a planned pixel program has its siblings queued, once a pipeline, at most
-/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` (one load).
+/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` or a forced entry (two loads;
+/// 2026-12-25, the cut plan's X5: a forced pixel program, [`FORCED_ANY`]).
 fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
-    if !crate::new_work::tune_draws() {
+    let tuning = crate::new_work::tune_draws();
+    if !tuning && !FORCED_ANY.load(Relaxed) {
         return;
     }
     let Some(pixel) = p.stages.iter().find(|s| s.shader.stage == "pixel") else { return };
     let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
-    let Some(e) = entry(program) else { return };
+    // (2026-12-25, the cut plan's X5: a forced pixel program's pipelines are taken with or without
+    // `CMAC_TUNE_DRAWS`, through the same identity rows; the tuning's own only with it.)
+    let Some(e) = entry(program).filter(|e| e.forced || tuning) else { return };
     e.draw.store(true, Relaxed);
     // (The duels and the scheduler know it as a pixel program before the listing saw it.)
-    duel::note_draw_program(program);
+    if !e.forced {
+        duel::note_draw_program(program);
+    }
     if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
         return;
     }
-    if let Some(row) = hook_row(&DrawFacts::of(p, shaders, state.is_some())) {
+    let facts = DrawFacts::of(p, shaders, state.is_some());
+    // (2026-12-25, X5: a forced program's mesh + pixel pipelines too, `forced_hook_row`.)
+    if let Some(row) = if e.forced { forced_hook_row(&facts) } else { hook_row(&facts) } {
         refuse_draw(row);
         tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel program's pipeline not taken ({})", row.words());
         return;
@@ -1069,7 +1440,11 @@ fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state:
             }),
             crashed: Box::new(move || {
                 refuse(7);
-                super::refused(program, v, super::Refusal::CompileCrash);
+                if e.forced {
+                    forced_not_made(program, v, "the compiler crashed making its pixel pipeline");
+                } else {
+                    super::refused(program, v, super::Refusal::CompileCrash);
+                }
             }),
         });
         if !job {
@@ -1093,6 +1468,9 @@ struct Draw<'a> {
 fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, make_pipeline: PipelineMaker) {
     let sib = &e.sibs[usize::from(slot) - 1];
     let (program, v) = (e.program, sib.variant);
+    // (2026-12-25, the cut plan's X5: a forced entry keeps no record of the tuning's; what is not
+    // made is said by `forced_not_made`, and it runs the stock pipeline.)
+    let note = |why: &str, record: &dyn Fn()| if e.forced { forced_not_made(program, v, why) } else { record() };
     if CLOSED.load(Acquire) {
         refuse_draw(DrawRow::Late);
         return;
@@ -1100,31 +1478,50 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     if v.replacement != 0 || v.constants != 0 {
         // (Folder recipes and C1's constants are not made here in v1.)
         refuse_draw(DrawRow::Other);
-        super::not_made(program, v);
+        note("a folder recipe or constants", &|| super::not_made(program, v));
         return;
     }
+    // (2026-12-25, the cut plan's PO-K7: a forced entry's rewrite chain, with or without knobs.)
+    let chain = if e.forced { forced_chain(program) } else { None };
     let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
-        Ok(k) if !k.is_empty() => k,
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
         _ => {
             refuse_draw(DrawRow::Other);
-            super::not_made(program, v);
+            note("no knob B1 takes", &|| super::not_made(program, v));
             return;
         }
     };
     if MADE.load(Relaxed) >= MOST_PSOS || DRAWS_MADE.load(Relaxed) >= MOST_DRAW_PSOS {
         refuse_draw(DrawRow::Cap);
         // (The budget's, not the variant's: open for a later run, review defect 4.)
-        super::capped(program, v);
+        note("the siblings' pipelines are all taken", &|| super::capped(program, v));
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
         refuse_draw(DrawRow::Headroom);
-        super::refused(program, v, super::Refusal::OverBudget);
+        note("too little commit headroom", &|| super::refused(program, v, super::Refusal::OverBudget));
         return;
     }
     let pixel = sib.pixel.get_or_init(|| {
+        if e.forced {
+            // (As `make_forced`: the translator's tuning part on for this translation alone.)
+            let parts = cmac_shader::emit::new_work_bits() | cmac_shader::emit::NEW_WORK_TUNE;
+            return match cmac_shader::emit::with_new_work(parts, || make_pixel(d.pixel, knobs, chain)) {
+                Ok((shader, ..)) => Some((shader, USE_CHOICE)),
+                Err(why) => {
+                    let row = match &why {
+                        abi::Refused::Abi(field) => DrawRow::of_field(field),
+                        _ => DrawRow::Other,
+                    };
+                    DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+                    refuse(why.lane());
+                    forced_not_made(program, v, &format!("{why:?}"));
+                    None
+                }
+            };
+        }
         super::making(program, v);
-        match make_pixel(d.pixel, knobs) {
+        match make_pixel(d.pixel, knobs, None) {
             Ok((shader, orig, var)) => match super::made(program, v, orig, var) {
                 super::Use::Original => {
                     tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling made and not usable (its verdict)");
@@ -1154,13 +1551,13 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     let label = format!("{slot} {:08x}", v.knobs);
     let Some(made) = make_pipeline(d.vertex, &pixel, d.state, &label) else {
         refuse_draw(DrawRow::Other);
-        super::not_made(program, v);
+        note("its pipeline not made", &|| super::not_made(program, v));
         return;
     };
     if let Some(row) = draw_row(d.stock, &DrawShape::of(&made)) {
         refuse_draw(row);
         tracing::info!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling's pipeline differs ({})", row.words());
-        super::refused(program, v, super::Refusal::Abi);
+        note(&format!("its pipeline differs ({})", row.words()), &|| super::refused(program, v, super::Refusal::Abi));
         return;
     }
     let _g = lock(&PUBLISH);
@@ -1168,7 +1565,7 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
         refuse_draw(DrawRow::Late);
         // (Made, not usable this run unless an earlier pipeline of it was published in time.)
         if sib.made.get().is_none() {
-            super::late(program, v);
+            note("made after the fence", &|| super::late(program, v));
         }
         return;
     }
@@ -1258,7 +1655,16 @@ pub(crate) fn pick_draw(stock: &HostPipeline, inline: bool) -> Option<Pick> {
 
 fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
     let f = FROZEN_DRAWS.get()?;
-    let row = &f[f.binary_search_by_key(&pso, |s| s.pso).ok()?];
+    // (sc-everything-08: refused before the search where the rows' filter is built and has no bit
+    // of `pso`; with no filter, every run with CMAC_AMD_TUNE_PICK_FILTER off, the search as before.)
+    if !crate::amd_speed::draw_indirect::tune_pick::may_hold(pso) {
+        return None;
+    }
+    let Ok(at) = f.binary_search_by_key(&pso, |s| s.pso) else {
+        crate::amd_speed::draw_indirect::tune_pick::slow_miss();
+        return None;
+    };
+    let row = &f[at];
     if inline {
         if !row.inline_met.swap(true, Relaxed) {
             refuse_draw(DrawRow::InlinePair);
@@ -1266,6 +1672,13 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         return None;
     }
     let e = row.entry;
+    // (2026-12-25, the cut plan's X5: a forced pixel program binds its sibling on every row it was
+    // made for, each made from that row's own vertex stage and state and checked by `draw_row`;
+    // no duel, check or count of the tuning's.)
+    if e.forced {
+        let i = usize::from(e.current.load(Relaxed)).checked_sub(1)?;
+        return row.sibs.get(i).copied().flatten().map(|b| Pick { bind: Some(b), ticket: None, check: None });
+    }
     // (Only the checked row's sibling binds: [`checked_rows`].)
     let sibling = |slot: u8| {
         let i = usize::from(slot).checked_sub(1)?;
@@ -1794,6 +2207,23 @@ mod tests {
         assert_eq!(draws_listed(), before + 2);
     }
 
+    /// 2026-12-25 (the cut plan's X4b): a forced program takes its place in the plan with its one
+    /// variant, out of the tuning's hands; the others stay as planned, sorted by program.
+    #[test]
+    fn a_forced_program_takes_its_place_in_the_plan() {
+        use super::super::forced::Forced;
+        let tuned = plan_of(&[(3, v(1)), (9, v(1)), (9, v(2))]);
+        let forced = [Forced { program: 9, knobs: 0x2000_0000, chain: 0 }, Forced { program: 5, knobs: 1, chain: 0 }];
+        let plan = forced_plan(tuned.clone(), &forced);
+        assert_eq!(plan, vec![(3, vec![v(1)], false), (5, vec![v(1)], true), (9, vec![v(0x2000_0000)], true)]);
+        assert_eq!(forced_plan(tuned.clone(), &[]), tuned.into_iter().map(|(p, vs)| (p, vs, false)).collect::<Vec<_>>());
+        assert!(forced_plan(Vec::new(), &[]).is_empty(), "nothing set: nothing planned");
+        let e = Entry::forced(9, v(0x2000_0000));
+        assert!(e.forced && e.sibs.len() == 1 && e.sibs[0].variant == v(0x2000_0000));
+        assert!(!Entry::new(9, &[v(1)]).forced);
+        assert_eq!(e.sibling(e.current.load(Relaxed)).map(|_| ()), None, "slot 0 until the fence: the stock pipeline");
+    }
+
     #[test]
     fn the_plan_groups_by_program_caps_and_sorts() {
         let mut chosen = vec![(9, v(1)), (3, v(1)), (9, v(2)), (9, v(2)), (9, v(3)), (9, v(4)), (9, v(5)), (5, VariantId::ORIGINAL)];
@@ -1933,6 +2363,14 @@ mod tests {
             assert_eq!(row.lane(), if row == DrawRow::Lean { 2 } else { 3 });
         }
         assert_eq!(hook_row(&DrawFacts { mesh: true, quad: true, ..plain }), Some(DrawRow::Mesh), "the first row");
+        // 2026-12-25 (X5): a forced program takes a mesh + pixel pipeline, and only that mesh form.
+        let mesh = DrawFacts { mesh: true, mesh_pair: true, ..DrawFacts::default() };
+        assert_eq!(hook_row(&mesh), Some(DrawRow::Mesh), "the tuning's own: never");
+        assert_eq!(forced_hook_row(&mesh), None);
+        assert_eq!(forced_hook_row(&plain), None);
+        assert_eq!(forced_hook_row(&DrawFacts { mesh: true, ..DrawFacts::default() }), Some(DrawRow::Mesh), "an amplified or other mesh form");
+        assert_eq!(forced_hook_row(&DrawFacts { quad: true, ..mesh }), Some(DrawRow::Quad));
+        assert_eq!(forced_hook_row(&DrawFacts { lean: true, ..mesh }), Some(DrawRow::Lean));
     }
 
     /// A DXBC container of `parts`, as `Container::parse` reads one.

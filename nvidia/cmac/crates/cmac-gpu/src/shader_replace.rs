@@ -736,6 +736,15 @@ pub(crate) fn identity() -> [u8; 32] {
     }
     if !amd_rt_replace() {
         hash.update(b"amd-rt-replacements-left-out");
+        // (2026-12-26, sc-gpu-06: and those `CMAC_AMD_RT_REPLACE_ONLY` puts back, only when it
+        // names one on an AMD card: off, the identity is the one it was, on every card.)
+        let only = crate::amd_speed::shader_replace::rt_replace_only();
+        if !only.is_empty() {
+            hash.update(b"amd-rt-replace-only-v1");
+            for h in only {
+                hash.update(h.as_bytes());
+            }
+        }
     }
     // (2026-12-22: and the AMD builds without out-of-line calls taken, an AMD card's default;
     // likewise only then.)
@@ -746,6 +755,40 @@ pub(crate) fn identity() -> [u8; 32] {
     // likewise only then.)
     if amd_lds_trim() {
         hash.update(b"amd-lds-trim-v1");
+    }
+    // (2026-12-25, the cut plan's X8 / P11-K10: and the register-lean AMD builds the run takes, by
+    // hash, only when `CMAC_AMD_LEAN_REPLACE` names one on an AMD card: off, the identity is the one
+    // it was, on every card.)
+    if !amd_lean().is_empty() {
+        hash.update(b"amd-lean-v1");
+        for h in amd_lean() {
+            hash.update(h.as_bytes());
+        }
+    }
+    // (2026-12-25: and 6d7f's register-step build taken, an AMD card with CMAC_AMD_REGS_6D7F; likewise
+    // only then.)
+    if amd_regs_6d7f() {
+        hash.update(b"amd-regs-6d7f-v1");
+    }
+    // (2026-12-26, sc-gpu-21: and 6d7f's heap-merge build, an AMD card with
+    // CMAC_AMD_6D7F_HEAP_MERGE; likewise only then.)
+    if crate::amd_speed::shader_replace::heap_merge_6d7f() {
+        hash.update(b"amd-heap-6d7f-v1");
+    }
+    // (2026-12-26, p09-g1-a: and 2809's parallel ray-bin scan, an AMD card with
+    // CMAC_AMD_RAYBIN_SCAN; likewise only then.)
+    if crate::amd_speed::shader_replace::raybin_scan() {
+        hash.update(b"amd-raybin-v1");
+    }
+    // (2026-12-27, the next plan's onewave-4: and 9d1d's light one-wave form, an AMD card with
+    // CMAC_AMD_RAYBIN_9D1D under CMAC_AMD_RAYBIN_SCAN; likewise only then.)
+    if crate::amd_speed::shader_replace::raybin_9d1d() {
+        hash.update(b"amd-raybin-9d1d-v1");
+    }
+    // (2026-12-26, p05-s3: and 39f0's hand program, an AMD card with CMAC_AMD_39F0_HAND; likewise
+    // only then.)
+    if crate::amd_speed::shader_replace::hand_39f0() {
+        hash.update(b"amd-39f0-v1");
     }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
@@ -846,6 +889,16 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
     // 2026-12-23. The LDS-trimmed shadow traces, likewise only where they are read.
     .chain([AMD_LDS_DIR, AMD_LDS_WIDE_DIR].into_iter().filter(|_| amd_lds_trim()))
+    // 2026-12-25. The register-lean AMD builds, likewise only where they are read.
+    .chain([AMD_LEAN_DIR, AMD_LEAN_WIDE_DIR].into_iter().filter(|_| !amd_lean().is_empty()))
+    // 2026-12-25. 6d7f's register-step builds, likewise only where they are read.
+    .chain([AMD_REGS_6D7F_DIR, AMD_REGS_6D7F_WIDE_DIR].into_iter().filter(|_| amd_regs_6d7f()))
+    // 2026-12-26 (sc-gpu-21). 6d7f's heap-merge builds, likewise only where they are read.
+    .chain([AMD_HEAP_6D7F_DIR, AMD_HEAP_6D7F_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::heap_merge_6d7f()))
+    // 2026-12-26 (p09-g1-a). 2809's parallel ray-bin scan, likewise only where it is read.
+    .chain([AMD_RAYBIN_DIR, AMD_RAYBIN_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::raybin_scan()))
+    // 2026-12-26 (p05-s3). 39f0's hand program, likewise only where it is read.
+    .chain([AMD_39F0_DIR, AMD_39F0_WIDE_DIR].into_iter().filter(|_| crate::amd_speed::shader_replace::hand_39f0()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -894,7 +947,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     }
     // 2026-12-22. the seven ray-walking replacements, left out on an AMD card (see
     // `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back).
-    if amd_left_out_for(hash, stage, amd_rt_replace()) {
+    // 2026-12-26, sc-gpu-06: but those `CMAC_AMD_RT_REPLACE_ONLY` names on an AMD card (off by default;
+    // never 3592/b58e).
+    if amd_left_out_for(hash, stage, amd_rt_replace())
+        && !crate::amd_speed::shader_replace::rt_only_takes(hash, stage)
+    {
         return None;
     }
     if retired_for(hash, stage, local_light_march_retired()) {
@@ -913,6 +970,14 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     // (2026-12-22: and before them, the lighting tiles' sixteen: the build of the word the run uses)
     let file = files().get(&(hash, stage)).map(wide_tiles_variant).map(atlas_variant).map(tiles_variant)?;
     if zero { file.zero.as_deref() } else { Some(file) }
+}
+
+/// A replacement was handed out for use (`apply`, `without_translation`; never a lookup): risk-3,
+/// `CMAC_AMD_SOAK` (AMD), the last one for a lost card's note. Off, one load.
+fn handed_out(hash: &str, stage: &str) {
+    if crate::amd_speed::soak::on() {
+        crate::amd_speed::soak::replacement(hash, stage);
+    }
 }
 
 /// Seven run `[WaveSize(32)]` groups sized for one NVIDIA wave and all eight were measured on NVIDIA
@@ -952,7 +1017,7 @@ fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str
 /// 2026-12-22 (one engine for both makers). On an AMD card the title's own programs, as
 /// translated, run in their place; an NVIDIA card keeps them. `CMAC_AMD_RT_REPLACE=1` (or `on`)
 /// puts them back on AMD; `0` leaves them out on any card. The shader files stay.
-const AMD_LEFT_OUT: [&str; 7] = [
+pub(crate) const AMD_LEFT_OUT: [&str; 7] = [
     "0873f80dd84a3c5c",
     "32ed072b9f845048",
     "3592426e3e9142d8",
@@ -1374,6 +1439,841 @@ fn amd_lds_trimmed_builds_load_beside_the_packed_ones() {
     }
 }
 
+/// 2026-12-25 (the cut plan's X8 / P11-K10). The folder of the register-lean AMD builds
+/// (`apps/cmac/build.rs`, `CMAC_AMD_LEAN`), and its wide heap's. A lean build has the same
+/// operations in the same order as the program's own build: in 6f225b641c5b0708
+/// (CS_TransmissionVolumetrics_Tiled_LocalLights, `water_transmission.hlsli`) the walk of the
+/// cluster's lights runs over the bits of the OR over the wave of the lanes' words, as the
+/// console's code does (0x304c-0x309c), and a lane runs `light_one` for the bits of its own word,
+/// lowest first: per lane the same lights in the same order, and `light_one` passes nothing between
+/// lanes and takes no derivative. Only the light's number is the wave's, so its record is read by
+/// scalar loads: RGA gfx1100 210 -> 192 VGPRs (216 -> 192 allocated), 3 -> 4 waves a SIMD, vector
+/// buffer loads 77 -> 21. The DXIL of the two builds has the same float operations and DXIL
+/// operations, in the same order, with the same flags, but one wave OR (`dx.op.waveActiveBit`).
+const AMD_LEAN_DIR: &str = "amd-lean";
+const AMD_LEAN_WIDE_DIR: &str = "amd-lean/heap-2097152";
+
+/// The programs with a register-lean build in [`AMD_LEAN_DIR`] (lowercase hashes).
+const AMD_LEAN: [&str; 1] = ["6f225b641c5b0708"];
+
+/// What `CMAC_AMD_LEAN_REPLACE` asks for: the programs whose register-lean build is to be taken
+/// (lowercase, sorted, each once), or why none is. Unset, `0`, `off` or `none`: none (the default
+/// on every card). `all` (or `1`, `on`): every one of [`AMD_LEAN`]. Else 16-hex-digit program
+/// hashes apart by commas; a short hash or any other word turns it off (`Err`). A hash without a
+/// lean build is kept here and said in the log at the folder's reading.
+fn amd_lean_asked(value: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(value) = value.map(|v| v.trim().trim_matches('"').trim()) else {
+        return Ok(Vec::new());
+    };
+    if value.is_empty() || off_value(value) {
+        return Ok(Vec::new());
+    }
+    if ["all", "1", "on"].iter().any(|w| value.eq_ignore_ascii_case(w)) {
+        return Ok(AMD_LEAN.iter().map(|h| (*h).to_owned()).collect());
+    }
+    let mut out = Vec::new();
+    for word in value.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        if word.len() != 16 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("`{word}` is not a program hash of 16 hex digits"));
+        }
+        out.push(word.to_ascii_lowercase());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// [`amd_lean`] with the card and the switch's value given; the value is read only on an AMD card.
+fn amd_lean_for(amd: bool, value: impl FnOnce() -> Option<String>) -> Result<Vec<String>, String> {
+    if !amd { Ok(Vec::new()) } else { amd_lean_asked(value().as_deref()) }
+}
+
+/// What `CMAC_AMD_LEAN_REPLACE` names when unset on an AMD card (the speed plan's Stage C
+/// AMD defaults, 2026-12-27): 6f22's register-lean build, a card-time win in C3 and C4 with the
+/// same pictures (`research/speed-plan/exec/c4-result.md`). `CMAC_AMD_LEAN_REPLACE=0` turns it off;
+/// on any other card the switch is not read and nothing is replaced.
+const AMD_LEAN_DEFAULT: &str = "6f225b641c5b0708";
+
+static LEAN: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The programs whose register-lean build is taken in this run: on an AMD card those
+/// `CMAC_AMD_LEAN_REPLACE` names ([`AMD_LEAN_DEFAULT`] when unset); none on any other card, where
+/// the switch is not read. Read once, said once in the log.
+fn amd_lean() -> &'static [String] {
+    LEAN.get_or_init(|| {
+        let amd = crate::hwinfo::amd_card();
+        match amd_lean_for(amd, || Some(std::env::var("CMAC_AMD_LEAN_REPLACE").unwrap_or_else(|_| AMD_LEAN_DEFAULT.to_owned()))) {
+            Ok(list) => {
+                if amd {
+                    tracing::info!(
+                        programs = ?list,
+                        "shader replacements: CMAC_AMD_LEAN_REPLACE (register-lean AMD builds, amd-lean): {}",
+                        if list.is_empty() { "off" } else { "on for the programs named" }
+                    );
+                }
+                list
+            }
+            Err(why) => {
+                tracing::warn!("shader replacements: CMAC_AMD_LEAN_REPLACE refused, off: {why}");
+                mudskipper_blackbox::set_meta("shader.amd_lean", &format!("off (refused: {why})"));
+                Vec::new()
+            }
+        }
+    })
+}
+
+/// Why a program `CMAC_AMD_LEAN_REPLACE` names takes its lean build or not: event 984's `taken`
+/// field (`mudskipper_blackbox` `AmdLeanReplace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeanWhy {
+    /// The lean build runs in place of the program's own.
+    Taken,
+    /// The program has no lean build ([`AMD_LEAN`]).
+    NotLean,
+    /// The folder has no replacement of the program.
+    NoReplacement,
+    /// `amd-lean/` has no usable build of it (missing, refused, or for want of the wide heap's).
+    NoBuild,
+    /// The lean build binds otherwise, or differs in 16-bit types, from the program's own.
+    Bindings,
+}
+
+impl LeanWhy {
+    fn code(self) -> u64 {
+        match self {
+            LeanWhy::Taken => 1,
+            LeanWhy::NotLean => 2,
+            LeanWhy::NoReplacement => 3,
+            LeanWhy::NoBuild => 4,
+            LeanWhy::Bindings => 5,
+        }
+    }
+}
+
+/// Whether `lean` may stand for `own`: the same bindings and 16-bit types, both validated.
+fn lean_matches(own: &File, lean: &File) -> bool {
+    !own.digest_set && !lean.digest_set && lean.bindings == own.bindings && lean.native_16bit == own.native_16bit
+}
+
+/// On an AMD card, for each program [`amd_lean`] names: its build in [`AMD_LEAN_DIR`] (and, where
+/// its own has a wide heap's, one in [`AMD_LEAN_WIDE_DIR`]) with the same bindings takes the place
+/// of its own build. The own build's other forms (`-Od`, atlas, tile list, counters, GI, promoted)
+/// are from the source without the define and are dropped (6f225b641c5b0708 has none). Said per
+/// program in the log, as event 984 `amd_lean_replace` and as the black box's meta
+/// `shader.amd_lean` (2026-12-25).
+fn take_amd_lean(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let asked = amd_lean();
+    if asked.is_empty() {
+        return;
+    }
+    let mut taken = Vec::new();
+    for hash in asked {
+        let why = 'why: {
+            if !AMD_LEAN.contains(&hash.as_str()) {
+                break 'why LeanWhy::NotLean;
+            }
+            let Some(file) = files.get_mut(&(hash.clone(), "compute")) else {
+                break 'why LeanWhy::NoReplacement;
+            };
+            let Some(fname) = file.path.file_name().map(ToOwned::to_owned) else {
+                break 'why LeanWhy::NoBuild;
+            };
+            let Some(mut lean) = load_variant(&dir.join(AMD_LEAN_DIR).join(&fname), file, "AMD register-lean", refused)
+            else {
+                break 'why LeanWhy::NoBuild;
+            };
+            if !lean_matches(file, &lean) {
+                break 'why LeanWhy::Bindings;
+            }
+            if let Some(wide) = file.wide.as_deref() {
+                let Some(lean_wide) =
+                    load_variant(&dir.join(AMD_LEAN_WIDE_DIR).join(&fname), wide, "AMD register-lean wide", refused)
+                else {
+                    break 'why LeanWhy::NoBuild;
+                };
+                if !lean_matches(wide, &lean_wide) {
+                    break 'why LeanWhy::Bindings;
+                }
+                lean.wide = Some(Box::new(lean_wide));
+            }
+            *file = lean;
+            LeanWhy::Taken
+        };
+        let bytes = files.get(&(hash.clone(), "compute")).map_or(0, |f| f.bytes.len() as u64);
+        if why == LeanWhy::Taken {
+            tracing::info!(
+                program = %hash,
+                bytes,
+                "shader replacements: the register-lean AMD build (amd-lean, the same operations in the same order) runs \
+                 in place of the program's own (CMAC_AMD_LEAN_REPLACE)"
+            );
+            taken.push(hash.clone());
+        } else {
+            tracing::warn!(
+                program = %hash,
+                ?why,
+                "shader replacements: CMAC_AMD_LEAN_REPLACE names the program but its register-lean build is not taken; \
+                 its own build runs"
+            );
+        }
+        if mudskipper_blackbox::running() {
+            let program = u64::from_str_radix(hash, 16).unwrap_or(0);
+            mudskipper_blackbox::event_with(
+                mudskipper_blackbox::EventKind::AmdLeanReplace,
+                0,
+                mudskipper_blackbox::intern(hash),
+                [program, why.code(), bytes, asked.len() as u64],
+            );
+        }
+    }
+    mudskipper_blackbox::set_meta(
+        "shader.amd_lean",
+        &format!("used={} of {} ({})", taken.len(), asked.len(), taken.join(",")),
+    );
+}
+
+// 2026-12-25. The register-lean builds: off by default and off any card but AMD (where the switch
+// is not read), so every NVIDIA run's identity and folder identity are what they were; by hash.
+#[cfg(test)]
+/// Unset on an AMD card the default names 6f22, one of the lean builds there are (2026-12-27).
+#[test]
+fn amd_lean_default_is_6f22_and_a_lean_build() {
+    assert!(AMD_LEAN.contains(&AMD_LEAN_DEFAULT));
+    assert_eq!(amd_lean_for(true, || Some(AMD_LEAN_DEFAULT.to_owned())), Ok(vec![AMD_LEAN_DEFAULT.to_owned()]));
+    assert_eq!(amd_lean_for(true, || Some("0".to_owned())), Ok(Vec::new()), "=0 turns it off");
+    assert_eq!(amd_lean_for(false, || panic!("not read off AMD")), Ok(Vec::new()));
+}
+
+#[test]
+fn amd_lean_is_off_by_default_amd_only_and_by_hash() {
+    assert_eq!(amd_lean_for(false, || panic!("not read off AMD")), Ok(Vec::new()));
+    assert_eq!(amd_lean_for(true, || None), Ok(Vec::new()));
+    for off in ["0", "off", "none", " OFF ", ""] {
+        assert_eq!(amd_lean_asked(Some(off)), Ok(Vec::new()), "{off:?}");
+    }
+    for all in ["all", "1", "on", "ALL"] {
+        assert_eq!(amd_lean_asked(Some(all)), Ok(vec!["6f225b641c5b0708".to_owned()]), "{all:?}");
+    }
+    assert_eq!(
+        amd_lean_asked(Some("6F225B641C5B0708, 6f225b641c5b0708,0123456789abcdef")),
+        Ok(vec!["0123456789abcdef".to_owned(), "6f225b641c5b0708".to_owned()])
+    );
+    assert!(amd_lean_asked(Some("6f225b64")).is_err());
+    assert!(amd_lean_asked(Some("yes")).is_err());
+    let codes: Vec<u64> =
+        [LeanWhy::Taken, LeanWhy::NotLean, LeanWhy::NoReplacement, LeanWhy::NoBuild, LeanWhy::Bindings]
+            .map(LeanWhy::code)
+            .into();
+    assert_eq!(codes, [1, 2, 3, 4, 5]);
+    // Each lean program's source builds its lean form behind the define, the default build without it.
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let text = std::fs::read_to_string(sources.join("water_transmission.hlsli")).unwrap();
+    assert_eq!(text.matches("#ifdef CMAC_AMD_LEAN").count(), 1);
+    for h in AMD_LEAN {
+        let own = std::fs::read_to_string(sources.join(format!("{h}.compute.hlsl"))).unwrap();
+        assert!(own.contains("#include \"water_transmission.hlsli\""), "{h}");
+    }
+}
+
+// 2026-12-25. The build's lean build loads beside the program's own: the same bindings, other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_lean_build_loads_beside_the_own_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for h in AMD_LEAN {
+        let name = format!("{h}.compute.dxil");
+        let (_, own) = load(&root.join(&name)).unwrap();
+        let mut refused = 0;
+        let lean = load_variant(&root.join(AMD_LEAN_DIR).join(&name), &own, "AMD register-lean", &mut refused)
+            .expect("lean build");
+        assert_eq!(refused, 0);
+        assert!(lean_matches(&own, &lean), "{h}");
+        assert_ne!(lean.bytes, own.bytes, "{h}");
+        assert!(own.wide.is_none() && !root.join(AMD_LEAN_WIDE_DIR).join(&name).exists(), "{h}");
+    }
+}
+/// 2026-12-25 (cut plan X8 / L-K9). The AMD register-step build of the RaytraceVBuffer replacement
+/// (`apps/cmac/build.rs`, the source with `CMAC_AMD_REGS_6D7F`), and its wide heap's. Sites 2 and 5
+/// (and 4 and 6) share their hit's fields (instance id, contribution, index, geometry, primitive,
+/// triangle copy, object-to-world); the source gave them their miss values (0, `RT_NONE`) at the
+/// declaration, so AMD's compiler held those constants in 18 registers through both candidate loops.
+/// The build declares them without a value and gives each site's miss values after its query
+/// (`if (!hit)`); the second site of a pair runs only when the first missed (`0u == _17128`,
+/// `0u == _5537`), so they held those values already. The same values on every path: the DXIL
+/// differs only in phi operands (every other instruction, each float operation among them, the
+/// same; the gfx1100 ISA has the same float operations by kind). RGA gfx1100: 123 -> 113 VGPRs
+/// requested (144 -> 120 allocated, 10 -> 12 waves a SIMD), both heaps.
+const AMD_REGS_6D7F: &str = "6d7fe7745ab9c6d8";
+const AMD_REGS_6D7F_DIR: &str = "amd-regs-6d7f";
+const AMD_REGS_6D7F_WIDE_DIR: &str = "amd-regs-6d7f/heap-2097152";
+
+/// Whether [`AMD_REGS_6D7F`]'s register-step build is taken: on an AMD card with
+/// `CMAC_AMD_REGS_6D7F=1` (or `on`); off by default; never on another card, where the switch is
+/// not read. Read once.
+fn amd_regs_6d7f() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| amd_regs_6d7f_for(crate::hwinfo::amd_card(), || cmac_core::switch::on("CMAC_AMD_REGS_6D7F")))
+}
+
+/// [`amd_regs_6d7f`] with the card and the switch given; the switch is read only on an AMD card.
+fn amd_regs_6d7f_for(amd: bool, switch: impl FnOnce() -> bool) -> bool {
+    amd && switch()
+}
+
+/// Whether `regs` may stand for `base`: the same bindings and 16-bit types, both validated.
+fn amd_regs_matches(base: &File, regs: &File) -> bool {
+    !base.digest_set && !regs.digest_set && regs.bindings == base.bindings && regs.native_16bit == base.native_16bit
+}
+
+/// Why [`take_amd_regs_6d7f`] took the build or not (event 990's `why`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Regs6d7f {
+    Taken,
+    NoBuild,
+    Bindings,
+    NoReplacement,
+}
+
+/// What to do with the program's file, given its build and the build's wide one: take them where
+/// the build matches, and the wide build only where the program has a wide one and it matches too
+/// (a wide heap without it would run the program's own wide build, so then nothing is taken).
+fn amd_regs_choice(base: &File, regs: Option<&File>, wide: Option<Option<&File>>) -> Regs6d7f {
+    let Some(regs) = regs else { return Regs6d7f::NoBuild };
+    if !amd_regs_matches(base, regs) {
+        return Regs6d7f::Bindings;
+    }
+    match (base.wide.as_deref(), wide) {
+        (Some(_), None | Some(None)) => Regs6d7f::NoBuild,
+        (Some(bw), Some(Some(w))) if !amd_regs_matches(bw, w) => Regs6d7f::Bindings,
+        _ => Regs6d7f::Taken,
+    }
+}
+
+/// On an AMD card with [`amd_regs_6d7f`]: [`AMD_REGS_6D7F`]'s file takes its register-step build
+/// from [`AMD_REGS_6D7F_DIR`] (its wide heap's from [`AMD_REGS_6D7F_WIDE_DIR`]). The other variant
+/// builds of the program (native triangles, counters) are from the source without the step and
+/// are dropped; its promoted form is kept. Said once in the log, as the meta `shader.amd_regs_6d7f`
+/// and as event 990 (2026-12-25).
+fn take_amd_regs_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !amd_regs_6d7f() {
+        if crate::hwinfo::amd_card() {
+            tracing::info!(
+                "shader replacements: CMAC_AMD_REGS_6D7F off (the default), the RaytraceVBuffer replacement's own build"
+            );
+            mudskipper_blackbox::set_meta("shader.amd_regs_6d7f", "off");
+        }
+        return;
+    }
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    let why = match files.get_mut(&(AMD_REGS_6D7F.to_owned(), "compute")) {
+        None => Regs6d7f::NoReplacement,
+        Some(file) => {
+            let regs = load_variant(&dir.join(AMD_REGS_6D7F_DIR).join(&name), file, "AMD register-step", refused);
+            let wide = file.wide.as_deref().map(|bw| {
+                load_variant(&dir.join(AMD_REGS_6D7F_WIDE_DIR).join(&name), bw, "AMD register-step wide", refused)
+            });
+            let why = amd_regs_choice(file, regs.as_ref(), wide.as_ref().map(Option::as_ref));
+            if why == Regs6d7f::Taken {
+                let mut regs = regs.expect("checked");
+                regs.wide = wide.flatten().map(Box::new);
+                regs.promoted = file.promoted.take();
+                *file = regs;
+            }
+            why
+        }
+    };
+    let taken = why == Regs6d7f::Taken;
+    let wide = taken && files.get(&(AMD_REGS_6D7F.to_owned(), "compute")).is_some_and(|f| f.wide.is_some());
+    tracing::info!(
+        program = AMD_REGS_6D7F,
+        taken,
+        wide,
+        ?why,
+        "shader replacements: CMAC_AMD_REGS_6D7F, the RaytraceVBuffer replacement's register-step build \
+         (amd-regs-6d7f, the same values; 123 -> 113 VGPRs on gfx1100)"
+    );
+    mudskipper_blackbox::set_meta("shader.amd_regs_6d7f", &format!("{} ({why:?})", if taken { "used" } else { "not used" }));
+    if mudskipper_blackbox::running() {
+        let code = match why {
+            Regs6d7f::Taken => 1,
+            Regs6d7f::NoBuild => 2,
+            Regs6d7f::Bindings => 3,
+            Regs6d7f::NoReplacement => 4,
+        };
+        let program = u64::from_str_radix(AMD_REGS_6D7F, 16).expect("hex");
+        mudskipper_blackbox::event_with(
+            mudskipper_blackbox::EventKind::AmdRegs6d7f,
+            0,
+            mudskipper_blackbox::intern(AMD_REGS_6D7F),
+            [program, u64::from(taken), u64::from(wide), code],
+        );
+    }
+}
+
+/// 2026-12-26 (speed plan sc-gpu-21). The AMD heap-merge build of the RaytraceVBuffer replacement
+/// (`apps/cmac/build.rs`, the source with `CMAC_AMD_6D7F_HEAP_MERGE`, without the register step),
+/// and its wide heap's: each view a lane indexes by its own heap index read in one waterfall, the
+/// same reads and values (`crate::amd_speed::shader_replace`). RGA gfx1100: 101 -> 21 waterfall
+/// loops, 123 VGPRs both.
+const AMD_HEAP_6D7F_DIR: &str = "amd-heap-6d7f";
+const AMD_HEAP_6D7F_WIDE_DIR: &str = "amd-heap-6d7f/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_6D7F_HEAP_MERGE` ([`crate::amd_speed::shader_replace::heap_merge_6d7f`]):
+/// [`AMD_REGS_6D7F`]'s file takes its heap-merge build from [`AMD_HEAP_6D7F_DIR`] (its wide heap's
+/// from [`AMD_HEAP_6D7F_WIDE_DIR`]), by the register step's rules ([`amd_regs_choice`]); the other
+/// variant builds are dropped and the promoted form kept, as there. Not with `CMAC_AMD_REGS_6D7F`
+/// on (one change at a time: that build stays). Off: nothing is read, logged or recorded.
+fn take_amd_heap_6d7f(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{HeapMerge, heap_merge_6d7f, note_heap_merge};
+    if !heap_merge_6d7f() {
+        return;
+    }
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    let why = match files.get_mut(&(AMD_REGS_6D7F.to_owned(), "compute")) {
+        _ if amd_regs_6d7f() => HeapMerge::RegsOn,
+        None => HeapMerge::NoReplacement,
+        Some(file) => {
+            let merged = load_variant(&dir.join(AMD_HEAP_6D7F_DIR).join(&name), file, "AMD heap-merge", refused);
+            let wide = file.wide.as_deref().map(|bw| {
+                load_variant(&dir.join(AMD_HEAP_6D7F_WIDE_DIR).join(&name), bw, "AMD heap-merge wide", refused)
+            });
+            let why = match amd_regs_choice(file, merged.as_ref(), wide.as_ref().map(Option::as_ref)) {
+                Regs6d7f::Taken => HeapMerge::Taken,
+                Regs6d7f::NoBuild => HeapMerge::NoBuild,
+                Regs6d7f::Bindings => HeapMerge::Bindings,
+                Regs6d7f::NoReplacement => HeapMerge::NoReplacement,
+            };
+            if why == HeapMerge::Taken {
+                let mut merged = merged.expect("checked");
+                merged.wide = wide.flatten().map(Box::new);
+                merged.promoted = file.promoted.take();
+                *file = merged;
+            }
+            why
+        }
+    };
+    let wide = why == HeapMerge::Taken
+        && files.get(&(AMD_REGS_6D7F.to_owned(), "compute")).is_some_and(|f| f.wide.is_some());
+    note_heap_merge(AMD_REGS_6D7F, why, wide);
+}
+
+/// 2026-12-26 (speed plan p09-g1-a). The AMD-only replacement of 2809db6c31de483d
+/// (CS_GenerateRayBinOffsets), a program with no replacement in the folder itself: its source is
+/// `shaders/amd-raybin/` (not `shaders/replace/`), built only into these two folders
+/// (`apps/cmac/build.rs`), so no other card and no run without the switch has it.
+const AMD_RAYBIN_DIR: &str = "amd-raybin";
+const AMD_RAYBIN_WIDE_DIR: &str = "amd-raybin/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_RAYBIN_SCAN` ([`crate::amd_speed::shader_replace::raybin_scan`]):
+/// 2809's build from [`AMD_RAYBIN_DIR`], with its wide heap's from [`AMD_RAYBIN_WIDE_DIR`], becomes
+/// the program's replacement (both or neither: one without its wide build would hold the run to
+/// the narrow heap). A replacement already in the folder for it stays. Off: nothing is read,
+/// logged or recorded.
+fn take_amd_raybin(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !crate::amd_speed::shader_replace::raybin_scan() {
+        return;
+    }
+    let (why, wide) = raybin_choice(dir, files, refused, crate::amd_speed::shader_replace::RAYBIN_PROGRAM);
+    crate::amd_speed::shader_replace::note_raybin(why, wide);
+}
+
+/// 2026-12-27 (the next plan's onewave-4). On an AMD card with `CMAC_AMD_RAYBIN_9D1D` under
+/// `CMAC_AMD_RAYBIN_SCAN` ([`crate::amd_speed::shader_replace::raybin_9d1d`]): 9d1d's light
+/// one-wave build from [`AMD_RAYBIN_DIR`], with its wide heap's, becomes the program's replacement
+/// (both or neither), as 2809's. Off: nothing is read, logged or recorded.
+fn take_amd_raybin_9d1d(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !crate::amd_speed::shader_replace::raybin_9d1d() {
+        return;
+    }
+    let (why, wide) = raybin_choice(dir, files, refused, crate::amd_speed::shader_replace::RAYBIN_9D1D_PROGRAM);
+    crate::amd_speed::shader_replace::note_raybin_9d1d(why, wide);
+}
+
+/// The work of [`take_amd_raybin`] (and, 2026-12-27, [`take_amd_raybin_9d1d`]) for `program`,
+/// whatever the switch: what became of the build, and whether its wide heap's was taken with it.
+fn raybin_choice(
+    dir: &Path,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+    program: &str,
+) -> (crate::amd_speed::shader_replace::RayBin, bool) {
+    use crate::amd_speed::shader_replace::RayBin;
+    let key = (program.to_owned(), "compute");
+    if files.contains_key(&key) {
+        return (RayBin::HasReplacement, false);
+    }
+    let name = format!("{program}.compute.dxil");
+    let (narrow, wide) = (dir.join(AMD_RAYBIN_DIR).join(&name), dir.join(AMD_RAYBIN_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return (RayBin::NoBuild, false);
+    }
+    let mut file = match load(&narrow) {
+        Ok((loaded, file)) if loaded == key => file,
+        Ok(_) => return (RayBin::Refused, false),
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %narrow.display(), "AMD ray-bin shader replacement refused: {why}");
+            return (RayBin::Refused, false);
+        }
+    };
+    let Some(wide) = load_variant(&wide, &file, "AMD ray-bin wide", refused) else {
+        return (RayBin::Refused, false);
+    };
+    file.wide = Some(Box::new(wide));
+    files.insert(key, file);
+    (RayBin::Taken, true)
+}
+
+// 2026-12-26 (p09-g1-a). Off (the default, and on every card that is not AMD's) nothing is taken
+// and the folder's identity reads no ray-bin folder, so the files and a warm manifest stay as they
+// were; the choice takes both heaps' builds or none.
+#[cfg(test)]
+#[test]
+fn amd_raybin_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RAYBIN_SCAN, RayBin, raybin_scan, raybin_scan_for};
+    assert!(!raybin_scan_for(false, || panic!("not read off AMD")));
+    let root = std::env::temp_dir().join(format!("cmac-raybin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    // Unset it is an AMD default (2026-12-27): off only where the card is not AMD's, and there
+    // nothing is taken.
+    if std::env::var_os(RAYBIN_SCAN).is_none() && !crate::amd_speed::amd() {
+        assert!(!raybin_scan());
+        take_amd_raybin(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
+    // One heap's build alone: not taken.
+    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_RAYBIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
+    // Both, but not containers: refused, nothing taken.
+    std::fs::write(root.join(AMD_RAYBIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-27 (onewave-4). 9d1d's light form: off unless asked (and never off AMD or without the
+// scan); its choice takes both heaps' builds or none, under its own name, and leaves 2809's alone.
+#[cfg(test)]
+#[test]
+fn amd_raybin_9d1d_is_off_in_tests_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{RAYBIN_9D1D, RAYBIN_9D1D_PROGRAM, RAYBIN_PROGRAM, RayBin, raybin_9d1d};
+    let root = std::env::temp_dir().join(format!("cmac-raybin-9d1d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_RAYBIN_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    // Unit tests run on no AMD card, so the default (AMD only, since 2026-12-27) stays off here.
+    if std::env::var_os(RAYBIN_9D1D).is_none() && !crate::amd_speed::amd() {
+        assert!(!raybin_9d1d());
+        take_amd_raybin_9d1d(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::NoBuild, false));
+    let name = format!("{RAYBIN_9D1D_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_RAYBIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::NoBuild, false));
+    std::fs::write(root.join(AMD_RAYBIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_9D1D_PROGRAM), (RayBin::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    // 9d1d's files are not 2809's build.
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::NoBuild, false));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-26 (p09-g1-a). The app build's outputs: the ray-bin builds load, with the wide heap's,
+// and the folder's own set has no 2809 (so every card without the switch runs the translation).
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_raybin_builds_load_and_stay_out_of_the_own_set() {
+    use crate::amd_speed::shader_replace::{RAYBIN_PROGRAM, RayBin};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{RAYBIN_PROGRAM}.compute.dxil");
+    assert!(!root.join(&name).exists() && !root.join("heap-2097152").join(&name).exists());
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, RAYBIN_PROGRAM), (RayBin::Taken, true));
+    assert_eq!(refused, 0);
+    let file = &files[&(RAYBIN_PROGRAM.to_owned(), "compute")];
+    assert!(file.wide.is_some() && !file.native_16bit);
+    // (2026-12-27, onewave-4: 9d1d's light form loads the same way, and is not in the own set.)
+    let p = crate::amd_speed::shader_replace::RAYBIN_9D1D_PROGRAM;
+    assert!(!root.join(format!("{p}.compute.dxil")).exists());
+    assert_eq!(raybin_choice(&root, &mut files, &mut refused, p), (RayBin::Taken, true));
+    assert_eq!(refused, 0);
+    assert!(files[&(p.to_owned(), "compute")].wide.is_some());
+}
+
+/// 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c (the big ray
+/// program), which has no replacement in the folder itself: its source is `shaders/amd-39f0/`
+/// (not `shaders/replace/`), built only into these two folders (`apps/cmac/build.rs`), so no other
+/// card and no run without the switch has it.
+const AMD_39F0_DIR: &str = "amd-39f0";
+const AMD_39F0_WIDE_DIR: &str = "amd-39f0/heap-2097152";
+
+/// On an AMD card with `CMAC_AMD_39F0_HAND` ([`crate::amd_speed::shader_replace::hand_39f0`]):
+/// 39f0's build from [`AMD_39F0_DIR`], with its wide heap's from [`AMD_39F0_WIDE_DIR`], becomes the
+/// program's replacement (both or neither: one without its wide build would hold the run to the
+/// narrow heap). A replacement already in the folder for it stays, and nothing is taken while a
+/// translator route for 39f0 is on (one change at a time; such a route can also change the
+/// interface the build is checked against). Off: nothing is read, logged or recorded.
+fn take_amd_39f0(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    use crate::amd_speed::shader_replace::{Hand39f0, hand_39f0, hand_39f0_translator_route, note_hand_39f0};
+    if !hand_39f0() {
+        return;
+    }
+    if let Some(route) = hand_39f0_translator_route() {
+        note_hand_39f0(Hand39f0::TranslatorRoute, false, Some(route));
+        return;
+    }
+    let (why, wide) = hand_39f0_choice(dir, files, refused);
+    note_hand_39f0(why, wide, None);
+}
+
+/// The work of [`take_amd_39f0`], whatever the switch and the routes: what became of the build,
+/// and whether its wide heap's was taken with it.
+fn hand_39f0_choice(
+    dir: &Path,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> (crate::amd_speed::shader_replace::Hand39f0, bool) {
+    use crate::amd_speed::shader_replace::{HAND_39F0_PROGRAM, Hand39f0};
+    let key = (HAND_39F0_PROGRAM.to_owned(), "compute");
+    if files.contains_key(&key) {
+        return (Hand39f0::HasReplacement, false);
+    }
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    let (narrow, wide) = (dir.join(AMD_39F0_DIR).join(&name), dir.join(AMD_39F0_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return (Hand39f0::NoBuild, false);
+    }
+    let mut file = match load(&narrow) {
+        Ok((loaded, file)) if loaded == key => file,
+        Ok(_) => return (Hand39f0::Refused, false),
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %narrow.display(), "AMD 39f0 hand program refused: {why}");
+            return (Hand39f0::Refused, false);
+        }
+    };
+    let Some(wide) = load_variant(&wide, &file, "AMD 39f0 hand wide", refused) else {
+        return (Hand39f0::Refused, false);
+    };
+    file.wide = Some(Box::new(wide));
+    files.insert(key, file);
+    (Hand39f0::Taken, true)
+}
+
+// 2026-12-26 (p05-s3). Off (the default, and on every card that is not AMD's) nothing is taken and
+// the folder's identity reads no 39f0 folder, so the files and a warm manifest stay as they were;
+// the choice takes both heaps' builds or none, and leaves a replacement already in the folder.
+#[cfg(test)]
+#[test]
+fn amd_39f0_is_off_by_default_and_takes_both_heaps_or_nothing() {
+    use crate::amd_speed::shader_replace::{HAND_39F0, HAND_39F0_PROGRAM, Hand39f0, hand_39f0, hand_39f0_for};
+    assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
+    let root = std::env::temp_dir().join(format!("cmac-hand-39f0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(AMD_39F0_WIDE_DIR)).unwrap();
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    // Unset it is an AMD default (2026-12-27): the off case is another card's.
+    if std::env::var_os(HAND_39F0).is_none() && !crate::amd_speed::amd() {
+        assert!(!hand_39f0());
+        take_amd_39f0(&root, &mut files, &mut refused);
+        assert!(files.is_empty() && refused == 0);
+    }
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::NoBuild, false));
+    // One heap's build alone: not taken.
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    std::fs::write(root.join(AMD_39F0_DIR).join(&name), b"no").unwrap();
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::NoBuild, false));
+    // Both, but not containers: refused, nothing taken.
+    std::fs::write(root.join(AMD_39F0_WIDE_DIR).join(&name), b"no").unwrap();
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::Refused, false));
+    assert!(files.is_empty() && refused == 1);
+    // A replacement already in the folder for it stays, untouched, and nothing more is read.
+    let own = File {
+        path: PathBuf::from("own.dxil"),
+        bytes: vec![7],
+        digest_set: false,
+        bindings: Vec::new(),
+        native_16bit: false,
+        views: Vec::new(),
+        heap: false,
+        interface: None,
+        wide: None,
+        gi: None,
+        od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
+        promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
+    };
+    files.insert((HAND_39F0_PROGRAM.to_owned(), "compute"), own);
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::HasReplacement, false));
+    assert_eq!(files[&(HAND_39F0_PROGRAM.to_owned(), "compute")].bytes, [7u8]);
+    assert_eq!(refused, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// 2026-12-26 (p05-s3). With the switch unset the folder's identity reads no 39f0 folder (its files
+// change nothing), and on a card that is not AMD's the switch is not read at all.
+#[cfg(test)]
+#[test]
+fn amd_39f0_off_leaves_the_identity_alone() {
+    use crate::amd_speed::shader_replace::{HAND_39F0, HAND_39F0_PROGRAM, hand_39f0, hand_39f0_for};
+    assert!(!hand_39f0_for(false, || panic!("not read off AMD")));
+    // Unset it is an AMD default (2026-12-27): the off case is another card's.
+    if std::env::var_os(HAND_39F0).is_none() && !crate::amd_speed::amd() {
+        assert!(!hand_39f0());
+        let root = std::env::temp_dir().join(format!("cmac-hand-39f0-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let before = folder_identity(&root);
+        std::fs::create_dir_all(root.join(AMD_39F0_WIDE_DIR)).unwrap();
+        let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+        std::fs::write(root.join(AMD_39F0_DIR).join(&name), b"x").unwrap();
+        std::fs::write(root.join(AMD_39F0_WIDE_DIR).join(&name), b"y").unwrap();
+        assert_eq!(folder_identity(&root), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+// 2026-12-26 (p05-s3). The app build's outputs: the 39f0 builds load, with the wide heap's, with no
+// native 16-bit use, and the folder's own set has no 39f0 (so every card without the switch runs
+// the translation).
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_39f0_builds_load_and_stay_out_of_the_own_set() {
+    use crate::amd_speed::shader_replace::{HAND_39F0_PROGRAM, Hand39f0};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{HAND_39F0_PROGRAM}.compute.dxil");
+    assert!(!root.join(&name).exists() && !root.join("heap-2097152").join(&name).exists());
+    let mut files = HashMap::new();
+    let mut refused = 0;
+    assert_eq!(hand_39f0_choice(&root, &mut files, &mut refused), (Hand39f0::Taken, true));
+    assert_eq!(refused, 0);
+    let file = &files[&(HAND_39F0_PROGRAM.to_owned(), "compute")];
+    assert!(file.wide.is_some() && !file.native_16bit);
+}
+
+// 2026-12-25. The register-step build: on an AMD card only, with the switch, never read off AMD;
+// the source keeps the step behind its define (so the program's own builds are what they were).
+#[cfg(test)]
+#[test]
+fn amd_regs_6d7f_is_amd_only_and_off_by_default() {
+    assert!(!amd_regs_6d7f_for(false, || panic!("not read off AMD")));
+    assert!(!amd_regs_6d7f_for(true, || false));
+    assert!(amd_regs_6d7f_for(true, || true));
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../shaders/replace/{AMD_REGS_6D7F}.compute.hlsl")),
+    )
+    .unwrap();
+    assert_eq!(text.matches("#ifdef CMAC_AMD_REGS_6D7F").count(), 6);
+    // Each site of the two pairs gives the miss values after its query.
+    for hit in ["rq2_hit", "rq5_hit", "rq4_hit", "rq6_hit"] {
+        assert_eq!(text.matches(&format!("if (!{hit}) {{")).count(), 1, "{hit}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn amd_regs_6d7f_takes_its_build_only_where_it_matches() {
+    let file = |bytes: u8, digest_set: bool| File {
+        path: PathBuf::from("x.dxil"),
+        bytes: vec![bytes],
+        digest_set,
+        bindings: Vec::new(),
+        native_16bit: false,
+        views: Vec::new(),
+        heap: false,
+        interface: None,
+        wide: None,
+        gi: None,
+        od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
+        promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
+    };
+    let base = file(1, false);
+    assert_eq!(amd_regs_choice(&base, None, None), Regs6d7f::NoBuild);
+    assert_eq!(amd_regs_choice(&base, Some(&file(2, true)), None), Regs6d7f::Bindings);
+    assert_eq!(amd_regs_choice(&base, Some(&file(2, false)), None), Regs6d7f::Taken);
+    let mut wide_base = file(1, false);
+    wide_base.wide = Some(Box::new(file(3, false)));
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(None)), Regs6d7f::NoBuild);
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(Some(&file(4, true)))), Regs6d7f::Bindings);
+    assert_eq!(amd_regs_choice(&wide_base, Some(&file(2, false)), Some(Some(&file(4, false)))), Regs6d7f::Taken);
+}
+
+// 2026-12-25. The build's register-step builds, both heaps, load beside the program's own: the
+// same bindings, other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_regs_6d7f_builds_load_beside_the_program_s_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    for (own, regs) in [
+        (root.clone(), root.join(AMD_REGS_6D7F_DIR)),
+        (root.join("heap-2097152"), root.join(AMD_REGS_6D7F_WIDE_DIR)),
+    ] {
+        let (_, base) = load(&own.join(&name)).unwrap();
+        let mut refused = 0;
+        let r = load_variant(&regs.join(&name), &base, "AMD register-step", &mut refused).expect("register-step build");
+        assert_eq!(refused, 0);
+        assert!(amd_regs_matches(&base, &r));
+        assert_ne!(r.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). The build's heap-merge builds, both heaps, load beside the program's
+// own: the same bindings and 16-bit types (so `take_amd_heap_6d7f` takes them), other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_heap_6d7f_builds_load_beside_the_program_s_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let name = format!("{AMD_REGS_6D7F}.compute.dxil");
+    for (own, merged) in [
+        (root.clone(), root.join(AMD_HEAP_6D7F_DIR)),
+        (root.join("heap-2097152"), root.join(AMD_HEAP_6D7F_WIDE_DIR)),
+    ] {
+        let (_, base) = load(&own.join(&name)).unwrap();
+        let mut refused = 0;
+        let m = load_variant(&merged.join(&name), &base, "AMD heap-merge", &mut refused).expect("heap-merge build");
+        assert_eq!(refused, 0);
+        assert!(amd_regs_matches(&base, &m));
+        assert_ne!(m.bytes, base.bytes);
+    }
+}
+
+// 2026-12-26 (sc-gpu-21). Off (the default, and on every card that is not AMD's) the folder's
+// identity reads no heap-merge folder, so a warm manifest made before stays valid.
+#[cfg(test)]
+#[test]
+fn amd_heap_6d7f_off_leaves_the_identity_alone() {
+    assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f_for(false, || panic!("not read off AMD")));
+    if std::env::var_os(crate::amd_speed::shader_replace::HEAP_MERGE_6D7F).is_none() {
+        assert!(!crate::amd_speed::shader_replace::heap_merge_6d7f());
+    }
+}
+
 /// It waited behind a switch here until 2026-12-28, when a player of 2.2.4 showed a club whose smoke
 /// stood in square tiles, gone from every tile with something near in it. Since then it is retired unless
 /// `CMAC_RETIRE_LOCAL_LIGHT_MARCH=0` (or `off`, `false`, `no`) keeps it, for comparisons. The shader file
@@ -1633,6 +2533,156 @@ fn no_graphics_replacement_of_the_source_folder_but_the_kept_one_runs_on_an_nvid
         assert!(list.contains(&format!("\"{hash}.{stage}\"")), "{hash}.{stage}: no build with the host's zero");
     }
     assert_eq!(list.matches('"').count(), 2 * KEPT_ON_NVIDIA.len(), "a build for one that is not kept");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2026-12-26 (the AMD speed plan's p05-s3 twin, `crate::amd_speed::shader_replace::p05s3_twin`,
+// `CMAC_AMD_P05S3_TWIN`, AMD only, off by default). The hand build of 39f0 for the twin check
+// alone: read from the folder's p05-s3 own-source folders (the same two the play switch
+// `CMAC_AMD_39F0_HAND` reads), never put in the replacements' set, so nothing here changes which
+// code any program runs, the folder's identity or a warm manifest. Off it is never called.
+// ---------------------------------------------------------------------------------------------
+
+/// The hand build's folders, under the replacements' folder: the 1,000,000-slot heap's and the
+/// 2,097,152-slot heap's (both or neither, as every own-source AMD build).
+const P05S3_TWIN_DIR: &str = "amd-39f0";
+const P05S3_TWIN_WIDE_DIR: &str = "amd-39f0/heap-2097152";
+
+/// The hand build the twin runs, for the heap in use.
+pub(crate) struct TwinForm {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) path: PathBuf,
+    /// The 2,097,152-slot heap's build.
+    pub(crate) wide: bool,
+    /// Its unordered views were held against the translation's own `PSV0` (else against the host
+    /// interface alone, which the translation's views make: [`declared`]).
+    pub(crate) psv_checked: bool,
+}
+
+/// Why the twin has no hand build to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TwinRefusal {
+    /// Not both heaps' files.
+    NoBuild,
+    /// A file that does not load, or binds what the translation does not (the reason).
+    Refused(String),
+}
+
+/// The p05-s3 twin's hand build of program `hash` (a compute program), checked against the plain
+/// translation's host interface `host` and its code `translation`: both heaps' files present and
+/// loading ([`load`]: a container, no root signature of its own), the one of the heap in use, runnable
+/// on the device (native 16-bit), every binding declared by `host` (the twin cannot change the root
+/// signature: no `SLOT_SHIFTS` is added as [`apply`] would), and its unordered views a subset of the
+/// translation's (u-twin §2 fix 3 (b)).
+pub(crate) fn p05s3_twin_form(hash: &str, host: &HostShader, translation: &[u8]) -> Result<TwinForm, TwinRefusal> {
+    let dir = folder().map_err(TwinRefusal::Refused)?;
+    let wide_heap = cmac_shader::emit::view_heap_limit() == (1 << 21) - 1;
+    twin_form_in(&dir, hash, host, translation, wide_heap, crate::host::native_16bit_ops())
+}
+
+/// [`p05s3_twin_form`] in folder `dir`, the heap (`wide_heap`) and the device's native 16-bit
+/// answer (`device_16bit`) given.
+fn twin_form_in(
+    dir: &Path,
+    hash: &str,
+    host: &HostShader,
+    translation: &[u8],
+    wide_heap: bool,
+    device_16bit: Option<bool>,
+) -> Result<TwinForm, TwinRefusal> {
+    let refuse = |why: String| Err(TwinRefusal::Refused(why));
+    let name = format!("{hash}.compute.dxil");
+    let (narrow, wide) = (dir.join(P05S3_TWIN_DIR).join(&name), dir.join(P05S3_TWIN_WIDE_DIR).join(&name));
+    if !narrow.is_file() || !wide.is_file() {
+        return Err(TwinRefusal::NoBuild);
+    }
+    let file = match load(&narrow) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", narrow.display())),
+        Err(why) => return refuse(format!("{}: {why}", narrow.display())),
+    };
+    let wide_file = match load(&wide) {
+        Ok((key, file)) if key.0 == hash && key.1 == "compute" => file,
+        Ok(_) => return refuse(format!("{} is not {hash}'s compute program", wide.display())),
+        Err(why) => return refuse(format!("{}: {why}", wide.display())),
+    };
+    let file = if wide_heap { wide_file } else { file };
+    if let Some(why) = device_refusal(file.native_16bit, device_16bit) {
+        return refuse(why.to_owned());
+    }
+    let undeclared = file.bindings.iter().find(|&b| {
+        let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
+        unbounded || (b.lower..=b.upper).any(|r| !declared(host, b, r))
+    });
+    if let Some(b) = undeclared {
+        return refuse(format!("it binds {b}, which the translation does not declare (it declares: {})", interface(host)));
+    }
+    // (A translation's container with no readable `PSV0` leaves the host interface's check alone.)
+    let translated = Container::parse(translation).ok().and_then(|c| bindings(&c).ok());
+    if let Some(t) = &translated
+        && !uav_subset(&file.bindings, t)
+    {
+        return refuse("its unordered views are not a subset of the translation's (PSV0)".to_owned());
+    }
+    Ok(TwinForm { bytes: file.bytes, path: file.path, wide: wide_heap, psv_checked: translated.is_some() })
+}
+
+/// Whether every unordered-access register `hand` binds (PSV0 kinds 6-9) is one `translation`
+/// binds as unordered access too, in the same space.
+fn uav_subset(hand: &[Binding], translation: &[Binding]) -> bool {
+    let uav = |b: &Binding| (6..=9).contains(&b.kind);
+    hand.iter().filter(|b| uav(b)).all(|b| {
+        b.upper >= b.lower
+            && b.upper - b.lower < 256
+            && (b.lower..=b.upper).all(|r| translation.iter().any(|t| uav(t) && t.space == b.space && (t.lower..=t.upper).contains(&r)))
+    })
+}
+
+// p05-s3: the twin's hand build takes both heaps' files or none, refuses what does not load, and
+// holds its unordered views to the translation's.
+#[cfg(test)]
+#[test]
+fn p05s3_twin_takes_both_heaps_or_nothing_and_only_the_translation_s_views() {
+    let host = HostShader {
+        stage: HwStage::Cs,
+        dxil: Vec::new(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_indexed_views: Vec::new(),
+        half_views: Vec::new(),
+        half_accesses: 0,
+        lds_meetings: [0; 2],
+        constant_reads: Vec::new(),
+        slot_views: Vec::new(),
+        promoted: Default::default(),
+    };
+    let hash = "39f0e9aeb156a61c";
+    let root = std::env::temp_dir().join(format!("cmac-p05s3-twin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(P05S3_TWIN_WIDE_DIR)).unwrap();
+    let form = |wide| twin_form_in(&root, hash, &host, &[], wide, None).map(|f| f.wide);
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // One heap's build alone: none.
+    let name = format!("{hash}.compute.dxil");
+    std::fs::write(root.join(P05S3_TWIN_DIR).join(&name), b"no").unwrap();
+    assert_eq!(form(false), Err(TwinRefusal::NoBuild));
+    // Both, not containers: refused, with the file named.
+    std::fs::write(root.join(P05S3_TWIN_WIDE_DIR).join(&name), b"no").unwrap();
+    assert!(matches!(form(true), Err(TwinRefusal::Refused(why)) if why.contains(&name)));
+    let _ = std::fs::remove_dir_all(&root);
+    // The views: a subset of the translation's unordered views in the same space, or refused.
+    let b = |kind, space, lower, upper| Binding { kind, space, lower, upper, structure: false };
+    let translation = [b(7, 1, 3, 3), b(7, 1, 10, 12), b(4, 1, 252, 252)];
+    assert!(uav_subset(&[], &translation));
+    assert!(uav_subset(&[b(7, 1, 3, 3), b(6, 1, 11, 12), b(4, 1, 252, 252), b(2, 0, 0, 0)], &translation));
+    assert!(!uav_subset(&[b(7, 1, 4, 4)], &translation), "a view the translation has not");
+    assert!(!uav_subset(&[b(7, 0, 3, 3)], &translation), "another space");
+    assert!(!uav_subset(&[b(7, 1, 252, 252)], &translation), "an SRV's register");
+    assert!(!uav_subset(&[b(7, 1, 0, u32::MAX)], &translation), "unbounded");
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -1942,6 +2992,18 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     take_amd_inlined(dir, &mut files, &mut refused);
     // 2026-12-23. On an AMD card, the local shadow traces' LDS-trimmed builds ([`AMD_LDS_DIR`]).
     take_amd_lds_trim(dir, &mut files, &mut refused);
+    // 2026-12-25. On an AMD card, the register-lean builds `CMAC_AMD_LEAN_REPLACE` names ([`AMD_LEAN_DIR`]).
+    take_amd_lean(dir, &mut files, &mut refused);
+    // 2026-12-25. On an AMD card with CMAC_AMD_REGS_6D7F, 6d7f's register-step build ([`AMD_REGS_6D7F_DIR`]).
+    take_amd_regs_6d7f(dir, &mut files, &mut refused);
+    // 2026-12-26 (sc-gpu-21). On an AMD card with CMAC_AMD_6D7F_HEAP_MERGE, 6d7f's heap-merge build ([`AMD_HEAP_6D7F_DIR`]).
+    take_amd_heap_6d7f(dir, &mut files, &mut refused);
+    // 2026-12-26 (p09-g1-a). On an AMD card with CMAC_AMD_RAYBIN_SCAN, 2809's parallel scan ([`AMD_RAYBIN_DIR`]).
+    take_amd_raybin(dir, &mut files, &mut refused);
+    // 2026-12-27 (onewave-4). On an AMD card with CMAC_AMD_RAYBIN_9D1D (under the scan), 9d1d's light form ([`AMD_RAYBIN_DIR`]).
+    take_amd_raybin_9d1d(dir, &mut files, &mut refused);
+    // 2026-12-26 (p05-s3). On an AMD card with CMAC_AMD_39F0_HAND, 39f0's hand program ([`AMD_39F0_DIR`]).
+    take_amd_39f0(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -3375,6 +4437,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     // (nor are the translation's meetings its)
     host.lds_meetings = [0; 2];
     REPLACED.fetch_add(1, Relaxed);
+    handed_out(hash, stage);
     if file.heap {
         let mut heap = HEAP.lock().unwrap_or_else(|e| e.into_inner());
         let hash = ReplacementHash::parse(hash).expect("entry validated the replacement hash");
@@ -3530,6 +4593,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
     }
     host.user_data.sort_by_key(|u| u.index);
     WITHOUT.fetch_add(1, Relaxed);
+    handed_out(hash, stage);
     tracing::debug!(
         hash,
         stage,

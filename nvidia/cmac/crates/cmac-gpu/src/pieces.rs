@@ -338,6 +338,14 @@ struct Space {
     chunk_units: u32,
     chunk_used: Vec<u32>,
     chunk_emptied_ms: Vec<u64>,
+    /// The chunks' counts are kept (always, unless `CMAC_AMD_WHOLE_FIRST_FIT`
+    /// on an AMD card made the buffer whole and untracked,
+    /// `crate::amd_speed::pieces_host::whole_first_fit`): an untracked room
+    /// is placed by the first fit only, never by [`pick_place`].
+    tracked: bool,
+    /// The units taken (sc-streaming-06's room count, `crate::amd_speed::pieces_host::make_unlocked`;
+    /// counted only, nothing reads it with the switch off).
+    used: u32,
 }
 
 impl Space {
@@ -348,7 +356,15 @@ impl Space {
             chunk_units: (chunk / UNIT) as u32,
             chunk_used: vec![0; count],
             chunk_emptied_ms: vec![0; count],
+            tracked: true,
+            used: 0,
         }
+    }
+
+    /// A room of a buffer committed whole with the switch on (sc-diagnostics-06):
+    /// its chunks' counts are not kept.
+    fn untracked(chunk: u64) -> Self {
+        Self { tracked: false, ..Self::new(chunk) }
     }
 
     fn chunk_range(&self, c: usize) -> (u32, u32) {
@@ -363,16 +379,21 @@ impl Space {
 
     fn take(&mut self, first: u32, n: u32) {
         take_range(&mut self.free, first, n);
+        self.used += n;
         self.adjust_chunks(first, n, true, 0);
     }
 
     /// A rollback passes zero so it cannot advertise a failed mapping as recent.
     fn release(&mut self, first: u32, n: u32, now_ms: u64) {
         give(&mut self.free, first, n);
+        self.used = self.used.saturating_sub(n);
         self.adjust_chunks(first, n, false, now_ms);
     }
 
     fn adjust_chunks(&mut self, first: u32, n: u32, add: bool, now_ms: u64) {
+        if !self.tracked {
+            return;
+        }
         let end = first + n;
         let mut at = first;
         while at < end {
@@ -436,6 +457,62 @@ struct State {
     next_id: u64,
     large_made: u64,
     own_made: u64,
+    /// sc-streaming-06 (`CMAC_AMD_PIECES_MAKE_UNLOCKED` on an AMD card only; always `None` else): a
+    /// large buffer made outside the lock, installed by the next placement that finds no room.
+    spare: Option<Fresh>,
+}
+
+/// A buffer made and not yet given a slot ([`make_fresh`], [`State::install`]).
+struct Fresh {
+    resource: ID3D12Resource,
+    sparse: Option<Arc<crate::sparse::Sparse>>,
+    size: u64,
+    chunk: u64,
+}
+
+/// A buffer's creation, with no slot yet: a reserved one where the host can for a large buffer,
+/// else a committed one. Under the lock as before ([`State::new_buffer`]), or outside it
+/// (sc-streaming-06, `crate::amd_speed::pieces_host::make_unlocked`).
+fn make_fresh(size: u64, large: bool) -> Option<Fresh> {
+    let host = crate::host::host()?;
+    let (chunk, _) = geometry_sizing();
+    // A large buffer is a reserved one where the host can (module
+    // comment): in the common state, as a committed one is.
+    let sparse = if large {
+        let sparse = crate::sparse::Sparse::new(
+            size,
+            chunk,
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
+            crate::sparse::Class::Geometry,
+        );
+        if sparse.is_none() {
+            crate::sparse::whole(crate::sparse::Class::Geometry);
+        }
+        sparse
+    } else {
+        None
+    };
+    let resource = match &sparse {
+        Some(s) => {
+            crate::host::note_buffer("streamed geometry's pieces, reserved", s.resource(), size);
+            Some(s.resource().clone())
+        }
+        None => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
+    };
+    let Some(resource) = resource else {
+        add(NO_BUFFER, 1);
+        said_once(&SAID_BUFFER, "pieces: no buffer on the card for more pieces; buffers made from now on are served from title memory (said once; counted)");
+        return None;
+    };
+    Some(Fresh { resource, sparse, size, chunk })
+}
+
+/// A buffer made outside the lock and not installed, let go (after the lock).
+fn let_go(fresh: Fresh) {
+    let Fresh { resource, sparse, size, .. } = fresh;
+    if sparse.is_none() {
+        crate::releases::release_one(resource, size);
+    }
 }
 // SAFETY: D3D12 objects are free-threaded; the upload mapping is written
 // only by the thread that cut its range.
@@ -465,7 +542,25 @@ static NEXT_REST: AtomicU64 = AtomicU64::new(u64::MAX);
 static DRAINED: Condvar = Condvar::new();
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    // sc-barriers-17: a wait for the lock timed with `CMAC_AMD_W0_COUNTERS` on AMD (off: one atomic
+    // load, then the plain lock).
+    crate::amd_speed::pieces_host::pieces_lock::lock(&STATE, false)
+}
+
+/// [`state`] for an address lookup: its waits counted apart (sc-barriers-17).
+fn state_for_lookup() -> std::sync::MutexGuard<'static, Option<State>> {
+    crate::amd_speed::pieces_host::pieces_lock::lock(&STATE, true)
+}
+
+/// sc-barriers-17: what the read lock's mirror holds of a piece.
+fn view_of(p: &Piece) -> crate::amd_speed::pieces_host::pieces_lock::View {
+    crate::amd_speed::pieces_host::pieces_lock::View {
+        id: p.id,
+        len: p.len,
+        system: p.system,
+        used: p.used,
+        written: p.written,
+    }
 }
 
 fn waiting() -> std::sync::MutexGuard<'static, Waiting> {
@@ -639,6 +734,21 @@ impl State {
     /// A buffer of `slots` slots, `size` bytes, its host copy over its
     /// slots' addresses; `large` with all its units free.
     fn new_buffer(&mut self, slots: u32, size: u64, large: bool) -> Option<u32> {
+        let slot = self.slot_for(slots)?;
+        // sc-streaming-06: with the plan's counters on an AMD card and the switch off, the
+        // creation under the lock is timed (off: nothing).
+        let timer = large.then(crate::amd_speed::pieces_host::make_unlocked::Timer::start);
+        let fresh = make_fresh(size, large)?;
+        let slot = self.install(slot, slots, fresh, large);
+        if let Some(us) = timer.as_ref().and_then(|t| t.us()) {
+            self.say_made(crate::amd_speed::pieces_host::make_unlocked::UNDER_LOCK, us, size);
+        }
+        Some(slot)
+    }
+
+    /// The first run of `slots` free slots (the address range made the first time), or none
+    /// (counted).
+    fn slot_for(&mut self, slots: u32) -> Option<u32> {
         if self.taken.is_empty() {
             self.taken = vec![false; (RANGE[1].load(Relaxed) / LARGE) as usize];
         }
@@ -647,36 +757,44 @@ impl State {
             said_once(&SAID_SLOTS, "pieces: their address range is full; buffers made from now on are served from title memory (said once; counted)");
             return None;
         };
-        let host = crate::host::host()?;
-        let (chunk, _) = geometry_sizing();
-        // A large buffer is a reserved one where the host can (module
-        // comment): in the common state, as a committed one is.
-        let sparse = if large {
-            let sparse = crate::sparse::Sparse::new(
-                size,
-                chunk,
-                windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
-                crate::sparse::Class::Geometry,
-            );
-            if sparse.is_none() {
-                crate::sparse::whole(crate::sparse::Class::Geometry);
-            }
-            sparse
-        } else {
-            None
+        Some(slot)
+    }
+
+    /// The spare (sc-streaming-06) installed as a large buffer at the first free slot; `None`
+    /// (and the spare let go) when the range is full.
+    fn install_spare(&mut self) -> Option<Option<u32>> {
+        let fresh = self.spare.take()?;
+        let Some(slot) = self.slot_for(1) else {
+            let_go(fresh);
+            return Some(None);
         };
-        let resource = match &sparse {
-            Some(s) => {
-                crate::host::note_buffer("streamed geometry's pieces, reserved", s.resource(), size);
-                Some(s.resource().clone())
-            }
-            None => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
-        };
-        let Some(resource) = resource else {
-            add(NO_BUFFER, 1);
-            said_once(&SAID_BUFFER, "pieces: no buffer on the card for more pieces; buffers made from now on are served from title memory (said once; counted)");
-            return None;
-        };
+        let size = fresh.size;
+        let slot = self.install(slot, 1, fresh, true);
+        self.say_made(crate::amd_speed::pieces_host::make_unlocked::SPARE_TAKEN, 0, size);
+        Some(Some(slot))
+    }
+
+    /// The large buffers' free units (sc-streaming-06's look ahead; read with the switch on only).
+    fn room_left(&self) -> u64 {
+        self.buffers.values().filter_map(|b| b.space.as_ref()).map(|s| u64::from(UNITS.saturating_sub(s.used))).sum()
+    }
+
+    /// sc-streaming-06's line and event, with the state as it is now.
+    fn say_made(&self, how: u16, us: u64, bytes: u64) {
+        crate::amd_speed::pieces_host::make_unlocked::say(crate::amd_speed::pieces_host::make_unlocked::Made {
+            how,
+            us,
+            bytes,
+            spare_ready: self.spare.is_some(),
+            large: self.buffers.values().filter(|b| b.space.is_some()).count() as u64,
+            free_units: self.room_left(),
+        });
+    }
+
+    /// `fresh` given the slots from `slot` on: its host copy over their addresses; `large` with
+    /// all its units free.
+    fn install(&mut self, slot: u32, slots: u32, fresh: Fresh, large: bool) -> u32 {
+        let Fresh { resource, sparse, size, chunk } = fresh;
         let start = slot_address(slot);
         crate::host::name(&resource, || {
             format!("pieces {start:#x}+{size:#x}, {}", if large { "large" } else { "a piece's own" })
@@ -695,7 +813,17 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let space = large.then(|| Space::new(chunk));
+        // sc-diagnostics-06: a buffer committed whole holds all its memory, so with
+        // `CMAC_AMD_WHOLE_FIRST_FIT` on an AMD card it keeps no chunk counts and
+        // takes the first fit (off, and on every other card: as before).
+        let space = large.then(|| {
+            if crate::amd_speed::pieces_host::whole_first_fit::untracked(sparse.is_none()) {
+                crate::amd_speed::pieces_host::whole_first_fit::made_whole();
+                Space::untracked(chunk)
+            } else {
+                Space::new(chunk)
+            }
+        });
         self.buffers.insert(slot, Buffer { resource, slots, space, sparse });
         if large {
             self.large_made += 1;
@@ -704,33 +832,53 @@ impl State {
             self.own_made += 1;
             add(OWN_MADE, 1);
         }
-        Some(slot)
+        slot
     }
 
     /// Room for a piece of `len` bytes: its slot and offset, and the chunks
     /// it holds of a reserved buffer. `None` too (counted with no buffer)
     /// where the card has no memory for a chunk it needs.
-    fn room(&mut self, len: u64) -> Option<(u32, u64, Option<crate::sparse::Span>)> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn room(&mut self, len: u64) -> Option<Room> {
+        self.room_in(len, false).unwrap_or(None)
+    }
+
+    /// [`Self::room`]; `unlocked` (sc-streaming-06, `CMAC_AMD_PIECES_MAKE_UNLOCKED` on an AMD card):
+    /// where a large buffer is wanted and no spare is ready, [`NeedLarge`] so the making makes one
+    /// with the lock let go. Not `unlocked`, never [`NeedLarge`]. The spare, when there is one
+    /// (only with the switch on), is installed where a new buffer would be made.
+    fn room_in(&mut self, len: u64, unlocked: bool) -> Result<Option<Room>, NeedLarge> {
         if len > OWN {
-            let size = (len + TAIL).next_multiple_of(1 << 16);
-            let slot = self.new_buffer(size.div_ceil(LARGE) as u32, size, false)?;
-            return Some((slot, 0, None));
+            return Ok(self.own_room(len));
         }
         let n = (len / UNIT) as u32;
-        let mut spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
-        let found = if fullest_first() {
-            pick_place(spaces, n, crate::host::now_ms())
-        } else {
-            // The first free run that has them, in the lowest buffer.
-            spaces.find_map(|(slot, s)| {
-                let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
-                Some((slot, first))
-            })
+        let spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
+        let timer = crate::amd_speed::pieces_host::whole_first_fit::Timer::start();
+        let (found, by_first_fit) = place(spaces, n, fullest_first(), crate::host::now_ms);
+        if found.is_some() {
+            crate::amd_speed::pieces_host::whole_first_fit::placed(timer, by_first_fit);
+        }
+        let found = match found {
+            Some(found) => Some(found),
+            None => match self.install_spare() {
+                Some(slot) => slot.map(|slot| (slot, 0)),
+                None if unlocked => return Err(NeedLarge),
+                None => self.new_buffer(1, LARGE, true).map(|slot| (slot, 0)),
+            },
         };
-        let (slot, first) = match found {
-            Some(found) => found,
-            None => (self.new_buffer(1, LARGE, true)?, 0),
-        };
+        Ok(found.and_then(|(slot, first)| self.take_room(slot, first, n, len)))
+    }
+
+    /// A piece's own buffer of over [`OWN`] bytes (made under the lock, as before).
+    fn own_room(&mut self, len: u64) -> Option<Room> {
+        let size = (len + TAIL).next_multiple_of(1 << 16);
+        let slot = self.new_buffer(size.div_ceil(LARGE) as u32, size, false)?;
+        Some((slot, 0, None))
+    }
+
+    /// `n` units from `first` of the large buffer at `slot` taken for a piece of `len` bytes, with
+    /// its chunks where the buffer is a reserved one.
+    fn take_room(&mut self, slot: u32, first: u32, n: u32, len: u64) -> Option<Room> {
         let offset = u64::from(first) * UNIT;
         let b = self.buffers.get_mut(&slot)?;
         let space = b.space.as_mut()?;
@@ -755,6 +903,8 @@ impl State {
     /// (`crate::descriptor::stage::left`).
     fn release(&mut self, address: u64) {
         let Some(p) = self.pieces.remove(&address) else { return };
+        // sc-barriers-17: out of the read lock's mirror too (its write lock waits for a copy reading it).
+        crate::amd_speed::pieces_host::pieces_lock::removed(address);
         crate::descriptor::stage::left(address, address + p.len.max(1));
         for part in p.system / REACH..=(p.system + p.used.max(1) - 1) / REACH {
             if let Some(there) = self.by_system.get_mut(&part) {
@@ -803,6 +953,13 @@ impl State {
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
     }
 }
+
+/// A piece's room: its slot, its offset there, its chunks of a reserved buffer.
+type Room = (u32, u64, Option<crate::sparse::Span>);
+
+/// [`State::room_in`]: a large buffer is wanted, to be made with the lock let go (sc-streaming-06).
+#[derive(Debug, PartialEq, Eq)]
+struct NeedLarge;
 
 /// Upload memory a cut lacks ([`State::cut`]): a buffer of its own of that
 /// many bytes, or a new upload buffer.
@@ -897,6 +1054,36 @@ fn first_fit_in_chunk(free: &BTreeMap<u32, u32>, (start, end): (u32, u32), n: u3
         return Some(start);
     }
     free.range(start..=end - n).find_map(|(&a, &len)| (len >= n).then_some(a))
+}
+
+/// The first free run that has `n` units, in the lowest buffer.
+fn first_fit<'a>(mut spaces: impl Iterator<Item = (u32, &'a Space)>, n: u32) -> Option<(u32, u32)> {
+    spaces.find_map(|(slot, s)| {
+        let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
+        Some((slot, first))
+    })
+}
+
+/// Where a piece of `n` units goes: with `fullest` ([`fullest_first`]) the
+/// fullest-first search over the tracked rooms, then (sc-diagnostics-06) the
+/// first fit over the untracked ones; else the first fit over all. And whether
+/// the untracked rooms' first fit placed it. Every room is tracked unless
+/// `CMAC_AMD_WHOLE_FIRST_FIT` is on an AMD card, so off this is the search it
+/// was (`now_ms` read only for the search, as before).
+fn place<'a>(
+    spaces: impl Iterator<Item = (u32, &'a Space)> + Clone,
+    n: u32,
+    fullest: bool,
+    now_ms: impl FnOnce() -> u64,
+) -> (Option<(u32, u32)>, bool) {
+    if !fullest {
+        return (first_fit(spaces, n), false);
+    }
+    if let Some(found) = pick_place(spaces.clone().filter(|(_, s)| s.tracked), n, now_ms()) {
+        return (Some(found), false);
+    }
+    let found = first_fit(spaces.filter(|(_, s)| !s.tracked), n);
+    (found, found.is_some())
 }
 
 /// Search across all slots before falling back to the next tier. Keep the
@@ -1051,6 +1238,10 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     // Asked with no lock held the first time (it asks the system for the
     // budget); kept from then on.
     geometry_sizing();
+    // sc-streaming-06 (`CMAC_AMD_PIECES_MAKE_UNLOCKED`, AMD only; off: one atomic load, as before).
+    let unlocked = crate::amd_speed::pieces_host::make_unlocked::on();
+    let mut ahead = false;
+    let mut surplus = None;
     let settled_drop;
     let (address, id) = {
         let mut g = state();
@@ -1080,10 +1271,42 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 }
             }
         }
-        let Some((slot, offset, span)) = s.room(plen) else {
+        let room = match s.room_in(plen, unlocked) {
+            Ok(room) => room,
+            // sc-streaming-06: no room and no spare: the large buffer is made with the lock let
+            // go, handed in as the spare, and the placement made again (it installs the spare
+            // where a buffer made under the lock would go, unless another making made room).
+            Err(NeedLarge) => {
+                let (again, fresh, took) =
+                    crate::amd_speed::pieces_host::make_unlocked::outside(g, &STATE, || make_fresh(LARGE, true));
+                g = again;
+                let s = g.get_or_insert_with(State::default);
+                if let Some(fresh) = fresh {
+                    let us = took.as_micros() as u64;
+                    surplus = crate::amd_speed::pieces_host::make_unlocked::keep_or_surplus(&mut s.spare, fresh);
+                    let how = if surplus.is_some() {
+                        crate::amd_speed::pieces_host::make_unlocked::LET_GO
+                    } else {
+                        crate::amd_speed::pieces_host::make_unlocked::BY_MAKING
+                    };
+                    s.say_made(how, us, LARGE);
+                }
+                s.room_in(plen, false).unwrap_or(None)
+            }
+        };
+        let s = g.get_or_insert_with(State::default);
+        let Some((slot, offset, span)) = room else {
             add(REFUSED, 1);
             return None;
         };
+        if unlocked {
+            ahead = crate::amd_speed::pieces_host::make_unlocked::wants_ahead(
+                s.spare.is_some(),
+                crate::amd_speed::pieces_host::make_unlocked::ahead_in_flight(),
+                s.room_left(),
+                u64::from(UNITS),
+            );
+        }
         let address = slot_address(slot) + offset;
         s.next_id += 1;
         let id = s.next_id;
@@ -1105,6 +1328,13 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 bound: false,
             },
         );
+        // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): decided once with the host made (the
+        // mirror filled from the table then, this piece included). Off: two atomic loads.
+        if crate::amd_speed::pieces_host::pieces_lock::decide_with(|map| {
+            map.extend(s.pieces.iter().map(|(a, p)| (*a, view_of(p))));
+        }) {
+            crate::amd_speed::pieces_host::pieces_lock::inserted(address, || view_of(&s.pieces[&address]));
+        }
         for part in system / REACH..=(system + len.max(1) - 1) / REACH {
             s.by_system.entry(part).or_default().push(address);
         }
@@ -1114,6 +1344,18 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    // sc-streaming-06: a buffer made outside the lock that was not wanted, let go; the spare made
+    // ahead on a worker when the large buffers' room runs low (off: neither).
+    if let Some(surplus) = surplus {
+        let_go(surplus);
+    }
+    if ahead {
+        crate::amd_speed::pieces_host::make_unlocked::ahead(make_spare_ahead);
+    }
+    // sc-diagnostics-06's line, at most once a second (off: two atomic loads).
+    crate::amd_speed::pieces_host::whole_first_fit::say();
+    // sc-barriers-17's line, at most once a second (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::say();
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
@@ -1122,6 +1364,29 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     #[cfg(feature = "diagnostics")]
     add(MADE_US, began.elapsed().as_micros() as u64);
     Some(address)
+}
+
+/// sc-streaming-06's worker: a large buffer made with no lock held, kept as the spare (or let
+/// go when one is ready by then).
+fn make_spare_ahead() {
+    let began = std::time::Instant::now();
+    let Some(fresh) = make_fresh(LARGE, true) else { return };
+    let us = began.elapsed().as_micros() as u64;
+    let surplus = {
+        let mut g = state();
+        let s = g.get_or_insert_with(State::default);
+        let surplus = crate::amd_speed::pieces_host::make_unlocked::keep_or_surplus(&mut s.spare, fresh);
+        let how = if surplus.is_some() {
+            crate::amd_speed::pieces_host::make_unlocked::LET_GO
+        } else {
+            crate::amd_speed::pieces_host::make_unlocked::AHEAD
+        };
+        s.say_made(how, us, LARGE);
+        surplus
+    };
+    if let Some(surplus) = surplus {
+        let_go(surplus);
+    }
 }
 
 /// The piece made at `address` was not used after all (the title's
@@ -1377,6 +1642,8 @@ fn reserve<'a>(
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
+    // sc-barriers-17's line, at most once a second (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::say();
     if !HAS_COPIES.load(Ordering::Acquire)
         && NEXT_REST.load(Ordering::Acquire) > crate::host::submissions().1
     {
@@ -1494,7 +1761,12 @@ pub fn system(address: u64) -> Option<u64> {
     if !holds(address, 1) {
         return None;
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX
+            .with_at(address, |v| v.map(|(a, v)| v.system as u64 + (address - a)));
+    }
+    let g = state_for_lookup();
     let (a, p) = g.as_ref()?.at(address)?;
     Some(p.system as u64 + (address - a))
 }
@@ -1527,7 +1799,21 @@ pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
     if !holds(at, len) {
         return at;
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+            let Some((a, p)) = v else {
+                add(READ_NO_PIECE, 1);
+                return at;
+            };
+            add(READS + reader as usize, 1);
+            if p.written {
+                add(READS_WRITTEN + reader as usize, 1);
+            }
+            p.system as u64 + (at - a)
+        });
+    }
+    let g = state_for_lookup();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
         return at;
@@ -1546,7 +1832,21 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
     if !holds(at, len) {
         return Some(at);
     }
-    let g = state();
+    // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+    if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+        return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+            let Some((a, p)) = v else {
+                add(READ_NO_PIECE, 1);
+                return Some(at);
+            };
+            if p.written {
+                return None;
+            }
+            add(READS + reader as usize, 1);
+            Some(p.system as u64 + (at - a))
+        });
+    }
+    let g = state_for_lookup();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
         return Some(at);
@@ -1573,13 +1873,22 @@ impl ConstantRead {
     /// Only actual source bytes are readable, never 256-byte alignment
     /// padding. Check pointer arithmetic before asking for a mapping.
     fn identify(base: u64, p: &Piece, at: u64, len: usize) -> Option<Self> {
+        Self::identify_parts(base, p.id, p.written, p.system, p.used, at, len)
+    }
+
+    /// [`Self::identify`] for the read lock's mirror's view of a piece (sc-barriers-17).
+    fn identify_view(base: u64, v: &crate::amd_speed::pieces_host::pieces_lock::View, at: u64, len: usize) -> Option<Self> {
+        Self::identify_parts(base, v.id, v.written, v.system, v.used, at, len)
+    }
+
+    fn identify_parts(base: u64, id: u64, written: bool, system: usize, used: usize, at: u64, len: usize) -> Option<Self> {
         let offset = usize::try_from(at.checked_sub(base)?).ok()?;
-        if p.written || len == 0 || offset.checked_add(len)? > p.used {
+        if written || len == 0 || offset.checked_add(len)? > used {
             return None;
         }
-        let from = p.system.checked_add(offset)?;
+        let from = system.checked_add(offset)?;
         from.checked_add(len)?;
-        Some(Self { base, id: p.id, at, from, len })
+        Some(Self { base, id, at, from, len })
     }
 
     /// No state or mapping lock survives this lookup. Allocating destination
@@ -1588,7 +1897,23 @@ impl ConstantRead {
         if !holds(at, len as u64) {
             return None;
         }
-        let g = state();
+        // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): the read lock's mirror; off: `STATE`.
+        if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+            return crate::amd_speed::pieces_host::pieces_lock::INDEX.with_at(at, |v| {
+                let Some((base, p)) = v else {
+                    add(READ_NO_PIECE, 1);
+                    return None;
+                };
+                if p.written {
+                    crate::host::CARD_CONSTANTS[10].fetch_add(1, Relaxed);
+                    return None;
+                }
+                let read = Self::identify_view(base, p, at, len)?;
+                add(READS + Reader::Constants as usize, 1);
+                Some(read)
+            });
+        }
+        let g = state_for_lookup();
         let Some((&base, p)) = g.as_ref().and_then(|s| s.at(at)) else {
             add(READ_NO_PIECE, 1);
             return None;
@@ -1615,13 +1940,27 @@ impl ConstantRead {
         crate::safecopy::copy_known(self.from as *const u8, dest.as_mut_ptr(), self.len).then_some(())
     }
 
+    /// [`Self::copy_locked`] under the read lock's mirror (sc-barriers-17): the same owner and
+    /// writable recheck, the same copy.
+    fn copy_viewed(self, v: Option<&crate::amd_speed::pieces_host::pieces_lock::View>, into: &mut [u8]) -> Option<()> {
+        if Self::identify_view(self.base, v?, self.at, self.len)? != self {
+            return None;
+        }
+        let dest = into.get_mut(..self.len)?;
+        crate::safecopy::copy_known(self.from as *const u8, dest.as_mut_ptr(), self.len).then_some(())
+    }
+
     /// 2026-12-15: take the non-waiting mapping lease before STATE.
     /// Do not query the pager, allocate, wait for a remap or call a driver
     /// while holding STATE. A failed check leaves the copy to the card.
     pub(crate) fn copy(self, into: &mut [u8]) -> Option<()> {
         let mapped = crate::watch::title_memory_reading_now(self.from, self.len)?;
-        {
-            let g = state();
+        if crate::amd_speed::pieces_host::pieces_lock::enabled() {
+            // sc-barriers-17 (`CMAC_AMD_PIECES_RWLOCK`, AMD only): held through the copy, so a
+            // release's removal (the mirror's write lock) waits for it as it waited for STATE.
+            crate::amd_speed::pieces_host::pieces_lock::INDEX.with_get(self.base, |v| self.copy_viewed(v, into))?;
+        } else {
+            let g = state_for_lookup();
             self.copy_locked(g.as_ref()?, into)?;
         }
         drop(mapped);
@@ -1644,6 +1983,8 @@ pub(crate) fn gpu_written(address: u64, len: u64) {
     };
     let Some(p) = s.pieces.get_mut(&a) else { return };
     p.written = true;
+    // sc-barriers-17: the mirror's flag too (off: one atomic load).
+    crate::amd_speed::pieces_host::pieces_lock::written(a);
     #[cfg(feature = "diagnostics")]
     {
         WRITERS.note(std::panic::Location::caller(), 1);
@@ -2219,6 +2560,37 @@ mod constant_read_tests {
         assert!(read.copy_locked(&s, &mut dest).is_none());
         assert_eq!(dest, [0xaa; 16]);
     }
+
+    /// sc-barriers-17: the read lock's mirror rechecks and copies exactly as `STATE`'s table does,
+    /// and with the switch off (here: never decided) the table's changes leave the mirror alone.
+    #[test]
+    fn the_mirror_reads_as_the_table_and_off_it_is_left_alone() {
+        use crate::amd_speed::pieces_host::pieces_lock as pl;
+        let mut src = [0x33u8; 32];
+        let p = piece(&src);
+        let v = view_of(&p);
+        for (at, len) in [(BASE, 32), (BASE + 16, 16), (BASE + 17, 16), (BASE + 16, usize::MAX), (BASE, 0)] {
+            assert!(ConstantRead::identify(BASE, &p, at, len) == ConstantRead::identify_view(BASE, &v, at, len));
+        }
+        let read = ConstantRead::identify(BASE, &p, BASE + 16, 16).unwrap();
+        let mut s = State::default();
+        s.pieces.insert(BASE, p);
+        let (mut a, mut b) = ([0xaau8; 16], [0xaau8; 16]);
+        assert_eq!(read.copy_locked(&s, &mut a), read.copy_viewed(Some(&v), &mut b));
+        assert_eq!(a, b);
+        // The next owner, a written piece, no piece: refused both ways.
+        src.fill(0x55);
+        let next = Piece { id: 2, ..piece(&src) };
+        assert!(read.copy_viewed(Some(&view_of(&next)), &mut b).is_none());
+        assert!(read.copy_viewed(Some(&pl::View { written: true, ..v }), &mut b).is_none());
+        assert!(read.copy_viewed(None, &mut b).is_none());
+        // Off: a release and a write in the table do not touch the mirror.
+        assert!(!pl::enabled());
+        s.pieces.get_mut(&BASE).unwrap().written = true;
+        pl::written(BASE);
+        s.release(BASE);
+        assert!(pl::INDEX.with_get(BASE, |v| v.is_none()));
+    }
 }
 
 #[cfg(test)]
@@ -2688,5 +3060,115 @@ mod space_tests {
                 assert!(first + n <= run + len);
             }
         }
+    }
+
+    /// sc-diagnostics-06, the off path (every room tracked: the switch off, and
+    /// every card but AMD's): [`place`] gives what the search and the first fit
+    /// gave before, over a long run of makings and releases in two buffers.
+    #[test]
+    fn with_every_room_tracked_the_placement_is_as_it_was() {
+        for fullest in [true, false] {
+            let mut rooms = [Space::new(CHUNK_TIGHT), Space::new(CHUNK_TIGHT)];
+            let mut held: Vec<(usize, u32, u32)> = Vec::new();
+            let mut seed = 0x9e37_79b9u32;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed
+            };
+            for step in 0..6_000u64 {
+                let now = step * 7;
+                if held.is_empty() || next() % 5 < 3 {
+                    let n = 1 + next() % 20_000;
+                    let spaces = || rooms.iter().enumerate().map(|(i, s)| (i as u32 * 3, s));
+                    let before = if fullest {
+                        pick_place(spaces(), n, now)
+                    } else {
+                        spaces().find_map(|(slot, s)| {
+                            let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
+                            Some((slot, first))
+                        })
+                    };
+                    let mut read = false;
+                    let (found, by_first_fit) = place(spaces(), n, fullest, || {
+                        read = true;
+                        now
+                    });
+                    assert_eq!(found, before);
+                    assert!(!by_first_fit);
+                    assert_eq!(read, fullest, "the clock is read for the search only, as before");
+                    if let Some((slot, first)) = found {
+                        let i = (slot / 3) as usize;
+                        rooms[i].take(first, n);
+                        held.push((i, first, n));
+                    }
+                } else {
+                    let (i, first, n) = held.swap_remove(next() as usize % held.len());
+                    rooms[i].release(first, n, now);
+                }
+            }
+            for (i, room) in rooms.iter().enumerate() {
+                let used: u32 = held.iter().filter(|h| h.0 == i).map(|h| h.2).sum();
+                assert_eq!(room.chunk_used.iter().sum::<u32>(), used);
+            }
+        }
+    }
+
+    /// sc-diagnostics-06, on: an untracked room (a buffer committed whole) keeps
+    /// no chunk counts and takes the first fit; a tracked room still goes first
+    /// by the search.
+    #[test]
+    fn an_untracked_room_takes_the_first_fit_and_keeps_no_chunk_counts() {
+        let mut whole = Space::untracked(CHUNK_TIGHT);
+        let u = whole.chunk_units;
+        whole.take(0, 10);
+        whole.take(10, u);
+        whole.release(0, 10, 50);
+        assert!(whole.chunk_used.iter().all(|&c| c == 0));
+        assert!(whole.chunk_emptied_ms.iter().all(|&c| c == 0));
+        assert_eq!(whole.free, BTreeMap::from([(0, 10), (10 + u, UNITS - 10 - u)]));
+        // The first fit, from the lowest run that has them.
+        assert_eq!(place(std::iter::once((2, &whole)), 8, true, || 0), (Some((2, 0)), true));
+        assert_eq!(place(std::iter::once((2, &whole)), 11, true, || 0), (Some((2, 10 + u)), true));
+        // With the fullest first off, the first fit as before (not counted as the switch's).
+        assert_eq!(place(std::iter::once((2, &whole)), 8, false, || 0), (Some((2, 0)), false));
+        // A tracked room beside it is searched first.
+        let mut reserved = Space::new(CHUNK_TIGHT);
+        reserved.take(0, 1);
+        assert_eq!(place([(2, &whole), (4, &reserved)].into_iter(), 8, true, || 0), (Some((4, 1)), false));
+        // Nothing fits anywhere: a new buffer is made, by neither.
+        assert_eq!(place([(2, &whole), (4, &reserved)].into_iter(), UNITS, true, || 0), (None, false));
+    }
+    /// sc-streaming-06: with the switch off (every card but an AMD one asked for it) a placement
+    /// that finds no room asks for nothing outside the lock and keeps no spare; asked to, it says
+    /// a large buffer is wanted and makes nothing under the lock.
+    #[test]
+    fn with_make_unlocked_off_no_room_never_leaves_the_lock() {
+        assert!(!crate::amd_speed::test_card(false, crate::amd_speed::pieces_host::make_unlocked::on));
+        let mut s = State::default();
+        // Off: the old path (no host in the tests, so no buffer either), never NeedLarge.
+        assert_eq!(s.room_in(4096, false).map(|r| r.is_some()), Ok(false));
+        assert!(s.room(4096).is_none());
+        assert!(s.spare.is_none() && s.buffers.is_empty());
+        // On: a large buffer is wanted, nothing made or taken under the lock.
+        assert_eq!(s.room_in(4096, true).map(|r| r.is_some()), Err(NeedLarge));
+        assert!(s.spare.is_none() && s.buffers.is_empty() && s.room_left() == 0);
+        // A piece's own buffer is never asked for outside the lock.
+        assert_eq!(s.room_in(OWN + 1, true).map(|r| r.is_some()), Ok(false));
+    }
+
+    /// sc-streaming-06: a room's taken units follow its takes and releases (the look ahead's count).
+    #[test]
+    fn a_rooms_used_units_follow_its_takes_and_releases() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        s.take(0, 10);
+        s.take(100, 5);
+        assert_eq!(s.used, 15);
+        s.release(0, 10, 0);
+        assert_eq!(s.used, 5);
+        let mut w = Space::untracked(CHUNK_TIGHT);
+        w.take(0, 7);
+        assert_eq!(w.used, 7);
     }
 }

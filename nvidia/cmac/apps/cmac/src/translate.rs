@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use cmac_shader::emit::host::{self, Host};
+use cmac_gpu::offline::SavedKind;
 use cmac_shader::emit::{self, validator::Validator};
 use cmac_shader::structure::{self, Atom, LaneExit};
 use cmac_shader::{
@@ -82,6 +83,9 @@ struct Tally {
     /// accesses (`emit::HostShader::lds_meetings`), and their meetings made and left out.
     lds_split: usize,
     lds_meetings: [usize; 2],
+    /// With `--save`: containers written as a run makes them, of those with a replacement, and
+    /// forced tuned siblings (`CMAC_TUNE_FORCE`) written (2026-12-25).
+    saved: [usize; 3],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -151,6 +155,9 @@ impl Tally {
         self.lds_split += other.lds_split;
         self.lds_meetings[0] += other.lds_meetings[0];
         self.lds_meetings[1] += other.lds_meetings[1];
+        for (s, o) in self.saved.iter_mut().zip(other.saved) {
+            *s += o;
+        }
         for (k, n) in other.exports {
             *self.exports.entry(k).or_default() += n;
         }
@@ -167,6 +174,25 @@ impl Tally {
 struct Checks<'a> {
     validator: Option<Validator>,
     host: Option<&'a (Host, emit::HostShader)>,
+    /// `--save`'s folder (with `--host`; 2026-12-25).
+    save: Option<&'a Path>,
+    /// The container being translated, by the hash a run's log names it (`--pipeline-report`'s rows).
+    hash: String,
+}
+
+/// `cmac translate --host amd-*` (2026-12-25, the cut plan's X4a) or `--host nvidia`
+/// (2026-12-27, the next plan's scale-3): the form the translator was told
+/// (`cmac_gpu::offline::translate_as`, before anything translated), and `--save`.
+pub struct Form {
+    pub host: cmac_gpu::offline::OfflineHost,
+    pub facts: cmac_gpu::offline::HostFacts,
+    pub save: Option<PathBuf>,
+}
+
+/// What [`run`] made, for the load line (lows-4): the containers looked at and the workers.
+pub struct Made {
+    pub containers: usize,
+    pub workers: usize,
 }
 
 /// `CMAC_TRANSLATE_ONE_HOST` (on unless `0` or `off`): with `--pipelines` one host device
@@ -285,26 +311,39 @@ pub fn run(
     pipelines: bool,
     list: bool,
     jobs: Option<usize>,
-) -> Result<()> {
+    form: Option<Form>,
+) -> Result<Made> {
     let paths = crate::default_paths(paths)?;
+    if let Some(f) = &form {
+        say_form(f)?;
+    }
     // As the layer does, with our replacements (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `CMAC_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = host_max_wave_from_env(std::env::var("CMAC_HOST_MAX_WAVE").ok().as_deref()) {
-        cmac_shader::emit::set_host_max_wave(n);
+    // (With `--host` the form said all of this already, as an AMD card's host device does.)
+    if form.is_none() {
+        if let Some(n) = host_max_wave_from_env(std::env::var("CMAC_HOST_MAX_WAVE").ok().as_deref()) {
+            cmac_shader::emit::set_host_max_wave(n);
+        }
+        let nvidia = std::env::var("CMAC_HOST_NVIDIA").ok().is_some_and(|v| {
+            let s = v.trim();
+            s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+        });
+        cmac_shader::emit::set_host_nvidia(nvidia);
+        // 2026-12-23. The learning parts (`cmac_gpu::new_work`) key translations: resolved as the game
+        // resolves them, with the settings' lists and this PC's card (another maker's where the host is
+        // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
+        cmac_hle::settings::groups::publish();
+        cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
+        cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
     }
-    let nvidia = std::env::var("CMAC_HOST_NVIDIA").ok().is_some_and(|v| {
-        let s = v.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    });
-    cmac_shader::emit::set_host_nvidia(nvidia);
-    // 2026-12-23. The learning parts (`cmac_gpu::new_work`) key translations: resolved as the game
-    // resolves them, with the settings' lists and this PC's card (another maker's where the host is
-    // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
-    cmac_hle::settings::groups::publish();
-    cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
-    cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
+    let save = form.as_ref().and_then(|f| f.save.as_deref());
+    if let Some(dir) = save {
+        std::fs::create_dir_all(dir)?;
+        // (A forced tuned sibling is made only once a key read the parts, as in play.)
+        let _ = cmac_shader::emit::amd_code_key();
+    }
     // (2026-12-22: `CMAC_SHADER_TRANSLATOR=lmb081` follows from more of the host than that.)
     cmac_gpu::lmb081::offline_host();
     let dll = validate.then(Validator::default_path).flatten();
@@ -365,6 +404,8 @@ pub fn run(
                         .then(|| Validator::load(dll.as_deref()).ok())
                         .flatten(),
                     host: device.or(own.as_ref()),
+                    save,
+                    hash: String::new(),
                 };
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     translate(job, entry.path(), &seen, &mut t, &mut checks);
@@ -438,6 +479,9 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    if let Some(f) = &form {
+        say_form_end(f, &t, list);
+    }
     let mut lines = t.lines;
     lines.sort();
     for l in lines {
@@ -448,7 +492,259 @@ pub fn run(
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
     }
+    Ok(Made { containers: t.containers, workers: threads })
+}
+
+/// `--host`'s first lines: the form and what the translator was told.
+fn say_form(f: &Form) -> Result<()> {
+    // (NVIDIA's form: passes read before it are the not-AMD default, which is NVIDIA's own.)
+    if f.facts.passes_read_early && !f.facts.nvidia {
+        anyhow::bail!("--host {}: the translator's passes were read before the host was said", f.host.words());
+    }
+    for name in ["CMAC_HOST_NVIDIA", "CMAC_HOST_MAX_WAVE"] {
+        if std::env::var_os(name).is_some() {
+            println!("host form    {name} is not read with --host (the form says the host)");
+        }
+    }
+    let a = f.facts;
+    if a.nvidia {
+        // 2026-12-27 (the next plan's scale-3): what a byte compare with an AMD switch set rests on.
+        let mut set: Vec<String> =
+            std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).filter(|k| k.starts_with("CMAC_AMD_")).collect();
+        set.sort();
+        println!(
+            "host form    nvidia (as an NVIDIA card's host device tells the translator in play): waves of {} lanes, \
+             passes {:#x}, AMD card {}, view heap null slot {}, learning parts {:#x}; {} CMAC_AMD_* set (the ones offline::tests names are checked off on NVIDIA, \
+             others unchecked; the one known to act on NVIDIA is named below){}",
+            a.max_wave,
+            cmac_shader::emit::shader_opt(),
+            cmac_gpu::hwinfo::amd_card(),
+            a.view_null_slot,
+            cmac_gpu::new_work::bits(),
+            set.len(),
+            if set.is_empty() { String::new() } else { format!(" ({})", set.join(", ")) }
+        );
+        // (The one found acting on any host: `1` turns the split joins on whatever the card, by
+        // larp-amd's rule; scale-3's first corpus run, 12 of 180 sampled compute programs.)
+        if set.iter().any(|k| k == "CMAC_AMD_SPLIT_JOINS") {
+            println!("host form    CMAC_AMD_SPLIT_JOINS acts on any host (its own rule): NOT off in NVIDIA's form");
+        }
+        return Ok(());
+    }
+    println!(
+        "host form    {} (as its host device tells the translator in play): waves of {} lanes, AMD passes {:#x}, \
+         before RDNA 4 {}, RDNA 3 {}, RX 6000 workarounds {}, view heap null slot {}, learning parts {:#x}",
+        f.host.words(),
+        a.max_wave,
+        cmac_shader::emit::shader_opt(),
+        a.pre_rdna4,
+        a.rdna3,
+        a.rdna2,
+        a.view_null_slot,
+        cmac_gpu::new_work::bits()
+    );
+    // 2026-12-27 (review of the next plan's scale-2): the overhaul's gate, setting and armed list,
+    // as a run's start line says them, and a line per armed program keyed (its note).
+    let start = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now();
+    println!("host form    {}", start.text());
+    if !start.armed.is_empty() {
+        emit::amd_speed::overhaul::set_note(say_overhaul_keyed);
+        // (Review of the next plan's dk-1, finding 5: the hand transforms' per-program lines, as
+        // a run logs them, so an offline gate shows dk-1's "bounds shared" counts too.)
+        emit::amd_speed::overhaul::set_transform_note(say_overhaul_transform);
+    }
     Ok(())
+}
+
+/// `--host`'s line per armed program keyed by the overhaul (the run's log line's words).
+fn say_overhaul_keyed(n: &emit::amd_speed::overhaul::OverhaulNote) {
+    println!("overhaul     {}", cmac_gpu::amd_speed::translator_tune::overhaul_text(n));
+}
+
+/// `--host`'s lines per hand transform run in an armed program (the run's log lines' words).
+fn say_overhaul_transform(n: &emit::amd_speed::overhaul::TransformNote) {
+    use cmac_gpu::amd_speed::translator_tune as tt;
+    println!("transform    {}", tt::transform_text(n, emit::amd_speed::overhaul::transform_totals()));
+    if let Some(line) = tt::shared_bounds_text(n) {
+        println!("transform    {line}");
+    }
+}
+
+/// `--host`'s closing lines: what was saved, the wave-vote fold's counts while armed, and the f16
+/// narrowing's tally (`cmac_shader::emit::f16_native_summary`, its per-program lines with
+/// `--list`).
+fn say_form_end(f: &Form, t: &Tally, list: bool) {
+    if let Some(dir) = &f.save {
+        println!(
+            "saved        {} translations as a run makes them ({} with the replacement a run uses, {} forced tuned \
+             siblings) in {}",
+            t.saved[0],
+            t.saved[1],
+            t.saved[2],
+            dir.display()
+        );
+    }
+    let armed = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now().armed;
+    if !armed.is_empty() {
+        println!(
+            "overhaul     {} armed programs, {} keys made with the overhaul (CMAC_AMD_OVERHAUL)",
+            armed.len(),
+            emit::amd_speed::overhaul::keyed()
+        );
+    }
+    if emit::vote_fold_armed() {
+        let c = emit::vote_fold_counts();
+        println!("vote fold    {} programs looked at, {} wave votes, {} folded (CMAC_VOTE_FOLD)", c.programs, c.votes, c.folded);
+    }
+    if emit::mesh_one_site_armed() {
+        let c = emit::mesh_one_site_counts();
+        println!(
+            "mesh sites   {} mesh programs looked at, {} rewritten, {} sites merged (CMAC_AMD_MESH_ONE_SITE)",
+            c.programs, c.rewritten, c.sites_merged
+        );
+    }
+    // 2026-12-25 (the cut plan's X3): the signed-zero fix-ups found and dropped, while armed, a
+    // line per program too (`CMAC_AMD_ZERO_SIGN`).
+    if emit::zero_sign_armed() {
+        let t = emit::zero_sign_totals();
+        println!(
+            "zero sign    {} programs looked at, {} fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 \
+             operand), {} kept (CMAC_AMD_ZERO_SIGN)",
+            t.programs, t.sites, t.dead, t.signs, t.kept
+        );
+        for (h, c) in emit::zero_sign_programs() {
+            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept", c.sites, c.dead, c.signs, c.kept);
+        }
+    }
+    // 2026-12-25 (the cut plan's X7): the programs `CMAC_AMD_GUARD_SELECTS` named, while armed,
+    // and what its if-regions did in each.
+    if emit::guard_sel_armed() {
+        let t = emit::guard_sel_totals();
+        println!(
+            "guard sel    {} programs, {} if-regions, {} selects made phis, {} moved (CMAC_AMD_GUARD_SELECTS)",
+            t.programs, t.regions, t.selects, t.sunk
+        );
+        for (h, c) in emit::guard_sel_programs() {
+            println!("guard sel    {h:016x}: {} if-regions, {} selects, {} moved", c.regions, c.selects, c.sunk);
+        }
+    }
+    // 2026-12-25 (the cut plan's P11-K1): the programs `CMAC_AMD_GATHER_HOIST` named, while armed,
+    // and the loop-invariant arithmetic moved and the reads or handles kept in each.
+    if emit::gather_hoist_armed() {
+        let t = emit::gather_hoist_totals();
+        println!("gather hoist {} programs, {} moved, {} kept (CMAC_AMD_GATHER_HOIST)", t.programs, t.moved, t.kept);
+        for (h, c) in emit::gather_hoist_programs() {
+            println!("gather hoist {h:016x}: {} moved, {} kept", c.moved, c.kept);
+        }
+    }
+    // 2026-12-25 (the cut plan's P11-K9): the programs `CMAC_AMD_ONE_EXIT` named, while armed.
+    if emit::one_exit_armed() {
+        let c = emit::one_exit_counts();
+        println!("one exit     {} taken, {} kept, {} branches wave-wide (CMAC_AMD_ONE_EXIT)", c.taken, c.kept, c.wide);
+        for (h, o) in emit::one_exit_programs() {
+            match o {
+                emit::OneExitOutcome::Taken { wide } => println!("one exit     {h:016x}: taken, {wide} branches wave-wide"),
+                emit::OneExitOutcome::Kept { wide } => println!("one exit     {h:016x}: kept ({wide} branches found)"),
+            }
+        }
+    }
+    // 2026-12-25 (the cut plan's P11-K6): the programs `CMAC_AMD_SCALAR_READS` named, while
+    // armed, and their scalar buffer loads read through the first lane.
+    if emit::scalar_reads_armed() {
+        let t = emit::scalar_reads_totals();
+        println!(
+            "scalar reads {} programs, {} computed-address scalar loads, {} first lane, {} left (CMAC_AMD_SCALAR_READS)",
+            t.programs, t.sites, t.first_lane, t.left
+        );
+        for (h, c) in emit::scalar_reads_programs() {
+            println!("scalar reads {h:016x}: {} sites, {} first lane, {} left, proof {}", c.sites, c.first_lane, c.left, if c.proved { "ran" } else { "none" });
+        }
+    }
+    // 2026-12-25 (the cut plan's X15): the programs `CMAC_AMD_DEAD_LDS` named, while armed.
+    if emit::dead_lds_armed() {
+        let t = emit::dead_lds_totals();
+        println!(
+            "dead lds     {} programs, {} with their group memory dropped ({} dwords, {} stores) (CMAC_AMD_DEAD_LDS)",
+            t.programs, t.stripped, t.dwords, t.stores
+        );
+    }
+    match emit::half_alu_state() {
+        Ok(true) => {
+            let c = emit::half_alu_counts();
+            println!("half alu     {} programs, {} native half sites, {} kept on the f32 form (CMAC_AMD_HALF_ALU)", c.programs, c.native, c.kept);
+        }
+        // (the AMD default, unset, is nothing to refuse off an AMD host's form)
+        Err(emit::HalfAluRefusal::NotAmd) if emit::half_alu_from_default() => {}
+        Err(why) => println!("half alu     refused: {} (CMAC_AMD_HALF_ALU)", why.text()),
+        Ok(false) => {}
+    }
+    // 2026-12-25 (the cut plan's X2 value form): the narrowings with a value form and the widens
+    // that read one, a line per program too (`CMAC_AMD_HALF_VALUE`).
+    if emit::half_value_armed() {
+        let t = emit::half_value_totals();
+        println!("half value   {} programs, {} value forms made, {} widens read one (CMAC_AMD_HALF_VALUE)", t.programs, t.made, t.widens);
+        for (h, c) in emit::half_value_programs() {
+            println!("half value   {h:016x}: {} made, {} widens", c.made, c.widens);
+        }
+    }
+    if let Some(summary) = emit::f16_native_summary() {
+        println!("{summary}");
+        if list {
+            for line in emit::f16_native_programs() {
+                println!("{line}");
+            }
+        }
+    }
+}
+
+/// `--save` (2026-12-25, the cut plan's X4a): the container's program as a run's pipeline worker
+/// makes it (`cmac_gpu::offline::translation`), by the names a run's `CMAC_SHADER_SAVE` gives:
+/// `<hash>.<stage>.dxil`, and `<hash>.<stage>.replaced.dxil` where the run uses a replacement; a
+/// `CMAC_TUNE_FORCE` entry for it also as `<hash>.<stage>.tuned-<knobs>.dxil`, made as a run
+/// makes the forced sibling. With `--list` a mesh program's output sites (`cmac_gpu::meshsites`).
+fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dyn Fn() -> String) {
+    // (2026-12-27, the next plan's scale-3 review: what is written is `cmac_gpu::offline::program_save`'s,
+    // shared with its corpus test; a forced tuned sibling only for an AMD card's form, as in play.)
+    let made = match cmac_gpu::offline::program_save(bytes, hash) {
+        Ok(made) => made,
+        Err(e) => return t.fail(format!("as a run makes it: {e}"), example),
+    };
+    let stem = dir.join(format!("{hash}.{}", made.stage));
+    for (suffix, kind, dxil) in &made.files {
+        let written = std::fs::write(format!("{}.{suffix}", stem.display()), dxil);
+        match (kind, written) {
+            (SavedKind::Translation, Ok(())) => t.saved[0] += 1,
+            (SavedKind::Translation, Err(e)) => return t.fail(format!("--save: {e}"), example),
+            (SavedKind::Replaced, Ok(())) => t.saved[1] += 1,
+            (SavedKind::Replaced, Err(_)) => {}
+            (SavedKind::Quad, Ok(())) => {}
+            (SavedKind::Quad, Err(_)) => t.fail("--save: a quad variant not written".into(), example),
+            (SavedKind::Tuned, Ok(())) => t.saved[2] += 1,
+            (SavedKind::Tuned, Err(_)) => t.fail("--save: a tuned sibling not written".into(), example),
+        }
+    }
+    for failure in made.failures {
+        t.fail(failure, example);
+    }
+    for note in &made.notes {
+        println!("{note}");
+    }
+    if t.list && made.stage == "mesh"
+        && let Some(s) = cmac_gpu::meshsites::of_container(&made.translation.dxil)
+    {
+        t.lines.push(format!(
+            "{}  mesh output sites: emitIndices {}, vertex outputs {} ({} stored at more than one site), primitive \
+             outputs {} ({}), indices not the lane's {}{}",
+            example(),
+            s.emit_sites,
+            s.vertex_outputs,
+            s.vertex_multi,
+            s.primitive_outputs,
+            s.primitive_multi,
+            s.non_lane,
+            if s.stages() { "; the staging shape" } else { "" }
+        ));
+    }
 }
 
 fn translate(
@@ -467,6 +763,7 @@ fn translate(
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
     let _zone = cmac_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
+    checks.hash.clone_from(&hash);
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
@@ -479,6 +776,9 @@ fn translate(
     let code = blake3::hash(dxil);
     let code8 = code.to_hex()[..8].to_owned();
     let example = || format!("{} ~{code8}", example());
+    if let Some(dir) = checks.save {
+        save_as_run(&bytes, &hash, dir, t, &example);
+    }
     if !lock(seen).insert(code) {
         t.duplicates += 1;
         if t.list {
@@ -780,12 +1080,20 @@ fn check(
         );
     }
     if let Some((h, stub_ps)) = checks.host {
+        // (2026-12-27, the next plan's scale-5: a row before the driver compiles, so a hang names
+        // its program, and a row after, with the time and the outcome.)
+        let stage = format!("{:?}", shader.stage);
+        report_pipeline(&PipelineRow::Start { hash: &checks.hash, stage: &stage });
+        let started = std::time::Instant::now();
         let made = match shader.stage {
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
             _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
         };
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let error = made.as_ref().err().map(ToString::to_string);
+        report_pipeline(&PipelineRow::End { hash: &checks.hash, stage: &stage, ms, error: error.as_deref() });
         match made {
             Ok(()) => {
                 *counter(t, shader.stage, 3) += 1;
@@ -833,6 +1141,67 @@ fn check(
             t.fail(format!("validator: {first}"), label);
         }
     }
+}
+
+/// `--pipeline-report FILE` (2026-12-27, the next plan's scale-5, the driver compile sweep G6):
+/// one tab-separated row as each host pipeline starts and one as it ends, flushed at once, so a
+/// driver that hangs or ends the process leaves the program it was compiling as a start with no
+/// end. The file starts with [`PIPELINE_REPORT_HEAD`]. Asked before [`run`].
+static PIPELINE_REPORT: std::sync::OnceLock<Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
+/// The pipeline report's first line.
+pub const PIPELINE_REPORT_HEAD: &str = "# cmac pipeline report 1: start|made|refused, hash, stage, ms, error";
+
+/// Opens `--pipeline-report`'s file (written anew) for this run's rows.
+pub fn pipeline_report(path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    writeln!(file, "{PIPELINE_REPORT_HEAD}")?;
+    let _ = PIPELINE_REPORT.set(Mutex::new(file));
+    Ok(())
+}
+
+/// A row of the pipeline report.
+#[derive(Debug, PartialEq)]
+enum PipelineRow<'a> {
+    Start { hash: &'a str, stage: &'a str },
+    End { hash: &'a str, stage: &'a str, ms: f64, error: Option<&'a str> },
+}
+
+impl PipelineRow<'_> {
+    /// The row's line (pure): tabs and line ends in an error become spaces.
+    fn line(&self) -> String {
+        match self {
+            Self::Start { hash, stage } => format!("start\t{hash}\t{stage}"),
+            Self::End { hash, stage, ms, error: None } => format!("made\t{hash}\t{stage}\t{ms:.1}"),
+            Self::End { hash, stage, ms, error: Some(e) } => {
+                let e: String = e.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                format!("refused\t{hash}\t{stage}\t{ms:.1}\t{}", e.trim())
+            }
+        }
+    }
+}
+
+/// Writes `row` to the pipeline report, if one was asked for, and flushes it.
+fn report_pipeline(row: &PipelineRow) {
+    use std::io::Write;
+    if let Some(file) = PIPELINE_REPORT.get() {
+        let mut file = lock(file);
+        let _ = writeln!(file, "{}", row.line());
+        let _ = file.flush();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pipeline_rows_line_names_the_program_and_its_outcome() {
+    let start = PipelineRow::Start { hash: "39f0e9aeb156a61c", stage: "Cs" };
+    assert_eq!(start.line(), "start\t39f0e9aeb156a61c\tCs");
+    let made = PipelineRow::End { hash: "39f0e9aeb156a61c", stage: "Cs", ms: 70012.04, error: None };
+    assert_eq!(made.line(), "made\t39f0e9aeb156a61c\tCs\t70012.0");
+    let refused = PipelineRow::End { hash: "5ad3a82b1c3cc63a", stage: "Ps", ms: 3.0, error: Some("0x80070057\tbad\r\nargs ") };
+    let line = refused.line();
+    assert_eq!(line.split('\t').collect::<Vec<_>>(), ["refused", "5ad3a82b1c3cc63a", "Ps", "3.0", "0x80070057 bad  args"]);
 }
 
 /// Emission counts of `stage`'s kind: 0 programs, 1 emitted, 2 validated,
@@ -1036,4 +1405,34 @@ mod host_max_wave_tests {
             assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
         }
     }
+}
+
+/// 2026-12-25. One program `CMAC_AMD_HALF_ALU` took, as its latest lowering made it (the
+/// translator's note, `cmac_shader::emit::set_half_alu_note`).
+pub(crate) fn half_alu_line(n: &cmac_shader::emit::HalfAluNote) {
+    println!(
+        "half alu     {:016x}: {} native ({}), {} kept ({})",
+        n.program,
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
+}
+
+/// 2026-12-27 (the next plan's nvref-5 and uniform-3). The offline translate's lowering
+/// diagnostics: the ablation switches (`CMAC_DIAG_NO_*`, read in a diagnostics build only) are
+/// read from here on and said once, and each K6 program's strike tally is printed as lowered.
+pub(crate) fn lowering_diag_start() {
+    use cmac_shader::emit::amd_speed::lower_diag;
+    lower_diag::set_offline();
+    lower_diag::set_note(lowering_diag_line);
+    if let Some(line) = lower_diag::ablation_line(lower_diag::taken()) {
+        println!("{line}");
+    }
+}
+
+/// One K6 program's strike tally (the translator's note, `lower_diag::set_note`).
+fn lowering_diag_line(_program: u64, _tally: &cmac_shader::emit::amd_speed::lower_diag::StrikeTally, line: &str) {
+    println!("{line}");
 }

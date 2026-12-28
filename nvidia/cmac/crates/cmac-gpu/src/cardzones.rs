@@ -116,7 +116,8 @@
 //! own behind the submission's title lists reads all of them back
 //! ([`resolve_all`], timed under [`READ_BACKS_NAME`]). The time between two
 //! title lists then holds no read-back; the measured read-backs
-//! ([`PROBE_EVERY`]) are those of the layer's own lists alone.
+//! ([`PROBE_EVERY`]) are those of the layer's own lists alone. By pass
+//! (`CMAC_CARD_PASS_TIMES`) the same since 2026-12-25 (cut plan T1).
 
 pub(crate) mod duel;
 mod pass;
@@ -275,10 +276,13 @@ fn on_init(state: &AtomicU8) -> bool {
 
 /// Whether a written-down title list carries the title's render phase in
 /// its stream (`crate::list::thin`): whenever lists take timestamps, as the
-/// phase is what their marks are grouped by. 2026-12-22.
+/// phase is what their marks are grouped by. 2026-12-22. And with
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`'s counters are by phase; 2026-12-25).
 #[inline(always)]
 pub(crate) fn phased() -> bool {
-    on()
+    on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
+        // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
+        || crate::amd_speed::submission::pipe_stats::on()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -306,7 +310,219 @@ pub(crate) fn phase_told(words: [u64; 2]) {
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times() || sparse()
+    // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS: `untimed()` is false whenever `on()` is.)
+    times() || sparse() || crate::amd_speed::shader_replace::rgp_marks::untimed()
+}
+
+/// 2026-12-25, cut plan T2 (phase 11 K12a): whether a compute dispatch is marked by the
+/// family of its program ([`family_mark`]) and not by its pipeline, so that a run of
+/// dispatches of one family in one render phase takes one timestamp, not one a dispatch
+/// (the timer's own marks slowed the issue of phase 11's dispatches from 0.15-0.21 µs to
+/// 0.34-0.43 µs each in the captures). By pass alone (`CMAC_CARD_PASS_TIMES`, whose line
+/// sums dispatches by family anyway, `pass::named`), on an AMD card, not with the profiler
+/// or `CMAC_DRIVER_MARKERS` (a capture that names each program). On any other card, and in
+/// every other mode, the marks are as they were.
+#[inline]
+pub(crate) fn dispatches_by_family() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let on = match STATE.load(Ordering::Relaxed) {
+        0 => {
+            let on = by_family(pass::on(), times(), crate::hwinfo::amd_card(), cmac_tracy::ON);
+            if on {
+                tracing::info!(
+                    "card pass times (CMAC_CARD_PASS_TIMES): compute dispatches marked by family on this AMD card, one \
+                     timestamp a run of one family in one render phase (none with CMAC_DRIVER_MARKERS)"
+                );
+            }
+            STATE.store(1 + u8::from(on), Ordering::Relaxed);
+            on
+        }
+        state => state == 2,
+    };
+    on && !crate::host::driver_markers_on()
+}
+
+/// [`dispatches_by_family`] from what it is made of: the pass timer on, the sums by what ran
+/// off, an AMD card, no profiler's build.
+fn by_family(pass: bool, times: bool, amd: bool, profiler: bool) -> bool {
+    pass && !times && amd && !profiler
+}
+
+#[test]
+fn dispatches_go_by_family_only_by_pass_alone_on_an_amd_card() {
+    assert!(by_family(true, false, true, false));
+    // Another card maker's marks are as they were; so are the sums', the profiler's, and
+    // those of a run with no pass timer.
+    for (pass, times, amd, profiler) in [
+        (true, false, false, false),
+        (true, true, true, false),
+        (true, false, true, true),
+        (false, false, true, false),
+        (false, true, false, false),
+    ] {
+        assert!(!by_family(pass, times, amd, profiler), "{pass} {times} {amd} {profiler}");
+    }
+}
+
+/// The name a compute pipeline's dispatches are marked under with [`dispatches_by_family`]:
+/// its program's family (`compute: <family>`, or `compute: other programs`), which the pass
+/// line sums under the same group as a mark by the program. Found once a pipeline.
+pub(crate) fn family_mark(p: &crate::pipeline::host::HostPipeline) -> &'static str {
+    p.card_family.get_or_init(|| {
+        let hash: Option<&str> = p.stages.first().map(|s| &*s.shader.hash);
+        pass::family_mark(hash)
+    })
+}
+
+/// 2026-12-25, cut plan T2 for the sums (`CMAC_CARD_TIMES_BY_NAME`, an AMD card, with
+/// `CMAC_CARD_TIMES`): whether a draw's or dispatch's mark is keyed by its pipeline's name (its
+/// programs, [`pipeline`]) and not by the pipeline object, so that pipelines of the same programs
+/// (another blend, depth or raster state, another root signature) one after another take one
+/// timestamp, not one each.
+///
+/// Why it is exact for the lines by program: the sums are by the mark's name ([`sum`],
+/// [`accumulate_phase_programs`]), so two stretches one after the other under the same name in
+/// the same phase add to the same row whether a timestamp stands between them or not, and their
+/// calls merge as [`Calls::merge`] would merge them. What the row's figures then say: its ms a
+/// frame are the same work less what the left-out timestamps cost the card; its stretches a frame
+/// are fewer and its longest stretch may be longer (two stretches are one). Every name, every row
+/// and its format stay. Not with the profiler (its zones are by targets anyway), and only on an
+/// AMD card: another card maker's marks are as they were.
+#[inline]
+pub(crate) fn marks_by_name() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        0 => {
+            let asked = cmac_core::switch::on("CMAC_CARD_TIMES_BY_NAME");
+            let on = by_name(times(), asked, crate::hwinfo::amd_card(), cmac_tracy::ON);
+            if asked || on {
+                tracing::info!(
+                    "card times by name (CMAC_CARD_TIMES_BY_NAME): {}",
+                    if on {
+                        "on: a draw's or dispatch's mark is keyed by its programs, not its pipeline; pipelines of the \
+                         same programs one after another take one timestamp (the lines by program keep every row)"
+                    } else {
+                        "asked, off: only with CMAC_CARD_TIMES on an AMD card, not in a profiler's build"
+                    }
+                );
+            }
+            STATE.store(1 + u8::from(on), Ordering::Relaxed);
+            on
+        }
+        state => state == 2,
+    }
+}
+
+/// [`marks_by_name`] from what it is made of: the sums by what ran on, the switch asked for, an
+/// AMD card, no profiler's build.
+fn by_name(times: bool, asked: bool, amd: bool, profiler: bool) -> bool {
+    times && asked && amd && !profiler
+}
+
+#[test]
+fn marks_go_by_name_only_with_the_sums_and_the_switch_on_an_amd_card() {
+    assert!(by_name(true, true, true, false));
+    // Another card maker's marks are as they were; so are those of a run without the switch,
+    // without the sums (by pass, T2's families are its own), and of the profiler's build.
+    for (times, asked, amd, profiler) in [
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, true, true, false),
+        (true, true, true, true),
+    ] {
+        assert!(!by_name(times, asked, amd, profiler), "{times} {asked} {amd} {profiler}");
+    }
+}
+
+/// Draws and dispatches marked by name whose pipeline was another than the last one's under the
+/// same name and phase: the timestamps [`marks_by_name`] left out since the last report.
+static BY_NAME_MERGED: AtomicU64 = AtomicU64::new(0);
+/// The marks taken by name since the last report.
+static BY_NAME_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// [`mark`] of a draw or dispatch of pipeline `p` (the object `pipe`) with [`marks_by_name`]:
+/// keyed by its name, whose text is one for all pipelines of the same programs ([`interned`]).
+pub(crate) fn mark_by_name(list: &HostList, pipe: u64, p: &crate::pipeline::host::HostPipeline) {
+    if !on() {
+        return;
+    }
+    let Cow::Borrowed(name) = pipeline(p) else {
+        // (`pipeline` always lends its kept text.)
+        return mark(list, pipe, || pipeline(p));
+    };
+    let scope = SCOPE.get();
+    let (by_name, by_pipe) = (mark_key(name.as_ptr() as u64, scope), mark_key(pipe, scope));
+    let last_pipe = list.zones.pipe.swap(by_pipe, Ordering::Relaxed);
+    match merged(list.zones.key.load(Ordering::Relaxed), by_name, last_pipe, by_pipe) {
+        Some(true) => {
+            BY_NAME_MERGED.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(false) => {
+            BY_NAME_TAKEN.fetch_add(1, Ordering::Relaxed);
+        }
+        None => {}
+    }
+    mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
+}
+
+/// What a draw or dispatch marked by name does to the count: a mark taken (`Some(false)`: the
+/// last mark is of another name or phase, where a mark by pipeline is taken too), a mark left out
+/// (`Some(true)`: the same name and phase, another pipeline, where one by pipeline would have been
+/// taken), or neither (the same pipeline: no mark either way). `last`: the list's last mark's key;
+/// `last_pipe`: the pipeline key at the list's last draw or dispatch marked by name.
+fn merged(last: u64, by_name: u64, last_pipe: u64, by_pipe: u64) -> Option<bool> {
+    if last != by_name {
+        Some(false)
+    } else if last_pipe != by_pipe {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn a_mark_by_name_is_left_out_only_for_another_pipeline_of_the_same_programs() {
+    let (a, b) = (mark_key(0x1000, None), mark_key(0x2000, None));
+    let (p, q) = (mark_key(0x10, None), mark_key(0x20, None));
+    // Another name (or the list's first): a mark, as by pipeline.
+    assert_eq!(merged(0, a, 0, p), Some(false));
+    assert_eq!(merged(b, a, q, p), Some(false));
+    // The same name, the same pipeline: no mark either way.
+    assert_eq!(merged(a, a, p, p), None);
+    // The same name, another pipeline: the one left out.
+    assert_eq!(merged(a, a, q, p), Some(true));
+    // Another phase is another key, so the same name there takes a mark.
+    let phase: &'static str = "phase 11";
+    assert_ne!(mark_key(0x1000, Some(phase)), a);
+}
+
+#[test]
+fn the_same_text_is_kept_once() {
+    let a = interned(String::from("draws: pixel 0123456789abcdef + vertex fedcba9876543210"));
+    let b = interned(String::from("draws: pixel 0123456789abcdef + vertex fedcba9876543210"));
+    let c = interned(String::from("draws: pixel 0123456789abcdef + vertex 0000000000000000"));
+    assert_eq!(a.as_ptr(), b.as_ptr());
+    assert_ne!(a.as_ptr(), c.as_ptr());
+    assert_eq!(a, "draws: pixel 0123456789abcdef + vertex fedcba9876543210");
+}
+
+/// The line and the black box's window of [`marks_by_name`] at a report of the sums over
+/// `frames` frames.
+fn by_name_report(frames: f64) {
+    if !marks_by_name() {
+        return;
+    }
+    let (merged, taken) = (BY_NAME_MERGED.swap(0, Ordering::Relaxed), BY_NAME_TAKEN.swap(0, Ordering::Relaxed));
+    tracing::info!(
+        "card times by name (CMAC_CARD_TIMES_BY_NAME), per frame over {frames:.0} frames: {:.1} draw and dispatch \
+         marks taken, {:.1} left out (another pipeline of the same programs right behind)",
+        taken as f64 / frames,
+        merged as f64 / frames
+    );
+    if mudskipper_blackbox::running() {
+        mudskipper_blackbox::set_meta("card_times.by_name", "on");
+        crate::blackbox::note_card_times_by_name([merged, taken, frames as u64, 0]);
+    }
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
@@ -356,9 +572,14 @@ pub(crate) fn scope() -> Option<&'static str> {
 }
 
 /// Whether the title's render phases are to be named: the card's times, or
-/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23).
+/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23). And
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`, by phase number; 2026-12-25). And
+/// `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, which moves phase 78's builds; 2026-12-25). And
+/// `CMAC_AMD_QUERY_REPORT` (`crate::queryreport`, by phase number; 2026-12-25).
 pub fn phases_named() -> bool {
-    on() || crate::rtstate::on()
+    on() || crate::rtstate::on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
+        // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
+        || crate::amd_speed::submission::pipe_stats::on()
 }
 
 /// The timestamps of a list and where they are read.
@@ -529,6 +750,9 @@ unsafe impl Send for Marks {}
 pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
+    /// With [`marks_by_name`]: the key a mark by pipeline would have had at the last draw or
+    /// dispatch marked by name (0: none since the reset), to count the marks that saved.
+    pipe: AtomicU64,
     marks: Mutex<Marks>,
     /// The timing duel's and the listing's pairs (`duel`, 2026-12-23).
     pub(crate) duel: duel::OnList,
@@ -545,9 +769,14 @@ impl OnList {
         // none held; 2026-12-23.)
         self.duel.reset();
         if !on() {
+            // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS: a reused list starts its untimed marks afresh.)
+            if crate::amd_speed::shader_replace::rgp_marks::untimed() {
+                self.key.store(0, Ordering::Relaxed);
+            }
             return;
         }
         self.key.store(0, Ordering::Relaxed);
+        self.pipe.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
         (m.on, m.closed, m.probed, m.resolved, m.native) = (false, 0, false, false, 0);
@@ -602,6 +831,13 @@ fn stamps(count: u32) -> Option<Stamps> {
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
     if !on() {
+        // (Speed plan sc-everything-16, CMAC_AMD_RGP_MARKS on AMD: an "ours:" mark with no timestamp.)
+        if crate::amd_speed::shader_replace::rgp_marks::untimed() {
+            let (scope, key) = (SCOPE.get(), mark_key(what, SCOPE.get()));
+            if list.zones.key.swap(key, Ordering::Relaxed) != key {
+                crate::amd_speed::shader_replace::rgp_marks::untimed_mark(list.list.quiet(), scope, &name());
+            }
+        }
         return;
     }
     // 2026-12-15: freeze selection at the first mark through close or discard.
@@ -620,13 +856,20 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
         }
     }
     let scope = SCOPE.get();
-    let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
+    let key = mark_key(what, scope);
     if list.zones.key.load(Ordering::Relaxed) != key {
         // (With the sums, the timestamp is no work of the list's: [`unseen`]. By pass since
         // 2026-12-22, `CMAC_CARD_TIMES` since 2026-12-23.)
         let to = if unseen() { list.list.quiet() } else { list.list.stamps() };
         marked(to, &list.zones, key, scope, name());
     }
+}
+
+/// The key of a mark for work of kind `what` under the title's phase `scope`: a mark is taken
+/// where the key changes.
+#[inline(always)]
+fn mark_key(what: u64, scope: Option<&'static str>) -> u64 {
+    (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1
 }
 
 /// Whether a title list's timestamps are kept from counting as work of the
@@ -644,15 +887,27 @@ fn unseen() -> bool {
 }
 
 /// Whether a title list's close leaves the read-back of its timestamps to
-/// its submission ([`resolve_all`]): with `CMAC_CARD_TIMES` (2026-12-23,
-/// idle-gap plan M2), not with the profiler or by pass alone. A read-back
-/// at every close stood on the card between every two lists (0.28-0.30 ms
-/// a frame measured, "the lists' read-backs of their timestamps"); one list
-/// of read-backs behind the submission's lists takes them all, timed as
-/// the layer's own work under [`READ_BACKS_NAME`].
+/// its submission ([`resolve_all`]): with the sums, `CMAC_CARD_TIMES`
+/// (2026-12-23, idle-gap plan M2) or by pass, `CMAC_CARD_PASS_TIMES`
+/// (2026-12-25, cut plan T1), not with the profiler. A read-back at every
+/// close stood on the card between every two lists (0.28-0.30 ms a frame
+/// measured, "the lists' read-backs of their timestamps"); one list of
+/// read-backs behind the submission's lists takes them all, timed as the
+/// layer's own work under [`READ_BACKS_NAME`].
+///
+/// (Why the pass timer was left out on 2026-12-23: no reason is written in
+/// that change, 42b86abe, which was scoped to `CMAC_CARD_TIMES`, the one
+/// plan M2 asked about. None was found in the code either: a pass landing
+/// reads only lists told resolved, as the sums' does ([`landed_on`]); the
+/// list of read-backs is one of the layer's own, which the pass line sums
+/// under its own name; and the lists of a submission waited for at once
+/// land nothing with or without it. What changes for a pass run: no
+/// read-back stands between two title lists, and the title lists'
+/// read-backs are in the group of [`READ_BACKS_NAME`], not in the line's
+/// "the lists' read-backs", which then measures the layer's own lists'.)
 #[inline]
 pub(crate) fn resolve_once() -> bool {
-    times() && !cmac_tracy::ON
+    summed() && !cmac_tracy::ON
 }
 
 /// The name a submission's list of read-backs ([`resolve_all`]) is timed
@@ -728,6 +983,15 @@ fn marked(
         return;
     }
     let at = m.marks.len() as u32;
+    if crate::host::driver_markers_on() {
+        // 2026-12-24, profiling only (`CMAC_DRIVER_MARKERS`, AMD): the same
+        // name as a marker the driver sees, so AMD's GPU profiler can tell
+        // the work behind this timestamp by phase and program. ANSI text
+        // (metadata 0), "ours: <phase> / <kind>".
+        let text = format!("ours: {} / {}\0", scope.unwrap_or("no phase"), name);
+        // SAFETY: an open list; the runtime copies the bytes on record.
+        unsafe { list.SetMarker(0, Some(text.as_ptr().cast()), text.len() as u32) };
+    }
     if let Some(stamps) = &m.stamps {
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
@@ -892,7 +1156,8 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
         Some(layer) => layer,
         None => {
             // One mark, the close's, and a measured read-back's.
-            let Some(stamps) = stamps(3) else {
+            // (Speed plan sc-gpu-05: two marks more with CMAC_AMD_W0_COUNTERS on AMD; off, 3.)
+            let Some(stamps) = stamps(crate::amd_speed::texture_upload::layer_stamps()) else {
                 return;
             };
             let zones = OnList::default();
@@ -909,6 +1174,28 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
     (layer.first, layer.sent) = (false, Sending::default());
     marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
+}
+
+/// A mark under `name` inside `list`, a list of the layer's own that [`layer`] began and that is
+/// not closed yet: its work from here on is summed under `name` (the AMD speed plan's sc-gpu-05,
+/// `crate::amd_speed::texture_upload::split_on`). Only where the layer's heap has room for it, its
+/// close's and a measured read-back's timestamps ([`stamps`]); nothing otherwise.
+pub(crate) fn layer_mark(list: &ID3D12GraphicsCommandList, name: &'static str) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow().iter().rev().find(|x| x.list == at && x.zones.marks().closed == 0) {
+            let room = {
+                let m = layer.zones.marks();
+                m.on && !m.marks.is_empty() && m.stamps.as_ref().is_some_and(|s| m.marks.len() + 3 <= s.count as usize)
+            };
+            if room {
+                marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
+            }
+        }
+    });
 }
 
 /// Before `list`, a list of the layer's own that [`layer`] began, is
@@ -1514,8 +1801,16 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut guard = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let entry = guard.get_or_insert_with(Default::default);
     let bb_on = mudskipper_blackbox::running();
+    // (2026-12-25, `CMAC_CUT_DIAG`, T8: long stretches said with their program's groups.)
+    let cut_hz = crate::cutdiag::on()
+        .then(|| crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz))
+        .flatten()
+        .filter(|&hz| hz != 0);
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
+        if let Some(hz) = cut_hz {
+            crate::cutdiag::groups::stretch(queue, mark.scope, mark.name.as_ref(), ticks as f64 * 1e3 / hz as f64);
+        }
         let s = match entry.marks.get_mut(mark.name.as_ref()) {
             Some(s) => s,
             None => entry.marks.entry(mark.name.as_ref().to_owned()).or_default(),
@@ -1872,6 +2167,9 @@ pub(crate) fn report() {
     if bb_window.frames > 0 {
         crate::blackbox::note_card(bb_window);
     }
+    // 2026-12-26 (the AMD speed plan's registry step 0): the lanes' own rows
+    // (`crate::amd_speed::card_rows`); none while their switches are off, so the line is as it was.
+    crate::amd_speed::card_rows(frames, &mut all);
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
     // below says the heaviest forty.
@@ -1913,6 +2211,8 @@ pub(crate) fn report() {
          (kinds, stretches a frame, microseconds a stretch): {}",
         classes_said(&classes)
     );
+    // (2026-12-25, cut plan T2 for the sums: the marks `CMAC_CARD_TIMES_BY_NAME` left out.)
+    by_name_report(frames);
     // 2026-12-11 (round 3 upstream sync): upstream #3000 (Juliano Laranjeira,
     // f7a5e70d) adds the render-phase line after the costs; this tree sends the
     // costs line through logged (F2 recordings), the phase line is upstream's.
@@ -1939,6 +2239,8 @@ pub(crate) fn report() {
         }
     }
     crate::framewaits::report(frames);
+    // (2026-12-25, cut plan T7: the hand-offs between the host queues, in any build.)
+    crate::queues::handoffs_report(frames);
     crate::tablefill::report(frames);
     crate::vmcalls::report_plain(frames);
     crate::descriptor::stage::ways::report(frames);
@@ -2117,8 +2419,33 @@ fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
 }
 
 /// 2026-12-23. A render phase gets a line of its own by program ([`phase_line`]) from this
-/// many ms a frame (and any phase named for lighting, however light).
+/// many ms a frame (and any phase named for lighting, or of [`AREA_PHASES`], however light).
 const PHASE_DETAIL_MS: f64 = 1.0;
+
+/// 2026-12-25, cut plan T3: the render phases of the plan's four areas, which get a line by
+/// program however light (lighting 1, scene and water 11, post effects 15, the g-buffer's
+/// 65 to 77), by the number of their name (`phase <n>` or `phase <n>: <name>`).
+const AREA_PHASES: &[std::ops::RangeInclusive<u32>] = &[1..=1, 11..=11, 15..=15, 65..=77];
+
+/// The number of a render phase by its name (`phase <n>`, `phase <n>: <name>`, with or
+/// without the compute queue's tag behind it).
+fn phase_number(phase: &str) -> Option<u32> {
+    let rest = phase.strip_prefix("phase ")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = rest.as_bytes().get(digits).copied();
+    if digits == 0 || !matches!(after, None | Some(b':' | b' ')) {
+        return None;
+    }
+    rest[..digits].parse().ok()
+}
+
+/// Whether a render phase is one of [`AREA_PHASES`].
+fn area_phase(phase: &str) -> bool {
+    // (p12-s1: with CMAC_AMD_W0_COUNTERS on an AMD card, phases 17/18/33/36/44/58 too; off, false.)
+    phase_number(phase).is_some_and(|n| {
+        AREA_PHASES.iter().any(|r| r.contains(&n)) || crate::amd_speed::draw_indirect::more_area_phase(n)
+    })
+}
 
 /// The rows of a phase's line the black box keeps ([`crate::blackbox::note_phase_programs`]).
 pub(crate) const PHASE_ROWS_KEPT: usize = 8;
@@ -2154,9 +2481,9 @@ pub(crate) struct PhaseDetail {
 }
 
 impl PhaseDetail {
-    /// Whether it gets a line of its own ([`PHASE_DETAIL_MS`]).
+    /// Whether it gets a line of its own ([`PHASE_DETAIL_MS`], [`AREA_PHASES`]).
     fn detailed(&self) -> bool {
-        self.ms >= PHASE_DETAIL_MS || self.phase.to_ascii_lowercase().contains("lighting")
+        self.ms >= PHASE_DETAIL_MS || self.phase.to_ascii_lowercase().contains("lighting") || area_phase(&self.phase)
     }
 }
 
@@ -2324,8 +2651,26 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
             }
             append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
         }
+        // (2026-12-25, cut plan T2 for the sums: one text for every pipeline of the same
+        // programs, so that its address can be the mark's key, [`mark_by_name`].)
+        if marks_by_name() {
+            return interned(text);
+        }
         Box::leak(text.into_boxed_str())
     }))
+}
+
+/// The one kept copy of `text`: the same address for the same text (2026-12-25,
+/// [`marks_by_name`]).
+fn interned(text: String) -> &'static str {
+    static TEXTS: OnceLock<Mutex<std::collections::HashSet<&'static str>>> = OnceLock::new();
+    let mut texts = TEXTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&kept) = texts.get(text.as_str()) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(text.into_boxed_str());
+    texts.insert(kept);
+    kept
 }
 
 /// A program's name in a mark: the name the names file gives its hash
@@ -2956,6 +3301,26 @@ mod phase_program_tests {
         assert!((g.ms - 0.25).abs() < 1e-9 && !g.detailed());
         let light = PhaseDetail { phase: "phase 41: Deferred Lighting (compute queue)".into(), ms: 0.1, rows: Vec::new() };
         assert!(light.detailed());
+        // Cut plan T3: the four areas' phases (1, 11, 15, 65-77) have a line however light;
+        // their neighbours do not.
+        let light_phase = |phase: &str| PhaseDetail { phase: phase.into(), ms: 0.01, rows: Vec::new() };
+        for phase in [
+            "phase 11: scene, water",
+            "phase 15: scene, post effects",
+            "phase 65: g-buffer, depth prepass",
+            "phase 71",
+            "phase 77: g-buffer, grass (compute queue)",
+        ] {
+            assert!(light_phase(phase).detailed(), "{phase}");
+        }
+        for phase in ["phase 10: scene", "phase 64: end of the frame's draws", "phase 78: g-buffer, ray-tracing structures", "phase 111", "phase 7x", "no phase"] {
+            assert!(!light_phase(phase).detailed(), "{phase}");
+        }
+        assert_eq!(phase_number("phase 1: lighting"), Some(1));
+        assert_eq!(phase_number("phase 66"), Some(66));
+        assert_eq!(phase_number("phase 66 (compute queue)"), Some(66));
+        assert_eq!(phase_number("phase : x"), None);
+        assert_eq!(phase_number("phase 6a"), None);
         // In the file each row under its phase.
         let row = kind_line(1, 2.0, &l.phase, &l.rows[2].name, l.rows[2].ms, l.rows[2].stretches, l.rows[2].longest);
         assert_eq!(row, "1\t2\tbetween lists (not in the queues' sums)\tphase 40: lighting\tbetween lists inside the phase\t0.200000\t1.000\t0.3000\n");

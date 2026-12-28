@@ -17,7 +17,8 @@
 //!   `crate::list::thin`'s phase word), then
 //! - draws: the size and count of the targets bound (`draws 1707x960, 4
 //!   targets and depth`); dispatches: a family of programs known by hash
-//!   ([`FAMILIES`]) or "other programs";
+//!   ([`FAMILIES`]) or "other programs" (on an AMD card since 2026-12-25 a
+//!   run of them takes one mark, [`family_mark`]: cut plan T2);
 //! - the layer's own stages under their own names ("layer: ..."), outside
 //!   any phase: DLSS and Ray Reconstruction, frame generation's copies, the
 //!   present's copy, ray-tracing structure builds, uploads, copies.
@@ -38,7 +39,7 @@
 //! it: that is the difference between a run with the switch and one
 //! without.
 
-use super::{AFTER_UPSCALER, Mark, PROBE_EVERY, START};
+use super::{AFTER_UPSCALER, Mark, PROBE_EVERY, READ_BACKS_NAME, START};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -166,6 +167,29 @@ const FAMILIES: &[(&str, &[&str])] = &[
 /// The family ([`FAMILIES`]) of the compute program `hash`.
 fn family(hash: &str) -> Option<&'static str> {
     FAMILIES.iter().find(|(_, hashes)| hashes.contains(&hash)).map(|(name, _)| *name)
+}
+
+/// What the name of a mark of a run of dispatches by family starts with
+/// (`super::dispatches_by_family`, 2026-12-25, cut plan T2).
+const FAMILY_MARK: &str = "compute: ";
+
+/// The mark of the dispatches of programs in no family ([`family_mark`]).
+const OTHER_MARK: &str = "compute: other programs";
+
+/// The name a compute program of hash `hash` (none: a pipeline with no
+/// stage) is marked under by family (`super::family_mark`): `compute:
+/// <family>` or [`OTHER_MARK`]. [`named`] puts it in the same group as a
+/// mark by the program (`compute <hash>`) in the same phase, so the line's
+/// groups are the same either way; the file's kinds are the families then.
+pub(super) fn family_mark(hash: Option<&str>) -> &'static str {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        FAMILIES.iter().map(|(name, _)| &*Box::leak(format!("{FAMILY_MARK}{name}").into_boxed_str())).collect()
+    });
+    match hash.and_then(|h| FAMILIES.iter().position(|(_, hashes)| hashes.contains(&h))) {
+        Some(i) => names[i],
+        None => OTHER_MARK,
+    }
 }
 
 /// The hash of the compute program a mark's name is of: the sixteen hex
@@ -509,7 +533,7 @@ pub(super) fn frame() {
         let queue = &mut s.queues[crate::queues::GRAPHICS];
         let gaps = gaps(&mut queue.spans, &mut queue.ended, queue.hz);
         tracing::info!("{}", detail(&s.kinds, &windows[crate::queues::GRAPHICS], &gaps));
-        (said(secs, groups(&s.kinds, &windows), &windows, &cost, full), to_file)
+        (said(secs, groups(&s.kinds, &windows), &windows, &cost, full, super::resolve_once()), to_file)
     };
     if let Some((file, text)) = to_file {
         filed(file, &text);
@@ -582,7 +606,14 @@ fn groups(kinds: &Kinds, windows: &[(Window, u64); 2]) -> Vec<(String, f64, f64)
 }
 
 /// The line of one window, of its groups ([`groups`]).
-fn said(secs: f64, mut all: Vec<(String, f64, f64)>, windows: &[(Window, u64); 2], cost: &Cost, full: u64) -> String {
+fn said(
+    secs: f64,
+    mut all: Vec<(String, f64, f64)>,
+    windows: &[(Window, u64); 2],
+    cost: &Cost,
+    full: u64,
+    once: bool,
+) -> String {
     let (graphics, hz) = &windows[crate::queues::GRAPHICS];
     let (compute, compute_hz) = &windows[crate::queues::COMPUTE];
     let frames = graphics.frames.max(1) as f64;
@@ -596,13 +627,20 @@ fn said(secs: f64, mut all: Vec<(String, f64, f64)>, windows: &[(Window, u64); 2
     all.truncate(SHOWN);
     let shown: Vec<String> = all.iter().map(|(name, average, worst)| format!("{name} {average:.3}/{worst:.3}")).collect();
     let read_backs = ms(cost.read_backs[0], *hz) + ms(cost.read_backs[1], *compute_hz);
+    // (2026-12-25, cut plan T1: with the title lists' read-backs once a submission,
+    // `super::resolve_once`, those measured are the layer's own lists'.)
+    let once = if once {
+        format!(" of the layer's own lists; the title lists' once a submission, in the group \"{READ_BACKS_NAME}\"")
+    } else {
+        String::new()
+    };
     format!(
         "card pass times (CMAC_CARD_PASS_TIMES): {secs:.1} s, {:.0} frames of {interval:.2} ms between presents on \
          average and {interval_worst:.2} at worst; in lists a frame, average/worst ms: graphics queue \
          {lists:.2}/{lists_worst:.2} (outside lists {:.2}: idle, waits, lists without timestamps), compute queue \
          {compute_lists:.2}/{compute_worst:.2}; groups as average/worst ms a frame, the heaviest {} of {total}: {}; \
          the other groups {rest:.3}; measuring took: {:.0} timestamps a frame in {:.0} lists, the lists' read-backs \
-         {:.3} ms a frame of card time (by one in {PROBE_EVERY} measured), {:.0} microseconds a frame reading the \
+         {:.3} ms a frame of card time (by one in {PROBE_EVERY} measured{once}), {:.0} microseconds a frame reading the \
          clocks at the present and {:.0} summing; {} stretches landed too late for a frame, {} marks not taken (list \
          full)",
         frames,
@@ -724,6 +762,31 @@ mod tests {
         }
         assert_eq!(family("0123456789abcdef"), None);
         assert_eq!(family(""), None);
+    }
+
+    /// Cut plan T2 (2026-12-25): a run of dispatches marked by family is summed in the same
+    /// group of the line as the same dispatches marked by program, in every phase; a program
+    /// of no family, and a pipeline with no stage, under the other programs.
+    #[test]
+    fn a_mark_by_family_is_in_the_group_of_its_programs_marks() {
+        let phase = Some("phase 11: scene, water");
+        for (name, hashes) in FAMILIES {
+            for hash in *hashes {
+                let mark = family_mark(Some(*hash));
+                assert_eq!(mark, format!("compute: {name}"));
+                // Kept: the same text, so the same mark key, every time.
+                assert!(std::ptr::eq(mark, family_mark(Some(*hash))));
+                assert_eq!(named(phase, mark).1, named(phase, &format!("compute {hash}")).1, "{hash}");
+                assert_eq!(named(None, mark).1, named(None, &format!("compute {hash}")).1, "{hash}");
+                assert_eq!(compute_hash(mark), None, "a family's name holds no program");
+            }
+        }
+        for other in [Some("0123456789abcdef"), Some(""), None] {
+            assert_eq!(family_mark(other), OTHER_MARK);
+        }
+        assert_eq!(named(phase, OTHER_MARK).1, named(phase, "compute 0123456789abcdef").1);
+        assert_eq!(named(phase, OTHER_MARK).1, named(phase, "dispatches").1);
+        assert_eq!(named(phase, OTHER_MARK).1, "phase 11: scene, water / compute: other programs");
     }
 
     #[test]
@@ -932,7 +995,16 @@ mod tests {
         assert!((all[0].1 - 8.5 / frames as f64).abs() < 1e-9 && (all[0].2 - 4.5).abs() < 1e-9, "{all:?}");
         assert!((all[1].1 - 5.0 / frames as f64).abs() < 1e-9 && (all[1].2 - 3.0).abs() < 1e-9, "{all:?}");
         let cost = Cost { lists: 30, stamps: 100, read_backs: [500, 0], clock_ns: 200_000, sum_ns: 100_000 };
-        let line = said(10.0, all, &windows, &cost, 3);
+        // (Read back once a submission, cut plan T1: the line says whose read-backs it measured.)
+        let once = said(10.0, all.clone(), &windows, &cost, 3, true);
+        assert!(
+            once.contains(
+                "(by one in 8 measured of the layer's own lists; the title lists' once a submission, in the group \
+                 \"layer: read-backs of the timestamps of a submission's lists\"), 20 microseconds"
+            ),
+            "{once}"
+        );
+        let line = said(10.0, all, &windows, &cost, 3, false);
         assert!(
             line.starts_with(
                 "card pass times (CMAC_CARD_PASS_TIMES): 10.0 s, 10 frames of 20.00 ms between presents on average and \

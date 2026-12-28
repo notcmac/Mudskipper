@@ -336,6 +336,24 @@ pub(crate) fn view_slot_returning(handle: u64) {
     }
 }
 
+/// [`view_slot_returning`] with `CMAC_AMD_SLOT_BATCH` on (sc-barriers-11, an AMD card only):
+/// whether the slot keeps a host resource is asked by its bit first, and under its lock only
+/// where the bit is set (`crate::amd_speed::descriptors::returning_look`). Whether the lock was
+/// skipped, for the give-back's count.
+pub(crate) fn view_slot_returning_by_bit(handle: u64) -> bool {
+    use crate::amd_speed::descriptors::{Returning, returning_look};
+    let Some((heap, index)) = shader_slot(handle) else { return false };
+    let Some(Some(host)) = heap.host.get() else { return false };
+    match returning_look(true, || host.keeps_by_bit(index), || host.keeps(index)) {
+        Returning::Mirror => {
+            mirror_now(handle);
+            false
+        }
+        Returning::Nothing => false,
+        Returning::SkippedByBit => true,
+    }
+}
+
 /// Makes the host slot for the record at `handle` again, whatever it was
 /// made from (`crate::rt`: a structure view whose top level was built
 /// since; a submission's drain: a slot that shows a loaded handle whose
@@ -1328,6 +1346,8 @@ impl Views {
         }
         self.index.remove(&view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
+        // sc-streaming-09: the lock-free copy (`CMAC_AMD_VIEWS_LOCKFREE`; off: nothing).
+        crate::amd_speed::descriptors::views_lock::mirror(i, &view, self.list[i as usize].1);
         self.free.push(i);
     }
 
@@ -1348,6 +1368,8 @@ impl Views {
                 for r in view.resources().into_iter().filter(|&r| r != 0) {
                     self.by_resource.entry(r).or_default().push(i);
                 }
+                // sc-streaming-09: the lock-free copy (`CMAC_AMD_VIEWS_LOCKFREE`; off: nothing).
+                crate::amd_speed::descriptors::views_lock::mirror(i, &view, self.list[i as usize].1);
                 self.index.insert(view, i);
                 i
             }
@@ -1384,7 +1406,9 @@ fn words_for(view: View) -> [u32; 2] {
         }
         _ => {}
     }
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(view)
+    // sc-streaming-09: timed with the W0 counters or `CMAC_AMD_VIEWS_LOCKFREE` (off: `lock()`).
+    use crate::amd_speed::descriptors::views_lock::{Site, lock};
+    lock(&VIEWS, Site::WordsFor).entry(view)
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
@@ -2120,7 +2144,11 @@ pub(crate) fn forget(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&resource);
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    // sc-streaming-09: timed with the W0 counters or `CMAC_AMD_VIEWS_LOCKFREE` (off: `lock()`),
+    // and how long it is held (`_held` is dropped before `views`).
+    use crate::amd_speed::descriptors::views_lock::{Held, Site, lock};
+    let mut views = lock(&VIEWS, Site::Forget);
+    let _held = Held::start();
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
@@ -2137,6 +2165,8 @@ pub(crate) fn forget(resource: usize) {
         views.index.remove(&view);
         // (Below the bits that say a record is no table entry.)
         views.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
+        // sc-streaming-09: the lock-free copy, before the end is counted below (off: nothing).
+        crate::amd_speed::descriptors::views_lock::mirror(i, &view, views.list[i as usize].1);
         // The view's other resource (a counter) keeps a stale entry, which
         // `forget` of that resource skips.
         views.free.push(i);
@@ -2182,7 +2212,13 @@ pub(crate) fn inspect_standing(frame: u64) {
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
-            let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+            // sc-streaming-09: with `CMAC_AMD_VIEWS_LOCKFREE` on (AMD only), the entry from the
+            // lock-free copy where it can be read; off: `None`, the lock as before.
+            use crate::amd_speed::descriptors::views_lock::{Site, lock, read};
+            if let Some(found) = read(i, generation) {
+                return found;
+            }
+            let views = lock(&VIEWS, Site::ViewAt);
             let (view, current) = views.list.get(i as usize)?;
             (*current == generation).then(|| view.clone())
         }

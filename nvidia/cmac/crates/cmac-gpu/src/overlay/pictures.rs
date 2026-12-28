@@ -29,7 +29,7 @@
 //!
 //! Left out from Mudskipper's: the frames frame generation shows (its
 //! in-between frames are made by DLSS or FSR's own runtime here, on lists
-//! of theirs), and the exposure switch.
+//! of theirs). The exposure switch is `CMAC_REC_PICTURES_EXPOSURE` ([`fixed_exposure`]).
 //!
 //! With the switch off, the upscaler's dispatch reads one atomic here and
 //! the submission one more; nothing else runs.
@@ -118,6 +118,22 @@ fn gb() -> u64 {
     *N.get_or_init(|| number(std::env::var("CMAC_REC_PICTURES_GB").ok().as_deref(), 4))
 }
 
+/// One exposure for every recording (`CMAC_REC_PICTURES_EXPOSURE`, a positive
+/// number; unset: measured on each recording's first picture that is not
+/// black). Two runs compared picture by picture then share one tone curve;
+/// measured, a run whose first picture is dark gets a far lower exposure than
+/// the others (0.011 against 0.15 on 2026-12-25), and its pictures lose the
+/// detail a comparison looks at.
+fn fixed_exposure() -> Option<f32> {
+    static E: OnceLock<Option<f32>> = OnceLock::new();
+    *E.get_or_init(|| exposure_of(std::env::var("CMAC_REC_PICTURES_EXPOSURE").ok().as_deref()))
+}
+
+/// [`fixed_exposure`] of a value: a finite number above 0, else none.
+fn exposure_of(value: Option<&str>) -> Option<f32> {
+    value.and_then(|v| v.trim().parse::<f32>().ok()).filter(|e| e.is_finite() && *e > 0.0)
+}
+
 /// Beside the recording `log`: a folder of its name ending `-pictures`.
 fn folder_of(log: &Path) -> PathBuf {
     let stem = log.file_stem().map_or_else(|| "recording".into(), |s| s.to_string_lossy());
@@ -145,10 +161,11 @@ pub(crate) fn begin(log: &Path, began: Instant) -> Option<String> {
     *lock(&LOG) = Some((log.to_path_buf(), began));
     TAKING.store(true, Relaxed);
     Some(format!(
-        "PICTURES on (CMAC_REC_PICTURES): the picture the upscaler is given, one upscaling in {}, the last {} GB kept in memory, saved when F2 stops into {}: a PNG each named by its frame's line (clock, frame), pictures.csv and flipbook.html",
+        "PICTURES on (CMAC_REC_PICTURES): the picture the upscaler is given, one upscaling in {}, the last {} GB kept in memory, saved when F2 stops into {}: a PNG each named by its frame's line (clock, frame), pictures.csv and flipbook.html; exposure {}",
         every(),
         gb(),
-        folder_of(log).display()
+        folder_of(log).display(),
+        fixed_exposure().map_or_else(|| "measured on the first picture not black".to_string(), |e| format!("{e} for every recording (CMAC_REC_PICTURES_EXPOSURE)"))
     ))
 }
 
@@ -624,7 +641,7 @@ struct Look {
 
 impl Look {
     fn new() -> Self {
-        Look { fixed: None, table: Vec::new(), table_for: None }
+        Look { fixed: fixed_exposure(), table: Vec::new(), table_for: None }
     }
 
     /// A picture's 8-bit RGB from `rows` of `[width, height, pitch]`, the
@@ -1054,6 +1071,15 @@ fn save_all(kept: VecDeque<Picture>, log: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_exposure_is_a_positive_finite_number() {
+        assert_eq!(exposure_of(Some(" 0.15 ")), Some(0.15));
+        assert_eq!(exposure_of(None), None);
+        for bad in ["", "0", "-1", "inf", "NaN", "bright"] {
+            assert_eq!(exposure_of(Some(bad)), None, "{bad}");
+        }
+    }
 
     fn picture(frame: u64, bytes: usize) -> Picture {
         Picture {

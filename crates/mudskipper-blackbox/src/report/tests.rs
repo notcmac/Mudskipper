@@ -246,6 +246,43 @@ fn comparison() {
     assert!(j.contains("\"b_is\": \"worse\""));
 }
 
+/// 2026-12-27 (the next plan's risk-10): every flight verdict carries the card driver the header
+/// recorded, and a comparison across two drivers says so.
+#[test]
+fn verdicts_carry_the_driver_stamp() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let mut a = build(&session(dir_a.path(), 0, &[]));
+    let mut b = build(&session(dir_b.path(), 2, &[]));
+    // (No driver recorded: said so, nothing differs.)
+    assert_eq!((a.driver(), a.driver_text()), (None, "not recorded"));
+    let c = compare::Compare::new(&a, &b);
+    assert!(!c.drivers_differ() && c.drivers_line().is_none());
+    assert!(c.md().contains("(build test-build, driver not recorded, "));
+    // The engine's header: `gpu` and `driver` (cmac-gpu blackbox.rs `pc`).
+    a.pc = vec![("gpu".into(), "AMD Radeon RX 7900 XTX".into()), ("driver".into(), "32.0.21001.9024".into())];
+    b.pc = a.pc.clone();
+    assert_eq!(a.card(), Some("AMD Radeon RX 7900 XTX"));
+    assert_eq!(a.driver(), Some("32.0.21001.9024"));
+    assert!(md::summary(&a).contains("Card: AMD Radeon RX 7900 XTX · driver 32.0.21001.9024"));
+    let c = compare::Compare::new(&a, &b);
+    assert!(!c.drivers_differ());
+    assert!(c.json().contains("\"driver\": \"32.0.21001.9024\"") && c.json().contains("\"drivers_differ\": false"));
+    // Another driver on B: the line, in every form; the numbers are still judged.
+    b.pc[1].1 = "32.0.21013.1000".into();
+    let c = compare::Compare::new(&a, &b);
+    assert!(c.drivers_differ());
+    let line = c.drivers_line().unwrap();
+    assert!(line.contains("32.0.21001.9024 in A, 32.0.21013.1000 in B"), "{line}");
+    assert!(c.md().contains(&line) && c.json().contains("\"drivers_differ\": true"));
+    assert!(c.html().contains("32.0.21013.1000 in B"));
+    assert!(c.matched.comparable());
+    // A header with only the old `card` key still names the card.
+    let dir_c = tempfile::tempdir().unwrap();
+    let only = build(&session(dir_c.path(), 0, &[]));
+    assert_eq!(only.card(), Some("test card 24 GB"));
+}
+
 #[test]
 fn write_latest_writes_the_page_next_to_the_session() {
     let dir = tempfile::tempdir().unwrap();

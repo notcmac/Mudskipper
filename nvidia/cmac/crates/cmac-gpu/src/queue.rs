@@ -218,6 +218,7 @@ fn watch_values() {
             }
         }
         std::thread::sleep(VALUE_WATCH);
+        crate::amd_speed::pieces_host::value_watch::poll();
         // Without a wait for a lock a looker holds: it looks itself.
         let met = WAITING.try_lock().is_ok_and(|waiting| {
             waiting.iter().any(|&q| {
@@ -227,6 +228,7 @@ fn watch_values() {
             })
         });
         if met {
+            crate::amd_speed::pieces_host::value_watch::met();
             static SEEN: AtomicU64 = AtomicU64::new(0);
             let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
             if seen <= 4 || seen.is_power_of_two() {
@@ -249,6 +251,8 @@ fn stands_at_value(stands: bool) {
     }
     *now = stands;
     drop(now);
+    // sc-barriers-12: the arm (or its end) for the value watcher's count (nothing unless CMAC_AMD_W0_COUNTERS on AMD).
+    crate::amd_speed::pieces_host::value_watch::stands(stands);
     if stands {
         static WATCHER: std::sync::Once = std::sync::Once::new();
         WATCHER.call_once(|| {
@@ -435,6 +439,8 @@ impl EarlyGroup<'_> {
         self.order = Some(order);
         send_late(self.host, lists, self.queue.kind, held);
         self.sent = lists.len();
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::early(crate::queues::for_kind(self.queue.kind));
     }
 }
 
@@ -538,6 +544,8 @@ fn submit_now(this: This, host: &crate::host::Host, lists: &[This], sent: usize)
     crate::overlay::pictures::submitted(lists);
     if first < lists.len() {
         let parts = crate::list::detach_parts(&lists[first..]);
+        // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        crate::amd_speed::submission::submit_splits::cut(crate::queues::for_kind(queue(this).kind), parts.len());
         static SEEN: AtomicU64 = AtomicU64::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
             tracing::debug!(
@@ -1267,6 +1275,12 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
+    // (p14-a1 counter's ECL split: AMD with `CMAC_AMD_W0_COUNTERS` only, else `None` and nothing.)
+    let mut ecl = crate::amd_speed::submission::syncs::ecl_begin();
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if !this.is_null() && crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::executed(this as usize, crate::queues::for_kind(queue(this).kind));
+    }
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
@@ -1278,6 +1292,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         // With `CMAC_SUBMIT_AHEAD=1` the translation itself is another thread's to wait
         // for.
         if !this.is_null() && ahead_translates() && crate::list::thin_on() && deferred(this, lists) {
+            crate::amd_speed::submission::syncs::ahead(&mut ecl);
             return;
         }
         let made;
@@ -1288,11 +1303,13 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             let graphics = this.is_null() || crate::queues::for_kind(queue(this).kind) == crate::queues::GRAPHICS;
             let (translated, hold) = if !this.is_null() && lists.len() > 1 && early_group_enabled() {
                 let mut group = EarlyGroup { host, queue: queue(this), order: None, sent: 0 };
-                let made = crate::list::thin_submitted_prefix(lists, graphics, &mut |ready| group.send(ready));
+                let made = crate::amd_speed::submission::syncs::translating(&mut ecl, || {
+                    crate::list::thin_submitted_prefix(lists, graphics, &mut |ready| group.send(ready))
+                });
                 early = Some(group);
                 made
             } else {
-                crate::list::thin_submitted(lists, graphics)
+                crate::amd_speed::submission::syncs::translating(&mut ecl, || crate::list::thin_submitted(lists, graphics))
             };
             made = translated;
             placed = Some(hold);
@@ -1436,6 +1453,8 @@ fn apply_pix_marker_with(
         return;
     }
     let q = queue(this);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::marker(this as usize, crate::queues::for_kind(q.kind));
     let op = pix_op_from(marker);
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
@@ -1506,6 +1525,11 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if crate::amd_speed::submission::submit_splits::on() {
+        let title = (!this.is_null()).then(|| (this as usize, crate::queues::for_kind(queue(this).kind)));
+        crate::amd_speed::submission::submit_splits::signalled(title, fence as usize, value);
+    }
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for `cmac-submit-ahead`, the
@@ -1547,6 +1571,16 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if !this.is_null() && crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::waited(
+            this as usize,
+            crate::queues::for_kind(queue(this).kind),
+            fence as usize,
+            value,
+            crate::fence::value(fence),
+        );
+    }
     // (Behind the rest of a submission whose first lists were sent early.)
     let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for `cmac-submit-ahead`, the
@@ -1759,6 +1793,8 @@ extern "system" fn present(
     cmac_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::presented();
     // (Behind the rest of a submission whose first lists were sent early.)
     let order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: every queued submission is sent before the present.

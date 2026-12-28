@@ -1,0 +1,309 @@
+//! The AMD speed plan's seams (registry step 0, 2026-12-26; `research/speed-plan/exec/lanes.md`
+//! section 2, and `registry-step0.md` beside it for the lanes): one module per coding lane, so no
+//! lane edits a `mod` line, a switch table or the black box's own file.
+//!
+//! - [`switch`] / [`Switch`]: a `CMAC_AMD_*` switch, read once, on only where it is set to an on
+//!   word AND the card is AMD's (vendor 0x1002, [`crate::hwinfo::amd_card`]). Off by default; on
+//!   any other card always off, whatever is set.
+//! - [`w0::on`]: whether the speed plan's counters count (`CMAC_AMD_W0_COUNTERS` on an AMD card).
+//! - [`event`], [`event_text`], [`event_note`]: a black-box event of a lane's own code
+//!   (`mudskipper_blackbox::schema::reserved_events::SPEED_PLAN`).
+//! - [`card_rows`]: the lanes' own rows on the `CMAC_CARD_TIMES` costs line (`crate::cardzones`).
+//!
+//! Nothing here changes a recorded command: with every switch off the lanes' code does not run,
+//! no row is added and no event is recorded.
+
+use std::sync::{Mutex, OnceLock};
+
+pub mod barrier_tally;
+pub mod cache_async;
+pub mod descriptors;
+pub mod draw_indirect;
+pub mod loader_title;
+pub mod memory_shadow;
+pub mod mips;
+pub mod overhaul_fallback;
+pub mod pieces_host;
+pub mod readback;
+pub mod registry;
+pub mod shader_replace;
+pub mod soak;
+pub mod validate;
+pub mod submission;
+pub mod texture_upload;
+pub mod translator_pipeline;
+pub mod translator_tune;
+pub mod twin_frame;
+pub mod w0;
+
+#[cfg(test)]
+mod tests;
+
+/// np-n1risk: the black box started (`crate::blackbox::start`): the soak's mode (risk-3) and the
+/// validation flight's items (risk-7), each only while its switch is on.
+pub fn risk_start() {
+    soak::at_bb_start();
+    validate::at_bb_start();
+}
+
+/// np-n1risk: just before the black box's stop: the soak's result and the validation verdicts.
+pub fn risk_stop() {
+    soak::before_bb_stop();
+    validate::before_bb_stop();
+    readback::say();
+}
+
+/// The prefix every switch of the plan takes: an AMD card's own.
+pub const PREFIX: &str = "CMAC_AMD_";
+
+#[cfg(test)]
+thread_local! {
+    /// A test's card maker (else the host's).
+    static TEST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// For tests: runs `f` as on an AMD card (`amd`) or another, on this thread.
+#[cfg(test)]
+pub(crate) fn test_card<R>(amd: bool, f: impl FnOnce() -> R) -> R {
+    let was = TEST_AMD.replace(Some(amd));
+    let r = f();
+    TEST_AMD.set(was);
+    r
+}
+
+/// The card's maker once it is final: `Some` once the host device is made (its adapter's vendor is
+/// 0x1002, `Host::is_amd`), `None` before it (and in `cmac translate`, which makes none).
+fn card_final() -> Option<bool> {
+    #[cfg(test)]
+    if let Some(amd) = TEST_AMD.get() {
+        return Some(amd);
+    }
+    crate::host::host_if_initialized().map(crate::host::Host::is_amd)
+}
+
+/// Whether this run's card is AMD's: the host's adapter (vendor 0x1002) once made, else the first
+/// card, or `cmac translate --host amd-*` ([`crate::hwinfo::amd_card`]).
+pub fn amd() -> bool {
+    card_final().unwrap_or_else(crate::hwinfo::amd_card)
+}
+
+/// Whether a switch is on: asked for (set to an on word) and an AMD card. Pure.
+pub const fn on_for(asked: bool, amd: bool) -> bool {
+    asked && amd
+}
+
+/// The AMD defaults table (the speed plan's Stage C, 2026-12-27): switches whose C4 final check
+/// passed, asked for when the environment leaves them unset. Still on only on an AMD card
+/// ([`on_for`]): on any other card these stay off, so NVIDIA's path is as it was. Set to an off
+/// word (`CMAC_AMD_X=0`) any of them is off again. Results: `research/speed-plan/exec/c4-result.md`.
+pub const AMD_DEFAULT_ON: &[&str] = &[
+    // The loader's thread-local plan made in parallel: start-up 1760 -> 347 ms (C2-L, C4).
+    "CMAC_AMD_TLS_PLAN_PARALLEL",
+    // Tiled pieces sent first: FLUSH_TILES splits down on every track (C2-W, C4, clean s2 pair).
+    "CMAC_AMD_TILES_FIRST",
+    // The kept mip textures' 4096 MiB ceiling, only on a card of 19 GiB or more (the user's call,
+    // 2026-12-27; `mips::kept_default`): smaller cards keep the ceiling they had.
+    "CMAC_AMD_KEPT_MIPS_DEFAULT",
+    // Forced siblings on indirect dispatches, so a53a's and 71883e's words in `tune::forced`'s AMD
+    // default run: -0.077 and -0.018 ms (C2-T, C3, C4; pictures looked at by the user).
+    "CMAC_AMD_INDIRECT_SIBLINGS",
+    // 2809's parallel ray-bin scan, exact (the same values at the same indices): 0.044 -> 0.009 ms a
+    // frame on 4 flights, pictures the same between two bases (the next plan's C6, 2026-12-27).
+    "CMAC_AMD_RAYBIN_SCAN",
+    // 9d1d's light one-wave form after the scan (onewave-4): 0.0015-0.0047 ms a frame lower on three
+    // tracks, 100 of 107 full-track windows lower, pictures the same against an off/off control
+    // (the next plan's C10, 2026-12-27; looked at by the user before it joined).
+    "CMAC_AMD_RAYBIN_9D1D",
+    // Duplicate descriptor mirrors skipped in batches: finish_send 70.7 us per 1000 frees against an
+    // off range of 86.5-105 (C2-W, C4, C6).
+    "CMAC_AMD_SLOT_BATCH",
+    // 39f0's hand build: its twin bit-exact 200/200 on three tracks, pictures the same as two bases,
+    // 0.64 -> 0.03 ms a frame, +1.3 fps (the next plan's C6 and C7, 2026-12-27).
+    "CMAC_AMD_39F0_HAND",
+    // The kept-mip cap follows the room live: the old ceiling under 1 GiB free, the default's again at
+    // 5 GiB (C7: flipped down under an 8 GB fill and back on its release, no hitch).
+    "CMAC_AMD_KEPT_MIPS_LIVE",
+];
+
+/// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word
+/// (`cmac_core::switch::on_unless_off`), any other is on only when set to an on word
+/// (`cmac_core::switch::on`).
+pub fn asked_for(name: &str) -> bool {
+    if AMD_DEFAULT_ON.contains(&name) { cmac_core::switch::on_unless_off(name) } else { cmac_core::switch::on(name) }
+}
+
+/// Reads `name` from the environment once: set to an on word (`cmac_core::switch::on`'s words;
+/// `CMAC_AMD_X=1`, `on`, `true`, `yes`), or unset and in [`AMD_DEFAULT_ON`]. Says so once in the
+/// log and as the black box's meta `speed.<name>` when set or taken by default; any other unset
+/// switch says nothing, so the off path's log is as it was.
+fn read_asked(name: &str) -> bool {
+    debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
+    let set = std::env::var_os(name).is_some();
+    let asked = asked_for(name);
+    if set {
+        let amd = amd();
+        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch (AMD cards only)");
+        crate::blackbox::note_speed_switch(name, on_for(asked, amd));
+    } else if asked {
+        let amd = amd();
+        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch, on by the AMD defaults table (AMD cards only; =0 turns it off)");
+        crate::blackbox::note_speed_switch(name, on_for(asked, amd));
+    }
+    asked
+}
+
+/// A switch of the plan as a `static`, for a hot path: one atomic load a call once the host is made.
+///
+/// ```ignore
+/// static HOIST: amd_speed::Switch = amd_speed::Switch::new("CMAC_AMD_DI_HOIST");
+/// if HOIST.on() { /* the lane's AMD-only path */ }
+/// ```
+pub struct Switch {
+    name: &'static str,
+    asked: OnceLock<bool>,
+    on: OnceLock<bool>,
+}
+
+impl Switch {
+    pub const fn new(name: &'static str) -> Self {
+        Self { name, asked: OnceLock::new(), on: OnceLock::new() }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Set to an on word, whatever the card (read once).
+    pub fn asked(&self) -> bool {
+        *self.asked.get_or_init(|| read_asked(self.name))
+    }
+
+    /// On: [`Self::asked`] and an AMD card. Fixed once the host device is made; before it, the
+    /// card [`amd`] finds then.
+    pub fn on(&self) -> bool {
+        if let Some(&on) = self.on.get() {
+            return on;
+        }
+        if !self.asked() {
+            return false;
+        }
+        match card_final() {
+            #[cfg(test)]
+            Some(amd) if TEST_AMD.get().is_some() => on_for(true, amd),
+            Some(amd) => *self.on.get_or_init(|| on_for(true, amd)),
+            None => on_for(true, crate::hwinfo::amd_card()),
+        }
+    }
+}
+
+/// The switches [`switch`] has read: name and asked, read once each.
+static READ: Mutex<Vec<(&'static str, bool)>> = Mutex::new(Vec::new());
+
+/// Whether the plan's switch `name` (`CMAC_AMD_...`) is on: set to an on word AND an AMD card
+/// (vendor 0x1002). Off by default, and always off on another card. The environment is read once
+/// per name; each call takes a short lock, so a per-draw path keeps a [`Switch`] `static` instead.
+pub fn switch(name: &'static str) -> bool {
+    let asked = {
+        let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        match read.iter().find(|(n, _)| *n == name) {
+            Some(&(_, asked)) => asked,
+            None => {
+                let asked = read_asked(name);
+                read.push((name, asked));
+                asked
+            }
+        }
+    };
+    asked && amd()
+}
+
+/// Whether the translator's switch `name`, set to `value` (`None`: unset), is on on a host that is
+/// AMD's (`amd`) and RDNA 3 (`rdna3`) or not, decided as the translator decides it
+/// (`cmac_shader::emit::amd_speed`: its words, its every-card and RDNA 3 defaults). Pure.
+pub fn translator_on_for(name: &str, value: Option<&str>, rdna3: bool, amd: bool) -> bool {
+    on_for(cmac_shader::emit::amd_speed::asked_value_for(name, value, rdna3), amd)
+}
+
+/// 2026-12-27 (review of the next plan's risk-1). A translator switch at the host's start, decided
+/// with the translator's own rule ([`translator_on_for`] on the host the translator was told), not
+/// this crate's table: a translator default (`CMAC_AMD_HALF_ALU_FMA`, an RDNA 3 area-2 default) is
+/// then on here exactly where it is on in the translator, so its note is registered and its line
+/// and meta `speed.<name>` said. Says so when set or asked by default; nothing otherwise.
+pub fn translator_switch(name: &'static str) -> bool {
+    use cmac_shader::emit::amd_speed as tr;
+    debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
+    let value = std::env::var(name).ok();
+    let (rdna3, amd) = (tr::host_rdna3(), tr::host_amd());
+    let asked = tr::asked_value_for(name, value.as_deref(), rdna3);
+    let on = translator_on_for(name, value.as_deref(), rdna3, amd);
+    if value.is_some() || asked {
+        let by = if value.is_some() { "set" } else { "on by the translator's AMD defaults (=0 turns it off)" };
+        tracing::info!(asked, amd, rdna3, on, "{name}: the AMD speed plan's translator switch, {by} (AMD cards only)");
+        crate::blackbox::note_speed_switch(name, on);
+    }
+    on
+}
+
+/// Whether `code` is one of the speed plan's lanes' (`reserved_events::SPEED_PLAN`).
+pub fn plan_code(code: u16) -> bool {
+    mudskipper_blackbox::schema::reserved_events::speed_plan_lane(code).is_some()
+}
+
+/// A black-box event of a lane's own `code` with its small value `aux` (15 bits) and four
+/// words. Nothing when the black box is not running. Gate it on the lane's switch or
+/// [`w0::on`]: this does not.
+#[inline]
+pub fn event(code: u16, aux: u16, p: [u64; 4]) -> mudskipper_blackbox::EventId {
+    debug_assert!(plan_code(code), "{code}: not a speed plan lane's code");
+    mudskipper_blackbox::event_raw(code, aux, mudskipper_blackbox::StrId::NONE, p, None)
+}
+
+/// [`event`] with a short text interned in the session's table (a name, a switch).
+pub fn event_text(code: u16, aux: u16, text: &str, p: [u64; 4]) -> mudskipper_blackbox::EventId {
+    debug_assert!(plan_code(code), "{code}: not a speed plan lane's code");
+    mudskipper_blackbox::event_raw(code, aux, mudskipper_blackbox::intern(text), p, None)
+}
+
+/// [`event`] with a free-text note (4 KB at most; a short lock and an allocation: not per draw).
+pub fn event_note(code: u16, aux: u16, p: [u64; 4], note: &str) -> mudskipper_blackbox::EventId {
+    debug_assert!(plan_code(code), "{code}: not a speed plan lane's code");
+    mudskipper_blackbox::event_raw(code, aux, mudskipper_blackbox::StrId::NONE, p, Some(note))
+}
+
+/// A session meta (`key`, `value`; its last value kept) for a lane outside this crate. Nothing
+/// when the black box is not running. Gate it on the lane's switch and card: this does not.
+pub fn meta(key: &str, value: &str) {
+    mudskipper_blackbox::set_meta(key, value);
+}
+
+/// A row of the `CMAC_CARD_TIMES` costs line, as `crate::cardzones::report` sums them: ms a
+/// frame, stretches a frame, the longest stretch in ms, the name. A lane's names begin with its
+/// own (`"twin-frame: ..."`), so a reader tells them from the card's kinds.
+pub type CardRow = (f64, f64, f64, String);
+
+/// Each lane's [`CardRow`] maker, in lane order.
+const CARD_ROWS: [fn(f64, &mut Vec<CardRow>); 15] = [
+    registry::card_rows,
+    twin_frame::card_rows,
+    barrier_tally::card_rows,
+    submission::card_rows,
+    draw_indirect::card_rows,
+    mips::card_rows,
+    memory_shadow::card_rows,
+    texture_upload::card_rows,
+    descriptors::card_rows,
+    pieces_host::card_rows,
+    shader_replace::card_rows,
+    cache_async::card_rows,
+    loader_title::card_rows,
+    translator_tune::card_rows,
+    translator_pipeline::card_rows,
+];
+
+/// `crate::cardzones::report`, with `CMAC_CARD_TIMES`, before it sorts its rows: each lane adds its
+/// own over the report's `frames`. A lane adds none while its switches are off.
+pub fn card_rows(frames: f64, rows: &mut Vec<CardRow>) {
+    for add in CARD_ROWS {
+        add(frames, rows);
+    }
+}

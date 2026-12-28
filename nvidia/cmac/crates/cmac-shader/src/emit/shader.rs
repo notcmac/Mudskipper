@@ -244,6 +244,14 @@ pub(crate) mod flags {
     pub const ROVS: u64 = 1 << 18;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
     pub const SAMPLER_HEAP: u64 = 1 << 31;
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): native 16-bit types, LowPrecisionPresent (1 << 5) and
+    /// UseNativeLowPrecision (1 << 23); `SFI0` 0x4_0000. As larp-more-better v0.8.1 (GPL-3.0)
+    /// has them.
+    pub const NATIVE_16BIT: u64 = 1 << 5 | 1 << 23;
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 pub(crate) struct Types {
@@ -918,6 +926,15 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_FIRST_LANE`: no first-lane heap index; a diagnostics
+        // build's offline translate only, never run.)
+        if super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::FirstLane) {
+            return self.heap_handle_with_first_lane(block, index, sampler, nonuniform, props, false);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         self.heap_handle_with_first_lane(
             block,
             index,
@@ -967,6 +984,12 @@ impl Shader {
         };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5: the index before its clamp, for `CMAC_DIAG_NO_HEAP_CLAMPS` below.)
+        let unclamped = index;
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
         let index = if !sampler && limit != 0 {
             let null = self.m.i32(limit);
@@ -986,6 +1009,13 @@ impl Shader {
         } else {
             index
         };
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, nvref-5, `CMAC_DIAG_NO_HEAP_CLAMPS`: a view index unclamped, the `UMin` left
+        // dead; a sampler keeps its 2,047 clamp; a diagnostics build's offline translate only, never run.)
+        let index = if !sampler && super::amd_speed::lower_diag::off(super::amd_speed::lower_diag::Feature::HeapClamps) { unclamped } else { index };
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         self.flags |= if sampler {
             flags::SAMPLER_HEAP
         } else {
@@ -1100,6 +1130,14 @@ impl Shader {
             && !self.outputs.is_empty() && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some());
         self.m.allow_fmad_contract = fast_fp || color;
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, the cut plan's X2 value form: an AMD host's f16 widens of a narrowing read
+        // the f32 made beside it, first of all, while the lowering's table names every value;
+        // nothing in a program `CMAC_AMD_HALF_VALUE` does not take, `bitcode::opt::half_value`.)
+        super::bitcode::opt::half_value::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin const-learn
         // (2026-12-23, the learning plan's C1: a learned-constant scope's dwords written in, before
         // the fold and the clean-up; nothing outside one, `bitcode::const_spec::substitute_scoped`.)
@@ -1111,6 +1149,14 @@ impl Shader {
         // left dead; nothing unless the switch is on and the program is one it takes.)
         self.fold_mesh();
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin zero-sign
+        // (2026-12-25, the cut plan's X3: an AMD host's signed-zero fix-ups whose sign reaches no
+        // output dropped, before the clean-up takes what they leave; nothing in a program
+        // `CMAC_AMD_ZERO_SIGN` does not take, `bitcode::opt::zero_sign`.)
+        super::bitcode::opt::zero_sign::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -1147,11 +1193,52 @@ impl Shader {
             }
         }
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's X7: `CMAC_AMD_GUARD_SELECTS`'s same-guard if-regions after
+        // the clean-up, and its note of each program it takes; nothing in a program it does not
+        // name, `bitcode::opt::guard_sel::run_scoped`.)
+        super::bitcode::opt::guard_sel::run_scoped(&mut self.m);
+        // (2026-12-25, the cut plan's P11-K1: `CMAC_AMD_GATHER_HOIST`'s note of each program it
+        // takes, what moved and what was kept; nothing in a program it does not name.)
+        super::bitcode::opt::gather_hoist::run_scoped();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin mesh-one-site
+        // (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`. After the clean-up, so no
+        // pass splits the one site again; nothing unless an AMD card's switch takes the program.)
+        let _ = self.mesh_one_site();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's X15: `CMAC_AMD_DEAD_LDS`'s group memory that nothing reads
+        // dropped, after the clean-up; nothing in a program it does not name,
+        // `bitcode::opt::dead_lds`.)
+        let _ = self.dead_lds();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin lds-trim
         // (2026-12-23, the learning plan's C2: `CMAC_LDS_AUTO_TRIM`. The group memory the
         // finished code can reach, laid out again where more groups then fit a unit; nothing
         // unless the part is on.)
         let _ = self.trim_lds();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
+        // whole-wave `m == 0` counted at its big legacy-product selects, last; nothing in a
+        // translation `tt_wave_count::feed` did not arm, `bitcode::opt::tt_wave_count`.)
+        super::bitcode::opt::tt_wave_count::run_scoped(&mut self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-27, the next plan's wave N2: the overhaul's transforms last, after every
+        // clean-up; nothing in a translation whose key did not name one, `overhaul_xlate`.)
+        super::bitcode::opt::overhaul_xlate::run_scoped(&mut self.m);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         #[cfg(test)]
@@ -1406,6 +1493,22 @@ impl Shader {
         if self.pixel && self.outputs.iter().any(|o| o.kind == 20) {
             self.flags |= flags::STENCIL_REF;
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: a module with a half type, made only where
+        // `emit::half_alu` takes the program, has the 16-bit flags and data layout where a half
+        // or i16 is still used after the clean-up; every other module is as it was.)
+        if self.m.has_half() {
+            let used = self.m.uses_16bit();
+            self.m.native_16bit = used;
+            if used {
+                self.flags |= flags::NATIVE_16BIT;
+            } else {
+                self.flags &= !flags::NATIVE_16BIT;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // Entry properties: shader flags (tag 0), geometry state (1),
         // thread-group size (4), wave size (11).
         let mut props = Vec::new();
@@ -1531,6 +1634,14 @@ impl Shader {
         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
             features |= 0x10_0000;
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: native 16-bit operations, as lmb-shader marks them)
+        if self.flags & flags::NATIVE_16BIT == flags::NATIVE_16BIT {
+            features |= 0x4_0000;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);
         let osg1 = container::signature(&self.outputs, false);

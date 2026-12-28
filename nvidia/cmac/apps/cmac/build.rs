@@ -23,7 +23,9 @@
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads;
 //! `-Qstrip_debug` defensively ensures no debug container section is emitted
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
-//! outputs byte-for-byte identical).
+//! outputs byte-for-byte identical). The AMD 39f0 hand program's outputs then
+//! have dxc's precise mark taken off their FMads, and only theirs
+//! (`build_support/fmad_unmark.rs`).
 //!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
@@ -74,6 +76,13 @@ mod dxc_path;
 // 2026-12-22: the native ray tracing triangles' second form of six replacements.
 #[path = "build_support/native_triangles.rs"]
 mod native_triangles;
+// 2026-12-26 (speed plan p05-s3): the AMD 39f0 hand program's FMads without dxc's precise mark.
+#[path = "build_support/fmad_unmark.rs"]
+mod fmad_unmark;
+// 2026-12-27 (np-narrow): the runtime files' list, with the debug layer for test builds.
+#[path = "build_support/runtimes.rs"]
+mod runtimes;
+use runtimes::Runtime;
 use shader_sources::source_files;
 
 fn main() {
@@ -105,43 +114,7 @@ fn main() {
     replacements();
 }
 
-/// A runtime file cmac loads from beside `cmac.exe`, and where a build takes
-/// it from.
-struct Runtime {
-    /// Its path beside the program, with `/`.
-    name: &'static str,
-    /// The archive it comes in.
-    url: &'static str,
-    /// Its path in that archive.
-    entry: &'static str,
-    /// Its SHA-256, lowercase hex.
-    sha256: &'static str,
-}
-
-/// 2026-12-20. Microsoft's Agility SDK runtime (`D3D12\D3D12Core.dll`, which
-/// `src/agility.rs` asks for at the version it exports, 620) and SDL3 (`SDL3.dll`,
-/// `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with `cmac.exe` from
-/// `target/release` (`apps/mudskipper/build.rs` `cmac_pack`), and packs none of cmac's
-/// files where one is missing. They were only ever copied there by hand
-/// (`nvidia/cmac-port-notes.md`), so a fresh checkout's release build had `cmac.exe`
-/// alone and its launcher was built without cmac: NVIDIA cards played Mudskipper's
-/// engine. The same releases and hashes as the launcher's Ready Check components.
-const RUNTIMES: [Runtime; 2] = [
-    Runtime {
-        name: "D3D12/D3D12Core.dll",
-        url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
-        entry: "build/native/bin/x64/D3D12Core.dll",
-        sha256: "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0",
-    },
-    Runtime {
-        name: "SDL3.dll",
-        url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
-        entry: "SDL3.dll",
-        sha256: "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40",
-    },
-];
-
-/// Puts [`RUNTIMES`] beside the program in a release build's folder
+/// Puts [`runtimes::RUNTIMES`] beside the program in a release build's folder
 /// (`target/release`, or `target/<triple>/release`) where one is missing:
 /// from the folder `CMAC_RUNTIME_DIR` names (each by its path there, or by
 /// its file name alone), else from `target/runtime-cache`, else downloaded
@@ -149,9 +122,16 @@ const RUNTIMES: [Runtime; 2] = [
 /// download). A file already there is kept. A release build that cannot get
 /// one stops; other builds say so and go on (cmac then takes Windows' own
 /// D3D12 runtime and reads pads through XInput and HID only).
+///
+/// 2026-12-27 (np-narrow): with `CMAC_RUNTIME_DEBUG_LAYER=1` (a test build's,
+/// off by default) the Agility SDK's debug layer [`runtimes::DEBUG_LAYER`]
+/// too, the same way, from the same pinned package; one it cannot get is
+/// said and the build goes on. The launcher packs it only with
+/// `MUD_CMAC_PACK_DEBUG_LAYER=1` (`apps/mudskipper/build.rs` `cmac_pack`).
 fn runtime_files() {
     println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_DIR");
     println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_FETCH");
+    println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_DEBUG_LAYER");
     if std::env::var("PROFILE").as_deref() != Ok("release") {
         return;
     }
@@ -162,14 +142,23 @@ fn runtime_files() {
     };
     let named = std::env::var_os("CMAC_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
     let fetch = !std::env::var("CMAC_RUNTIME_FETCH").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+    let debug_layer = runtimes::debug_layer_asked(std::env::var("CMAC_RUNTIME_DEBUG_LAYER").ok().as_deref());
     let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target").join("runtime-cache");
     let mut failed = Vec::new();
-    for runtime in &RUNTIMES {
+    for (runtime, needed) in runtimes::placed(debug_layer) {
         let to = runtime.name.split('/').fold(folder.clone(), |path, part| path.join(part));
         // Deleting it runs this again.
         println!("cargo:rerun-if-changed={}", to.display());
+        // (np-narrow review, 2026-12-27: the debug layer, never needed, is checked against its pin
+        // wherever it came from; one that is not the pinned file is taken away, said, and placed
+        // again from a source that is.)
+        let pinned = |path: &Path| needed || runtimes::sha256_matches(runtime, file_sha256(path).ok().as_deref());
         if to.is_file() {
-            continue;
+            if pinned(&to) {
+                continue;
+            }
+            println!("cargo:warning={} beside cmac.exe is not the pinned file (SHA-256 not {}): placed again", runtime.name, runtime.sha256);
+            let _ = std::fs::remove_file(&to);
         }
         let file_name = runtime.name.rsplit('/').next().expect("a file name");
         let from = match named.as_ref().and_then(|dir| {
@@ -185,9 +174,22 @@ fn runtime_files() {
                 .and_then(|()| std::fs::copy(&from, &to))
                 .map(drop)
                 .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
+                .and_then(|()| {
+                    if pinned(&to) {
+                        Ok(())
+                    } else {
+                        let _ = std::fs::remove_file(&to);
+                        Err(format!("{} is not the pinned file (SHA-256 not {})", from.display(), runtime.sha256))
+                    }
+                })
         });
-        if let Err(e) = placed {
-            failed.push(format!("{}: {e}", runtime.name));
+        match placed {
+            Err(e) if needed => failed.push(format!("{}: {e}", runtime.name)),
+            Err(e) => println!(
+                "cargo:warning={} (CMAC_RUNTIME_DEBUG_LAYER) is not beside cmac.exe: {e}; CMAC_D3D12_DEBUG then gets no layer",
+                runtime.name
+            ),
+            Ok(()) => {}
         }
     }
     if !failed.is_empty() {
@@ -198,6 +200,27 @@ fn runtime_files() {
             failed.join("\n")
         );
     }
+}
+
+/// A file's SHA-256, lowercase hex, by Windows PowerShell's `Get-FileHash` (as [`cached`] checks a
+/// download). For the debug layer from any source (np-narrow review, 2026-12-27).
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let run = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:RUNTIME_HASH_FILE).Hash",
+        ])
+        .env("RUNTIME_HASH_FILE", path)
+        .output()
+        .map_err(|e| format!("powershell.exe did not start ({e})"))?;
+    if !run.status.success() {
+        return Err(format!("Get-FileHash failed: {}", String::from_utf8_lossy(&run.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&run.stdout).trim().to_ascii_lowercase())
 }
 
 /// `runtime` from the cache, downloaded into it first where it is not there
@@ -698,6 +721,7 @@ fn replacements() {
         let shadow_trial = atlas.is_some() && uses_layout && source.contains("#include \"trace_shadow_rays.hlsli\"");
         let shadow_dir = out.join("rev9-shadows");
         let lds_trim = shader_sources::AMD_LDS_TRIM.iter().any(|(n, ..)| *n == name);
+        let lean = shader_sources::AMD_LEAN.contains(&name);
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
@@ -728,6 +752,31 @@ fn replacements() {
         }))
         .chain((lds_trim && uses_layout).then(|| {
             (out.join(shader_sources::AMD_LDS_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LDS_TRIM_DEFINE))
+        }))
+        // 2026-12-25 (the cut plan's X8 / P11-K10). The register-lean AMD builds into `amd-lean/`:
+        // only an AMD card whose `CMAC_AMD_LEAN_REPLACE` names the program reads them.
+        .chain(lean.then(|| {
+            (out.join(shader_sources::AMD_LEAN_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::LEAN_DEFINE))
+        }))
+        .chain((lean && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_LEAN_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LEAN_DEFINE))
+        }))
+        // 2026-12-25. 6d7f once more with its AMD register step (`CMAC_AMD_REGS_6D7F`), into
+        // `amd-regs-6d7f/` and its `heap-2097152/`: only an AMD card with the switch on reads them.
+        .chain((name == shader_sources::AMD_REGS_6D7F).then(|| {
+            (out.join(shader_sources::AMD_REGS_6D7F_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
+        }))
+        .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_REGS_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_REGS_6D7F_DEFINE))
+        }))
+        // 2026-12-26 (speed plan sc-gpu-21). 6d7f once more with its views' reads merged into one
+        // waterfall each (`CMAC_AMD_6D7F_HEAP_MERGE`), into `amd-heap-6d7f/` and its `heap-2097152/`:
+        // only an AMD card with the switch on reads them; every other output stays what it was.
+        .chain((name == shader_sources::AMD_REGS_6D7F).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
+        }))
+        .chain((name == shader_sources::AMD_REGS_6D7F && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_HEAP_6D7F_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::AMD_HEAP_6D7F_DEFINE))
         }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
@@ -873,6 +922,49 @@ fn replacements() {
             jobs.push((path.clone(), to, profile, None, "-O3", None));
         }
     }
+    // 2026-12-26 (speed plan p09-g1-a). The AMD-only replacement of a program that has none in
+    // `shaders/replace` (`shaders/amd-raybin`, 2809's parallel ray-bin scan): compiled for both heaps
+    // into `amd-raybin/` and its `heap-2097152/`, never into the folder itself, which only an AMD
+    // card with `CMAC_AMD_RAYBIN_SCAN` reads (`cmac-gpu` `shader_replace`). Every other output and the
+    // folder's own set stay what they were.
+    // (2026-12-27, the next plan's onewave-4: 9d1d's light one-wave form beside it, read only with
+    // `CMAC_AMD_RAYBIN_9D1D` as well.)
+    let raybin_out = out.join(shader_sources::AMD_RAYBIN_DIR);
+    for program in [shader_sources::AMD_RAYBIN, shader_sources::AMD_RAYBIN_9D1D] {
+        let raybin_src = shaders.join(shader_sources::AMD_RAYBIN_DIR).join(format!("{program}.hlsl"));
+        if !raybin_src.is_file() {
+            failed.push(format!("{}: missing (an AMD ray-bin replacement's source)", raybin_src.display()));
+            continue;
+        }
+        let from = modified(&raybin_src);
+        for (dir, size) in [(raybin_out.clone(), 1_000_000), (raybin_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{program}.dxil"));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((raybin_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
+        }
+    }
+    // 2026-12-26 (speed plan p05-s3). The AMD-only hand program for 39f0e9aeb156a61c, which has no
+    // replacement in `shaders/replace` (`shaders/amd-39f0`, its `.hlsli` parts beside it, which
+    // `shader_inputs` counts as includes): compiled as 2809's, for both heaps, no define, into
+    // `amd-39f0/` and its `heap-2097152/`, never into the folder itself, which only an AMD card with
+    // `CMAC_AMD_39F0_HAND` reads (`cmac-gpu` `shader_replace`). Every other output and the folder's
+    // own set stay what they were.
+    let hand_39f0_out = out.join(shader_sources::AMD_39F0_DIR);
+    let hand_39f0_src = shaders.join(shader_sources::AMD_39F0_DIR).join(format!("{}.hlsl", shader_sources::AMD_39F0));
+    if !hand_39f0_src.is_file() {
+        failed.push(format!("{}: missing (the AMD 39f0 hand program's source)", hand_39f0_src.display()));
+    } else {
+        let from = modified(&hand_39f0_src);
+        for (dir, size) in [(hand_39f0_out.clone(), 1_000_000), (hand_39f0_out.join("heap-2097152"), 2_097_152)] {
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((hand_39f0_src.clone(), to, "cs_6_6", Some(size), "-O3", None));
+            }
+        }
+    }
     // 2026-12-22. The native ray tracing triangles: the six replacements that read a hit's triangle,
     // each compiled once more from its source with the driver's answer in place of our copy
     // (`build_support/ native_triangles.rs`), and the program of the card's self test. In a folder
@@ -943,6 +1035,24 @@ fn replacements() {
         let mut compile_failed = compile_failed.into_inner().unwrap();
         compile_failed.sort_by_key(|(index, _)| *index);
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
+    }
+    // 2026-12-26 (speed plan p05-s3). The hand program makes its float locals `precise` so that dxc
+    // adds no fast-math flags, and dxc then marks each FMad that feeds them with `!dx.precise`, which
+    // AMD's compiler lowers as a multiply and an add (two roundings) where the translation's unmarked
+    // FMads become one fused multiply-add (one rounding). So both outputs have that mark taken off
+    // their FMads, and off nothing else, with the container's sizes and hashes written again
+    // (`build_support/fmad_unmark.rs`). Run on every build, not only after a compile, so that an
+    // output compiled before this step is put right too; an output with no marked FMad is not written.
+    println!("cargo:rerun-if-changed=build_support/fmad_unmark.rs");
+    if hand_39f0_src.is_file() {
+        for dir in [hand_39f0_out.clone(), hand_39f0_out.join("heap-2097152")] {
+            let to = dir.join(format!("{}.dxil", shader_sources::AMD_39F0));
+            if to.is_file()
+                && let Err(e) = fmad_unmark::unmark_file(&to)
+            {
+                failed.push(e);
+            }
+        }
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

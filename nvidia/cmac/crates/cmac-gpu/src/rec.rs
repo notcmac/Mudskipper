@@ -150,6 +150,20 @@ pub(crate) struct Rec {
     commands_no_draw: AtomicBool,
     /// Barriers to record ahead of the next command (the module's notes).
     holder: Holder,
+    /// With `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`): the render phases work was recorded in
+    /// since the list was opened, bit `p` of word `p / 64` (`rtq::UNNAMED` for none named).
+    phases: [AtomicU64; 2],
+    /// Cut plan X9c, `CMAC_AMD_WINDOW_MASK_ONCE` (`crate::barriercut`): the commands recorded
+    /// since the list was made (every deref, [`Rec::mark`], [`Rec::dispatching`],
+    /// [`Rec::note_compute`]; barriers, state through [`Rec::quiet`] and timestamps not), counted
+    /// with the switch on alone; and that count after the last distant window draw's call
+    /// (`barriercut::NO_MARK` for none since the list was opened).
+    commands: AtomicU64,
+    window_mark: AtomicU64,
+    /// X9c: the dispatches recorded since the list was made ([`Rec::dispatching`],
+    /// [`Rec::note_compute`]), with the switch on alone: a window draw's call in which one was
+    /// recorded after its wait marks nothing ([`Rec::window_drawn`]).
+    dispatches: AtomicU64,
 }
 
 impl Rec {
@@ -173,7 +187,85 @@ impl Rec {
             draw: AtomicBool::new(false),
             commands_no_draw: AtomicBool::new(false),
             holder: Holder::default(),
+            phases: [const { AtomicU64::new(0) }; 2],
+            commands: AtomicU64::new(0),
+            window_mark: AtomicU64::new(crate::barriercut::NO_MARK),
+            dispatches: AtomicU64::new(0),
         }
+    }
+
+    /// A command is recorded (X9c's count, with its switch on alone). One thread records a list
+    /// at a time: a load and a store, no locked add.
+    #[inline(always)]
+    fn command_counted(&self) {
+        // (Also for cut plan X13's query segments, `crate::queryreport`, with its switches on.)
+        if crate::barriercut::window_on() || crate::queryreport::commands_counted() {
+            self.commands.store(self.commands.load(Relaxed).wrapping_add(1) % crate::barriercut::NO_MARK, Relaxed);
+        }
+    }
+
+    /// Work was recorded through a pointer taken from [`Rec::quiet`] (the self-tuning's checks):
+    /// counted as a command for X9c, which must see every dispatch.
+    pub(crate) fn note_compute(&self) {
+        self.command_counted();
+        self.dispatch_counted();
+    }
+
+    /// A dispatch is recorded (X9c, with its switch on alone).
+    #[inline(always)]
+    fn dispatch_counted(&self) {
+        if crate::barriercut::window_on() {
+            self.dispatches.store(self.dispatches.load(Relaxed).wrapping_add(1), Relaxed);
+        }
+    }
+
+    /// The commands recorded since the list was made (counted with X9c's switch or cut plan X13's
+    /// on alone, `crate::queryreport`; 0 otherwise).
+    pub(crate) fn commands(&self) -> u64 {
+        self.commands.load(Relaxed)
+    }
+
+    /// X9c: the dispatches recorded so far, taken at a window draw's wait.
+    pub(crate) fn dispatches(&self) -> u64 {
+        self.dispatches.load(Relaxed)
+    }
+
+    /// X9c: a distant window draw's call is done, its wait (or the one it left out, which stood
+    /// with nothing since) recorded when `dispatches` dispatches were. With none recorded since,
+    /// every compute write so far is ordered by that wait for what follows: the mark is the count
+    /// of commands now. With one since (a check's compare), the list keeps no mark.
+    pub(crate) fn window_drawn(&self, dispatches: u64) {
+        let mark = if self.dispatches.load(Relaxed) == dispatches {
+            self.commands.load(Relaxed)
+        } else {
+            crate::barriercut::NO_MARK
+        };
+        self.window_mark.store(mark, Relaxed);
+    }
+
+    /// X9c: whether nothing was recorded since the last distant window draw's call of this list
+    /// (`crate::barriercut::window_redundant`), and whether there was one.
+    pub(crate) fn window_since(&self) -> (bool, bool) {
+        let mark = self.window_mark.load(Relaxed);
+        (crate::barriercut::window_redundant(self.commands.load(Relaxed), mark), mark != crate::barriercut::NO_MARK)
+    }
+
+    /// Notes the phase the title records in now (`crate::rtq`; one byte load with the switch off).
+    #[inline(always)]
+    fn phase(&self) {
+        if crate::rtq::on() {
+            let bit = crate::rtq::phase_bit();
+            let word = &self.phases[(bit / 64) as usize];
+            let mask = 1u64 << (bit % 64);
+            if word.load(Relaxed) & mask == 0 {
+                word.fetch_or(mask, Relaxed);
+            }
+        }
+    }
+
+    /// The render phases work was recorded in since the list was opened ([`Rec::phase`]).
+    pub(crate) fn phases(&self) -> [u64; 2] {
+        [self.phases[0].load(Relaxed), self.phases[1].load(Relaxed)]
     }
 
     /// The list for state no work goes with ([`Rec`]'s module): not counted
@@ -196,6 +288,7 @@ impl Rec {
     /// The list as `ID3D12GraphicsCommandList7`, for barriers: work. What is
     /// held back is recorded first, what the graphics shaders are owed too.
     pub(crate) fn list7(&self) -> &ID3D12GraphicsCommandList7 {
+        self.phase();
         self.work.store(true, Relaxed);
         self.barrier.store(true, Relaxed);
         self.holder.before_all(&self.list7);
@@ -206,6 +299,7 @@ impl Rec {
     /// nothing recorded: for `crate::barriers` alone. Work, as the barriers
     /// will be.
     pub(crate) fn holding(&self) -> (&Holder, &ID3D12GraphicsCommandList7) {
+        self.phase();
         self.work.store(true, Relaxed);
         self.barrier.store(true, Relaxed);
         (&self.holder, &self.list7)
@@ -214,6 +308,8 @@ impl Rec {
     /// A dispatch is about to be recorded, until what this gives is dropped
     /// ([`Holder::dispatching`]).
     pub(crate) fn dispatching(&self) -> crate::barriers::held::Dispatching<'_> {
+        self.command_counted();
+        self.dispatch_counted();
         self.holder.dispatching(&self.list7)
     }
 
@@ -226,6 +322,8 @@ impl Rec {
     /// Says that work stands in the list, whatever was recorded through it
     /// ([`crate::host::HostList::mark_work`]; Beer RR, 2026-12-22).
     pub(crate) fn mark(&self) {
+        self.phase();
+        self.command_counted();
         self.work.store(true, Relaxed);
         self.command.store(true, Relaxed);
     }
@@ -246,6 +344,9 @@ impl Rec {
         self.draw.store(false, Relaxed);
         self.commands_no_draw.store(false, Relaxed);
         self.holder.opened();
+        self.phases[0].store(0, Relaxed);
+        self.phases[1].store(0, Relaxed);
+        self.window_mark.store(crate::barriercut::NO_MARK, Relaxed);
     }
 
     /// The list is about to close, everything recorded but what is held back,
@@ -307,6 +408,8 @@ impl std::ops::Deref for Rec {
     /// Any use of the list but [`Rec::quiet`]'s, [`Rec::stamps`]' and
     /// [`Rec::raw`]'s is a command, and finds what was held back recorded.
     fn deref(&self) -> &ID3D12GraphicsCommandList {
+        self.phase();
+        self.command_counted();
         self.work.store(true, Relaxed);
         self.command.store(true, Relaxed);
         self.holder.before_command(&self.list7);
@@ -382,6 +485,8 @@ pub(crate) fn goes(rec: &Rec, thin: &mut Thin, at: usize) -> bool {
     let barriers_only = rec.barriers_only();
     if barriers_only {
         COUNTS[BARRIERS_ONLY].fetch_add(1, Relaxed);
+        // (p11-s4's window, `CMAC_AMD_FOLD_BARRIER_LISTS` on AMD only: else one load.)
+        crate::amd_speed::submission::fold_lists::barrier_only_sent();
     }
     if rec.draw.load(Relaxed) {
         COUNTS[DRAWN].fetch_add(1, Relaxed);

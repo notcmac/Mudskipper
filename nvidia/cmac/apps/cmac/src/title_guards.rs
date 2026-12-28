@@ -333,6 +333,7 @@ mod watchdog_lock {
 mod instance_list {
     use super::{AtomicU64, AtomicUsize, Ordering};
     use cmac_game::hooks::InstanceList;
+    use std::sync::atomic::AtomicU8;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicU32;
     use std::time::Instant;
@@ -341,6 +342,17 @@ mod instance_list {
     const CAPACITY: usize = 47_500;
     const BATCH_STRIDE: usize = 16;
     const BATCHES: usize = 5_500;
+    /// sc-everything-07 (`CMAC_AMD_INSTANCE_PERMIT_SKIP`, AMD only): the records an append's
+    /// cursor must still have before the list's end for it to go on without a claim (the
+    /// permit of the guard before 2.2.5). 4 096, as before the merge (sixteen times the old
+    /// 256 permits): past them every append takes its claim, so the list can only run over if
+    /// more than this many appends that skipped are in flight at once (each writes one record,
+    /// the guard's own assumption). The guard of 2.2.5 reserves no records, so the skip's
+    /// boundary is now 4 096 records before the end, not 4 096 before 256 reserved ones.
+    const SKIP_HEADROOM: usize = 4_096;
+    /// The 256 records 2.2.4's permit reserve kept back before `end_at` (2026-12-28 merge): the skip still stops
+    /// `SKIP_HEADROOM` records before them, so its boundary on AMD is the one it was measured with.
+    const OLD_RESERVE: usize = 256;
 
     #[derive(Clone, Copy)]
     struct Layout {
@@ -350,6 +362,8 @@ mod instance_list {
         end_at: usize,
         scan_next_at: usize,
         batches_used: usize,
+        /// Below this cursor an append may skip its claim (`SKIP_HEADROOM` + `OLD_RESERVE` records before `end_at`).
+        quiet_end: usize,
     }
 
     impl Layout {
@@ -373,7 +387,14 @@ mod instance_list {
             {
                 return None;
             }
-            Some(Self { add, add_batch, first, end_at, scan_next_at: list.scan_next_at, batches_used })
+            let quiet_end = end_at.saturating_sub((SKIP_HEADROOM + OLD_RESERVE) * STRIDE).max(first);
+            Some(Self { add, add_batch, first, end_at, scan_next_at: list.scan_next_at, batches_used, quiet_end })
+        }
+
+        /// Whether an append at `end` may skip its claim: the cursor is one of the list's and
+        /// `SKIP_HEADROOM` records or more before the end.
+        fn far_from_end(self, end: usize) -> bool {
+            end < self.quiet_end && self.records(end).is_some()
         }
 
         /// How many records the list has when its next one goes to `cursor`;
@@ -438,6 +459,34 @@ mod instance_list {
         Ok(original(instance))
     }
 
+    /// [`forward`], or with `skip` (`CMAC_AMD_INSTANCE_PERMIT_SKIP`, AMD only) and a cursor far
+    /// from the end the original without a claim. The bool: the claim was skipped.
+    fn append(
+        layout: Layout, active: &AtomicUsize, skip: bool, cursor: impl Fn() -> usize,
+        original: impl FnOnce(usize) -> usize, instance: usize,
+    ) -> (Result<usize, Refusal>, bool) {
+        if skip && layout.far_from_end(cursor()) {
+            return (Ok(original(instance)), true);
+        }
+        (forward(layout, active, cursor, original, instance), false)
+    }
+
+    /// sc-everything-07's mode, set once at install before title code runs: bit 0 skip the
+    /// permit far from the end, bit 1 count. 0 (the old way) unless asked for on an AMD card.
+    static MODE: AtomicU8 = AtomicU8::new(0);
+    const MODE_SKIP: u8 = 1;
+    const MODE_COUNT: u8 = 2;
+    static APPENDS: AtomicU64 = AtomicU64::new(0);
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+    /// The counts for `cmac_gpu::amd_speed::loader_title`: appends and permits skipped (taken
+    /// with `take`), and the refusals since install.
+    fn counts(take: bool) -> [u64; 3] {
+        let read = |n: &AtomicU64| if take { n.swap(0, Ordering::Relaxed) } else { n.load(Ordering::Relaxed) };
+        let refused = [&CAPACITY_DROPS, &CURSOR_DROPS, &BATCH_DROPS].map(|n| n.load(Ordering::Relaxed));
+        [read(&APPENDS), read(&SKIPPED), refused.iter().sum()]
+    }
+
     static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
     static ORIGINAL_BATCH: AtomicUsize = AtomicUsize::new(0);
     static LAYOUT: OnceLock<Layout> = OnceLock::new();
@@ -465,6 +514,18 @@ mod instance_list {
         static START: OnceLock<Instant> = OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         if log_due(&NEXT, START.get_or_init(Instant::now).elapsed().as_millis() as u64) {
+            if MODE.load(Ordering::Relaxed) & MODE_COUNT != 0 {
+                // sc-everything-07's counters (AMD only): the appends on the same line.
+                let [appends, skipped, _] = counts(false);
+                tracing::warn!(
+                    ?reason, capacity = CAPACITY_DROPS.load(Ordering::Relaxed),
+                    invalid_cursor = CURSOR_DROPS.load(Ordering::Relaxed),
+                    batches = BATCH_DROPS.load(Ordering::Relaxed),
+                    appends, permits_skipped = skipped,
+                    "instance list: records left out, not drawn in their frames"
+                );
+                return;
+            }
             tracing::warn!(
                 ?reason, capacity = CAPACITY_DROPS.load(Ordering::Relaxed),
                 invalid_cursor = CURSOR_DROPS.load(Ordering::Relaxed),
@@ -489,10 +550,26 @@ mod instance_list {
         let Some(&layout) = LAYOUT.get() else { return 0 };
         // SAFETY: the loader published the displaced entry with this ABI.
         let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(trampoline) };
-        forward(layout, &ACTIVE, || cursor(layout), |arg| original(arg), instance).unwrap_or_else(|reason| {
+        let refuse = |reason| {
             refused(reason, 1);
             0
-        })
+        };
+        // sc-everything-07 (AMD only): 0, the guard as it is, unless asked for on an AMD card.
+        // With CMAC_AMD_INSTANCE_PERMIT_SKIP the cursor is also read without a claim, only to
+        // see that it is far from the end.
+        let mode = MODE.load(Ordering::Relaxed);
+        if mode == 0 {
+            return forward(layout, &ACTIVE, || cursor(layout), |arg| original(arg), instance).unwrap_or_else(refuse);
+        }
+        let (result, skipped) =
+            append(layout, &ACTIVE, mode & MODE_SKIP != 0, || cursor(layout), |arg| original(arg), instance);
+        if mode & MODE_COUNT != 0 {
+            APPENDS.fetch_add(1, Ordering::Relaxed);
+            if skipped {
+                SKIPPED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result.unwrap_or_else(refuse)
     }
 
     /// In place of the function that adds what one visibility job found: a
@@ -536,6 +613,15 @@ mod instance_list {
             tracing::warn!("instance list: no guard for this build");
             return;
         };
+        // sc-everything-07 (CMAC_AMD_INSTANCE_PERMIT_SKIP, CMAC_AMD_W0_COUNTERS; AMD only, off by
+        // default): set before the detours' release stores, so title code sees it from its first
+        // append. (false, false), the old way, unless asked for. The guard of 2.2.5 reserves no
+        // records: 0 goes where the 256 permits went.
+        let plan = cmac_gpu::amd_speed::loader_title::instance_plan();
+        if plan != (false, false) {
+            MODE.store((u8::from(plan.0) * MODE_SKIP) | (u8::from(plan.1) * MODE_COUNT), Ordering::Relaxed);
+            cmac_gpu::amd_speed::loader_title::instance_ready(plan, OLD_RESERVE, SKIP_HEADROOM, counts);
+        }
         // SAFETY: the full hash names this image, mapped before title threads start.
         match unsafe { place(base, size, list) } {
             Ok(()) => tracing::info!("instance list: enabled guard for {CAPACITY} records in {BATCHES} batches"),
@@ -825,6 +911,75 @@ mod instance_list {
             while batch(320) != 0 {}
             assert_eq!(next(), end);
             assert_eq!((ACTIVE.load(Ordering::SeqCst), ACTIVE_BATCHES.load(Ordering::SeqCst)), (0, 0));
+        }
+
+        /// sc-everything-07 off (any card but AMD, or unasked): `append` is `forward`, claim and
+        /// all, for every cursor; the mode is 0 so `add` calls `forward` itself.
+        #[test]
+        fn permit_skip_off_is_the_old_guard() {
+            assert_eq!(MODE.load(Ordering::Relaxed), 0);
+            assert_eq!(cmac_gpu::amd_speed::loader_title::instance_plan(), (false, false));
+            let layout = Layout::checked(BASE, SIZE, list()).unwrap();
+            let Layout { first, end_at, quiet_end, .. } = layout;
+            let active = AtomicUsize::new(0);
+            for end in [first, first + 32, quiet_end - 32, quiet_end, end_at - 32, end_at, first + 1, 0] {
+                let old = forward(layout, &active, || end, |arg| {
+                    assert_eq!(active.load(Ordering::Relaxed), 1, "a claim is held");
+                    arg + 1
+                }, 41);
+                let (new, skipped) = append(layout, &active, false, || end, |arg| {
+                    assert_eq!(active.load(Ordering::Relaxed), 1, "a claim is held");
+                    arg + 1
+                }, 41);
+                assert_eq!((new, skipped), (old, false));
+                assert_eq!(active.load(Ordering::Relaxed), 0);
+            }
+        }
+
+        /// sc-everything-07 on: far from the end the claim is skipped and the same record is
+        /// written; within the headroom, at the end or on a bad cursor it is the old guard.
+        #[test]
+        fn permit_skip_only_far_from_the_end_and_keeps_the_cursor_check() {
+            let layout = Layout::checked(BASE, SIZE, list()).unwrap();
+            let Layout { first, end_at, quiet_end, .. } = layout;
+            assert_eq!(quiet_end, end_at - (SKIP_HEADROOM + OLD_RESERVE) * STRIDE);
+            assert_eq!((quiet_end - first) / STRIDE, CAPACITY - 4_096 - OLD_RESERVE);
+            let active = AtomicUsize::new(0);
+            for end in [first, first + 32, quiet_end - 32] {
+                let (result, skipped) = append(layout, &active, true, || end, |arg| {
+                    assert_eq!(active.load(Ordering::Relaxed), 0, "no claim taken");
+                    arg + 1
+                }, 41);
+                assert_eq!((result, skipped), (Ok(42), true));
+            }
+            for end in [quiet_end, quiet_end + 32, end_at - 32] {
+                let (result, skipped) = append(layout, &active, true, || end, |arg| {
+                    assert_eq!(active.load(Ordering::Relaxed), 1, "a claim is held");
+                    arg + 1
+                }, 41);
+                assert_eq!((result, skipped), (Ok(42), false));
+            }
+            for (end, refusal) in [(end_at, Refusal::Capacity), (first + 1, Refusal::Cursor),
+                (first - 32, Refusal::Cursor), (0, Refusal::Cursor)] {
+                let (result, skipped) = append(layout, &active, true, || end, |_| panic!("not written"), 41);
+                assert_eq!((result, skipped), (Err(refusal), false));
+            }
+            // Every claim near the end still counts: full, the append is refused as before.
+            let held = Claim::take(&active, CAPACITY, CAPACITY, || Some(0)).unwrap();
+            assert_eq!(append(layout, &active, true, || end_at - 32, |_| panic!(), 0), (Err(Refusal::Capacity), false));
+            assert_eq!(append(layout, &active, true, || first, |arg| arg, 7), (Ok(7), true));
+            drop(held);
+            assert_eq!(active.load(Ordering::Relaxed), 0);
+        }
+
+        #[test]
+        fn counts_take_resets_the_appends_not_the_refusals() {
+            APPENDS.store(5, Ordering::Relaxed);
+            SKIPPED.store(3, Ordering::Relaxed);
+            // (The refusals are other tests' too, so only the appends are compared.)
+            assert_eq!(counts(false)[..2], [5, 3]);
+            assert_eq!(counts(true)[..2], [5, 3]);
+            assert_eq!(counts(false)[..2], [0, 0]);
         }
 
         #[test]

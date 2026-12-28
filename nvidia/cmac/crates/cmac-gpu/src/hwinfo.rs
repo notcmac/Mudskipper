@@ -329,14 +329,72 @@ pub fn amd_card() -> bool {
     if let Some(host) = crate::host::host_if_initialized() {
         return host.is_amd();
     }
-    first_card_amd()
+    offline_card().unwrap_or_else(first_card_amd)
 }
+
+/// 2026-12-25 (the cut plan's X4a). `cmac translate --host amd-*` (no host device is made): [`amd_card`] is true
+/// as on an AMD card whatever card this PC has, so the AMD-only replacement folders are chosen as in play. Never
+/// set in a run: a made host device answers first.
+///
+/// 2026-12-27 (the next plan's scale-3): `cmac translate --host nvidia` sets the other form, so [`amd_card`] is
+/// false as on an NVIDIA card even on a PC with an AMD card, and every `CMAC_AMD_*` switch stays off. 0: no
+/// offline form, [`OFFLINE_FORM_AMD`] or [`OFFLINE_FORM_NVIDIA`].
+static OFFLINE_CARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const OFFLINE_FORM_AMD: u8 = 1;
+const OFFLINE_FORM_NVIDIA: u8 = 2;
+
+/// Sets [`OFFLINE_CARD`] to AMD's (`crate::offline::translate_as_amd`).
+pub(crate) fn set_offline_amd() {
+    OFFLINE_CARD.store(OFFLINE_FORM_AMD, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Sets [`OFFLINE_CARD`] to NVIDIA's (`crate::offline::translate_as`, the next plan's scale-3).
+pub(crate) fn set_offline_nvidia() {
+    OFFLINE_CARD.store(OFFLINE_FORM_NVIDIA, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The offline form's card maker (`Some(true)` AMD's, `Some(false)` NVIDIA's), `None` with no offline form.
+fn offline_card() -> Option<bool> {
+    offline_card_of(OFFLINE_CARD.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`offline_card`]'s reading of [`OFFLINE_CARD`]'s value. Pure.
+const fn offline_card_of(form: u8) -> Option<bool> {
+    match form {
+        OFFLINE_FORM_AMD => Some(true),
+        OFFLINE_FORM_NVIDIA => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_offline_nvidia_form_is_not_an_amd_card() {
+    assert_eq!(offline_card_of(0), None);
+    assert_eq!(offline_card_of(OFFLINE_FORM_AMD), Some(true));
+    assert_eq!(offline_card_of(OFFLINE_FORM_NVIDIA), Some(false));
+}
+
+/// 2026-12-26 (the AMD speed plan's frame heap start-up guard): [`amd_card`] only when it is known without
+/// asking a card: the host device's once made, the offline choice, or the first card once [`first_card_amd`]
+/// has read it; `None` before any of them. Never enumerates adapters (a crash report asks it).
+pub fn amd_card_if_known() -> Option<bool> {
+    if let Some(host) = crate::host::host_if_initialized() {
+        return Some(host.is_amd());
+    }
+    if let Some(amd) = offline_card() {
+        return Some(amd);
+    }
+    FIRST_CARD_AMD.get().copied()
+}
+
+/// [`first_card_amd`]'s answer, once read.
+static FIRST_CARD_AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// [`amd_card`] before the host device is made: the first card [`card`] finds, read once (2026-12-11).
 #[cfg(windows)]
 fn first_card_amd() -> bool {
-    static AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AMD.get_or_init(|| card().is_some_and(|(name, vendor, ..)| vendor == Vendor::Amd && !name.to_ascii_uppercase().contains("NVIDIA")))
+    *FIRST_CARD_AMD.get_or_init(|| card().is_some_and(|(name, vendor, ..)| vendor == Vendor::Amd && !name.to_ascii_uppercase().contains("NVIDIA")))
 }
 
 #[cfg(not(windows))]
@@ -388,6 +446,29 @@ pub(crate) fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bo
         Some(v) => !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")),
         None => !amd(),
     }
+}
+
+/// 2026-12-25 (the cut plan's stall fix): a switch that is on by default on an AMD card only, the reverse of
+/// [`switch_on_unless_amd`]. `1`, `on`, `true` or `yes` turn it on, any other value turns it off, unset (or
+/// blank) leaves the card's default: on for AMD, off for every other card (so NVIDIA runs as before).
+pub(crate) fn switch_on_for_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"),
+        None => amd(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_switch_on_for_amd_follows_its_value_then_the_card() {
+    // 2026-12-25: unset is on for AMD, off for NVIDIA; a value wins on either.
+    assert!(switch_on_for_amd(None, || true));
+    assert!(!switch_on_for_amd(None, || false));
+    assert!(!switch_on_for_amd(Some("  "), || false));
+    assert!(switch_on_for_amd(Some("1"), || panic!("not asked")));
+    assert!(switch_on_for_amd(Some(" ON "), || false));
+    assert!(!switch_on_for_amd(Some("0"), || panic!("not asked")));
+    assert!(!switch_on_for_amd(Some("off"), || true));
 }
 
 #[cfg(test)]

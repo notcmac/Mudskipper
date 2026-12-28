@@ -191,6 +191,46 @@ fn lds_index_split() {
     );
 }
 
+/// 2026-12-25 (the cut plan's PO-K7, rule set 2): a counted loop's counter is bounded (e622's
+/// histogram loop: `i` from 0 by 64, out at 256, the group-memory index `((i << 2) + c) >> 2`),
+/// and `x << s` is its own base; a loop whose bound does not hold leaves the sites alone.
+#[test]
+fn lds_index_split_counted_loop() {
+    let a = || Expr::Counter.shl(k(2));
+    let body = a()
+        .add(k(16))
+        .lshr(k(2))
+        .xor(a().add(k(20)).lshr(k(2)).mul(x()))
+        .add(a().add(k(1024)).lshr(k(2)))
+        .add(Expr::Counter.add(k(64)).lshr(k(6)).mul(y()));
+    let r = exact(Rule::LdsIndexSplit, &[Expr::counted(0, 64, 256, body.clone()), Expr::counted(8, 8, 64, body)]);
+    assert_eq!(r.sites(), 8, "{}", r.listing);
+    // e622's histogram loop as it is (no latch block, 16 a pass, out at 256) and its index pairs
+    // `((i << 2) + c) + 4`: add-chain first makes each pair's second index `(i << 2) + (c + 4)`.
+    let pairs = |c: u32| {
+        let p = a().add(k(c));
+        p.clone().lshr(k(2)).add(p.add(k(4)).lshr(k(2)).mul(x()))
+    };
+    let e622 = Expr::counted_tight(0, 16, 256, pairs(7168).xor(pairs(6152)).add(pairs(5120)));
+    let ins = inputs(3);
+    let chain = RewriteChain::new(&[Rule::AddChain, Rule::LdsIndexSplit]).unwrap();
+    let r = run_chain(chain, std::slice::from_ref(&e622), &ins);
+    assert_eq!(r.outcome.sites_of(Rule::LdsIndexSplit), 6, "{}", r.listing);
+    check(&r, &ins, "add-chain, lds-index-split");
+    let r = exact(Rule::LdsIndexSplit, &[e622]);
+    assert_eq!(r.sites(), 3, "without add-chain only the pairs' first indices: {}", r.listing);
+    let b = || Expr::Counter.shl(k(4));
+    untouched(
+        Rule::LdsIndexSplit,
+        &[
+            // The counter's bound shifted left by 4 passes 2^32: `known_u32_max`'s bound only.
+            Expr::counted(0, 0x1000_0000, 0x4000_0000, b().add(k(16)).lshr(k(4)).xor(x())),
+            // `c`'s low bits are not zero.
+            Expr::counted(0, 64, 256, a().add(k(18)).lshr(k(2)).xor(x())),
+        ],
+    );
+}
+
 #[test]
 fn sel_same_cond() {
     let c = x().cmp(Pred::Ult, y());

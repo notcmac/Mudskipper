@@ -596,6 +596,47 @@ mod tests {
 
     include!("../../vise_pins.rs");
 
+    include!("../../cmac_pack_list.rs");
+
+    /// np-narrow (2026-12-27): the build's cmac list is today's three unless a test build asks for
+    /// the debug layer and has it; asked without the file, or there but not asked, still three.
+    #[test]
+    fn the_cmac_pack_carries_the_debug_layer_only_when_asked_and_there() {
+        let three = vec!["cmac.exe", "SDL3.dll", "D3D12/D3D12Core.dll"];
+        assert_eq!(cmac_release_files(false, false), three);
+        assert_eq!(cmac_release_files(false, true), three);
+        assert_eq!(cmac_release_files(true, false), three);
+        let mut four = three.clone();
+        four.push("D3D12/d3d12SDKLayers.dll");
+        assert_eq!(cmac_release_files(true, true), four);
+        for on in ["1", "on", " YES ", "true"] {
+            assert!(cmac_pack_debug_layer_asked(Some(on)), "{on}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off")] {
+            assert!(!cmac_pack_debug_layer_asked(off), "{off:?}");
+        }
+    }
+
+    /// np-narrow review (2026-12-27): the layer is packed only with the pinned hash, whatever the
+    /// case or spacing it was read with; another hash, or none read, leaves it out. The pin is
+    /// cmac's own (its build places the layer by it).
+    #[test]
+    fn the_debug_layer_is_packed_only_with_its_pinned_hash() {
+        assert!(cmac_debug_layer_hash_ok(Some(CMAC_DEBUG_LAYER_SHA256)));
+        assert!(cmac_debug_layer_hash_ok(Some(&format!(" {} \r\n", CMAC_DEBUG_LAYER_SHA256.to_ascii_uppercase()))));
+        assert!(!cmac_debug_layer_hash_ok(None));
+        assert!(!cmac_debug_layer_hash_ok(Some("")));
+        assert!(!cmac_debug_layer_hash_ok(Some("70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0")));
+        let cmac_pins =
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nvidia/cmac/apps/cmac/build_support/runtimes.rs"));
+        let pinned = cmac_pins
+            .split("pub(crate) const DEBUG_LAYER")
+            .nth(1)
+            .and_then(|rest| rest.split("sha256: \"").nth(1))
+            .and_then(|rest| rest.split('"').next());
+        assert_eq!(pinned, Some(CMAC_DEBUG_LAYER_SHA256));
+    }
+
     /// VISE's kit (2026-12-18): where carried, the runtime, both stock
     /// plugins, its settings and its licence.
     #[test]

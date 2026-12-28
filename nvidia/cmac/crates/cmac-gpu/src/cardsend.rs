@@ -1,8 +1,11 @@
 //! What goes up to copies in the card's memory goes up as it was when its
 //! submission was prepared, from memory of the submission's own, in the
-//! card's memory the CPU writes when there is some (`CMAC_SEND_BAR=1`, and
-//! unset: the default since 2026-12-06; `=own`: the same memory in the
-//! PC's upload heap; `=0`: as before).
+//! card's memory the CPU writes when there is some (`CMAC_SEND_BAR=1`;
+//! `=own`: the same memory in the PC's upload heap; `=0`, and unset: off,
+//! as before: off by default since 2026-12-06, not yet tried on an NVIDIA
+//! card). On an AMD card `CMAC_AMD_SEND_BAR` (off by default) takes unset
+//! as `1` (sc-new-02, `crate::amd_speed::texture_upload::SEND_BAR`); an
+//! explicit `CMAC_SEND_BAR` value wins.
 //! Ported from Mudskipper (`mudskipper-gpu` `host/send.rs`, `MUD_SEND_OWN`
 //! and `MUD_SEND_BAR`, GPL-3.0-or-later), engine exchange §4.9. Each range
 //! is a copy, as here before; with `CMAC_SEND_PAIRS=1` (and a snapshot:
@@ -34,22 +37,38 @@ use crate::shadow::Shadow;
 fn wanted() -> Option<bool> {
     static ON: OnceLock<Option<bool>> = OnceLock::new();
     *ON.get_or_init(|| {
-        let v = std::env::var("CMAC_SEND_BAR").unwrap_or_default();
-        let on = match v.trim().to_ascii_lowercase().as_str() {
-            // (Off by default since 2026-12-06: not yet tried on an
-            // NVIDIA card; `1` turns it on.)
-            "1" | "bar" => Some(true),
-            "own" | "ram" => Some(false),
-            _ => None,
-        };
+        let v = std::env::var("CMAC_SEND_BAR").ok();
+        let amd = crate::amd_speed::texture_upload::SEND_BAR.on();
+        let on = mode(v.as_deref(), amd);
         if let Some(bar) = on {
             tracing::info!(
                 in_card_memory = bar,
+                amd_default = amd && v.as_deref().is_none_or(|v| v.trim().is_empty()),
                 "copies in the card's memory: each submission's changed bytes sent from a snapshot of its own (CMAC_SEND_BAR)"
             );
         }
         on
     })
+}
+
+/// [`wanted`]'s answer for `CMAC_SEND_BAR`'s value (`None`: unset) and
+/// whether `CMAC_AMD_SEND_BAR` is on (an AMD card only): unset (or empty)
+/// is off, or the card's memory with the AMD switch; a set value wins.
+pub(crate) fn mode(value: Option<&str>, amd_default: bool) -> Option<bool> {
+    let v = value.unwrap_or_default().trim().to_ascii_lowercase();
+    match v.as_str() {
+        // (Off by default since 2026-12-06: not yet tried on an NVIDIA
+        // card; `1` turns it on.)
+        "1" | "bar" => Some(true),
+        "own" | "ram" => Some(false),
+        "" if amd_default => Some(true),
+        _ => None,
+    }
+}
+
+/// The spare snapshot memory now, bytes.
+fn spare_bytes() -> u64 {
+    SPARE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|m| m.size).sum()
 }
 
 /// A submission's snapshot memory, mapped.
@@ -72,6 +91,7 @@ const KEPT: u64 = 256 << 20;
 /// `crate::commit`).
 pub(crate) fn let_go_spare() {
     let spare = std::mem::take(&mut *SPARE.lock().unwrap_or_else(|e| e.into_inner()));
+    crate::amd_speed::texture_upload::send_pool(false, spare.iter().map(|m| m.size).sum());
     crate::releases::release_each(spare, |m| m.size);
 }
 
@@ -95,6 +115,7 @@ fn memory(host: &crate::host::Host, bar: bool, size: u64) -> Option<Memory> {
     };
     crate::host::name(&buffer, || "cmac: bytes a submission sends up".into());
     STATS[1].fetch_add(size, Ordering::Relaxed);
+    crate::amd_speed::texture_upload::send_pool(true, size);
     Some(Memory { buffer, data: data as usize, size })
 }
 
@@ -239,6 +260,11 @@ static PAIRS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Once a second, with pairs on: words sent as pairs and their dispatches
 /// per frame.
 pub(crate) fn line(frames: f64) {
+    // sc-new-02: "send-up: snapshot on/off, MB per frame X in N ranges,
+    // snapshot pool MB" (CMAC_AMD_SEND_BAR or the AMD counters only).
+    crate::amd_speed::texture_upload::send_up_line(frames, || {
+        (wanted().is_some(), STATS[0].swap(0, Ordering::Relaxed), spare_bytes())
+    });
     if !pairs_on() {
         return;
     }
@@ -334,6 +360,7 @@ impl Drop for Sent {
             gone.push(spare.remove(0));
         }
         drop(spare);
+        crate::amd_speed::texture_upload::send_pool(false, gone.iter().map(|m| m.size).sum());
         // (Released under the lock, on the thread that lands, until 2026-12-22.)
         crate::releases::release_each(gone, |m| m.size);
     }
@@ -346,6 +373,9 @@ type Dirty = [(std::sync::Arc<Shadow>, Vec<(usize, usize)>)];
 /// Copies what `dirty` sends up out of the CPU sides into memory of the
 /// submission's own, if the switch is on (and the memory could be had).
 pub(crate) fn take(host: &crate::host::Host, dirty: &Dirty) -> Option<Sent> {
+    // sc-new-02: the volume sent up (CMAC_AMD_SEND_BAR or the AMD counters
+    // only; else nothing is counted).
+    crate::amd_speed::texture_upload::send_up_noted(dirty.iter().map(|(_, r)| r.as_slice()));
     let bar = wanted()?;
     let pairs = pairs_on() && pass(host).is_some();
     let (mut at, mut paired, mut total) = layout(dirty.iter().map(|(_, r)| r.as_slice()), pairs);
@@ -383,6 +413,30 @@ pub(crate) fn take(host: &crate::host::Host, dirty: &Dirty) -> Option<Sent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-new-02: without the AMD switch (every NVIDIA card) the answer for
+    /// each `CMAC_SEND_BAR` value is the old one; with it only unset (or
+    /// empty) changes, to the card's memory.
+    #[test]
+    fn send_bar_mode_off_path_is_unchanged() {
+        for v in [None, Some(""), Some(" "), Some("0"), Some("off"), Some("x")] {
+            assert_eq!(mode(v, false), None, "{v:?}");
+        }
+        for v in [Some("1"), Some("bar"), Some(" BAR ")] {
+            assert_eq!(mode(v, false), Some(true));
+            assert_eq!(mode(v, true), Some(true));
+        }
+        for v in [Some("own"), Some("ram")] {
+            assert_eq!(mode(v, false), Some(false));
+            assert_eq!(mode(v, true), Some(false), "a set value wins");
+        }
+        assert_eq!(mode(None, true), Some(true));
+        assert_eq!(mode(Some(""), true), Some(true));
+        assert_eq!(mode(Some("0"), true), None, "an explicit 0 wins");
+        assert_eq!(mode(Some("x"), true), None);
+        // The switch is never on for another card.
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::texture_upload::SEND_BAR.on()));
+    }
 
     #[test]
     fn without_pairs_every_range_is_a_copy_on_16() {

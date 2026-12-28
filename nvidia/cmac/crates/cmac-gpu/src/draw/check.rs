@@ -87,6 +87,14 @@ fn is_replacement(variant: u64) -> bool {
     crate::tune::VariantId::unpack(variant).replacement != 0
 }
 
+/// Whether a check of packed variant `variant` is refused as a replacement's (v1 refuses every
+/// one): not when `admitted` says it is the p05-s3 twin's hand build of 39f0, made beside the
+/// plain translation with a subset of its views (`crate::amd_speed::shader_replace::p05s3_twin::admitted`).
+/// `admitted` is asked only for a replacement.
+fn replacement_refused(variant: u64, admitted: impl FnOnce() -> bool) -> bool {
+    is_replacement(variant) && !admitted()
+}
+
 /// The table entries a stage names, of any kind (`TablePlan::named`): [`State::check_outputs`]
 /// looks at the view bound at each.
 fn named_entries(named: &[Option<ResourceType>]) -> impl Iterator<Item = u32> + '_ {
@@ -150,12 +158,15 @@ impl State {
         let mut ranges: Vec<Range> = Vec::new();
         let mut buffers: Vec<(usize, ID3D12Resource)> = Vec::new();
         let mut outs: SmallVec<[Out; MOST_OUTS]> = SmallVec::new();
+        // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): which outputs the title's CPU reads; off, none.)
+        let readbacks = crate::amd_speed::readback::on();
         // A range of a buffer's host copy, by its host resource.
         let mut add = |shadow: &crate::shadow::Shadow, start: u64, len: u64, root: bool| {
+            let readback = readbacks && shadow.is_readback();
             // SAFETY: a live buffer.
             let size = unsafe { shadow.buffer.GetDesc() }.Width;
             let key = shadow.buffer.as_raw() as usize;
-            ranges.push(Range { key, start, end: start.saturating_add(len).min(size), size, root });
+            ranges.push(Range { key, start, end: start.saturating_add(len).min(size), size, root, readback });
             if !buffers.iter().any(|(k, _)| *k == key) {
                 buffers.push((key, shadow.buffer.clone()));
             }
@@ -203,7 +214,8 @@ impl State {
                             if !crate::barriers::holds(layout, crate::barriers::ACCESS_UNORDERED_ACCESS) || layouts.any(|l| l != Some(layout)) {
                                 return Err(Unchecked::Layout);
                             }
-                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
+                            let readback = readbacks && crate::copyback::buffers::kept_for(*r);
+                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout, readback });
                         }
                         View::Unordered(..) | View::Placed(true, ..) => {
                             if let View::Placed(true, resource, _) = &view
@@ -246,7 +258,7 @@ impl State {
         }
         for r in record::joined(ranges) {
             let Some((_, buffer)) = buffers.iter().find(|(k, _)| *k == r.key) else { continue };
-            outs.push(Out::Buffer { buffer: buffer.clone(), offset: r.start, len: r.end - r.start, root: r.root });
+            outs.push(Out::Buffer { buffer: buffer.clone(), offset: r.start, len: r.end - r.start, root: r.root, readback: r.readback });
         }
         Ok(outs)
     }
@@ -267,14 +279,20 @@ impl State {
     ) -> Option<Begun> {
         let refuse = |why: Unchecked| {
             tc::refused(why);
+            // (risk-2, `CMAC_AMD_READBACK_WRITERS` (AMD): the refusal by program; off, one load.)
+            if crate::amd_speed::readback::on() {
+                crate::amd_speed::readback::refused(ask.program, why.words());
+            }
             None
         };
         if variant_root.as_raw() != p.root.as_raw() {
             return refuse(Unchecked::Root);
         }
         // (v1: a variant that is a replacement folder writes the replacement's code, not the
-        // console code the outputs are listed from: refused, as a replaced original is.)
-        if is_replacement(ask.variant) {
+        // console code the outputs are listed from: refused, as a replaced original is. p05-s3,
+        // 2026-12-26: but the twin's admitted hand build, whose views are a subset of the plain
+        // translation's, so every place it can write is in the original's list.)
+        if replacement_refused(ask.variant, || crate::amd_speed::shader_replace::p05s3_twin::admitted(ask.program, ask.variant)) {
             return refuse(Unchecked::Other);
         }
         let outs = match self.check_outputs(list, p) {
@@ -318,6 +336,8 @@ impl State {
         if faults_param.is_some() && real_faults.is_none() {
             return refuse(Unchecked::Other);
         }
+        // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+        list.list.note_compute();
         let quiet = list.list.quiet().clone();
         let recorded = tc::with_session(|s, seq| {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
@@ -356,7 +376,9 @@ impl State {
             if !target_layout_ok(layout) || layouts.any(|l| l != Some(layout)) {
                 return Err(DrawRefusedWhy::Check(Unchecked::Layout));
             }
-            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
+            // (A render target the CPU reads back, risk-2: off, false.)
+            let readback = crate::amd_speed::readback::on() && crate::copyback::buffers::kept_for(record.resource as usize);
+            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout, readback });
         }
         Ok(outs)
     }
@@ -415,6 +437,8 @@ impl State {
         let variant = a.sibling.unwrap_or(original);
         match self.draw_outputs(list, original, variant, a, facts, call) {
             Ok(outs) => {
+                // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+                list.list.note_compute();
                 let quiet = list.list.quiet().clone();
                 let mut run = |_: &mut State| {
                     // SAFETY: the draw's state is set; the variant's pipeline was just set.
@@ -477,6 +501,8 @@ impl State {
     /// then in flight (`tune::check::poll` reads it). The compare set its own root signature and
     /// pipeline: everything is bound again at the next bind.
     pub(super) fn check_finish(&mut self, list: &HostList, begun: Begun) {
+        // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+        list.list.note_compute();
         let quiet = list.list.quiet().clone();
         let Begun { ask, outs, plan, seq, draw } = begun;
         // (The first half's seq and ring place: one each a check.)
@@ -494,6 +520,12 @@ impl State {
         }
         moved += BEGUN_MOVED.with(std::cell::Cell::take);
         let buffers = outs.iter().enumerate().filter(|(_, o)| o.is_buffer()).fold(0u8, |m, (i, _)| m | 1 << i);
+        let readback = crate::amd_speed::readback::mask(outs.iter().map(Out::is_readback));
+        // (risk-2: a texture the CPU reads among the outputs makes the program a read-back writer;
+        // the one place a texture write is seen (`readback`'s limit). Off: `readback` is 0.)
+        if readback & !buffers != 0 {
+            crate::amd_speed::readback::wrote_texture(ask.program);
+        }
         tc::begun(
             tc::Pending {
                 seq,
@@ -507,6 +539,7 @@ impl State {
                 indirect: draw == Some(true),
                 plan,
                 buffers,
+                readback,
                 fence: None,
             },
             moved,
@@ -578,6 +611,23 @@ mod tests {
         assert!(is_replacement(VariantId { replacement: 1, ..VariantId::ORIGINAL }.pack()));
         assert!(!is_replacement(VariantId { knobs: 0xffff_ffff, constants: 7, ..VariantId::ORIGINAL }.pack()));
         assert!(!is_replacement(VariantId::ORIGINAL.pack()));
+    }
+
+    /// p05-s3 (u-twin §2 fix 3): a replacement variant is refused unless the twin admitted it;
+    /// a variant that is no replacement never asks.
+    #[test]
+    fn only_the_twins_admitted_replacement_is_let_through() {
+        use crate::tune::VariantId;
+        let replacement = VariantId { replacement: 1, ..VariantId::ORIGINAL }.pack();
+        assert!(replacement_refused(replacement, || false));
+        assert!(!replacement_refused(replacement, || true));
+        assert!(!replacement_refused(VariantId::ORIGINAL.pack(), || panic!("asked for no replacement")));
+        assert!(!replacement_refused(VariantId { knobs: 3, ..VariantId::ORIGINAL }.pack(), || panic!("asked")));
+        // Off (the default, every card that is not AMD's) nothing is admitted.
+        if !crate::amd_speed::shader_replace::p05s3_twin::on() {
+            let program = crate::amd_speed::shader_replace::p05s3_twin::PROGRAM;
+            assert!(replacement_refused(replacement, || crate::amd_speed::shader_replace::p05s3_twin::admitted(program, replacement)));
+        }
     }
 
     #[test]

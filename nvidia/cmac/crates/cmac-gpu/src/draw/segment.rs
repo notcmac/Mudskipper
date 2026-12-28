@@ -205,6 +205,10 @@ impl State {
         if stale & TARGETS != 0 {
             // SAFETY: an open list.
             unsafe { list.list.quiet().OMSetRenderTargets(0, None, false, None) };
+            // (p08-s2's count: a target set of ours; nothing while `CMAC_AMD_W0_COUNTERS` is off.)
+            crate::amd_speed::draw_indirect::own_targets_set();
+            // (p08-s4: the next title set is made.)
+            self.same_targets.forget();
         }
         if stale & TOPOLOGY != 0 {
             emit_topology(list, 0);

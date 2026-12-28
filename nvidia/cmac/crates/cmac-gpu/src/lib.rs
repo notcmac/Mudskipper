@@ -44,6 +44,9 @@ mod submitzones;
 mod submitahead;
 // AMD Anti-Lag 2.
 pub mod antilag;
+// The AMD speed plan's seams and lanes (registry step 0, 2026-12-26): `CMAC_AMD_*` switches, the
+// W0 counters, the lanes' black-box events and card-time rows; all off on any other card.
+pub mod amd_speed;
 // An AMD card's generation by its PCI device id.
 mod amdgen;
 pub mod framewaits;
@@ -55,6 +58,8 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+// Why `CMAC_D3D12_DEBUG` got no layer, and the paths used (np-r3fix, 2026-12-27).
+mod debuglayer;
 // The player's own cache as one file to carry.
 pub mod cachepack;
 mod pix;
@@ -99,6 +104,11 @@ pub mod heapfeed;
 /// Small savings in the path of a draw and a submission: how their switches are read.
 mod lmbsmall;
 mod twingate;
+mod twinfast;
+// PO-M1 of the cut plan (2026-12-25): `CMAC_TWIN_READERS`, a measurement, AMD cards.
+mod twinreaders;
+/// X9 of the cut plan: three barrier cuts on AMD cards, each off unless asked (2026-12-25).
+mod barriercut;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;
@@ -187,6 +197,13 @@ mod cardpace;
 mod cardawake;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
+// The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
+mod cutdiag;
+// Cut plan PO-K3 (2026-12-25): `CMAC_AMD_BAKE_PROBE`, the bytes the ACES LUT bake reads, counted (AMD cards).
+mod bakeprobe;
+// Cut plan X13 (2026-12-25): `CMAC_AMD_QUERY_REPORT` (counts) and `CMAC_AMD_QUERY_IDLE_KEEP` (an exact
+// cut of the occlusion queries' host segments; on by default on an AMD card since 2026-12-26), AMD cards.
+mod queryreport;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;
@@ -194,6 +211,12 @@ mod hairtables;
 mod halves;
 pub mod hdr;
 pub mod hwinfo;
+// 2026-12-25 (the cut plan's X4a). `cmac translate --host amd-*`: offline translation as an AMD
+// card's run makes it; called by that command only.
+pub mod offline;
+// 2026-12-25 (the cut plan's X12 T6). Mesh programs' output sites read from their host code (the
+// G-buffer K3 guard): counted on an AMD card, into the log and the black box.
+pub mod meshsites;
 // 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §2.2, §2.4):
 // which part is on in this run and why, and the tuning's one owner (types only so far).
 pub mod new_work;
@@ -256,12 +279,23 @@ pub mod rr;
 pub mod rrhit;
 // Beer RR.
 pub mod rrraw;
+
+/// Tests only: one software-adapter (WARP) device at work in the test
+/// process at a time. `d3d10warp.dll` ends the process with an access
+/// violation now and then with several devices at work; `rr::convert`'s and
+/// `rrraw`'s tests each had a lock of their own, so one of each still ran
+/// side by side (3 of 80 parallel runs of the two, 2026-12-25). Held by
+/// every test fixture that makes a WARP device, for the device's life.
+#[cfg(test)]
+pub(crate) static WARP_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod patience;
 mod rt;
 /// Whether ray tracing is off for this run (`CMAC_RT=off`, read once): every ray of the title's misses.
 pub fn rays_off() -> bool {
     rt::off()
 }
+// Cut plan G-K4 / X10: the phase-78 structure builds on the second host queue (AMD, 2026-12-25).
+mod rtq;
 // The light estimate for ray tracing Off: the stand-in for the traced indirect light, so
 // players without ray tracing keep lit rooms.
 mod light;

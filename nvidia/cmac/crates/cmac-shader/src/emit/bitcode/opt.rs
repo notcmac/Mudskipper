@@ -91,6 +91,67 @@ pub(in crate::emit) mod lds_trim;
 pub(in crate::emit) mod rules;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin mesh-one-site
+// (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`, one site per mesh output on an AMD
+// card; a child here for `Module`'s own fields, as `rules` is.)
+#[path = "../new_work/mesh_one_site.rs"]
+pub(in crate::emit) mod mesh_one_site;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// (2026-12-25: the cut plan's X3, `CMAC_AMD_ZERO_SIGN`, an AMD host by program; a child here for
+// `Module`'s own fields, as `lds_trim` is.)
+pub(in crate::emit) mod zero_sign;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-25: the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`, an AMD host by program, under the
+// tuning's part (no part bit is left); a child here for `Module`'s own fields, as `rules` is.)
+#[path = "../new_work/guard_sel.rs"]
+pub(in crate::emit) mod guard_sel;
+// (2026-12-25: the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`, an AMD host by program, under the
+// tuning's part; a child here for `Module`'s own fields, as `guard_sel` is.)
+#[path = "../new_work/gather_hoist.rs"]
+pub(in crate::emit) mod gather_hoist;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// (2026-12-25: the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`, a part of the half-alu work; a
+// child here for `Module`'s own fields, as `mesh_one_site` is.)
+#[path = "../new_work/half_value.rs"]
+pub(in crate::emit) mod half_value;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-25: the cut plan's X15, `CMAC_AMD_DEAD_LDS`, an AMD host by program, under the
+// tuning's part (no part bit is left); a child here for `Module`'s own fields, as `guard_sel` is.)
+#[path = "../new_work/dead_lds.rs"]
+pub(in crate::emit) mod dead_lds;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
+// whole-wave `m == 0` at its big legacy-product selects, an AMD host only; a child here for
+// `Module`'s own fields, as `guard_sel` is; keyed in a53a's own digest while on.)
+#[path = "../amd_speed/tt_wave_count.rs"]
+pub(in crate::emit) mod tt_wave_count;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin overhaul
+// (2026-12-27, the next plan's wave N2: the overhaul's transforms, `amd_speed::overhaul_xlate`,
+// each only in a program `CMAC_AMD_OVERHAUL` arms with its own switch on; a child here for
+// `Module`'s own fields, as `tt_wave_count` is; its code keys the armed programs alone.)
+#[path = "../amd_speed/overhaul_xlate.rs"]
+pub(in crate::emit) mod overhaul_xlate;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
@@ -937,6 +998,15 @@ impl Module {
         if passes & PLACE != 0 {
             changed |= self.place_descriptors(passes & FOUR_LANE != 0);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's PO-K8: the place knob's atomic merge, after PLACE has made
+        // the splat's table reads one.)
+        if crate::emit::tune::merge_atomics() {
+            changed |= self.merge_neighbour_atomics();
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if passes & (DIAMONDS | DEAD) == (DIAMONDS | DEAD) {
             changed |= self.fold_simple_diamonds();
         }
@@ -1110,11 +1180,40 @@ impl Module {
                     .filter(|&b| in_loop[b])
                     .collect();
                 let mut hoisted = Vec::new();
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin tune
+                // (2026-12-25, the cut plan's PO-K1 step 3: hoist's view-read form, a tuned program's
+                // shader-resource texel reads out of a loop that writes only group memory.)
+                let views = crate::emit::tune::hoist_view_reads()
+                    && self.loop_writes_group_memory_only(&effects, &loop_blocks);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 for &b in &loop_blocks {
                     let in_header = b == h;
                     let body = std::mem::take(&mut self.blocks[b].body);
                     let mut keep = Vec::with_capacity(body.len());
                     for id in body {
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin tune
+                        // (2026-12-25, PO-K1 step 3: `is_view_texel_read` says why it is exact.)
+                        if views
+                            && self.is_view_texel_read(id)
+                            && self.operands_outside_loop(
+                                &def_block,
+                                &in_loop,
+                                &self.insts[id as usize].op,
+                            )
+                            && crate::emit::tune::hoist_take()
+                        {
+                            crate::emit::tune::note_view_read(id);
+                            def_block[id as usize] = preheader;
+                            hoisted.push(id);
+                            round_changed = true;
+                            any_changed = true;
+                            continue;
+                        }
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         if self.is_hoistable_pure(&effects, id, in_header)
                             && self.operands_outside_loop(
                                 &def_block,
@@ -1124,6 +1223,12 @@ impl Module {
                         {
                             // cmac-key:sibling-begin
                             // cmac-key:new-work-begin tune
+                            // (2026-12-25, P11-K1: a program `CMAC_AMD_GATHER_HOIST` takes moves
+                            // arithmetic only, `gather_hoist::loop_take`; yes for any other.)
+                            if !gather_hoist::loop_take(self, id) {
+                                keep.push(id);
+                                continue;
+                            }
                             // (2026-12-23, B1: past a tuned program's budget it stays.)
                             if !crate::emit::tune::hoist_take() {
                                 keep.push(id);
@@ -1152,6 +1257,518 @@ impl Module {
         any_changed
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (the cut plan's PO-K1 step 3, hoist's view-read form `emit::tune::Hoist::AllViews`).
+    /// Whether `idx` is a texel read (`dx.op.textureLoad.*`) of a shader-resource texture: its
+    /// handle annotated as a texture kind (1-9: 1D to cube array) with no unordered-access, ordered
+    /// or coherent flag (`ResourceProperties` word 0 bits 12-15 clear). Such a view is never written
+    /// while the program runs: D3D12 keeps a subresource in a read-only state or in unordered
+    /// access for a dispatch, never both, so no lane of any group can change what it reads; a texel
+    /// read never faults (past the view's end or through the null view it gives zeros, D3D12's
+    /// bounds rule for descriptor views; textures have no root views) and reads no other lane, so it
+    /// may run where the program did not run it. With [`Self::loop_writes_group_memory_only`] and
+    /// every operand made outside the loop it gives in the preheader the value it gives on every
+    /// pass: the move changes no bit the program writes.
+    fn is_view_texel_read(&self, idx: u32) -> bool {
+        let Op::Call(f, args) = &self.insts[idx as usize].op else {
+            return false;
+        };
+        if !self.funcs[*f as usize].name.starts_with("dx.op.textureLoad.") {
+            return false;
+        }
+        let Some(&V::Inst(handle)) = args.get(1) else {
+            return false;
+        };
+        let Op::Call(annotate, a) = &self.insts[handle as usize].op else {
+            return false;
+        };
+        if self.funcs[*annotate as usize].name != "dx.op.annotateHandle" {
+            return false;
+        }
+        let Some(&V::Const(props)) = a.get(2) else {
+            return false;
+        };
+        let Const::Aggregate(words) = &self.consts[props as usize].1 else {
+            return false;
+        };
+        let Some(word) = words.first().and_then(|&w| self.int_k(V::Const(w))) else {
+            return false;
+        };
+        let kind = word.1 & 0xff;
+        (1..=9).contains(&kind) && word.1 & 0xf000 == 0
+    }
+
+    /// 2026-12-25 (PO-K1 step 3). Whether the loop of `blocks` writes no memory but group memory:
+    /// its stores and atomics go to address space 3, and its only calls with effects are barriers
+    /// (which change no memory). A texel read moves out of such a loop only
+    /// ([`Self::is_view_texel_read`]); the loop's own writes cannot reach a texture view.
+    fn loop_writes_group_memory_only(&self, effects: &[Effect], blocks: &[usize]) -> bool {
+        let group = |ptr: V| matches!(self.types[self.type_of(ptr).0 as usize], TypeDef::Ptr(_, 3));
+        blocks.iter().all(|&b| {
+            self.blocks[b].body.iter().all(|&i| match &self.insts[i as usize].op {
+                Op::Store(ptr, _) | Op::AtomicRmw(_, ptr, _) | Op::CmpXchg(ptr, _, _) => group(*ptr),
+                Op::Call(f, _) => {
+                    effects[*f as usize] != Effect::Writes
+                        || self.funcs[*f as usize].name.starts_with("dx.op.barrier")
+                }
+                _ => true,
+            })
+        })
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K8, the place knob's atomic merge `emit::tune::merge_atomics`).
+    /// A splat's no-return atomics, merged across neighbouring lanes.
+    ///
+    /// The shape (CS_ReconstructSurfaces 11bbed94ee7a3243, a bilinear scatter): a chain of
+    /// diamonds after one block `D`, each `from: br c, A, J` (or through an empty block to `J`),
+    /// `A` the only write of its block an `atomicBinOp.i32` whose result nobody reads (umax, umin,
+    /// imax, imin, or, and), `J` the next diamond's `from`. Every lane that runs `D` runs every
+    /// `from`, and nothing enters the chain but through `D`. A pair is two such sites of one
+    /// operation and one value on one view: `T` at `(x, y, z)` and `S` at `(x + 1, y, z)` (with the
+    /// same clamp of the column, if any): the texel to the right of `T`'s, which in a smooth splat
+    /// is the left-hand neighbour lane's `T` texel.
+    ///
+    /// In `D` each lane reads from the lane before it (`l`, lane index - 1 modulo 64) the address,
+    /// guard and value of its `S`, and the lane before's place in `D` from a ballot: `M`, "`l` is
+    /// in `D`, my `T` runs, `l`'s `S` runs, and their addresses are the same". With `M` the `T`
+    /// atomic takes `op(v_T, v_S of l)`; each lane reads `M` back from the lane after it (`r`, whose
+    /// `l` it is: the pairing is the same from both sides) and with it skips its own `S` block.
+    ///
+    /// Exact: the memory after the dispatch is a function of the multiset of (address, value)
+    /// atomics alone, since the operations are commutative and associative and nobody reads their
+    /// result; merging `(a, v1)` and `(a, v2)` into `(a, op(v1, v2))` keeps it (`op(op(m, v1), v2) =
+    /// op(m, op(v1, v2))`; an address out of the view drops both or neither). Every lane decides
+    /// with values that lane `l` and lane `r` made in `D`, where both run, and a lane not in `D`
+    /// (or past a 32-lane wave's end) is never paired: its ballot bit is 0, and the reads of it are
+    /// chosen by a select only where it is. The skipped `S` block holds no other write and no wave
+    /// operation, and its join no phi. The view must be one: the two sites' handles are the same
+    /// value or made alike of the same index. A second run finds no pair (`T`'s value is no longer
+    /// `S`'s).
+    fn merge_neighbour_atomics(&mut self) -> bool {
+        #[derive(Clone, Copy)]
+        struct Site {
+            inst: u32,
+            from: usize,
+            join: usize,
+            on_true: bool,
+            cond: V,
+            code: i64,
+            handle: V,
+            at: [V; 3],
+            value: V,
+        }
+        let n = self.blocks.len();
+        let effects = self.effects();
+        let mut def_block = vec![usize::MAX; self.insts.len()];
+        let mut uses = vec![0u32; self.insts.len()];
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for b in 0..n {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                def_block[i as usize] = b;
+            }
+        }
+        for b in 0..n {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                for_each_operand(&self.insts[i as usize].op, |v| {
+                    if let V::Inst(d) = v {
+                        uses[d as usize] += 1;
+                    }
+                });
+            }
+            match self.blocks[b].term {
+                Some(Term::Br(t)) => preds[t].push(b),
+                Some(Term::CondBr(c, t, f)) => {
+                    if let V::Inst(d) = c {
+                        uses[d as usize] += 1;
+                    }
+                    preds[t].push(b);
+                    if f != t {
+                        preds[f].push(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut sites: Vec<Site> = Vec::new();
+        for b in 0..n {
+            // (a chain's last site may end the program: its block returns, and the other way is
+            // empty blocks to a return; `join` is then none, `usize::MAX`)
+            let join = match self.blocks[b].term {
+                Some(Term::Br(join)) => join,
+                Some(Term::Ret) => usize::MAX,
+                _ => continue,
+            };
+            let &[from] = preds[b].as_slice() else { continue };
+            if !self.blocks[b].phis.is_empty() || join == b || (join != usize::MAX && !self.blocks[join].phis.is_empty()) {
+                continue;
+            }
+            // the one write, and nothing that looks at other lanes
+            let mut write = None;
+            let mut plain = true;
+            for &i in &self.blocks[b].body {
+                match self.class(&effects, i) {
+                    Effect::Writes if write.is_none() => write = Some(i),
+                    Effect::Pure | Effect::Reads => {}
+                    _ => plain = false,
+                }
+            }
+            let (true, Some(inst)) = (plain, write) else { continue };
+            let Op::Call(f, args) = &self.insts[inst as usize].op else { continue };
+            if self.funcs[*f as usize].name != "dx.op.atomicBinOp.i32" || args.len() != 7 || uses[inst as usize] != 0 {
+                continue;
+            }
+            let Some(code) = self.int_value(args[2]) else { continue };
+            if !matches!(code, 1 | 2 | 4..=7) {
+                continue;
+            }
+            let Some(Term::CondBr(cond, t, e)) = self.blocks[from].term else { continue };
+            if t == e || (t != b && e != b) {
+                continue;
+            }
+            let on_true = t == b;
+            let other = if on_true { e } else { t };
+            if join == usize::MAX {
+                // (the other way: empty blocks without phis to a return, so skipping the block skips
+                // only its atomic)
+                let mut at = other;
+                let mut ends = false;
+                for _ in 0..8 {
+                    let blk = &self.blocks[at];
+                    if !blk.phis.is_empty() || !blk.body.is_empty() {
+                        break;
+                    }
+                    match blk.term {
+                        Some(Term::Ret) => {
+                            ends = true;
+                            break;
+                        }
+                        Some(Term::Br(next)) if next != at => at = next,
+                        _ => break,
+                    }
+                }
+                if !ends {
+                    continue;
+                }
+                let at = [args[3], args[4], args[5]];
+                sites.push(Site { inst, from, join, on_true, cond, code, handle: args[1], at, value: args[6] });
+                continue;
+            }
+            let trampoline = other != join;
+            if trampoline
+                && !(preds[other] == [from]
+                    && self.blocks[other].phis.is_empty()
+                    && self.blocks[other].body.is_empty()
+                    && matches!(self.blocks[other].term, Some(Term::Br(j)) if j == join))
+            {
+                continue;
+            }
+            let into_join = if trampoline { other } else { from };
+            let mut want = [b, into_join];
+            want.sort_unstable();
+            let mut have = preds[join].clone();
+            have.sort_unstable();
+            if have != want {
+                continue;
+            }
+            let at = [args[3], args[4], args[5]];
+            sites.push(Site { inst, from, join, on_true, cond, code, handle: args[1], at, value: args[6] });
+        }
+        // the chains: a site's next is the site whose `from` is its join
+        let mut chains: Vec<Vec<usize>> = Vec::new();
+        for (k, s) in sites.iter().enumerate() {
+            if sites.iter().any(|o| o.join == s.from) {
+                continue;
+            }
+            let mut chain = vec![k];
+            let mut at = *s;
+            while let Some(next) = sites.iter().position(|o| o.from == at.join) {
+                if chain.contains(&next) || chain.len() > 64 {
+                    break;
+                }
+                chain.push(next);
+                at = sites[next];
+            }
+            if chain.len() >= 2 {
+                chains.push(chain);
+            }
+        }
+        let mut note = crate::emit::tune::AtomicMergeNote::default();
+        for chain in chains {
+            // pairs (S, T): S at T's address one column on
+            let mut taken = vec![false; chain.len()];
+            let mut pairs: Vec<(Site, Site)> = Vec::new();
+            for ti in 0..chain.len() {
+                if taken[ti] {
+                    continue;
+                }
+                let t = sites[chain[ti]];
+                let found = (0..chain.len()).find(|&si| {
+                    let s = sites[chain[si]];
+                    si != ti
+                        && !taken[si]
+                        && s.code == t.code
+                        && s.value == t.value
+                        && self.same_value(s.handle, t.handle, 6)
+                        && self.same_value(s.at[1], t.at[1], 4)
+                        && self.same_value(s.at[2], t.at[2], 4)
+                        && self.one_column_on(s.at[0], t.at[0])
+                });
+                if let Some(si) = found {
+                    taken[ti] = true;
+                    taken[si] = true;
+                    pairs.push((sites[chain[si]], t));
+                }
+            }
+            if pairs.is_empty() || pairs.len() > 16 {
+                continue;
+            }
+            let d = sites[chain[0]].from;
+            let mut region = vec![false; n];
+            for &k in &chain {
+                let s = sites[k];
+                if s.join != usize::MAX {
+                    region[s.join] = true;
+                }
+                region[def_block[s.inst as usize]] = true;
+                if let Some(Term::CondBr(_, t, e)) = self.blocks[s.from].term {
+                    region[t] = true;
+                    region[e] = true;
+                }
+            }
+            region[d] = false;
+            // what each pair needs in `D`, made there of what `D` has
+            let mut memo = FxHashMap::default();
+            let mut made: Vec<[V; 9]> = Vec::new();
+            let mut ok = true;
+            for &(s, t) in &pairs {
+                let mut row = [V::Const(0); 9];
+                let wanted = [s.at[0], s.at[1], s.at[2], s.cond, s.value, t.at[0], t.at[1], t.at[2], t.cond];
+                for (slot, v) in row.iter_mut().zip(wanted) {
+                    match self.clone_into(v, d, &region, &def_block, &effects, &mut memo) {
+                        Some(c) => *slot = c,
+                        None => ok = false,
+                    }
+                }
+                made.push(row);
+            }
+            if !ok {
+                // (what was made is unread: the clean-up drops it)
+                continue;
+            }
+            let i32t = self.int(32);
+            let yes = self.bool(true);
+            let no = self.bool(false);
+            let (k0, k1, k31, k32, k63) = (self.i32(0), self.i32(1), self.i32(31), self.i32(32), self.i32(63));
+            let lane = self.emit_dx_op(d, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let up = self.bin(d, Bin::Add, lane, k63);
+            let left = self.bin(d, Bin::And, up, k63);
+            let on = self.bin(d, Bin::Add, lane, k1);
+            let right = self.bin(d, Bin::And, on, k63);
+            let four = self.named_struct("dx.types.fouri32", vec![i32t; 4]);
+            let ballot = self.emit_dx_op(d, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
+            let low = self.extract(d, ballot, 0);
+            let high = self.extract(d, ballot, 1);
+            let active = |m: &mut Module, j: V| {
+                let in_low = m.cmp(d, pred::IULT, j, k32);
+                let word = m.select(d, in_low, low, high);
+                let shift = m.bin(d, Bin::And, j, k31);
+                let moved = m.bin(d, Bin::LShr, word, shift);
+                let bit = m.bin(d, Bin::And, moved, k1);
+                m.cmp(d, pred::NE, bit, k0)
+            };
+            let left_in = active(self, left);
+            let right_in = active(self, right);
+            let mut reads: FxHashMap<(V, V), V> = FxHashMap::default();
+            let mut read = |m: &mut Module, x: V, from: V| {
+                *reads
+                    .entry((x, from))
+                    .or_insert_with(|| m.emit_dx_op(d, "waveReadLaneAt.i32", Attr::NoUnwind, i32t, 117, &[x, from]))
+            };
+            let guard = |m: &mut Module, c: V, on_true: bool| if on_true { c } else { m.bin(d, Bin::Xor, c, yes) };
+            // the guards of every `S`, a bit each, in one word
+            let mut s_guards = k0;
+            for (p, (&(s, _), row)) in pairs.iter().zip(&made).enumerate() {
+                let g = guard(self, row[3], s.on_true);
+                let bit = self.cast(d, Cast::ZExt, g, i32t);
+                let kp = self.i32(p as u32);
+                let at = self.bin(d, Bin::Shl, bit, kp);
+                s_guards = self.bin(d, Bin::Or, s_guards, at);
+            }
+            let theirs = read(self, s_guards, left);
+            let mut merged = k0;
+            let mut values = Vec::new();
+            for (p, (&(_, t), row)) in pairs.iter().zip(&made).enumerate() {
+                let mut same = guard(self, row[8], t.on_true);
+                for c in 0..3 {
+                    let (sv, tv) = (row[c], row[5 + c]);
+                    if self.undef_value(sv) && self.undef_value(tv) {
+                        continue;
+                    }
+                    let l = read(self, sv, left);
+                    let eq = self.cmp(d, pred::EQ, l, tv);
+                    same = self.bin(d, Bin::And, same, eq);
+                }
+                let kbit = self.i32(1 << p);
+                let g = self.bin(d, Bin::And, theirs, kbit);
+                let runs = self.cmp(d, pred::NE, g, k0);
+                same = self.bin(d, Bin::And, same, runs);
+                // (only where lane `l` is in `D`: what was read of it means nothing elsewhere)
+                let m = self.select(d, left_in, same, no);
+                let lv = read(self, row[4], left);
+                let both = self.combine_atomic(d, t.code, row[4], lv);
+                values.push(self.select(d, m, both, row[4]));
+                let bit = self.cast(d, Cast::ZExt, m, i32t);
+                let kp = self.i32(p as u32);
+                let at = self.bin(d, Bin::Shl, bit, kp);
+                merged = self.bin(d, Bin::Or, merged, at);
+            }
+            let back = read(self, merged, right);
+            let made_reads = reads.len() as u32;
+            for (p, (&(s, t), value)) in pairs.iter().zip(values).enumerate() {
+                let kbit = self.i32(1 << p);
+                let g = self.bin(d, Bin::And, back, kbit);
+                let set = self.cmp(d, pred::NE, g, k0);
+                let given = self.select(d, right_in, set, no);
+                // `S` runs as before, unless lane `r` took it
+                let Some(Term::CondBr(c, a, e)) = self.blocks[s.from].term else { unreachable!("matched above") };
+                let c2 = if s.on_true {
+                    let keep = self.bin(s.from, Bin::Xor, given, yes);
+                    self.bin(s.from, Bin::And, c, keep)
+                } else {
+                    self.bin(s.from, Bin::Or, c, given)
+                };
+                self.blocks[s.from].term = Some(Term::CondBr(c2, a, e));
+                if let Op::Call(_, args) = &mut self.insts[t.inst as usize].op {
+                    args[6] = value;
+                }
+                note.pairs += 1;
+                note.sites += 2;
+            }
+            note.reads += made_reads;
+        }
+        if note.pairs == 0 {
+            return false;
+        }
+        crate::emit::tune::note_atomic_merge(note);
+        true
+    }
+
+    /// 2026-12-25 (PO-K8). Whether `a` and `b` are the same value: the same, or made alike (one
+    /// operation, the same operands to `depth`) by pure operations, the host's table reads, or
+    /// the handle calls (a handle made of the same index and properties names the same view).
+    fn same_value(&self, a: V, b: V, depth: u32) -> bool {
+        if a == b {
+            return true;
+        }
+        let (V::Inst(x), V::Inst(y)) = (a, b) else { return false };
+        if depth == 0 || self.insts[x as usize].ty != self.insts[y as usize].ty {
+            return false;
+        }
+        let (ox, oy) = (&self.insts[x as usize].op, &self.insts[y as usize].op);
+        let alike = match (ox, oy) {
+            (Op::Bin(p, ..), Op::Bin(q, ..)) => p == q,
+            (Op::Cast(p, _), Op::Cast(q, _)) => p == q,
+            (Op::Cmp(p, ..), Op::Cmp(q, ..)) => p == q,
+            (Op::Select(..), Op::Select(..)) => true,
+            (Op::Extract(_, i), Op::Extract(_, j)) => i == j,
+            (Op::Call(f, _), Op::Call(g, _)) if f == g => {
+                let name = self.funcs[*f as usize].name.as_str();
+                self.funcs[*f as usize].attr == Some(Attr::ReadNone)
+                    || matches!(name, "dx.op.createHandleFromHeap" | "dx.op.annotateHandle" | "dx.op.createHandleFromBinding")
+                    || (self.is_host_table_read(x) && self.is_host_table_read(y))
+            }
+            _ => false,
+        };
+        if !alike {
+            return false;
+        }
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for_each_operand(ox, |v| xs.push(v));
+        for_each_operand(oy, |v| ys.push(v));
+        xs.len() == ys.len() && xs.iter().zip(&ys).all(|(&p, &q)| self.same_value(p, q, depth - 1))
+    }
+
+    /// 2026-12-25 (PO-K8). Whether the column `s` is `t + 1`: `add(t, 1)` (either order), each
+    /// inside the same `umin` clamps (up to four, as the test shader's two) or none.
+    fn one_column_on(&self, s: V, t: V) -> bool {
+        let clamp = |v: V| self.op_of(v).and_then(|op| self.umin_limit(op));
+        // (the same clamps on both, outermost first, as many as there are: up to four)
+        let (mut s, mut t) = (s, t);
+        for _ in 0..4 {
+            match (clamp(s), clamp(t)) {
+                (Some((s2, a)), Some((t2, b))) if a == b => (s, t) = (s2, t2),
+                (None, None) => break,
+                _ => return false,
+            }
+        }
+        let Some(&Op::Bin(Bin::Add, a, b)) = self.op_of(s) else { return false };
+        [(a, b), (b, a)].into_iter().any(|(one, base)| self.int_k(one) == Some((32, 1)) && self.same_value(base, t, 4))
+    }
+
+    /// 2026-12-25 (PO-K8). `v` as made in `d`: itself where it is made outside `region` (the
+    /// chain's blocks after `D`, which only `D` enters, so whatever the chain uses from outside
+    /// it is there in `D`), else a copy of its pure making, made at the end of `d` (`None` where
+    /// that would read memory, divide, or look at other lanes).
+    fn clone_into(
+        &mut self,
+        v: V,
+        d: usize,
+        region: &[bool],
+        def_block: &[usize],
+        effects: &[Effect],
+        memo: &mut FxHashMap<u32, V>,
+    ) -> Option<V> {
+        let V::Inst(i) = v else { return Some(v) };
+        let db = *def_block.get(i as usize)?;
+        if db == usize::MAX {
+            return None;
+        }
+        if !region[db] {
+            return Some(v);
+        }
+        if let Some(&c) = memo.get(&i) {
+            return Some(c);
+        }
+        if self.class(effects, i) != Effect::Pure {
+            return None;
+        }
+        let mut op = self.insts[i as usize].op.clone();
+        match &op {
+            Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, ..) | Op::Gep(..) | Op::Phi(_) | Op::Load(_) => return None,
+            Op::Call(f, _) if !self.funcs[*f as usize].name.starts_with("dx.op.") => return None,
+            _ => {}
+        }
+        let mut operands = Vec::new();
+        for_each_operand(&op, |x| operands.push(x));
+        let mut mapped = Vec::with_capacity(operands.len());
+        for x in operands {
+            mapped.push(self.clone_into(x, d, region, def_block, effects, memo)?);
+        }
+        let mut it = mapped.into_iter();
+        map_operands(&mut op, |_| it.next().expect("one value per operand"));
+        let ty = self.insts[i as usize].ty;
+        let c = self.push(d, ty, op);
+        memo.insert(i, c);
+        Some(c)
+    }
+
+    /// 2026-12-25 (PO-K8). `op(a, b)` of an `atomicBinOp` code (1 and, 2 or, 4 imin, 5 imax,
+    /// 6 umin, 7 umax), made in `d`.
+    fn combine_atomic(&mut self, d: usize, code: i64, a: V, b: V) -> V {
+        let i32t = self.int(32);
+        match code {
+            1 => self.bin(d, Bin::And, a, b),
+            2 => self.bin(d, Bin::Or, a, b),
+            // DXIL's binary IMax 37, IMin 38, UMax 39, UMin 40
+            4 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 38, &[a, b]),
+            5 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 37, &[a, b]),
+            6 => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 40, &[a, b]),
+            _ => self.emit_dx_op(d, "binary.i32", Attr::ReadNone, i32t, 39, &[a, b]),
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// Whether an integer division or remainder `op` by `by`, of type `ty`, could fault where
     /// the program did not run it: unless `by` is a constant other than 0 (and, dividing
     /// signed, other than -1, whose quotient of the least number overflows). A float one
@@ -1186,6 +1803,15 @@ impl Module {
     /// is clamped to the heap, `lower.rs` `heap_index`), and a uniform handle's index is a
     /// value of the wave's scalars, the same for every lane wherever it is made.
     fn hoist_heap_handles(&mut self) -> bool {
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, P11-K1: not in a program `CMAC_AMD_GATHER_HOIST` takes, which moves
+        // arithmetic only, `gather_hoist::skip_handles`.)
+        if gather_hoist::skip_handles() {
+            return false;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let effects = self.effects();
         let is_pure_handle_op = |id: u32| -> bool {
             if self.class(&effects, id) != Effect::Pure {
@@ -1491,6 +2117,29 @@ impl Module {
                         .is_some(),
                     None,
                 )),
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin tune
+                // 2026-12-25 (the cut plan's X5, L-K4 Fix A / G-K9 (b)): inside a tuned scope whose
+                // place knob is `FirstLane` (AMD only, `tune::place_first_lane`), the first-lane read
+                // an AMD host puts in front of a pixel program's heap index (`shader.rs`
+                // `heap_handle`, the amdxc guard of #151/#636) is a helper, so the index, the
+                // first-lane read, the clamp and the handle move together out of loops and merge.
+                // The read is never dropped (IDIOMS' `keep_rlf` and WAVE_UNIFORM's fold still keep
+                // it). Exact: the walk numbers a call only once its operand `x` is numbered, that is
+                // draw-invariant (constants, fixed-offset host table reads, user-data rows), so every
+                // lane of the draw holds the same `x` and the read gives `x` wherever a live lane runs
+                // it; the new place dominates the old, so every live lane that ran the old one runs
+                // the new one first. Where only helper lanes run it (a speculated block), the value
+                // is unobserved: the handle it makes is used only where the old one was, and the
+                // heap clamp after it keeps any index in the heap.
+                ("dx.op.waveReadLaneFirst.i32", [opcode, _])
+                    if self.int_k(*opcode) == Some((32, 118))
+                        && crate::emit::tune::place_first_lane() =>
+                {
+                    helper
+                }
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 _ => None,
             },
             _ => None,
@@ -1577,6 +2226,29 @@ impl Module {
                 }
             });
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (the cut plan's X5): with the first-lane form, what it did to this program's
+        // first-lane reads, for the black box (`tune::note_first_lane`: placed, merged, left).
+        if crate::emit::tune::place_first_lane() {
+            let mut counts = [0u32; 3];
+            for blk in &self.blocks {
+                for &i in &blk.body {
+                    if self.wave_rlf_arg(V::Inst(i)).is_none() {
+                        continue;
+                    }
+                    let k = match numbers[i as usize].map(|n| &values[n]) {
+                        Some(v) if v.move_to.is_some() && v.inst == i => 0,
+                        Some(v) if v.move_to.is_some() => 1,
+                        _ => 2,
+                    };
+                    counts[k] += 1;
+                }
+            }
+            crate::emit::tune::note_first_lane(counts);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if values.iter().all(|v| v.move_to.is_none()) {
             return false;
         }
@@ -16540,6 +17212,319 @@ mod set1_tests {
         }
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (the cut plan's X5): a pixel program's loop whose two arms each make a heap handle
+    /// of a draw-invariant table word through the AMD host's first-lane read (`shader.rs`
+    /// `heap_handle`), as the TL family's light loop does; `PLACE` run inside a tuned scope of the
+    /// place knob `place` on an AMD host. The preheader, the two arms, and their buffer reads.
+    fn first_lane_loop(place: crate::emit::TunePlace) -> (Module, usize, [usize; 2], Vec<V>) {
+        let mut s = Shader::new(true);
+        let entry = s.entry;
+        let preheader = s.m.new_block();
+        let header = s.m.new_block();
+        let left = s.m.new_block();
+        let right = s.m.new_block();
+        let latch = s.m.new_block();
+        let exit = s.m.new_block();
+        let zero = s.m.i32(0);
+        let one = s.m.i32(1);
+        let two = s.m.i32(2);
+        let five = s.m.i32(5);
+        let offset = s.m.i32(64);
+        let udata = s.user_data_handle();
+        let table = s.root_srv_handle(SLOT_TABLES);
+        let i = s.m.phi(header, s.t.i32);
+        let condition = s.m.cmp(header, pred::IULT, i, two);
+        let next = s.m.bin(latch, Bin::Add, i, one);
+        s.m.set_phi(i, vec![(zero, preheader), (next, latch)]);
+        s.m.terminate(entry, Term::Br(preheader));
+        s.m.terminate(preheader, Term::Br(header));
+        s.m.terminate(header, Term::CondBr(condition, left, right));
+        s.m.terminate(left, Term::Br(latch));
+        s.m.terminate(right, Term::Br(latch));
+        let repeat = s.m.cmp(latch, pred::IULT, next, five);
+        s.m.terminate(latch, Term::CondBr(repeat, header, exit));
+        s.m.terminate(exit, Term::Ret);
+        let mut reads = Vec::new();
+        for b in [left, right] {
+            let row = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[udata, zero]);
+            let base = s.m.extract(b, row, 1);
+            let at = s.m.bin(b, Bin::Add, base, offset);
+            let slot = s.m.bin(b, Bin::LShr, at, five);
+            let address = s.m.bin(b, Bin::Shl, slot, two);
+            let word = raw(&mut s, b, table, address, true);
+            let word = s.m.extract(b, word, 0);
+            let index = s.m.cast(b, Cast::Bitcast, word, s.t.i32);
+            // (the read `heap_handle` puts there on an AMD host, by hand: the tests' host is not AMD's)
+            let first = s.op(b, "waveReadLaneFirst.i32", Attr::NoUnwind, s.t.i32, 118, &[index]);
+            let handle = s.heap_handle(b, first, false, false, (11, 0));
+            reads.push(raw(&mut s, b, handle, zero, true));
+        }
+        let knobs = crate::emit::AmdKnobs {
+            passes: crate::emit::PassKnobs { place: Some(place), ..crate::emit::PassKnobs::NONE },
+            ..crate::emit::AmdKnobs::default()
+        };
+        // (no DEAD: the reads are not used, as in the test above)
+        let passes = FIXED | PLACE;
+        crate::emit::tune::test_host(true, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(passes)));
+        (s.m, preheader, [left, right], reads)
+    }
+
+    /// X5: with place's first-lane form the whole chain (table word, first-lane read, handle) goes
+    /// before the loop once, both arms' reads use the one handle, and the first-lane read is kept;
+    /// with the one-dword form (what PLACE did before) the first-lane read stops the chain, so each
+    /// arm keeps its own read and handle, as without any knob.
+    #[test]
+    fn the_first_lane_form_moves_a_first_lane_heap_chain_out_of_a_loop_and_keeps_the_read() {
+        use crate::emit::TunePlace;
+        let rlf = "dx.op.waveReadLaneFirst.i32";
+        let heap = "dx.op.createHandleFromHeap";
+        let (m, pre, arms, reads) = first_lane_loop(TunePlace::FirstLane);
+        assert_eq!(calls(&m, pre, rlf).len(), 1, "one first-lane read, before the loop");
+        assert_eq!(calls(&m, pre, heap).len(), 1, "one handle, before the loop");
+        for b in arms {
+            assert!(calls(&m, b, rlf).is_empty() && calls(&m, b, heap).is_empty());
+        }
+        let handle = |r: V| m.call_args(r, "dx.op.rawBufferLoad.f32").unwrap()[1];
+        assert_eq!(handle(reads[0]), handle(reads[1]), "both arms read through the one handle");
+        // The handle's index is still the first-lane read's value (through the heap clamp, if any).
+        let index = m.call_args(calls(&m, pre, heap)[0], heap).unwrap()[1];
+        let index = m.op_of(index).and_then(|op| m.binary_i32_operands(op, 40)).map_or(index, |(a, _)| a);
+        assert!(m.wave_rlf_arg(index).is_some(), "the handle is made of the first-lane read");
+        // The black box's counts (the tests' programs have no hash: 0): one placed, one merged into it.
+        let note = crate::emit::tune_first_lane_note(0).unwrap();
+        assert_eq!((note.placed, note.merged, note.left), (1, 1, 0));
+
+        let (m, pre, arms, _) = first_lane_loop(TunePlace::OneDword);
+        assert!(calls(&m, pre, rlf).is_empty() && calls(&m, pre, heap).is_empty());
+        for b in arms {
+            assert_eq!(calls(&m, b, rlf).len(), 1);
+            assert_eq!(calls(&m, b, heap).len(), 1);
+        }
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K1 step 3): the bilateral grid's loop in small. A texel read of
+    /// a view made before the loop, at literal coordinates, in the bounds-guarded block of a loop
+    /// that adds into group memory, and arithmetic made of it. `form`: the view's properties, and
+    /// what else the guarded block does (0 nothing, 1 a texture store, 2 the read's coordinate is
+    /// the loop's counter). Run inside a tuned scope of `hoist` on an AMD host; the preheader's
+    /// and the guarded block's texel reads and products after the clean-up.
+    fn view_read_loop(hoist: crate::emit::TuneHoist, props: (u32, u32), form: u8) -> [usize; 4] {
+        let mut s = Shader::new(false);
+        let entry = s.entry;
+        let preheader = s.m.new_block();
+        let header = s.m.new_block();
+        let guarded = s.m.new_block();
+        let latch = s.m.new_block();
+        let exit = s.m.new_block();
+        let (zero, one, two, eight) = (s.m.i32(0), s.m.i32(1), s.m.i32(2), s.m.i32(8));
+        let undef = s.m.undef(s.t.i32);
+        let lds = s.m.global("lds", s.t.i32, 3);
+        let index = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[zero]);
+        let view = s.heap_handle(entry, index, false, false, props);
+        let bound = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[one]);
+        let scale = s.m.cast(entry, Cast::Bitcast, bound, s.t.f32);
+        s.m.terminate(entry, Term::Br(preheader));
+        s.m.terminate(preheader, Term::Br(header));
+        let i = s.m.phi(header, s.t.i32);
+        let inside = s.m.cmp(header, pred::IULT, i, bound);
+        s.m.terminate(header, Term::CondBr(inside, guarded, latch));
+        let at = if form == 2 { i } else { two };
+        let texel = s.op(guarded, "textureLoad.f32", Attr::ReadOnly, s.t.res_ret, 66, &[view, zero, at, zero, undef, undef, undef, undef]);
+        let x = s.m.extract(guarded, texel, 0);
+        let product = s.m.bin(guarded, Bin::Mul, x, scale);
+        let bits = s.m.cast(guarded, Cast::Bitcast, product, s.t.i32);
+        s.m.atomic(guarded, super::super::Rmw::Add, lds, bits);
+        if form == 1 {
+            let out = s.heap_handle(entry, one, false, false, (2 | 0x1000, 0));
+            let void = s.m.void();
+            s.op(guarded, "textureStore.f32", Attr::NoUnwind, void, 67, &[out, zero, zero, undef, product, product, product, product]);
+        }
+        s.m.terminate(guarded, Term::Br(latch));
+        let next = s.m.bin(latch, Bin::Add, i, one);
+        s.m.set_phi(i, vec![(zero, preheader), (next, latch)]);
+        let repeat = s.m.cmp(latch, pred::IULT, next, eight);
+        s.m.terminate(latch, Term::CondBr(repeat, header, exit));
+        s.m.terminate(exit, Term::Ret);
+        let knobs = crate::emit::AmdKnobs {
+            passes: crate::emit::PassKnobs { hoist: Some(hoist), ..crate::emit::PassKnobs::NONE },
+            ..crate::emit::AmdKnobs::default()
+        };
+        crate::emit::tune::test_host(true, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(REUSE | HOIST)));
+        let m = &s.m;
+        let muls = |b: usize| m.blocks[b].body.iter().filter(|&&id| matches!(m.insts[id as usize].op, Op::Bin(Bin::Mul, ..))).count();
+        let load = "dx.op.textureLoad.f32";
+        [calls(m, preheader, load).len(), calls(m, guarded, load).len(), muls(preheader), muls(guarded)]
+    }
+
+    /// PO-K1 step 3: with hoist's view-read form the read of a shader-resource texture goes
+    /// before the loop with what is made of it; plain HOIST keeps it in the guarded block (a read
+    /// moves only from the header there, and a texel read is not pure to it), and so does the
+    /// view-read form where the loop writes a texture, where the view is an unordered-access one,
+    /// or where the coordinate changes from pass to pass.
+    #[test]
+    fn the_view_read_form_moves_a_shader_resource_texel_read_out_of_a_loop() {
+        use crate::emit::TuneHoist;
+        let srv = (2, 0);
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 0), [1, 0, 1, 0], "the read and its product before the loop");
+        let note = crate::emit::tune_view_read_note(0).unwrap();
+        assert_eq!((note.reads, note.moves), (1, 1));
+        assert_eq!(view_read_loop(TuneHoist::All, srv, 0), [0, 1, 0, 1], "plain hoist: no texel read moves");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 1), [0, 1, 0, 1], "the loop writes a texture");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, (2 | 0x1000, 0), 0), [0, 1, 0, 1], "an unordered-access view");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, (11, 0), 0), [0, 1, 0, 1], "a raw buffer is not a texture");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 2), [0, 1, 0, 1], "a coordinate made in the loop");
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K8): CS_ReconstructSurfaces' splat in small. Two umax sites of
+    /// one value, each behind its own branch: `T` at `(umin(x, C), y)` in the first diamond, `S` at
+    /// `(umin(x + 1, C), y)` in the second, `x + 1` and `S`'s guard made in the first join.
+    /// `form`: 0 as such, 1 `S` on another view, 2 `S` two columns on, 3 `S` of another value, 4
+    /// `S`'s block returns (the other way empty blocks to a return).
+    /// Run in a tuned scope of `knobs` on a host of `amd`; what the module then holds: the
+    /// entry's cross-lane reads, whether `T`'s value is a select, whether `S`'s branch changed.
+    fn splat(knobs: crate::emit::AmdKnobs, amd: bool, form: u8) -> (usize, bool, bool) {
+        let mut s = Shader::new(false);
+        let entry = s.entry;
+        let (a1, skip1, j1, a2, skip2, j2) =
+            (s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block());
+        let (zero, one, two, seven) = (s.m.i32(0), s.m.i32(1), s.m.i32(2), s.m.i32(7));
+        let clamp = s.m.i32(2_147_483_584);
+        let undef = s.m.undef(s.t.i32);
+        let x = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[zero]);
+        let y = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[one]);
+        let v = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[two]);
+        let w = s.m.bin(entry, Bin::Xor, v, seven);
+        let index = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[zero]);
+        let other = s.m.bin(entry, Bin::Add, index, one);
+        let c1 = s.m.cmp(entry, pred::SLT, x, y);
+        s.m.terminate(entry, Term::CondBr(c1, skip1, a1));
+        let uav = (4098, 261);
+        let h1 = s.heap_handle(a1, index, false, false, uav);
+        let col = s.op(a1, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[x, clamp]);
+        s.op(a1, "atomicBinOp.i32", Attr::NoUnwind, s.t.i32, 78, &[h1, seven, col, y, undef, v]);
+        s.m.terminate(a1, Term::Br(j1));
+        s.m.terminate(skip1, Term::Br(j1));
+        let x1 = s.m.bin(j1, Bin::Add, one, x);
+        let c2 = s.m.cmp(j1, pred::SLT, x1, v);
+        s.m.terminate(j1, Term::CondBr(c2, skip2, a2));
+        let h2 = s.heap_handle(a2, if form == 1 { other } else { index }, false, false, uav);
+        let at = if form == 2 { s.m.bin(a2, Bin::Add, x1, one) } else { x1 };
+        let col2 = s.op(a2, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[at, clamp]);
+        let value = if form == 3 { w } else { v };
+        s.op(a2, "atomicBinOp.i32", Attr::NoUnwind, s.t.i32, 78, &[h2, seven, col2, y, undef, value]);
+        // (form 4: the last site ends the program, as 11bb's does)
+        s.m.terminate(a2, if form == 4 { Term::Ret } else { Term::Br(j2) });
+        s.m.terminate(skip2, Term::Br(j2));
+        s.m.terminate(j2, Term::Ret);
+        crate::emit::tune::test_host(amd, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(DEAD)));
+        let m = &s.m;
+        let reads = calls(m, entry, "dx.op.waveReadLaneAt.i32").len();
+        let atomic = calls(m, a1, "dx.op.atomicBinOp.i32");
+        let selected = match atomic.as_slice() {
+            [V::Inst(i)] => match &m.insts[*i as usize].op {
+                Op::Call(_, args) => matches!(m.op_of(args[6]), Some(Op::Select(..))),
+                _ => false,
+            },
+            _ => false,
+        };
+        let changed = !matches!(m.blocks[j1].term, Some(Term::CondBr(c, ..)) if c == c2);
+        (reads, selected, changed)
+    }
+
+    /// PO-K8: with the place knob's atomic merge the splat's two sites pair (the right-hand one's
+    /// column, row, guard, value, and the merge bits back: five reads); not without the merge, not
+    /// on an NVIDIA host, nor where the sites are on two views, two columns apart or of two values.
+    #[test]
+    fn the_atomic_merge_pairs_a_splat_s_neighbouring_sites() {
+        use crate::emit::{AmdKnobs, PassKnobs, TunePlace};
+        let merge = AmdKnobs {
+            passes: PassKnobs { place: Some(TunePlace::OneDword), merge_atomics: true, ..PassKnobs::NONE },
+            ..AmdKnobs::default()
+        };
+        let place = AmdKnobs { passes: PassKnobs { place: Some(TunePlace::OneDword), ..PassKnobs::NONE }, ..AmdKnobs::default() };
+        assert_eq!(splat(merge, true, 0), (5, true, true), "merged");
+        let note = crate::emit::tune_atomic_merge_note(0).unwrap();
+        assert_eq!((note.pairs, note.sites, note.reads), (1, 2, 5));
+        assert_eq!(splat(merge, true, 4), (5, true, true), "the last site returns");
+        assert_eq!(splat(place, true, 0), (0, false, false), "the place knob alone");
+        assert_eq!(splat(merge, false, 0), (0, false, false), "an NVIDIA host");
+        assert_eq!(splat(merge, true, 1), (0, false, false), "two views");
+        assert_eq!(splat(merge, true, 2), (0, false, false), "two columns on");
+        assert_eq!(splat(merge, true, 3), (0, false, false), "two values");
+    }
+
+    /// PO-K8: the merge's protocol, lane by lane, as `merge_neighbour_atomics` emits it, against
+    /// the stock atomics, over random splats of 64-lane and 32-lane waves with lanes out of `D`:
+    /// the same umax at every address. (Each lane reads lane `(i + 63) & 63` and `(i + 1) & 63`,
+    /// and a lane past the wave or out of `D` has a 0 ballot bit.)
+    #[test]
+    fn the_atomic_merge_writes_what_the_stock_atomics_write() {
+        use std::collections::BTreeMap;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..4000 {
+            let width = if round % 3 == 0 { 32 } else { 64 };
+            // per lane: in D, (x, y), value, guards of T (x, y) and S (x + 1, y)
+            let lanes: Vec<(bool, i32, i32, u32, bool, bool)> = (0..width)
+                .map(|i| {
+                    let r = next();
+                    let smooth = r & 3 != 0;
+                    let x = if smooth { i as i32 % 8 + (r >> 8 & 1) as i32 } else { (r >> 8 & 7) as i32 };
+                    let y = if smooth { i as i32 / 8 } else { (r >> 12 & 7) as i32 };
+                    (r >> 16 & 7 != 0, x, y, (r >> 20 & 0xff) as u32, r >> 30 & 3 != 0, r >> 33 & 3 != 0)
+                })
+                .collect();
+            let lane = |j: usize| (j < width).then(|| lanes[j]);
+            let ballot = |j: usize| lane(j).is_some_and(|l| l.0);
+            let mut stock: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+            let mut merged: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+            let put = |m: &mut BTreeMap<(i32, i32), u32>, at: (i32, i32), v: u32| {
+                let e = m.entry(at).or_insert(0);
+                *e = (*e).max(v);
+            };
+            for (i, &(inside, x, y, v, gt, gs)) in lanes.iter().enumerate() {
+                if !inside {
+                    continue;
+                }
+                if gt {
+                    put(&mut stock, (x, y), v);
+                }
+                if gs {
+                    put(&mut stock, (x + 1, y), v);
+                }
+                // T: from the lane before
+                let l = (i + 63) & 63;
+                let m = ballot(l) && {
+                    let (_, lx, ly, _, _, lgs) = lane(l).expect("in the ballot");
+                    gt && lgs && lx + 1 == x && ly == y
+                };
+                if gt {
+                    let lv = lane(l).map_or(0, |o| o.3);
+                    put(&mut merged, (x, y), if m { v.max(lv) } else { v });
+                }
+                // S: unless the lane after took it
+                let r = (i + 1) & 63;
+                let given = ballot(r) && {
+                    let (_, rx, ry, _, rgt, _) = lane(r).expect("in the ballot");
+                    // (lane r's own M, made of what it read of this lane)
+                    rgt && gs && x + 1 == rx && y == ry
+                };
+                if gs && !given {
+                    put(&mut merged, (x + 1, y), v);
+                }
+            }
+            assert_eq!(stock, merged, "round {round}");
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The same table read on both sides of a branch, of `mask`'s dwords: how many reads are
     /// left once `passes` ran. (After vodka's test below, 6d08b4d; 2026-12-10.)
     fn table_reads_left(mask: u8, passes: u32) -> usize {

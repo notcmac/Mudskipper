@@ -3371,6 +3371,13 @@
     "launcher.setup.preset.high": "PS5 Pro 畫面：等級高於 Series X。RTX 40 和 50 顯示卡的光線追蹤反射最清晰。",
     "launcher.setup.preset.low": "Xbox Series S 模式：較輕的畫面，適合顯示記憶體較少或速度較慢的顯示卡。",
     "launcher.setup.preset.medium": "以良好的速度呈現 Xbox Series X 畫面。RTX 40 和 50 顯示卡的光線追蹤反射更清晰。",
+    "launcher.preset.high.about": "PS5 Pro 模式",
+    "launcher.preset.low.about": "Xbox Series S 模式",
+    "launcher.preset.medium.about": "Xbox Series X 模式",
+    "launcher.preset.note.text": "此預設會將所有圖形設定調整為與對應主機一致。光線追蹤、超解析度和幀生成可以在這裡更改，預設保持不變；選擇自訂可更改其餘設定。自訂以此預設的設定為起點。",
+    "launcher.preset.note.title": "{0}：{1}",
+    "launcher.preset.potato.about": "全部關閉或調至最低，幀生成最高 4x",
+    "launcher.preset.ultra.about": "PS5 Pro（More Better）",
     "launcher.setup.preset.potato": "全部關閉或調至最低，幀生成最高 4x（使用 DLSS 幀生成的 RTX 40 顯示卡為 2x）：在低階電腦上獲得最多幀數。",
     "launcher.setup.preset.ultra": "LARP More Better 的 PS5 Pro 預設：PS5 Pro 的等級，還有更多。需要強大的顯示卡。"
   }

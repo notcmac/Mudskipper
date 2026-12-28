@@ -84,7 +84,7 @@ impl Store {
                 continue;
             }
             self.kept.remove(&since);
-            if let Some(s) = self.leave(name, frame) {
+            if let Some(s) = self.leave(name, frame, crate::amd_speed::mips::Cause::Age) {
                 self.trimmed.went(name, now);
                 gone.push(s);
             }

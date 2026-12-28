@@ -2032,7 +2032,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
             _ => 0,
         };
-        let Some((texture, casts, committed)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
+        let Some((texture, casts, committed, sized)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
             r.host.refused.store(true, Relaxed);
             return None;
         };
@@ -2060,7 +2060,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 "depth textures: one with unordered access made"
             );
         }
-        let mut host = HostTexture::new(texture, layout);
+        let mut host = HostTexture::sized(texture, layout, sized);
         host.filled = fills(&r.desc);
         host.idle = idle::Idle::of(committed && !r.host.placed.load(Relaxed), host.flags, None);
         if !casts.is_empty() {
@@ -2351,10 +2351,22 @@ impl HostTexture {
 
     /// The host copy of a title texture, made in host layout `layout`.
     fn new(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
+        HostTexture::sized(texture, layout, None)
+    }
+
+    /// [`HostTexture::new`], with the bytes the memory account already asked
+    /// the device for it, if any (`committed`; used only with
+    /// `CMAC_AMD_HOST_COPY_QUERIES` on, sc-memory-08: the same query, same
+    /// description, same device).
+    fn sized(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        layout: u32,
+        committed: Option<u64>,
+    ) -> HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         // SAFETY: a plain query on a live resource.
         let desc = unsafe { texture.GetDesc() };
-        let bytes = host_bytes(desc);
+        let bytes = crate::amd_speed::memory_shadow::host_copy_bytes(committed, || host_bytes(desc));
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
@@ -2549,23 +2561,31 @@ fn shape_of(
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_FEATURE_DATA_FORMAT_INFO, D3D12_FEATURE_FORMAT_INFO, D3D12_RESOURCE_DIMENSION_TEXTURE3D, ID3D12Device,
     };
-    let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: desc.Format, PlaneCount: 1 };
-    let mut device: Option<ID3D12Device> = None;
-    // SAFETY: plain queries: the texture's device, and a format's planes
-    // into a structure of the given size.
-    unsafe {
-        if texture.GetDevice(&mut device).is_ok()
-            && let Some(device) = &device
-        {
-            let asked =
-                device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, (&raw mut info).cast(), size_of_val(&info) as u32);
-            if asked.is_err() {
-                info.PlaneCount = 1;
+    // The device's answer, `None` where it could not be asked (one plane).
+    // Asked for every copy, or once per format with
+    // `CMAC_AMD_HOST_COPY_QUERIES` on (sc-memory-08).
+    let ask = || {
+        let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: desc.Format, PlaneCount: 1 };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain queries: the texture's device, and a format's planes
+        // into a structure of the given size.
+        unsafe {
+            if texture.GetDevice(&mut device).is_ok()
+                && let Some(device) = &device
+            {
+                let asked = device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_INFO,
+                    (&raw mut info).cast(),
+                    size_of_val(&info) as u32,
+                );
+                return asked.is_ok().then_some(info.PlaneCount);
             }
         }
-    }
+        None
+    };
+    let planes = crate::amd_speed::memory_shadow::plane_count(desc.Format.0, ask);
     let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
-    [u32::from(desc.MipLevels).max(1), slices.max(1), u32::from(info.PlaneCount).max(1)]
+    [u32::from(desc.MipLevels).max(1), slices.max(1), planes]
 }
 
 /// Keeps a title texture referenced until dropped.
@@ -2755,14 +2775,16 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
 /// `at`: the address of a title's object at an address (0: none): one in
 /// the alias pool is placed in the pool's heap where its host copies share
 /// memory (`crate::poolheap`), else and otherwise committed. Last, whether it
-/// is committed (a memory of its own, for `idle`).
+/// is committed (a memory of its own, for `idle`), and then the bytes the
+/// memory account asked the device for (committed textures only).
+#[allow(clippy::type_complexity)]
 fn host_texture(
     desc: &ResourceDesc,
     state: u32,
     clear: *const c_void,
     title: Option<&[u32]>,
     at: usize,
-) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool)> {
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool, Option<u64>)> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
     if desc.dimension == BUFFER {
@@ -2789,6 +2811,16 @@ fn host_texture(
         }
         value
     });
+    // (Speed plan p09-s3 + p09-a2 part 1, CMAC_AMD_CLEAR_HINT on AMD: a target's learned clear value, a depth one's typed format. Off: as given.)
+    let clear_value = crate::amd_speed::twin_frame::clear_hint::at_creation(
+        clear_value,
+        d.format,
+        d.flags,
+        d.width,
+        d.height,
+        d.depth_or_array_size,
+        d.sample_count,
+    );
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
@@ -2814,10 +2846,22 @@ fn host_texture(
     let Some(title) = title else {
         let _zone = cmac_tracy::zone!("host texture: placed in a heap");
         let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-        let texture = crate::texheap::texture(host, (&raw const d).cast(), state)?;
+        // (Speed plan p09-s3 hook B: the clear value too; `None` unless CMAC_AMD_CLEAR_HINT set one, as before.)
+        let texture = crate::texheap::texture(host, (&raw const d).cast(), state, clear_value.as_ref())?;
         name(&texture, false);
         crate::host::note_texture(what, &texture);
-        return Some((texture, Box::default(), false));
+        // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the target census.)
+        crate::amd_speed::twin_frame::census::made(
+            windows::core::Interface::as_raw(&texture) as usize,
+            d.format,
+            d.flags,
+            d.width,
+            d.height,
+            clear_value.as_ref(),
+            crate::amd_speed::twin_frame::census::Made::TitlePlaced,
+            0,
+        );
+        return Some((texture, Box::default(), false, None));
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
@@ -2965,6 +3009,9 @@ fn host_texture(
         Ok(Some(t)) => {
             // (One placed in the alias pool's heap is counted with the heap.)
             let mut committed = false;
+            // (The bytes the memory account asked the device for, for the
+            // host copy's own count: sc-memory-08, `CMAC_AMD_HOST_COPY_QUERIES`.)
+            let mut sized = None;
             if !pooled.get() {
                 // (One placed in a heap of its own: the heap is its memory,
                 // freed with it, and takes its residency priority.)
@@ -2972,7 +3019,7 @@ fn host_texture(
                 committed = own_heap.is_none();
                 match &own_heap {
                     Some(h) => crate::hostmem::heap(crate::hostmem::Pool::Textures, h),
-                    None => crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t),
+                    None => sized = crate::hostmem::committed_sized(crate::hostmem::Pool::Textures, &heap, &t),
                 }
                 if let Some(priority) = crate::residency::for_texture_flags(d.flags, crate::residency::as_windows()) {
                     match &own_heap {
@@ -2983,7 +3030,18 @@ fn host_texture(
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
-            Some((t, casts.into_boxed_slice(), committed))
+            // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the target census.)
+            crate::amd_speed::twin_frame::census::made(
+                windows::core::Interface::as_raw(&t) as usize,
+                d.format,
+                d.flags,
+                d.width,
+                d.height,
+                clear_value.as_ref(),
+                crate::amd_speed::twin_frame::census::Made::of(pooled.get(), committed),
+                casts.len(),
+            );
+            Some((t, casts.into_boxed_slice(), committed, sized))
         }
         made => {
             tracing::warn!(error = ?made.err(), desc = ?d, layout = state, "no host texture");
@@ -3923,8 +3981,12 @@ pub(crate) fn placed_memory_remapped(at: usize, len: usize) {
     let search_start = at.saturating_sub(PLACED_MAX_BYTES.load(Acquire));
     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // 2026-12-15: the mapped extent is independent of resident mip count.
-    let reuse = crate::rev5::streaming();
+    // (sc-memory-01, 2026-12-26: also with `CMAC_AMD_PLACED_EXTENT` on AMD.)
+    let reuse = crate::amd_speed::memory_shadow::placed_extent_reuse(crate::rev5::streaming());
+    let clock = crate::amd_speed::memory_shadow::placed_extent_clock();
+    let mut seen = 0u64;
     for (&(addr, desc), &record) in map.range((search_start, [0; 14])..(end, [0; 14])) {
+        seen += 1;
         let size = record.extent(&desc, reuse);
         if addr < end && addr.saturating_add(size) > at {
             resource(record.ptr as This)
@@ -3933,6 +3995,7 @@ pub(crate) fn placed_memory_remapped(at: usize, len: usize) {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    crate::amd_speed::memory_shadow::placed_remap_done(clock, if reuse { seen } else { 0 });
 }
 
 fn reap_retired_placed(finished: u64, now_ms: u64) {
@@ -4050,12 +4113,16 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
                 let mut max_b = 0u64;
                 // 2026-12-15: retain exact interval bounds after every
                 // removal, including when the largest entry was evicted.
-                let reuse = crate::rev5::streaming();
+                // (sc-memory-01, 2026-12-26: also with `CMAC_AMD_PLACED_EXTENT` on AMD.)
+                let reuse = crate::amd_speed::memory_shadow::placed_extent_reuse(crate::rev5::streaming());
+                let clock = crate::amd_speed::memory_shadow::placed_extent_clock();
                 for (&(a, d), &record) in map.iter() {
                     let b = record.extent(&d, reuse);
                     max_b = max_b.max(b);
                     max_e = max_e.max(a.saturating_add(b));
                 }
+                let reused = if reuse { map.len() as u64 } else { 0 };
+                crate::amd_speed::memory_shadow::placed_rebuild_done(clock, reused);
                 PLACED_MIN_ADDR.store(min_a, Ordering::Release);
                 PLACED_MAX_END.store(max_e, Ordering::Release);
                 PLACED_MAX_BYTES.store(max_b, Ordering::Release);
@@ -4536,6 +4603,30 @@ impl TextureAtCache {
         self.entries.insert((address, key), r);
         Some(r)
     }
+
+    /// sc-memory-02: takes `epoch` as the cache's own; true when entries were dropped for it
+    /// (an epoch bump this thread saw).
+    fn take_epoch(&mut self, epoch: u64) -> bool {
+        if self.epoch == epoch {
+            return false;
+        }
+        self.epoch = epoch;
+        let had = !self.entries.is_empty();
+        self.entries.clear();
+        had
+    }
+
+    /// sc-memory-02: keeps `r` for `(address, key)` while the cache is still at `epoch`, within
+    /// its bound.
+    fn keep(&mut self, epoch: u64, address: u64, key: [u32; 14], r: usize) {
+        if self.epoch != epoch {
+            return;
+        }
+        if self.entries.len() >= self.max {
+            self.entries.clear();
+        }
+        self.entries.insert((address, key), r);
+    }
 }
 
 #[cfg(test)]
@@ -4606,6 +4697,11 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         }
     }
     let frame = crate::frame::current();
+    // sc-memory-02 (2026-12-26): `CMAC_AMD_TEXTURE_AT_CACHE` on an AMD card takes the per-thread
+    // cache with its hit fixed ([`texture_at_cached`]). Off, as before.
+    if crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on() {
+        return texture_at_cached(address, key, frame);
+    }
     if !texture_at_cache_on() {
         let found = texture_at_table(address, &key);
         if let Some(p) = found {
@@ -4640,7 +4736,76 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
 /// [`texture_at`] from the shared `PLACED_TEXTURES` table (expects
 /// canonicalized `desc` from [`placed_desc_key`]).
 fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
-    let frame = crate::frame::current();
+    texture_at_table_at(address, desc, crate::frame::current())
+}
+
+/// sc-memory-02: [`texture_at`] through a per-thread cache whose hit does what the table's hit
+/// does: the texture is no longer remapped (its idle limit is the normal one again), an unmapped
+/// one counts as handed out again ([`PLACED_REUSED`]), and it is touched once, at `frame`. A miss
+/// goes to the table at the same `frame` (one touch there, no second one here). The old
+/// `CMAC_TEXTURE_AT_CACHE` hit only touched, so a remapped texture still in use kept the short
+/// idle limit (8 frames instead of 300) and a reused one went uncounted.
+fn texture_at_cached(address: u64, key: [u32; 14], frame: u64) -> Option<This> {
+    use crate::amd_speed::memory_shadow as lane;
+    thread_local! {
+        static SEEN: std::cell::RefCell<TextureAtCache> =
+            std::cell::RefCell::new(TextureAtCache::new(TEXTURE_AT_TLS_MAX));
+    }
+    let epoch = PLACED_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    let hit = SEEN.with(|s| {
+        let mut cache = s.borrow_mut();
+        if cache.take_epoch(epoch) {
+            lane::texture_at_epoch_bump();
+        }
+        let this = *cache.entries.get(&(address, key))? as This;
+        if !live(this) {
+            cache.entries.remove(&(address, key));
+            return None;
+        }
+        // Only a texture in use (touched this frame or, with ages in frames, the last) is
+        // handed out without the table's lock: the sweep lets go of one only past 8 idle frames,
+        // so it cannot be letting this one go now. A colder one goes to the table, whose lock the
+        // sweep holds while it lets go (as with every switch off); the entry is kept.
+        let used = resource(this).host.last_used_frame.load(std::sync::atomic::Ordering::Relaxed);
+        if !cache_hit_in_use(used, frame, placed_age_in_time()) {
+            return None;
+        }
+        Some(this)
+    });
+    if let Some(this) = hit {
+        placed_hit(this, frame);
+        lane::texture_at_hit();
+        return Some(this);
+    }
+    lane::texture_at_miss();
+    let found = texture_at_table_at(address, &key, frame)?;
+    SEEN.with(|s| s.borrow_mut().keep(epoch, address, key, found as usize));
+    Some(found)
+}
+
+/// sc-memory-02: whether a cached placed texture last touched at frame `used` may be handed out
+/// at `frame` without the table's lock. Touched this frame (or later): yes. Touched the frame
+/// before: yes when ages are frames only (the sweep needs 8 idle frames at least), no with
+/// `CMAC_PLACED_AGE_IN_TIME` (one slow frame may meet the age in wall time). Older: no.
+fn cache_hit_in_use(used: u64, frame: u64, in_time: bool) -> bool {
+    const _: () = assert!(PLACED_UNMAPPED_IDLE_FRAMES > 2);
+    used >= frame || (!in_time && used.saturating_add(1) == frame)
+}
+
+/// What a found placed texture's lookup does to it: no longer remapped, counted when it was
+/// unmapped ([`PLACED_REUSED`]), touched at `frame`.
+fn placed_hit(this: This, frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let host = &resource(this).host;
+    host.remapped.store(false, Relaxed);
+    if host.unmapped.swap(false, Relaxed) {
+        PLACED_REUSED.fetch_add(1, Relaxed);
+    }
+    touch_placed(this, frame);
+}
+
+/// [`texture_at_table`] at `frame`.
+fn texture_at_table_at(address: u64, desc: &[u32; 14], frame: u64) -> Option<This> {
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(record) = map.get(&(address, *desc)) {
         let this = record.ptr as This;
@@ -5106,6 +5271,100 @@ mod texture_at_cache_tests {
         assert_eq!(lookups, 2);
     }
 
+    /// sc-memory-02 review fix: only a texture in use is a cache hit (no sweep can be letting
+    /// it go); a colder one goes to the table under its lock.
+    #[test]
+    fn texture_at_amd_cache_hits_only_textures_in_use() {
+        assert!(cache_hit_in_use(10, 10, false));
+        assert!(cache_hit_in_use(11, 10, true), "touched by a thread a frame ahead");
+        assert!(cache_hit_in_use(9, 10, false), "the frame before, ages in frames");
+        assert!(!cache_hit_in_use(9, 10, true), "the frame before, ages in time: the table");
+        assert!(!cache_hit_in_use(8, 10, false), "colder: the table");
+        assert!(!cache_hit_in_use(0, 300, false));
+    }
+
+    /// sc-memory-02: the AMD cache's epoch and bound, as the old cache keeps them.
+    #[test]
+    fn texture_at_amd_cache_epoch_and_bound() {
+        let mut cache = TextureAtCache::new(2);
+        let key = placed_desc_key(&[3, 0, 0, 0, 64, 0, 64, 0x10001, 87, 1, 0, 0, 0, 0]);
+        assert!(!cache.take_epoch(0), "same epoch: kept");
+        assert!(!cache.take_epoch(1), "empty cache: nothing dropped");
+        cache.keep(1, 0x1000, key, 0xA);
+        cache.keep(0, 0x2000, key, 0xB);
+        assert_eq!(cache.entries.len(), 1, "a lookup of an older epoch is not kept");
+        cache.keep(1, 0x2000, key, 0xB);
+        cache.keep(1, 0x3000, key, 0xC);
+        assert_eq!(cache.entries.len(), 1, "bounded: cleared at the max");
+        assert!(cache.take_epoch(2), "a bump empties it");
+        assert!(cache.entries.is_empty());
+    }
+
+    /// sc-memory-02: the AMD cache's hit does what the table's hit does (the old cache's hit did
+    /// not), and the switch is off unless asked on an AMD card, so texture_at asks the table.
+    #[test]
+    fn texture_at_amd_cache_hit_clears_remapped_and_counts_reuse() {
+        use std::sync::atomic::Ordering;
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on()));
+        crate::amd_speed::test_card(true, || assert!(!crate::amd_speed::memory_shadow::TEXTURE_AT_CACHE.on()));
+        let desc = ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: 64,
+            height: 64,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 0,
+        };
+        let mut raw_desc = [0u32; 14];
+        unsafe { raw_desc.as_mut_ptr().cast::<ResourceDesc>().write_unaligned(desc) };
+        let key = placed_desc_key(&raw_desc);
+        let address = 0x6E02_0000_u64;
+        let props = HeapProperties { kind: 0, cpu_pages: 0, pool: 0, creation_nodes: 0, visible_nodes: 0 };
+        let boxed = new_resource(desc, props, 0, Backing::Address(address as *mut u8), 0, std::ptr::null(), &[]);
+        let ptr = Box::into_raw(boxed) as usize;
+        let this = ptr as This;
+        resource(this).host.placed.store(true, Ordering::Relaxed);
+        // Pinned, so no other test's sweep takes it (or bumps the epoch for it).
+        resource(this).host.stage_pins.fetch_add(1, Ordering::SeqCst);
+        PLACED_TEXTURES.lock().unwrap().insert((address, key), PlacedRecord::new(ptr, &key));
+
+        // Miss: the table's hit, at the frame given.
+        let epoch = PLACED_EPOCH.load(Ordering::Acquire);
+        resource(this).host.remapped.store(true, Ordering::Relaxed);
+        let first = texture_at_cached(address, key, 7);
+        if PLACED_EPOCH.load(Ordering::Acquire) != epoch {
+            // (Another test's sweep ran between: nothing is said.)
+            PLACED_TEXTURES.lock().unwrap().remove(&(address, key));
+            return;
+        }
+        assert_eq!(first, Some(this));
+        assert!(!resource(this).host.remapped.load(Ordering::Relaxed));
+        assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 7);
+
+        // Hit (no table): the same work.
+        PLACED_TEXTURES.lock().unwrap().remove(&(address, key));
+        resource(this).host.remapped.store(true, Ordering::Relaxed);
+        resource(this).host.unmapped.store(true, Ordering::Relaxed);
+        let reused = PLACED_REUSED.load(Ordering::Relaxed);
+        // (The same frame: a hit hands out only a texture in use, `cache_hit_in_use`.)
+        let got = texture_at_cached(address, key, 7);
+        // (Another test's sweep may bump the epoch between the two calls: then it is a miss of
+        // an empty table, and nothing is said about the hit.)
+        if PLACED_EPOCH.load(Ordering::Acquire) == epoch {
+            assert_eq!(got, Some(this));
+            assert!(!resource(this).host.remapped.load(Ordering::Relaxed), "hit: no longer remapped");
+            assert!(!resource(this).host.unmapped.load(Ordering::Relaxed));
+            assert!(PLACED_REUSED.load(Ordering::Relaxed) > reused, "hit: reuse counted");
+            assert_eq!(resource(this).host.last_used_frame.load(Ordering::Relaxed), 7);
+        }
+        // (A cold one goes to the table instead: `texture_at_amd_cache_hits_only_textures_in_use`.)
+    }
+
     /// 2026-12-15: a reused address with a new descriptor must receive
     /// the new extent. Preserve the one-byte fallback for unknown layouts.
     #[test]
@@ -5125,6 +5384,31 @@ mod texture_at_cache_tests {
         assert!(large.bytes > small.bytes);
         assert_eq!(large.extent(&words, true), large.extent(&words, false));
         assert_eq!(PlacedRecord::new(1, &[0; 14]).bytes, 1);
+    }
+
+    /// sc-memory-01: `CMAC_AMD_PLACED_EXTENT` takes the kept bytes; they are the rebuilt ones
+    /// for every size, mip count, slice count and format tried, so the bounds and the remap
+    /// marks are the same either way. Off (any card), the old choice is kept.
+    #[test]
+    fn placed_extent_reuse_is_the_rebuilt_extent() {
+        for (width, height) in [(1u32, 1u32), (64, 64), (100, 37), (2048, 1024), (4096, 4096)] {
+            for (mips, slices) in [(1u32, 1u32), (4, 1), (12, 1), (1, 6), (8, 3)] {
+                for format in [28u32, 71, 77, 87, 98] {
+                    let mut words = [0u32; 14];
+                    words[0] = 3;
+                    words[4] = width;
+                    words[6] = height;
+                    words[7] = slices | (mips << 16);
+                    words[8] = format;
+                    words[9] = 1;
+                    let record = PlacedRecord::new(1, &words);
+                    assert_eq!(record.extent(&words, true), record.extent(&words, false), "{words:?}");
+                }
+            }
+        }
+        crate::amd_speed::test_card(false, || {
+            assert!(!crate::amd_speed::memory_shadow::placed_extent_reuse(false));
+        });
     }
 
     #[test]

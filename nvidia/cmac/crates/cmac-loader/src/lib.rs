@@ -85,12 +85,13 @@ mod windows;
 
 pub use crash::{
     crash_report_build, locate, log_crash, log_crashes_to, note_title_output, report_crashes,
-    report_unhandled, report_unhandled_crashes,
+    report_unhandled, report_unhandled_crashes, tag_known_title_faults,
 };
 pub use crash_exit::{TitleFilter, end_unhandled};
 pub use scrub::folders as crash_report_folders;
-pub use after::call_after;
+pub use after::{AfterStats, after_stats, call_after, freeze_sites};
 pub use console_insn::exchange_code;
+pub use console_insn::{ConsoleTrapStats, console_trap_stats, set_console_speed};
 pub use frame_batch_take::enable_frame_batch_take;
 pub use frame_pools::wait_for_pools;
 pub use gone_things::go_on_without_gone_things;
@@ -108,6 +109,7 @@ pub use stacks::{dump_stacks, dump_stacks_on_schedule};
 pub use threads::disable_thread_calls;
 pub use thunks::UnimplementedPolicy;
 pub use tls::direct::title_code_as_loaded;
+pub use tls::direct::speed::{Report as TlsPlanReport, TLS_PLAN_WORDS, set_tls_plan};
 pub use tls::{Rewrite, before_rewrites, redirect_loads, rewrites_between, title_code_before_tls, title_tls_block, title_tls_index};
 #[cfg(feature = "diagnostics")]
 pub use tls_watch::{TlsWatchCounts, tls_watch_counts};

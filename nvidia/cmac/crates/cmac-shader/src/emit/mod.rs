@@ -157,6 +157,13 @@ pub use wave32_retry::{
 };
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// 2026-12-26 (the AMD speed plan's registry step 0): the translator lanes' modules and their
+// `CMAC_AMD_*` switch (an AMD host only); in no key while they change no translation.
+pub mod amd_speed;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin lds-trim
 // 2026-12-23 (the learning plan's C2, `CMAC_LDS_AUTO_TRIM`): the automatic group-memory trim's
 // note and counts, for the host's black box.
@@ -177,6 +184,9 @@ pub use tune::{
     MAX_LDS_FLOOR_DWORDS, OPT_SETS as TUNE_OPT_SETS, OptSet as TuneOptSet, PassKnobs, Place as TunePlace,
     RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote,
     TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+    FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
+    HOIST_VIEWS_BIT as TUNE_HOIST_VIEWS_BIT, ViewReadNote as TuneViewReadNote, view_read_note as tune_view_read_note,
+    AtomicMergeNote as TuneAtomicMergeNote, MERGE_ATOMICS_BIT as TUNE_MERGE_ATOMICS_BIT, atomic_merge_note as tune_atomic_merge_note,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
@@ -199,6 +209,126 @@ pub use vote_fold::{
     SWITCH as VOTE_FOLD_SWITCH, Switch as VoteFoldSwitch, VoteFoldCounts, VoteFoldNote, armed as vote_fold_armed,
     counts as vote_fold_counts, key as vote_fold_key, parse as parse_vote_fold, set_note as set_vote_fold_note,
     switch as vote_fold_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin mesh-one-site
+// 2026-12-25 (the cut plan's G-K3, `CMAC_AMD_MESH_ONE_SITE`): one `emitIndices` site and one store
+// site per mesh output, on an AMD card (`emit/new_work/mesh_one_site.rs`, a child of `bitcode::opt`).
+pub use bitcode::opt::mesh_one_site::{
+    DEFAULT_VGPRS as MESH_ONE_SITE_DEFAULT_VGPRS, MeshOneSiteCounts, MeshOneSiteNote, Merged as MeshOneSiteMerged,
+    Outcome as MeshOneSiteOutcome, SWITCH as MESH_ONE_SITE_SWITCH, Switch as MeshOneSiteSwitch,
+    VGPRS_SWITCH as MESH_ONE_SITE_VGPRS_SWITCH, armed as mesh_one_site_armed, counts as mesh_one_site_counts,
+    parse as parse_mesh_one_site, set_note as set_mesh_one_site_note, switch as mesh_one_site_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's P11-K6, `CMAC_AMD_SCALAR_READS`): an AMD host's scalar buffer loads
+// at addresses `alike` proves the same in every lane, read through the first lane, by program
+// (`emit/new_work/scalar_reads.rs`).
+#[path = "new_work/scalar_reads.rs"]
+pub(crate) mod scalar_reads;
+pub use scalar_reads::{
+    SWITCH as SCALAR_READS_SWITCH, ScalarReadCounts, ScalarReadNote, ScalarReadTotals, Switch as ScalarReadsSwitch,
+    armed as scalar_reads_armed, parse as parse_scalar_reads, programs as scalar_reads_programs,
+    set_note as set_scalar_reads_note, switch as scalar_reads_switch, totals as scalar_reads_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's X7, `CMAC_AMD_GUARD_SELECTS`): an AMD host's guarded-write selects
+// by program, the clean-up's GUARDS / SELECTS / INT_RANGE and same-guard if-regions
+// (`emit/new_work/guard_sel.rs`).
+pub use bitcode::opt::guard_sel::{
+    GuardSelNote, GuardSelTotals, IfCounts as GuardSelCounts, SWITCH as GUARD_SELECTS_SWITCH, Switch as GuardSelSwitch,
+    armed as guard_sel_armed, form_text as guard_sel_form_text, from_default as guard_sel_from_default,
+    parse as parse_guard_sel, programs as guard_sel_programs,
+    set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
+};
+// (2026-12-25, the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`): an AMD host's loop-invariant
+// arithmetic out of loops by program (`emit/new_work/gather_hoist.rs`).
+pub use bitcode::opt::gather_hoist::{
+    HoistCounts as GatherHoistCounts, HoistNote as GatherHoistNote, HoistTotals as GatherHoistTotals,
+    SWITCH as GATHER_HOIST_SWITCH, Switch as GatherHoistSwitch, armed as gather_hoist_armed,
+    parse as parse_gather_hoist, programs as gather_hoist_programs, set_note as set_gather_hoist_note,
+    switch as gather_hoist_switch, totals as gather_hoist_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD host's divergent loops with
+// one exit, their mask branches taken by the whole wave, by program (`emit/new_work/one_exit.rs`).
+#[path = "new_work/one_exit.rs"]
+pub(crate) mod one_exit;
+pub use one_exit::{
+    OneExitCounts, OneExitNote, Outcome as OneExitOutcome, SWITCH as ONE_EXIT_SWITCH, Switch as OneExitSwitch,
+    armed as one_exit_armed, counts as one_exit_counts, form_text as one_exit_form_text, parse as parse_one_exit,
+    programs as one_exit_programs, set_note as set_one_exit_note, switch as one_exit_switch,
+    from_default as one_exit_from_default, AMD_DEFAULT as ONE_EXIT_AMD_DEFAULT,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's X15, `CMAC_AMD_DEAD_LDS`): an AMD host's group memory that nothing
+// reads dropped, by program (`emit/new_work/dead_lds.rs`).
+pub use bitcode::opt::dead_lds::{
+    DeadLdsNote, DeadLdsTotals, Kept as DeadLdsKept, SWITCH as DEAD_LDS_SWITCH, Strip as DeadLdsStrip, Switch as DeadLdsSwitch,
+    armed as dead_lds_armed, parse as parse_dead_lds, set_note as set_dead_lds_note, switch as dead_lds_switch,
+    totals as dead_lds_totals, from_default as dead_lds_from_default, AMD_DEFAULT as DEAD_LDS_AMD_DEFAULT,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
+// sign reaches no output, or whose operands cannot be -0, dropped by program
+// (`emit/bitcode/opt/zero_sign.rs`).
+pub use bitcode::opt::zero_sign::{
+    AMD_DEFAULT as ZERO_SIGN_AMD_DEFAULT, SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
+    switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
+    parse_with_default as parse_zero_sign_with_default,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// 2026-12-25 (the cut plan's X2 step 2, `CMAC_AMD_HALF_ALU`): an AMD host's native 16-bit float
+// add, subtract and multiply where the console rounds to nearest even, in the programs the
+// switch names (`emit/new_work/half_alu.rs`; ported from larp-more-better v0.8.1, GPL-3.0).
+#[path = "new_work/half_alu.rs"]
+pub(crate) mod half_alu;
+pub use half_alu::{
+    AMD_DEFAULT as HALF_ALU_AMD_DEFAULT, HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
+    SWITCH as HALF_ALU_SWITCH, Switch as HalfAluSwitch, armed as half_alu_armed, counts as half_alu_counts,
+    host_native_16bit, parse as parse_half_alu, set_host_native_16bit, set_note as set_half_alu_note,
+    state as half_alu_state, switch as half_alu_switch, from_default as half_alu_from_default,
+    parse_with_default as parse_half_alu_with_default,
+};
+// 2026-12-25 (the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`): a part of the half-alu work
+// (`emit/new_work/half_value.rs`).
+pub use bitcode::opt::half_value::{
+    HalfValueCounts, HalfValueNote, HalfValueTotals, SWITCH as HALF_VALUE_SWITCH, armed as half_value_armed,
+    programs as half_value_programs, set_note as set_half_value_note, switch as half_value_switch,
+    totals as half_value_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD host's table constant views read
+// only at fixed offsets promoted to root views under the root cap, by program
+// (`emit/lower/promote.rs`, its sibling lines). The switch's words for the host.
+pub use lower::promote::{
+    AMD_PROMOTE_DEFAULT, AMD_PROMOTE_SWITCH, AMD_ROOT_CAP, AmdPromoteNote, amd_promote_armed,
+    amd_promote_from_default, amd_promote_parse, amd_promote_parse_with_default, amd_promote_switch,
+    set_amd_promote_note,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -469,6 +599,17 @@ pub fn shader_opt() -> u32 {
     // §5b: the pass set's word too, `tune::OptSet`, ahead of the AMD branch, for pixel programs
     // as well as compute.)
     if let Some(passes) = tune::passes_in_scope() {
+        return passes;
+    }
+    // (2026-12-25, the cut plan's X7: a program `CMAC_AMD_GUARD_SELECTS` names on an AMD host,
+    // inside its own translation only, `bitcode::opt::guard_sel::passes_here`.)
+    if let Some(passes) = bitcode::opt::guard_sel::passes_here() {
+        return passes;
+    }
+    // (2026-12-25, the cut plan's P11-K1: a program `CMAC_AMD_GATHER_HOIST` names on an AMD host,
+    // inside its own translation only, `bitcode::opt::gather_hoist::passes_here`; after X7's, so
+    // the word X7 builds on has this one's bit too.)
+    if let Some(passes) = bitcode::opt::gather_hoist::passes_here() {
         return passes;
     }
     // cmac-key:new-work-end
@@ -1444,6 +1585,15 @@ fn the_quad_mask_stage_reads_its_mask_at_a_row_with_the_hosts_zero_only_where_as
 /// The program of `c` that [`translate`] translates: its vertex, pixel, compute or mesh
 /// program.
 fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin keys
+    // CMAC_AMD_RULES_MEMO (speed plan sc-gpu-24): the program cmac-gpu's translation_of decoded once for these bytes.
+    // (In no key on any card or switch: the decode is a pure function of the bytes.)
+    if let Some(p) = amd_speed::translator_pipeline::decoded(c.raw) {
+        return Ok(p);
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let dxil = c
         .part(FourCC::DXIL)
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
@@ -1756,6 +1906,12 @@ fn emit_forms(
     let _hash = by_hash::enter_hash(by_hash::hash(c));
     // and its lowering details by its own hash ([`by_hash::Lowering`])
     let _lowering = by_hash::enter_lowering(by_hash::lowering(c));
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin mesh-one-site
+    // (2026-12-25, G-K3: the console VGPRs `CMAC_AMD_MESH_ONE_SITE=all` gates by.)
+    let _vgprs = bitcode::opt::mesh_one_site::enter_vgprs(native.vgprs);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     // A program named in [`by_hash`]: each host wave as a wave of its own, where its wave-wide
     // values are the allocation idiom's ([`lower::wave_local`]), before the form that has the
     // two host waves exchange them.
@@ -1770,6 +1926,33 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its loops' mask
+    // branches taken by the whole wave, `one_exit`; as before where that form is refused.)
+    if let Some(form) = one_exit::takes(by_hash::hash(c)) {
+        let wide = one_exit::wide_blocks(st, form);
+        let n = u32::try_from(wide.len()).unwrap_or(u32::MAX);
+        let taken = if wide.is_empty() || (native.wave64 && host_uses_wave32()) {
+            None
+        } else {
+            match widen_with(c, native, p, false, wide, Some((st, io, res))) {
+                Ok((shader, wave)) if !(native.wave64 && wave == Some(32)) => Some(shader),
+                _ => None,
+            }
+        };
+        let outcome = if taken.is_some() {
+            one_exit::Outcome::Taken { wide: n }
+        } else {
+            one_exit::Outcome::Kept { wide: n }
+        };
+        one_exit::survey(by_hash::hash(c), form, outcome);
+        if let Some(shader) = taken {
+            return Ok(shader);
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let original = emit_program(c, native, p, st, io, res);
     // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4694 (5f05d69b, cjt42554-crypto): guest MODE.IEEE writes honoured in v_med3_f32 (2026-12-11, round 5 upstream sync).
     if native.stage == HwStage::Cs

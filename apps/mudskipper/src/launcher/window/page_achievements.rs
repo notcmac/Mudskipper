@@ -631,7 +631,7 @@ pub(super) fn key(key: usize) -> bool {
 /// The tile an arrow leads to from the one at `at` of `n`; `None` out of the list.
 fn moved(at: usize, key: usize, n: usize) -> Option<usize> {
     match key {
-        0x25 => (at % COLS > 0).then(|| at - 1),
+        0x25 => (!at.is_multiple_of(COLS)).then(|| at - 1),
         0x26 => at.checked_sub(COLS),
         0x27 => (at % COLS + 1 < COLS && at + 1 < n).then_some(at + 1),
         // (Down from the last whole line to a shorter one: its last.)

@@ -48,10 +48,13 @@
 //! That cannot be settled without the title, so this tree follows upstream until it has
 //! been played with the switch on.
 //!
-//! Off on an AMD card, as the AMD release does not have it (`crate::hwinfo::on_unless_amd`'s
-//! rule). `0`/`off`/ `false`/`no` turns it off on any card, `1`/`auto` on.
+//! `0`/`off`/`false`/`no` turns it off on any card, `1`/`auto` on.
+//!
+//! 2026-12-25 (the cut plan): on by default on an AMD card as well, measured
+//! there with `CMAC_CONTAINER_INDEX` and `CMAC_LIGHT_ROLE_AT_MAKE` ([`asked_for`]).
 
 use super::*;
+use crate::amd_speed::submission::thin_reuse;
 // 2026-12-15: isolate the wait, scheduling and caller translation intervals.
 use crate::rev3::{self, Metric};
 use std::collections::VecDeque;
@@ -78,14 +81,21 @@ pub(super) const MOST_THREADS: usize = 32;
 /// What `CMAC_DEFER_LISTS` asks for: whether list calls are written down, and
 /// whether who translates them is tried while the title runs (`auto`).
 ///
-/// Off here on 2026-12-10 (see the top of this file). Since 2026-12-11 as
-/// `crate::hwinfo::on_unless_amd` reads a switch: unset or blank, on unless the card is
-/// AMD's (`amd`, asked only then); `0`, `off`, `false` or `no` off; `auto` on and tried;
-/// anything else on.
-fn asked_for(value: Option<&str>, amd: impl FnOnce() -> bool) -> (bool, bool) {
+/// Unset or blank is on; `0`, `off`, `false` or `no` off; `auto` on and tried; anything else on.
+///
+/// 2026-12-25 (the cut plan): on by default on an AMD card too, so unset is on
+/// on every card. Six Benchmark flights on an RX 7900 XTX with
+/// `CMAC_CONTAINER_INDEX` and `CMAC_LIGHT_ROLE_AT_MAKE` (on by default there
+/// since the same day; without them a compute pipeline's first dispatch read
+/// its container from disk on a translating thread, 10-28 ms, the waits that
+/// had lowered its 0.1% low): +0.3-0.7 fps against the three default flights,
+/// 1% low 35.3/35.7 against 34.2-34.5, 0.1% low 30.4/32.5 against 26.6-27.4;
+/// pictures the same within noise (picdiff against a second default launch).
+fn asked_for(value: Option<&str>) -> (bool, bool) {
     let value = value.map(|v| v.trim().to_ascii_lowercase());
     let auto = value.as_deref() == Some("auto");
-    (auto || crate::hwinfo::switch_on_unless_amd(value.as_deref(), amd), auto)
+    let off = matches!(value.as_deref(), Some("0" | "off" | "false" | "no"));
+    (auto || !off, auto)
 }
 
 /// Whether list calls are only written down (`CMAC_DEFER_LISTS=1` or `auto`,
@@ -94,13 +104,10 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("CMAC_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let (enabled, auto) = asked_for(asked.as_deref(), crate::hwinfo::amd_card);
-        tracing::info!(
-            on = enabled,
-            auto,
-            set = asked.is_some(),
-            "CMAC_DEFER_LISTS: on by default except on an AMD card (vodka's default on NVIDIA)"
-        );
+        // (2026-12-25: on by default on every card, see `asked_for`.)
+        let (enabled, auto) = asked_for(asked.as_deref());
+        tracing::info!(on = enabled, auto, set = asked.is_some(), "CMAC_DEFER_LISTS: on by default (on an AMD card since 2026-12-25)");
+        crate::blackbox::note_speed_switch("defer_lists", enabled);
         if !enabled {
             return false;
         }
@@ -296,14 +303,25 @@ pub(super) fn report_pins(frame: u64) {
 /// producer vector for the next chunk. The control still gives it away.
 #[inline]
 fn move_pins(from: &mut Vec<usize>, to: &mut Vec<usize>, pins: Option<&mut Pins>) {
+    move_refs(from, to, pins, thin_reuse::on());
+}
+
+/// [`move_pins`] with sc-barriers-06's switch read (`CMAC_AMD_THIN_REUSE`, AMD only): on, the
+/// front keeps its bounded empty storage without the pins experiment too. Off: as before.
+#[inline]
+fn move_refs(from: &mut Vec<usize>, to: &mut Vec<usize>, pins: Option<&mut Pins>, reuse: bool) {
     if from.is_empty() {
         return;
     }
+    let keep = from.capacity() <= KEEP_REFS;
     if let Some(pins) = pins
-        && from.capacity() <= KEEP_REFS
+        && keep
     {
         to.append(from);
         pins.chunks += 1;
+    } else if reuse && keep {
+        to.append(from);
+        thin_reuse::chunk_kept();
     } else {
         to.extend(std::mem::take(from));
     }
@@ -374,6 +392,10 @@ impl Front {
         }
         // SAFETY: title is actively passing this COM pointer into a list call.
         unsafe { com_add_ref(ptr) };
+        // sc-barriers-06 counter: a pin that allocates (AMD + CMAC_AMD_W0_COUNTERS only).
+        if self.refs.len() == self.refs.capacity() {
+            thin_reuse::regrow();
+        }
         self.refs.push(addr);
         // 2026-12-15: publish the pointer only after taking a real pin.
         if let Some(pins) = &mut self.pins {
@@ -399,7 +421,8 @@ impl Front {
         }
         self.words.clear();
         // 2026-12-15: keep only bounded empty storage between recordings.
-        if !self.refs.is_empty() || self.pins.is_none() || self.refs.capacity() > KEEP_REFS {
+        // sc-barriers-06: CMAC_AMD_THIN_REUSE (AMD only) keeps it without the pins experiment.
+        if !self.refs.is_empty() || (self.pins.is_none() && !thin_reuse::on()) || self.refs.capacity() > KEEP_REFS {
             release_refs(std::mem::take(&mut self.refs));
         }
     }
@@ -2667,6 +2690,12 @@ macro_rules! plain {
         /// Their names, by number (the thin hitch measurement's lines, 2026-12-18).
         const PLAIN_NAMES: &[&str] = &[$(stringify!($op)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
+            // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the title's copies and resolves say their phase first.)
+            if matches!(Plain::$op, Plain::COPY_BUFFER | Plain::COPY_RESOURCE | Plain::COPY_RESOURCE_X | Plain::RESOLVE)
+                && crate::amd_speed::twin_frame::census::phase_all()
+            {
+                in_phase(this);
+            }
             let f = front(this);
             $(Word::retain($a, f);)*
             f.put(Plain::$op as u64, &[$(Word::word($a)),*]);
@@ -2863,6 +2892,10 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
 }
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if !barriers.is_null() {
         let f = front(this);
         // SAFETY: the title passes `count` barriers.
@@ -2905,6 +2938,10 @@ const MOST_RECORDS: u32 = 1024;
 /// unknown, too many): null groups, which `crate::barriers` takes as a full
 /// barrier.
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     let carried = !groups.is_null() && count > 0 && count <= MOST_GROUPS && {
         // SAFETY: the title passes `count` groups.
         let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
@@ -2920,7 +2957,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     // Four inline groups avoid transient allocations while larger packets still fit up to
     // MOST_GROUPS.
-    write_groups(front(this), gs, crate::rev5::packets());
+    // sc-barriers-06: CMAC_AMD_THIN_REUSE (AMD only) takes the same byte-equal stack packet.
+    write_groups(front(this), gs, crate::rev5::packets() || thin_reuse::on());
 }
 
 /// 2026-12-15: only the temporary headers change. Copy bytes and pin every
@@ -2949,6 +2987,7 @@ fn write_groups(f: &mut Front, gs: &[Group], packets: bool) {
         bytes
     };
     if packets && n <= 4 {
+        thin_reuse::packet();
         let mut args = [n as u64, 1, 0, 0, 0, 0];
         let mut blobs = [&[][..]; 4];
         for (i, g) in gs.iter().enumerate() {
@@ -3149,6 +3188,10 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
     );
 }
 extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], count: u32, rects: *const Rect) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if handle == 0 || color.is_null() {
         return;
     }
@@ -3169,6 +3212,10 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if handle == 0 {
         return;
     }
@@ -3189,6 +3236,10 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: the phase said first. Off: one load.)
+    if crate::amd_speed::twin_frame::census::phase_all() {
+        in_phase(this);
+    }
     if dst.is_null() || src.is_null() {
         return;
     }
@@ -3319,7 +3370,7 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
                     continue;
                 }
                 // 2026-12-15: decode the same packet without allocating small groups.
-                with_groups(w, n, crate::rev5::packets(), |groups| {
+                with_groups(w, n, crate::rev5::packets() || crate::amd_speed::submission::thin_reuse::on(), |groups| {
                     super::barrier_groups(list, n as u32, groups.as_ptr().cast());
                 });
             }
@@ -3600,6 +3651,45 @@ mod pool_tests {
         assert_eq!(pins.chunks, 2);
     }
 
+    /// sc-barriers-06 (2026-12-26): without the pins experiment, the switch off (every card but
+    /// AMD's, and AMD's unless CMAC_AMD_THIN_REUSE is set) gives the storage away as before; on,
+    /// the front keeps it up to KEEP_REFS. The pins moved, and their order, are the same.
+    #[test]
+    fn thin_reuse_off_gives_the_scratch_away_as_before() {
+        let run = |reuse: bool| {
+            let mut to = vec![1];
+            let mut from = Vec::with_capacity(8);
+            let mut kept = Vec::new();
+            for i in [2, 4] {
+                from.extend([i, i + 1]);
+                move_refs(&mut from, &mut to, None, reuse);
+                assert!(from.is_empty());
+                kept.push(from.capacity());
+            }
+            from.reserve(KEEP_REFS + 1);
+            from.push(6);
+            move_refs(&mut from, &mut to, None, reuse);
+            kept.push(from.capacity());
+            (to, kept)
+        };
+        let (off, off_kept) = run(false);
+        let (on, on_kept) = run(true);
+        assert_eq!(off, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(on, off);
+        assert_eq!(off_kept, [0, 0, 0]);
+        assert!(on_kept[0] >= 8 && on_kept[1] >= 8, "{on_kept:?}");
+        assert_eq!(on_kept[2], 0, "storage over KEEP_REFS is still given away");
+        // Off on a card that is not AMD's: move_pins takes the old path.
+        crate::amd_speed::test_card(false, || {
+            assert!(!thin_reuse::on());
+            let mut to = Vec::new();
+            let mut from = Vec::with_capacity(8);
+            from.push(7);
+            move_pins(&mut from, &mut to, None);
+            assert_eq!((to, from.capacity()), (vec![7], 0));
+        });
+    }
+
     #[test]
     fn the_pool_keeps_at_most_its_bytes() {
         let mut pool = Pool::new();
@@ -3808,23 +3898,22 @@ mod upload_tests {
         list
     }
 
-    /// What the switch asks for. 2026-12-11: unset is on for an NVIDIA card and off for
-    /// an AMD one; a value wins on either card.
+    /// What the switch asks for: unset is on, for an NVIDIA card since 2026-12-11 and for every card since
+    /// 2026-12-25; a value wins on either card.
     #[test]
-    fn the_switch_is_on_unless_refused_or_on_an_amd_card() {
+    fn the_switch_is_on_unless_refused() {
         use super::asked_for;
         for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(asked_for(unset, || false), (true, false), "{unset:?} on NVIDIA");
-            assert_eq!(asked_for(unset, || true), (false, false), "{unset:?} on AMD");
+            assert_eq!(asked_for(unset), (true, false), "{unset:?}");
         }
         for off in [Some("0"), Some("off"), Some(" OFF "), Some("false"), Some("no")] {
-            assert_eq!(asked_for(off, || panic!("not asked")), (false, false), "{off:?}");
+            assert_eq!(asked_for(off), (false, false), "{off:?}");
         }
         for on in ["1", "on", "ON", " true ", "yes", "2", "maybe"] {
-            assert_eq!(asked_for(Some(on), || true), (true, false), "{on:?}");
+            assert_eq!(asked_for(Some(on)), (true, false), "{on:?}");
         }
         for auto in ["auto", " AUTO\t"] {
-            assert_eq!(asked_for(Some(auto), || true), (true, true), "{auto:?}");
+            assert_eq!(asked_for(Some(auto)), (true, true), "{auto:?}");
         }
     }
 

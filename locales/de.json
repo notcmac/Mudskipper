@@ -3371,6 +3371,13 @@
     "launcher.setup.preset.high": "Das Bild der PS5 Pro: höhere Stufen als die Series X. RTX-40- und RTX-50-Karten zeigen die klarsten Raytracing-Spiegelungen.",
     "launcher.setup.preset.low": "Der Modus der Xbox Series S: ein leichteres Bild für Karten mit weniger Grafikspeicher oder Leistung.",
     "launcher.setup.preset.medium": "Das Bild der Xbox Series X bei gutem Tempo. RTX-40- und RTX-50-Karten zeigen klarere Raytracing-Spiegelungen.",
+    "launcher.preset.high.about": "Modus der PS5 Pro",
+    "launcher.preset.low.about": "Modus der Xbox Series S",
+    "launcher.preset.medium.about": "Modus der Xbox Series X",
+    "launcher.preset.note.text": "Dieses Preset stellt jede Grafikeinstellung passend zu seiner Konsole ein. Raytracing, Upscaler und Framegenerierung lassen sich hier ändern, und das Preset bleibt; wähle Benutzerdefiniert, um den Rest zu ändern. Benutzerdefiniert beginnt mit den Einstellungen dieses Presets.",
+    "launcher.preset.note.title": "{0}: {1}",
+    "launcher.preset.potato.about": "Alles aus oder auf der niedrigsten Stufe, Framegenerierung bis 4x",
+    "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Alles aus oder auf der niedrigsten Stufe, mit Framegenerierung bis 4x (2x auf RTX-40-Karten mit DLSS-Framegenerierung): die meisten Bilder auf einem schwachen PC.",
     "launcher.setup.preset.ultra": "Das Preset von LARP More Better für die PS5 Pro: die Stufen der PS5 Pro und mehr. Braucht eine starke Grafikkarte."
   }

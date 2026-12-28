@@ -527,6 +527,8 @@ impl Pacer {
         if hold > 0 {
             self.held_frames += 1;
             let target = anchor.checked_add(Duration::from_micros(u64::from(interval)))?;
+            // (p14-a1 counter: the hold and whether the card had work left; AMD + CMAC_AMD_W0_COUNTERS only.)
+            crate::amd_speed::submission::syncs::pacer_held(target.saturating_duration_since(now));
             self.target = Some(target);
             return Some(target.saturating_duration_since(now));
         } else if late > LATE_US {

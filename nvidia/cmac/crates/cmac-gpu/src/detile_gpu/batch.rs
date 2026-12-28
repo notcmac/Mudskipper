@@ -97,6 +97,16 @@ fn accepts(used: &[Span], next: Span) -> bool {
         && used.iter().all(|&s| next.independent(s))
 }
 
+/// p15-a3: the group as the overlap check sees it (`amd_speed::mips::detile_group::apart`).
+fn apart(spans: &[Span]) -> bool {
+    use crate::amd_speed::mips::detile_group::Extent;
+    let mut extents = [Extent { begin: 0, end: 0, input: 0, target: 0, subresource: 0 }; MAX];
+    for (e, s) in extents.iter_mut().zip(spans) {
+        *e = Extent { begin: s.begin, end: s.end, input: s.input, target: s.target, subresource: s.subresource };
+    }
+    crate::amd_speed::mips::detile_group::apart(&extents[..spans.len().min(MAX)])
+}
+
 /// Record the longest safe prefix, returning zero without recording if
 /// fewer than two pieces qualify.
 ///
@@ -113,6 +123,10 @@ pub(crate) unsafe fn record<'a>(
     let n = unsafe { record_with(pass, list, pieces) };
     if n > 1 && crate::rev5::trace() {
         super::pressure::recorded(n);
+    }
+    // p15-a3: counted only with CMAC_AMD_DETILE_GROUP on.
+    if n > 1 {
+        crate::amd_speed::mips::detile_group::grouped(n);
     }
     n
 }
@@ -139,6 +153,13 @@ pub(super) unsafe fn record_with<'a>(
         n += 1;
     }
     if n < 2 {
+        return 0;
+    }
+    // p15-a3, 2026-12-26: with CMAC_AMD_DETILE_GROUP on, the whole group is checked once more
+    // before any state changes (the overlap assert); one that fails goes piece by piece, counted.
+    // Off (and for the trial bundle) nothing more is checked.
+    if crate::amd_speed::mips::detile_group::on() && !apart(&spans[..n]) {
+        crate::amd_speed::mips::detile_group::refused();
         return 0;
     }
     let group = &group[..n];
@@ -201,6 +222,21 @@ mod tests {
             Span { subresource: 0, ..c },
         ] {
             assert!(!accepts(&[a, b], rejected));
+        }
+    }
+
+    // p15-a3, 2026-12-26: every group `accepts` builds passes the overlap check, and a group
+    // with two outputs over one another fails it; off, the check is not asked (no switch in tests).
+    #[test]
+    fn the_overlap_check_passes_every_accepted_group() {
+        let a = Span { index: 10, arena: 1, output: 2, input: 3, target: 4, subresource: 0, begin: 1024, end: 1536 };
+        let b = Span { index: 11, subresource: 1, begin: 0, end: 512, ..a };
+        let c = Span { index: 12, subresource: 2, begin: 512, end: 1024, ..a };
+        assert!(accepts(&[a], b) && accepts(&[a, b], c));
+        assert!(apart(&[a, b, c]));
+        assert!(!apart(&[a, Span { begin: 1000, end: 1100, subresource: 3, ..c }]));
+        for amd in [false, true] {
+            crate::amd_speed::test_card(amd, || assert!(!crate::amd_speed::mips::detile_group::on()));
         }
     }
 

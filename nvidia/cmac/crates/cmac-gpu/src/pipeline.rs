@@ -198,6 +198,10 @@ pub(crate) struct Shader {
     /// pipeline that used the replacement ([`Shader::unreplaced_translated`],
     /// `CMAC_REPLACE_FALLBACK`).
     unreplaced: OnceLock<Option<Translated>>,
+    /// The program's own translation made after it fell back from the translator overhaul
+    /// ([`Shader::stock_translated`]; the next plan's scale-7, 2026-12-27): its stock form, made
+    /// only once the driver refused the overhauled one. Boxed: empty for nearly every shader.
+    stock: OnceLock<Option<Box<Translated>>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
     /// Builds or consumes data in the title's culling chain: waited for in full and never
@@ -257,9 +261,17 @@ pub(super) fn shed_dxil_enabled() -> bool {
 pub(crate) fn container_index() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("CMAC_CONTAINER_INDEX").is_some_and(|v| v == "1");
+        // 2026-12-25 (the cut plan): on by default on an AMD card (with CMAC_LIGHT_ROLE_AT_MAKE,
+        // `host::light_role_at_make`, measured there in six Benchmark flights). Unset on another
+        // card: off, as before.
+        let value = std::env::var("CMAC_CONTAINER_INDEX").ok();
+        let on = crate::hwinfo::switch_on_for_amd(value.as_deref(), crate::hwinfo::amd_card);
+        crate::blackbox::note_speed_switch("container_index", on);
         if on {
-            tracing::info!("shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX)");
+            tracing::info!(
+                set = value.is_some(),
+                "shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX; on by default on an AMD card)"
+            );
             if let Err(error) = std::thread::Builder::new().name("cmac-container-index".into()).spawn(created::index_shaders) {
                 tracing::warn!(%error, "shader containers: no thread for the index; the first read back makes it");
             }
@@ -431,6 +443,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 translated: OnceLock::new(),
                 translation: Published::new(hot_flags_cache()),
                 unreplaced: OnceLock::new(),
+                // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
+                stock: OnceLock::new(),
                 quad: OnceLock::new(),
                 // The culling chain's programs, by the name the container carries.
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
@@ -492,16 +506,157 @@ impl Translated {
     }
 }
 
+/// Which of a program's translations a stage of one pipeline making runs (the next plan's
+/// scale-7, 2026-12-27; taken once per stage, [`Shader::stage_form`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// [`Shader::translated`]: the program's translation, or its replacement's code.
+    Own,
+    /// [`Shader::quad_translated`].
+    Quad,
+    /// [`Shader::unreplaced_translated`]: a replaced program's own translation (the
+    /// replacement fallback, vodka 490597c).
+    Unreplaced,
+    /// [`Shader::stock_translated`]: the stock form of a program that fell back from the
+    /// translator overhaul.
+    Stock,
+}
+
+/// The facts [`StageForm::of`] decides from, each read once (typed, for the tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageFacts {
+    /// The stage runs the program's quad mask variant.
+    pub(crate) quad: bool,
+    /// A title program (it has a container): not a stage made here (a raw sibling, the quad
+    /// mask stage), whose code is its own and never swapped for the stock form.
+    pub(crate) title: bool,
+    /// Its code is a replacement's.
+    pub(crate) replaced: bool,
+    /// The making is the replacement fallback.
+    pub(crate) fallback: bool,
+    /// The translator overhaul lists the program in this process.
+    pub(crate) listed: bool,
+    /// It fell back to stock in this run.
+    pub(crate) fell_back: bool,
+}
+
+/// A stage's form in one making, and whether that form is the overhaul's (a refusal then sends
+/// the program back to stock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageForm {
+    pub(crate) form: Form,
+    pub(crate) overhauled: bool,
+}
+
+impl StageForm {
+    /// Pure. A quad variant keeps its translation and is never counted (no stock twin made here);
+    /// a stage made here keeps its own code; a replacement's code is not the overhaul's; the
+    /// program's own translation (plain, or the replacement fallback's) is the overhaul's while
+    /// the program is listed and has not fallen back, and the stock form once it has.
+    pub(crate) const fn of(f: StageFacts) -> Self {
+        let (form, overhauled) = if f.quad {
+            (Form::Quad, false)
+        } else if !f.title || (f.replaced && !f.fallback) {
+            (Form::Own, false)
+        } else if f.fell_back {
+            (Form::Stock, false)
+        } else if f.replaced {
+            (Form::Unreplaced, f.listed)
+        } else {
+            (Form::Own, f.listed)
+        };
+        Self { form, overhauled }
+    }
+
+    /// The stage runs a form other than [`Shader::translated`]'s and its quad variant's
+    /// (`host::Stage::fallback`).
+    pub(crate) const fn fallback(self) -> bool {
+        matches!(self.form, Form::Unreplaced | Form::Stock)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stage_form_is_decided_once_from_typed_facts() {
+    let f = |quad, title, replaced, fallback, listed, fell_back| {
+        StageForm::of(StageFacts { quad, title, replaced, fallback, listed, fell_back })
+    };
+    let own = |overhauled| StageForm { form: Form::Own, overhauled };
+    // Nothing listed (every program today, every NVIDIA run): as before the overhaul.
+    assert_eq!(f(false, true, false, false, false, false), own(false));
+    assert_eq!(f(false, true, true, true, false, false), StageForm { form: Form::Unreplaced, overhauled: false });
+    // Listed, plain: the overhaul's form; fallen back: the stock form.
+    assert_eq!(f(false, true, false, false, true, false), own(true));
+    assert_eq!(f(false, true, false, true, true, true), StageForm { form: Form::Stock, overhauled: false });
+    // A quad variant: its own, never counted.
+    assert_eq!(f(true, true, false, false, true, false), StageForm { form: Form::Quad, overhauled: false });
+    assert_eq!(f(true, true, false, false, true, true).form, Form::Quad);
+    // A replacement runs its replacement (not the overhaul's) outside the replacement fallback.
+    assert_eq!(f(false, true, true, false, true, false), own(false));
+    assert_eq!(f(false, true, true, false, true, true), own(false));
+    // In the replacement fallback a listed program's own translation is the overhaul's (review
+    // finding 3), and the stock form once it fell back.
+    assert_eq!(f(false, true, true, true, true, false), StageForm { form: Form::Unreplaced, overhauled: true });
+    assert_eq!(f(false, true, true, true, true, true), StageForm { form: Form::Stock, overhauled: false });
+    // A stage made here (raw sibling, quad mask stage) keeps its code (review finding 8).
+    assert_eq!(f(false, false, false, false, true, true), own(false));
+    assert_eq!(f(false, false, false, false, true, false), own(false));
+    assert!(f(false, true, true, true, true, false).fallback() && f(false, true, false, false, true, true).fallback());
+    assert!(!own(true).fallback());
+}
+
 impl Shader {
     /// [`Shader::dxil_bytes`] for one making of a pipeline: with `fallback`, a replaced
     /// program's own translation ([`Shader::unreplaced_translated`], whose code is never
     /// let go), as `pipeline::host`'s `stage_translation` picks it.
+    /// (Callers outside one pipeline's making pair it with [`Shader::translated`]: it never
+    /// reads the overhaul's fallback state; a stage reads its own through [`Shader::dxil_bytes_of`].)
     pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool) -> Option<Arc<[u8]>> {
         if !quad && fallback && self.translated().is_some_and(|t| t.replaced) {
             let t = self.unreplaced_translated()?;
             return t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone();
         }
         self.dxil_bytes(quad)
+    }
+
+    /// The next plan's scale-7 (2026-12-27): which form a stage of this program runs in one
+    /// making of a pipeline, with `quad` and `fallback` (the replacement fallback), the
+    /// overhaul's state read once here ([`StageForm::of`]): every reader of that making uses this
+    /// value alone, so a fallback on another thread cannot mix two forms in one pipeline.
+    pub(crate) fn stage_form(&self, quad: bool, fallback: bool) -> StageForm {
+        use crate::amd_speed::overhaul_fallback as of;
+        // (Fell back first, then listed: listed is fixed for the process.)
+        let fell = of::fell_back(&self.hash);
+        StageForm::of(StageFacts {
+            quad,
+            title: self.container_len > 0,
+            replaced: self.translated().is_some_and(|t| t.replaced),
+            fallback,
+            listed: of::listed(&self.hash),
+            fell_back: fell,
+        })
+    }
+
+    /// The translation of `form` ([`StageForm`]).
+    pub(crate) fn form_translated(&self, form: Form) -> Option<&Translated> {
+        match form {
+            Form::Own => self.translated(),
+            Form::Quad => self.quad_translated(),
+            Form::Unreplaced => self.unreplaced_translated(),
+            Form::Stock => self.stock_translated(),
+        }
+    }
+
+    /// The host code of `form`'s translation, for one making of a pipeline.
+    pub(crate) fn dxil_bytes_of(&self, form: Form) -> Option<Arc<[u8]>> {
+        match form {
+            Form::Own => self.dxil_bytes(false),
+            Form::Quad => self.dxil_bytes(true),
+            Form::Unreplaced | Form::Stock => {
+                let t = self.form_translated(form)?;
+                t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            }
+        }
     }
 
     /// The host code (DXIL) of its translation, or of its quad mask variant with `quad`,
@@ -580,6 +735,8 @@ impl Shader {
             translated: OnceLock::from(Some(variant)),
             translation: Published::new(hot_flags_cache()),
             unreplaced: OnceLock::new(),
+            // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
+            stock: OnceLock::new(),
             quad: OnceLock::new(),
             cull: stock.cull,
         });
@@ -601,6 +758,8 @@ impl Shader {
             // (A test's shader is not in `SHADERS`: never published.)
             translation: Published::new(false),
             unreplaced: OnceLock::new(),
+            // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
+            stock: OnceLock::new(),
             quad: OnceLock::new(),
             // (`CMAC_CULL_FIRST`'s mark: none in tests; 2026-12-10.)
             cull: false,
@@ -774,6 +933,11 @@ impl Shader {
                 }
                 if let Ok(t) = &mut done {
                     crate::halves::translated(&self.hash, self.stage, &t.host);
+                    // 2026-12-25 (the cut plan's X12 T6): a mesh program's output sites, on an AMD card, of
+                    // the translator's own code (not a replacement's).
+                    if self.stage == "mesh" && !t.replaced && crate::hwinfo::amd_card() {
+                        crate::meshsites::note(&self.hash, &t.host.dxil, console_vgprs(&container));
+                    }
                     #[cfg(feature = "diagnostics")]
                     if let [made, left] = t.host.lds_meetings
                         && made + left > 0
@@ -863,39 +1027,51 @@ impl Shader {
     /// where the program does not translate (a replacement with an interface of its own
     /// has nothing to fall back to).
     pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
-        timed(&self.unreplaced, || {
-            let Some(container) = self.load_container_vec() else {
+        timed(&self.unreplaced, || self.own_translation(false))
+    }
+
+    /// The next plan's scale-7 (2026-12-27): the program's own translation made after it fell
+    /// back from the translator overhaul (`amd_speed::overhaul_fallback`), so the stock form
+    /// under the stock key, whatever [`Shader::translated`] or [`Shader::unreplaced_translated`]
+    /// were made as while it was armed. Made on first use, which is only by a pipeline's stage
+    /// whose [`StageForm`] is [`Form::Stock`] (read after the fallback).
+    pub(crate) fn stock_translated(&self) -> Option<&Translated> {
+        timed(&self.stock, || self.own_translation(true).map(Box::new)).map(|t| &**t)
+    }
+
+    /// The program's own translation (no replacement, no quad mask), for
+    /// [`Shader::unreplaced_translated`] and (`stock`) [`Shader::stock_translated`]; its code is
+    /// never let go.
+    fn own_translation(&self, stock: bool) -> Option<Translated> {
+        let what = if stock { "the stock form after the overhaul's fallback" } else { "the translation without its replacement" };
+        let Some(container) = self.load_container_vec() else {
+            tracing::warn!(stage = self.stage, hash = %self.hash, "shader: container bytes unavailable for {what}");
+            return None;
+        };
+        let zone = cmac_tracy::zone!("shader translation (own form)", "{} {} {}", self.stage, self.hash, stock);
+        // (LarpCity #1586 cf0996a2b: a panic caught, 2026-12-12, round 8.)
+        let done = catch_translation(self.stage, &self.hash, false, || translate(&container, false));
+        drop(zone);
+        match done {
+            Ok(mut t) => {
+                // Counted and noted as the first translation is.
+                crate::halves::translated(&self.hash, self.stage, &t.host);
+                // Its host code into its slot, counted there (2026-12-10, the merge of
+                // MiniXS 179d80e with vodka 490597c): a pipeline made again from it reads it
+                // through `dxil_bytes_of`. Nothing lets this one go.
+                t.store_dxil();
+                Some(t)
+            }
+            Err(e) => {
                 tracing::warn!(
                     stage = self.stage,
                     hash = %self.hash,
-                    "shader: container bytes unavailable for the translation without its replacement"
+                    error = %e,
+                    "shader: {what} does not translate, nothing to fall back to"
                 );
-                return None;
-            };
-            let zone = cmac_tracy::zone!("shader translation (without its replacement)", "{} {}", self.stage, self.hash);
-            let done = catch_translation(self.stage, &self.hash, false, || translate(&container, false));
-            drop(zone);
-            match done {
-                Ok(mut t) => {
-                    // Counted and noted as the first translation is.
-                    crate::halves::translated(&self.hash, self.stage, &t.host);
-                    // Its host code into its slot, counted there: a pipeline made again
-                    // without the replacement reads it through `dxil_bytes_for`. Nothing lets
-                    // this one go.
-                    t.store_dxil();
-                    Some(t)
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate without its replacement, nothing to fall back to"
-                    );
-                    None
-                }
+                None
             }
-        })
+        }
     }
 
     /// A pixel program's quad mask variant, made on first use: its translation
@@ -939,6 +1115,14 @@ impl Shader {
                         );
                         #[cfg(feature = "diagnostics")]
                         crate::draw::quad_variant_translated(first, stores);
+                        // (2026-12-25, `CMAC_SHADER_SAVE`, the cut plan's G-P7-I2: the code its quad masked
+                        // draws really run, beside the plain translation's.)
+                        if let Some(dir) = shader_save::dir() {
+                            let stem = shader_save::stem(&self.hash, self.stage);
+                            shader_save::write(dir, &format!("{stem}.quad.dxil"), &t.host.dxil);
+                            let text = shader_save::interface(&t.host, t.threads, false);
+                            shader_save::write(dir, &format!("{stem}.quad.iface.txt"), text.as_bytes());
+                        }
                         t.store_dxil();
                         Some(t)
                     }
@@ -1058,6 +1242,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (A standalone stage can move: never published, 8af762a.)
         translation: Published::new(false),
         unreplaced: OnceLock::new(),
+        // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
+        stock: OnceLock::new(),
         quad: OnceLock::new(),
         // (Ours, not the title's: not in its culling chain; 2026-12-10.)
         cull: false,
@@ -1110,12 +1296,34 @@ fn translation_of(
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
     crate::lmb081::say();
+    // Speed plan sc-gpu-24 (`CMAC_AMD_RULES_MEMO`, an AMD card, off by default): this decode is
+    // timed and served to the translator's own decodes of these bytes (the cache key's rules
+    // digest, a fresh translation); the same program, so the same key and translation. Off: as it was.
+    let memo = crate::amd_speed::translator_pipeline::rules_memo_on();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
-        Some(part) => cmac_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+        Some(part) => crate::amd_speed::translator_pipeline::native_programs(part.data, memo).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    Ok(native_half(host_shader(container)?, programs))
+    let host = if memo {
+        crate::amd_speed::translator_pipeline::rules_memo(c.raw, &programs, || host_shader(container))
+    } else {
+        host_shader(container)
+    };
+    Ok(native_half(host?, programs))
+}
+
+/// 2026-12-25 (the cut plan's X12 T6). The VGPRs the console code of `container`'s mesh (else first)
+/// program uses, by its native record (0 not read): beside the mesh output sites (`crate::meshsites`).
+fn console_vgprs(container: &[u8]) -> u16 {
+    use cmac_shader::{Container, FourCC, HwStage};
+    let Some(programs) = Container::parse(container)
+        .ok()
+        .and_then(|c| c.part(FourCC::DXIL).and_then(|p| cmac_shader::native_programs(p.data).ok()))
+    else {
+        return 0;
+    };
+    programs.iter().find(|p| p.stage == HwStage::Ms).or(programs.first()).map_or(0, |p| p.vgprs)
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
@@ -1958,7 +2166,7 @@ mod make;
 // Play while compiling (`CMAC_PLAY_COMPILE`; S2.3, 2026-12-07).
 mod play_compile;
 pub(crate) use make::frame_presented;
-pub(crate) use make::{bulk_building, draws_without_pipeline, preparing};
+pub(crate) use make::{bulk_building, draws_without_pipeline, guard_report, preparing};
 // Before the world shows, and the memory guard's kept-back pipelines (`crate::drivercache`, 2026-12-22).
 pub(crate) use make::{before_world, entered_world, memory_freed, memory_wanted};
 // The self-tuning's siblings: their guarded maker and the commit headroom (`crate::tune::siblings`, 2026-12-23).

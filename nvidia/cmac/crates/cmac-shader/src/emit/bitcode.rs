@@ -111,6 +111,14 @@ enum TypeDef {
     /// by register holds (`Shader::table_srv_handle`; as vodka's writer has it).
     Vector(u32, Ty),
     // cmac-key:added-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`, `emit::half_alu`): a 16-bit float, made only by a
+    /// program that takes native 16-bit operations ([`Module::native_16bit`]). Last, so no other
+    /// type's place moves. Ported from larp-more-better v0.8.1 (GPL-3.0), `lmb-shader`'s writer.
+    Half,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 /// A value: a global variable, a function, a module constant, or an
@@ -363,6 +371,19 @@ pub(crate) struct Module {
     pub(crate) learned_sites: Vec<const_spec::Site>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): the module is written with the 16-bit data layout
+    /// (`i16:16`, `f16:16`), as DXIL asks of a module with native 16-bit types; set by
+    /// `Shader::finish` only where a half is used ([`Self::uses_16bit`]).
+    pub(crate) native_16bit: bool,
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`, `bitcode::opt::half_value`): each f16 narrowing's
+    /// bits (low 16 bits of an `i32`) with the f32 its widen gives, made beside it by the
+    /// lowering at a site rounding to nearest even, and whether that f32 is the narrowed f32
+    /// itself (an exact site: defined before the narrowing); the pass reads it, the writer never.
+    pub(crate) half_values: Vec<(V, V, bool)>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 impl Module {
@@ -434,6 +455,60 @@ impl Module {
         self.ty(TypeDef::Vector(n, of))
     }
     // cmac-key:added-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): the 16-bit float type ([`TypeDef::Half`]).
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
+    }
+
+    /// Whether the module has a 16-bit float type at all (none unless `emit::half_alu` made
+    /// one).
+    pub fn has_half(&self) -> bool {
+        self.types.contains(&TypeDef::Half)
+    }
+
+    /// Whether an instruction of a block reached from the entry, live, has a `half` or `i16`
+    /// result or operand: the module then needs the 16-bit shader flags and data layout.
+    /// Ported from larp-more-better v0.8.1 (GPL-3.0), `lmb-shader`'s `Module::uses_16bit`.
+    pub fn uses_16bit(&self) -> bool {
+        let is_16 = |ty: Ty| matches!(self.types[ty.0 as usize], TypeDef::Half | TypeDef::Int(16));
+        if !self.types.iter().any(|t| matches!(t, TypeDef::Half | TypeDef::Int(16))) {
+            return false;
+        }
+        let live = self.live();
+        let mut seen = vec![false; self.blocks.len()];
+        let mut stack = vec![0usize];
+        if let Some(first) = seen.first_mut() {
+            *first = true;
+        } else {
+            return false;
+        }
+        while let Some(b) = stack.pop() {
+            for &s in successors(self.blocks[b].term).iter() {
+                if !seen[s] {
+                    seen[s] = true;
+                    stack.push(s);
+                }
+            }
+        }
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !seen[b] {
+                continue;
+            }
+            for &i in blk.phis.iter().chain(&blk.body).filter(|&&i| live[i as usize]) {
+                let inst = &self.insts[i as usize];
+                let mut found = is_16(inst.ty);
+                for_each_operand(&inst.op, |v| found |= is_16(self.type_of(v)));
+                if found {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     pub fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Struct(Some(name.into()), fields))
     }
@@ -2411,6 +2486,12 @@ impl Module {
                 // cmac-key:added-begin
                 TypeDef::Vector(n, e) => w.record(12, &[u64::from(*n), u64::from(e.0)]),
                 // cmac-key:added-end
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin half-alu
+                // (2026-12-25, `CMAC_AMD_HALF_ALU`: TYPE_CODE_HALF, as lmb-shader writes it)
+                TypeDef::Half => w.record(10, &[]),
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 TypeDef::Struct(name, fields) => {
                     r.clear();
                     r.push(0);
@@ -2434,11 +2515,25 @@ impl Module {
         w.exit();
 
         w.record_bytes(2, &[], b"dxil-ms-dx");
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: a module with native 16-bit types takes DXIL's
+        // 16-bit data layout, as lmb-shader writes it; every other module the one below)
+        if self.native_16bit {
+            w.record_bytes(3, &[], b"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64");
+        } else {
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         w.record_bytes(
             3,
             &[],
             b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
         );
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let first_const = (self.globals.len() + self.funcs.len()) as u64;
         for g in &self.globals {
             // [type, address space << 2 | explicit type | constant, init id

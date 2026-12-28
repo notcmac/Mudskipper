@@ -97,6 +97,49 @@ pub(crate) const AMD_LDS_TRIM: [(&str, &str, u32, u32, u32); 5] = [
     ("dbdbf36298727135.compute", "_77", 640, 32, 512),
 ];
 
+/// The folder (under `target/shader-replace`) of the AMD register-lean builds
+/// (2026-12-25, the cut plan's X8 / P11-K10, [`LEAN_DEFINE`]): read only on an
+/// AMD card, for the programs `CMAC_AMD_LEAN_REPLACE` names, in place of the
+/// program's own build (`cmac-gpu` `shader_replace`). Every other output stays
+/// byte for byte what it was.
+pub(crate) const AMD_LEAN_DIR: &str = "amd-lean";
+
+/// The define of the register-lean builds ([`AMD_LEAN_DIR`]).
+pub(crate) const LEAN_DEFINE: &str = "CMAC_AMD_LEAN";
+
+/// The replacements built into [`AMD_LEAN_DIR`]. Each has the same operations in
+/// the same order as its own build, only the loop that walks the local lights
+/// runs over the wave's lights (the console's walk), so the light's record sits
+/// in scalar registers: 6f225b641c5b0708 210 -> 192 VGPRs, 3 -> 4 waves a SIMD
+/// (RGA gfx1100). Its own build has no other form (no wide heap, `-Od`, atlas).
+pub(crate) const AMD_LEAN: [&str; 1] = ["6f225b641c5b0708.compute"];
+/// The folder (under `target/shader-replace`) of the AMD register-step build of
+/// `6d7fe7745ab9c6d8` (2026-12-25, cut plan X8 / L-K9: `CMAC_AMD_REGS_6D7F`),
+/// with its own `heap-2097152/`: read only on an AMD card with the switch on,
+/// in place of the program's own build (`cmac-gpu` `shader_replace`). The source
+/// gives two sites' shared hit fields their miss values after the query, not
+/// before it: the same values, 123 -> 113 VGPRs on gfx1100.
+pub(crate) const AMD_REGS_6D7F_DIR: &str = "amd-regs-6d7f";
+
+/// The define of that build ([`AMD_REGS_6D7F_DIR`]).
+pub(crate) const AMD_REGS_6D7F_DEFINE: &str = "CMAC_AMD_REGS_6D7F";
+
+/// The replacement built into [`AMD_REGS_6D7F_DIR`].
+pub(crate) const AMD_REGS_6D7F: &str = "6d7fe7745ab9c6d8.compute";
+
+/// The folder (under `target/shader-replace`) of the AMD heap-merge build of
+/// `6d7fe7745ab9c6d8` (2026-12-26, speed plan sc-gpu-21: `CMAC_AMD_6D7F_HEAP_MERGE`),
+/// with its own `heap-2097152/`: read only on an AMD card with the switch on, in
+/// place of the program's own build (`cmac-gpu` `shader_replace`). The source reads
+/// each view a lane indexes by its own heap index in one waterfall (one loop over
+/// the wave's first pending index) where AMD's compiler made one for each read:
+/// the same reads and values, 101 -> 21 waterfall loops on gfx1100 (123 VGPRs both).
+/// Independent of [`AMD_REGS_6D7F_DIR`]: built without that define.
+pub(crate) const AMD_HEAP_6D7F_DIR: &str = "amd-heap-6d7f";
+
+/// The define of that build ([`AMD_HEAP_6D7F_DIR`]).
+pub(crate) const AMD_HEAP_6D7F_DEFINE: &str = "CMAC_AMD_6D7F_HEAP_MERGE";
+
 /// `text` with every [`NOINLINE`] left out (a comment in its place, so the lines stay
 /// where they were), and how many there were. Ported from Mudskipper's AMD engine
 /// (`crates/mudskipper-gpu/build.rs`, `inlined`), 2026-12-22. NVIDIA's compiler takes
@@ -113,3 +156,31 @@ pub(crate) fn inlined(text: &str) -> (String, usize) {
         n,
     )
 }
+
+/// The folder of the AMD-only ray-bin replacement (2026-12-26, speed plan p09-g1-a:
+/// `CMAC_AMD_RAYBIN_SCAN`): its source in `shaders/amd-raybin/` (not `shaders/replace/`, so the
+/// folder's own set never has it), built for both heaps into `target/shader-replace/amd-raybin/`
+/// and its `heap-2097152/`, read only on an AMD card with the switch on (`cmac-gpu`
+/// `shader_replace`). 2809db6c31de483d (CS_GenerateRayBinOffsets) with its 8 types' counts loaded
+/// at once, one atomic and the list stores over 256 threads: the same values at the same indices.
+pub(crate) const AMD_RAYBIN_DIR: &str = "amd-raybin";
+
+/// The program built into [`AMD_RAYBIN_DIR`].
+pub(crate) const AMD_RAYBIN: &str = "2809db6c31de483d.compute";
+
+/// 2026-12-27 (the next plan's onewave-4, `CMAC_AMD_RAYBIN_9D1D` under `CMAC_AMD_RAYBIN_SCAN`): the
+/// second program built into [`AMD_RAYBIN_DIR`], 9d1d228b02e56a96 (the second
+/// CS_GenerateRayBinOffsets) in the light one-wave form: the same values at the same indices.
+pub(crate) const AMD_RAYBIN_9D1D: &str = "9d1d228b02e56a96.compute";
+
+/// The folder of the AMD-only hand program for 39f0e9aeb156a61c (2026-12-26, speed plan p05-s3:
+/// `CMAC_AMD_39F0_HAND`): its source and its includes in `shaders/amd-39f0/` (not
+/// `shaders/replace/`, so the folder's own set never has it), built for both heaps into
+/// `target/shader-replace/amd-39f0/` and its `heap-2097152/`, read only on an AMD card with the
+/// switch on (`cmac-gpu` `shader_replace`). The big ray program, hand-written to keep every float,
+/// DXIL and wave operation of its translation in the same data order, with the occupancy tests
+/// folded into one, the lane-clear loop as three stores and views made at their use.
+pub(crate) const AMD_39F0_DIR: &str = "amd-39f0";
+
+/// The program built into [`AMD_39F0_DIR`].
+pub(crate) const AMD_39F0: &str = "39f0e9aeb156a61c.compute";

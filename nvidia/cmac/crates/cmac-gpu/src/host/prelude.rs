@@ -220,6 +220,19 @@ impl UploadMark {
             self.waited.store(value, Ordering::Relaxed);
         }
     }
+
+    /// [`Self::wait`] for `value`, a mark sent at or before the last
+    /// (sc-barriers-04's scoped wait, `CMAC_AMD_UPLOAD_MARK_SCOPED` only).
+    /// The marks after it stay unwaited.
+    fn wait_upto(&self, value: u64, completed: impl FnOnce() -> u64, wait: impl FnOnce(u64)) {
+        let value = value.min(self.sent.load(Ordering::Acquire));
+        if value > self.waited.load(Ordering::Relaxed) {
+            if completed() < value {
+                wait(value);
+            }
+            self.waited.store(value, Ordering::Relaxed);
+        }
+    }
 }
 
 static MARK: UploadMark = UploadMark::new();
@@ -238,6 +251,8 @@ pub(super) fn marked(value: u64) {
     if UNMARKED.load(Ordering::Relaxed) {
         UNMARKED.store(false, Ordering::Relaxed);
         MARK.sent(value);
+        // (sc-barriers-04: counted with `CMAC_AMD_W0_COUNTERS`, filed with `CMAC_AMD_UPLOAD_MARK_SCOPED`; AMD only.)
+        crate::amd_speed::submission::upload_mark::marked(value);
     }
 }
 
@@ -350,6 +365,12 @@ impl Host {
             });
             written.sort_unstable();
             written.dedup_by_key(|w| w.0);
+            // (sc-barriers-04, `CMAC_AMD_UPLOAD_MARK_SCOPED` on AMD only: the buffers the mark guards.)
+            if crate::amd_speed::submission::upload_mark::on() {
+                crate::amd_speed::submission::upload_mark::recorded(
+                    written.iter().map(|&(to, i)| (to, matches!(copies[i].class, CopyClass::Heap))),
+                );
+            }
             let mut barriers: smallvec::SmallVec<[D3D12_RESOURCE_BARRIER; 8]> = smallvec::SmallVec::new();
             for &(_, i) in &written {
                 let c = &copies[i];
@@ -390,6 +411,10 @@ impl Host {
             Err(e) => fail(format_args!("the uploads ahead of a submission's lists could not be closed ({e})")),
         }
         keep_small(number, (lease, list), Vec::new());
+        // (sc-barriers-04, `CMAC_AMD_UPLOAD_MARK_SCOPED` on AMD only: a hold whose buffers were not told guards all.)
+        if crate::amd_speed::submission::upload_mark::on() {
+            crate::amd_speed::submission::upload_mark::held();
+        }
         self.sends_made.store(true, Ordering::Relaxed);
         UNMARKED.store(true, Ordering::Relaxed);
     }
@@ -405,18 +430,47 @@ impl Host {
         {
             return;
         }
+        use crate::amd_speed::submission::upload_mark::{self, Choice, Outcome};
         let fence = &self.fences[crate::queues::GRAPHICS];
+        let mut placed = false;
+        let place = |value| {
+            placed = true;
+            // SAFETY: our queue and fence, at a value whose signal is on
+            // the graphics queue.
+            if let Err(e) = unsafe { self.copy_queue.Wait(fence, value) } {
+                fail(format_args!("the copy queue could not be told to wait for a submission's uploads ({e})"));
+            }
+        };
+        // (sc-barriers-04, `CMAC_AMD_UPLOAD_MARK_SCOPED` on AMD with Plain only: the copy queue
+        // waits only for a mark that guards one of the drain's buffers. Off: as before.)
+        if upload_mark::on() && mode(self) == Mode::Plain {
+            // SAFETY: a plain query of a live fence of ours.
+            let done = unsafe { fence.GetCompletedValue() };
+            let sent = MARK.sent.load(Ordering::Acquire);
+            let drain: smallvec::SmallVec<[upload_mark::Touch; 16]> = copies
+                .iter()
+                .map(|c| (c.to.as_raw() as usize, c.from.as_raw() as usize, matches!(c.class, CopyClass::Heap)))
+                .collect();
+            let (upto, older) = match upload_mark::decide(sent, done, &drain) {
+                Choice::Skip => {
+                    upload_mark::count(Outcome::Skipped, false);
+                    return;
+                }
+                Choice::Full => (sent, false),
+                Choice::Upto(value) => (value, true),
+            };
+            MARK.wait_upto(upto, || done, place);
+            upload_mark::waited(upto);
+            upload_mark::count(if placed { Outcome::Placed } else { Outcome::Reached }, older);
+            return;
+        }
         MARK.wait(
             // SAFETY: a plain query of a live fence of ours.
             || unsafe { fence.GetCompletedValue() },
-            |value| {
-                // SAFETY: our queue and fence, at a value whose signal is on
-                // the graphics queue.
-                if let Err(e) = unsafe { self.copy_queue.Wait(fence, value) } {
-                    fail(format_args!("the copy queue could not be told to wait for a submission's uploads ({e})"));
-                }
-            },
+            place,
         );
+        // (sc-barriers-04's counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+        upload_mark::count(if placed { Outcome::Placed } else { Outcome::Reached }, false);
     }
 }
 
@@ -529,5 +583,21 @@ mod tests {
         mark.wait(|| 9, |v| waits.push(v));
         assert!(!mark.unwaited());
         assert_eq!(waits, [7]);
+    }
+
+    /// sc-barriers-04: the scoped wait for an older mark leaves the newer ones unwaited; never
+    /// past the last sent. Off and on NVIDIA the scope is not used at all.
+    #[test]
+    fn the_scoped_wait_is_for_an_older_mark_and_only_on_amd() {
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::submission::upload_mark::on()));
+        let mark = UploadMark::new();
+        let mut waits = Vec::new();
+        mark.sent(9);
+        mark.wait_upto(7, || 0, |v| waits.push(v));
+        assert!(mark.unwaited(), "mark 9 is still ahead");
+        mark.wait_upto(5, || panic!("already behind it"), |v| waits.push(v));
+        mark.wait_upto(12, || 0, |v| waits.push(v));
+        assert!(!mark.unwaited());
+        assert_eq!(waits, [7, 9]);
     }
 }

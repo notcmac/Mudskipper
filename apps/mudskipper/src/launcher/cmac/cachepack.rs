@@ -23,6 +23,7 @@ const READ: &str = "CMAC_CACHE_PACK_READ";
 const SPARE: u64 = 256 << 20;
 
 /// The file the next job is for ([`choose`]).
+#[allow(clippy::incompatible_msrv)] // the pinned toolchain (rust-toolchain.toml, 1.98.1) has `PathBuf::new` as const
 static FILE: Mutex<PathBuf> = Mutex::new(PathBuf::new());
 
 pub(in crate::launcher) fn choose(file: PathBuf) {

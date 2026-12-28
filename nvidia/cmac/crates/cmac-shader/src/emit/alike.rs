@@ -70,6 +70,14 @@ pub(super) struct Alike {
     pub all: Vec<bool>,
     /// The `v_readfirstlane` results that are the lane's own value (`find`'s `own_reads`).
     own: Vec<Value>,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin diag
+    /// 2026-12-27 (the next plan's uniform-3 step 1, a diagnostics build only): for each value
+    /// struck, why: a rule ([`super::amd_speed::lower_diag::Strike`]) or the operand that was not
+    /// alike ([`Alike::strike_of`] follows it). Empty in any other build.
+    why: HashMap<Value, (Option<super::amd_speed::lower_diag::Strike>, Option<Value>)>
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 impl Alike {
@@ -261,6 +269,128 @@ impl Alike {
     }
 }
 
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin diag
+/// 2026-12-27 (the next plan's uniform-3 step 1 + mem-4 step 1, a diagnostics build only): the
+/// first rule that struck what `v` is made of, at block `at`.
+impl Alike {
+    /// Why `v` is not held at `at` (`None`: it is): the value itself carried out of a loop the
+    /// lanes leave apart, or the first rule that struck it or, through operands not alike, a
+    /// value it is made of. A value no rule struck and that is not alike (a lane's own input)
+    /// is a per-lane source.
+    pub(super) fn strike_of(&self, v: Value, at: usize) -> Option<super::amd_speed::lower_diag::Strike> {
+        use super::amd_speed::lower_diag::Strike;
+        if self.holds(v, at) {
+            return None;
+        }
+        if self.same.contains(&v) {
+            return Some(Strike::LoopEscape);
+        }
+        let mut x = v;
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(x) {
+                return Some(Strike::Other);
+            }
+            match self.why.get(&x) {
+                None => return Some(if self.def.contains_key(&x) { Strike::Other } else { Strike::PerLaneSource }),
+                Some(&(Some(rule), _)) => return Some(rule),
+                Some(&(None, Some(next))) => {
+                    if self.same.contains(&next) {
+                        return Some(Strike::LoopEscape);
+                    }
+                    x = next;
+                }
+                Some(&(None, None)) => return Some(Strike::Other),
+            }
+        }
+    }
+
+    /// Why `v` (in [`find`]'s strike list) is struck, given what is alike so far: a rule, or an
+    /// operand that is not alike (pure but for reading `self`).
+    #[allow(clippy::too_many_arguments)]
+    fn reason(
+        &self,
+        p: &Program,
+        st: &Structured,
+        v: Value,
+        sections: &[HashMap<usize, wave::Section>],
+        own_reads: &[Value],
+        bool_alike: &dyn Fn(&Alike, Bool, usize) -> bool,
+    ) -> (Option<super::amd_speed::lower_diag::Strike>, Option<Value>) {
+        use super::amd_speed::lower_diag::Strike;
+        let Some(&b) = self.def.get(&v) else { return (Some(Strike::PerLaneSource), None) };
+        let block = &p.blocks[b];
+        let not_held = |x: Value, at: usize| (!self.holds(x, at)).then_some(x);
+        if let Some(phi) = block.phis.iter().find(|ph| ph.value == v) {
+            // every argument alike on its edge: struck because the lanes may arrive apart
+            return match block.preds.iter().zip(&phi.args).find_map(|(&q, &arg)| not_held(arg, q)) {
+                Some(arg) => (None, Some(arg)),
+                None => (Some(Strike::JoinBehindLaneBranch), None),
+            };
+        }
+        let Some(i) = block.insts.iter().position(|i| i.writes.iter().any(|w| w.1 == v)) else {
+            return (Some(Strike::Other), None);
+        };
+        let inst = &block.insts[i];
+        if sections[b].iter().any(|(s, sec)| i > *s && i < sec.end) {
+            return (Some(Strike::WaveSection), None);
+        }
+        let exec = |r: Reg| matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1);
+        let is_mask = |x: Value| st.masks.contains_key(&x) || st.highs.contains_key(&x);
+        let name = inst.name();
+        if matches!(inst.fields, Fields::Ds { .. }) || name.starts_with("ds_") {
+            return (Some(Strike::LdsInput), None);
+        }
+        if name == "v_readfirstlane_b32" && inst.writes.iter().any(|w| own_reads.contains(&w.1)) {
+            return (Some(Strike::PerLaneSource), None);
+        }
+        if alike_nowhere(inst) {
+            return (Some(Strike::PerLaneSource), None);
+        }
+        let masky = matches!(inst.fields, Fields::Sop { .. })
+            && inst.writes.iter().any(|&(r, w)| matches!(r, Reg::S(_)) && (is_mask(w) || exec(r)));
+        let ballot = matches!(inst.fields, Fields::Sop { .. }) && super::lower::reads_mask_as_data(st, inst);
+        if masky || ballot || matches!(name, "v_readfirstlane_b32" | "v_readlane_b32") {
+            return (Some(Strike::LanesApart), None);
+        }
+        let regs = crate::ir::operand_reads(p, inst);
+        for &(reg, x) in inst.reads.iter().filter(|r| !exec(r.0) && regs.contains(&r.0)) {
+            if matches!(reg, Reg::S(_)) && is_mask(x) {
+                let lo = st.highs.get(&x).copied().unwrap_or(x);
+                if let Some(&m) = st.masks.get(&lo) {
+                    for atom in st.bools.support(m) {
+                        if let Atom::Uniform(u) | Atom::Lane(u) = atom
+                            && !self.holds(u, b)
+                        {
+                            return (None, Some(u));
+                        }
+                    }
+                    if !bool_alike(self, m, b) {
+                        return (Some(Strike::LanesApart), None);
+                    }
+                }
+            } else if let Some(x) = not_held(x, b) {
+                return (None, Some(x));
+            }
+        }
+        if let Some(g) = st.guards[b][i]
+            && !bool_alike(self, g, b)
+        {
+            return (Some(Strike::Guard), None);
+        }
+        // the old value of a VGPR a guarded write keeps, or an operand beyond the listed ones
+        if st.guards[b][i].is_some() {
+            return (Some(Strike::Guard), None);
+        }
+        match inst.reads.iter().filter(|r| !exec(r.0)).find_map(|&(_, x)| not_held(x, b)) {
+            Some(x) => (None, Some(x)),
+            None => (Some(Strike::Other), None),
+        }
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 thread_local! {
     #[cfg(test)]
     pub(super) static FIND_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -391,6 +521,11 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         regions,
         all: vec![true; n],
         own: own_reads.to_vec(),
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        why: HashMap::new(),
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
     };
     loop {
         // the branches the whole wave takes one way, and where it stands together
@@ -479,6 +614,20 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         if struck.is_empty() {
             return Some(a);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin diag
+        // (2026-12-27, uniform-3 step 1: why each value is struck, before it is; a diagnostics
+        // build only. Changes nothing `alike` decides.)
+        if cfg!(feature = "diagnostics") {
+            for &v in &struck {
+                if !a.why.contains_key(&v) {
+                    let why = a.reason(p, st, v, &sections, own_reads, &bool_alike);
+                    a.why.insert(v, why);
+                }
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         for v in struck {
             a.same.remove(&v);
         }

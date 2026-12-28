@@ -86,6 +86,10 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         unsafe { crate::tls::direct::before_redirect(loaded.base(), &loaded.info, &prepared.original_hash) };
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
+        // The AMD speed plan's sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`, off unless the app
+        // asked): the direct reads' plan begins on a worker. Unasked it does nothing.
+        // SAFETY: just mapped and redirected, and no title code has run.
+        unsafe { crate::tls::direct::after_redirect(loaded.base(), &loaded.info) };
     }
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),

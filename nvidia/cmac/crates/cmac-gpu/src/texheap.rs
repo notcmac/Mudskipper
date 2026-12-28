@@ -66,6 +66,7 @@ unsafe extern "C" {
         bytes: *mut u64,
         how: *mut u32,
         saved: *mut u64,
+        clear: *const c_void,
     ) -> HRESULT;
     fn cmac_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn cmac_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
@@ -376,13 +377,17 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
 /// piece of a heap of the allocator's (module comment: whether one may be
 /// made for it). `None`, said once, if the allocator or the host refuses
-/// it.
+/// it. `clear`: the clear value to make it with (format first, 5 words), `None` for none (the
+/// title's placed textures have none; the speed plan's p09-s3, `CMAC_AMD_CLEAR_HINT` on AMD, may
+/// give one).
 #[track_caller]
 pub(crate) fn texture(
     host: &crate::host::Host,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
+    clear: Option<&[u32; 5]>,
 ) -> Option<ID3D12Resource> {
+    let clear: *const c_void = clear.map_or(std::ptr::null(), |v| std::ptr::from_ref(v).cast());
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
@@ -402,6 +407,7 @@ pub(crate) fn texture(
             &mut bytes,
             &mut how,
             &mut saved,
+            clear,
         )
     };
     let made = match crate::cardmem::commit::again("a streamed texture", 0, || place().ok()) {
@@ -430,6 +436,9 @@ pub(crate) fn texture(
         crate::cardmem::add(crate::cardmem::PLACED_SMALL_SAVED, saved);
     }
     crate::made::at("texture placed in a heap", bytes);
+    // (sc-everything-09: the piece's size kept for `crate::texevents` `Hosted::texture`, only with
+    // CMAC_AMD_ALLOC_SIZE_FROM_HEAP on an AMD card.)
+    crate::amd_speed::texture_upload::placed_bytes(texture, bytes);
     // SAFETY: a reference the call gave us.
     Some(unsafe { ID3D12Resource::from_raw(texture) })
 }
@@ -551,7 +560,7 @@ mod tests {
                 let (mut t, mut bytes, mut how, mut saved) = (std::ptr::null_mut(), 0, 0, 0);
                 // SAFETY: as above.
                 unsafe {
-                    cmac_d3d12ma_texture(heaps, device.as_raw(), &desc, state, 1, &mut t, &mut bytes, &mut how, &mut saved)
+                    cmac_d3d12ma_texture(heaps, device.as_raw(), &desc, state, 1, &mut t, &mut bytes, &mut how, &mut saved, std::ptr::null())
                         .ok()
                         .expect("placed");
                     (ID3D12Resource::from_raw(t), bytes)
@@ -779,6 +788,7 @@ mod tests {
                     &mut bytes,
                     &mut how,
                     &mut saved,
+                    std::ptr::null(),
                 )
             };
             assert!(made.is_ok() && !raw.is_null(), "placed: {made:?}");

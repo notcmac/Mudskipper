@@ -239,7 +239,9 @@ const RUNTIME_ONLY_RT_TUNING: [&str; 2] = ["CMAC_RT_GUARDS", "CMAC_RT_QUALITY"];
 const RUNTIME_ONLY_VARIED_WEATHER: [&str; 3] = ["CMAC_VARIED_WEATHER", "CMAC_WEATHER_DEV", "CMAC_WEATHER_FORCE"];
 /// None reaches a shader or a pipeline's description. (`CMAC_ANISO` is not here: it is in the static
 /// samplers.)
-const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
+/// With them (2026-12-26) the AMD speed plan's frame heap start-up guard (`apps/cmac` `spinfix`), a wait
+/// in the title's allocator.
+const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
     "CMAC_HAIR_TILE_SHADOWS",
     "CMAC_WATER_DISTURBER_ORDER",
     "CMAC_FG_CAMERA",
@@ -253,6 +255,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 27] = [
     "CMAC_CHILD_GUARD",
     "CMAC_RECSET_GUARD",
     "CMAC_TTAS_SPINFIX",
+    "CMAC_AMD_FRAMEHEAP_WAIT",
     "CMAC_TTAS_SPIN_CAP",
     "CMAC_WIDE_SMALL",
     "CMAC_MIPS_PRECREATE",
@@ -970,6 +973,12 @@ const RUNTIME_ONLY_IDLE2_RTBAR: [&str; 3] = ["CMAC_AMD_RT_JOIN_CALLS", "CMAC_AMD
 /// Extra box's `1` keep the warm manifest). Their off/on pairs keep the warm manifest.
 const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
     ["CMAC_PREP_PLACES", "CMAC_DEBUG_EXTRA_LISTS", "CMAC_DEBUG_EXTRA_LISTS_COPY", "CMAC_D3D12_DRED"];
+/// Nor do the cut plan's measurement switches (2026-12-25; `crate::cutdiag`, `crate::twinreaders`): counters and logs, never a
+/// pipeline's description. Its diagnostics flight keeps the warm manifest.
+const RUNTIME_ONLY_CUT_DIAG: [&str; 2] = ["CMAC_CUT_DIAG", "CMAC_TWIN_READERS"];
+/// Nor does the sums' marks by name (cut plan T2 for `CMAC_CARD_TIMES`, 2026-12-25;
+/// `crate::cardzones::marks_by_name`): fewer timestamps, never a pipeline's description.
+const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder: read at the present, no pipeline's
 // description.
@@ -1986,6 +1995,10 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_IDLE2_RTBAR.contains(&key.as_str())
         // (The idle-2 measurements and the device-removed data, 2026-12-23.)
         && !RUNTIME_ONLY_IDLE2_MEASURE.contains(&key.as_str())
+        // (The cut plan's measurement, 2026-12-25.)
+        && !RUNTIME_ONLY_CUT_DIAG.contains(&key.as_str())
+        // (The sums' marks by name, cut plan T2, 2026-12-25.)
+        && !RUNTIME_ONLY_CUT_TIMER.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2449,6 +2462,7 @@ mod tests {
             ("CMAC_CHILD_GUARD", "0"),
             ("CMAC_RECSET_GUARD", "report"),
             ("CMAC_TTAS_SPINFIX", "0"),
+            ("CMAC_AMD_FRAMEHEAP_WAIT", "0"),
             ("CMAC_TTAS_SPIN_CAP", "256"),
             ("CMAC_WIDE_SMALL", "0"),
             ("CMAC_MIPS_PRECREATE", "0"),
@@ -2683,6 +2697,8 @@ mod tests {
             .chain(RUNTIME_ONLY_IDLE_COPY)
             .chain(RUNTIME_ONLY_IDLE2_RTBAR)
             .chain(RUNTIME_ONLY_IDLE2_MEASURE)
+            .chain(RUNTIME_ONLY_CUT_DIAG)
+            .chain(RUNTIME_ONLY_CUT_TIMER)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

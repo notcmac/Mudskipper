@@ -480,3 +480,133 @@ fn the_build_writes_the_lds_trimmed_builds_beside_the_packed_ones() {
         }
     }
 }
+
+// 2026-12-25. The build wrote 6d7f's register-step builds (`shader_sources::AMD_REGS_6D7F_DIR`),
+// both heaps, other bytes than the program's own; the source has the step only behind its define.
+#[test]
+fn the_build_writes_6d7f_s_register_step_builds_beside_its_own() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = shader_sources::AMD_REGS_6D7F;
+    let text = std::fs::read_to_string(root.join("shaders/replace").join(format!("{name}.hlsl"))).unwrap();
+    assert!(text.contains(&format!("#ifdef {}", shader_sources::AMD_REGS_6D7F_DEFINE)));
+    let out = root.join("target/shader-replace");
+    for heap in ["", "heap-2097152"] {
+        let own = std::fs::read(out.join(heap).join(format!("{name}.dxil"))).unwrap();
+        let regs = std::fs::read(out.join(shader_sources::AMD_REGS_6D7F_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(regs.starts_with(b"DXBC"), "{heap}");
+        assert_ne!(regs, own, "{heap}");
+    }
+}
+
+// 2026-12-26 (speed plan sc-gpu-21). The build wrote 6d7f's heap-merge builds
+// (`shader_sources::AMD_HEAP_6D7F_DIR`), both heaps, other bytes than the program's own and than
+// its register-step build; the source has the merge only behind its define, each region with its
+// old lines as the `#else` part.
+#[test]
+fn the_build_writes_6d7f_s_heap_merge_builds_beside_its_own() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = shader_sources::AMD_REGS_6D7F;
+    let text = std::fs::read_to_string(root.join("shaders/replace").join(format!("{name}.hlsl"))).unwrap();
+    let opens = format!("#ifdef {}", shader_sources::AMD_HEAP_6D7F_DEFINE);
+    assert_eq!(text.lines().filter(|l| *l == opens).count(), 21);
+    let out = root.join("target/shader-replace");
+    for heap in ["", "heap-2097152"] {
+        let own = std::fs::read(out.join(heap).join(format!("{name}.dxil"))).unwrap();
+        let regs = std::fs::read(out.join(shader_sources::AMD_REGS_6D7F_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        let merged = std::fs::read(out.join(shader_sources::AMD_HEAP_6D7F_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(merged.starts_with(b"DXBC"), "{heap}");
+        assert_ne!(merged, own, "{heap}");
+        assert_ne!(merged, regs, "{heap}");
+    }
+}
+
+// 2026-12-26 (speed plan p09-g1-a). The build wrote 2809's AMD ray-bin builds
+// (`shader_sources::AMD_RAYBIN_DIR`) for both heaps, and the folder's own set has no 2809 at all:
+// its source is not in `shaders/replace`, so every card without `CMAC_AMD_RAYBIN_SCAN` runs the
+// translation as before.
+// (2026-12-27, onewave-4: and 9d1d's light one-wave builds beside them, likewise.)
+#[test]
+fn the_build_writes_2809_s_ray_bin_builds_outside_the_own_set() {
+    for name in [shader_sources::AMD_RAYBIN, shader_sources::AMD_RAYBIN_9D1D] {
+        ray_bin_builds_outside_the_own_set(name);
+    }
+}
+
+fn ray_bin_builds_outside_the_own_set(name: &str) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(!root.join("shaders/replace").join(format!("{name}.hlsl")).exists());
+    assert!(root.join("shaders").join(shader_sources::AMD_RAYBIN_DIR).join(format!("{name}.hlsl")).is_file());
+    let out = root.join("target/shader-replace");
+    let mut builds = Vec::new();
+    for heap in ["", "heap-2097152"] {
+        assert!(!out.join(heap).join(format!("{name}.dxil")).exists(), "{heap}");
+        let build = std::fs::read(out.join(shader_sources::AMD_RAYBIN_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(build.starts_with(b"DXBC"), "{heap}");
+        builds.push(build);
+    }
+    assert_ne!(builds[0], builds[1]);
+}
+
+// 2026-12-26 (speed plan p05-s3). The build wrote 39f0's AMD hand builds
+// (`shader_sources::AMD_39F0_DIR`) for both heaps, and the folder's own set has no 39f0 at all:
+// its source is not in `shaders/replace`, so every card without `CMAC_AMD_39F0_HAND` runs the
+// translation as before.
+#[test]
+fn the_build_writes_39f0_s_builds_outside_the_own_set() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = shader_sources::AMD_39F0;
+    assert!(!root.join("shaders/replace").join(format!("{name}.hlsl")).exists());
+    assert!(root.join("shaders").join(shader_sources::AMD_39F0_DIR).join(format!("{name}.hlsl")).is_file());
+    let out = root.join("target/shader-replace");
+    let mut builds = Vec::new();
+    for heap in ["", "heap-2097152"] {
+        assert!(!out.join(heap).join(format!("{name}.dxil")).exists(), "{heap}");
+        let build = std::fs::read(out.join(shader_sources::AMD_39F0_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+        assert!(build.starts_with(b"DXBC"), "{heap}");
+        builds.push(build);
+    }
+    assert_ne!(builds[0], builds[1]);
+}
+
+// 2026-12-27 (p05-s3 bit 29 fix). The cell search reads its three start words by role (bx, by, bz:
+// x, y, z), so each attempt must store them by role. The retry route stored them in the translation's
+// text order (z, x, y): on the card one rec0 word differed by bit 29 in 1 of 60 twin compares. Both
+// attempts are checked here: all three operands (scale, position, offset) of the mad behind each
+// step_w slot, so a store with the right position but another axis's scale or offset also fails.
+fn start_word_axes(place: &str, function: &str, out: &str) -> Vec<[String; 3]> {
+    let start = place.find(function).expect("function in p05s3_place.hlsli");
+    let body = &place[start..];
+    let body = &body[..body.find("\n}").expect("function end")];
+    let mut mads = std::collections::HashMap::new();
+    for line in body.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix("precise float ") else { continue };
+        let Some((name, expr)) = rest.split_once(" = mad(") else { continue };
+        let args: Vec<&str> = expr.trim_end_matches(");").split(',').map(str::trim).collect();
+        assert_eq!(args.len(), 3, "{line}");
+        mads.insert(name.to_string(), [args[0].to_string(), args[1].to_string(), args[2].to_string()]);
+    }
+    (0..3)
+        .map(|slot| {
+            let store = format!("{out}.step_w{slot} = asuint(");
+            let line = body.lines().map(str::trim).find(|l| l.starts_with(&store)).expect("step_w store");
+            let word = line[store.len()..].trim_end_matches(");");
+            mads.get(word).cloned().unwrap_or_else(|| panic!("{word} is not a mad in {function}"))
+        })
+        .collect()
+}
+
+#[test]
+fn both_39f0_attempts_store_the_cell_search_start_by_role() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let place = std::fs::read_to_string(root.join("shaders").join(shader_sources::AMD_39F0_DIR).join("p05s3_place.hlsli"))
+        .unwrap();
+    let want = |slots: [[&str; 3]; 3]| slots.map(|s| s.map(String::from)).to_vec();
+    assert_eq!(
+        start_word_axes(&place, "First PlaceFirst(", "a"),
+        want([["sScale", "posX", "sOffX"], ["sScale", "posY", "sOffY"], ["sScaleZ", "posZ", "sOffZ"]])
+    );
+    assert_eq!(
+        start_word_axes(&place, "Retry PlaceRetry(", "m"),
+        want([["a.a42", "px", "a.a43"], ["a.a42", "py", "a.a45"], ["a.a47", "pz", "a.a48"]])
+    );
+}

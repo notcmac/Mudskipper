@@ -9,8 +9,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use cmac_game::hooks::{Function, HeapEvents, ViewItems};
+use cmac_gpu::amd_speed::cache_async;
 use cmac_hle::heapfeed::{self, Event};
 
 /// The build's table and the image's base, set before the first detour is
@@ -306,6 +308,8 @@ extern "system" fn flipping() -> u64 {
         // cursors are those of the ending frame.
         unsafe { flip_ranges(t, *image) };
         let flips = FLIPS.fetch_add(1, Ordering::Relaxed) + 1;
+        // (Speed plan sc-memory-10, CMAC_AMD_SETTER_STRIPES / CMAC_AMD_W0_COUNTERS on AMD: a flip counted.)
+        cmac_gpu::amd_speed::descriptors::setters::flipped();
         // (Tidied for the code checker, 2026-12-07: same behaviour.)
         if flips.is_multiple_of(FLIPS_PER_LINE) {
             print_seen();
@@ -614,7 +618,8 @@ fn retire_page(
 /// As [`walk_freed`].
 unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) {
     let tp = &t.transient;
-    let mut freed = Vec::new();
+    let mut freed = Freed::new(cache_async::view_guard_prefetch());
+    let freed = &mut freed.list;
     let skip = skip_retired();
     // SAFETY: by the contract.
     unsafe {
@@ -632,6 +637,44 @@ unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) 
     }
     if let Some(left) = held.left && let Some(pool) = MARKS.pool(t, image) {
         pool.retire_kept(left, skip, heapfeed::written);
+    }
+}
+
+thread_local! {
+    /// sc-barriers-23: the freed pages' list of [`enqueue_pages`], kept on each enqueuing thread
+    /// for the next enqueue, only with `CMAC_AMD_VIEW_GUARD_PREFETCH` on an AMD card (it rides
+    /// sc-memory-09's switch and its event, `amd.view_guard` aux 1).
+    static FREED: Cell<Vec<usize>> = const { Cell::new(Vec::new()) };
+}
+
+/// The most pages a kept freed list holds room for; a larger one is let go.
+const FREED_KEEP: usize = 4096;
+
+/// The list of one enqueue's freed pages. Off (the default, and on every
+/// other card): a new list, as before, which allocates only when a page is
+/// freed. On: the thread's kept list, empty, given back at the end. A
+/// nested enqueue on the same thread takes an empty list of its own.
+struct Freed {
+    list: Vec<usize>,
+    reuse: bool,
+}
+
+impl Freed {
+    fn new(reuse: bool) -> Self {
+        Freed { list: if reuse { FREED.take() } else { Vec::new() }, reuse }
+    }
+}
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        if !self.reuse {
+            return;
+        }
+        let mut list = std::mem::take(&mut self.list);
+        list.clear();
+        if list.capacity() <= FREED_KEEP {
+            FREED.set(list);
+        }
     }
 }
 
@@ -1075,7 +1118,11 @@ impl Setting {
     /// locked instruction, so it is visible before any store or load of
     /// the function (the handle's store, the stamp's test).
     fn new(material: usize) -> Self {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        // (Speed plan sc-memory-10, CMAC_AMD_SETTER_STRIPES on AMD: the striped registry; off, the lock as before.)
+        if cmac_gpu::amd_speed::descriptors::setters::enter(material, &SETTING) {
+            return Setting(material);
+        }
+        let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, true);
         materials.push(material);
         SETTING.fetch_add(1, Ordering::SeqCst);
         Setting(material)
@@ -1085,7 +1132,10 @@ impl Setting {
 impl Drop for Setting {
     /// Left after the setter's announcement is queued.
     fn drop(&mut self) {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        if cmac_gpu::amd_speed::descriptors::setters::leave(self.0, &SETTING) {
+            return;
+        }
+        let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, false);
         if let Some(i) = materials.iter().position(|&m| m == self.0) {
             materials.swap_remove(i);
         }
@@ -1099,11 +1149,18 @@ impl Drop for Setting {
 /// waits until no setter of `material` is (its announcement is queued).
 fn setters_done(material: usize) {
     seen(BIND_WHILE_SETTING, 1);
-    let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(waited) = cmac_gpu::amd_speed::descriptors::setters::wait(material) {
+        if waited {
+            seen(BIND_WAITED, 1);
+        }
+        return;
+    }
+    let mut materials = cmac_gpu::amd_speed::descriptors::setters::lock(&SETTERS.materials, false);
     if !materials.contains(&material) {
         return;
     }
     seen(BIND_WAITED, 1);
+    cmac_gpu::amd_speed::descriptors::setters::waited();
     while materials.contains(&material) {
         materials = SETTERS.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
     }
@@ -1452,6 +1509,22 @@ unsafe fn instance_key(v: &ViewItems, image: usize, object: usize, pool: usize) 
     if object == 0 {
         return Some(0x1FFFF);
     }
+    // SAFETY: by the contract: the generation's address as the pool's
+    // descriptor gives it.
+    unsafe {
+        let (index, at) = generation_at(v, image, object, pool)?;
+        let generation: u32 = load(at);
+        Some(index | (pool as u32 & 0x1F) << 17 | (generation << 5) & 0xFFC0_0000)
+    }
+}
+
+/// The index of `object` (not 0) in its pool `pool` and the address of the
+/// index's generation, as [`instance_key`] reads them; `None` where it has
+/// no key.
+///
+/// # Safety
+/// As [`instance_key`]'s.
+unsafe fn generation_at(v: &ViewItems, image: usize, object: usize, pool: usize) -> Option<(u32, usize)> {
     // SAFETY: by the contract: the pools' table is the title's, each
     // descriptor's fields read only when it is not 0.
     unsafe {
@@ -1466,9 +1539,32 @@ unsafe fn instance_key(v: &ViewItems, image: usize, object: usize, pool: usize) 
             return None;
         }
         let index = ((object - base) / stride) as u32 & 0x1FFFF;
-        let generation: u32 = load(generations + size_of::<u32>() * index as usize);
-        Some(index | (pool as u32 & 0x1F) << 17 | (generation << 5) & 0xFFC0_0000)
+        Some((index, generations + size_of::<u32>() * index as usize))
     }
+}
+
+/// The frame's instance map's groups: their count (a power of two) and
+/// address; `None` when it has none.
+///
+/// # Safety
+/// The map's globals are the title's, as `v` says, in an image at `image`.
+unsafe fn map_groups(v: &ViewItems, image: usize) -> Option<(u32, usize)> {
+    // SAFETY: by the contract: the map's two globals.
+    unsafe {
+        let groups_n = global::<u32>(image + v.map);
+        let groups: usize = global(image + v.map + size_of::<u64>());
+        (groups_n != 0 && groups != 0 && groups_n.is_power_of_two()).then_some((groups_n, groups))
+    }
+}
+
+/// The map's hash of `key`: its low 7 bits are the control byte, the bits
+/// above the first group probed.
+const fn map_hash(key: u32) -> u32 {
+    let mut h = key ^ key >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^ h >> 16
 }
 
 /// Whether the frame's instance map holds `key`, probed as its inserter
@@ -1480,16 +1576,10 @@ unsafe fn map_holds(v: &ViewItems, image: usize, key: u32) -> bool {
     // SAFETY: by the contract: the map's count and groups, each group read
     // only inside the count.
     unsafe {
-        let groups_n = global::<u32>(image + v.map);
-        let groups: usize = global(image + v.map + size_of::<u64>());
-        if groups_n == 0 || groups == 0 || !groups_n.is_power_of_two() {
+        let Some((groups_n, groups)) = map_groups(v, image) else {
             return false;
-        }
-        let mut h = key ^ key >> 16;
-        h = h.wrapping_mul(0x85EB_CA6B);
-        h ^= h >> 13;
-        h = h.wrapping_mul(0xC2B2_AE35);
-        h ^= h >> 16;
+        };
+        let h = map_hash(key);
         let tag = (h & 0x7F) as u8;
         let mut group = (h >> 7) & (groups_n - 1);
         for _ in 0..groups_n {
@@ -1508,6 +1598,118 @@ unsafe fn map_holds(v: &ViewItems, image: usize, key: u32) -> bool {
             group = (group + 1) & (groups_n - 1);
         }
         false
+    }
+}
+
+/// The object of entry `i` of the view's `entries` and its pool's index, as
+/// the guard reads them; `None` when the entry's entity is passed over (its
+/// object is not read).
+///
+/// # Safety
+/// `entries` holds at least `i + 1` entries of the view's list, laid out as
+/// `v` says, alive while the view's finish job runs.
+unsafe fn entry_object(v: &ViewItems, entries: usize, i: usize) -> Option<(usize, usize)> {
+    // SAFETY: by the contract: the entry, its entity and object as the
+    // finish job reads them.
+    unsafe {
+        let entry = entries + v.entry * i;
+        let entity: usize = load(entry + v.entry_entity_at);
+        if entity != 0 && load::<u8>(entity + v.skip_at) & v.skip_bit != 0 {
+            return None;
+        }
+        let object: usize = load(entry + v.entry_object_at);
+        let pool = if object == 0 { 0 } else { load::<u8>(object + v.pool_at) as usize };
+        Some((object, pool))
+    }
+}
+
+/// Whether the map does not hold the object of entry `i`: its object, key
+/// and pool when it does not.
+///
+/// # Safety
+/// As [`entry_object`]'s, in an image at `image`.
+unsafe fn entry_unheld(v: &ViewItems, image: usize, entries: usize, i: usize) -> Option<(usize, u32, usize)> {
+    // SAFETY: by the contract.
+    unsafe {
+        let (object, pool) = entry_object(v, entries, i)?;
+        let key = instance_key(v, image, object, pool)?;
+        (!map_holds(v, image, key)).then_some((object, key, pool))
+    }
+}
+
+/// A hint that the line at `address` is read soon: it reads nothing and
+/// never faults, whatever the address.
+#[inline(always)]
+fn prefetch(address: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        // SAFETY: a prefetch dereferences nothing.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(address as *const i8) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = address;
+}
+
+/// How far ahead the prefetching walk asks for each line: an entry's entity
+/// and object lines, the object's generation, the map's first group (each
+/// stage reads what the stage before it asked for).
+const AHEAD_LINES: usize = 8;
+const AHEAD_GENERATION: usize = 4;
+const AHEAD_GROUP: usize = 2;
+
+/// The first entry of `count` that `unheld` says the map does not hold, as
+/// `(0..count).find(unheld)` finds it, but asking for the lines the next
+/// entries' probes read before they are probed (sc-memory-09 step 2,
+/// `CMAC_AMD_VIEW_GUARD_PREFETCH`). It reads only what the guard reads of
+/// those entries (every entry's probe runs, here or after the first unheld
+/// one), under the same conditions, and earlier; the answer is the same.
+///
+/// # Safety
+/// `entries` holds `count` entries of the view's list, as for
+/// [`entry_unheld`].
+unsafe fn find_prefetched(
+    v: &ViewItems,
+    image: usize,
+    entries: usize,
+    count: usize,
+    unheld: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    // SAFETY: by the contract: each entry read below is inside `count`, each
+    // field read as `entry_object` and `instance_key` read it.
+    unsafe {
+        let groups = map_groups(v, image);
+        for i in 0..count {
+            if i + AHEAD_LINES < count {
+                let entry = entries + v.entry * (i + AHEAD_LINES);
+                let entity: usize = load(entry + v.entry_entity_at);
+                if entity != 0 {
+                    prefetch(entity + v.skip_at);
+                }
+                let object: usize = load(entry + v.entry_object_at);
+                if object != 0 {
+                    prefetch(object + v.pool_at);
+                }
+            }
+            if i + AHEAD_GENERATION < count
+                && let Some((object, pool)) = entry_object(v, entries, i + AHEAD_GENERATION)
+                && object != 0
+                && let Some((_, at)) = generation_at(v, image, object, pool)
+            {
+                prefetch(at);
+            }
+            if let Some((groups_n, groups)) = groups
+                && i + AHEAD_GROUP < count
+                && let Some((object, pool)) = entry_object(v, entries, i + AHEAD_GROUP)
+                && let Some(key) = instance_key(v, image, object, pool)
+            {
+                prefetch(groups + v.map_group * ((map_hash(key) >> 7) & (groups_n - 1)) as usize);
+            }
+            if unheld(i) {
+                return Some(i);
+            }
+        }
+        None
     }
 }
 
@@ -1548,18 +1750,24 @@ unsafe fn without_unheld(vis: usize, original: extern "system" fn(usize) -> u64)
         if entries == 0 || count == 0 || count > WALK_GUARD {
             return original(vis);
         }
-        let unheld = |i: usize| -> Option<(usize, u32, usize)> {
-            let entry = entries + v.entry * i;
-            let entity: usize = load(entry + v.entry_entity_at);
-            if entity != 0 && load::<u8>(entity + v.skip_at) & v.skip_bit != 0 {
-                return None;
+        let unheld = |i: usize| entry_unheld(v, image, entries, i);
+        // sc-memory-09: the find walk timed and counted under the AMD W0
+        // counters, prefetching under its AMD switch; else today's walk.
+        let since = cache_async::view_guard_timer();
+        let prefetch = cache_async::view_guard_prefetch();
+        let found = {
+            let _zone = if since.is_some() { cmac_tracy::zone!("view finish guard", "{count}") } else { cmac_tracy::Zone::off() };
+            if prefetch {
+                find_prefetched(v, image, entries, count, |i| unheld(i).is_some())
+            } else {
+                (0..count).find(|&i| unheld(i).is_some())
             }
-            let object: usize = load(entry + v.entry_object_at);
-            let pool = if object == 0 { 0 } else { load::<u8>(object + v.pool_at) as usize };
-            let key = instance_key(v, image, object, pool)?;
-            (!map_holds(v, image, key)).then_some((object, key, pool))
         };
-        let Some(first) = (0..count).find(|&i| unheld(i).is_some()) else {
+        let found_at = since.map(|_| Instant::now());
+        let Some(first) = found else {
+            if let Some(at) = found_at {
+                cache_async::note_view_guard(since, at, count, 0, prefetch);
+            }
             return original(vis);
         };
         // Eight-byte words, as aligned as the title's entries.
@@ -1594,6 +1802,9 @@ unsafe fn without_unheld(vis: usize, original: extern "system" fn(usize) -> u64)
                 continue;
             }
             kept.extend_from_slice(std::slice::from_raw_parts(entry as *const u64, words));
+        }
+        if let Some(at) = found_at {
+            cache_async::note_view_guard(since, at, count, left, prefetch);
         }
         let entries_at = (list + v.entries_at) as *mut usize;
         let count_at = (list + v.count_at) as *mut u32;
@@ -1773,10 +1984,61 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_RANGES, Event, PageMark, Pool, push_card_range, release_bytes, retire_page, skip_retired_asked,
-        walk_stopped,
+        CARD_RANGES, Event, FREED, FREED_KEEP, Freed, PageMark, Pool, push_card_range, release_bytes, retire_page,
+        skip_retired_asked, walk_stopped,
     };
     use std::sync::atomic::Ordering;
+
+    /// sc-barriers-23 off (the default, and every card but AMD's): each
+    /// enqueue gets a new list and the thread keeps nothing, as before.
+    #[test]
+    fn freed_list_off_is_new_each_time() {
+        FREED.set(Vec::new());
+        {
+            let mut freed = Freed::new(false);
+            assert_eq!(freed.list.capacity(), 0);
+            freed.list.extend([1, 2, 3]);
+        }
+        assert_eq!(FREED.take().capacity(), 0, "off: nothing kept on the thread");
+        let freed = Freed::new(false);
+        assert!(freed.list.is_empty());
+        assert_eq!(freed.list.capacity(), 0);
+    }
+
+    /// The switch the list rides is off on every card but AMD's.
+    #[test]
+    fn freed_list_switch_is_off_on_other_cards() {
+        assert!(!cmac_gpu::amd_speed::on_for(true, false));
+        assert!(!cmac_gpu::amd_speed::on_for(false, true));
+    }
+
+    /// On: the list comes back empty with its room, a nested enqueue gets
+    /// its own, and an outsized one is let go.
+    #[test]
+    fn freed_list_on_is_reused_empty() {
+        FREED.set(Vec::new());
+        {
+            let mut freed = Freed::new(true);
+            freed.list.extend(0..10);
+        }
+        {
+            let mut outer = Freed::new(true);
+            assert!(outer.list.is_empty());
+            assert!(outer.list.capacity() >= 10);
+            let at = outer.list.as_ptr();
+            {
+                let inner = Freed::new(true);
+                assert_eq!(inner.list.capacity(), 0, "nested: a list of its own");
+            }
+            outer.list.push(7);
+            assert_eq!(outer.list.as_ptr(), at, "no new allocation");
+        }
+        {
+            let mut freed = Freed::new(true);
+            freed.list.extend(0..=FREED_KEEP);
+        }
+        assert!(FREED.take().capacity() <= FREED_KEEP);
+    }
 
     fn check_retired_page(value: Option<&str>, previous: usize, expected: usize) {
         let (memory, page) = (0x1000, 0x400);
@@ -1945,5 +2207,185 @@ mod tests {
         println!(
             "card-range scratch A/B ({FRAMES} flips): fresh Vec = {fresh_ms:.2} ms; reused Vec = {reused_ms:.2} ms"
         );
+    }
+}
+
+/// sc-memory-09: the prefetching find walk finds what today's walk finds.
+#[cfg(test)]
+mod view_guard_tests {
+    use super::{ViewItems, entry_unheld, find_prefetched, instance_key, map_hash, map_holds};
+
+    /// A view's list, its objects' pool and the frame's instance map, laid
+    /// out in memory of ours as `ViewItems` says.
+    struct Fake {
+        v: ViewItems,
+        image: Vec<u64>,
+        _descriptor: Vec<u64>,
+        objects: Vec<u64>,
+        _generations: Vec<u32>,
+        entities: Vec<u64>,
+        map: Vec<u64>,
+        entries: Vec<u64>,
+    }
+
+    const POOL: usize = 3;
+    const GROUPS: usize = 4;
+    const GROUP_WORDS: usize = 18;
+
+    impl Fake {
+        fn new(count: usize) -> Self {
+            let v = ViewItems {
+                view_at: 0,
+                lists: 0,
+                list_stride: 0,
+                count_at: 0,
+                entries_at: 0,
+                entry: 16,
+                entry_entity_at: 0,
+                skip_at: 0,
+                skip_bit: 1,
+                item_count_at: 0,
+                items_at: 0,
+                items_most: 0,
+                item_key_at: 0,
+                view_shift: 0,
+                sub_shift: 0,
+                sub_mask: 0,
+                lod_lists_at: 0,
+                lods: 0,
+                list_entry: 0,
+                record_count_at: 0,
+                map: 0x200,
+                map_group: 8 * GROUP_WORDS,
+                entry_object_at: 8,
+                pool_at: 0,
+                pools: 0x100,
+                pool_stride_at: 8,
+                pool_generations_at: 16,
+            };
+            let mut objects = vec![0u64; 8 * count];
+            for o in objects.chunks_mut(8) {
+                o[0] = POOL as u64;
+            }
+            let generations: Vec<u32> = (0..count as u32).map(|i| i.wrapping_mul(0x9E37_79B9)).collect();
+            let descriptor = vec![objects.as_ptr() as u64, 64, generations.as_ptr() as u64];
+            let mut image = vec![0u64; 0x300 / 8];
+            image[0x100 / 8 + POOL] = descriptor.as_ptr() as u64;
+            let mut map = vec![0u64; GROUPS * GROUP_WORDS];
+            for g in map.chunks_mut(GROUP_WORDS) {
+                g[0] = 0x8080_8080_8080_8080;
+                g[1] = 0x8080_8080_8080_8080;
+            }
+            image[0x200 / 8] = GROUPS as u64;
+            image[0x208 / 8] = map.as_ptr() as u64;
+            let entities = vec![0u64; count];
+            let mut entries = vec![0u64; 2 * count];
+            for i in 0..count {
+                entries[2 * i] = entities.as_ptr() as u64 + 8 * i as u64;
+                entries[2 * i + 1] = objects.as_ptr() as u64 + 64 * i as u64;
+            }
+            Self { v, image, _descriptor: descriptor, objects, _generations: generations, entities, map, entries }
+        }
+
+        fn image(&self) -> usize {
+            self.image.as_ptr() as usize
+        }
+
+        fn key(&self, i: usize) -> u32 {
+            let object = self.entries[2 * i + 1] as usize;
+            // SAFETY: our own memory, laid out as `v` says.
+            unsafe { instance_key(&self.v, self.image(), object, if object == 0 { 0 } else { POOL }) }.unwrap()
+        }
+
+        fn insert(&mut self, key: u32) {
+            let h = map_hash(key);
+            let mut group = (h >> 7) as usize & (GROUPS - 1);
+            loop {
+                let base = group * GROUP_WORDS;
+                let control = self.map[base..base + 2].as_mut_ptr().cast::<u8>();
+                for slot in 0..16 {
+                    // SAFETY: inside the group's 16 control bytes.
+                    unsafe {
+                        if *control.add(slot) == 0x80 {
+                            *control.add(slot) = (h & 0x7F) as u8;
+                            self.map[base + 2 + slot] = u64::from(key);
+                            return;
+                        }
+                    }
+                }
+                group = (group + 1) & (GROUPS - 1);
+            }
+        }
+
+        fn finds(&self, count: usize) -> (Option<usize>, Option<usize>) {
+            let (v, image, entries) = (&self.v, self.image(), self.entries.as_ptr() as usize);
+            // SAFETY: our own memory, `count` entries of it.
+            unsafe {
+                let today = (0..count).find(|&i| entry_unheld(v, image, entries, i).is_some());
+                let prefetched = find_prefetched(v, image, entries, count, |i| entry_unheld(v, image, entries, i).is_some());
+                (today, prefetched)
+            }
+        }
+    }
+
+    #[test]
+    fn prefetching_walk_finds_what_todays_walk_finds() {
+        const N: usize = 24;
+        // Each case: entries left out of the map, entities passed over,
+        // entries without an object.
+        let cases: [(&[usize], &[usize], &[usize]); 7] = [
+            (&[], &[], &[]),
+            (&[0], &[], &[]),
+            (&[N - 1], &[], &[]),
+            (&[5, 17], &[], &[3]),
+            (&[2, 9], &[2], &[]),
+            (&[9], &[2, 9], &[11]),
+            (&[1, 2, 3, 20], &[1], &[7]),
+        ];
+        for (missing, skipped, empty) in cases {
+            let mut f = Fake::new(N);
+            for &i in empty {
+                f.entries[2 * i + 1] = 0;
+            }
+            for &i in skipped {
+                f.entities[i] = 1;
+            }
+            let keys: Vec<u32> = (0..N).map(|i| f.key(i)).collect();
+            for (i, &key) in keys.iter().enumerate() {
+                if !missing.contains(&i) {
+                    f.insert(key);
+                }
+            }
+            let expected = missing.iter().copied().find(|i| !skipped.contains(i));
+            for count in 0..=N {
+                let (today, prefetched) = f.finds(count);
+                assert_eq!(today, prefetched, "case {missing:?} {skipped:?} {empty:?}, {count} entries");
+                assert_eq!(today, expected.filter(|&i| i < count), "case {missing:?} {skipped:?} {empty:?}, {count} entries");
+            }
+            // Every held key is still found as the map's inserter finds it.
+            for (i, &key) in keys.iter().enumerate() {
+                if !missing.contains(&i) && !empty.contains(&i) {
+                    // SAFETY: our own memory.
+                    assert!(unsafe { map_holds(&f.v, f.image(), key) });
+                }
+            }
+            assert_eq!(f.objects.len(), 8 * N);
+        }
+    }
+
+    #[test]
+    fn map_hash_is_the_inserters() {
+        // The murmur finaliser the map's inserter uses, as the guard had it inline.
+        let inline = |key: u32| {
+            let mut h = key ^ key >> 16;
+            h = h.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 13;
+            h = h.wrapping_mul(0xC2B2_AE35);
+            h ^= h >> 16;
+            h
+        };
+        for key in [0, 1, 0x1FFFF, 0x0006_0005, 0xDEAD_BEEF, u32::MAX] {
+            assert_eq!(map_hash(key), inline(key));
+        }
     }
 }

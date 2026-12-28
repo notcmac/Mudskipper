@@ -78,16 +78,30 @@ fn src(name: &str) -> String {
 /// B1's hooks are `tune` regions in its keyed files, and nowhere a stock key sees them. Wave 3's
 /// pass knobs: the pass word in `shader_opt` (`emit/mod.rs`), the sampler-waterfall point
 /// (`resource.rs`) and the hoist budget (`emit/bitcode/opt.rs`). §6c's rules module line
-/// (`emit/bitcode/opt.rs`) and its hook in `Shader::finish` (`emit/shader.rs`).
+/// (`emit/bitcode/opt.rs`) and its hook in `Shader::finish` (`emit/shader.rs`). 2026-12-25, the cut plan's X7
+/// (`CMAC_AMD_GUARD_SELECTS`, under the tuning's part): its exports (`emit/mod.rs`), its module
+/// line (`emit/bitcode/opt.rs`) and its hook in `Shader::finish`; its pass word and feed lie in
+/// the existing regions of `shader_opt` and `rules_for`.
 #[test]
 fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
-        ("emit/lower.rs", 4),
-        ("emit/mod.rs", 2),
+        // (lower.rs: 4 before, and P11-K6's field, `alike`, construction, `smem` hook and survey)
+        ("emit/lower.rs", 9),
+        // (mod.rs: 3, then the cut plan P11-K9 `CMAC_AMD_ONE_EXIT`: its module and exports, and its
+        // hook in `emit_forms`; P11-K6's module line; X15's exports, `CMAC_AMD_DEAD_LDS`; their feeds
+        // lie in `rules_for`'s region, 2026-12-25)
+        ("emit/mod.rs", 7),
         ("resource.rs", 1),
-        ("emit/bitcode/opt.rs", 3),
-        ("emit/shader.rs", 1),
+        // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
+        // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25; PO-K1 step 3
+        // adds 3, 2026-12-25: hoist's view-read form in the loop, its helpers, its test)
+        // (P11-K1, `CMAC_AMD_GATHER_HOIST`: its branch-handle hook, 2026-12-25; its module line and
+        // loop hook lie in the X7 module region and the hoist budget's.)
+        // (X15, `CMAC_AMD_DEAD_LDS`: its module line in opt.rs and its hook in shader.rs, 2026-12-25)
+        // (PO-K8, the atomic merge across lanes: its module line in opt.rs, 2026-12-25)
+        ("emit/bitcode/opt.rs", 13),
+        ("emit/shader.rs", 3),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();
@@ -160,7 +174,15 @@ fn run_as(run: &str) {
             raw_width: Some(emit::TuneRawWidth::JoinNarrow),
             sampler_waterfall_drop: true,
             interval_scan: true,
+            // (2026-12-25, PO-K8: the place knob's atomic merge; off here, as this vector's
+            // translations were pinned before it)
+            merge_atomics: false,
         },
+        ..emit::AmdKnobs::default()
+    };
+    // 2026-12-25 (the cut plan's X5): place's first-lane form alone.
+    let first_lane = emit::AmdKnobs {
+        passes: emit::PassKnobs { place: Some(emit::TunePlace::FirstLane), ..emit::PassKnobs::NONE },
         ..emit::AmdKnobs::default()
     };
     // Wave 5 (§5b): each pass set alone.
@@ -172,7 +194,7 @@ fn run_as(run: &str) {
     assert_eq!(emit::shader_opt(), word, "{run}: the pass word with the part on, outside any scope");
     if !amd {
         assert_eq!(off, (None, None), "an NVIDIA card's keys have no new work");
-        for k in [knobs, passes].into_iter().chain(sets) {
+        for k in [knobs, passes, first_lane].into_iter().chain(sets) {
             let refused = emit::translate_amd_tuned(&[], k).unwrap_err();
             assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
             assert_eq!(emit::rules_for_amd_tuned(&[], k), Err(emit::TuneRefusal::NotAmd), "no tuned key either");

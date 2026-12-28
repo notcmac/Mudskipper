@@ -533,6 +533,14 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             |i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some(),
             |i, from, to| crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to),
             |host, stated| {
+                // sc-gpu-03: whether the title names an exposure texture, said once on an AMD
+                // card alone (`crate::amd_speed::twin_frame::fsr_exposure`); nothing recorded changes.
+                crate::amd_speed::twin_frame::fsr_exposure(
+                    !named[3].is_null(),
+                    host[3].is_some(),
+                    ctx_flags & AUTO_EXPOSURE != 0 && !(runtime.library == ffx::Library::Amd && without_auto_exposure()),
+                    runtime.library == ffx::Library::Ditto,
+                );
                 let mut slots = [0; REQUIRED.len()];
                 let missing = missing_slots(&host, &mut slots);
                 let Some(output) = host[OUTPUT].filter(|_| missing.is_empty()) else {

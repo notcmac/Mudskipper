@@ -247,10 +247,19 @@ thread_local! {
 
 /// The title called `Sleep(ms)` from `at` (the return address's offset in
 /// its image; 0: from below it), and `sleep` makes the call.
+///
+/// sc-everything-06 (AMD cards only, off by default): `CMAC_AMD_HIRES_SLEEP` may serve the call on
+/// a high-resolution timer, and with `CMAC_AMD_W0_COUNTERS` the call is also counted by the
+/// thread's role (`amd_speed::registry::title_sleep`). Off, `sleep` is called as before.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
+    use crate::amd_speed::registry::title_sleep as amd;
+    // (p14-a1 counter: the title's Sleep(0) / Sleep(1+) timed; AMD + CMAC_AMD_W0_COUNTERS only,
+    // else `sleep` once, as before.)
+    use crate::amd_speed::submission::syncs::title_sleep as timed;
     if !crate::cardzones::times() {
-        return sleep();
+        return timed(ms, || amd::sleep(ms, sleep));
     }
+    let role = amd::tag();
     let key = at + 1;
     let sums = place(key);
     let began = Instant::now();
@@ -262,10 +271,14 @@ pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
             sums[2].fetch_add(gap.as_nanos() as u64, Relaxed);
         }
     }
-    sleep();
+    timed(ms, || amd::sleep(ms, sleep));
     let returned = Instant::now();
+    let took = returned.duration_since(began).as_nanos() as u64;
+    if let Some(role) = role {
+        amd::tagged(role, key, ms, took);
+    }
     sums[0].fetch_add(1, Relaxed);
-    sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
+    sums[1].fetch_add(took, Relaxed);
     sums[3].fetch_max(u64::from(ms), Relaxed);
     LAST_SLEEP.set(Some((key, returned)));
 }
@@ -314,6 +327,8 @@ fn sleeps(frames: f64) {
 /// report, `frames` being the frames of that time.
 pub(crate) fn report(frames: f64) {
     sleeps(frames);
+    // sc-everything-06: the role tag's line (rows only under CMAC_AMD_W0_COUNTERS on an AMD card).
+    crate::amd_speed::registry::title_sleep::report(frames);
     // A frame's count in each millisecond, as far as the last that has one.
     let by_ms = |what: Then, decimals: usize| {
         let mut counts: Vec<u64> = AFTER_PRESENT[what as usize].iter().map(|c| c.swap(0, Relaxed)).collect();

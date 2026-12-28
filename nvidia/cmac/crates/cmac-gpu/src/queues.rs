@@ -105,6 +105,12 @@ fn one() -> bool {
     })
 }
 
+/// Whether `CMAC_ONE_QUEUE=1` puts every submission on the graphics host
+/// queue (`crate::rtq` then keeps its builds there too).
+pub(crate) fn one_queue() -> bool {
+    one()
+}
+
 /// The other host queue.
 pub(crate) const fn other(queue: usize) -> usize {
     1 - queue
@@ -147,8 +153,34 @@ pub(crate) const WHY_SETUP: usize = 4;
 /// on the graphics queue (a wait on the relay's own fence).
 pub(crate) const WHY_FETCH: usize = 5;
 /// The reasons counted.
-#[cfg(feature = "diagnostics")]
 const WHYS: usize = 6;
+
+/// 2026-12-25, cut plan T7 (map M07 §5.6): the hand-offs between the host
+/// queues in any build, with `CMAC_CARD_TIMES` alone (`crate::cardzones::times`;
+/// nothing is counted without it), for its report ([`handoffs_report`]): per
+/// host queue the title's submissions prepared for it, those sent with their
+/// lists, and the waits for the other queue it was told by reason; the
+/// graphics queue's waits for [`WHY_UNTOLD`] asked by the layer's sends, by
+/// the send's kind; settles that waited for compute flights. The same counts
+/// as the diagnostics' line ([`line`]) less what only a diagnostics build
+/// works out (sent beside the other queue's work, unordered pairs, the
+/// textures behind an untold wait, repeats, the bottom-of-pipe writes).
+/// Counters of their own, so that a diagnostics build's line and this one do
+/// not take each other's.
+static HANDOFFS: [[std::sync::atomic::AtomicU64; HANDOFF_SLOTS]; 2] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; HANDOFF_SLOTS] }; 2];
+/// A queue's [`HANDOFFS`]: prepared, sent, then the waits by reason.
+const HANDOFF_SLOTS: usize = 2 + WHYS;
+static HANDOFF_SENDS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+static HANDOFF_SETTLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`HANDOFFS`]'s slot `at` of host queue `queue` counted, with `CMAC_CARD_TIMES`.
+#[inline]
+fn handoff(queue: usize, at: usize) {
+    if crate::cardzones::times() {
+        HANDOFFS[queue][at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Diagnostics, since the last report, per host queue: the title's
 /// submissions prepared for it, the `ExecuteCommandLists` of their lists,
@@ -223,19 +255,22 @@ fn count(queue: usize, at: usize) {
     COUNTS[queue][at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A submission is prepared for host queue `queue` (diagnostics).
+/// A submission is prepared for host queue `queue` (diagnostics, and
+/// [`HANDOFFS`] with `CMAC_CARD_TIMES`).
 pub(crate) fn submitted(queue: usize) {
     crate::host::preludesplit::submitted(queue);
+    handoff(queue, 0);
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = queue;
 }
 
 /// A submission's lists went to host queue `queue`; `beside`: the other
 /// queue had work the card may still run that this one was not told to
-/// wait for (diagnostics).
+/// wait for (diagnostics; [`HANDOFFS`] with `CMAC_CARD_TIMES`, without `beside`).
 pub(crate) fn sent(queue: usize, beside: bool) {
+    handoff(queue, 1);
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::host_sent(queue);
     #[cfg(feature = "diagnostics")]
     {
         count(queue, 1);
@@ -244,16 +279,15 @@ pub(crate) fn sent(queue: usize, beside: bool) {
         }
     }
     #[cfg(not(feature = "diagnostics"))]
-    let _ = (queue, beside);
+    let _ = beside;
 }
 
 /// Host queue `queue` was told to wait for the other, for `why`
 /// (diagnostics).
 pub(crate) fn waited(queue: usize, why: usize) {
+    handoff(queue, 2 + why);
     #[cfg(feature = "diagnostics")]
     count(queue, 3 + why);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = (queue, why);
 }
 
 /// The textures `crate::host`'s `untold` and `bracketed` found for a
@@ -273,14 +307,18 @@ pub(crate) fn untold_textures(queue: usize, found: [u32; 2], waited: bool) {
 /// The graphics queue was told to wait for [`WHY_UNTOLD`] by a send of the
 /// layer's of `kind` (a `SEND_` place; diagnostics).
 pub(crate) fn untold_send(kind: usize) {
+    if crate::cardzones::times() {
+        HANDOFF_SENDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(feature = "diagnostics")]
     UNTOLD_SENDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = kind;
 }
 
 /// A settle waited while compute flights were in the air (diagnostics).
 pub(crate) fn settled() {
+    if crate::cardzones::times() {
+        HANDOFF_SETTLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(feature = "diagnostics")]
     SETTLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -297,6 +335,107 @@ pub(crate) fn unordered(queue: usize, pairs: [u64; 3]) {
     }
     #[cfg(not(feature = "diagnostics"))]
     let _ = (queue, pairs);
+}
+
+/// A window's [`HANDOFFS`] a frame: per host queue its slots, the graphics
+/// queue's untold waits by the kind of send that asked, the settles.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Handoffs {
+    queues: [[f64; HANDOFF_SLOTS]; 2],
+    sends: [f64; 7],
+    settled: f64,
+}
+
+/// The counts since the last report, a frame over `frames`, and zero again.
+fn take_handoffs(frames: f64) -> Handoffs {
+    use std::sync::atomic::Ordering::Relaxed;
+    let per = |c: &std::sync::atomic::AtomicU64| c.swap(0, Relaxed) as f64 / frames;
+    Handoffs {
+        queues: HANDOFFS.each_ref().map(|q| q.each_ref().map(per)),
+        sends: HANDOFF_SENDS.each_ref().map(per),
+        settled: per(&HANDOFF_SETTLED),
+    }
+}
+
+/// The release line of a window's hand-offs ([`handoffs_report`]).
+fn handoffs_said(h: &Handoffs, frames: f64) -> String {
+    let (g, k) = (&h.queues[GRAPHICS], &h.queues[COMPUTE]);
+    let why = |q: &[f64; HANDOFF_SLOTS], why: usize| q[2 + why];
+    let s = &h.sends;
+    format!(
+        "host queue hand-offs per frame (CMAC_CARD_TIMES) over {frames:.0} frames: graphics {:.1} submissions \
+         prepared, {:.1} sent with their lists; {:.1} waits for compute flights (the title's value waits {:.1}, a \
+         texture or range both touch {:.1}, a send touching what a flight names {:.1}, could not tell {:.1} (asked by \
+         the layer's sends: {:.1} readback objects' bytes, {:.1} the texture events' uploads, {:.1} the mip handles' \
+         copies, {:.1} uploads into texture objects, {:.1} sends to copies in the card's memory and card copies, {:.1} \
+         tile mappings taken out, {:.1} the layer's passes over the picture), a title list's wait for earlier work \
+         {:.1}); compute {:.1} prepared, {:.1} sent; {:.1} waits for the graphics queue (the title's value waits \
+         {:.1}, the sends ahead of them {:.1}, a texture or range both touch {:.1}, could not tell {:.1}, a title \
+         list's wait for earlier work {:.1}, the relay's fetch of card copies' pieces {:.1}); {:.1} settles with \
+         compute flights in the air",
+        g[0],
+        g[1],
+        g[2..].iter().sum::<f64>(),
+        why(g, WHY_TITLE),
+        why(g, WHY_SHARED),
+        why(g, WHY_SEND),
+        why(g, WHY_UNTOLD),
+        s[SEND_READBACK],
+        s[SEND_EVENT_TEXTURES],
+        s[SEND_MIP_HANDLES],
+        s[SEND_OBJECT_TEXTURES],
+        s[SEND_COPIES],
+        s[SEND_TILES],
+        s[SEND_LAYER_PASSES],
+        why(g, WHY_SETUP),
+        k[0],
+        k[1],
+        k[2..].iter().sum::<f64>(),
+        why(k, WHY_TITLE),
+        why(k, WHY_SEND),
+        why(k, WHY_SHARED),
+        why(k, WHY_UNTOLD),
+        why(k, WHY_SETUP),
+        why(k, WHY_FETCH),
+        h.settled,
+    )
+}
+
+/// The black box's `queue_handoffs` (959) of a window, each ×10 a frame,
+/// four to a word (`pack_u16x4`, saturating): graphics prepared, graphics
+/// sent, compute prepared, compute sent; the graphics queue's waits for the
+/// title's value waits, a texture or range both touch, a send, could not
+/// tell; the compute queue's the same; the graphics queue's and the compute
+/// queue's for a title list's wait for earlier work, the compute queue's for
+/// the relay's fetch, the settles with compute flights in the air.
+fn handoffs_payload(h: &Handoffs) -> [u64; 4] {
+    use mudskipper_blackbox::payload::pack_u16x4;
+    let x10 = |v: f64| (v * 10.0).round().max(0.0) as u64;
+    let (g, k) = (&h.queues[GRAPHICS], &h.queues[COMPUTE]);
+    let waits = |q: &[f64; HANDOFF_SLOTS]| {
+        pack_u16x4(x10(q[2 + WHY_TITLE]), x10(q[2 + WHY_SHARED]), x10(q[2 + WHY_SEND]), x10(q[2 + WHY_UNTOLD]))
+    };
+    [
+        pack_u16x4(x10(g[0]), x10(g[1]), x10(k[0]), x10(k[1])),
+        waits(g),
+        waits(k),
+        pack_u16x4(x10(g[2 + WHY_SETUP]), x10(k[2 + WHY_SETUP]), x10(k[2 + WHY_FETCH]), x10(h.settled)),
+    ]
+}
+
+/// With `CMAC_CARD_TIMES`, at its report over `frames` frames
+/// (`crate::cardzones`; 2026-12-25, cut plan T7): the hand-offs between the
+/// host queues since the last, as a line at info and the black box's
+/// `queue_handoffs` (959). Nothing without the switch.
+pub(crate) fn handoffs_report(frames: f64) {
+    if !crate::cardzones::times() || frames < 1.0 {
+        return;
+    }
+    let h = take_handoffs(frames);
+    tracing::info!("{}", handoffs_said(&h, frames));
+    if mudskipper_blackbox::running() {
+        crate::blackbox::note_queue_handoffs(handoffs_payload(&h), frames as u64);
+    }
 }
 
 /// Kinds of the title's bottom-of-pipe writes ([`write`]): a value of 32
@@ -335,6 +474,8 @@ pub(crate) fn write(what: usize) {
 /// A submission to host queue `queue` was sent in one more group
 /// (diagnostics).
 pub(crate) fn marked(queue: usize) {
+    // (p11-s1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::marked(queue);
     #[cfg(feature = "diagnostics")]
     WRITES[8 + queue].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(feature = "diagnostics"))]
@@ -461,6 +602,42 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::parse_one_queue;
+    use super::{
+        COMPUTE, GRAPHICS, HANDOFF_SLOTS, Handoffs, SEND_COPIES, SEND_LAYER_PASSES, WHY_FETCH, WHY_SEND, WHY_SETUP,
+        WHY_SHARED, WHY_TITLE, WHY_UNTOLD, handoffs_payload, handoffs_said,
+    };
+
+    /// Cut plan T7 (2026-12-25): a window's hand-offs as the release line and the black
+    /// box's words, each where its reason says.
+    #[test]
+    fn handoffs_go_to_their_reasons_in_the_line_and_the_black_box() {
+        let mut h = Handoffs::default();
+        let mut g = [0.0; HANDOFF_SLOTS];
+        (g[0], g[1]) = (10.0, 9.5);
+        (g[2 + WHY_TITLE], g[2 + WHY_SHARED], g[2 + WHY_SEND], g[2 + WHY_UNTOLD], g[2 + WHY_SETUP]) =
+            (1.0, 2.0, 3.0, 4.0, 0.5);
+        let mut k = [0.0; HANDOFF_SLOTS];
+        (k[0], k[1]) = (6.0, 6.0);
+        (k[2 + WHY_TITLE], k[2 + WHY_SEND], k[2 + WHY_FETCH], k[2 + WHY_SETUP]) = (0.2, 7.0, 0.3, 0.1);
+        h.queues[GRAPHICS] = g;
+        h.queues[COMPUTE] = k;
+        (h.sends[SEND_COPIES], h.sends[SEND_LAYER_PASSES]) = (2.5, 1.5);
+        h.settled = 0.4;
+        let line = handoffs_said(&h, 300.0);
+        assert!(line.starts_with("host queue hand-offs per frame (CMAC_CARD_TIMES) over 300 frames: graphics 10.0 submissions prepared, 9.5 sent"), "{line}");
+        assert!(line.contains("; 10.5 waits for compute flights (the title's value waits 1.0, a texture or range both touch 2.0, a send touching what a flight names 3.0, could not tell 4.0 ("), "{line}");
+        assert!(line.contains("2.5 sends to copies in the card's memory and card copies, 0.0 tile mappings taken out, 1.5 the layer's passes over the picture), a title list's wait for earlier work 0.5)"), "{line}");
+        assert!(line.contains("compute 6.0 prepared, 6.0 sent; 7.6 waits for the graphics queue (the title's value waits 0.2, the sends ahead of them 7.0, a texture or range both touch 0.0, could not tell 0.0, a title list's wait for earlier work 0.1, the relay's fetch of card copies' pieces 0.3); 0.4 settles"), "{line}");
+        use mudskipper_blackbox::payload::unpack_u16x4;
+        let p = handoffs_payload(&h);
+        assert_eq!(unpack_u16x4(p[0]), [100, 95, 60, 60]);
+        assert_eq!(unpack_u16x4(p[1]), [10, 20, 30, 40]);
+        assert_eq!(unpack_u16x4(p[2]), [2, 0, 70, 0]);
+        assert_eq!(unpack_u16x4(p[3]), [5, 1, 3, 4]);
+        // Saturating, never wrapping into the next field.
+        h.queues[GRAPHICS][0] = 1e6;
+        assert_eq!(unpack_u16x4(handoffs_payload(&h)[0]), [0xFFFF, 95, 60, 60]);
+    }
 
     #[test]
     fn one_queue_flag_trims_environment_whitespace() {

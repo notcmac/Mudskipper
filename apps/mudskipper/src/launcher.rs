@@ -1293,7 +1293,7 @@ pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
         return benchmark::tune::forget(&own);
     }
     let (at, c) = flown_here(track)?;
-    match benchmark::tune::tune(&c, at, &own, &|_| ())? {
+    match benchmark::tune::tune(&c, at, &own, 0, &|_| ())? {
         benchmark::tune::Outcome::Better { from, to, shaders } => {
             println!("{from:.1} FPS before, {to:.1} FPS now: {:+.1} FPS with {shaders} shaders changed. Play uses them from now on.", to - from);
             println!("To take it back: mudskipper tune --forget");

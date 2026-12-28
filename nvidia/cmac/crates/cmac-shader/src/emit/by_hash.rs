@@ -928,6 +928,64 @@ fn rules_digest_with_scoped(
     any |= super::tune::feed(h, &mut f);
     // (§6c: a rewrite scope's chain and rule set, in its program's own digest alone.)
     any |= super::bitcode::opt::rules::feed(h, &mut f);
+    // (2026-12-25, X7: a program `CMAC_AMD_GUARD_SELECTS` names on an AMD host, its form and the
+    // tuning part's code in its own digest alone, `bitcode::opt::guard_sel::feed`.)
+    any |= super::bitcode::opt::guard_sel::feed(h, &mut f);
+    // (2026-12-25, P11-K1: a program `CMAC_AMD_GATHER_HOIST` names on an AMD host, its tag and the
+    // tuning part's code in its own digest alone, `bitcode::opt::gather_hoist::feed`.)
+    any |= super::bitcode::opt::gather_hoist::feed(h, &mut f);
+    // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its form and the
+    // tuning part's code in its own digest alone, `one_exit::feed`.)
+    any |= super::one_exit::feed(h, &mut f);
+    // (2026-12-25, P11-K6: a program `CMAC_AMD_SCALAR_READS` names on an AMD host, the tuning
+    // part's code and `alike.rs` in its own digest alone, `scalar_reads::feed`.)
+    any |= super::scalar_reads::feed(h, &mut f);
+    // (2026-12-25, X15: a program `CMAC_AMD_DEAD_LDS` names on an AMD host, its tag and the tuning
+    // part's code in its own digest alone, `bitcode::opt::dead_lds::feed`.)
+    any |= super::bitcode::opt::dead_lds::feed(h, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin mesh-one-site
+    // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own
+    // digest alone.)
+    any |= super::bitcode::opt::mesh_one_site::feed(h, program, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin zero-sign
+    // (2026-12-25, X3: a program `CMAC_AMD_ZERO_SIGN` takes on an AMD host keys the pass's code in
+    // its own digest alone, `bitcode::opt::zero_sign::feed`.)
+    any |= super::bitcode::opt::zero_sign::feed(h, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin half-alu
+    // (2026-12-25, `CMAC_AMD_HALF_ALU`: a program it takes has its tag and code in its own
+    // digest alone; nothing for any other program, `emit::half_alu::feed`.)
+    any |= super::half_alu::feed(h, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin keys
+    // (2026-12-25, cut plan X6, `CMAC_AMD_PROMOTE_CBVS`: a program it takes on an AMD host has its
+    // tag, the root cap and the promotion's code in its own digest alone; nothing for any other
+    // program, `lower::promote::amd_feed`.)
+    any |= super::lower::promote::amd_feed(h, program.map(|p| p.stage), &mut f);
+    // (2026-12-27, the next plan's dk-2, `CMAC_AMD_ROOT_VIEWS`: a compute program it takes on an AMD
+    // host has its tag, the root cap and its code in its own digest alone; nothing for any other
+    // program, and nothing unless the switch is set, `amd_speed::root_views::feed_staged`.)
+    any |= super::amd_speed::root_views::feed_staged(h, program.map(|p| p.stage), &mut f);
+    // (2026-12-26, the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`: 39f0 on an AMD host
+    // with the switch set has its tag, the form's code and its site in its own digest alone;
+    // nothing for any other program, `amd_speed::translator_tune::feed`.)
+    any |= super::amd_speed::translator_tune::feed(h, &mut f);
+    // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a on an
+    // AMD host with the switch set and the host's slot reserved has its tag, the counter's code
+    // and slot in its own digest alone; nothing for any other program.)
+    any |= super::bitcode::opt::tt_wave_count::feed(h, &mut f);
+    // (2026-12-26, the AMD speed plan's p05-a5, `CMAC_AMD_HALF_ALU_FMA`: 59b1 on an AMD host with
+    // the switch set and the native half form taking it has its tag and the form's code in its
+    // own digest alone; nothing for any other program, `translator_tune::half_fma::feed`.)
+    any |= super::amd_speed::translator_tune::half_fma::feed(h, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin overhaul
+    // (2026-12-27, the next plan's scale-2, `CMAC_AMD_OVERHAUL`: a program on the armed list, on an
+    // AMD host, has the overhaul's key (`amd_speed::overhaul::overhaul_key_for`) in its own digest
+    // alone; nothing for any other program, and nothing is armed by default.)
+    any |= super::amd_speed::overhaul::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
@@ -986,6 +1044,21 @@ impl Feed {
         self.0.update(v);
     }
 }
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// (2026-12-25: a feed of its own for `emit::half_alu`'s tests.)
+#[cfg(test)]
+impl Feed {
+    pub(super) fn for_tests() -> Self {
+        Feed(blake3::Hasher::new())
+    }
+
+    pub(super) fn finish_for_tests(self) -> [u8; 32] {
+        *self.0.finalize().as_bytes()
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 #[cfg(test)]
 mod tests {

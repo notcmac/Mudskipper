@@ -169,7 +169,10 @@ impl Drop for FenceRef {
 /// The title's call: the value.
 extern "system" fn completed(this: This) -> u64 {
     let _zone = cmac_tracy::zone_fine!("fence: completed value");
-    fence(this).value.load(Ordering::Acquire)
+    let now = fence(this).value.load(Ordering::Acquire);
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::polled(this as usize, now);
+    now
 }
 /// The value, for the layer's own looks.
 pub(crate) fn value(this: This) -> u64 {
@@ -189,6 +192,8 @@ impl Fence {
         // waits while it records: the title's thread blocked on the card;
         // 2026-12-22.)
         let _noted = crate::stall::doing(crate::stall::Doing::TitleFenceWait, value);
+        // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else `None` and nothing.)
+        let began = crate::amd_speed::submission::syncs::fence_wait_began();
         let waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_add(1, Ordering::Relaxed);
@@ -198,6 +203,7 @@ impl Fence {
             .unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_sub(1, Ordering::Relaxed);
+        crate::amd_speed::submission::syncs::fence_wait_ended(began);
         S_OK
     }
 }
@@ -205,6 +211,10 @@ impl Fence {
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
     let _zone = cmac_tracy::zone!("fence: SetEventOnCompletion");
     let fence = fence(this);
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    if crate::amd_speed::submission::submit_splits::on() {
+        crate::amd_speed::submission::submit_splits::event(this as usize, value, fence.value.load(Ordering::Acquire));
+    }
     if event.is_null() {
         return fence.wait_null_event_with(value, || {
             // With submissions sent to the card and not waited for
@@ -224,6 +234,8 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
         return S_OK;
     }
     waiters.push((value, event as usize));
+    // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::syncs::event_asked(this as usize, event as usize);
     #[cfg(feature = "diagnostics")]
     crate::copystat::fence_asked(event as usize);
     S_OK
@@ -246,6 +258,8 @@ pub(crate) fn set(this: This, value: u64) {
         let reached = wanted <= effective;
         if reached {
             set_event(event);
+            // (p14-a1 counter: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+            crate::amd_speed::submission::syncs::event_set(this as usize, event);
             #[cfg(feature = "diagnostics")]
             crate::copystat::fence_set(event);
         }
@@ -266,6 +280,8 @@ extern "system" fn creation_flags(this: This) -> u32 {
 }
 /// Where the value lives (GPU addresses are CPU addresses).
 extern "system" fn gpu_address(this: This) -> u64 {
+    // (p11-s1 counter's fence-reader audit: AMD with `CMAC_AMD_W0_COUNTERS` only, else nothing.)
+    crate::amd_speed::submission::submit_splits::address(this as usize);
     (&raw const fence(this).value) as u64
 }
 

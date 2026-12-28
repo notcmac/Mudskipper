@@ -267,6 +267,8 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
     (Newest, "CMAC_STREAM_POOL_HOLD", "0"),
+    // (The AMD speed plan's p17-a4: off with the rest of the card-memory pieces; AMD only already.)
+    (Newest, "CMAC_AMD_KEPT_MIPS_DEFAULT", "0"),
     // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,
     // §2.2), each one switch on every card (`cmac_gpu::new_work`). Held in both lists below until
     // their gates pass; `apply` writes none of them: `new_work` reads the lists and the group.
@@ -302,8 +304,10 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_COPYBACK_GROUPS",
     "CMAC_DEPTH_READ_STICKY",
     "CMAC_RT_SCOPED_BARRIERS",
-    // What goes to the card together, and on which queue.
-    "CMAC_CARRIERS",
+    // What goes to the card together, and on which queue. (CMAC_CARRIERS left this list
+    // 2026-12-25, the cut plan: with CMAC_DEFER_LISTS, CMAC_CONTAINER_INDEX and
+    // CMAC_LIGHT_ROLE_AT_MAKE, six Benchmark flights on an RX 7900 XTX, +0.3-0.7 fps and a 0.1%
+    // low of 30.4-32.5 against 26.6-27.4, pictures the same within noise.)
     "CMAC_QUEUE_COALESCE",
     "CMAC_PRELUDE_UPLOADS",
     "CMAC_TEXTURE_ASYNC_UPLOAD",
@@ -598,9 +602,12 @@ mod tests {
             assert!(!NOT_YET_ON_AMD[..n].contains(switch), "{switch} twice");
         }
         let learning = |s: &str| cmac_gpu::new_work::Part::of_switch(s).is_some();
-        let amd = sets(|_| false, Some(Holds::Amd), |s| s == "CMAC_CARRIERS");
+        let amd = sets(|_| false, Some(Holds::Amd), |s| s == "CMAC_QUEUE_COALESCE");
         assert_eq!(amd.len() + 1, NOT_YET_ON_AMD.iter().filter(|s| !learning(s)).count());
-        assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_CARRIERS"));
+        assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_QUEUE_COALESCE"));
+        // 2026-12-25: carriers are no longer held back on an AMD card.
+        assert!(!NOT_YET_ON_AMD.contains(&"CMAC_CARRIERS"));
+        assert!(!sets(|_| false, Some(Holds::Amd), |_| false).iter().any(|(_, s, _)| *s == "CMAC_CARRIERS"));
         assert!(amd.contains(&(Newest, "CMAC_DEEP_BARRIERS", "0")));
         // A group that is off takes its own as before, each once.
         let both = sets(|g| g == Newest, Some(Holds::Amd), |_| false);
