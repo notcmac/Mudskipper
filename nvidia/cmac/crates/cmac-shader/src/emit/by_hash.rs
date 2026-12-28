@@ -943,6 +943,9 @@ fn rules_digest_with_scoped(
     // (2026-12-25, X15: a program `CMAC_AMD_DEAD_LDS` names on an AMD host, its tag and the tuning
     // part's code in its own digest alone, `bitcode::opt::dead_lds::feed`.)
     any |= super::bitcode::opt::dead_lds::feed(h, &mut f);
+    // (2026-12-28, order 66 row 7: a program `CMAC_AMD_HELPER_OWN` names on an AMD host, its tag
+    // and the tuning part's code in its own digest alone, `bitcode::opt::helper_own::feed`.)
+    any |= super::bitcode::opt::helper_own::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin mesh-one-site
     // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own

@@ -662,6 +662,18 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             }
         }
     }
+    // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
+    // pixel helper selects folded.
+    if emit::helper_own_armed() {
+        let t = emit::helper_own_totals();
+        println!(
+            "helper own   {} programs, {} helper selects, {} folded, {} not uniform, {} other shape (CMAC_AMD_HELPER_OWN)",
+            t.programs, t.sites, t.folded, t.not_uniform, t.other
+        );
+        for (h, c) in emit::helper_own_programs() {
+            println!("helper own   {h:016x}: {} sites, {} folded, {} not uniform, {} other", c.sites, c.folded, c.not_uniform, c.other);
+        }
+    }
     // 2026-12-25 (the cut plan's P11-K6): the programs `CMAC_AMD_SCALAR_READS` named, while
     // armed, and their scalar buffer loads read through the first lane.
     if emit::scalar_reads_armed() {

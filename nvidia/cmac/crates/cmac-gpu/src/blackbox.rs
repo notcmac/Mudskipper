@@ -1478,6 +1478,70 @@ fn the_one_exit_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's pixel helper-select fold (AMD, 2026-12-28) ----
+
+/// The host is made: on an AMD card the translator's pixel helper-select fold by program
+/// (`CMAC_AMD_HELPER_OWN`, `cmac_shader::emit`, order 66 row 7 "uniform-1") may be armed; each
+/// program it takes is logged and recorded as it is translated ([`helper_own`]). The meta
+/// `shader.amd_helper_own` says whether it is armed and for which programs (on an AMD card only;
+/// another card reads the switch and takes nothing).
+pub(crate) fn helper_own_start(is_amd: bool) {
+    cmac_shader::emit::set_helper_own_note(helper_own);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::helper_own_armed();
+    let what = helper_own_switch_text(&cmac_shader::emit::helper_own_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::HELPER_OWN_SWITCH, "translator: pixel helper-select fold by program: {what}");
+    bb::set_meta("shader.amd_helper_own", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: <hash>, ...)`.
+fn helper_own_switch_text(s: &cmac_shader::emit::HelperOwnSwitch) -> String {
+    use cmac_shader::emit::HelperOwnSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch takes, as translated (`cmac_shader::emit::HelperOwnNote`): a log line,
+/// event 997 `amd_helper_own` with a note, and the meta `shader.amd_helper_own.counts` updated.
+fn helper_own(n: &cmac_shader::emit::HelperOwnNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} pixel helper selects, {} folded to their own value, {} kept (not proved alike in every lane), {} kept (another shape)",
+        c.sites, c.folded, c.not_uniform, c.other
+    );
+    tracing::info!(program, sites = c.sites, folded = c.folded, not_uniform = c.not_uniform, other = c.other, "translator helper own: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.folded) << 32 | u64::from(c.not_uniform), u64::from(c.other)];
+        bb::event_note(bb::EventKind::AmdHelperOwn, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_helper_own.counts",
+            &format!("programs {}, sites {}, folded {}, not uniform {}, other {}", t.programs, t.sites, t.folded, t.not_uniform, t.other),
+        );
+    }
+}
+
+/// 2026-12-28. The helper-select fold's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_helper_own_meta_names_its_programs() {
+    use cmac_shader::emit::HelperOwnSwitch as S;
+    assert_eq!(helper_own_switch_text(&S::Off), "off");
+    assert_eq!(helper_own_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        helper_own_switch_text(&cmac_shader::emit::parse_helper_own(Some("1cd9000000000001"))),
+        "on (1 programs: 1cd9000000000001)"
+    );
+}
+
 /// 2026-12-25. The first-lane scalar reads' meta names its programs the way the logs do.
 #[cfg(test)]
 #[test]

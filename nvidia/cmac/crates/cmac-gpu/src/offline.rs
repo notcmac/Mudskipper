@@ -496,6 +496,7 @@ mod tests {
                 ("zero sign", emit::zero_sign_armed()),
                 ("scalar reads", emit::scalar_reads_armed()),
                 ("one exit", emit::one_exit_armed()),
+                ("helper own", emit::helper_own_armed()),
                 ("guard selects", emit::guard_sel_armed()),
                 ("gather hoist", emit::gather_hoist_armed()),
                 ("half value", emit::half_value_armed()),

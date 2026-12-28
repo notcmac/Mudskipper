@@ -135,6 +135,15 @@ pub(in crate::emit) mod dead_lds;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-28, order 66 row 7 "uniform-1": `CMAC_AMD_HELPER_OWN`, the pixel helper-select fold,
+// an AMD host by program, under the tuning's part; a child here for `Module`'s own fields and its
+// `wave_uniform_set`, as `dead_lds` is.)
+#[path = "../new_work/helper_own.rs"]
+pub(in crate::emit) mod helper_own;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin keys
 // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
 // whole-wave `m == 0` at its big legacy-product selects, an AMD host only; a child here for

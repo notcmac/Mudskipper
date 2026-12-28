@@ -1157,6 +1157,15 @@ impl Shader {
         super::bitcode::opt::zero_sign::run_scoped(&mut self.m);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, order 66 row 7 "uniform-1": an AMD host's pixel helper selects over a value
+        // alike in every lane folded to it, before the clean-up takes the first-lane reads they
+        // leave unread; nothing in a program `CMAC_AMD_HELPER_OWN` does not take,
+        // `bitcode::opt::helper_own`.)
+        super::bitcode::opt::helper_own::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);

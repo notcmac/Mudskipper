@@ -91,7 +91,7 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // (mod.rs: 3, then the cut plan P11-K9 `CMAC_AMD_ONE_EXIT`: its module and exports, and its
         // hook in `emit_forms`; P11-K6's module line; X15's exports, `CMAC_AMD_DEAD_LDS`; their feeds
         // lie in `rules_for`'s region, 2026-12-25)
-        ("emit/mod.rs", 7),
+        ("emit/mod.rs", 8),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25; PO-K1 step 3

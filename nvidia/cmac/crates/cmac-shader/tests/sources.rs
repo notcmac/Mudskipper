@@ -112,6 +112,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/scalar_reads.rs",
     // (2026-12-25: group memory nothing reads by program, `CMAC_AMD_DEAD_LDS`, the tuning's part.)
     "emit/new_work/dead_lds.rs",
+    // (2026-12-28: the pixel helper-select fold by program, `CMAC_AMD_HELPER_OWN`, the tuning's part.)
+    "emit/new_work/helper_own.rs",
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
     "emit/new_work/vote_fold.rs",
     // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`, an AMD host's own switch.)
