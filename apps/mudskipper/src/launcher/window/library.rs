@@ -446,8 +446,11 @@ fn place_of(data: &Path) -> (usize, Option<SystemTime>) {
     backup::saves_of(data).iter().map(|(_, d)| story(d)).fold((0, None), |(n, t), (m, u)| (n + m, t.max(u)))
 }
 
-/// What the folders of the ports' data are named for.
-const PORTS: [&str; 9] = ["larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq"];
+/// What the folders of the ports' data are named for. (The second line since 2026-12-28.)
+const PORTS: [&str; 17] = [
+    "larp", "vodka", "cmac", "mudskipper", "victory", "darner", "tequila", "yotikz", "kelvaroq",
+    "suspect", "mandy", "coroq", "kestrel", "ravana", "clancy", "pengvin", "jinx",
+];
 
 fn of_a_port(folder: &str) -> bool {
     let lower = folder.to_ascii_lowercase();
