@@ -3274,7 +3274,7 @@
     "launcher.engine.label": "Moteur",
     "launcher.engine.help": "Le moteur qui fait tourner le jeu. Les deux ont les mêmes menus, réglages et sauvegardes.",
     "launcher.engine.cmac_why": "Le moteur standard.",
-    "launcher.engine.native_why": "Nouveau et encore en test. Conçu pour décharger le processeur du travail de dessin. Si l'image est incorrecte, revenez à CMAC.",
+    "launcher.engine.native_why": "Nouveau et encore en test. Conçu pour décharger le processeur du travail de dessin. Pour l'instant, il tourne à la même vitesse que CMAC. Si l'image est incorrecte, revenez à CMAC.",
     "launcher.adaptive.testing": "En test sur cette carte : désactivé jusqu'à ce qu'il soit testé.",
     "launcher.adaptive.on_why": "Activé : chaque partie fonctionne dès qu'elle a réussi ses tests.",
     "launcher.adaptive.off_why": "Désactivé : le moteur fonctionne comme avant ; rien n'est appris ni réglé.",

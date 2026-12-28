@@ -3324,7 +3324,7 @@
     "launcher.engine.label": "Engine",
     "launcher.engine.help": "Which engine plays the game. Both have the same menus, settings and saves.",
     "launcher.engine.cmac_why": "The standard engine.",
-    "launcher.engine.native_why": "New and still being tested. Made to take drawing work off the processor. If something looks wrong, go back to CMAC.",
+    "launcher.engine.native_why": "New and still being tested. Made to take drawing work off the processor. So far it plays at the same speed as CMAC. If something looks wrong, go back to CMAC.",
     "launcher.adaptive.testing": "Testing on this card: off until tested.",
     "launcher.adaptive.on_why": "On: each part works as soon as it has passed its tests.",
     "launcher.adaptive.off_why": "Off: the engine runs as before; nothing is learned or tuned.",

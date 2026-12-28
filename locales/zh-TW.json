@@ -3274,7 +3274,7 @@
     "launcher.engine.label": "引擎",
     "launcher.engine.help": "由哪個引擎執行遊戲。兩者的選單、設定和存檔都相同。",
     "launcher.engine.cmac_why": "標準引擎。",
-    "launcher.engine.native_why": "全新，仍在測試中。旨在減輕處理器的繪製負擔。如果畫面有問題，請換回 CMAC。",
+    "launcher.engine.native_why": "全新，仍在測試中。旨在減輕處理器的繪製負擔。目前速度與 CMAC 相同。如果畫面有問題，請換回 CMAC。",
     "launcher.adaptive.testing": "在此顯示卡上測試中：測試前保持關閉。",
     "launcher.adaptive.on_why": "開啟：每個部分通過測試後立即生效。",
     "launcher.adaptive.off_why": "關閉：引擎照舊執行，不學習也不調校。",

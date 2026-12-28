@@ -2925,6 +2925,23 @@ mod tests {
         }
     }
 
+    /// By hand, to fly the presets as the launcher starts them: what each hands the engine on an RTX card.
+    #[test]
+    #[ignore = "prints only"]
+    fn what_each_preset_hands_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let dlss = dir.path().join(format!("{:?}", Card::Rtx4050WithDll));
+        fs::create_dir_all(&dlss).unwrap();
+        fs::write(dlss.join("nvngx_dlssd.dll"), b"x").unwrap();
+        for n in 0..CUSTOM {
+            let c = on(Card::Rtx4050WithDll, dir.path(), n);
+            println!("PRESET {}\tconsole={}", IDS[n], if c.series_s { "series-s" } else { "series-x" });
+            for p in handed(&c) {
+                println!("PRESET {}\t{p}", IDS[n]);
+            }
+        }
+    }
+
     /// Check 5: Custom picked right after a preset hands the engine what the preset handed it.
     #[test]
     fn custom_after_a_preset_hands_the_same() {
