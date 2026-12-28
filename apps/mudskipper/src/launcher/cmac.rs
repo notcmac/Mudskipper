@@ -1114,6 +1114,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
                 Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "CMAC's fix for blocky shadows on NVIDIA: the console's own"),
                 Some(&(_, low)) if console_rays(c) => (low, "the console preset's own"),
+                Some(_) if amd_rays_follow_level(c) => (value, "the Ray tracing level chosen (AMD: Low and Medium follow it)"),
                 _ => (value, "the Ray tracing level chosen"),
             };
             menu.push(ForMenu {
@@ -1352,6 +1353,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     menu.retain(|m| !env.contains_key(m.switch));
     // (The learning parts asked for, one line for the run's log and a tester's report.)
     said.push(learning::launch_line(&c.extra, c.maker));
+    // (2026-12-28, AMD's Low and Medium ray-traced shadows: which way they went, for the run's
+    // log and report.)
+    if let Some(line) = amd_rays_line(c) {
+        said.push(line);
+    }
     (env, said, menu)
 }
 
@@ -1491,8 +1497,45 @@ const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"),
 /// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
 /// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
 /// shadows the level's: the owner, 2026-12-24, (words left out).)
+///
+/// On an AMD card (2026-12-28, the owner's (words left out)): not, unless
+/// [`AMD_CONSOLE_RT_SHADOWS`] is typed in Extra. Low and Medium's sun and local-light shadows
+/// then follow the Ray tracing level chosen, as High's do. NVIDIA and other cards as before.
 fn console_rays(c: &Choices) -> bool {
+    console_preset_rays(c) && (c.maker != Maker::Amd || amd_console_rt_shadows(&c.extra))
+}
+
+/// Low or Medium, the two Xbox consoles' presets.
+fn console_preset_rays(c: &Choices) -> bool {
     matches!(c.preset, "low" | "medium")
+}
+
+/// The switch, typed in Extra (`=1`), that gives an AMD card Low and Medium's console low
+/// ray-traced sun and local-light shadows back: the behaviour before 2026-12-28.
+pub(super) const AMD_CONSOLE_RT_SHADOWS: &str = "MUD_AMD_CONSOLE_RT_SHADOWS";
+
+fn amd_console_rt_shadows(extra: &str) -> bool {
+    super::choices::extra(extra).get(AMD_CONSOLE_RT_SHADOWS).is_some_and(|v| bench_drain::word_on(v))
+}
+
+/// Whether this start's Low or Medium preset on an AMD card has its ray-traced sun and
+/// local-light shadows at the Ray tracing level's, not the console's low (2026-12-28).
+fn amd_rays_follow_level(c: &Choices) -> bool {
+    c.maker == Maker::Amd && c.ray_tracing && console_preset_rays(c) && !amd_console_rt_shadows(&c.extra)
+}
+
+/// The launch line for the run's log and report where it matters: an AMD card, Low or Medium,
+/// rays on. `None` elsewhere (NVIDIA and other cards say nothing new).
+fn amd_rays_line(c: &Choices) -> Option<String> {
+    if c.maker != Maker::Amd || !c.ray_tracing || !console_preset_rays(c) {
+        return None;
+    }
+    let level = RT_LEVELS.get(c.rt_level).map_or("?", |(k, _)| k);
+    Some(if amd_console_rt_shadows(&c.extra) {
+        format!("amd.rt_shadows: the {} preset keeps the console's low sun and local-light shadows ({AMD_CONSOLE_RT_SHADOWS})", c.preset)
+    } else {
+        format!("amd.rt_shadows: the {} preset's sun and local-light shadows follow the Ray tracing level ({level})", c.preset)
+    })
 }
 
 /// The console the command line names for `c`: the Series S where it is chosen; the Series X
@@ -5263,20 +5306,69 @@ mod tests {
             assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
             assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
         }
-        // 2026-12-24: Low and Medium keep the console's own low on every card; High (Medium rays,
-        // the owner), Custom, Ultra and Potato go by the level as before.
+        // 2026-12-24: Low and Medium keep the console's own low on every card but AMD's (2026-12-28,
+        // the owner: (words left out)); High (Medium rays, the owner), Custom, Ultra and
+        // Potato go by the level as before.
         for maker in [Maker::Amd, Maker::Other, Maker::NvidiaRtx] {
             for (preset, low) in [("low", true), ("medium", true), ("high", false), ("ultra", false), ("potato", false), ("", false)] {
                 let mut c = Choices { maker, ray_tracing: true, rt_level: 3, preset, ..Choices::default() };
                 c.extra.clear();
                 let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
                 let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
-                let sun = if low || maker == Maker::NvidiaRtx { "low" } else { "high" };
+                let sun = if (low && maker != Maker::Amd) || maker == Maker::NvidiaRtx { "low" } else { "high" };
                 assert_eq!(value("rt_directional_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
                 assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
                 assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?} {preset}: the level's own");
             }
         }
+    }
+
+    /// 2026-12-28 (the owner: (words left out)): on an AMD card Low and Medium's ray-traced
+    /// sun and local-light shadows are each Ray tracing level's own, as High's are, and say so in
+    /// the launch lines; `MUD_AMD_CONSOLE_RT_SHADOWS=1` gives back the console's low. NVIDIA and
+    /// other cards keep exactly what they had.
+    #[test]
+    fn amd_low_and_medium_rt_shadows_follow_the_level() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let run = |maker: Maker, preset: &'static str, level: usize, extra: &str| {
+            let mut c = Choices { maker, ray_tracing: true, rt_level: level, preset, ..Choices::default() };
+            c.extra = extra.to_owned();
+            let (_, said, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
+            let line = said.iter().find(|l| l.starts_with("amd.rt_shadows:")).cloned();
+            (value("rt_directional_shadows"), value("rt_local_shadows"), value("rt_dynamic_shadows"), line)
+        };
+        for preset in ["low", "medium"] {
+            for level in 1..RT_LEVELS.len() {
+                let own = rt_settings(level);
+                let (sun, local, dynamic, line) = run(Maker::Amd, preset, level, "");
+                assert_eq!(sun.as_deref(), Some(own[0].1), "AMD {preset} level {level}: the sun the level's");
+                assert_eq!(local.as_deref(), Some(own[1].1), "AMD {preset} level {level}: the lamps the level's");
+                assert_eq!(dynamic.as_deref(), Some(own[3].1), "AMD {preset} level {level}");
+                let line = line.unwrap_or_else(|| panic!("AMD {preset} level {level}: no launch line"));
+                assert!(line.contains("follow") && line.contains(RT_LEVELS[level].0) && line.contains(preset), "{line}");
+                // The switch: the console's low back.
+                let (sun, local, _, line) = run(Maker::Amd, preset, level, "MUD_AMD_CONSOLE_RT_SHADOWS=1");
+                assert_eq!((sun.as_deref(), local.as_deref()), (Some("low"), Some("low")), "AMD {preset} level {level} switch");
+                assert!(line.is_some_and(|l| l.contains(AMD_CONSOLE_RT_SHADOWS)), "AMD {preset} level {level} switch");
+                // NVIDIA and other cards: the console's low, no new line, the switch or not.
+                for maker in [Maker::NvidiaRtx, Maker::Other] {
+                    for extra in ["", "MUD_AMD_CONSOLE_RT_SHADOWS=1"] {
+                        let (sun, local, _, line) = run(maker, preset, level, extra);
+                        assert_eq!((sun.as_deref(), local.as_deref()), (Some("low"), Some("low")), "{maker:?} {preset} {level} {extra:?}");
+                        assert_eq!(line, None, "{maker:?} {preset} {level}");
+                    }
+                }
+            }
+        }
+        // Not Low or Medium, or no rays: no line on AMD either.
+        for preset in ["high", "ultra", "potato", ""] {
+            assert_eq!(run(Maker::Amd, preset, 3, "").3, None, "{preset}");
+        }
+        let mut c = Choices { maker: Maker::Amd, ray_tracing: false, preset: "low", ..Choices::default() };
+        c.extra.clear();
+        assert_eq!(amd_rays_line(&c), None);
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]

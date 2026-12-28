@@ -553,7 +553,8 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             fine_reflections(c, true);
             // Ray tracing at Medium (2026-12-24, the owner: (words left out)
             //), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
-            // holds Low and Medium only; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
+            // holds Low and Medium only, and not on an AMD card since 2026-12-28, where they follow
+            // the level too; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
             if c.ray_tracing {
                 c.rt_level = HIGH_RT;
             }
