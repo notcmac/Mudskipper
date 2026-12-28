@@ -270,6 +270,117 @@ fn generated_copyback_scopes_on_hardware() {
     }
 }
 
+/// The title copies a box of a picture to another corner than the first of a footprint in its
+/// buffer, and a whole picture into a footprint larger than it: both land where D3D12 says, and
+/// what lies beside them in the title's buffer stays (`crate::resource::Landing`, 2026-12-28).
+#[test]
+#[ignore = "requires a hardware D3D12 adapter with enhanced barriers; run in isolation"]
+fn a_part_of_a_picture_lands_and_nothing_beside_it_on_hardware() {
+    let host = host().expect("D3D12 host with enhanced barriers");
+    eprintln!("D3D12 adapter: {}", wait_test_support::adapter_name(host));
+    static ERROR: AtomicI32 = AtomicI32::new(-1);
+    let callback = Callback::listen(host, &ERROR);
+    eprintln!("D3D12's own checks: {}", callback.is_some());
+    // 64 by 4 texels: 0x22 all over, 0x66 in the box.
+    let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    let picture = TitleTexture::new(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 1, target);
+    let boxed = [9u32, 1, 0, 12, 3, 1];
+
+    const SIZE: usize = 4096;
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: SIZE as u64,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut raw = null();
+    let made = resource::create_committed(
+        null(),
+        from_ref(&heap).cast(),
+        0,
+        from_ref(&desc).cast(),
+        D3D12_RESOURCE_STATE_COPY_DEST.0 as u32,
+        null(),
+        &resource::PAGEABLE_IIDS[0],
+        &mut raw,
+    );
+    assert_eq!(made, S_OK);
+    // As in `TitleTexture::new`.
+    let _owner = unsafe { IUnknown::from_raw(raw.cast_mut().cast()) };
+    let (bytes, size) = resource::buffer_bytes(raw).expect("the title's buffer");
+    assert_eq!(size as usize, SIZE);
+
+    // The box, the corner, the footprint's size and pitch (one no host copy could have), and the size copied.
+    for (region, corner, [width, height, pitch], [w, h]) in [
+        (Some(boxed), [5u32, 2, 0], [20u32, 4, 96], [3usize, 2usize]),
+        (None, [0; 3], [80, 6, 320], [64, 4]),
+        (None, [16, 2, 0], [80, 6, 336], [64, 4]),
+    ] {
+        // Buffers of ours are used again: what the first round left must not come up in the next.
+        for round in 0..3 {
+            unsafe { bytes.write_bytes(0xEE, SIZE) };
+            let mut list = host.new_list().unwrap();
+            list.mark_title();
+            list.uses(picture.guest(), &picture.1, target.0 as u32);
+            let rtv = host.rtv(0, Some(&picture.1.texture), None);
+            let rect = windows::Win32::Foundation::RECT { left: 9, top: 1, right: 12, bottom: 3 };
+            unsafe {
+                list.list.ClearRenderTargetView(rtv, &[f32::from(0x22u8) / 255.0; 4], None);
+                list.list.ClearRenderTargetView(rtv, &[f32::from(0x66u8) / 255.0; 4], Some(&[rect]));
+            }
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(None),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 512,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                            Width: width,
+                            Height: height,
+                            Depth: 1,
+                            RowPitch: pitch,
+                        },
+                    },
+                },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(None),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            crate::list::read_back_for_test(&list, (raw, &to), corner, (picture.guest(), &from), region).expect("the read back");
+            list.close();
+            host.execute(&[&list]);
+            let title = unsafe { std::slice::from_raw_parts(bytes, SIZE) };
+            let mut expected = vec![0xEEu8; SIZE];
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = region.is_some() || ((9..12).contains(&x) && (1..3).contains(&y));
+                    let at = 512 + (y + corner[1] as usize) * pitch as usize + (x + corner[0] as usize) * 4;
+                    expected[at..at + 4].fill(if inside { 0x66 } else { 0x22 });
+                }
+            }
+            let wrong = title.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "{region:?} to {corner:?}, round {round}: bytes that differ");
+        }
+    }
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    if let Some(callback) = callback {
+        callback.assert_clean();
+    }
+}
+
 fn read_twin_texel(host: &Host, depth: &TitleTexture) -> u32 {
     let (_, twin) = resource::host_side(depth.guest()).expect("host depth texture");
     let twin = twin.expect("D32 colour twin");

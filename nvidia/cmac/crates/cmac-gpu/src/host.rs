@@ -8537,9 +8537,8 @@ struct Deferred {
     writes: Vec<(usize, crate::queue::Written, usize)>,
     /// Textures read back (texture to buffer copies), done once the list
     /// has run: the host buffer the list copies the texels into, the title
-    /// memory they go to, the bytes of a row, the rows, the title's row
-    /// pitch.
-    backs: Vec<(ID3D12Resource, usize, [usize; 3])>,
+    /// memory they go to, and how the rows lie in both.
+    backs: Vec<(ID3D12Resource, usize, crate::resource::Landing)>,
     /// For `crate::copyback`: the textures the list moved into a write
     /// state, by resource, with their host copies.
     wrote: FastMap<usize, std::sync::Arc<crate::resource::HostTexture>>,
@@ -10827,9 +10826,10 @@ pub(crate) fn coalesce_blocked<'a>(
             for &(at, _, bytes) in &deferred.writes {
                 ranges.push((at, at.saturating_add(bytes)));
             }
-            for &(_, at, [row, rows, pitch]) in &deferred.backs {
-                if row > 0 && rows > 0 {
-                    ranges.push((at, at.saturating_add((rows - 1).saturating_mul(pitch).saturating_add(row))));
+            for &(_, at, landing) in &deferred.backs {
+                let span = landing.span();
+                if span > 0 {
+                    ranges.push((at, at.saturating_add(span)));
                 }
             }
             for writes in &deferred.readbacks {
@@ -12075,16 +12075,16 @@ fn read_backs(list: &HostList) {
     if !readback_backs.is_empty() {
         crate::copyback::readbacks::land(readback_backs);
     }
-    for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
+    for (buffer, at, landing) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
         // run; the title's destination holds every row (checked when the
         // copy was recorded).
         unsafe {
             if buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
-                let from = data.cast::<u8>().cast_const();
-                for line in 0..*rows {
-                    std::ptr::copy_nonoverlapping(from.add(line * row.next_multiple_of(256)), (*at as *mut u8).add(line * pitch), *row);
+                let ours = data.cast::<u8>().cast_const();
+                for (from, to) in landing.rows() {
+                    std::ptr::copy_nonoverlapping(ours.add(from), (*at as *mut u8).add(to), landing.row);
                 }
                 buffer.Unmap(0, None);
             }
@@ -16980,9 +16980,9 @@ impl Host {
                     writes.reserve(deferred.writes.len());
                     backs.reserve(deferred.backs.len());
                 }
-                for &(_, at, [row, rows, pitch]) in &deferred.backs {
-                    if row > 0 && rows > 0 {
-                        let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+                for &(_, at, landing) in &deferred.backs {
+                    let span = landing.span();
+                    if span > 0 {
                         backs.push((at, at.saturating_add(span)));
                     }
                 }
@@ -18855,12 +18855,12 @@ impl HostList {
             .push(Step::GpuWrite(shadow.clone(), address, len));
     }
 
-    /// A read back: once the list has run, `rows` rows of `row` bytes go
-    /// from `buffer` (rows 256-byte pitched, see `PlacedFootprint::host_rows`)
-    /// to title memory at `dst`, pitched `pitch`. The buffer lives until
-    /// the list is reset.
-    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, [row, rows, pitch]: [usize; 3]) {
-        self.deferred().backs.push((buffer, dst as usize, [row, rows, pitch]));
+    /// A read back: once the list has run, the rows of `landing` go from
+    /// `buffer` (where they lie packed, see `PlacedFootprint::read_back`)
+    /// to title memory from `dst` on. The buffer lives until the list is
+    /// reset.
+    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, landing: impl Into<crate::resource::Landing>) {
+        self.deferred().backs.push((buffer, dst as usize, landing.into()));
     }
 
     /// For `crate::copyback`: the textures the list moved into a write

@@ -400,9 +400,9 @@ fn summarize<'a>(
             }
         }
         s.writes.extend(d.writes.iter().map(|&(at, _, len)| (0, at, at.saturating_add(len))));
-        for &(_, at, [row, rows, pitch]) in d.backs.iter() {
-            if row > 0 && rows > 0 {
-                let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+        for &(_, at, landing) in d.backs.iter() {
+            let span = landing.span();
+            if span > 0 {
                 s.writes.push((0, at, at.saturating_add(span)));
             }
         }

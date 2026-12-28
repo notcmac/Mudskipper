@@ -2055,29 +2055,41 @@ fn read_back(
     if dst.kind != FOOTPRINT || src.kind == FOOTPRINT {
         return Err("not a texture subresource into a placed footprint");
     }
-    if (x, y, z) != (0, 0, 0) {
-        return Err("a destination corner other than the footprint's");
-    }
     let host = crate::host::host().ok_or("no host")?;
-    let (footprint, [size, row, rows, pitch]) = dst.footprint.host_rows().ok_or("an unknown format")?;
-    // The title's buffer holds every row at its own pitch.
-    let bytes = pitch * (rows - 1) + row;
-    let data = buffer_range(dst.resource, dst.footprint.offset, bytes).ok_or("a destination outside its buffer")?;
+    let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
+    // (2026-12-28: what the copy writes and no more, at the corner the title names. Before, the
+    // whole footprint landed, with what an earlier copy had left in our buffer where the box or the
+    // level is smaller, and a copy to another corner was not made.)
+    // SAFETY: a live resource; the title passes a box of six or null.
+    let (source, region) = unsafe { (texture.GetDesc(), source_box.as_ref().copied()) };
+    let Some(size) = crate::resource::texels(&source, src.footprint.offset as u32, region) else {
+        return Ok(());
+    };
+    let back = dst
+        .footprint
+        .read_back([x, y, z], size, region.is_none(), source.Format.0 as u32)
+        .ok_or("an unknown format, or past the footprint")?;
+    let bytes = back.landing.span() as u64;
+    let start = dst.footprint.offset.checked_add(back.first).ok_or("a destination outside its buffer")?;
+    let data = buffer_range(dst.resource, start, bytes).ok_or("a destination outside its buffer")?;
     // A buffer object of `crate::bufobj`'s class there leaves it: the texels
     // go to title memory.
     crate::bufobj::destination(data as usize, bytes as usize);
-    let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
     // Memory the GPU owns: straight into its host copy, on the card, where
-    // the title's rows are pitched as the host's and the offset suits a
-    // placed footprint; else not made (said once).
+    // the title's rows are pitched as the host's can be and the offset suits
+    // a placed footprint; else not made (said once).
     let owned = if crate::regions::owned(data as usize, bytes as usize) {
         use windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
         let mut title = dst.footprint;
-        title.offset = 0;
-        let copy = crate::shadow::find(data as u64, bytes).filter(|s| s.left(data as u64) >= bytes);
-        let Some(copy) = copy.filter(|c| {
-            title == footprint && c.offset(data as u64).is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT))
-        }) else {
+        // The whole footprint must lie in the copy, wherever in it the texels go.
+        let behind = title.bytes().ok_or("an unknown format")?.saturating_sub(back.first).max(bytes);
+        let copy = crate::shadow::find(data as u64, bytes).filter(|s| s.left(data as u64) >= behind);
+        let place = |c: &crate::shadow::Shadow| {
+            c.offset(data as u64)
+                .checked_sub(back.first)
+                .filter(|at| title.pitched_for_host() && at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)))
+        };
+        let Some((copy, at)) = copy.and_then(|c| place(&c).map(|at| (c, at))) else {
             crate::regions::refused(crate::regions::Refused::ReadBack, data as usize, bytes as usize);
             return Err("into memory the GPU owns, with rows or an offset the host cannot copy to");
         };
@@ -2086,7 +2098,7 @@ fn read_back(
         copy.gpu_writes(list, data as u64, bytes);
         #[cfg(feature = "diagnostics")]
         crate::regions::on_card(data as usize, 0, bytes as usize);
-        title.offset = copy.offset(data as u64);
+        title.offset = at;
         Some((copy.buffer.clone(), title))
     } else {
         None
@@ -2110,14 +2122,14 @@ fn read_back(
         // title's.
         unsafe {
             list.list
-                .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
+                .CopyTextureRegion((&raw const to).cast(), x, y, z, (&raw const from).cast(), host_box)
         };
         // 2026-12-22. (As `copy_owned`: what was kept of the buffer's bytes on the card is old.)
         list.copied_on_card();
         crate::barriers::scoped::wait_for_copy_dest(list, crate::barriers::Wait::CopyAfter, &buffer);
         return Ok(());
     }
-    let buffer = host.read_back_buffer(crate::hostmem::Pool::ReadBack, size).ok_or("no read-back buffer")?;
+    let buffer = host.read_back_buffer(crate::hostmem::Pool::ReadBack, back.host_bytes).ok_or("no read-back buffer")?;
     #[cfg(feature = "diagnostics")]
     if crate::texture::title_written(texture) {
         crate::texture::used(src.resource);
@@ -2127,13 +2139,13 @@ fn read_back(
     from.resource = texture.as_raw().cast_const().cast();
     let mut to = dst;
     to.resource = buffer.as_raw().cast_const().cast();
-    to.footprint = footprint;
+    to.footprint = back.host;
     let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
     #[cfg(feature = "diagnostics")]
     list.note_op(|| {
         format!(
-            "read back of {:?} sub {} into buffer {:?}+{:#x}: {rows} rows of {row} bytes",
-            src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset
+            "read back of {:?} sub {} into buffer {:?}+{:#x} at ({x},{y},{z}): {:?}",
+            src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset, back.landing
         )
     });
     // SAFETY: an open list; both locations in the host's layout (asserted
@@ -2143,8 +2155,27 @@ fn read_back(
         list.list
             .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
     };
-    list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);
+    list.defer_read_back(buffer, data, back.landing);
     Ok(())
+}
+
+/// [`read_back`] for the test on a card: the locations as D3D12's, each with the title resource it names.
+#[cfg(test)]
+pub(crate) fn read_back_for_test(
+    list: &crate::host::HostList,
+    (to, dst): (This, &windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION),
+    [x, y, z]: [u32; 3],
+    (from, src): (This, &windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION),
+    region: Option<[u32; 6]>,
+) -> Result<(), &'static str> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION;
+    const _: () = assert!(size_of::<D3D12_TEXTURE_COPY_LOCATION>() == size_of::<CopyLocation>());
+    // SAFETY: the same layout (asserted here and in `copy_texture_region`), read from live values.
+    let of = |at: &D3D12_TEXTURE_COPY_LOCATION, resource| CopyLocation {
+        resource,
+        ..unsafe { std::ptr::from_ref(at).cast::<CopyLocation>().read() }
+    };
+    read_back(list, of(dst, to), x, y, z, of(src, from), region.as_ref().map_or(std::ptr::null(), std::ptr::from_ref))
 }
 
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
