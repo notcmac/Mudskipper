@@ -126,7 +126,6 @@ fn laid(stage: &Stage) -> Result<Direct, &'static str> {
         (stage.native.is_some(), "a native form"),
         (stage.inline.plan.is_some(), "an inline form"),
         (stage.promoted_uav_bundle.is_some(), "written views together"),
-        (!stage.promoted_samplers.is_empty(), "samplers of its own"),
         (!stage.flat_tables.is_empty(), "lists as constants"),
     ];
     if let Some((_, why)) = given_otherwise.into_iter().find(|(is, _)| *is) {
@@ -156,11 +155,19 @@ fn laid(stage: &Stage) -> Result<Direct, &'static str> {
         each_has_its_own(&table.named, table.slot, &bound)?;
         views.push(table.slot);
     }
+    // (A view bound as a table of its own is one of a list's; one bound by its address need not be:
+    // a table all of whose views are bound so has no list, `Plan::tables` leaves it out.)
+    let of_lists = stage.promoted_tables.len() + stage.promoted_bundle.as_ref().map_or(0, |b| b.views.len());
+    if !bound[..of_lists].iter().all(|(slot, _)| views.contains(slot)) {
+        return Err("a slot of no list");
+    }
+    for &(slot, _) in &bound[of_lists..] {
+        if !views.contains(&slot) {
+            views.push(slot);
+        }
+    }
     if views.is_empty() {
         return Err("no view table");
-    }
-    if !bound.iter().all(|(slot, _)| views.contains(slot)) {
-        return Err("an argument of no table");
     }
     Ok(Direct { views: views.into() })
 }

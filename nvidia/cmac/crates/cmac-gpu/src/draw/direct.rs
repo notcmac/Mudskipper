@@ -287,6 +287,11 @@ impl State {
         // a stage that takes a list's word as a slot alone.
         if line.kind() == Line::BYTES || !alone && bytes_word(list, host, there).is_some() {
             let word = self.view_entry(list, host, key, handle, entry_kind(e), views.now).ok_or(Why::NoRoom)?;
+            // (One whose memory changes from draw to draw has a new slot each time it is asked for.
+            // `check` asks both ways, and has nothing to compare there.)
+            if crate::nativedirect::checking() && self.view_entry(list, host, key, handle, entry_kind(e), views.now) != Some(word) {
+                return Err(Why::Listed);
+            }
             return if word & cmac_shader::emit::BYTES_IN_HEAP == 0 { Ok(word & PACKED_SLOT_MASK) } else { Err(Why::Listed) };
         }
         let entry = self
