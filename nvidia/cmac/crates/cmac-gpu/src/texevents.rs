@@ -1736,6 +1736,18 @@ fn make_upload(want: Want) -> Option<Made> {
 fn arena_buffer(host: &crate::host::Host) -> Option<(ID3D12Resource, *mut u8, bool)> {
     use crate::amd_speed::texture_upload as tu;
     if tu::arena_memory(|| host.gpu_upload_heaps()) == tu::ArenaMemory::CardMapped {
+        // Order 66 C3 (`CMAC_AMD_TEXEV_ARENA_POOL`, AMD only, off by default): a piece of a
+        // card-mapped heap of ours, which stays, in place of a new zeroed committed resource. Its
+        // piece comes back only when the buffer is destroyed: after the arena is let go
+        // ([`arenas_gone`]) and every cut's copy has finished (each retires its clone).
+        if tu::arena_pool() {
+            let pooled = pooled_arena(host);
+            tu::pool_made(pooled.is_some());
+            if let Some((buffer, data)) = pooled {
+                tu::arena_made(true);
+                return Some((buffer, data, true));
+            }
+        }
         let made = host.card_mapped_buffer(crate::hostmem::Pool::Upload, ARENA);
         tu::arena_made(made.is_some());
         if let Some((buffer, data)) = made {
@@ -1744,6 +1756,29 @@ fn arena_buffer(host: &crate::host::Host) -> Option<(ID3D12Resource, *mut u8, bo
     }
     let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
     Some((buffer, data, false))
+}
+
+/// An arena cut from `crate::heaps`' card-mapped heaps (`GPU_UPLOAD`), mapped; `None` where no
+/// piece can be had or it cannot be mapped (the caller commits one, as before). Not zeroed: the
+/// CPU writes every byte a copy reads (each cut is written before its copy is recorded).
+fn pooled_arena(host: &crate::host::Host) -> Option<(ID3D12Resource, *mut u8)> {
+    let buffer = crate::heaps::buffer(
+        &host.device,
+        crate::heaps::Kind::CardMapped,
+        crate::hostmem::Pool::Upload,
+        ARENA,
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_FLAG_NONE,
+    )?;
+    let nothing_read = D3D12_RANGE::default();
+    let mut data = std::ptr::null_mut();
+    // SAFETY: a live buffer in a heap the CPU maps, mapped for as long as it lives.
+    let mapped = unsafe { buffer.Map(0, Some(&raw const nothing_read), Some(&mut data)) };
+    if mapped.is_err() || data.is_null() {
+        return None;
+    }
+    crate::host::note_buffer("upload arena, placed on the card", &buffer, ARENA);
+    Some((buffer, data.cast()))
 }
 
 impl Queue {

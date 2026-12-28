@@ -106,6 +106,15 @@
 //!   "texture-object uploads (sc-gpu-05) ...: copy ms C, bracket ms B ..., arenas card-mapped
 //!   yes/no" (tag `TEXREBAR`) and records black-box event [`EV_MESH_SITES`] with aux kind
 //!   [`AUX_TEXEV_REBAR`] (`amd.texev_rebar`), also once at the first arena made with the switch on.
+//! - order 66 roadmap C3 (T05-P1 = T06-P1 = T15-P4, 2026-12-28): sc-gpu-05's card-memory arenas
+//!   were each a new committed resource the driver zeroes, let go once full. With
+//!   `CMAC_AMD_TEXEV_ARENA_POOL` as well (AMD only, off by default; nothing without
+//!   `CMAC_AMD_TEXEV_REBAR`) they are cut from `crate::heaps`' card-mapped heaps, which stay and are
+//!   taken again once an arena's last copy has finished ([`TEXEV_ARENA_POOL`]); a piece that cannot
+//!   be had falls back to the committed arena, counted. The `TEXREBAR` line gets "arena pool: cut
+//!   from card-mapped heaps P, fell back to committed F, card-mapped heaps held H (MB, free), made
+//!   since the start M" and the sc-gpu-05 event's fourth word the pool's bits ([`pool_word`]); the
+//!   black box's speed-plan detector warns on a fallback.
 
 use super::w0::Counter;
 
@@ -1372,6 +1381,97 @@ fn arenas() -> [u64; 2] {
     ARENAS.each_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+// ---- order 66 C3 (T05-P1 = T06-P1 = T15-P4): sc-gpu-05's arenas pooled in card-mapped heaps ----
+
+/// Order 66 roadmap C3 (2026-12-28): with [`TEXEV_REBAR`] each card-memory arena was a new
+/// committed `GPU_UPLOAD` resource (`Host::card_mapped_buffer`), which the driver zeroes, 32 MiB at a
+/// time, and which is let go once it is full (about 4,593 a full-track flight [measured, c2f-judge]).
+/// With `CMAC_AMD_TEXEV_ARENA_POOL` as well (AMD 0x1002 only, off by default) an arena is cut as a
+/// placed buffer from `crate::heaps`' [`crate::heaps::Kind::CardMapped`] heaps (32 MiB each, one
+/// arena a heap), which stay: making one maps and zeroes nothing, and the heap of a full arena is
+/// taken again by a later one. An arena's piece comes back only when its buffer is destroyed, and
+/// the buffer only once every submission whose copies read it has finished (each cut holds the
+/// buffer, `Host::object_send` and the copy sends retire it: `crate::host::retire`), so no arena is
+/// written again while the card may read it. While this is on, the card-mapped kind keeps
+/// [`POOL_EMPTY_HEAPS`] empty heaps (not one) for the next arenas (`crate::heaps` `put_back`). A
+/// piece that cannot be had (no heap, the host refused, the mapping failed) falls back to the
+/// committed arena of before, counted ([`pool_made`]). Off (and on every other card, and without
+/// `CMAC_AMD_TEXEV_REBAR`) arenas are made as before. The same bytes reach the same textures.
+pub static TEXEV_ARENA_POOL: super::Switch = super::Switch::new("CMAC_AMD_TEXEV_ARENA_POOL");
+
+/// Empty card-mapped heaps kept while [`TEXEV_ARENA_POOL`] is on (one before, as for every kind):
+/// the queue holds its arena and two spares, and the arena of the last fill is still retiring.
+pub const POOL_EMPTY_HEAPS: usize = 2;
+
+/// Pure: whether an arena wanted in card memory is cut from the card-mapped heaps (`card`: the
+/// arena is wanted in card memory, [`arena_memory`]; `on`: the pool switch, AMD only).
+pub const fn arena_pool_for(card: bool, on: bool) -> bool {
+    card && on
+}
+
+/// Whether the next card-memory arena is cut from the card-mapped heaps (`crate::texevents`
+/// `arena_buffer`, only once [`arena_memory`] said card memory).
+pub fn arena_pool() -> bool {
+    arena_pool_for(true, TEXEV_ARENA_POOL.on())
+}
+
+/// Pure: the empty heaps a kind keeps (`crate::heaps` `put_back`): one, as before, but for the
+/// card-mapped kind while the pool is on.
+pub const fn empty_heaps_kept_for(card_mapped: bool, on: bool) -> usize {
+    if card_mapped && on { POOL_EMPTY_HEAPS } else { 1 }
+}
+
+/// [`empty_heaps_kept_for`] with the switch (asked for the card-mapped kind only).
+pub fn empty_heaps_kept(card_mapped: bool) -> usize {
+    empty_heaps_kept_for(card_mapped, card_mapped && TEXEV_ARENA_POOL.on())
+}
+
+/// Arenas cut from a card-mapped heap piece, and those that fell back to a committed one, since the
+/// start (written with the pool on only).
+static POOLED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// An arena wanted from the card-mapped heaps was cut there (`placed`), or fell back to a committed
+/// one. Called with the pool on only. The first of each logs and records the sc-gpu-05 event (with
+/// the pool's counts), so a run without `CMAC_CARD_TIMES` still says whether the pool worked.
+pub fn pool_made(placed: bool) {
+    let before = POOLED[usize::from(!placed)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if before == 0 {
+        if placed {
+            tracing::info!(
+                "texture events: card-memory arenas cut from heaps of ours (CMAC_AMD_TEXEV_ARENA_POOL, not zeroed, reused)"
+            );
+        } else {
+            tracing::warn!(
+                "texture events: a card-memory arena could not be cut from a heap of ours; committed as before (CMAC_AMD_TEXEV_ARENA_POOL)"
+            );
+        }
+        let w = RebarWindow { arenas: arenas(), switch: true, ..RebarWindow::default() }.with_pool(true);
+        let (aux, p) = w.event_words();
+        super::event(EV_MESH_SITES, aux, p);
+    }
+}
+
+/// Arenas pooled and fallen back, since the start.
+fn pooled() -> [u64; 2] {
+    POOLED.each_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Pure: the pool's bits of the sc-gpu-05 event's fourth word ([`RebarWindow::event_words`]): the
+/// switch (bit 2), arenas pooled (bits 3-31), fallbacks (bits 32-63); 0 with the pool off.
+pub const fn pool_word(on: bool, pooled: [u64; 2]) -> u64 {
+    if !on {
+        return 0;
+    }
+    let placed = if pooled[0] < (1 << 29) - 1 { pooled[0] } else { (1 << 29) - 1 };
+    let fell = if pooled[1] < u32::MAX as u64 { pooled[1] } else { u32::MAX as u64 };
+    1 << 2 | placed << 3 | fell << 32
+}
+
+/// Pure, for the black box's reader: (pool on, arenas pooled, fallbacks) from the fourth word.
+pub const fn pool_from_word(p3: u64) -> (bool, u64, u64) {
+    (p3 & 4 != 0, (p3 >> 3) & ((1 << 29) - 1), p3 >> 32)
+}
+
 std::thread_local! {
     /// Whether this thread's last cut of the registry's upload memory was from an arena in card
     /// memory (set with the switch on only, [`note_cut`]).
@@ -1416,6 +1516,14 @@ pub struct RebarWindow {
     pub arenas: [u64; 2],
     /// [`TEXEV_REBAR`] on.
     pub switch: bool,
+    /// Order 66 C3: arenas cut from the card-mapped heaps, and fallen back to committed ones, since
+    /// the start ([`pool_made`]).
+    pub pooled: [u64; 2],
+    /// [`TEXEV_ARENA_POOL`] on.
+    pub pool_switch: bool,
+    /// The card-mapped heaps (`crate::heaps::kind_figures`): held now, their bytes, free bytes, and
+    /// those made since the start; all 0 unless the pool is on.
+    pub heaps: [u64; 4],
 }
 
 impl RebarWindow {
@@ -1430,7 +1538,19 @@ impl RebarWindow {
             back_ms: ms(OBJECT_BACK_ROW),
             arenas,
             switch,
+            ..Self::default()
         }
+    }
+
+    /// The window with the pool's counts and the card-mapped heaps' figures, read now (`on`: the
+    /// pool switch; off they stay 0 and nothing is read).
+    pub fn with_pool(self, on: bool) -> Self {
+        if !on {
+            return self;
+        }
+        let [held, bytes, free, _] = crate::heaps::kind_figures(crate::heaps::Kind::CardMapped);
+        let made = crate::heaps::made_of(crate::heaps::Kind::CardMapped);
+        Self { pooled: pooled(), pool_switch: true, heaps: [held, bytes, free, made], ..self }
     }
 
     /// The plan's gate: the copies' own time at or above [`COPY_GATE_MS`]; `None` unsplit.
@@ -1456,13 +1576,32 @@ impl RebarWindow {
             self.arenas[0],
             self.arenas[1],
             if self.switch { "on" } else { "off" },
+        ) + &self.pool_line()
+    }
+
+    /// The pool's part of [`Self::line`] (order 66 C3): nothing with the pool off.
+    fn pool_line(&self) -> String {
+        if !self.pool_switch {
+            return String::new();
+        }
+        format!(
+            "; arena pool (CMAC_AMD_TEXEV_ARENA_POOL on): cut from card-mapped heaps {}, fell back to committed {}, \
+             card-mapped heaps held {} ({} MB, {} MB free), made since the start {}",
+            self.pooled[0],
+            self.pooled[1],
+            self.heaps[0],
+            self.heaps[1] >> 20,
+            self.heaps[2] >> 20,
+            self.heaps[3],
         )
     }
 
     /// [`EV_MESH_SITES`]'s words for this kind: aux = [`AUX_TEXEV_REBAR`] | `AUX_SWITCH` (the switch)
     /// | [`AUX_ARENAS_CARD`] (arenas in card memory) | frames (max 0x7FF); p0 = copy us | bracket in
     /// us << 32; p1 = back us | split (0/1) << 32; p2 = arenas in card memory | fallen back << 32;
-    /// p3 = the gate (0 no, 1 yes, 2 not split).
+    /// p3 = the gate (0 no, 1 yes, 2 not split; bits 0-1) | the arena pool's switch (bit 2) | arenas
+    /// cut from card-mapped heaps (bits 3-31) | pool fallbacks to committed << 32 (order 66 C3; 0
+    /// above bit 1 with the pool off).
     pub fn event_words(&self) -> (u16, [u64; 4]) {
         use mudskipper_blackbox::payload::pack_u32x2;
         let us = |ms: f64| (ms.max(0.0) * 1e3).round() as u64;
@@ -1484,7 +1623,7 @@ impl RebarWindow {
                 pack_u32x2(us(self.copy_ms), us(self.bracket_ms)),
                 pack_u32x2(us(self.back_ms), u64::from(self.split)),
                 pack_u32x2(self.arenas[0], self.arenas[1]),
-                gate,
+                gate | pool_word(self.pool_switch, self.pooled),
             ],
         )
     }
@@ -1497,7 +1636,7 @@ fn rebar_line(frames: f64, rows: &[super::CardRow]) {
     if !switch && !split {
         return;
     }
-    let w = RebarWindow::new(frames, split, rows, arenas(), switch);
+    let w = RebarWindow::new(frames, split, rows, arenas(), switch).with_pool(switch && TEXEV_ARENA_POOL.on());
     crate::overlay::record::logged("TEXREBAR", w.line());
     let (aux, p) = w.event_words();
     super::event(EV_MESH_SITES, aux, p);
@@ -1986,5 +2125,53 @@ mod tests {
         // The kinds sharing code 840 stay apart.
         assert_ne!(AUX_TEXEV_REBAR, AUX_MESH_SITES);
         assert_ne!(AUX_TEXEV_REBAR, AUX_SEND_UP);
+        // The pool off: its bits stay 0 and the line has no pool part.
+        assert!(!w.line().contains("arena pool"));
+    }
+
+    /// Order 66 C3 off (another card, or the switch not set): no arena is cut from the card-mapped
+    /// heaps and every kind keeps one empty heap, as before. NVIDIA never pools, even asked.
+    #[test]
+    fn texev_arena_pool_off_keeps_committed_arenas_and_one_empty_heap() {
+        for amd in [false, true] {
+            super::super::test_card(amd, || {
+                // (CMAC_AMD_TEXEV_ARENA_POOL is not set in tests.)
+                assert!(!TEXEV_ARENA_POOL.on());
+                assert!(!arena_pool());
+                assert_eq!(empty_heaps_kept(true), 1);
+                assert_eq!(empty_heaps_kept(false), 1);
+            });
+        }
+        assert!(!arena_pool_for(true, super::super::on_for(true, false)), "NVIDIA: never");
+        assert!(!arena_pool_for(false, true), "not wanted in card memory: the upload heap, as before");
+        assert!(arena_pool_for(true, true));
+        assert_eq!(empty_heaps_kept_for(false, true), 1, "other kinds keep one, pool on or not");
+        assert_eq!(empty_heaps_kept_for(true, false), 1);
+        assert_eq!(empty_heaps_kept_for(true, true), POOL_EMPTY_HEAPS);
+        assert_eq!(pool_word(false, [9, 9]), 0);
+    }
+
+    /// The pool's line part and its bits of the event's fourth word, read back.
+    #[test]
+    fn texev_arena_pool_line_and_words() {
+        let w = RebarWindow {
+            pooled: [4593, 2],
+            pool_switch: true,
+            heaps: [3, 96 << 20, 32 << 20, 5],
+            ..RebarWindow::new(60.0, false, &[], [4595, 0], true)
+        };
+        let line = w.line();
+        assert!(
+            line.contains(
+                "arena pool (CMAC_AMD_TEXEV_ARENA_POOL on): cut from card-mapped heaps 4593, fell back to committed 2, \
+                 card-mapped heaps held 3 (96 MB, 32 MB free), made since the start 5"
+            ),
+            "{line}"
+        );
+        let p3 = w.event_words().1[3];
+        assert_eq!(p3 & 3, 2, "the gate still reads: not split");
+        assert_eq!(pool_from_word(p3), (true, 4593, 2));
+        assert_eq!(pool_from_word(pool_word(true, [u64::MAX, u64::MAX])), (true, (1 << 29) - 1, u64::from(u32::MAX)));
+        assert_eq!(pool_from_word(2), (false, 0, 0));
     }
 }

@@ -15,6 +15,10 @@
 //!   2026-12-27): info with the rung and the programs armed, a warning naming each program the
 //!   driver refused and that fell back to stock.
 //!
+//! - order 66 C3's texture arena pool (`amd.mesh_sites` sc-gpu-05 kind, pool bit set,
+//!   2026-12-28): info with the arenas cut from card-mapped heaps, a warning once one fell back to
+//!   a committed arena.
+//!
 //! Nothing recorded (every switch off, any other card): no verdict.
 
 use std::collections::BTreeMap;
@@ -177,7 +181,39 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         v.key = "speed:speed_plan:core_meter".into();
         out.push(v);
     }
+    out.extend(arena_pool(view));
     out
+}
+
+/// Order 66 C3 (`CMAC_AMD_TEXEV_ARENA_POOL`, 2026-12-28): the sc-gpu-05 kind of `amd.mesh_sites`
+/// (840, aux bits 12-13 = 3) carries the arena pool in its fourth word: bit 2 the pool on, bits
+/// 3-31 arenas cut from card-mapped heaps, bits 32-63 those that fell back to a committed (zeroed)
+/// arena, totals since the start. Info with the counts; a warning when one fell back (the pool is
+/// then not what flies, and the fall-backs are the old churn).
+fn arena_pool(view: &View<'_>) -> Vec<Verdict> {
+    let pool = |e: &&EventRec| (e.aux >> 12) & 3 == 3 && e.p[3] & 4 != 0;
+    let Some(e) = view.events_of(EventKind::MeshSites).filter(pool).last() else { return Vec::new() };
+    let (placed, fell) = ((e.p[3] >> 3) & ((1 << 29) - 1), e.p[3] >> 32);
+    let mut v = Verdict::new(
+        if fell > 0 { Severity::Warning } else { Severity::Info },
+        format!("texture arena pool: {placed} arenas cut from card-mapped heaps, {fell} fell back to committed"),
+    );
+    v.what = format!(
+        "CMAC_AMD_TEXEV_ARENA_POOL on: {placed} card-memory arenas reused heaps of ours, {fell} were made as new zeroed \
+         committed resources (totals since the start)"
+    );
+    v.cause = "the texture events' card-memory arenas (CMAC_AMD_TEXEV_REBAR) are cut from heaps that stay, in place of a \
+               new committed resource each"
+        .into();
+    v.confidence = 0.9;
+    v.frames = (u64::from(e.frame), u64::from(e.frame));
+    v.us = (e.us, e.us);
+    v.events.push(e.id);
+    if fell > 0 {
+        v.next.push("read the log's TEXREBAR line (card-mapped heaps held, made) and the first fall-back's warning".into());
+    }
+    v.key = "speed:speed_plan:arena_pool".into();
+    vec![v]
 }
 
 /// The overhaul's report line and detector (the next plan's scale-7, 2026-12-27): info "overhaul:
@@ -345,5 +381,26 @@ mod tests {
         // A fallback without the start's event (the black box started later) still warns.
         let w = run(&fell[1..]).into_iter().find(|v| v.key == "speed:speed_plan:overhaul_fallback").expect("still warned");
         assert_eq!((w.severity, w.events.as_slice()), (Severity::Warning, &[2, 3][..]));
+    }
+
+    /// Order 66 C3: the arena pool's line is info while nothing fell back, a warning once one did;
+    /// the sc-gpu-05 event without the pool's bit, or another kind of 840, says nothing.
+    #[test]
+    fn the_arena_pool_line_warns_on_a_fallback() {
+        let word = |placed: u64, fell: u64| 2 | 4 | placed << 3 | fell << 32;
+        let kind3 = 3 << 12 | 60;
+        assert!(arena_pool(&View { frames: &[], events: &[rec(1, EventKind::MeshSites, kind3, [0, 0, 0, 2])], history: &[], source: Source::None, online: false }).is_empty());
+        assert!(run(&[rec(1, EventKind::MeshSites, 1 << 12, [0, 0, 0, word(5, 0)])]).iter().all(|v| v.key != "speed:speed_plan:arena_pool"));
+        let ok = run(&[rec(1, EventKind::MeshSites, kind3, [0, 0, 0, word(4593, 0)])]);
+        let v = ok.iter().find(|v| v.key == "speed:speed_plan:arena_pool").expect("the pool's line");
+        assert_eq!(v.severity, Severity::Info);
+        assert!(v.title.contains("4593 arenas cut from card-mapped heaps, 0 fell back"), "{}", v.title);
+        let fell = run(&[
+            rec(1, EventKind::MeshSites, kind3, [0, 0, 0, word(10, 0)]),
+            rec(2, EventKind::MeshSites, kind3, [0, 0, 0, word(4590, 3)]),
+        ]);
+        let w = fell.iter().find(|v| v.key == "speed:speed_plan:arena_pool").unwrap();
+        assert_eq!((w.severity, w.events.as_slice(), w.next.len()), (Severity::Warning, &[2][..], 1));
+        assert!(w.title.contains("4590 arenas") && w.title.ends_with("3 fell back to committed"), "{}", w.title);
     }
 }
