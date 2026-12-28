@@ -126,6 +126,11 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // The kept-mip cap follows the room live: the old ceiling under 1 GiB free, the default's again at
     // 5 GiB (C7: flipped down under an 8 GB fill and back on its release, no hitch).
     "CMAC_AMD_KEPT_MIPS_LIVE",
+    // The loading picture's look (in-dev-2.2.5) reads its 4K copy off the present: one present in ten
+    // was 6-7 ms longer on the processor while the watch ran (all of a Benchmark flight), 1% low 43.6
+    // -> 36.8 fps on s2 against the build before the merge (the to-do chain, 2026-12-28). Same reads,
+    // same decisions, one look later.
+    "CMAC_AMD_LOADING_READ_ASIDE",
 ];
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word

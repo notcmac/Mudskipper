@@ -59,6 +59,15 @@ const WITHOUT: Duration = Duration::from_secs(300);
 /// The watch is over for this run.
 static OVER: AtomicBool = AtomicBool::new(false);
 
+/// AMD cards (2026-12-28, the to-do chain): the look's read of the copied picture runs on a thread of
+/// its own, not on the present. Benchmark s2 at 1440p -> 4K: the read of a 3840x2160 copy every
+/// 200 ms (about 2.8 million texels) made one present in ten 6-7 ms longer on the processor, 1% low
+/// 43.6 -> 36.8 fps against the build before the merge. The same copy is read the same way and
+/// decides the same: only one look later. `CMAC_AMD_LOADING_READ_ASIDE=0` reads on the present again.
+static READ_ASIDE: crate::amd_speed::Switch = crate::amd_speed::Switch::new("CMAC_AMD_LOADING_READ_ASIDE");
+/// Reads taken aside, for the black box.
+static ASIDE_READS: AtomicU32 = AtomicU32::new(0);
+
 fn asked(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "off" | "false" | "no"))
 }
@@ -174,7 +183,15 @@ struct Copy {
 impl Copy {
     /// The share of the copied picture that is lit, once the card is done with it.
     fn read(&self) -> Option<f32> {
-        let f = self.footprint.Footprint;
+        read_buffer(&self.buffer, &self.footprint)
+    }
+}
+
+/// The share of the picture in `buffer` (laid out as `footprint`) that is lit; on the present, or on
+/// a thread of its own on an AMD card ([`READ_ASIDE`]).
+fn read_buffer(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Option<f32> {
+    {
+        let f = footprint.Footprint;
         let (pitch, w, h) = (f.RowPitch as usize, f.Width as usize, f.Height as usize);
         let bytes = lit_texel(f.Format)?.0;
         let len = pitch * h.checked_sub(1)? + w * bytes;
@@ -182,12 +199,15 @@ impl Copy {
         // SAFETY: a buffer in read-back memory that no list writes any more (`token`), as large as its
         // footprint says; read before it is unmapped.
         unsafe {
-            self.buffer.0.Map(0, None, Some(&mut data)).ok()?;
+            buffer.0.Map(0, None, Some(&mut data)).ok()?;
             let share = lit(f.Format, std::slice::from_raw_parts(data.cast::<u8>(), len), pitch, (w, h));
-            self.buffer.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+            buffer.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
             share
         }
     }
+}
+
+impl Copy {
 
     /// Copies `back` (a copy's source now) once more.
     fn again(&mut self, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource) {
@@ -215,6 +235,8 @@ struct Watch {
     copy: Option<Copy>,
     /// The copy has not been read yet.
     under_way: bool,
+    /// The read under way on a thread of its own ([`READ_ASIDE`]): its share when done.
+    aside: Option<std::sync::mpsc::Receiver<Option<f32>>>,
     looked: Option<Instant>,
     drawn: u64,
     /// Since when the title's start is over.
@@ -228,6 +250,7 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
     under_way: false,
+    aside: None,
     looked: None,
     drawn: 0,
     started: None,
@@ -248,9 +271,13 @@ pub(super) fn look(
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
-    if watch.under_way
-        && let Some(share) = watch.copy.as_ref().filter(|c| Arc::strong_count(&c.token) == 1).map(Copy::read)
-    {
+    let ready = watch.under_way && watch.copy.as_ref().is_some_and(|c| Arc::strong_count(&c.token) == 1);
+    let share = match ready {
+        false => None,
+        true if READ_ASIDE.on() => read_aside(&mut watch),
+        true => watch.copy.as_ref().map(Copy::read),
+    };
+    if let Some(share) = share {
         watch.under_way = false;
         let Some(share) = share else {
             end(&mut watch, "the picture cannot be read");
@@ -317,9 +344,44 @@ pub(super) fn look(
     (shown, kept)
 }
 
+/// The copy's read on a thread of its own: starts it, or takes its share once it is done (none
+/// while it runs). A read that ended without a share reads as one that could not be read.
+fn read_aside(watch: &mut Watch) -> Option<Option<f32>> {
+    use std::sync::mpsc::TryRecvError;
+    if let Some(rx) = watch.aside.as_ref() {
+        let got = match rx.try_recv() {
+            Ok(share) => Some(share),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        };
+        watch.aside = None;
+        return got;
+    }
+    let copy = watch.copy.as_ref()?;
+    let (buffer, footprint) = (copy.buffer.clone(), copy.footprint);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("cmac-loading-look".into()).spawn(move || {
+        let _ = tx.send(read_buffer(&buffer, &footprint));
+    });
+    if started.is_err() {
+        // (No thread: read here, as before.)
+        return Some(watch.copy.as_ref().and_then(Copy::read));
+    }
+    if ASIDE_READS.fetch_add(1, Relaxed) == 0 {
+        tracing::info!("loading picture: the look reads its copy on a thread of its own (AMD card; CMAC_AMD_LOADING_READ_ASIDE=0: on the present)");
+        crate::amd_speed::meta("amd.loading_read_aside", "on: the look's read runs off the present");
+    }
+    watch.aside = Some(rx);
+    None
+}
+
 fn end(watch: &mut Watch, why: &'static str) {
     OVER.store(true, Relaxed);
-    (watch.copy, watch.under_way, watch.came) = (None, false, None);
+    if READ_ASIDE.on() {
+        let reads = ASIDE_READS.load(Relaxed);
+        crate::amd_speed::meta("amd.loading_read_aside", &format!("on: {reads} reads off the present, the watch over: {why}"));
+    }
+    (watch.copy, watch.under_way, watch.came, watch.aside) = (None, false, None, None);
     super::stage::loading_over();
     tracing::info!(why, "loading picture: the watch is over for this run");
 }
@@ -527,6 +589,15 @@ mod tests {
         }
         assert_eq!(lit(DXGI_FORMAT_R32_FLOAT, &[], 0, (1, 1)), None);
         assert_eq!(lit(DXGI_FORMAT_R8G8B8A8_UNORM, &[0; 8], 256, (64, 30)), None, "a copy that is too short");
+    }
+
+    #[test]
+    fn the_read_aside_is_an_amd_default_and_reads_as_the_present_did() {
+        assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&READ_ASIDE.name()));
+        assert_eq!(READ_ASIDE.name(), "CMAC_AMD_LOADING_READ_ASIDE");
+        // The thread reads with the same function the present does.
+        let rows = vec![0u8; 16 * 4 * 3];
+        assert_eq!(lit(DXGI_FORMAT_R8G8B8A8_UNORM, &rows, 64, (16, 3)), Some(0.0));
     }
 
     #[test]
