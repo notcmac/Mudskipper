@@ -421,7 +421,19 @@ pub(super) fn held_back(first: Option<&str>) -> Option<&'static str> {
     if cmac_gpu::new_work::Part::of_switch(switch).is_some() && env_value(ADAPTIVE).is_some_and(|v| off_word(&v)) {
         return Some(off);
     }
-    holds_back(cmac_gpu::hwinfo::amd_card, env_value).filter(|h| h.list().contains(&switch)).map(|_| off)
+    let held = holds_back(cmac_gpu::hwinfo::amd_card, env_value).filter(|h| h.list().contains(&switch))?;
+    // 2026-12-28 (to-do item 10): the tuning held on an AMD card runs as `saved` where the AMD
+    // default says so (`cmac_gpu::new_work`'s rule, `mudskipper_menu::amd_defaults`): shown so.
+    if held == Holds::Amd && switch == "CMAC_TUNE" && saved_tuning_shown(env_value) {
+        return Some("saved");
+    }
+    Some(off)
+}
+
+/// Whether the AMD default puts saved tuning in play (its switch, else its one default line).
+fn saved_tuning_shown(env: impl Fn(&str) -> Option<String>) -> bool {
+    use mudskipper_menu::amd_defaults::{TUNE_SAVED_SWITCH, tune_saved_in_play};
+    tune_saved_in_play(env(TUNE_SAVED_SWITCH).as_deref())
 }
 
 /// Hands the held-back lists and the groups that are off to `cmac_gpu::new_work`,

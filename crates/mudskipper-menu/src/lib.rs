@@ -16,6 +16,8 @@
 // 2026-12-22: the game's achievements, their store and their lists, for the NVIDIA
 // engine's F1 menu and the launcher.
 pub mod achievements;
+// 2026-12-28: AMD-only defaults the engine decides and the launcher shows (saved tuning in play).
+pub mod amd_defaults;
 pub mod badge;
 // 2026-12-19: add-on data packs, listed and planned for the launcher and
 // both engines' file layers.

@@ -25,7 +25,7 @@ pub(crate) const MOST: usize = 8;
 
 /// How a run ended. Its code is the marker's `state` byte (design-b5b6b8 §4.2); the header's
 /// `last_end` byte has its own order ([`End::header_code`]) and event 869 its own 2-bit field
-/// (0 not known, 1 clean or ended by the tool, 2 unclean or card lost).
+/// (0 not known, 1 clean, 2 unclean or card lost, 3 ended by the tool: 2026-12-28, `last_end_field`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
@@ -33,7 +33,8 @@ pub(crate) enum End {
     /// Still at work: if read at a start, the run did not end cleanly.
     Live = 1,
     CardLost = 2,
-    /// The scene tool ended the run after a complete flight (the launcher rewrites `Live`).
+    /// The scene tool ended the run after a complete flight (the launcher rewrites `Live`, AMD
+    /// only since 2026-12-28: `learning::flight_end_note`, in `cache\tuning`).
     EndedByTool = 3,
 }
 

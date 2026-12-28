@@ -233,12 +233,26 @@ pub(crate) fn reset_library_soon(cache: PathBuf) -> bool {
 }
 
 /// Removes the tuner's saved choices and writes the reset marker; a missing file is no error.
+/// 2026-12-28 (to-do item 8): on an AMD card the engine's own files too, `cache\tuning\tuning.bin`
+/// and its end note ([`TUNING_DIR`]: the engine keeps them there, so the reset removed nothing and
+/// a tuning off after two bad ends stayed off). Another card: as before.
 pub(crate) fn reset_tuning(cache: &Path) -> Result<()> {
-    let file = cache.join(TUNING_FILE);
-    match std::fs::remove_file(&file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("removing {}", file.display())),
+    let amd = crate::launcher::pc::pc().card.as_ref().is_some_and(|(vendor, ..)| *vendor == AMD_VENDOR);
+    reset_tuning_in(cache, amd)
+}
+
+fn reset_tuning_in(cache: &Path, amd: bool) -> Result<()> {
+    let mut files = vec![cache.join(TUNING_FILE)];
+    if amd {
+        files.push(cache.join(TUNING_DIR).join(TUNING_FILE));
+        files.push(cache.join(TUNING_DIR).join(RUN_NOTE));
+    }
+    for file in &files {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {}", file.display())),
+        }
     }
     mark(cache, &format!("tuning {}", now_s()))?;
     forget();
@@ -253,21 +267,72 @@ const RUN_NOTE_MAGIC: &[u8; 8] = b"CMACLIV1";
 const AT_WORK: u8 = 1;
 const ENDED_BY_TOOL: u8 = 3;
 
+/// The engine's tuning folder in the cache folder (`apps/cmac` `run.rs`, `cache\tuning`): its
+/// saved choices and its end note live there, not in the cache folder itself (2026-12-28).
+pub(crate) const TUNING_DIR: &str = "tuning";
+const AMD_VENDOR: u32 = 0x1002;
+
 /// A flight was flown to its end and the scene tool ended the game itself. The tuner's note still
 /// says "at work", which its next start takes for a crash, and two in a row turn the tuner off
 /// (2026-12-26: so it was off from the third flight of "Tune my PC" on). So the note says who ended
-/// it. Any other note stays as it is, a damaged one too. Whether it was changed.
+/// it. Any other note stays as it is, a damaged one too. Whether it was changed. (`cache` is the
+/// note's own folder here; [`flight_end_note`] takes the cache folder.)
 pub(crate) fn ended_by_tool(cache: &Path) -> Result<bool> {
+    Ok(rewrite_note(cache)? == NoteEnd::Rewritten)
+}
+
+/// What a flight's end did to the tuner's end note ([`flight_end_note`]), for the runner's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteEnd {
+    /// "At work" rewritten as "ended by the scene tool": the next start counts no bad end.
+    Rewritten,
+    /// No note: the tuning was not at work in the flight (off, or saved choices only).
+    NoNote,
+    /// A whole note in another state, left as it is (its state byte: 0 clean, 2 the card lost,
+    /// 3 ended by the tool already).
+    Left(u8),
+    /// A torn or damaged note, left as it is (the engine takes it for an unclean end).
+    Damaged,
+}
+
+impl NoteEnd {
+    pub(crate) fn words(self) -> String {
+        match self {
+            NoteEnd::Rewritten => "ended by the scene tool (written)".to_owned(),
+            NoteEnd::NoNote => "none (the tuning was not at work)".to_owned(),
+            NoteEnd::Left(0) => "clean (left)".to_owned(),
+            NoteEnd::Left(2) => "the card was lost (left)".to_owned(),
+            NoteEnd::Left(ENDED_BY_TOOL) => "ended by the scene tool (already)".to_owned(),
+            NoteEnd::Left(n) => format!("state {n} (left)"),
+            NoteEnd::Damaged => "torn or damaged (left: counted unclean)".to_owned(),
+        }
+    }
+}
+
+/// 2026-12-28 (to-do item 8). [`ended_by_tool`] where the engine keeps its note: `cache` is the
+/// flight's cache folder (the one the scene tool hands the engine as `--cache`), the note is in
+/// its [`TUNING_DIR`]. Until today the launcher looked for it in `home\cmac\cache` itself, found
+/// none, and every complete flight counted as a bad end ("2 bad ends in a row": the second
+/// flight of "Tune my PC" ran with the tuning off).
+pub(crate) fn flight_end_note(cache: &Path) -> Result<NoteEnd> {
+    rewrite_note(&cache.join(TUNING_DIR))
+}
+
+/// The note in `dir` rewritten from "at work" to "ended by the scene tool"; anything else left.
+fn rewrite_note(cache: &Path) -> Result<NoteEnd> {
     let file = cache.join(RUN_NOTE);
     let mut note = match std::fs::read(&file) {
         Ok(note) => note,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(NoteEnd::NoNote),
         Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
-    let Some(end) = note.len().checked_sub(4).filter(|&end| end > RUN_NOTE_MAGIC.len()) else { return Ok(false) };
+    let Some(end) = note.len().checked_sub(4).filter(|&end| end > RUN_NOTE_MAGIC.len()) else { return Ok(NoteEnd::Damaged) };
     let sum = |note: &[u8]| crate::ziplogs::crc32(&note[..end]).to_le_bytes();
-    if !note.starts_with(RUN_NOTE_MAGIC) || note[end..] != sum(&note) || note[RUN_NOTE_MAGIC.len()] != AT_WORK {
-        return Ok(false);
+    if !note.starts_with(RUN_NOTE_MAGIC) || note[end..] != sum(&note) {
+        return Ok(NoteEnd::Damaged);
+    }
+    if note[RUN_NOTE_MAGIC.len()] != AT_WORK {
+        return Ok(NoteEnd::Left(note[RUN_NOTE_MAGIC.len()]));
     }
     note[RUN_NOTE_MAGIC.len()] = ENDED_BY_TOOL;
     let sum = sum(&note);
@@ -276,7 +341,7 @@ pub(crate) fn ended_by_tool(cache: &Path) -> Result<bool> {
     let new = cache.join("live.bin.new");
     std::fs::write(&new, &note).with_context(|| format!("writing {}", new.display()))?;
     std::fs::rename(&new, &file).with_context(|| format!("writing {}", file.display()))?;
-    Ok(true)
+    Ok(NoteEnd::Rewritten)
 }
 
 /// `18.4 GB`.
@@ -429,11 +494,74 @@ mod tests {
         let cache = temp("tune");
         std::fs::write(cache.join(TUNING_FILE), [2u8; 4]).expect("write");
         std::fs::write(cache.join("constlearn.bin"), [3u8; 4]).expect("write");
-        reset_tuning(&cache).expect("reset");
+        reset_tuning_in(&cache, false).expect("reset");
         assert!(!cache.join(TUNING_FILE).exists() && cache.join("constlearn.bin").is_file());
-        reset_tuning(&cache).expect("a missing file is no error");
+        reset_tuning_in(&cache, false).expect("a missing file is no error");
         let marks = std::fs::read_to_string(cache.join(RESET_MARK)).expect("mark");
         assert_eq!(marks.lines().filter(|l| l.starts_with("tuning ")).count(), 2);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// 2026-12-28 (to-do item 8): on an AMD card the reset removes the engine's own files in
+    /// `cache\tuning` (its saved choices and end note); on another card they stay, as before.
+    #[test]
+    fn a_tuning_reset_on_amd_removes_the_engines_files() {
+        let cache = temp("tune-amd");
+        let dir = cache.join(TUNING_DIR);
+        std::fs::create_dir_all(&dir).expect("dir");
+        for name in [TUNING_FILE, RUN_NOTE, "progress.txt"] {
+            std::fs::write(dir.join(name), [1u8; 4]).expect("write");
+        }
+        reset_tuning_in(&cache, false).expect("reset");
+        assert!(dir.join(TUNING_FILE).is_file() && dir.join(RUN_NOTE).is_file(), "another card: as before");
+        reset_tuning_in(&cache, true).expect("reset");
+        assert!(!dir.join(TUNING_FILE).exists() && !dir.join(RUN_NOTE).exists());
+        assert!(dir.join("progress.txt").is_file(), "only the two");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A note as the engine writes it (`tune/live.rs`, `encode`), in state `state`.
+    fn engine_note(state: u8) -> Vec<u8> {
+        let mut n = RUN_NOTE_MAGIC.to_vec();
+        n.push(state);
+        n.extend_from_slice(&7u32.to_le_bytes());
+        n.extend_from_slice(&4242u32.to_le_bytes());
+        n.extend_from_slice(&1_798_000_000u64.to_le_bytes());
+        n.push(1);
+        n.push(2);
+        n.extend_from_slice(&0x0123_4567_89ab_cdefu64.to_le_bytes());
+        n.extend_from_slice(&9u64.to_le_bytes());
+        let sum = crate::ziplogs::crc32(&n);
+        n.extend_from_slice(&sum.to_le_bytes());
+        n
+    }
+
+    /// 2026-12-28 (to-do item 8): a flight's end finds the note where the engine writes it, in the
+    /// flight's cache folder's `tuning` folder (`apps/cmac` `run.rs`: `cache_dir.join("tuning")`),
+    /// and says what it did.
+    #[test]
+    fn a_flights_end_finds_the_engines_note_in_its_tuning_folder() {
+        let cache = temp("flight-note");
+        assert_eq!(flight_end_note(&cache).expect("no folder is no error"), NoteEnd::NoNote);
+        let dir = cache.join(TUNING_DIR);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // (Where the launcher looked until today: a note there is not the engine's.)
+        std::fs::write(cache.join(RUN_NOTE), engine_note(AT_WORK)).expect("write");
+        assert_eq!(flight_end_note(&cache).expect("none"), NoteEnd::NoNote);
+        assert_eq!(std::fs::read(cache.join(RUN_NOTE)).expect("read"), engine_note(AT_WORK), "not touched");
+        let file = dir.join(RUN_NOTE);
+        std::fs::write(&file, engine_note(AT_WORK)).expect("write");
+        assert_eq!(flight_end_note(&cache).expect("changed"), NoteEnd::Rewritten);
+        assert_eq!(std::fs::read(&file).expect("read"), engine_note(ENDED_BY_TOOL));
+        assert_eq!(flight_end_note(&cache).expect("again"), NoteEnd::Left(ENDED_BY_TOOL));
+        std::fs::write(&file, engine_note(0)).expect("write");
+        assert_eq!(flight_end_note(&cache).expect("clean"), NoteEnd::Left(0));
+        std::fs::write(&file, &engine_note(AT_WORK)[..9]).expect("write");
+        assert_eq!(flight_end_note(&cache).expect("torn"), NoteEnd::Damaged);
+        for e in [NoteEnd::Rewritten, NoteEnd::NoNote, NoteEnd::Left(0), NoteEnd::Left(2), NoteEnd::Left(3), NoteEnd::Left(9), NoteEnd::Damaged] {
+            assert!(!e.words().is_empty());
+        }
+        assert_eq!(std::fs::read_dir(&dir).expect("folder").count(), 1, "nothing is left beside it");
         let _ = std::fs::remove_dir_all(&cache);
     }
 
