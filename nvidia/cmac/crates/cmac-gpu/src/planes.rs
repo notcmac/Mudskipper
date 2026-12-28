@@ -551,6 +551,30 @@ fn draw(
     layer: Layer,
     hdr: bool,
 ) {
+    // (The corrected scene is a picture of ours, not the window.)
+    let window_viewport = if matches!(layer, Layer::Corrected(_)) { None } else { aspect_viewport(size) };
+    let bars_only = crate::amd_speed::present_bars::on();
+    draw_at(pass, device, list, pipeline, target, size, plane, viewed, layer, hdr, window_viewport, bars_only);
+}
+
+/// [`draw`] in `window_viewport` (`None`: the whole target), its bars cleared
+/// alone (`bars_only`, `CMAC_AMD_PRESENT_BARS`, AMD cards only) or with the
+/// whole target, so that a test can draw into bars of its own.
+#[allow(clippy::too_many_arguments)]
+fn draw_at(
+    pass: &Pass,
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    pipeline: &ID3D12PipelineState,
+    target: D3D12_CPU_DESCRIPTOR_HANDLE,
+    size: [u32; 2],
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    layer: Layer,
+    hdr: bool,
+    window_viewport: Option<D3D12_VIEWPORT>,
+    bars_only: bool,
+) {
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: viewed,
@@ -588,8 +612,6 @@ fn draw(
             }
             reduction = strength;
         }
-        // (The corrected scene is a picture of ours, not the window.)
-        let window_viewport = if matches!(layer, Layer::Corrected(_)) { None } else { aspect_viewport(size) };
         let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -605,8 +627,8 @@ fn draw(
         }
         let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits(), reduction.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
-        if !blend && window_viewport.is_some() {
-            list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
+        if !blend && let Some(window) = window_viewport {
+            clear_bars(list, target, size, &window, bars_only);
         }
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[vp]);
@@ -616,9 +638,43 @@ fn draw(
     }
 }
 
+/// The black around a picture drawn in `window` (a viewport with bars) on a
+/// target of `size`: the whole target as before, or with `bars_only` (AMD
+/// cards only, `crate::amd_speed::present_bars`) the bars alone, which the
+/// draw does not write. With the AMD counters on, the present's copy layer
+/// is split at the clear so its card time is priced on its own.
+fn clear_bars(list: &ID3D12GraphicsCommandList, target: D3D12_CPU_DESCRIPTOR_HANDLE, size: [u32; 2], window: &D3D12_VIEWPORT, bars_only: bool) {
+    use crate::amd_speed::present_bars as bars;
+    let split = bars::split_on();
+    if split {
+        crate::cardzones::layer_mark(list, bars::CLEAR_ROW);
+    }
+    let rects = bars_only
+        .then(|| bars::bars(size, [window.TopLeftX, window.TopLeftY, window.Width, window.Height]))
+        .flatten();
+    // SAFETY: an open list and a live view of a render target.
+    unsafe {
+        match &rects {
+            Some(r) => {
+                let rects = r.map(|[left, top, right, bottom]| RECT { left, top, right, bottom });
+                list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], Some(&rects));
+            }
+            None => list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None),
+        }
+    }
+    if split {
+        crate::cardzones::layer_mark(list, bars::AFTER_ROW);
+    }
+    bars::cleared(rects.as_ref().map(bars::pixels));
+}
+
 #[cfg(all(test, windows))]
 #[path = "planes/pixel_tests.rs"]
 mod pixel_tests;
+
+#[cfg(all(test, windows))]
+#[path = "planes/bars_tests.rs"]
+mod bars_tests;
 
 #[cfg(test)]
 mod tests {
