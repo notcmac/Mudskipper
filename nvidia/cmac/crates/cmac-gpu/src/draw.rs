@@ -6355,6 +6355,16 @@ impl State {
             };
             crate::amd_speed::readback::binding(program)
         });
+        // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` (AMD), a measurement: the program binding, and
+        // the textures it takes as unordered access, for the not-built drops' readers; off, one load.)
+        let _drop_reads = crate::amd_speed::rt_drop_reads::on().then(|| {
+            let program = if compute {
+                p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+            } else {
+                check::pixel_program(p)
+            };
+            crate::amd_speed::rt_drop_reads::binding(program)
+        });
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out
