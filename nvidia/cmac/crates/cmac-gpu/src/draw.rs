@@ -5162,23 +5162,6 @@ impl State {
         set(roots, spare, slot, Root::Table(handle));
     }
 
-    /// The title binds the table at `handle` at root parameter `slot`, just filled by `layout`,
-    /// and the thread that filled it found it to hold what the table at `before` holds, which it
-    /// bound there last (`crate::nativeagain`, 2026-12-28). Where the parameter still has that one,
-    /// nothing changes. `checks`: it is compared, and the table bound by the call that follows.
-    pub(crate) fn table_again(&mut self, compute: bool, slot: u32, (handle, layout): (u64, u64), before: u64, checks: bool) {
-        let s = slot as usize;
-        let filled = Described::Transient(layout);
-        let stands = self.table_slots[usize::from(compute)].get(s).is_some_and(|at| at.table == before && at.described == filled)
-            && matches!(self.roots_ref(compute).get(s), Some(&Root::Table(table)) if table == before);
-        if checks {
-            crate::nativeagain::compared(stands, before, handle, layout);
-        } else if !stands {
-            crate::nativeagain::gone();
-            self.set_table_told(compute, slot, handle, Some(layout), None);
-        }
-    }
-
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64, size: u64) {
         let (roots, spare) = self.roots(compute);
         set(roots, spare, slot, Root::View(address, size));
@@ -6607,14 +6590,6 @@ impl State {
                 }
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
-                }
-                // (`CMAC_NATIVE_REPEATS=check` counts what in them changes from bind to bind.)
-                if crate::nativeagain::checking()
-                    && let Some(block) = block
-                {
-                    let had = self.sent.at(compute, param);
-                    let had = if had.kind == Arg::Constants as u8 { had.words.as_slice() } else { &[] };
-                    crate::nativeagain::words(stage, &block.words, had, &values);
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };

@@ -1,5 +1,5 @@
 //! A stage's views go from what was told of its tables to its root arguments, with no list between
-//! (`CMAC_NATIVE_DIRECT`; 2026-12-28): the fifth part of the native path (`crate::nativefill`).
+//! (`CMAC_NATIVE_DIRECT`; 2026-12-28): the fourth part of the native path (`crate::nativefill`).
 //!
 //! A shader finds a view through a list of slots in memory, or by a root argument of its own. Most
 //! stages of a city frame have only the second kind: of 36 million binds counted 55 in 100 had no

@@ -52,8 +52,6 @@ pub(crate) enum Way {
     FindsAnew = 7,
     /// Programs asked at every bind, as with `CMAC_NATIVE_BINDS=0` (`crate::nativebind`).
     BindsAsked = 8,
-    /// Every table told and built, as with `CMAC_NATIVE_REPEATS=0` (`crate::nativeagain`).
-    TablesTold = 9,
     /// A list made for every stage's tables, as with `CMAC_NATIVE_DIRECT=0`
     /// (`crate::nativedirect`).
     ListsMade = 10,
@@ -62,7 +60,7 @@ pub(crate) enum Way {
     BoundAnew = 11,
 }
 
-const WAYS: [(&str, Way); 12] = [
+const WAYS: [(&str, Way); 11] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
@@ -72,7 +70,6 @@ const WAYS: [(&str, Way); 12] = [
     ("titlesfill", Way::TitlesFill),
     ("findsanew", Way::FindsAnew),
     ("bindsasked", Way::BindsAsked),
-    ("tablestold", Way::TablesTold),
     ("listsmade", Way::ListsMade),
     ("boundanew", Way::BoundAnew),
 ];

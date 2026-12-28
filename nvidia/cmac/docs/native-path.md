@@ -20,8 +20,10 @@ It is not a second engine, and no other port's renderer is in it.
 1. A switch of its own, `CMAC_NATIVE_<PART>`, asked first. Unset, it follows `CMAC_NATIVE`.
 2. It is off without either switch, and then nothing of it runs.
 3. Where the title's own work can be compared with ours, the switch also takes `check`: the title
-   does the work, ours is compared with it, and the log says how many differ. A part is switched on
-   by `CMAC_NATIVE` only after a drive with no difference.
+   does the work, ours is compared with it, and the log says how many differ. What is compared is
+   what the card is given in the end, not what the part itself looked at to decide. A part is
+   switched on by `CMAC_NATIVE` only after a drive with no difference, and after the game itself was
+   looked at with it: started from a save, with a player's settings, beside the same without it.
 4. A way in `CMAC_TURNS`, so that both ways are measured in one drive.
 5. The title's state is left as its own function leaves it: whatever still reads it finds it.
 6. Places in the title are read from the title and kept in `cmac-game/src/hooks.rs`, by build. A
@@ -42,11 +44,26 @@ second. (Measured 2026-12-26 on a Ryzen 7 9800X3D held to four cores.)
 | Tables | `CMAC_NATIVE_TABLES` | The title's two functions that fill a descriptor table, and reading the table back afterwards: one walk over the title's bindings writes the records and tells the list thread what they are. Constants that lie in the title's graphics heap are told by their place, so no list looks them up or copies them. | right, no fps alone |
 | Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | right, no fps alone |
 | Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | right, no fps alone |
-| Repeats | `CMAC_NATIVE_REPEATS` | Telling, looking up and building a table that says record for record what the last one at that root parameter said. The thread that fills it compares the two and writes down that the parameter keeps what it has. | right, no fps alone; 4.4 % of the tables are such repeats |
 | Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. Such a stage has a root argument for each of its views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | right, no fps alone; reaches 3 in 100 of the binds: 89 in 100 have a table that is kept from frame to frame beside the others |
 | Keep | `CMAC_NATIVE_KEEP` | Working a stage out again that the same list bound a moment before. The list remembers what each entry the stage reads said then and what came of it; a bind compares sixteen bytes an entry and works out those that say something else. The stage's lists hold the entries it reads and no others, and are written again only when a word of them changed. Tables kept from frame to frame are known by their address and the count of writes into them. | the first with fps: 1 to 2 in some places, none where the card is the limit |
 
+### Taken out
+
+**Repeats** (`CMAC_NATIVE_REPEATS`), on the day it was written. A table that said record for record
+what the last one at that root parameter said was not told to the list thread: the parameter kept
+what it had. The picture was wrong for it. In the game, started from a save, walls and people were
+nearly black, the light flickered and the phone's screen went dark; each other part alone, and all of
+them without this one, draw it right (looked at on 2026-12-28, one place by day).
+
+The likely reason, not proven: equal records do not mean equal contents. A record says where
+constants lie, and the card may have written them since the table before was bound; a table told
+anew has them copied anew at that point of the list, one that is kept has the older copy. The part's
+`check` could not see it, because it compared the same records again, 1.46 million tables without a
+difference. It gave no fps by itself, so it was removed and not mended.
+
 ### Measured
+
+(What follows was measured with Repeats in, unless it says otherwise.)
 
 2026-12-28, RTX 5070 Ti, Ryzen 7 9800X3D, 1080p, frame generation off, parts 1 to 4 off / on / on /
 off, one flight each:
