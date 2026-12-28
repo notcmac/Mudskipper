@@ -666,15 +666,17 @@ pub(super) fn waiting(s: &State) -> Option<Waiting> {
     })
 }
 
-/// The header's keys: none on a pad, which has no such keys.
+/// The header's own: the search's bar, always there to be clicked (2026-12-28), with its key; and
+/// the key that opens every group. (A pad has no such keys: the bar alone.)
 pub(super) fn tools(s: &State) -> Vec<Tool> {
-    if s.menu.look.pad {
-        return Vec::new();
-    }
     if finding(s) {
         return Vec::new();
     }
-    let mut out = vec![Tool { cap: "/", word: t("look.sheet.find").to_owned(), button: sheet::FIND }];
+    let pad = s.menu.look.pad;
+    let mut out = vec![Tool { cap: if pad { "" } else { "/" }, word: t("look.sheet.find").to_owned(), button: sheet::FIND }];
+    if pad {
+        return out;
+    }
     let pages = pages(s);
     if let Some(page) = pages.get(page_at(s, &pages)) {
         let all = groups(page);

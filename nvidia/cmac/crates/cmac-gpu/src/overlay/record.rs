@@ -220,12 +220,13 @@ pub fn start() {
 fn head(c: [u16; 7]) -> Vec<String> {
     let mut lines = vec![
         format!(
-            // ("NVIDIA (CMAC)" since 2026-12-12, the CMAC Engine; was "NVIDIA (cmac)".)
-            "Mudskipper recording · started {:04}-{:02}-{:02} {} · engine: NVIDIA (CMAC)",
+            // (The one that plays, by its own name, since 2026-12-28; "NVIDIA (CMAC)" before.)
+            "Mudskipper recording · started {:04}-{:02}-{:02} {} · engine: {}",
             c[0],
             c[1],
             c[2],
-            clock_text(c)
+            clock_text(c),
+            crate::engine_name()
         ),
         LEGEND.to_owned(),
     ];
@@ -758,7 +759,7 @@ mod tests {
     fn the_head_names_the_engine_and_the_cmac_switches() {
         let head = head([2026, 12, 6, 7, 2, 5, 25]);
         assert!(head[0].starts_with("Mudskipper recording · started 2026-12-06 07:02:05.025"));
-        assert!(head[0].ends_with("engine: NVIDIA (CMAC)"));
+        assert!(head[0].ends_with(&format!("engine: {}", crate::engine_name())));
         assert!(head.iter().any(|l| l.starts_with("Switches given at launch: ")));
     }
 

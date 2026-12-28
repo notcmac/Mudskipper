@@ -344,7 +344,8 @@ fn icon(hwnd: HWND) {
         //); the caption's figures follow once frames are shown.
         // "CMAC" since 2026-12-12 (the user: (words left out)
         //; the engine is the CMAC Engine).
-        let name: Vec<u16> = "Mudskipper \u{00d7} CMAC\0".encode_utf16().collect();
+        // (The engine's own name since 2026-12-28.)
+        let name: Vec<u16> = format!("Mudskipper \u{00d7} {}\0", cmac_gpu::engine_name()).encode_utf16().collect();
         wm::SetWindowTextW(hwnd, name.as_ptr());
         let program = GetModuleHandleW(std::ptr::null());
         for (which, x, y) in [(wm::ICON_BIG, wm::SM_CXICON, wm::SM_CYICON), (wm::ICON_SMALL, wm::SM_CXSMICON, wm::SM_CYSMICON)] {

@@ -21924,7 +21924,9 @@ impl Meter {
         //); the figures after it as before. "CMAC"
         // since 2026-12-12 (the user: (words left out)
         //).
-        let text = format!("Mudskipper \u{00d7} CMAC | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        // (The engine's own name since 2026-12-28, the owner: (words left out)
+        //.)
+        let text = format!("Mudskipper \u{00d7} {} | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", crate::engine_name());
         let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -28037,8 +28039,9 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             WINDOW_EX_STYLE(0),
             CLASS,
             // ("CMAC" since 2026-12-11, the user's name for it; "CMAC" since
-            // 2026-12-12, the user: (words left out).)
-            w!("Mudskipper \u{00d7} CMAC"),
+            // 2026-12-12, the user: (words left out); the
+            // engine that plays since 2026-12-28.)
+            &windows::core::HSTRING::from(format!("Mudskipper \u{00d7} {}", crate::engine_name())),
             // 2026-12-17. The one-time discovery stage has no player
             // interaction. Keep its fallback presenter hidden too.
             if std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("discovery") {

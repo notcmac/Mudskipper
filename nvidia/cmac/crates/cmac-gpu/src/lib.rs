@@ -320,6 +320,7 @@ mod tabletold;
 /// The title's tables filled by the layer, the first part of the native path (`CMAC_NATIVE`;
 /// 2026-12-28).
 pub mod nativefill;
+pub use nativefill::engine_name;
 /// Buffers' copies kept until something changes where they lie, its second part.
 mod nativefind;
 /// What a bind asks of a program, laid out once, its third part.

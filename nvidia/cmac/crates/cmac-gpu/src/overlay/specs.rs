@@ -252,8 +252,8 @@ fn rows() -> Vec<Row> {
     rows.push(line("Output", &size, Tone::Text));
     rows.push(line("Upscaler", upscaler_text(), Tone::Text));
     rows.push(line("Frame generation", &generation_text(), Tone::Text));
-    // ("NVIDIA (CMAC)" since 2026-12-12, the CMAC Engine; was "NVIDIA (cmac)".)
-    rows.push(line("Engine", "NVIDIA (CMAC)", Tone::Dim));
+    // (The one that plays, by its own name, since 2026-12-28; "NVIDIA (CMAC)" on every card before.)
+    rows.push(line("Engine", crate::engine_name(), Tone::Text));
     rows
 }
 
