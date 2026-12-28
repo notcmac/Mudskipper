@@ -162,6 +162,15 @@ pub(in crate::emit) mod tt_fma_fuse;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-28, translator phase 3 follow-up, `CMAC_AMD_XR3_FORWARDERS`: empty forwarding blocks
+// removed last as LLVM's simplifycfg removes them, an AMD host only; a child here for `Module`'s
+// own fields, as `tt_fma_fuse` is; keyed in the programs it takes alone while on.)
+#[path = "../amd_speed/tt_forwarders.rs"]
+pub(in crate::emit) mod tt_forwarders;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin overhaul
 // (2026-12-27, the next plan's wave N2: the overhaul's transforms, `amd_speed::overhaul_xlate`,
 // each only in a program `CMAC_AMD_OVERHAUL` arms with its own switch on; a child here for

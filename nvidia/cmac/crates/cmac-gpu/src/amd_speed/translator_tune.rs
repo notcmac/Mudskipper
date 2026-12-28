@@ -5,8 +5,8 @@
 //!
 //! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
 //! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
-//! [`half_fma_note`]); 725 `amd_tt_fma_fuse` (translator round 1, lane "fma", [`fma_fuse_note`]). 726-728
-//! are free.
+//! [`half_fma_note`]); 725 `amd_tt_fma_fuse` (translator round 1, lane "fma", [`fma_fuse_note`]); 727
+//! `amd_tt_forwarders` (translator phase 3 follow-up, [`forwarders_note`]). 726 and 728 are free.
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -33,6 +33,7 @@ pub fn start(is_amd: bool) {
     wave_count::start(is_amd);
     half_fma_start(is_amd);
     fma_fuse_start(is_amd);
+    forwarders_start(is_amd);
     overhaul_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
@@ -197,6 +198,73 @@ fn fma_fuse_note(n: &ff::FuseNote) {
             ff::FuseKind::Fused => format!("programs {}, FMad made Fma {}, runs {}", n.counts.programs, n.counts.fused, n.counts.runs),
         };
         mudskipper_blackbox::set_meta("amd.xr1_fma_fuse", &meta);
+    }
+}
+
+/// Event 727: translator phase 3 follow-up, empty forwarding blocks removed as LLVM's simplifycfg
+/// removes them (`CMAC_AMD_XR3_FORWARDERS`). `aux` = [`fw::FwdKind::code`] (0 armed: a program
+/// keyed with the switch on, once; 1 a program's forwarders removed); words: program hash, its
+/// forwarders removed | left << 32, programs | removed in all << 32, runs so far.
+pub const EVENT_FORWARDERS: u16 = 727;
+
+use cmac_shader::emit::amd_speed::translator_tune::forwarders as fw;
+
+/// The forwarders at the host's start: on an AMD card with the switch on (every program or a
+/// list), the translator's note is registered and the switch said once in the log and the meta
+/// `amd.xr3_forwarders`. Nothing on another card (the switch is not even read) or with it off.
+fn forwarders_start(is_amd: bool) {
+    if !is_amd {
+        return;
+    }
+    let sel = fw::sel();
+    if !start_plan(is_amd, sel != fw::Sel::Off) {
+        return;
+    }
+    fw::set_note(forwarders_note);
+    let what = forwarders_sel_text(&sel);
+    tracing::info!(switch = fw::SWITCH, "forwarders: armed for {what} (empty forwarding blocks removed as LLVM simplifycfg does; CFG only, exact)");
+    mudskipper_blackbox::set_meta("amd.xr3_forwarders", &format!("armed for {what}, none removed yet"));
+}
+
+/// The switch's words: `every program` or `N programs: <hash>, ...`.
+pub fn forwarders_sel_text(sel: &fw::Sel) -> String {
+    match sel {
+        fw::Sel::Off => "off".to_owned(),
+        fw::Sel::All => "every program".to_owned(),
+        fw::Sel::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("{} programs: {}", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// The log line's words for a note.
+pub fn forwarders_text(n: &fw::FwdNote) -> String {
+    match n.kind {
+        fw::FwdKind::Armed => format!("forwarders: program {:016x} keyed with the switch on", n.program),
+        fw::FwdKind::Removed => format!(
+            "forwarders: program {:016x} removed {}, left {}, programs {}, {} removed in all, runs {}",
+            n.program, n.removed, n.left, n.counts.programs, n.counts.removed, n.counts.runs
+        ),
+    }
+}
+
+/// Event 727's words for a note.
+pub fn forwarders_words(n: &fw::FwdNote) -> [u64; 4] {
+    [n.program, u64::from(n.removed) | u64::from(n.left) << 32, n.counts.programs | n.counts.removed << 32, n.counts.runs]
+}
+
+/// The translator's note (`fw::set_note`): a log line, event 727 and the meta.
+fn forwarders_note(n: &fw::FwdNote) {
+    let text = forwarders_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_FORWARDERS, n.kind.code(), forwarders_words(n));
+        let meta = match n.kind {
+            fw::FwdKind::Armed => "armed, none removed yet".to_owned(),
+            fw::FwdKind::Removed => format!("programs {}, removed {}, left {}, runs {}", n.counts.programs, n.counts.removed, n.counts.left, n.counts.runs),
+        };
+        mudskipper_blackbox::set_meta("amd.xr3_forwarders", &meta);
     }
 }
 
@@ -594,5 +662,20 @@ mod tests {
         assert_eq!((ff::FuseKind::Armed.code(), ff::FuseKind::Fused.code()), (0, 1));
         assert_eq!(fma_fuse_sel_text(&ff::Sel::All), "every program");
         assert_eq!(fma_fuse_sel_text(&ff::parse(Some("3a087a87f2a2ad3c"))), "1 programs: 3a087a87f2a2ad3c");
+    }
+
+    #[test]
+    fn forwarders_are_off_on_nvidia_and_its_event_is_the_lanes() {
+        assert!(!start_plan(false, true));
+        assert!(!fw::takes_for(&fw::Sel::All, false, 1));
+        assert!(crate::amd_speed::plan_code(EVENT_FORWARDERS));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_FORWARDERS), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(721));
+        const P: u64 = 0x3a08_7a87_f2a2_ad3c;
+        let counts = fw::FwdCounts { armed: true, programs: 3, removed: 90, left: 2, runs: 4 };
+        let n = fw::FwdNote { program: P, kind: fw::FwdKind::Removed, removed: 7, left: 1, counts };
+        assert_eq!(forwarders_text(&n), "forwarders: program 3a087a87f2a2ad3c removed 7, left 1, programs 3, 90 removed in all, runs 4");
+        assert_eq!(forwarders_words(&n), [P, 7 | 1 << 32, 3 | 90 << 32, 4]);
+        assert_eq!((fw::FwdKind::Armed.code(), fw::FwdKind::Removed.code()), (0, 1));
+        assert_eq!(forwarders_sel_text(&fw::Sel::All), "every program");
     }
 }

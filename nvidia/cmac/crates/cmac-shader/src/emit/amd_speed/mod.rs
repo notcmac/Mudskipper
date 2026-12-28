@@ -224,6 +224,7 @@ pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::HOIST_BOUND,
     translator_tune::half_fma::SWITCH,
     translator_tune::fma_fuse::SWITCH,
+    translator_tune::forwarders::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
     root_views::SWITCH,
@@ -240,6 +241,7 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
     translator_tune::key_case,
     half_fma_key_case,
     fma_fuse_key_case,
+    forwarders_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
     root_views::key_case,
@@ -317,6 +319,20 @@ fn fma_fuse_key_case() -> key_test::Case {
         feed: ff::feed,
         with: |amd, asked, f| test_host(amd, || ff::test_asked(asked, || f())),
         source: include_str!("tt_fma_fuse.rs"),
+    }
+}
+
+/// Translator phase 3 follow-up case (`CMAC_AMD_XR3_FORWARDERS`): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn forwarders_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_forwarders as fw;
+    key_test::Case {
+        switch: fw::SWITCH,
+        programs: &fw::KEY_TEST_PROGRAMS,
+        feed: fw::feed,
+        with: |amd, asked, f| test_host(amd, || fw::test_asked(asked, || f())),
+        source: include_str!("tt_forwarders.rs"),
     }
 }
 

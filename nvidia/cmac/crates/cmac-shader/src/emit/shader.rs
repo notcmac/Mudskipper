@@ -1604,6 +1604,16 @@ impl Shader {
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
         self.m.single_latches();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-28, translator phase 3 follow-up, `CMAC_AMD_XR3_FORWARDERS`: empty forwarding
+        // blocks removed as LLVM's simplifycfg removes them, last, after every pass that reads the
+        // graph and after the one-latch form, whose latch blocks it removes too (a loop may then have
+        // several back edges, as dxc's own output may); nothing in a program the switch does not
+        // take, `bitcode::opt::tt_forwarders`.)
+        super::bitcode::opt::tt_forwarders::run_scoped(&mut self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let bitcode = self.m.write();
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());

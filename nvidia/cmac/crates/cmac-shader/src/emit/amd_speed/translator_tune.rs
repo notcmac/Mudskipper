@@ -80,6 +80,16 @@ pub mod fma_fuse {
         FuseCounts, FuseKind, FuseNote, SWITCH, Sel, armed, counts, parse, position_program, sel, set_note, takes, takes_for,
     };
 }
+
+/// Translator phase 3 follow-up (2026-12-28, `research/translator/phase3/reopt.md`): empty
+/// forwarding blocks removed as LLVM's simplifycfg removes them (`CMAC_AMD_XR3_FORWARDERS`; a
+/// CFG-only change, exact by construction; off by default). The pass is `tt_forwarders.rs`, a
+/// child of `bitcode::opt` for `Module`'s own fields.
+pub mod forwarders {
+    pub use crate::emit::bitcode::opt::tt_forwarders::{
+        FwdCounts, FwdKind, FwdNote, SWITCH, Sel, armed, counts, parse, sel, set_note, takes, takes_for,
+    };
+}
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 

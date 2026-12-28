@@ -4966,6 +4966,11 @@ event_kinds! {
     /// armed (once), 1 a program fused; the program's hash, its `FMad`s made `Fma`, programs fused |
     /// made `Fma` in all << 32, runs so far.
     AmdTtFmaFuse = 725, "amd_tt_fma_fuse", ["program", "fused", "programs_fused_all", "runs"];
+    /// Speed plan translator-tune, translator phase 3 follow-up (`CMAC_AMD_XR3_FORWARDERS`,
+    /// 2026-12-28, AMD only): empty forwarding blocks removed as LLVM's simplifycfg removes them.
+    /// `aux` 0 armed (once), 1 a program's forwarders removed; the program's hash, removed | left
+    /// << 32, programs | removed in all << 32, runs so far.
+    AmdTtForwarders = 727, "amd_tt_forwarders", ["program", "removed_left", "programs_removed_all", "runs"];
     /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
     /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both
     /// heaps' builds, 3 refused, 4 named with no build); the program's hash; its stage (0 compute,

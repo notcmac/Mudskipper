@@ -704,6 +704,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("fma fuse     {} programs, {} FMad made Fma, {} runs (CMAC_AMD_XR1_FMA_FUSE)", c.programs, c.fused, c.runs);
         }
     }
+    // 2026-12-28 (translator phase 3 follow-up): the empty forwarding blocks
+    // `CMAC_AMD_XR3_FORWARDERS` removed (and left), while armed.
+    {
+        use emit::amd_speed::translator_tune::forwarders as fw;
+        if fw::armed() {
+            let c = fw::counts();
+            println!("forwarders   {} programs, {} removed, {} left, {} runs (CMAC_AMD_XR3_FORWARDERS)", c.programs, c.removed, c.left, c.runs);
+        }
+    }
     // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
     // pixel helper selects folded.
     if emit::helper_own_armed() {
