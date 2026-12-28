@@ -2036,6 +2036,8 @@ pub(crate) mod raw;
 // What a second pipeline of a program shares with the stock one; the self-tuning's siblings (2026-12-23).
 pub(crate) mod abi;
 pub(crate) mod samplers;
+// A pipeline the driver may never be done with (2026-12-28).
+mod stuck;
 
 /// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only
 /// with `CMAC_THIN_HITCH_MS`): [`prebind::bound`].

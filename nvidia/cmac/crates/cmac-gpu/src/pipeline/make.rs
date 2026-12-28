@@ -97,8 +97,9 @@ pub(crate) struct Pending {
     in_play: AtomicBool,
     /// A wait for a worker reached `CMAC_PIPELINE_WAIT_MOST_S` ([`wait_for`]):
     /// later draws wait as without the watchdog's feed (2026-12-07, Round 5
-    /// R5-1.5, the twin of Mudskipper's `MUD_PIPELINE_WAIT_MOST_S`).
-    gave_up: AtomicBool,
+    /// R5-1.5, the twin of Mudskipper's `MUD_PIPELINE_WAIT_MOST_S`), and a while
+    /// after that not at all (`super::stuck`, 2026-12-28).
+    gave_up: super::stuck::GivenUp,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -137,7 +138,7 @@ impl Pending {
             base: None,
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
-            gave_up: AtomicBool::new(false),
+            gave_up: super::stuck::GivenUp::not(),
         }
     }
 
@@ -163,7 +164,7 @@ impl Pending {
             base: Some(base.clone()),
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
-            gave_up: AtomicBool::new(false),
+            gave_up: super::stuck::GivenUp::not(),
         }
     }
 
@@ -1907,13 +1908,27 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // pipeline already dropped this frame returns at once (`SkipInFlight`)
         // instead of escalating into a same-frame full wait.
         if p.made.get().is_none() {
+            // What the driver may never be done with is not waited for again and
+            // again, whatever it is (`super::stuck`, 2026-12-28).
+            if p.gave_up.hopeless(p.maker.load(Ordering::Acquire) != 0) {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        frame,
+                        shaders = ?p.shaders,
+                        "pipeline: the driver has been at it for so long that nothing waits for it any more: its draws \
+                         are left out until it is there (the first)"
+                    );
+                }
+                return counted(p, None);
+            }
             // The culling chain (depth pyramid, count resets, culls): waited for
             // in full, past the opt-in frame budget, so its indirect draws never
             // read another frame's counts; a compile given up on
             // (`CMAC_PIPELINE_WAIT_MOST_S`) goes the usual way below.
             // `CMAC_CULL_FIRST`, from vodka 64253c8 (DropItLikeItsHot's
             // `cullwatch`), ported 2026-12-10.
-            if p.culls() && !p.gave_up.load(Ordering::Relaxed) {
+            if p.culls() && !p.gave_up.yet() {
                 wait_for(p, frame);
                 return p.made.get()?.as_ref();
             }
@@ -1946,7 +1961,7 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     // (One whose wait reached `CMAC_PIPELINE_WAIT_MOST_S` waits as
                     // without the feed from then on: R5-1.5, 2026-12-07, kept in
                     // the R5-3 merge.)
-                    if waits_for_all() && !p.gave_up.load(Ordering::Relaxed) {
+                    if waits_for_all() && !p.gave_up.yet() {
                         // vodka v0.8.1: depth-tested colour geometry is not
                         // waited for; the draw goes without it for a frame or
                         // two while a worker makes it ([`goes_without`]).
@@ -2578,7 +2593,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             let tick = most.map_or(Duration::from_secs(1), |m| m.saturating_sub(started.elapsed()).min(Duration::from_secs(1)));
             held = done.wait_timeout(held, tick).unwrap_or_else(|e| e.into_inner()).0;
             if p.made.get().is_none() && most.is_some_and(|m| started.elapsed() >= m) {
-                p.gave_up.store(true, Ordering::Relaxed);
+                p.gave_up.now();
                 GAVE_UP.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(
                     s = started.elapsed().as_secs(),
