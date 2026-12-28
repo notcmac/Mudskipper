@@ -14,6 +14,10 @@
 //! reflections: they run over lists that no ray fills. The reflections keep their yes for the rest, for a no
 //! takes those of the screen away with them, and so do the title's waits between its passes.
 //!
+//! The scene for the rays itself rests too (2026-12-28): a task goes through all of the world for it in every
+//! frame, and has a short way for the menus, which keeps what is there. It takes that one, and what asks
+//! whether the scene is built on a queue of its own hears no.
+//!
 //! Two of the passes over the world's probes (+0x357995D and +0x3584193) keep their yes as well: they go on to
 //! the program that measures the light, and without the first the screen of the player's phone stays empty: the
 //! glass is there, the picture on it is not. (2026-12-28, found in the game, each place tried by itself.)
@@ -48,6 +52,17 @@ const AROUND: [(usize, [u8; 6], [u8; 6]); 2] = [
     (0x359_4F13, [0x0F, 0x84, 0x5C, 0x02, 0x00, 0x00], [0x90, 0xE9, 0x5C, 0x02, 0x00, 0x00]),
 ];
 
+/// The scene for the rays: the task's "all of it" (`mov ecx, ebx`) becomes no (`xor ecx, ecx`), and so does the
+/// answer about a queue of its own (a call).
+const SCENE: [(usize, &[u8], &[u8]); 2] = [(0x093_CD9A, &[0x89, 0xD9], &[0x31, 0xC9]), (0x325_EDD8, &[0xE8, 0x23, 0x2C, 0xD3, 0xFE], &NO)];
+/// What tells that these two are those: the call of the task after the first, the task's own turn to its short way, and
+/// the place the answer about the queue is kept at.
+const SCENE_KNOWN: [(usize, &[u8]); 3] = [
+    (0x093_CD9C, &[0xE8, 0xEF, 0x24, 0xDB, 0x00]),
+    (0x16E_F2FD, &[0x84, 0xC9, 0x0F, 0x84, 0xCF, 0x28, 0x00, 0x00]),
+    (0x325_EDE1, &[0x88, 0x05, 0xCB, 0xEA, 0x1A, 0x05]),
+];
+
 /// `call` of the question, at `at`.
 fn call_at(at: usize) -> [u8; 5] {
     let distance = (ASKED.0 as i32 - (at + 5) as i32).to_le_bytes();
@@ -73,15 +88,15 @@ pub(super) fn install(hash: &str, base: usize) {
     }
     // SAFETY: the known image is mapped for good and the title's threads have not started.
     match unsafe { place(base, &kept) } {
-        Ok(()) => tracing::info!("no rays: the title goes its own way without them for the light of the world and the picture, the lamps and the shadows"),
+        Ok(()) => tracing::info!("no rays: the title goes its own way without them for the light of the world and the picture, the lamps and the shadows, and its scene for them rests"),
         Err(why) => tracing::warn!("no rays: the title works for them all the same ({why})"),
     }
 }
 
 /// The places a list names, for finding out what one of them does: their number among [`CALLS`] and, after those,
-/// [`AROUND`], alone (`7`) or from one to another (`0-15`).
+/// [`AROUND`] and [`SCENE`], alone (`7`) or from one to another (`0-15`).
 fn kept(list: &str) -> Vec<usize> {
-    let places: Vec<usize> = CALLS.iter().copied().chain(AROUND.iter().map(|a| a.0)).collect();
+    let places: Vec<usize> = CALLS.iter().copied().chain(AROUND.iter().map(|a| a.0)).chain(SCENE.iter().map(|s| s.0)).collect();
     list.split(',')
         .filter_map(|part| {
             let (from, to) = part.split_once('-').unwrap_or((part, part));
@@ -100,9 +115,10 @@ unsafe fn place(base: usize, kept: &[usize]) -> Result<(), String> {
         .iter()
         .map(|&at| (at, call_at(at).to_vec(), NO.to_vec()))
         .chain(AROUND.iter().map(|(at, old, new)| (*at, old.to_vec(), new.to_vec())))
+        .chain(SCENE.iter().map(|(at, old, new)| (*at, old.to_vec(), new.to_vec())))
         .filter(|(at, ..)| !kept.contains(at))
         .collect();
-    let as_known = std::iter::once((ASKED.0, &ASKED.1[..])).chain(changes.iter().map(|(at, old, _)| (*at, &old[..])));
+    let as_known = std::iter::once((ASKED.0, &ASKED.1[..])).chain(SCENE_KNOWN).chain(changes.iter().map(|(at, old, _)| (*at, &old[..])));
     for (at, bytes) in as_known {
         // SAFETY: inside the image, by the contract.
         if unsafe { std::slice::from_raw_parts((base + at) as *const u8, bytes.len()) } != bytes {
@@ -130,7 +146,24 @@ mod tests {
         for (at, old, _) in AROUND {
             image.write(at, &old);
         }
+        for (at, old) in SCENE.iter().map(|s| (s.0, s.1)).chain(SCENE_KNOWN) {
+            image.write(at, old);
+        }
         image
+    }
+
+    #[test]
+    fn the_scenes_places_belong_together() {
+        let to = |at: usize, bytes: &[u8]| {
+            let n = bytes.len() - 4;
+            (at + bytes.len()).wrapping_add_signed(i32::from_le_bytes(bytes[n..].try_into().unwrap()) as isize)
+        };
+        // The task's answer is made ready right before its call, and the task turns to its short way by it.
+        assert_eq!(SCENE[0].0 + SCENE[0].1.len(), SCENE_KNOWN[0].0);
+        assert_eq!(to(SCENE_KNOWN[0].0, SCENE_KNOWN[0].1), 0x16E_F290);
+        assert_eq!(to(SCENE_KNOWN[1].0, SCENE_KNOWN[1].1), 0x16F_1BD4);
+        assert!(SCENE.iter().all(|(_, old, new)| old.len() == new.len()));
+        assert_eq!(kept("27-28"), [SCENE[0].0, SCENE[1].0]);
     }
 
     #[test]
@@ -140,13 +173,15 @@ mod tests {
         unsafe { place(image.base, &[]) }.unwrap();
         assert!(CALLS.iter().all(|&at| image.read(at, 5) == NO));
         assert!(AROUND.iter().all(|&(at, _, new)| image.read(at, 6) == new));
+        assert!(SCENE.iter().all(|&(at, _, new)| image.read(at, new.len()) == new));
+        assert!(SCENE_KNOWN.iter().all(|&(at, old)| image.read(at, old.len()) == old));
         assert_eq!(image.read(ASKED.0, 9), ASKED.1, "whoever else asks hears what is so");
     }
 
     #[test]
     fn but_those_a_list_names() {
         assert_eq!(kept("1, 24-25"), [CALLS[1], CALLS[24], AROUND[0].0]);
-        assert_eq!(kept("25-99"), [AROUND[0].0, AROUND[1].0]);
+        assert_eq!(kept("25-99"), [AROUND[0].0, AROUND[1].0, SCENE[0].0, SCENE[1].0]);
         assert_eq!(kept("x,,40"), []);
         let image = all();
         // SAFETY: as above.
@@ -158,7 +193,7 @@ mod tests {
 
     #[test]
     fn or_none_of_them() {
-        for at in [ASKED.0 + 8, CALLS[0], CALLS[24] + 4, AROUND[1].0 + 5] {
+        for at in [ASKED.0 + 8, CALLS[0], CALLS[24] + 4, AROUND[1].0 + 5, SCENE[1].0, SCENE_KNOWN[1].0 + 7] {
             let image = all();
             let was = image.read(at, 1)[0];
             image.write(at, &[was ^ 1]);
@@ -193,6 +228,9 @@ mod tests {
         }
         for (at, old, _) in AROUND {
             assert_eq!(site::in_file(&file, at, 6), old, "{at:#x}");
+        }
+        for (at, old) in SCENE.iter().map(|s| (s.0, s.1)).chain(SCENE_KNOWN) {
+            assert_eq!(site::in_file(&file, at, old.len()), old, "{at:#x}");
         }
     }
 }
