@@ -39,17 +39,48 @@ second. (Measured 2026-12-26 on a Ryzen 7 9800X3D held to four cores.)
 
 | Part | Switch | What it replaces | State |
 |---|---|---|---|
-| Tables | `CMAC_NATIVE_TABLES` | The title's two functions that fill a descriptor table, and reading the table back afterwards: one walk over the title's bindings writes the records and tells the list thread what they are. Constants that lie in the title's graphics heap are told by their place, so no list looks them up or copies them. | written, not measured |
-| Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | written, not measured |
-| Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | written, not measured |
-| Repeats | `CMAC_NATIVE_REPEATS` | Telling, looking up and building a table that says record for record what the last one at that root parameter said. The thread that fills it compares the two and writes down that the parameter keeps what it has. | written, not measured |
+| Tables | `CMAC_NATIVE_TABLES` | The title's two functions that fill a descriptor table, and reading the table back afterwards: one walk over the title's bindings writes the records and tells the list thread what they are. Constants that lie in the title's graphics heap are told by their place, so no list looks them up or copies them. | right, no fps alone |
+| Finds | `CMAC_NATIVE_FINDS` | Asking the shared table which copy a buffer's address means. One count of changes stood for all addresses, so any buffer made or let go made every list forget what it knew and set its vertex and index buffers again. Changes are counted by where they are, 2 MiB at a time; lists and threads keep an answer until its own address changes. | right, no fps alone |
+| Binds | `CMAC_NATIVE_BINDS` | Asking a program at every draw what it is and going through its list of user data entry by entry. Both are laid out once when the pipeline is made, eight bytes an entry, constants that follow one another together. | right, no fps alone |
+| Repeats | `CMAC_NATIVE_REPEATS` | Telling, looking up and building a table that says record for record what the last one at that root parameter said. The thread that fills it compares the two and writes down that the parameter keeps what it has. | right, no fps alone; 4.4 % of the tables are such repeats |
+| Direct | `CMAC_NATIVE_DIRECT` | Making a list for a stage that reads none. 55 in 100 stages bound have a root argument for each of their views; each still had every entry of its tables worked out, written to memory for the card, and its views read back out of that. The bind takes each view it has an argument for, looks at the line told of it, and has the argument. | written, not measured |
+
+### Measured
+
+2026-12-28, RTX 5070 Ti, Ryzen 7 9800X3D, 1080p, frame generation off, parts 1 to 4 off / on / on /
+off, one flight each:
+
+| Place | Off | On | On | Off |
+|---|---|---|---|---|
+| South, four cores | 36.95 | 37.52 | 37.27 | 37.75 |
+| Street, all cores | 72.12 | 69.77 | 72.74 | 76.29 |
+
+No gain: the differences are what two equal flights differ by. With `check`, nothing differed:
+33.5 million binds, 33.5 million tables (228 million entries), 19 million finds, 1.46 million
+repeats.
+
+Why, from the counts of a busy scene (a frame, 2026-12-26): 17,172 tables filled, 18,458 stages
+bound, 12,011 of them the same stage as at the bind before, and not one of those with every root
+argument as it was. Each stage is sent its block of words again (18,141 sent, 129 left out),
+because the place of each table's list is one of them and moves with every table; 18,799 tables and
+35,348 root views are sent, nearly as many are looked up and found sent already. What costs is the
+number of steps a stage takes, not one of them.
+
+What it could give: with four cores 35 in 100 of all running time is CMAC's own work on the title's
+draws (the list threads 25, writing calls down 7, the functions of the title that could be left out
+3.5; sampled 2026-12-26). The title's own code is flat: no function of it has more than 0.6.
+
+What a table changes (the street, 2026-12-28, 33.5 million tables told): 4 in 100 nothing, 31 one
+entry, most often constants, 11 two or three, 13 more, 38 have another layout than the last table at
+that parameter. Of 36.1 million stages bound 35 in 100 are the first after a change of root
+signature; the words of 7 in 100 were sent for the place of a list no code reads.
 
 ## Next
 
 - **Records.** Where every line of a table was told, the 32-byte records need not be written at
   all. Who still reads them has to be known first.
-- **Views from the told lines.** Constant and buffer views bound as root views read the record
-  again and look the buffer up; the told line holds both answers.
+- **Changes.** Where a table differs from the last one in one entry, only the arguments that entry
+  has need finding again.
 - **State.** The title's own flush compares its state with what the console list has and calls the
   driver for each difference; CMAC's calls record it, and the list thread compares again.
 - **Draws.** The title's draw function reaches the host list directly.

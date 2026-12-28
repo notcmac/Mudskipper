@@ -352,7 +352,7 @@ impl Kept {
 
     /// Empties it where what its answers stand under moved, before a stage's views are
     /// looked up.
-    fn scope(&mut self, list: &HostList) {
+    pub(super) fn scope(&mut self, list: &HostList) {
         // Before the finds: a change they do not see moves the count after.
         let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
         if self.at != at {
@@ -831,11 +831,24 @@ impl State {
                 }
             }
         }
-        self.promoted_bundles.counts[B_BOUND] += 1;
         self.promoted_bundles.counts[B_NULL] += nulls;
+        let first = self.bundle_run(heap_key, host, slots)?;
+        // SAFETY: an open list with the pipeline's root signature and the view heap set; a run
+        // of that heap's slots the list holds until its submission has run, each a copy of a
+        // view the list's refresh keeps as it does the list's own.
+        unsafe { self.sent.set(list, compute, bundle.param, Arg::Table, host.gpu_handle(first).ptr) };
+        Some(shifts)
+    }
+
+    /// The first of a run of slots of the view heap `host` that holds copies of the views at
+    /// `slots`, in their order: the run the list made for those very slots before ([`Bundles`]),
+    /// the slots themselves where they lie in a row, or a run cut now from dynamic slots the list
+    /// holds until its submission has run. None if no run of slots is free.
+    pub(super) fn bundle_run(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap, slots: &[u32]) -> Option<u32> {
+        self.promoted_bundles.counts[B_BOUND] += 1;
         let keep = !fresh();
         let hash = Bundles::hash(heap_key, slots);
-        let first = match self.promoted_bundles.find(hash, heap_key, slots).filter(|_| keep) {
+        Some(match self.promoted_bundles.find(hash, heap_key, slots).filter(|_| keep) {
             Some(first) => {
                 self.promoted_bundles.counts[B_FOUND] += 1;
                 first
@@ -846,7 +859,7 @@ impl State {
                 slots[0]
             }
             None => {
-                let n = count as u32;
+                let n = slots.len() as u32;
                 let first = match self.promoted_bundles.cut(heap_key, n) {
                     Some(first) => Some(first),
                     None => {
@@ -880,12 +893,7 @@ impl State {
                 }
                 first
             }
-        };
-        // SAFETY: an open list with the pipeline's root signature and the view heap set; a run
-        // of that heap's slots the list holds until its submission has run, each a copy of a
-        // view the list's refresh keeps as it does the list's own.
-        unsafe { self.sent.set(list, compute, bundle.param, Arg::Table, host.gpu_handle(first).ptr) };
-        Some(shifts)
+        })
     }
 
     /// 2026-12-22. The slot of a raw view of the same bytes as the typed buffer view at host slot
@@ -1152,6 +1160,50 @@ impl State {
         shifts
     }
 
+    /// Where the buffer view named by `record` is bound, for one of a stage's raw root views; the
+    /// bytes between there and its first go into the stage's `shifts`. None: it reads zeros, and
+    /// there is no buffer of them.
+    pub(super) fn srv_named(
+        &mut self,
+        list: &HostList,
+        (slot, entry, _, end, place): SrvUse,
+        record: Named,
+        shifts: &mut u32,
+    ) -> Option<u64> {
+        self.promoted_kept.raw_counts[RAW_ALL] += 1;
+        let at = match viewed(record) {
+            None => Err(RAW_NULL),
+            Some(view) => self.promoted_srv(list, &view, u64::from(end)),
+        };
+        match at {
+            Ok(gpu) => {
+                self.promoted_kept.raw_counts[RAW_AT] += 1;
+                // (0, 4, 8 or 12 bytes, in units of 4.)
+                *shifts |= (((gpu & 15) >> 2) as u32) << (2 * u32::from(place));
+                Some(gpu & !15)
+            }
+            Err(why) => {
+                self.promoted_kept.raw_counts[why] += 1;
+                match why {
+                    // (A null view or another kind of view reads zeros at every bind.)
+                    RAW_NULL => self.promoted_kept.sure += 1,
+                    RAW_OTHER => {
+                        self.promoted_kept.sure += 1;
+                        once!(slot, entry, "promoted bindings: a table entry read as a raw root view holds no buffer view, it reads zeros")
+                    }
+                    RAW_MISSED => {
+                        once!(slot, entry, "promoted bindings: a raw root view's bytes could not be had, it reads zeros")
+                    }
+                    RAW_SHORT => {
+                        once!(slot, entry, end, "promoted bindings: a raw root view's host copy ends before the code's reads, it reads zeros")
+                    }
+                    _ => {}
+                }
+                crate::shadow::zeros()
+            }
+        }
+    }
+
     /// [`State::bind_promoted_srvs`] with the views' records read (`records`, one each).
     fn bind_srvs_named(&mut self, list: &HostList, compute: bool, srvs: &[SrvUse], records: &[Named]) -> Option<u32> {
         let mut shifts = 0u32;
@@ -1159,39 +1211,9 @@ impl State {
         let before = counts(&self.promoted_kept);
         self.promoted_kept.sure = 0;
         self.replay.args.clear();
-        for (&(slot, entry, param, end, place), &record) in srvs.iter().zip(records) {
-            self.promoted_kept.raw_counts[RAW_ALL] += 1;
-            let at = match viewed(record) {
-                None => Err(RAW_NULL),
-                Some(view) => self.promoted_srv(list, &view, u64::from(end)),
-            };
-            let gpu = match at {
-                Ok(gpu) => {
-                    self.promoted_kept.raw_counts[RAW_AT] += 1;
-                    // (0, 4, 8 or 12 bytes, in units of 4.)
-                    shifts |= (((gpu & 15) >> 2) as u32) << (2 * u32::from(place));
-                    gpu & !15
-                }
-                Err(why) => {
-                    self.promoted_kept.raw_counts[why] += 1;
-                    match why {
-                        // (A null view or another kind of view reads zeros at every bind.)
-                        RAW_NULL => self.promoted_kept.sure += 1,
-                        RAW_OTHER => {
-                            self.promoted_kept.sure += 1;
-                            once!(slot, entry, "promoted bindings: a table entry read as a raw root view holds no buffer view, it reads zeros")
-                        }
-                        RAW_MISSED => {
-                            once!(slot, entry, "promoted bindings: a raw root view's bytes could not be had, it reads zeros")
-                        }
-                        RAW_SHORT => {
-                            once!(slot, entry, end, "promoted bindings: a raw root view's host copy ends before the code's reads, it reads zeros")
-                        }
-                        _ => {}
-                    }
-                    crate::shadow::zeros()?
-                }
-            };
+        for (&of, &record) in srvs.iter().zip(records) {
+            let param = of.2;
+            let gpu = self.srv_named(list, of, record, &mut shifts)?;
             // SAFETY: an open list with the pipeline's root signature set; the address is in
             // a host copy the list holds until it is reset, with the code's reads inside it,
             // or in the buffer of zeros (64 KiB, as far as any such read goes).
@@ -1391,6 +1413,57 @@ impl State {
         words
     }
 
+    /// Where the constant view named by `record` reads, for one of a stage's promoted constant
+    /// views; the rows it is bound below its bytes go into the stage's rows `words`. None: it
+    /// reads zeros, and there is no buffer of them.
+    pub(super) fn cbv_named(
+        &mut self,
+        list: &HostList,
+        (slot, entry, _, number, end): CbvUse,
+        record: Named,
+        words: &mut [u32; PROMOTED_ROWS_WORDS],
+    ) -> Option<u64> {
+        let bound = match Read::of(record) {
+            Read::Null => Bound::Null,
+            Read::Other => Bound::Other,
+            // 2026-12-22. A view that ends before the stage's reads of it: its bytes
+            // with zeros after them, looked for before any answer kept by the bytes
+            // alone (another stage may have had a shorter copy of the same view kept).
+            Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
+                Some(need) => self.padded_cbv(list, address, size, need),
+                None => self.promoted_cbv(list, address, size, number != 0xFF),
+            },
+        };
+        self.promoted_kept.counts[match bound {
+            Bound::At(..) => 0,
+            Bound::Null => 1,
+            Bound::Other => 2,
+            Bound::Missed => 3,
+        }] += 1;
+        match bound {
+            Bound::At(gpu, rows) => {
+                if rows != 0 {
+                    words[usize::from(number / 8)] |= rows << (4 * u32::from(number % 8));
+                }
+                Some(gpu)
+            }
+            // (A null view or another kind of view reads zeros at every bind.)
+            Bound::Null => {
+                self.promoted_kept.sure += 1;
+                crate::shadow::zeros()
+            }
+            Bound::Other => {
+                self.promoted_kept.sure += 1;
+                once!(slot, entry, "promoted bindings: a table entry read as constants holds another kind of view, it reads zeros");
+                crate::shadow::zeros()
+            }
+            Bound::Missed => {
+                once!(slot, entry, "promoted bindings: a constant view's bytes could not be had, it reads zeros");
+                crate::shadow::zeros()
+            }
+        }
+    }
+
     /// [`State::bind_promoted`] with the views' records read (`records`, one each).
     fn bind_cbvs_named(
         &mut self,
@@ -1404,49 +1477,11 @@ impl State {
         let before = counts(&self.promoted_kept);
         self.promoted_kept.sure = 0;
         self.replay.args.clear();
-        for (&(slot, entry, param, number, end), &record) in promoted.iter().zip(records) {
-            let bound = match Read::of(record) {
-                Read::Null => Bound::Null,
-                Read::Other => Bound::Other,
-                // 2026-12-22. A view that ends before the stage's reads of it: its bytes
-                // with zeros after them, looked for before any answer kept by the bytes
-                // alone (another stage may have had a shorter copy of the same view kept).
-                Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
-                    Some(need) => self.padded_cbv(list, address, size, need),
-                    None => self.promoted_cbv(list, address, size, number != 0xFF),
-                },
-            };
-            self.promoted_kept.counts[match bound {
-                Bound::At(..) => 0,
-                Bound::Null => 1,
-                Bound::Other => 2,
-                Bound::Missed => 3,
-            }] += 1;
-            let gpu = match bound {
-                Bound::At(gpu, rows) => {
-                    if rows != 0 {
-                        words[usize::from(number / 8)] |= rows << (4 * u32::from(number % 8));
-                    }
-                    Some(gpu)
-                }
-                // (A null view or another kind of view reads zeros at every bind.)
-                Bound::Null => {
-                    self.promoted_kept.sure += 1;
-                    crate::shadow::zeros()
-                }
-                Bound::Other => {
-                    self.promoted_kept.sure += 1;
-                    once!(slot, entry, "promoted bindings: a table entry read as constants holds another kind of view, it reads zeros");
-                    crate::shadow::zeros()
-                }
-                Bound::Missed => {
-                    once!(slot, entry, "promoted bindings: a constant view's bytes could not be had, it reads zeros");
-                    crate::shadow::zeros()
-                }
-            };
+        for (&of, &record) in promoted.iter().zip(records) {
+            let param = of.2;
             // (No buffer of zeros, which a run has from its start: the parameter keeps what the
             // list had there.)
-            let Some(gpu) = gpu else { continue };
+            let Some(gpu) = self.cbv_named(list, of, record, &mut words) else { continue };
             // SAFETY: an open list with the pipeline's root signature set; the address is in
             // a buffer that lives until the list has run (a host copy the list's refresh
             // holds, the list's own scratch or card copy, or the buffer of zeros).
@@ -1456,6 +1491,27 @@ impl State {
         let after = counts(&self.promoted_kept);
         self.keep_cbvs(compute, promoted, records, words, std::array::from_fn(|k| after[k] - before[k]));
         words
+    }
+
+    /// The host address of `len` bytes of constants at title address `address` that lie in the fed
+    /// heap where a root view can begin, and the rows of 16 bytes between it and them (0 but where
+    /// the stage's code adds the `rows`); the list's read of them is noted. None: bytes elsewhere,
+    /// or where no view begins, or with no room for a view's 256 bytes.
+    #[inline]
+    pub(super) fn cbv_where_it_lies(&mut self, list: &HostList, address: u64, len: u64, rows: bool) -> Option<(u64, u32)> {
+        let fed = crate::heapfeed::copy_holding(address, len).filter(|copy| copy.fed())?;
+        let offset = fed.offset_in(address)?;
+        let gpu = fed.gpu(address);
+        let past = gpu % 256;
+        let in_place = past == 0 && offset.is_multiple_of(256);
+        if !(in_place || (rows && below_fits(past, offset, len)))
+            || fed.room(address) + past < (past + len).next_multiple_of(256)
+        {
+            return None;
+        }
+        fed.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
+        self.promoted_kept.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
+        Some((gpu - past, (past / 16) as u32))
     }
 
     /// Where a constant view of `size` bytes at title address `address` reads; `rows`: the
@@ -1484,23 +1540,11 @@ impl State {
         // where they lie too, at the 256 bytes below them with the rows between (the card
         // reads the bytes the unpromoted read finds through the heap view; nothing is copied).
         let len = u64::from(size);
-        if let Some(fed) = crate::heapfeed::copy_holding(address, len)
-            && fed.fed()
-            && let Some(offset) = fed.offset_in(address)
-        {
-            let gpu = fed.gpu(address);
-            let past = gpu % 256;
-            let in_place = past == 0 && offset.is_multiple_of(256);
-            if (in_place || (rows && below_fits(past, offset, len)))
-                && fed.room(address) + past >= (past + len).next_multiple_of(256)
-            {
-                fed.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
-                self.promoted_kept.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
-                let kept = &mut self.promoted_kept;
-                kept.sure += 1;
-                if keep_past_writes() { &mut kept.lying } else { &mut kept.ranges }.insert(range, (gpu - past) | (past / 16));
-                return Bound::At(gpu - past, (past / 16) as u32);
-            }
+        if let Some((gpu, below)) = self.cbv_where_it_lies(list, address, len, rows) {
+            let kept = &mut self.promoted_kept;
+            kept.sure += 1;
+            if keep_past_writes() { &mut kept.lying } else { &mut kept.ranges }.insert(range, gpu | u64::from(below));
+            return Bound::At(gpu, below);
         }
         let mut filled = 0;
         match table_constants(list, None, &mut self.memo, address, size, Some(&mut filled)) {
@@ -1641,7 +1685,7 @@ pub(crate) fn fixed_end(reads: &[(u8, u32, u32, u32)], slot: u8, entry: u32) -> 
 /// be inside that window and outside this draw's view.
 ///
 /// From tequila (recompdev/tequila, GPL-3.0) 24d09388c, its `fixed_cbv_padding`.
-fn fixed_cbv_padding(end: u32, size: u32) -> Option<u64> {
+pub(super) fn fixed_cbv_padding(end: u32, size: u32) -> Option<u64> {
     (end > size && end <= 0x1_0000).then(|| u64::from(end).next_multiple_of(256))
 }
 

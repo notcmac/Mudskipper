@@ -340,6 +340,8 @@ mod nativefind;
 mod nativebind;
 /// A table that says what the one before it says is that one, its fourth part.
 mod nativeagain;
+/// A stage that reads no list is bound with none, its fifth part.
+mod nativedirect;
 mod vmcalls;
 mod watch;
 pub mod wcheap;

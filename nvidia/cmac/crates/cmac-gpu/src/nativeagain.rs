@@ -29,7 +29,9 @@ use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use crate::nativebind::Word;
 use crate::nativefill::{Mode, mode_of, native};
+use crate::pipeline::host::Stage;
 use crate::tablefill::{self, Described, INDEX};
 use crate::tabletold::{Line, Told};
 
@@ -91,6 +93,10 @@ impl Lasts {
         // SAFETY: by contract.
         let same = last.table != 0 && last.layout == layout && unsafe { same_records(last.table, table, &told.lines) };
         counted(same);
+        if !same && checking() {
+            // SAFETY: by contract.
+            unsafe { missed(*last, table, layout, &told.lines) };
+        }
         let before = last.table;
         // (With `check` the new table is bound all the same.)
         if !same || checking() {
@@ -120,6 +126,109 @@ unsafe fn same_records(a: u64, b: u64, lines: &[Line]) -> bool {
         // SAFETY: by contract, 32 bytes each.
         unsafe { ((a + at) as *const [u64; 4]).read_unaligned() == ((b + at) as *const [u64; 4]).read_unaligned() }
     })
+}
+
+/// With `check`: why tables were no repeats, a count each. No table before; one filled by another
+/// layout; the same layout with one entry another, two or three, more; and of the first of these
+/// three those whose one entry is a constant view.
+static MISSED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// Counts why the table at `table` is not the one of `last`.
+///
+/// # Safety
+/// As [`same_records`]'s.
+#[inline(never)]
+unsafe fn missed(last: Last, table: u64, layout: u64, lines: &[Line]) {
+    let add = |k: usize| MISSED[k].fetch_add(1, Relaxed);
+    if last.table == 0 {
+        add(0);
+    } else if last.layout != layout {
+        add(1);
+    } else {
+        // SAFETY: by contract, a line at a time.
+        let mut others = lines.iter().filter(|line| !unsafe { same_records(last.table, table, std::slice::from_ref(line)) });
+        let first = others.next();
+        match others.count() {
+            0 => {
+                add(2);
+                if first.is_some_and(|line| line.entry() >> tablefill::CLASS_SHIFT == tablefill::CBV) {
+                    add(5);
+                }
+            }
+            1 | 2 => _ = add(3),
+            _ => _ = add(4),
+        }
+    }
+}
+
+/// With `check`: the blocks of words the binds of stages send (`Stage::user_data`), a count each.
+/// All; those with no block before under the root signature; those that say what the one before
+/// said; those with other root constants, another place of a table's list, other shifts, other
+/// rows, another word else; and of the ones with another place of a list alone those where the
+/// stage finds every view of those tables by other means ([`by_other_means`]). Then the stages that
+/// have lists made, and those whose code reads them.
+static WORDS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+
+/// Counts what is another in `now`, the words of a bind of `stage` as `words` lays them out, than in
+/// `had`, the words the list has at that parameter (none: it has none).
+#[inline(never)]
+pub(crate) fn words(stage: &Stage, words: &[Word], had: &[u32], now: &[u32]) {
+    let add = |k: usize| WORDS[k].fetch_add(1, Relaxed);
+    add(0);
+    if stage.plan.lists {
+        add(10);
+        if stage.root_srvs.iter().any(|&(slot, _)| slot == cmac_shader::emit::SLOT_TABLES) {
+            add(11);
+        }
+    }
+    if had.len() != now.len() {
+        add(1);
+        return;
+    }
+    let mut kinds = [false; 5];
+    let mut found_else = true;
+    for word in words {
+        let (at, count, kind) = match *word {
+            Word::Constants { at, count, .. } => (at, count, 0),
+            Word::Table { at, .. } => (at, 1, 1),
+            Word::Shifts { at } => (at, 1, 2),
+            Word::Rows { at, .. } => (at, 1, 3),
+            Word::Other { entry } => (stage.translated().host.user_data[usize::from(entry)].index as u16, 1, 4),
+        };
+        let range = usize::from(at)..usize::from(at) + usize::from(count);
+        if had.get(range.clone()) != now.get(range) {
+            kinds[kind] = true;
+            if let Word::Table { slot, .. } = *word {
+                found_else &= by_other_means(stage, slot);
+            }
+        }
+    }
+    if kinds == [false; 5] {
+        add(2);
+    }
+    for (kind, _) in kinds.iter().enumerate().filter(|(_, changed)| **changed) {
+        add(3 + kind);
+    }
+    if kinds == [false, true, false, false, false] {
+        add(8);
+        if found_else {
+            add(9);
+        }
+    }
+}
+
+/// Whether every entry `stage` names of the table at `slot` is a view the bind points a root
+/// parameter at, and it picks none by a number.
+fn by_other_means(stage: &Stage, slot: u8) -> bool {
+    let Some(plan) = stage.plan.tables.iter().find(|t| t.slot == slot) else { return false };
+    let bound = |k: u32| {
+        stage.promoted_tables.iter().any(|t| (t.0, t.1) == (slot, k))
+            || [&stage.promoted_bundle, &stage.promoted_uav_bundle].into_iter().flatten().any(|b| b.views.iter().any(|v| (v.0, v.1) == (slot, k)))
+    };
+    plan.indexed.is_empty()
+        && plan.half_dwords.is_empty()
+        && !plan.every_slot
+        && plan.named.iter().enumerate().all(|(k, kind)| kind.is_none() || bound(k as u32))
 }
 
 /// Tables told, and those that were repeats.
@@ -153,6 +262,27 @@ fn counted(same: bool) {
     if before == 0 || now.leading_zeros() != before.leading_zeros() {
         let [again, gone, compared, other] = [&AGAIN, &GONE, &COMPARED, &OTHER].map(|c| c.load(Relaxed));
         tracing::info!(told = now, again, gone, compared, other, "native repeats: so far");
+        if checking() {
+            let [none, layout, one, few, many, constants] = MISSED.each_ref().map(|c| c.load(Relaxed));
+            tracing::info!(none, layout, one, constants, few, many, "native repeats: why the others are none");
+            let [all, first, same, constants, lists, shifts, rows, else_, lists_alone, needless, listed, read] =
+                WORDS.each_ref().map(|c| c.load(Relaxed));
+            tracing::info!(
+                all,
+                first,
+                same,
+                constants,
+                lists,
+                shifts,
+                rows,
+                else_,
+                lists_alone,
+                needless,
+                listed,
+                read,
+                "native repeats: the words sent with a stage, and what in them is another than before"
+            );
+        }
     }
 }
 

@@ -160,6 +160,7 @@ pub(crate) fn lay(stages: &mut [Stage]) -> Facts {
             stage.block = block;
         }
     }
+    crate::nativedirect::lay(stages);
     Facts::of(stages)
 }
 

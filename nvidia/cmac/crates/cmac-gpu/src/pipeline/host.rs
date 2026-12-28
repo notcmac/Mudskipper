@@ -620,6 +620,10 @@ pub(crate) struct Stage {
     /// What a bind asks of its program, in one place (`crate::nativebind`, 2026-12-28): laid out when
     /// the pipeline is made; none with `CMAC_NATIVE_BINDS` off.
     pub(crate) block: Option<crate::nativebind::Block>,
+    /// Its tables, where a bind may go from what was told of them to its root arguments with no
+    /// list (`crate::nativedirect`, 2026-12-28): laid out as `block` is; none where it may not, and
+    /// with `CMAC_NATIVE_DIRECT` off.
+    pub(crate) direct: Option<crate::nativedirect::Direct>,
 }
 
 /// 2026-12-17. The unpromoted form of a program in a run that promotes
@@ -1348,6 +1352,7 @@ impl HostPipeline {
                 static_params: 0,
                 inline: Default::default(),
                 block: None,
+                direct: None,
             };
             super::inline_v2::laid(&mut stage, translated);
             let dwords = t.user_data_dwords();

@@ -34,6 +34,8 @@ mod gi;
 // promoted views by their records (skuza-oss/vodka, GPL-3.0-or-later).
 mod hostviews;
 mod replay;
+// 2026-12-28: a stage's views bound from what the filling thread told of its tables, with no list.
+mod direct;
 // 2026-12-22: vodka 0.9.0's table caches kept across changes of host copies, its sticky
 // depth read and its fetch ahead (skuza-oss/vodka, GPL-3.0-or-later).
 mod stream;
@@ -980,12 +982,15 @@ struct Scratch {
     words: Vec<u32>,
     starts: Vec<Placed>,
     selected: Vec<u32>,
+    /// [`State::bind_direct`]: the root arguments it found, in the order they are set.
+    direct: Vec<direct::Set>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected } = self;
+        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, direct } = self;
+        direct.reuse();
         values.reuse();
         made.reuse();
         addresses.reuse();
@@ -6485,7 +6490,19 @@ impl State {
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let timed = promoted::times::part(promoted::times::LISTS);
-            let list_view = if plan.lists {
+            // 2026-12-28. A stage that reads no list, whose tables the threads that filled them
+            // told: its views, with no list made (`crate::nativedirect`). With `check` they are
+            // found so and bound the other way.
+            let direct = match &stage.direct {
+                Some(of) if plan.lists && crate::nativedirect::on() => self.bind_direct(list, stage, of, compute),
+                _ => None,
+            };
+            let (direct, to_compare) = if crate::nativedirect::checking() { (None, direct) } else { (direct, None) };
+            let list_view = if let Some(of) = stage.direct.as_ref().filter(|_| direct.is_some()) {
+                // (No code of the stage reads where a list lies: the word stays as it is.)
+                made.extend(of.views.iter().map(|&slot| (slot, 0)));
+                None
+            } else if plan.lists {
                 let timed = crate::thinhitch::part(crate::thinhitch::Part::Tables);
                 let listed = self.table_lists(list, stage, known, compute, &mut made);
                 drop(timed);
@@ -6549,7 +6566,7 @@ impl State {
             // (`CMAC_PROMOTE_BINDINGS`), from the lists just made, and the
             // shifts of the raw ones for its user data.
             slow::mark(slow::ROOTS);
-            let promoted_shifts = if stage.promoted_tables.is_empty() {
+            let promoted_shifts = if direct.is_some() || stage.promoted_tables.is_empty() {
                 0
             } else {
                 let _timed = promoted::times::part(promoted::times::TABLES);
@@ -6562,7 +6579,7 @@ impl State {
             // unordered-access views; the raw views of either have their shifts among the
             // stage's. `CMAC_SHADER_TRANSLATOR=vodka077`.)
             let mut promoted_shifts = promoted_shifts;
-            for bundle in [&stage.promoted_bundle, &stage.promoted_uav_bundle].into_iter().flatten() {
+            for bundle in [&stage.promoted_bundle, &stage.promoted_uav_bundle].into_iter().flatten().filter(|_| direct.is_none()) {
                 let Some(shifts) = self.bind_promoted_bundle(list, compute, bundle) else {
                     crate::flickerwatch::add(crate::flickerwatch::Count::DrawBundle, 1);
                     once!("draw: dropped, no free run of view slots for its stage's bundle of promoted views");
@@ -6586,7 +6603,7 @@ impl State {
             // 2026-12-18. And its buffer views of tables bound as raw root views
             // (`CMAC_PROMOTE_ROOT_SRVS`): each at the bytes its table's entry names, with
             // the bytes its root view begins before them among the shifts.
-            let promoted_shifts = if stage.promoted_srvs.is_empty() {
+            let promoted_shifts = if direct.is_some() || stage.promoted_srvs.is_empty() {
                 promoted_shifts
             } else {
                 let Some(raw) = self.bind_promoted_srvs(list, compute, &stage.promoted_srvs) else {
@@ -6601,12 +6618,23 @@ impl State {
             // the switch is set): each a root view of the bytes its table's entry names.
             // (2026-12-18: ahead of the user data, which takes the rows of the views bound
             // below their bytes, `CMAC_PROMOTE_CBV_ROWS`.)
-            let promoted_rows = if stage.promoted_cbvs.is_empty() {
+            let promoted_rows = if direct.is_some() || stage.promoted_cbvs.is_empty() {
                 [0; PROMOTED_ROWS_WORDS]
             } else {
                 let _timed = promoted::times::part(promoted::times::CONSTANTS);
                 self.bind_promoted(list, compute, &stage.promoted_cbvs)
             };
+            let (promoted_shifts, promoted_rows) = match direct {
+                Some(found) => {
+                    // SAFETY: an open list with the pipeline's root signature and the view heap set.
+                    unsafe { self.set_direct(list, compute) };
+                    (found.shifts, found.rows)
+                }
+                None => (promoted_shifts, promoted_rows),
+            };
+            if let Some(found) = to_compare {
+                self.compare_direct(stage, compute, found, (promoted_shifts, promoted_rows));
+            }
             // 2026-12-22. Its tables whose lists it reads as root constant views, where LMB's
             // translator made the stage so (`CMAC_SHADER_TRANSLATOR=lmb081`): each at the list just
             // made for it.
@@ -6658,6 +6686,14 @@ impl State {
                 }
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
+                }
+                // (`CMAC_NATIVE_REPEATS=check` counts what in them changes from bind to bind.)
+                if crate::nativeagain::checking()
+                    && let Some(block) = block
+                {
+                    let had = self.sent.at(compute, param);
+                    let had = if had.kind == Arg::Constants as u8 { had.words.as_slice() } else { &[] };
+                    crate::nativeagain::words(stage, &block.words, had, &values);
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
@@ -8788,6 +8824,59 @@ impl State {
         handle
     }
 
+    /// Before a bind of `list` looks at any view of the view heap `host`: whether its staged views
+    /// lie there, and the counts what the bind finds stands under.
+    #[inline]
+    fn begin_views(&mut self, list: &HostList, host: &crate::descriptor::host::HostHeap, heap_key: usize) -> (bool, Counts) {
+        let staged_here = crate::descriptor::stage::region_in(&host.heap);
+        // Live from here, before any look at a staged view
+        // (`crate::descriptor::stage::Live`): what the lists name and made
+        // readable stands while the state stays live.
+        let live = self.live.begin();
+        self.seen.begin(list, live);
+        // The counts the lists stand under, before any record's slot is
+        // loaded: a count that moves after this is found moved at the next
+        // bind.
+        let now = {
+            let moved = crate::descriptor::stage::moved();
+            self.seen.refreshes_now(list);
+            self.seen.textures_now(list);
+            self.seen.objects_now();
+            Counts {
+                moved,
+                buffers: self.seen.buffers_emptied,
+                textures: self.seen.textures_emptied,
+                objects: self.seen.objects_emptied,
+            }
+        };
+        // 2026-12-17. Establish the trial's lifetime before taking any
+        // record. A different heap, list or refresh invalidates all answers.
+        if staged_here && StagedMemo::enabled() {
+            let scope = StagedScope { heap: heap_key, list: list.id(), live, counts: now, seq: crate::descriptor::stage::seq() };
+            self.staged_memo.get_or_insert_with(|| Box::new(StagedMemo::new(scope))).sync(scope);
+        } else if self.staged_memo.is_some() {
+            self.staged_memo = None;
+        }
+        (staged_here, now)
+    }
+
+    /// The entries `used` of a table of another heap than the view heap (samplers): their host
+    /// slots made from the title's records.
+    fn other_heaps_table(&mut self, list: &HostList, compute: bool, table: u64, used: &[UsedResource]) {
+        // 2026-12-15: Plan::of already grouped these entries by root
+        // slot. Use that exact table, including the fallback for a
+        // non-view base whose offset names another heap.
+        if crate::rev5::samplers() {
+            self.sampler_group(list, compute, table, used, samplers::Via::Grouped);
+            return;
+        }
+        for u in used {
+            if !self.past_host(u, compute) {
+                self.table_entry(list, u, compute);
+            }
+        }
+    }
+
     /// [`State::table_lists`], with the bind's vectors: the words of the
     /// stage's own lists, where it reads each table's list, the entries a
     /// table selects.
@@ -8827,35 +8916,7 @@ impl State {
         };
         let host = heap.host()?;
         let heap_key = std::ptr::from_ref(heap) as usize;
-        let staged_here = crate::descriptor::stage::region_in(&host.heap);
-        // Live from here, before any look at a staged view
-        // (`crate::descriptor::stage::Live`): what the lists name and made
-        // readable stands while the state stays live.
-        let live = self.live.begin();
-        self.seen.begin(list, live);
-        // The counts the lists stand under, before any record's slot is
-        // loaded: a count that moves after this is found moved at the next
-        // bind.
-        let now = {
-            let moved = crate::descriptor::stage::moved();
-            self.seen.refreshes_now(list);
-            self.seen.textures_now(list);
-            self.seen.objects_now();
-            Counts {
-                moved,
-                buffers: self.seen.buffers_emptied,
-                textures: self.seen.textures_emptied,
-                objects: self.seen.objects_emptied,
-            }
-        };
-        // 2026-12-17. Establish the trial's lifetime before taking any
-        // record. A different heap, list or refresh invalidates all answers.
-        if staged_here && StagedMemo::enabled() {
-            let scope = StagedScope { heap: heap_key, list: list.id(), live, counts: now, seq: crate::descriptor::stage::seq() };
-            self.staged_memo.get_or_insert_with(|| Box::new(StagedMemo::new(scope))).sync(scope);
-        } else if self.staged_memo.is_some() {
-            self.staged_memo = None;
-        }
+        let (staged_here, now) = self.begin_views(list, host, heap_key);
         if known.halves {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
@@ -8871,18 +8932,7 @@ impl State {
             // is a sampler heap: the table is of the view heap exactly
             // when it lies in it.)
             let Some(first) = heap.index(table) else {
-                // 2026-12-15: Plan::of already grouped these entries by root
-                // slot. Use that exact table, including the fallback for a
-                // non-view base whose offset names another heap.
-                if crate::rev5::samplers() {
-                    self.sampler_group(list, compute, table, &table_plan.used, samplers::Via::Grouped);
-                    continue;
-                }
-                for u in &table_plan.used {
-                    if !self.past_host(u, compute) {
-                        self.table_entry(list, u, compute);
-                    }
-                }
+                self.other_heaps_table(list, compute, table, &table_plan.used);
                 continue;
             };
             #[cfg(feature = "diagnostics")]
