@@ -95,6 +95,9 @@ enum Command {
         /// Settings > Advanced: "NAME=value;NAME=value".
         #[arg(long, default_value = "")]
         extra: String,
+        /// The engine to measure: cmac, or native (CMAC Windows). As set without it.
+        #[arg(long)]
+        engine: Option<String>,
     },
     /// Find which of the game's shaders this PC's own NVIDIA RTX card runs faster
     /// in another version, by flying the same scene again and again, and have
@@ -290,7 +293,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Packs { require } => launcher::packs(&require),
         #[cfg(windows)]
-        Command::Benchmark { track, repeats, warm, capped, extra } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra),
+        Command::Benchmark { track, repeats, warm, capped, extra, engine } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra, engine.as_deref()),
         #[cfg(windows)]
         Command::Tune { track, forget } => launcher::tune_here(&track, forget),
         Command::ZipLogs => ziplogs::run(),

@@ -205,7 +205,7 @@ impl View {
     /// nothing here takes the window.
     fn of(c: &Choices) -> View {
         View {
-            engine_tag: super::engine_tag(),
+            engine_tag: super::engine_tag(c),
             // 2026-12-17. Keep the requested comparison visible even if
             // the stored frame cap and generation settings differ.
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
@@ -501,6 +501,9 @@ fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session, recap: &[Str
     }
 }
 
+/// The launcher's name, as Home and the opening film have it.
+pub(super) const NAME: &str = "MUDSKIPPER";
+
 /// The hero, in the middle of the column from `x`, `w` wide: the logo over
 /// a soft glow, the name, and the engine the next run plays with the
 /// version. (The line of state and the sentence under it, which stood
@@ -542,7 +545,12 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
 
     // The name (the launcher's own, in its heading face), then the engine
     // and the version on one line, as a group in the middle.
-    c.heading("MUDSKIPPER", [x, s.name, w, NAME_H], 30, INK, LINE | DT_CENTER);
+    let name = [x, s.name, w, NAME_H];
+    c.heading(NAME, name, 30, INK, LINE | DT_CENTER);
+    // (The opening film's logo lands on these two, 2026-12-26.)
+    if super::film::on() {
+        super::film::lands(fish, c.heading_place(NAME, name, 30));
+    }
     let (tag_w, version_w) = (c.text_width(v.engine_tag, 13, 600), c.text_width(v.version, 13, 400));
     let from = cx - (tag_w + 22 + version_w) / 2;
     c.text(v.engine_tag, [from, s.tag, tag_w + 2, TAG_H], 13, 600, ROSE, LINE);

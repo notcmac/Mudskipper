@@ -2262,15 +2262,19 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
 static TABLE_FILLS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
 /// In place of a descriptor table fill `fn(binding block, layout, table)`:
-/// the function fills the table, then the layer is told the table and its
-/// layout, for the bind that follows on this thread
-/// (`cmac_gpu::tablefill`).
+/// the layer fills the table itself (`cmac_gpu::nativefill`), or the
+/// function does and the layer is told the table and its layout, for the
+/// bind that follows on this thread (`cmac_gpu::tablefill`).
 fn table_filled<const N: usize>(block: u64, layout: u64, table: u64) -> u64 {
+    if cmac_hle::nativefill::fill(N, block, layout, table) {
+        return 0;
+    }
     // SAFETY: the function as it was, three integer arguments; it returns
     // nothing, and `rax` is passed back as it comes.
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(TABLE_FILLS[N].load(Ordering::Acquire)) };
     let result = original(block, layout, table);
+    cmac_hle::nativefill::check(N, block, layout, table);
     cmac_hle::tablefill::filled(table, layout);
     result
 }
@@ -2301,6 +2305,21 @@ pub fn descriptor_tables(blake3_hex: &str, base: usize) {
         base + tables.made,
         tables.layout_at,
         tables.table_at,
+    );
+    // Where the title keeps its bindings, for the fills the layer does itself.
+    cmac_hle::nativefill::place(
+        tables.bound.map(|b| cmac_hle::nativefill::Bound {
+            block: b.block,
+            shader: b.shader,
+            unordered: b.unordered,
+            constant: b.constant,
+            shader_loose: b.shader_loose,
+            constant_loose: b.constant_loose,
+            view_record: b.view_record,
+            constant_record: b.constant_record,
+            bring: b.bring.map(|at| base + at),
+        }),
+        tables.nulls.map(|at| base + at),
     );
     let fills = [
         ("descriptor_table_fill", table_filled_gfx as *const () as usize),
@@ -3091,6 +3110,104 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
             tracing::debug!("hook: tex_stream_band_from_thresholds at title+{:#x} replaced (texture detail)", f.rva);
         }
         Err(e) => tracing::warn!("hook: tex_stream_band_from_thresholds at title+{:#x} not replaced: {e}; {WITHOUT}", f.rva),
+    }
+}
+
+/// The title's rule for fast driving, its offsets taken to addresses.
+static SPEED_RULE: std::sync::OnceLock<cmac_game::hooks::SpeedRule> = std::sync::OnceLock::new();
+
+/// In place of `tex_stream_band_motion_demote_q(new, old, entity)`: the band a
+/// streamed texture is asked for, given the one its distance chose and the
+/// one it has (`cmac_game::hooks::SpeedRule` has the title's rule;
+/// `cmac_hle::finer` what is asked for instead). From Yotikz 4.3
+/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later), 2026-12-26.
+extern "system" fn band_at_speed(new: u8, old: u8, entity: *const u8) -> u32 {
+    if new <= old {
+        return u32::from(new);
+    }
+    let Some(rule) = SPEED_RULE.get() else { return u32::from(new) };
+    // SAFETY: the title's globals, which it writes on its update thread and
+    // reads here without a lock itself.
+    let (driving, speed, least) =
+        unsafe { ((rule.driving as *const u8).read_volatile(), (rule.speed as *const f32).read_volatile(), (rule.least as *const f32).read_volatile()) };
+    // (A speed that is no number is under it, as in the title.)
+    if driving != 1 || speed.is_nan() || least.is_nan() || speed < least {
+        return u32::from(new);
+    }
+    // SAFETY: the title's entity, alive through its call, of which its own
+    // function reads the same field; and its global.
+    let title = unsafe {
+        if entity.is_null() || entity.add(rule.radius_at).cast::<f32>().read_unaligned() < 7.0 {
+            0
+        } else if (rule.aside as *const u8).read_volatile() != 0 {
+            1
+        } else {
+            new.min(2)
+        }
+    };
+    u32::from(cmac_hle::finer::band_at_speed(new, speed, least, title))
+}
+
+/// Replaces the title's rule for streamed textures at speed in the image at
+/// `base` ([`band_at_speed`]), if it is a build we have it for and
+/// `CMAC_TEXTURES_AT_SPEED` is not `0`. Call before the title runs.
+pub fn textures_at_speed(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "textures stay coarse while the player drives fast, as in the title";
+    if !cmac_hle::finer::at_speed_wanted() {
+        tracing::info!("hook: tex_stream_band_motion_demote_q left alone (CMAC_TEXTURES_AT_SPEED=0): {WITHOUT}");
+        return;
+    }
+    let Some(rule) = cmac_game::hooks::hooks(blake3_hex).and_then(|h| h.speed_rule) else {
+        tracing::warn!("hook: none for this build (tex_stream_band_motion_demote_q): {WITHOUT}");
+        return;
+    };
+    let f = rule.band;
+    let _ = SPEED_RULE.set(cmac_game::hooks::SpeedRule {
+        speed: base + rule.speed,
+        least: base + rule.least,
+        driving: base + rule.driving,
+        aside: base + rule.aside,
+        ..rule
+    });
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, its entry compared by
+    // the call; the replacement has the function's signature and no title code runs yet.
+    match unsafe { cmac_loader::replace(base + f.rva, f.entry, band_at_speed as *const () as usize) } {
+        Ok(()) => tracing::info!("hook: tex_stream_band_motion_demote_q at title+{:#x} replaced (textures at speed)", f.rva),
+        Err(e) => tracing::warn!("hook: tex_stream_band_motion_demote_q at title+{:#x} not replaced: {e}; {WITHOUT}", f.rva),
+    }
+}
+
+/// Has the title choose its streamed textures' levels for the screen's size
+/// and not the drawn one's (`CMAC_TEXTURES_FOR_SCREEN=1`, `cmac_hle::finer`):
+/// its instruction reads a number of ours in the place of its 1. After Darner
+/// (b71ed859, GPL-3.0-or-later), 2026-12-26. Call before the title runs.
+pub fn textures_for_screen(blake3_hex: &str, base: usize) {
+    if !cmac_hle::finer::for_screen_wanted() {
+        return;
+    }
+    let found = cmac_game::hooks::hooks(blake3_hex).and_then(|h| h.screen_scale.zip(h.mip_counts));
+    let Some(((rva, code), mips)) = found else {
+        tracing::warn!("hook: none for this build (the streaming's scale): CMAC_TEXTURES_FOR_SCREEN does nothing");
+        return;
+    };
+    let at = base + rva;
+    let done = cmac_loader::near_data(at, 4).and_then(|number| {
+        // SAFETY: four bytes of ours, which nobody else has yet.
+        unsafe { (number as *mut f32).write(1.0) };
+        let mut new = code;
+        new[4..].copy_from_slice(&(number.wrapping_sub(at + code.len()) as i32).to_le_bytes());
+        // SAFETY: this exact image, its bytes compared by the call; the instruction reads four bytes
+        // as before, near enough for it, and no title code runs yet.
+        unsafe { cmac_loader::patch(at, &code, &new) }?;
+        Ok(number)
+    });
+    match done {
+        Ok(number) => {
+            // (The width is the third number of the streaming's viewport.)
+            cmac_hle::finer::screen_placed(number, base + mips.view + 8);
+            tracing::info!("hook: the streaming's scale at title+{rva:#x} reads ours (textures for the screen's size)");
+        }
+        Err(e) => tracing::warn!("hook: the streaming's scale at title+{rva:#x} not placed: {e}; CMAC_TEXTURES_FOR_SCREEN does nothing"),
     }
 }
 

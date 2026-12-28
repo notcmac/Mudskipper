@@ -860,6 +860,7 @@ impl BeerWork {
                 serial = self.frame.id, matched, raw, energy = self.completed.energy,
                 layers_ok, layers_attempted,
                 hit = self.hit, reconstructed = self.reconstructed, siblings = self.completed.siblings,
+                failure = ?self.failure,
                 "CMAC_RR_RAW_STAMP_VERDICT"
             );
         }

@@ -46,6 +46,8 @@ windows-sys = { workspace = true, features = [
     # The game's processes, for the fish's glow to follow the game's music
     # (`launcher\music.rs`, 2026-12-12): CreateToolhelp32Snapshot.
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
@@ -79,12 +81,17 @@ windows-sys = { workspace = true, features = [
 # MP3, SHCreateMemStream holds it, PlaySound plays it.)
 windows = { workspace = true, features = [
     # The card the engine draws on (`launcher\pc.rs`, from the AMD engine, 2026-12-22).
+    # The opening film (`launcher\window\film`, 2026-12-26): Direct3D 11.
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Variant",
     "Win32_UI_Shell",
 ] }

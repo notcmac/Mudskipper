@@ -90,11 +90,21 @@ const EVERY: (&str, &str) = ("tree_tessellation_enabled", "off");
 /// the record; [Preset::all_levels] leaves them out.
 pub const KEPT_LOW: [&str; 2] = ["directional_screen_space_shadow_quality", "shadow_soft_shadows"];
 
+/// A level no preset sets though the source's PS5 Pro and High-End PC turn it on (2026-12-26):
+/// "Volumetric full resolution". The game's own is off; with it on, players saw blocky bands
+/// in the light of lamps, and it takes card time. The row is still there to turn on by hand.
+pub const LEFT_OUT: &str = "volumetrics_raymarch_resolution_unclamped";
+
+/// Whether a preset sets the level `key` its table names.
+fn is_set(key: &str) -> bool {
+    key != LEFT_OUT && !KEPT_LOW.contains(&key)
+}
+
 impl Preset {
     /// Every level of the game's it sets: [Preset::levels] without
-    /// [KEPT_LOW], and [EVERY].
+    /// [KEPT_LOW] and [LEFT_OUT], and [EVERY].
     pub fn all_levels(&self) -> Vec<(&'static str, &'static str)> {
-        self.levels.iter().copied().filter(|level| !KEPT_LOW.contains(&level.0)).chain([EVERY]).collect()
+        self.levels.iter().copied().filter(|level| is_set(level.0)).chain([EVERY]).collect()
     }
 
     /// What it sets on cmac's rows kept in `settings.ini`, beside the levels:
@@ -310,7 +320,7 @@ mod tests {
             // Tree tessellation off, once, in all five; the source's levels but
             // for the two cmac keeps low.
             let trees: Vec<_> = p.all_levels().into_iter().filter(|l| l.0 == EVERY.0).collect();
-            let kept_low = p.levels.iter().filter(|l| KEPT_LOW.contains(&l.0)).count();
+            let kept_low = p.levels.iter().filter(|l| !is_set(l.0)).count();
             assert_eq!((trees, p.all_levels().len()), (vec![EVERY], p.levels.len() - kept_low + 1), "{}", p.key);
         }
         assert_eq!(ALL[3].stream_budget, Some("3600"));
@@ -328,13 +338,15 @@ mod tests {
             for key in KEPT_LOW {
                 assert!(set.iter().all(|l| l.0 != key), "{} sets {key}", p.key);
             }
-            for level in p.levels.iter().filter(|l| !KEPT_LOW.contains(&l.0)) {
+            assert!(set.iter().all(|l| l.0 != LEFT_OUT), "{} sets {LEFT_OUT}", p.key);
+            for level in p.levels.iter().filter(|l| is_set(l.0)) {
                 assert!(set.contains(level), "{} lost {}", p.key, level.0);
             }
         }
         let source = |p: &Preset, key: &str| p.levels.iter().find(|l| l.0 == key).map(|l| l.1);
         assert_eq!(KEPT_LOW.map(|key| source(&ALL[0], key)), [Some("2"), Some("high")]);
         assert_eq!(KEPT_LOW.map(|key| source(&ALL[4], key)), [Some("3"), Some("ultra")]);
+        assert_eq!([source(&ALL[0], LEFT_OUT), source(&ALL[4], LEFT_OUT)], [Some("on"); 2]);
         for p in &ALL[1..4] {
             assert_eq!(KEPT_LOW.map(|key| source(p, key)), [None, None], "{}", p.key);
         }

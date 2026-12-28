@@ -88,7 +88,15 @@ impl Memo {
             Some(HeldOf::Shared(found))
         }
         #[cfg(not(feature = "diagnostics"))]
-        held_of(borrow_fed(), || crate::heapfeed::copy_holding(address, len), || self.find(address, len, asker))
+        held_of(
+            borrow_fed(),
+            || {
+                // (2026-12-26: and a large buffer of streamed geometry, which stands as long,
+                // `crate::pieces::lent`.)
+                crate::heapfeed::copy_holding(address, len).or_else(|| crate::pieces::lent(address, len))
+            },
+            || self.find(address, len, asker),
+        )
     }
 }
 

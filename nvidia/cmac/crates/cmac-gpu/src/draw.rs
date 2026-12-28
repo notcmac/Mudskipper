@@ -631,7 +631,13 @@ pub(crate) struct State {
     /// The host copies those recordings named (whether the index buffer's,
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
-    input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    input_copies: Vec<(bool, held::Held, u64, u64)>,
+    /// What `crate::nativefind` counted at the addresses of the vertex copies among them, together,
+    /// and at the index buffer's, before they were found (2026-12-28; [`State::inputs_stand`]).
+    input_stamps: [u64; 2],
+    /// Counted with `CMAC_CARD_TIMES` ([`State::count_stage`]): the stages bound last and the
+    /// root arguments they had, as a hash.
+    stage_last: [(usize, u64); 4],
     /// 2026-12-18. Where the list's promoted constant views read, by the bytes they name
     /// (`promoted::Kept`; nothing unless `CMAC_PROMOTE_BINDINGS` is set).
     promoted_kept: promoted::Kept,
@@ -657,8 +663,9 @@ pub(crate) struct State {
 /// list and its refreshes ([`HostList::refresh_key`]: another host list has
 /// nothing set, and after the list's refreshes were emptied each copy is
 /// asked again), the count of changes and the frame the host copies were
-/// found at (as [`Memo`] keeps its answers), and the pipeline's vertex slots
-/// (0 for the index buffer).
+/// found at (as [`Memo`] keeps its answers; the count moves on past changes
+/// that are not theirs, [`State::inputs_stand`]), and the pipeline's vertex
+/// slots (0 for the index buffer).
 type InputKey = ((u64, u64), u64, u64, u32);
 
 /// The host resource of a view made at a single slot of a list's own
@@ -744,12 +751,16 @@ const MEMO_SLOTS: usize = 64;
 /// it).
 #[derive(Default)]
 struct Memo {
-    slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>)>>,
+    /// Address, bytes, copy, and what `crate::nativefind` counted at the address (2026-12-28).
+    slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>, u64)>>,
     /// Slots that hold an answer.
     filled: usize,
     /// The count of changes and the frame the answers were given at.
     seq: u64,
     frame: u64,
+    /// Whether answers outlive a change that is not at their address (`CMAC_NATIVE_FINDS`): else
+    /// they go when `seq` does, and their stamps say nothing.
+    near: bool,
     /// The scratch memory the list's draws were answered with for constant views filled from
     /// title memory (`constants_once`, 2026-12-22), by the list's own stamp.
     once: constants_once::Kept,
@@ -800,19 +811,29 @@ impl Memo {
         // is every change again. 2026-12-22.)
         let seq = crate::descriptor::stage::buffer_seq();
         let frame = crate::frame::current();
-        if seq != self.seq || frame != self.frame {
+        let near = crate::nativefind::on();
+        if frame != self.frame || near != self.near || (seq != self.seq && !near) {
             self.clear();
             self.seq = seq;
             self.frame = frame;
+            self.near = near;
+        } else if seq != self.seq {
+            // (2026-12-28: each answer says itself whether the change was at its address. The
+            // scratch memory of the constants goes as it always did.)
+            self.once.clear();
+            self.seq = seq;
         }
+        // (Before the find, as the count.)
+        let stamp = if near { crate::nativefind::stamp(address) } else { 0 };
         if self.slots.is_empty() {
             self.slots.resize_with(MEMO_SLOTS, || None);
         }
         let h = (address ^ address >> 17 ^ len.rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let i = (h >> 58) as usize % MEMO_SLOTS;
-        if let Some((a, l, shadow)) = &self.slots[i]
+        if let Some((a, l, shadow, kept)) = &self.slots[i]
             && *a == address
             && *l == len
+            && *kept == stamp
         {
             #[cfg(feature = "diagnostics")]
             {
@@ -845,7 +866,7 @@ impl Memo {
             if self.slots[i].is_none() {
                 self.filled += 1;
             }
-            self.slots[i] = Some((address, len, shadow.clone()));
+            self.slots[i] = Some((address, len, shadow.clone(), stamp));
         }
         found
     }
@@ -1883,6 +1904,14 @@ struct Built {
     prior: bool,
     layout: u64,
     records: Vec<Option<[u64; 4]>>,
+    /// 2026-12-26 (`crate::tabletold`). What the thread that filled the table now bound here told of
+    /// it: a line an entry in the layout's order (none: not told, the records are read), the count its
+    /// slots stand under (`stage::moved`) and the table's size.
+    told: Vec<crate::tabletold::Line>,
+    told_under: (u64, u32),
+    /// The list was made from those lines ([`State::stand_told`]): no record was read, and its
+    /// entries are in the lines' order.
+    from_told: bool,
     /// 2026-12-22, vodka 8b30b14's `revision` (skuza-oss/vodka,
     /// GPL-3.0-or-later): the count of changes of host copies
     /// (`crate::descriptor::stage::seq`) read before the list's words were
@@ -2522,6 +2551,8 @@ impl Built {
         reuse_built_vec(&mut self.words);
         reuse_built_vec(&mut self.bytes);
         reuse_built_vec(&mut self.records);
+        reuse_built_vec(&mut self.told);
+        self.from_told = false;
         reuse_built_vec(&mut self.before);
         reuse_built_vec(&mut self.before_bytes);
         reuse_built_vec(&mut self.found);
@@ -3193,7 +3224,7 @@ fn table_constants(
     {
         if let Some(units) = host.and_then(|host| host.heap_view(address, size)) {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-            crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
+            crate::host::CONSTANTS_IN_PLACE.add(1);
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
             return Some(Constants::InHeap(units));
@@ -3331,11 +3362,11 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 }
 
 /// Draws recorded on the host GPU since the last frame line.
-static DRAWN: AtomicU64 = AtomicU64::new(0);
+static DRAWN: crate::lean::Tally = crate::lean::Tally::new();
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    DRAWN.sum()
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -3926,10 +3957,10 @@ fn dropped(pipeline: usize) {
 }
 
 /// Dispatches run on the host so far.
-static DISPATCHED: AtomicU64 = AtomicU64::new(0);
+static DISPATCHED: crate::lean::Tally = crate::lean::Tally::new();
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    DISPATCHED.sum()
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -4800,6 +4831,10 @@ impl State {
             host_vertex,
             input_index,
             input_copies,
+            // (Say nothing without the two notes above.)
+            input_stamps: _,
+            // (Counts only.)
+            stage_last: _,
             promoted_kept,
             promoted_bundles,
             host_views,
@@ -5165,6 +5200,19 @@ impl State {
     /// larpcity/larp #3863 (Jonas G. Morsch), as in vodka a6ec222
     /// (2026-12-10).
     pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
+        self.set_table_told(compute, slot, handle, noted, None);
+    }
+
+    /// [`Self::set_table_noted`] with what the thread that filled the table told of it
+    /// (`crate::tabletold`): the count its slots stand under, the table's size, a line an entry.
+    pub(crate) fn set_table_told(
+        &mut self,
+        compute: bool,
+        slot: u32,
+        handle: u64,
+        noted: Option<u64>,
+        told: Option<(u64, u32, &[crate::tabletold::Line])>,
+    ) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
@@ -5175,6 +5223,11 @@ impl State {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
+            at.built.told.clear();
+            if let Some((moved, count, lines)) = told {
+                at.built.told.extend_from_slice(lines);
+                at.built.told_under = (moved, count);
+            }
         } else if at.table != handle || at.described == Described::None {
             (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
         }
@@ -5951,6 +6004,12 @@ impl State {
         // Before the finds: a change they do not see moves the count after.
         // (The buffers' count, as `Memo::find`: vodka v0.9.0 8df4d24, `input_buffers`. 2026-12-22.)
         let at = (list.refresh_key(), crate::descriptor::stage::buffer_seq(), crate::frame::current());
+        // (2026-12-28, `CMAC_NATIVE_FINDS`: a change that is at none of their addresses leaves
+        // what is recorded.)
+        let near = crate::nativefind::on();
+        if near {
+            self.inputs_stand(at.1);
+        }
         let vertex_key = (at.0, at.1, at.2, slots);
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);
@@ -5972,6 +6031,7 @@ impl State {
             let mut whole = true;
             let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
             let mut count = 0;
+            let mut stamps = 0u64;
             for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
                 if slots & 1 << slot == 0 {
                     continue;
@@ -5980,7 +6040,10 @@ impl State {
                 if v.address == 0 || v.size == 0 {
                     continue;
                 }
-                let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Vertex) else {
+                if near {
+                    stamps = stamps.wrapping_add(crate::nativefind::stamp(v.address));
+                }
+                let Some(shadow) = self.memo.find_held(v.address, u64::from(v.size), Asker::Vertex) else {
                     whole = false;
                     continue;
                 };
@@ -6004,13 +6067,15 @@ impl State {
             }
             if whole {
                 self.input_vertex = Some(vertex_key);
+                self.input_stamps[0] = stamps;
             }
         }
         if !index_stands {
             self.input_index = None;
             self.input_copies.retain(|c| !c.0);
             let v = self.index;
-            let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Index) else {
+            self.input_stamps[1] = if near { crate::nativefind::stamp(v.address) } else { 0 };
+            let Some(shadow) = self.memo.find_held(v.address, u64::from(v.size), Asker::Index) else {
                 return false;
             };
             shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Index, u64::from(v.size)));
@@ -6025,6 +6090,24 @@ impl State {
             self.input_index = Some(index_key);
         }
         true
+    }
+
+    /// Buffers' copies have changed up to the count `seq`: the recordings of the vertex buffers and
+    /// of the index buffer that rest on an earlier count rest on this one, if no change was at an
+    /// address of theirs (`crate::nativefind`; the counts there only grow, so their sum is as it was
+    /// only while each is).
+    fn inputs_stand(&mut self, seq: u64) {
+        let Self { input_vertex, input_index, input_copies, input_stamps, .. } = self;
+        for (index, key) in [input_vertex, input_index].into_iter().enumerate() {
+            let Some(key) = key.as_mut().filter(|key| key.1 != seq) else { continue };
+            let now = input_copies
+                .iter()
+                .filter(|copy| usize::from(copy.0) == index)
+                .fold(0u64, |sum, copy| sum.wrapping_add(crate::nativefind::stamp(copy.2)));
+            if now == input_stamps[index] {
+                key.1 = seq;
+            }
+        }
     }
 
     /// The render targets and the depth texture noted as the draw uses
@@ -6232,9 +6315,12 @@ impl State {
             }
         }
         slow::mark(slow::PIPELINE);
-        for stage in &p.stages {
+        for (nth, stage) in p.stages.iter().enumerate() {
             let t = stage.translated();
             let plan = &stage.plan;
+            if crate::cardzones::times() {
+                self.count_stage(nth, std::ptr::from_ref(stage) as usize, compute);
+            }
             // Diagnostics, with the fed heap's check: what the stage's roots
             // and tables ask of the fed heap is this program's.
             #[cfg(feature = "diagnostics")]
@@ -6825,7 +6911,7 @@ impl State {
             };
             (gpu, offset)
         } else {
-            let Some(s) = self.memo.find(address, 1, Asker::RootSrv) else {
+            let Some(s) = self.memo.find_held(address, 1, Asker::RootSrv) else {
                 #[cfg(feature = "diagnostics")]
                 null(buffer_null::NO_COPY);
                 return None;
@@ -7509,7 +7595,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        DISPATCHED.add(1);
     }
 
     /// The host `Dispatch` of `x` × `y` × `z` groups of bound pipeline `p`: in parts where its program takes the number
@@ -8405,7 +8491,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
             true
         } else {
             false
@@ -8416,6 +8502,39 @@ impl State {
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
+    }
+
+    /// 2026-12-26, with `CMAC_CARD_TIMES`: whether the `nth` stage of a bind is the one bound
+    /// there last, and whether the title has set another root argument since
+    /// (`crate::tablefill::N::Stages`).
+    #[cold]
+    #[inline(never)]
+    fn count_stage(&mut self, nth: usize, stage: usize, compute: bool) {
+        use crate::tablefill::{N, add};
+        let mut roots = 0xcbf2_9ce4_8422_2325u64;
+        let mut fold = |v: u64| roots = (roots ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        for root in self.roots_ref(compute) {
+            match root {
+                Root::None => fold(1),
+                Root::Table(at) => fold(*at),
+                Root::Constants(words) => words.iter().for_each(|&w| fold(u64::from(w))),
+                Root::Inline(n, words) => words[..usize::from(*n).min(3)].iter().for_each(|&w| fold(u64::from(w))),
+                Root::Four(words) => words.iter().for_each(|&w| fold(u64::from(w))),
+                Root::View(at, size) => {
+                    fold(*at);
+                    fold(*size);
+                }
+            }
+        }
+        add(N::Stages, 1);
+        let last = &mut self.stage_last[(usize::from(compute) * 2 + nth).min(3)];
+        if last.0 == stage {
+            add(N::StagesAgain, 1);
+            if last.1 == roots {
+                add(N::StagesUnchanged, 1);
+            }
+        }
+        *last = (stage, roots);
     }
 
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
@@ -9022,6 +9141,8 @@ impl State {
     /// reads; and the half places') are read under the hold, the hold is let go, and all
     /// below reads `snap`. Without it there is no hold here (the caller keeps its own) and
     /// `snap` says that every record is read at its handle.
+    // (A function of its own: a sample of the engine at work then says what it costs, 2026-12-26.)
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn stand<G>(
         &mut self,
@@ -9051,6 +9172,10 @@ impl State {
             && built.writes == writes;
         // The entries with a record: those in the heap ([`entries_in`]).
         let in_heap = entries_in(heap, table);
+        // 2026-12-26. A fill whose thread told what it holds: nothing of the table is read.
+        if !stands && staged_here && !built.told.is_empty() && matches!(described, Described::Transient(_)) {
+            return self.stand_told(list, host, heap_key, (table, first, in_heap), now, reads, built);
+        }
         let title = |k: u32| (k < in_heap).then_some(first + k);
         let handle = |k: u32| table + u64::from(k) * 32;
         // `CMAC_STAND_SNAPSHOT`: the records of the layout's entries (`all`), or of those the
@@ -9122,6 +9247,7 @@ impl State {
                 && built.heap == heap_key
                 && built.counts.moved == now.moved;
             built.made = false;
+            built.from_told = false;
             std::mem::swap(&mut built.entries, &mut built.before);
             std::mem::swap(&mut built.bytes, &mut built.before_bytes);
             built.entries.clear();
@@ -9171,6 +9297,7 @@ impl State {
                     tablefill::add(N::Skipped, 1);
                     return Some(());
                 }
+                tablefill::built_before(hash);
                 Some((key, &*records))
             } else {
                 None
@@ -9286,6 +9413,15 @@ impl State {
                         self.list_entry(list, title(k), host, heap_key, staged_here, record_at, entry_kind(e), reads.has(k), kept)?
                     }
                 };
+                if crate::cardzones::times() && !reads.has(k) {
+                    let n = match entry.own {
+                        Own::Place if entry_kind(e) == ResourceType::Cbv => N::UnreadConstants,
+                        Own::Place => N::UnreadBytes,
+                        Own::None => N::UnreadViews,
+                        _ => N::UnreadOther,
+                    };
+                    tablefill::add(n, 1);
+                }
                 changed |= entry.word != built.words[k as usize];
                 built.words[k as usize] = entry.word;
                 built.at[k as usize] = i as u16 + 1;
@@ -9401,6 +9537,152 @@ impl State {
             tablefill::add(N::Worked, 1);
             tablefill::add(N::WorkedEntries, worked);
         }
+        Some(())
+    }
+
+    /// 2026-12-26. [`State::stand`] of a transient table whose list does not stand and whose
+    /// entries the thread that filled it told (`crate::tabletold`): the list a build makes, with
+    /// no record read. Each word is the one [`bytes_word`] or [`State::list_entry`] gives for
+    /// the entry's record:
+    ///
+    /// - bytes of the fed heap, and with the native tables constants of it: their place in the
+    ///   heap view; the list's reads of them are noted together;
+    /// - a staged view the list named already: its slot, by the same two questions
+    ///   [`State::list_entry`] asks ([`Seen`]: named, ready). The slot was looked up at the fill,
+    ///   and is what a look gives now while `stage::moved` is what it was then;
+    /// - every other entry goes through [`State::list_entry`], with the record made again
+    ///   from the line's two words where they say it whole, else read where it lies.
+    ///
+    /// Nothing is carried from the list of the fill before: a line costs less than the
+    /// comparison did. (So the list keeps no records, and `prior` and `layout` say that no
+    /// later build may start from it.)
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn stand_told(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        (table, first, in_heap): (u64, u32, u32),
+        now: Counts,
+        reads: Reads<'_>,
+        built: &mut Built,
+    ) -> Option<()> {
+        use crate::descriptor::{self, stage};
+        use crate::tablefill::{self, N};
+        use crate::tabletold::Line;
+        let (moved, count) = built.told_under;
+        // (The slots told are what a look gives now.)
+        let same = moved == now.moved;
+        let null = host.title_null();
+        let size = count.max(1) as usize;
+        (built.made, built.prior, built.layout, built.from_told) = (false, false, 0, true);
+        built.entries.clear();
+        built.bytes.clear();
+        built.records.clear();
+        built.found.clear();
+        built.words.clear();
+        built.words.resize(size, null);
+        built.at.clear();
+        built.at.resize(size, 0);
+        built.reset_owing();
+        // (Taken out while it is read: a list that could not be made is told no more, and its
+        // next bind reads the records.)
+        let told = std::mem::take(&mut built.told);
+        let heap = crate::heapfeed::fed_range();
+        // (By the lines' kind.)
+        let mut asked = [0u64; 4];
+        if crate::tabletold::checks() {
+            tablefill::add(N::ToldOther, crate::tabletold::other(&told, table, in_heap, same));
+        }
+        for (i, &line) in told.iter().enumerate() {
+            let e = line.entry();
+            let k = e & tablefill::INDEX;
+            let title = (k < in_heap).then_some(first + k);
+            let read = reads.has(k);
+            let quick = match line.kind() {
+                Line::BYTES if title.is_some() => heap.and_then(|(start, _)| {
+                    let (at, len) = line.bytes(start);
+                    let word = cmac_shader::emit::BYTES_IN_HEAP | host.heap_view(at, len)?;
+                    // (Constants by their place are the entry's word for every stage: they are
+                    // no view a stage could ask for as a slot. `State::list_entry`.)
+                    if line.constants() {
+                        crate::host::CONSTANTS_IN_PLACE.add(1);
+                    } else {
+                        built.bytes.push(k as TableSlot);
+                    }
+                    Some(Entry { word, owed: false, lasts: Lasts::List, own: Own::Place })
+                }),
+                Line::STAGED if same && title.is_some() => {
+                    let (index, shift, texture) = line.slot();
+                    stage::numbered(index).filter(|&n| self.seen.named.test(n)).and_then(|n| {
+                        let ready = self.seen.ready(list, n, entry_kind(e), texture);
+                        (ready.is_some() || !read).then(|| Entry {
+                            word: pack_staged_word(index, Some(shift), host),
+                            owed: ready.is_none(),
+                            lasts: ready.unwrap_or(Lasts::Counts),
+                            own: Own::None,
+                        })
+                    })
+                }
+                _ => None,
+            };
+            let entry = match quick {
+                Some(entry) => entry,
+                None => {
+                    asked[line.kind() as usize] += 1;
+                    let at = table + u64::from(k) * 32;
+                    let again;
+                    let alone = line.kind() != Line::RECORD && descriptor::words_alone(line.generation);
+                    let handle = if alone {
+                        again = descriptor::record_of(line.i, line.generation);
+                        snapped(&again)
+                    } else {
+                        at
+                    };
+                    match title.filter(|_| !alone).and_then(|_| bytes_word(list, host, at)) {
+                        Some(word) => {
+                            built.bytes.push(k as TableSlot);
+                            Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
+                        }
+                        None => self.list_entry(list, title, host, heap_key, true, handle, entry_kind(e), read, None)?,
+                    }
+                }
+            };
+            built.words[k as usize] = entry.word;
+            built.at[k as usize] = i as u16 + 1;
+            let e = walked(e, &entry);
+            built.entries.push(e);
+            built.note_owed(e);
+        }
+        // The list's reads of the fed heap: the copy held once, its ranges noted together.
+        if let Some((start, _)) = heap
+            && let mut lines = told.iter().filter(|l| l.kind() == Line::BYTES && l.entry() & tablefill::INDEX < in_heap)
+            && let Some(line) = lines.next()
+        {
+            let (at, len) = line.bytes(start);
+            if let Some(copy) = crate::heapfeed::copy_holding(at, u64::from(len)) {
+                copy.refresh(list, at, u64::from(len), Ask::sized(Who::TableSrv, u64::from(len)));
+                crate::heapfeed::reads_all(
+                    list.fed_names(),
+                    lines.map(|l| {
+                        let (at, len) = l.bytes(start);
+                        (at, u64::from(len))
+                    }),
+                );
+            }
+        }
+        built.told = told;
+        (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
+        (built.part, built.list, built.live, built.heap, built.writes) = (self.part, list.id(), self.live.serial(), heap_key, 0);
+        (built.counts, built.count, built.made) = (now, count, true);
+        tablefill::add(N::BuiltTransient, 1);
+        tablefill::add(N::Entries, built.entries.len() as u64);
+        tablefill::add(N::Bytes, built.bytes.len() as u64);
+        tablefill::add(N::Told, 1);
+        tablefill::add(N::ToldRecord, asked[Line::RECORD as usize] + asked[Line::BYTES as usize]);
+        tablefill::add(N::ToldFirst, asked[Line::STAGED as usize]);
+        tablefill::add(N::ToldNamed, asked[Line::NAMED as usize]);
         Some(())
     }
 
@@ -10231,7 +10513,7 @@ impl State {
             if crate::rrraw::armed() && vertices == 3 && instances == 1 {
                 self.raw_trace_drawn(list);
             }
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -10547,7 +10829,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -10667,12 +10949,12 @@ impl State {
         // none of the parts timed before.)
         let record = crate::thinhitch::part(crate::thinhitch::Part::Record);
         let len = u64::from(stride) * u64::from(max.max(1));
-        let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
+        let Some(args) = self.memo.find_held(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
             return Prepare::Dropped;
         };
         let counter = match count {
-            Some(at) => match self.memo.find(at, 4, Asker::Indirect) {
+            Some(at) => match self.memo.find_held(at, 4, Asker::Indirect) {
                 Some(s) => Some((s, at)),
                 None => {
                     why("count outside title buffers");
@@ -10943,9 +11225,9 @@ impl State {
             }
         }
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            DISPATCHED.add(1);
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         Prepare::Ready
     }

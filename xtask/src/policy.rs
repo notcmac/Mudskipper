@@ -18,7 +18,7 @@ const MAX_ENCODED_RUN: usize = 512;
 // 2026-12-18), plain text like the PowerShell that builds it.
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
-    "iss",
+    "iss", "js",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",

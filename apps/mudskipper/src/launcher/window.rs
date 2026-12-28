@@ -66,6 +66,8 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
+// The opening film (2026-12-26).
+mod film;
 /// The achievements' card on Home: what the NVIDIA engine has recorded, read
 /// only (2026-12-22).
 mod achievements;
@@ -109,6 +111,9 @@ pub(super) const REFRESH: u32 = WM_APP + 4;
 /// "Copy diagnostics": the report is put together and waits to be put on the
 /// clipboard ([`copy_report`], 2026-12-22).
 const REPORT_READY: u32 = WM_APP + 5;
+/// The file of "Report a problem" is made, for the window's thread
+/// ([`problem_ready`], 2026-12-26).
+const PROBLEM_READY: u32 = WM_APP + 6;
 const MOUSE_LEAVE: u32 = 0x2a3;
 const EXE: i32 = 100;
 const EXTRA: i32 = 101;
@@ -351,7 +356,8 @@ enum Own {
     PlayChoice(u8),
     /// A readiness chip in the bottom bar, by its place ([`shell::readiness`]).
     Chip(u8),
-    /// The left panel's Discord button.
+    /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
+    Problem,
     Discord,
     /// "Change" on the left panel's "Next run" card: opens Settings
     /// (2026-12-11; Home's card's before).
@@ -498,6 +504,8 @@ enum What {
     /// The opening tune when the launcher opens (2026-12-12, Game & tools,
     /// Sound; `super::music::theme`).
     ThemeTune,
+    /// The film when the launcher opens (2026-12-26, [`film`]).
+    OpeningFilm,
     /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
     /// `super::saves`): a fresh game, or a save imported from a folder.
     FreshGame,
@@ -673,6 +681,8 @@ const OPEN_TICK: usize = 3;
 /// between the two, went on 2026-12-12 afternoon: the tune begins with the
 /// black now.)
 const OPEN_DARK: u8 = 0;
+/// The opening film plays ([`film`], 2026-12-26): the launcher is under it.
+const OPEN_FILM: u8 = 1;
 const OPEN_IN: u8 = 2;
 /// Where the opening is. The launcher is in unless `run` begins an opening,
 /// so the tests' pictures and every paint after the opening draw it.
@@ -706,6 +716,16 @@ fn open_key() -> u64 {
 /// The opening's timer fired: the launcher comes in. (The tune began here
 /// until 2026-12-12 afternoon; it begins as the window shows now, `run`.)
 fn open_step(window: HWND) {
+    if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
+        // (The film has had its time to begin, 2026-12-26: with a picture
+        // shown it goes on, without one the launcher opens as it does alone.)
+        if film::seen() {
+            // SAFETY: our window's own timer.
+            unsafe { KillTimer(window, OPEN_TICK) };
+            return;
+        }
+        film::stop();
+    }
     let (next, after) = opening_step(OPENING.load(Ordering::Relaxed));
     OPENING.store(next, Ordering::Relaxed);
     // SAFETY: our window's own timer and attributes.
@@ -725,9 +745,34 @@ fn open_step(window: HWND) {
                     tables.restart(open_key(), 0.0, now);
                 }
                 again(window);
+                // (What waits for the opening to be over: [`profiles::renew`].)
+                PostMessageW(window, REFRESH, 0, 0);
             }
         }
     }
+}
+
+/// The film is over (2026-12-26): `seen`, the launcher is there already; not
+/// seen (it could not be made), it comes in as it does without one.
+fn film_over(window: HWND, seen: bool) {
+    film::end();
+    if OPENING.load(Ordering::Relaxed) == OPEN_IN {
+        return;
+    }
+    if !seen {
+        OPENING.store(OPEN_DARK, Ordering::Relaxed);
+        open_step(window);
+        return;
+    }
+    OPENING.store(OPEN_IN, Ordering::Relaxed);
+    // SAFETY: our window's own timer, and a wakeup for what waits for the
+    // opening to be over ([`profiles::renew`]).
+    unsafe {
+        KillTimer(window, OPEN_TICK);
+        PostMessageW(window, REFRESH, 0, 0);
+    }
+    frame_border(window);
+    again(window);
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -1155,7 +1200,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
         What::FsrVersion => {
             let (mut names, at) = match c.maker {
-                Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                Maker::Amd if c.fsr4_offered() => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                // (A card not made for FSR 4: FSR 3.1 by itself, 2026-12-26.)
+                Maker::Amd => fixed(&["FSR 3.1"], 0),
                 Maker::NvidiaRtx => {
                     let ready = crate::launcher::pc::dlss::folder()
                         .is_some_and(|d| crate::launcher::pc::dlss::missing(&d).is_empty());
@@ -1245,11 +1292,11 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
         What::FsrVersion => {
             // XeSS is the one after the maker's ([`xess_sr_offered`]).
-            let makers = if c.maker == Maker::Other { 1 } else { 2 };
+            let makers = if c.maker == Maker::Other || c.maker == Maker::Amd && !c.fsr4_offered() { 1 } else { 2 };
             c.xess_sr = xess_sr_offered(c) && at >= makers;
             if !c.xess_sr {
                 match c.maker {
-                    Maker::Amd => c.fsr4 = at == 0,
+                    Maker::Amd => c.fsr4 = at == 0 && c.fsr4_offered(),
                     Maker::NvidiaRtx => c.dlss = at == 0,
                     Maker::Other => {}
                 }
@@ -1298,6 +1345,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::CompileFirst => &mut c.compile_first,
         // The opening tune (2026-12-12).
         What::ThemeTune => &mut c.theme_tune,
+        What::OpeningFilm => &mut c.opening_film,
         // The saves choice for the next Play (2026-12-12; Import a save is
         // turned on through its folder, `toggle_saves`).
         What::FreshGame => &mut c.fresh_game,
@@ -1634,7 +1682,7 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // What upscales with the profile in one ("DLSS Balanced", "FSR 4
     // Balanced"), teal where it is the card's own (DLSS, FSR 4 on AMD).
     let name = shown(PROFILES[c.fsr.min(PROFILES.len() - 1)].1);
-    let fsr4 = c.maker == Maker::Amd && c.fsr4;
+    let fsr4 = c.uses_fsr4();
     let upscaler = if !fsr_on {
         t("launcher.value.game_own").to_owned()
     } else if c.uses_dlss() {
@@ -1683,10 +1731,9 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     rows
 }
 
-/// The engine, as Home says it under the name: one for every card since
-/// 2026-12-22.
-fn engine_tag() -> &'static str {
-    t("launcher.engine.cmac")
+/// The engine the next run plays, as the top bar and Home say it under the name.
+fn engine_tag(c: &Choices) -> &'static str {
+    if super::cmac::native::chosen(c) { super::cmac::native::NAME } else { t("launcher.engine.cmac") }
 }
 
 
@@ -2256,6 +2303,8 @@ struct Layer {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
+    /// Its pixels, row by row from the top (the film lies over them, 2026-12-26).
+    bits: *mut std::ffi::c_void,
 }
 
 impl Layer {
@@ -2278,7 +2327,7 @@ impl Layer {
             }
             let old = SelectObject(dc, bitmap);
             SetBkMode(dc, TRANSPARENT as i32);
-            Some(Layer { dc, bitmap, old })
+            Some(Layer { dc, bitmap, old, bits })
         }
     }
 
@@ -2383,6 +2432,11 @@ fn paint(window: HWND) {
         let dc = BeginPaint(window, &mut p);
         // Fully black while the opening is (2026-12-12, [`OPENING`]): no
         // launcher, no text boxes, nothing to click.
+        if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
+            film::paint(window, dc);
+            EndPaint(window, &p);
+            return;
+        }
         if OPENING.load(Ordering::Relaxed) != OPEN_IN {
             let mut client = RECT::default();
             GetClientRect(window, &mut client);
@@ -2392,39 +2446,9 @@ fn paint(window: HWND) {
             EndPaint(window, &p);
             return;
         }
-        // (The layout's size now: the screen's where the window fills it,
-        // 2026-12-11.)
-        let (w, h) = (px(lw()), px(lh()));
-        // Filling the screen (2026-12-11): the night around the launcher,
-        // then the launcher drawn from its place in the middle.
-        let (ox, oy) = origin();
-        if (ox, oy) != (0, 0) {
-            let mut client = RECT::default();
-            GetClientRect(window, &mut client);
-            let brush = CreateSolidBrush(colour(skin::rgb(kit::NIGHT)));
-            let (right, bottom) = (client.right, client.bottom);
-            for r in [
-                RECT { left: 0, top: 0, right, bottom: oy },
-                RECT { left: 0, top: oy + h, right, bottom },
-                RECT { left: 0, top: oy, right: ox, bottom: oy + h },
-                RECT { left: ox + w, top: oy, right, bottom: oy + h },
-            ] {
-                if r.right > r.left && r.bottom > r.top {
-                    FillRect(dc, &r, brush);
-                }
-            }
-            DeleteObject(brush);
-            SetViewportOrgEx(dc, ox, oy, null_mut());
-        }
-        // (What can be seen of the window, for the fish's glow, 2026-12-12.)
-        SIGHT.store(sight_of(window), Ordering::Relaxed);
-        GLOW_HELD.store(false, Ordering::Relaxed);
-        {
-            let mut tables = kit_tables();
-            render(dc, w, h, &mut tables, now_ms(), |ui| {
-                with(|s| draw_over(ui, s));
-            });
-        }
+        let mut client = RECT::default();
+        GetClientRect(window, &mut client);
+        paint_page(window, dc, client);
         EndPaint(window, &p);
         // The glow held still for want of sight: look again twice a second
         // (2026-12-12).
@@ -2460,6 +2484,51 @@ fn paint(window: HWND) {
         }
     }
     place_edits(window);
+}
+
+/// The launcher itself onto `dc`, which is as large as the window's `client`
+/// area: the night around it where the window fills the screen, and the page
+/// with everything over it. (Out of [`paint`] on 2026-12-26: the opening film
+/// draws it under itself.)
+///
+/// # Safety
+/// `dc` is a live device context of that size, and GDI+ is started.
+unsafe fn paint_page(window: HWND, dc: HDC, client: RECT) {
+    // SAFETY: drawing onto the caller's device context.
+    unsafe {
+        // (The layout's size now: the screen's where the window fills it,
+        // 2026-12-11.)
+        let (w, h) = (px(lw()), px(lh()));
+        // Filling the screen (2026-12-11): the night around the launcher,
+        // then the launcher drawn from its place in the middle.
+        let (ox, oy) = origin();
+        if (ox, oy) != (0, 0) {
+            let brush = CreateSolidBrush(colour(skin::rgb(kit::NIGHT)));
+            let (right, bottom) = (client.right, client.bottom);
+            for r in [
+                RECT { left: 0, top: 0, right, bottom: oy },
+                RECT { left: 0, top: oy + h, right, bottom },
+                RECT { left: 0, top: oy, right: ox, bottom: oy + h },
+                RECT { left: ox + w, top: oy, right, bottom: oy + h },
+            ] {
+                if r.right > r.left && r.bottom > r.top {
+                    FillRect(dc, &r, brush);
+                }
+            }
+            DeleteObject(brush);
+            SetViewportOrgEx(dc, ox, oy, null_mut());
+        }
+        // (What can be seen of the window, for the fish's glow, 2026-12-12.)
+        SIGHT.store(sight_of(window), Ordering::Relaxed);
+        GLOW_HELD.store(false, Ordering::Relaxed);
+        {
+            let mut tables = kit_tables();
+            render(dc, w, h, &mut tables, now_ms(), |ui| {
+                with(|s| draw_over(ui, s));
+            });
+        }
+        SetViewportOrgEx(dc, 0, 0, null_mut());
+    }
 }
 
 fn again(window: HWND) {
@@ -2755,6 +2824,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             }
         }
         Own::Discord => act(window, What::Discord),
+        Own::Problem => bug_report(window),
         // (2026-12-11: "Next run" is the left panel's.)
         Own::NextRun => open_settings(window, Tab::Start),
         // The left panel slides in or out (2026-12-12).
@@ -3521,45 +3591,99 @@ fn open_logs(window: HWND) {
     }
 }
 
-/// "SEND A BUG REPORT" (the master plan's S3.7, added 2026-12-06): what
-/// `mudskipper doctor` prints, from this program run again without a
-/// window, and the logs, in one zip in the bug reports' form
-/// (`crate::ziplogs::bug_report`), then shown selected in File Explorer.
-/// Off the window's thread: the card's memory counters can take a moment.
-/// Nothing is sent anywhere; the player sends the zip.
-/// When the last bug report was begun, while one is made and for a minute
+/// When the last report was begun, while one is made and for a minute
 /// after (Round 5 R5-1.7, 2026-12-07: the 7 Dec reports came as two to four
 /// identical zips made within a minute, one a click).
 static BUG_REPORT_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// How long after a bug report is begun another click makes no new one.
+/// How long after a report is begun another click makes no new one.
 const BUG_REPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether a click at `now` makes a new bug report, the last begun at `last`.
+/// Whether a click at `now` makes a new report, the last begun at `last`.
 fn bug_report_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     last.is_none_or(|at| now.saturating_duration_since(at) >= BUG_REPORT_AGAIN_AFTER)
 }
 
-/// The bug report made, where File Explorer did not show it: its path.
-fn report_box(path: &str) -> ask::Popup {
-    ask::Popup::info(t("launcher.pop.report.title")).text(t("launcher.pop.report.text")).place(path).ok(t("launcher.pop.close"))
+/// What becomes of a report that is made (`super::reportsend`, 2026-12-26).
+#[derive(Clone, Debug, PartialEq)]
+enum Way {
+    /// It went by itself.
+    Sent,
+    /// The player pastes it.
+    Paste,
+    /// The player pastes it: one went from here a moment ago, or enough today.
+    Limit,
+    /// The player pastes it, for it did not go; why.
+    NotSent(String),
 }
 
-fn bug_report(window: HWND) {
-    {
-        let mut last = BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner());
-        let now = std::time::Instant::now();
-        if !bug_report_due(*last, now) {
-            // The one made already is the report (R5-1.7, 2026-12-07).
-            ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
-            return;
+/// "Report a problem": what the player may say about it, and what goes with
+/// it. `sends`: it goes by itself.
+fn problem_box(sends: bool) -> ask::Popup {
+    ask::Popup::info(t("launcher.problem.title"))
+        .icon(kit::Icon::Chat)
+        .text(t("launcher.problem.text"))
+        .story(t("launcher.problem.hint"))
+        .note(t(if sends { "launcher.problem.note_send" } else { "launcher.problem.note" }))
+        .ok(t(if sends { "launcher.problem.send" } else { "launcher.problem.go" }))
+        .cancel(t("launcher.pop.cancel"))
+}
+
+/// The report is made: `path` is the file, `copied` whether it is on the
+/// clipboard, `way` what became of it.
+fn problem_ready_box(path: &str, copied: bool, way: &Way) -> ask::Popup {
+    let how = t(if copied { "launcher.problem.paste" } else { "launcher.problem.drop" });
+    let popup = match way {
+        Way::Sent => return ask::Popup::info(t("launcher.problem.sent")).icon(kit::Icon::Check).text(t("launcher.problem.sent_text")).ok(t("launcher.pop.close")),
+        Way::NotSent(why) => ask::Popup::warning(t("launcher.problem.not_sent")).text(how).details(why.as_str()),
+        Way::Paste | Way::Limit => {
+            let title = t(if copied { "launcher.problem.ready" } else { "launcher.problem.made" });
+            let popup = ask::Popup::info(title).icon(kit::Icon::Check).text(how);
+            if *way == Way::Limit { popup.note(t("launcher.problem.limit")) } else { popup }
         }
-        *last = Some(now);
+    };
+    popup.place(path).discord().cancel(t("launcher.pop.close"))
+}
+
+/// The report's file that is made and what became of it, until the window's
+/// thread has taken it.
+static PROBLEM: Mutex<Option<(std::path::PathBuf, Way)>> = Mutex::new(None);
+
+/// "Report a problem" (2026-12-26, the user: (words left out)
+/// 
+///; the "SEND A BUG
+/// REPORT" of 2026-12-06 before): one box to write in, or not; then the logs,
+/// what `mudskipper doctor` prints (from this program run again without a
+/// window), the diagnostics and the player's words in one zip on the Desktop
+/// (`crate::ziplogs::bug_report`), and that file on the clipboard, so that
+/// Ctrl+V in Discord sends it. Off the window's thread: the card's memory
+/// counters can take a moment. Where this launcher has an address for it, the
+/// player's Send sends it (`super::reportsend`, 2026-12-26).
+fn bug_report(window: HWND) {
+    let due = || bug_report_due(*BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now());
+    if !due() {
+        // The one made already is the report (R5-1.7, 2026-12-07).
+        ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
+        return;
     }
+    let has_address = super::reportsend::available();
+    let sends = has_address && super::reportsend::may_send();
+    let wrong = |words: &str| {
+        if !sends {
+            None
+        } else if super::reportsend::rude(words) {
+            Some(t("launcher.problem.words").to_owned())
+        } else {
+            super::reportsend::again(words).then(|| t("launcher.problem.same").to_owned())
+        }
+    };
+    let Some(story) = ask::ask_text(window, problem_box(sends), "", &wrong) else { return };
+    let story = super::reportsend::clean(&story);
+    *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // (Toasts since 2026-12-22: the status line had a path of 100 letters in
     // it, cut off, and nothing at all while a job's bar stood there.)
     ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report"));
-    let target = window as usize;
+    let (target, c) = (window as usize, chosen(window));
     std::thread::spawn(move || {
         let window = target as HWND;
         let doctor = std::env::current_exe()
@@ -3572,28 +3696,44 @@ fn bug_report(window: HWND) {
             .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap_or_default();
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
-        match crate::ziplogs::bug_report(&card, &doctor) {
+        let diagnostics = super::diagnostics::report(&c);
+        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &story), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
             Result::Ok(zip) => {
-                let path = zip.to_string_lossy().replace('/', "\\");
-                let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| "C:\\Windows".into());
-                // `/select,"<zip>"` as one argument, quoted as Explorer reads it.
-                let shown = {
-                    use std::os::windows::process::CommandExt;
-                    std::process::Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn().is_ok()
-                };
-                if shown {
-                    ask::toast_about(window, "report", Tone::Good, t("launcher.pop.toast.report_ready"));
+                let way = if sends {
+                    ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report_send"));
+                    super::reportsend::send(&zip, &story, &super::reportsend::Origin::this_pc()).map_or_else(|e| Way::NotSent(format!("{e:#}")), |()| Way::Sent)
+                } else if has_address {
+                    Way::Limit
                 } else {
-                    ask::toast_gone(window, "report");
-                    ask::tell(window, report_box(&path));
-                }
+                    Way::Paste
+                };
+                *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some((zip, way));
+                // SAFETY: a message to our window (gone: not delivered).
+                unsafe { PostMessageW(window, PROBLEM_READY, 0, 0) };
             }
             Err(e) => {
+                // (Nothing was made: the next click may try again at once.)
+                *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 ask::toast_gone(window, "report");
                 ask::tell(window, ask::failed(t("launcher.pop.failed.report"), &e));
             }
         }
     });
+}
+
+/// [`PROBLEM_READY`]: the file goes on the clipboard, and a box says what to
+/// do with it.
+fn problem_ready(window: HWND) {
+    let Some((zip, way)) = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    // (What went by itself needs no clipboard. A few tries, as [`report_ready`]'s.)
+    let copied = way != Way::Sent && (0..5).any(|n| {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        kit::copy_file(window, &zip)
+    });
+    ask::toast_gone(window, "report");
+    ask::tell(window, problem_ready_box(&zip.to_string_lossy().replace('/', "\\"), copied, &way));
 }
 
 /// "Copy diagnostics" (2026-12-22, from vodka v0.9.0's; `super::diagnostics`):
@@ -3948,6 +4088,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         // 2026-12-17. Keyboard and controller input operate the same hit regions as the mouse.
+        // The opening film (2026-12-26): any click, key or controller button
+        // ends it and does nothing else, not even where it is held down.
+        film::OVER => { film_over(window, w == 1); 0 }
+        WM_KEYDOWN if film::on() => { film::skip(true); 0 }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN if film::on() => { film::skip(false); 0 }
+        WM_CHAR | WM_LBUTTONUP | WM_MOUSEWHEEL if film::on() => 0,
+        WM_KEYDOWN if film::held(l & (1 << 30) != 0) => 0,
         ask::NOTICE => { ask::notice(window); 0 }
         ask::WAKE => { ask::wake(window, w == 1); 0 }
         WM_TIMER if w == ask::TOAST_TICK => { ask::tick(window); 0 }
@@ -4362,6 +4509,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             report_ready(window);
             0
         }
+        PROBLEM_READY => {
+            problem_ready(window);
+            0
+        }
         // A page's own module has something new to show (2026-12-10, the
         // launcher rework).
         REFRESH => {
@@ -4370,6 +4521,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // (The earlier versions the player asked for, 2026-12-22.)
             earlier_listed(window);
             again(window);
+            // (A preset whose own settings changed, 2026-12-26: asked once.)
+            profiles::renew(window);
             0
         }
         // (Not closed while the executables are being renamed, 2026-12-10.)
@@ -4442,6 +4595,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_DESTROY => {
+            film::stop();
             settings::window_place::keep(window);
             // 2026-12-17. Never orphan a speculative preparation job.
             super::cmac::stop_preparing();
@@ -4542,6 +4696,9 @@ pub(super) fn run() -> Result<()> {
     // (`kept` may write them; 2026-12-22, `setup`).
     setup::begin();
     let mut first = kept();
+    if first.opening_film {
+        film::prepare();
+    }
     // A new player starts in a preset, Medium (2026-12-24: the Series X, the
     // launcher's console before the presets), not in Custom; the first setup's
     // own choice still comes after.
@@ -4655,19 +4812,32 @@ pub(super) fn run() -> Result<()> {
         // content eases in from black: the side bar's items one after the
         // other, the page sliding up a little ([`open_step`]).
         OPENING.store(OPEN_DARK, Ordering::Relaxed);
-        if first.theme_tune {
-            super::music::theme();
-        }
         hub::init(window, &first);
         session::look(window);
         achievements::look(window);
         setup::opened(window);
         settings::window_place::restore(window);
+        // The opening film in the black's place (2026-12-26, the owner:
+        // (words left out), (words left out)
+        //; [`film`]): the window
+        // opens with its first picture. Not with Windows' animations off.
+        let film = first.opening_film && !kit_tables().instant && !PLAYING.load(Ordering::Relaxed) && film::begin(window);
+        if film {
+            OPENING.store(OPEN_FILM, Ordering::Relaxed);
+            film::first_picture(std::time::Duration::from_millis(400));
+        } else {
+            film::never_mind();
+        }
+        // (The first opening ever has its tune, the later ones where it is
+        // asked for; the owner, 2026-12-26.)
+        if first.theme_tune || setup::new_pc() {
+            super::music::theme();
+        }
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
         UpdateWindow(window);
-        SetTimer(window, OPEN_TICK, OPEN_DARK_MS, None);
+        SetTimer(window, OPEN_TICK, if film { film::PATIENCE_MS } else { OPEN_DARK_MS }, None);
         super::update::check_soon(window, test_builds, false);
         before_the_workers();
         let mut message = MSG::default();
@@ -5568,7 +5738,7 @@ mod tests {
                 }
                 // (The GitHub link too since 2026-12-12 late evening, the
                 // repository public: "update launcher so it shows github link too".)
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Problem, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // Nothing clickable lies outside the window.
@@ -5828,7 +5998,7 @@ mod tests {
                         kit::scroll_to(settings::ROWS, 0);
                     }
                 }
-                // The Quick setup: every preset, and what matters most.
+                // The Quick setup: every preset, and nothing else to set (2026-12-26).
                 for panel in [false, true] {
                     settings::look_as("", false, None);
                     let name = format!("{prefix}-settings-start-{n}{}", if panel { "-narrow" } else { "" });
@@ -5841,8 +6011,8 @@ mod tests {
                     kit::scroll_to(settings::ROWS, 100_000);
                     picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                     controls_lie_clear(&tables, &name);
-                    for there in [What::Fsr, What::FramegenLevel, What::RayTracing] {
-                        assert!(row_of(&tables, there), "{name}: {there:?}");
+                    for gone in [What::Output, What::Fsr, What::FramegenLevel, What::RayTracing] {
+                        assert!(!row_of(&tables, gone), "{name}: {gone:?}");
                     }
                     kit::scroll_to(settings::ROWS, 0);
                 }
@@ -5880,6 +6050,12 @@ mod tests {
             settings::look_as("", false, Some(Id::Row(What::Output)));
             let name = format!("{prefix}-settings-sizes");
             controls_lie_clear(&shot(&name, &State { tab: Tab::Display, panel: false, ..state_of(c, Page::Settings) }), &name);
+            // The other engine chosen: the top bar and Home name it, where a card has it.
+            let other = Choices { native_engine: true, ..c.clone() };
+            assert_eq!(engine_tag(&other) == crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::offered(&other), "{prefix}");
+            for (page, name) in [(Page::Settings, "settings"), (Page::Home, "home")] {
+                shot(&format!("{prefix}-engine-{name}"), &State { tab: Tab::Game, panel: false, ..state_of(&other, page) });
+            }
             // The keys on a setting: it is the one explained.
             settings::look_as("", false, None);
             controls::focus(Hit::Own(Own::Step(What::Cap, false)));
@@ -5981,8 +6157,8 @@ mod tests {
                 controls_lie_clear(&tables, &name);
                 let on = more_better::beer_on(&c);
                 assert_eq!(has(&tables, Choose(once, u16::from(!on))), there, "{name}: the one click");
-                // (On by default: Off is what is left to choose.)
-                assert_eq!(has(&tables, Choose(row, 1)), on, "{name}: its own row");
+                // (On by default: Off, on the left, is what is left to choose.)
+                assert_eq!(has(&tables, Choose(row, 0)), on, "{name}: its own row");
             }
             more_better::beer(&mut c, false);
             for preset in ["ps5_pro", "low_spec_8gb"] {

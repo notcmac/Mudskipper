@@ -1118,6 +1118,11 @@ impl Shader {
             {
                 self.m.guard_material_work();
             }
+            // cmac-key:sibling-begin
+            // (2026-12-26, `CMAC_MESH_LANES`: a listed mesh program on an NVIDIA card, rewritten for
+            // fewer threads of several lanes each and cleaned up again, `bitcode::mesh_lanes`.)
+            self.weave_mesh(passes);
+            // cmac-key:sibling-end
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),

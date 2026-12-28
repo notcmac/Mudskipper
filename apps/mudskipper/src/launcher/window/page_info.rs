@@ -40,7 +40,7 @@ const GITHUB: u32 = 2;
 /// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
 /// Mudskipper's own hotkeys, and VISE's README (Insert). Every key works on
 /// both engines.
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("F1 / F10", "launcher.info.key.menu"),
     ("F2", "launcher.info.key.record"),
     ("F3 / F9", "launcher.info.key.perf"),
@@ -50,6 +50,7 @@ const KEYS: [(&str, &str); 10] = [
     ("F7", "launcher.info.key.first_person"),
     ("View + R3", "launcher.info.key.first_person_pad"),
     ("F8", "launcher.info.key.car_camera"),
+    ("F11", "launcher.info.key.full_screen"),
     ("Insert", "launcher.info.key.vise"),
 ];
 
@@ -742,8 +743,8 @@ mod tests {
     fn keys_split_into_caps_and_the_thanks_are_kept() {
         assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
         // The built-in F11 mod menu is gone; the VISE menu is listed with its
-        // key (2026-12-18).
-        assert!(!KEYS.iter().any(|(names, _)| names.contains("F11")));
+        // key (2026-12-18), and F11 is the full screen's (2026-12-27).
+        assert!(KEYS.contains(&("F11", "launcher.info.key.full_screen")));
         assert!(KEYS.iter().any(|(names, what)| *names == "Insert" && *what == "launcher.info.key.vise"));
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");

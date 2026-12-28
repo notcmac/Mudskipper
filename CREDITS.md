@@ -451,6 +451,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 ## The graphics heap in card memory · 2026-12-22
 
 - LARP More Better v0.8.1, `82a3657`, `crates/larp-gpu/src/heapfeed.rs`: the title's graphics heap written straight into card memory, small writes gathered, writers counted apart, one store fence less (`CMAC_REBAR_FED_HEAP`, `CMAC_HEAPFEED_COALESCE`, `CMAC_HEAPFEED_SHARD_INFLIGHT`, `CMAC_HEAPFEED_FAST`; CMAC's `cmac-gpu/src/heapfeed/direct/rebar.rs`, on vodka v0.9.0's writes in place; what lists on the card read is kept from being written over in `names.rs`, ours).
+- LARP More Better v0.8.1, `82a3657`, `crates/larp-gpu/src/poolheap.rs` (`is_rr_guide_target`, `exempt_from_pool`) and `cardmem.rs` (`shares_by_need`): that a 12 GB card shares the render-target pool's memory too, and that Ray Reconstruction's guides stay out of it. In CMAC: `nvidia/cmac/crates/cmac-gpu/src/poolheap/apart.rs`, with a rule of our own for the raw reflections' targets.
 
 ## Buffer objects written in place · 2026-12-22
 
@@ -471,6 +472,12 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: the soft light evened out over the whole of its rays' pattern, calmer reflections in glass, and the tiles of burning things and decals (its entries of `by_hash/code.rs`). In CMAC: `by_hash/code.rs` of `cmac-shader`, `larp-shader` and `lmb-shader`, `nvidia/cmac/shaders/replace/34fb51b8a0312e82.compute.hlsl` (and beside it in `promoted/`).
 - [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: "Tinted see-through shadows" wait for the next start, as turning them on in the game stopped it. In CMAC: `nvidia/cmac/crates/cmac-game/src/settings.rs`.
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.4 by yotikz_0 and its contributors (`1f1711e2c0675fa74bbbc7836882d9c07bf9f7e0`, GPL-3.0-or-later), `crates/yotikz-shader/src/emit/bitcode/weave.rs`, its hooks in `emit/shader.rs` and `emit/bitcode/opt.rs`, and the table `emit/by_hash/lanes.rs`: listed mesh programs rewritten on an NVIDIA card so that one thread makes the work of two or four lanes (`CMAC_MESH_LANES`). In CMAC: `nvidia/cmac/crates/larp-shader/src/emit/bitcode/mesh_lanes.rs` and, with the table unchanged, `emit/by_hash/mesh_lanes.rs`. And, written anew from its description and code: a submission that does not wait for the lock of the mip handles or of the table of waiting copies (`nvidia/cmac/crates/cmac-gpu/src/mips.rs`, `pieces.rs`).
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.4 as above: soft light on what moves forgets its past sooner, at most six frames of it, with the last words of the programs that even it out (its entries of `by_hash/code.rs`). In CMAC: `by_hash/code.rs` of `cmac-shader`, `larp-shader` and `lmb-shader`, `nvidia/cmac/shaders/replace/34fb51b8a0312e82.compute.hlsl` (and beside it in `promoted/`).
+- [Yotikz](https://github.com/Kosko4578/yotikz) by yotikz_0 and its contributors (`2759c07`, GPL-3.0-or-later), `crates/yotikz-gpu/src/driverthreads.rs`: the idea of keeping Windows' background compiler threads off the cores the title runs on. In CMAC: `nvidia/cmac/crates/cmac-gpu/src/aside.rs`, code of our own.
+- [Yotikz](https://github.com/Kosko4578/yotikz) as above (`2759c07`), `crates/yotikz-gpu/src/pipeline.rs`: the sun's shadows computed at every pixel by the title's own other program, in place of its checkerboard one (`HALF_SHADOWS`, `FULL_SHADOWS`). In CMAC: `nvidia/cmac/crates/cmac-gpu/src/pipeline.rs`, `full_sun`.
+- [Yotikz](https://github.com/Kosko4578/yotikz) as above (`2759c07`), `crates/yotikz-shader/src/emit/by_hash/code.rs`: twice the rays in the first pass over the opaque reflections, against small bright and dark squares on rough ground. In CMAC: `by_hash/code.rs` of `cmac-shader`, `larp-shader` and `lmb-shader`.
+- [Yotikz](https://github.com/Kosko4578/yotikz) as above (`2759c07`), `crates/yotikz-gpu/src/turns.rs` and `crates/yotikz-hle/src/settings.rs` `turn`: two ways of one thing compared by turns within one run. In CMAC: `nvidia/cmac/crates/cmac-gpu/src/turns.rs` and `lend` in `nvidia/cmac/crates/cmac-hle/src/settings.rs`.
 
 ## A freeze, the card behind menus, memory Windows keeps back · 2026-12-24
 
@@ -491,3 +498,9 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 - Darner as above (`5353ce58`), `crates/darner-gpu/src/mips.rs` and `shadow.rs`: cards of 6 and 8 GB keep fewer unused texture levels and fewer buffer copies. In `cmac-gpu/src/mips.rs` (`kept_limit`) and `shadow.rs` (`small_card_most`).
 - [VCRR](https://github.com/sh4rron/vcrr) by sh4rron: the idea of few choices filled in from the card, with a star at what suits it, on the Settings page (2026-12-25). No code was taken.
 - PengVIn: the idea of saying beside each setting what it costs, and plain preset names, on the Settings page (2026-12-25). No code was taken.
+
+## Textures at speed, the launcher's opening and the game's loading picture · 2026-12-26
+
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 by yotikz_0 and its contributors (`743854c`, GPL-3.0-or-later), `crates/yotikz-gpu/src/cardmem.rs`: textures keep the detail their distance asks for while the player drives fast. In `nvidia/cmac/crates/cmac-gpu/src/finer.rs`, `cmac-game/src/hooks.rs` and `apps/cmac/src/hooks.rs` (`CMAC_TEXTURES_AT_SPEED`). Ours: the title's own rule holds while its streaming pool refuses loads.
+- [Darner](https://github.com/tyr0nsur/Darner) by tyr0nsur and its contributors (`b71ed859`, GPL-3.0-or-later), `native/crates/darner-pc/src/engine/finer.rs`: texture levels loaded for the size the picture is shown at. In the same files (`CMAC_TEXTURES_FOR_SCREEN`, off unless asked for).
+- [Tequila](https://github.com/recompdev/tequila) v0.7.0 by recompdev and its contributors (GPL-3.0-or-later), `launcher/src/splash.ts` and `logo3d.ts`: the launcher's opening, a logo as a solid of enamel and chrome that lands on the page. Written anew in `apps/mudskipper/src/launcher/window/film.rs` and `film/` with Mudskipper's own logo, name, colours and course.

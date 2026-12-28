@@ -485,8 +485,8 @@ impl Card {
     }
 }
 
-/// The choices of option `o` the menu offers, as [`index`] counts and in
-/// that order (the default first): all but those [`hidden_choice`] leaves
+/// The choices of option `o` the menu offers, as [`index`] counts, in the
+/// order they are shown (the default first): all but those [`hidden_choice`] leaves
 /// out (vodka 5fc8088, 2026-12-10).
 pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
     let opt = &s.opts[o];
@@ -496,7 +496,10 @@ pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
 
 /// [`offered`] for a setting, the choice set and the run's console.
 fn offered_of(def: &cmac_game::settings::Setting, set: usize, series_s: bool, card: Card) -> Vec<usize> {
-    (0..=def.choices.len()).filter(|&i| !hidden_choice(def, i, set, series_s, card)).collect()
+    // (The default, then Off on the left and On on the right: 2026-12-26.)
+    let words: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+    let order = mudskipper_menu::order::off_first(&words, "off", "on", "auto");
+    std::iter::once(0).chain(order.into_iter().map(|n| n + 1)).filter(|&i| !hidden_choice(def, i, set, series_s, card)).collect()
 }
 
 /// The choice after `from` (`forward`) or before it among `offered`, going

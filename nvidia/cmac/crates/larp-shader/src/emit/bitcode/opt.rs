@@ -5453,6 +5453,13 @@ impl Module {
                 None
             }
             Op::Select(mut c, mut t, mut f) => {
+                // cmac-key:sibling-begin
+                // (2026-12-26, `CMAC_MESH_LANES`: a side nothing is known of is never looked at;
+                // nothing unless `bitcode::mesh_lanes` rewrote this module.)
+                if let Some(known) = self.known_side(t, f) {
+                    return Some(known);
+                }
+                // cmac-key:sibling-end
                 if let Some((_, c)) = self.int_k(c) {
                     return Some(if c != 0 { t } else { f });
                 }

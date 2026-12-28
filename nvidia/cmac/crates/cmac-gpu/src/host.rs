@@ -26,6 +26,7 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
+use crate::submitzones::parts;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -9916,7 +9917,7 @@ static FILL_LATE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic
 /// Since the last frame-rate line: tables' constant views in the fed
 /// graphics heap read where they are, in the heap view
 /// (`crate::draw`'s `table_constants`).
-pub(crate) static CONSTANTS_IN_PLACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static CONSTANTS_IN_PLACE: crate::lean::Tally = crate::lean::Tally::new();
 /// Constant views whose bytes are in a buffer on the card
 /// (`crate::draw` `table_constants`, `root_view`). Tables' views of what
 /// flights write: bound where they are, copied for not lying on 256 bytes,
@@ -11832,7 +11833,7 @@ fn late_line(frames: f64) {
         );
         tracing::debug!(
             "  tables' constant views in the fed graphics heap, read in the heap view with no copy: {:.1} a frame",
-            CONSTANTS_IN_PLACE.swap(0, Ordering::Relaxed) as f64 / frames,
+            CONSTANTS_IN_PLACE.take() as f64 / frames,
         );
         let c: Vec<f64> = CARD_CONSTANTS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         tracing::debug!(
@@ -12499,7 +12500,7 @@ impl Host {
         let _zone = cmac_tracy::zone!("small_and_heap_send");
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
-            crate::shadow::owned_sends(number)
+            parts::timed(parts::Part::Owned, || crate::shadow::owned_sends(number))
         } else {
             Vec::new()
         };
@@ -12566,8 +12567,8 @@ impl Host {
                 }
             }
             let copies = self.heap_scatter_ahead(number, copies);
-            let copies = self.uploads_ahead(number, copies);
-            self.copy_send_refs(number, &copies);
+            let copies = parts::timed(parts::Part::Copies, || self.uploads_ahead(number, copies));
+            parts::timed(parts::Part::Copies, || self.copy_send_refs(number, &copies));
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -13129,10 +13130,18 @@ impl Host {
         let _zone = cmac_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
-        self.mips_send(number);
-        if let Some(drained) = crate::texevents::take() {
-            self.texture_drain(number, drained);
-        }
+        parts::timed(parts::Part::Mips, || self.mips_send(number));
+        parts::timed(parts::Part::Events, || {
+            if let Some(drained) = crate::texevents::take() {
+                self.texture_drain(number, drained);
+            }
+        });
+        parts::timed(parts::Part::Slots, Self::texture_slots);
+    }
+
+    /// [`Host::texture_send`]'s slots whose texture is there by now, and those of textures
+    /// that no list reads any more.
+    fn texture_slots() {
         let due = crate::texevents::due();
         if !due.is_empty() {
             let began = std::time::Instant::now();
@@ -16703,7 +16712,7 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         // Reused copy slots' clears ahead of every upload of this submission.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         if !crate::perf_flags::opt_copy_batch() {
             timing16.enter(6);
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
@@ -16758,7 +16767,7 @@ impl Host {
         timing16.enter(8);
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         // A slot reused since the clears above: cleared ahead of its uploads.
-        self.slab_zeros_send(this_submission);
+        parts::timed(parts::Part::Clears, || self.slab_zeros_send(this_submission));
         // (`CMAC_REBAR_FED_HEAP`, `CMAC_HEAP_DIRECT`: ahead of the last take of
         // the fed heap's copies, so that what is announced from here on goes
         // with a take whichever way it goes, 2026-12-22.)
@@ -16781,14 +16790,16 @@ impl Host {
         // concurrently with sparse/card_before/Touch::of prep work.
         // (Both timed for the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace, 2026-12-18.)
         let signalling = timing16.on().then(std::time::Instant::now);
-        self.signal_copies();
+        parts::timed(parts::Part::Signal, || self.signal_copies());
         let mapping = timing16.on().then(std::time::Instant::now);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
-        crate::sparse::send(self);
-        // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
-        crate::poolheap::send(self);
+        parts::timed(parts::Part::Tiles, || {
+            crate::sparse::send(self);
+            // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
+            crate::poolheap::send(self);
+        });
         if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
             timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
             timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
@@ -21873,6 +21884,7 @@ impl Meter {
             interval = now - before;
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             crate::pipeline::frame_presented(now - before);
+            crate::turns::presented(now - before);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "cmac_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -25729,6 +25741,10 @@ impl Host {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
                 }
             }
+            // For the settings menu's own layer below (`crate::slfg::panel`, 2026-12-26): only
+            // where the two pictures are alike but for what is laid over them, so not with a
+            // warped one.
+            let bare = apart.clone().filter(|_| warped.is_none() && apart_from.is_none());
             if apart.is_some() {
                 copy.hold(Box::new((apart, apart_from)));
             }
@@ -25751,14 +25767,30 @@ impl Host {
                 crate::capture::read_back(&self.device, list, &back)
             });
             let overlay_shown = crate::overlay::shown();
-            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
+            // (Before the world a black screen gets a picture of ours, `crate::overlay::loading`,
+            // 2026-12-26. Once the world was seen this is one flag.)
+            let before_world = !crate::overlay::loading::over();
+            let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown || before_world);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);
                 list.ResourceBarrier(&[transition(&back, before, after)]);
             }
+            let under =
+                if before_world { crate::overlay::record_loading(self, list, &back, format, width, height) } else { None };
             // The layer's panel over the frame, if one shows.
             let overlay =
                 if overlay_shown { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            // (The back buffer is still a copy's destination where a panel was drawn.)
+            if let Some(bare) = bare.as_ref().filter(|_| overlay.is_some()) {
+                crate::slfg::panel::record(self, list, &back, bare, [width, height], format);
+            }
+            let overlay = match (under, overlay) {
+                (Some(mut under), Some(over)) => {
+                    under.extend(over);
+                    Some(under)
+                }
+                (under, over) => under.or(over),
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // The pop watch (`CMAC_POP_WATCH`, the master plan's S4.1,
@@ -27769,7 +27801,7 @@ extern "system" fn window_proc(
 }
 
 /// For the procedure of a window (the title's, through `cmac-hle`, or
-/// ours), before anything else sees `message`: true if it is Alt+Enter in
+/// ours), before anything else sees `message`: true if it is F11 or Alt+Enter in
 /// the window the picture is shown in, which then goes no further. The key
 /// switches that window between how it was and a borderless window over
 /// its monitor ([`switch_borderless`]). The swap chain is not touched: its
@@ -27878,22 +27910,10 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         }
         return false;
     }
-    // Alt held: bit 29 of the key's flags.
-    const ALT: isize = 1 << 29;
-    // The key was already down: a repeat.
-    const REPEAT: isize = 1 << 30;
-    const VK_RETURN: usize = 0x0D;
-    let enter = match message {
-        WM_SYSKEYDOWN => wparam == VK_RETURN,
-        // The character the key makes, which the default procedure would
-        // turn into the window menu's key.
-        WM_SYSCHAR => wparam == usize::from(b'\r'),
-        _ => false,
-    };
-    if !enter || lparam & ALT == 0 || hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
+    let Some(switches) = full_screen_key(message, wparam, lparam).filter(|_| hwnd as usize == SHOWN_IN.load(Ordering::Acquire)) else {
         return false;
-    }
-    if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
+    };
+    if switches {
         // On the window's own thread and synchronous: the style and place
         // are changed and `WINDOWED` updated before it returns (only the
         // menu's and the start's switches are posted, as `WM_APP_*`).
@@ -27901,6 +27921,28 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         report_key_switch(ON_ALT_ENTER.get());
     }
     true
+}
+
+/// Whether a message is one of the keys for the full screen, F11 or Alt+Enter (F11 since
+/// 2026-12-27, as in the launcher's window): `Some(true)` switches the window, `Some(false)` is
+/// what else comes of such a key while it is down, which goes no further.
+fn full_screen_key(message: u32, wparam: usize, lparam: isize) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    // Alt held: bit 29 of the key's flags.
+    const ALT: isize = 1 << 29;
+    // The key was already down: a repeat.
+    const REPEAT: isize = 1 << 30;
+    const VK_RETURN: usize = 0x0D;
+    const VK_F11: usize = 0x7A;
+    let first = lparam & REPEAT == 0;
+    match message {
+        WM_KEYDOWN if wparam == VK_F11 => Some(first),
+        WM_SYSKEYDOWN if wparam == VK_RETURN && lparam & ALT != 0 => Some(first),
+        // The character the key makes, which the default procedure would
+        // turn into the window menu's key.
+        WM_SYSCHAR if wparam == usize::from(b'\r') && lparam & ALT != 0 => Some(false),
+        _ => None,
+    }
 }
 
 /// Gives `switched` what the window is after the key's switch: borderless
@@ -28552,7 +28594,24 @@ pub(crate) fn is_nvidia_blackwell_description(description: &str) -> bool {
 
 #[cfg(test)]
 mod borderless_tests {
-    use super::Borderless;
+    use super::{Borderless, full_screen_key};
+
+    #[test]
+    fn f11_and_alt_enter_switch_once_for_each_press() {
+        const ALT: isize = 1 << 29;
+        const REPEAT: isize = 1 << 30;
+        let (down, up, sys_down, sys_char) = (0x0100, 0x0101, 0x0104, 0x0106);
+        assert_eq!(full_screen_key(down, 0x7A, 1), Some(true));
+        assert_eq!(full_screen_key(down, 0x7A, 1 | REPEAT), Some(false));
+        assert_eq!(full_screen_key(up, 0x7A, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT), Some(true));
+        assert_eq!(full_screen_key(sys_down, 0x0D, ALT | REPEAT), Some(false));
+        assert_eq!(full_screen_key(sys_char, 0x0D, ALT), Some(false));
+        // Enter alone, and the keys beside F11, are the title's.
+        assert_eq!(full_screen_key(down, 0x0D, 1), None);
+        assert_eq!(full_screen_key(down, 0x79, 1), None);
+        assert_eq!(full_screen_key(sys_down, 0x0D, 0), None);
+    }
 
     fn short(exact: bool, composed: bool, wine: bool) -> bool {
         Borderless {

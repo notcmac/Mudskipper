@@ -2,6 +2,9 @@
 //! `src/texheap.rs`. Only a Windows target has D3D12.
 
 fn main() {
+    // (`cmac_counting`: the build that counts which code runs hot, `cmac-gpu`'s `counting.rs`,
+    // 2026-12-26. Said here: the workspace's own file is part of every kept translation's key.)
+    println!("cargo:rustc-check-cfg=cfg(cmac_counting)");
     println!("cargo:rerun-if-changed=d3d12ma");
     // The directory line covers files added or removed; these name the files
     // compiled below and the header both of them include, so an edit of one

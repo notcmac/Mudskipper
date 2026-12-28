@@ -2261,7 +2261,10 @@ impl Store {
         // Not less frame generation's burst room: charged here too it drains textures that can be used
         // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
         let target = if follow { f.base_target() } else { f.target() };
-        self.limit = kept_limit(target, kept_cap(), ceiling_asked());
+        self.limit = kept_limit_near(
+            kept_limit(target, kept_cap(), ceiling_asked()),
+            f.used > crate::pager::hold::line(f.budget),
+        );
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
@@ -2358,6 +2361,33 @@ fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
             t => (t / 24).clamp(128 << 20, 512 << 20),
         })
     })
+}
+
+/// The most kept while the card is about to go over its budget.
+const KEPT_NEAR: u64 = 128 << 20;
+
+/// [`kept_limit`] with the card about to go over what Windows allows it (`near`, `crate::pager::hold::line`):
+/// from there on the title's own pool gives way, and levels nobody shows go before levels it shows. Not all
+/// of them: with the store drained an 8 GB card had three times the hitches ([`credits_holes`]). 2026-12-26.
+fn kept_limit_near(limit: Option<u64>, near: bool) -> Option<u64> {
+    if near { Some(limit.map_or(KEPT_NEAR, |l| l.min(KEPT_NEAR))) } else { limit }
+}
+
+#[cfg(test)]
+mod kept_near_tests {
+    use super::{KEPT_NEAR, kept_limit, kept_limit_near};
+
+    #[test]
+    fn levels_nobody_shows_go_before_the_pool_does() {
+        let own = kept_limit(10_700 << 20, None, true);
+        assert_eq!(own, Some((10_700 << 20) / 24));
+        assert_eq!(kept_limit_near(own, false), own);
+        assert_eq!(kept_limit_near(own, true), Some(KEPT_NEAR));
+        // A lower limit stays, and a store with none gets one only there.
+        assert_eq!(kept_limit_near(Some(64 << 20), true), Some(64 << 20));
+        assert_eq!(kept_limit_near(None, false), None);
+        assert_eq!(kept_limit_near(None, true), Some(KEPT_NEAR));
+    }
 }
 
 /// `CMAC_MIPS_PRECREATE` (on unless `0`, `off`, `false` or `no`): the host texture of a mip handle or a
@@ -2536,13 +2566,43 @@ fn trim_store_for_submission(
     frame: impl FnOnce() -> u64,
     trim: impl FnOnce(&mut Store),
 ) {
-    let mut mips = mips.lock().unwrap_or_else(|e| e.into_inner());
+    // A thread that reads levels in has the handles, for milliseconds at a time while driving
+    // (Yotikz 4.4, 1f1711e, GPL-3.0-or-later, measured up to 23.6 ms of waiting here): the look is
+    // then made at one of the next submissions, of which a frame has about ten, and waited for
+    // only once TRIM_MISSES were missed in a row (2026-12-26).
+    static MISSED: AtomicU64 = AtomicU64::new(0);
+    let mut mips = match mips.try_lock() {
+        Ok(mips) => mips,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) if MISSED.fetch_add(1, Relaxed) < TRIM_MISSES => return,
+        Err(std::sync::TryLockError::WouldBlock) => mips.lock().unwrap_or_else(|e| e.into_inner()),
+    };
+    MISSED.store(0, Relaxed);
     // The frame may have advanced while we waited for the store.
     let checked = frame() + 1;
     if trimmed.load(Relaxed) < checked {
         trim(&mut mips.get_or_insert_with(Mips::default).store);
         trimmed.store(checked, Relaxed);
     }
+}
+
+/// How many submissions in a row may find the handles taken before one waits for them
+/// ([`trim_store_for_submission`]): about three frames' worth.
+const TRIM_MISSES: u64 = 32;
+
+#[test]
+fn a_submission_does_not_wait_for_the_mip_handles_until_it_missed_them_often() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let held = mips.lock().unwrap();
+    let mut looks = 0;
+    for _ in 0..TRIM_MISSES / 2 {
+        trim_store_for_submission(&mips, &trimmed, || 1, |_| looks += 1);
+    }
+    assert_eq!((looks, trimmed.load(Relaxed)), (0, 0));
+    drop(held);
+    trim_store_for_submission(&mips, &trimmed, || 1, |_| looks += 1);
+    assert_eq!((looks, trimmed.load(Relaxed)), (1, 2));
 }
 
 #[test]

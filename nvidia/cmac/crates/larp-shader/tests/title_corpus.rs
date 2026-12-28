@@ -69,6 +69,8 @@ const BY_PROGRAM: [u64; 37] = [
     0x1250_dc06_56b3_c091,
     0xffd9_788b_a9fe_c033,
 ];
+/// The mesh programs `CMAC_MESH_LANES` rewrites (`emit/bitcode/mesh_lanes.rs`).
+const MESH_LANES: &[(u64, u8)] = include!("../src/emit/by_hash/mesh_lanes.rs");
 const MARKER: [u8; 4] = 0x000D_DCE7_u32.to_le_bytes();
 const WINDOW: usize = 32 << 20;
 const MOST: usize = 64 << 20;
@@ -99,7 +101,8 @@ fn take_the_corpus_from_the_games_shader_file() {
         bytes
     };
     let by_program = BY_PROGRAM.map(|hash| (hash, "changed by a switch of its own"));
-    let wanted: Vec<(u64, &str)> = WANTED.into_iter().chain(by_program).collect();
+    let mesh = MESH_LANES.iter().map(|&(hash, _)| (hash, "a mesh program of several lanes in a thread"));
+    let wanted: Vec<(u64, &str)> = WANTED.into_iter().chain(by_program).chain(mesh).collect();
     let mut found = vec![false; wanted.len()];
     let mut records = 0;
     let mut start = 0;

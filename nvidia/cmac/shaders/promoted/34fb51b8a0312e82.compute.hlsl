@@ -427,7 +427,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
             // 2026-12-25: a longer past, as beside this folder (from Yotikz v4.3).
             clampedHist = max(clampedHist, (clampedHist - 7) << 3);
-            blendFactor = 1.0f - (1.0f / (float)clampedHist);
+            // 2026-12-26, from Yotikz v4.4 (1f1711e2): what moves on the screen by itself forgets sooner, or a person
+            // who walks out from under a street lamp keeps its glow, or a shadow, for seconds: a past of 6 frames at
+            // most for a thousandth of the screen a frame and more, as long as before for what stands still.
+            blendFactor = 1.0f - max(1.0f / (float)clampedHist, motionFactor * 0.159154937f);
 
             // Perceptually compressed HDR temporal blend for diffuse GI.
             float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);

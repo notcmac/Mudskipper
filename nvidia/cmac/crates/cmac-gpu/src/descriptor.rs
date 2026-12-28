@@ -2332,6 +2332,35 @@ pub(crate) fn staged_record_in(record: &[u64; 4]) -> Option<Record> {
     (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [w(3), w(4), w(5), w(6), w(7)] })
 }
 
+/// 2026-12-26 (`crate::tabletold`). Whether a record's 32 bytes are a record of the layer's.
+pub(crate) fn is_record(record: &[u64; 4]) -> bool {
+    record[0] as u32 == VIEW_TAG
+}
+
+/// 2026-12-26 (`crate::tabletold`). Whether a record of this generation is said whole by its two
+/// words: an entry of the views' table or a constant view, whose records carry nothing more.
+pub(crate) fn words_alone(generation: u32) -> bool {
+    matches!(generation >> KIND_SHIFT, 0 | CONSTANT)
+}
+
+/// 2026-12-28 (`crate::nativefill`). The address and size of the constant view these two words
+/// name whole, if they name one.
+pub(crate) fn constants_in(i: u32, generation: u32) -> Option<(u64, u32)> {
+    if generation >> KIND_SHIFT != CONSTANT {
+        return None;
+    }
+    match constant_of(i, generation) {
+        View::Constant(address, size) => Some((address, size)),
+        _ => None,
+    }
+}
+
+/// 2026-12-26 (`crate::tabletold`). The 32 bytes of the record of these two words, where they say
+/// it whole ([`words_alone`]).
+pub(crate) fn record_of(i: u32, generation: u32) -> [u64; 4] {
+    [u64::from(VIEW_TAG) | u64::from(i) << 32, u64::from(generation), 0, 0]
+}
+
 /// 2026-12-18. [`view`] of a record's 32 bytes read before (as [`staged_record_in`]): the
 /// view they name, if one is (and its resource is alive now).
 pub(crate) fn view_in(record: &[u64; 4]) -> Option<View> {

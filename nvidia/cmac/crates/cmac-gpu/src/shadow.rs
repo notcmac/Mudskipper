@@ -5009,6 +5009,8 @@ struct Kept {
 #[allow(clippy::redundant_allocation)]
 pub(crate) enum Found {
     Kept(std::rc::Rc<Arc<Shadow>>),
+    /// One that is never let go (`crate::pieces::lent`): no count at all.
+    Lent(&'static Arc<Shadow>),
     Shared(Arc<Shadow>),
 }
 
@@ -5018,6 +5020,7 @@ impl std::ops::Deref for Found {
     fn deref(&self) -> &Arc<Shadow> {
         match self {
             Found::Kept(copy) => copy,
+            Found::Lent(copy) => copy,
             Found::Shared(copy) => copy,
         }
     }
@@ -5028,6 +5031,7 @@ impl Found {
     pub(crate) fn shared(self) -> Arc<Shadow> {
         match self {
             Found::Kept(copy) => Arc::clone(&copy),
+            Found::Lent(copy) => Arc::clone(copy),
             Found::Shared(copy) => copy,
         }
     }
@@ -6459,6 +6463,9 @@ fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // A piece's address (`crate::pieces`): its buffer's host copy object.
     if crate::pieces::holds(address, len) {
+        if let Some(copy) = crate::pieces::lent(address, len) {
+            return Some(Found::Lent(copy));
+        }
         return crate::pieces::answer(address).map(Found::Shared);
     }
     // An address of the streaming allocator's arena reaching the card with
@@ -6466,6 +6473,19 @@ fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     #[cfg(feature = "diagnostics")]
     if crate::pager::in_arena(address as usize, 1) {
         crate::pieces::arena_asked(address, std::panic::Location::caller());
+    }
+    // A registered buffer this thread asked about before, with no change told there since
+    // (`CMAC_NATIVE_FINDS`, 2026-12-28): the same copy, with no lock taken.
+    if let Some(near) = crate::nativefind::find(address, end) {
+        if crate::nativefind::checking() {
+            let fresh = lookup(address, len, end, loose_ask);
+            crate::nativefind::compared(address, end, &near, fresh.as_ref());
+            return fresh.map(Found::Shared);
+        }
+        if near.noted {
+            note_small(&near.copy);
+        }
+        return Some(Found::Shared(near.copy));
     }
     // The fed heap, asked about by the thread before, the table as it was
     // then: the same copy, with no lock taken.
@@ -6935,7 +6955,11 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
                 return missed(map, address, end, len, loose_ask);
             };
             let entry = &map[&key];
+            // (2026-12-28, `crate::nativefind`: read before the entry is, whose class changes
+            // without the table's lock and is told after.)
+            let stamp = crate::nativefind::stamp(address);
             if let Some(shadow) = &entry.shadow {
+                let span = (from, until, entry.end);
                 // The fed heap, which is no buffer object's: its copy stands
                 // until the table is opened, and the thread keeps the answer
                 // (under the read lock: the count is the table's as read).
@@ -6952,11 +6976,18 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
                 }
                 match &entry.object {
                     // A buffer object in its class: its copy as made.
-                    Some(object) if object.in_class() => return Some(shadow.clone()),
+                    Some(object) if object.in_class() => {
+                        crate::nativefind::keep(address, span, stamp, shadow, false);
+                        return Some(shadow.clone());
+                    }
                     // One that left its class: once its uploaded copy is
                     // replaced (below), the mirrored copy.
                     Some(_) if shadow.uploaded.is_some() => {}
                     _ => {
+                        // (The fed heap's answer is kept above.)
+                        if !shadow.fed {
+                            crate::nativefind::keep(address, span, stamp, shadow, true);
+                        }
                         note_small(shadow);
                         return Some(shadow.clone());
                     }

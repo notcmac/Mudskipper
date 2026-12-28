@@ -71,6 +71,8 @@ pub fn run(
         // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
         // `CMAC_PLACE_MOVE` among them), for a lost card's report.
         cmac_gpu::blackbox::note_memory_path("speed_pack", &crate::speed_pack::summary());
+        #[cfg(cmac_counting)]
+        cmac_gpu::counting::start();
     }
 
     let title_dir = title_dir(exe);
@@ -431,6 +433,8 @@ pub fn run(
     }
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
+    crate::hooks::textures_at_speed(&hash, image.base());
+    crate::hooks::textures_for_screen(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
@@ -559,8 +563,8 @@ pub fn run(
             cmac_loader::title_patches::stream_limits::apply_asked(image.base(), size);
         }
     }
-    // The guards a player turns on for one fault, each off unless asked (`title_guards`; from
-    // vodka v0.9.0, GPL-3.0-or-later; 2026-12-22), after every other hook of ours.
+    // The guards of the title's own code, each for one fault and with a switch (`title_guards`;
+    // the first of them from vodka v0.9.0, GPL-3.0-or-later, 2026-12-22), after every other hook of ours.
     crate::title_guards::install(&hash, image.base(), image.info().size_of_image as usize);
     // VI-Ultrawide's edits (`CMAC_ULTRAWIDE=1`; from vodka 0e0b3ca and e414efc,
     // 2026-12-10), last: they compare every byte they change, so code a hook

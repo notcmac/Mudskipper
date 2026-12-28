@@ -112,6 +112,9 @@ pub use by_hash::{classifier_uint, code_key, rules_for};
 pub use by_hash::{RR_RAW, RrRaw, rr_raw, rr_raw as rr_raw_for};
 pub use by_hash::{local_wave_body, set_local_wave_body, with_local_wave_body};
 pub use by_hash::{set_wide_tiles, wide_tiles, with_wide_tiles};
+// (2026-12-26, `CMAC_MESH_LANES`, from Yotikz: several lanes in one thread of the listed mesh
+// programs, on an NVIDIA card, `emit/bitcode/mesh_lanes.rs`.)
+pub use bitcode::mesh_lanes::{SWITCH as MESH_LANES_SWITCH, so_far as mesh_lanes_so_far};
 // cmac-key:sibling-end
 pub mod sites;
 mod container;

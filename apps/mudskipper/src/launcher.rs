@@ -49,6 +49,9 @@ mod profile_check;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
+/// Sending a problem report by itself, and what may not be in one
+/// (2026-12-26).
+mod reportsend;
 /// Names, folders, mail and network addresses taken out of what is copied
 /// (2026-12-22, from vodka v0.9.0).
 mod redact;
@@ -1308,9 +1311,18 @@ pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
 
 /// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
 /// the choices as they are, from the command line; its figures printed.
-pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str) -> Result<()> {
+pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str, engine: Option<&str>) -> Result<()> {
     use benchmark::{How, Plan, tool};
     let (at, mut c) = flown_here(track)?;
+    match engine {
+        None => {}
+        Some("cmac") => c.native_engine = false,
+        Some("native") => {
+            c.native_engine = true;
+            anyhow::ensure!(cmac::native::chosen(&c), "{} cannot play here: it needs an NVIDIA RTX card", cmac::native::NAME);
+        }
+        Some(other) => anyhow::bail!("no such engine: {other} (there are cmac and native)"),
+    }
     c.extra = benchmark::with_switches(&c.extra, extra);
     let plan = Plan { how: How::Track(at), repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new() };
     println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at));

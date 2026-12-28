@@ -80,13 +80,34 @@ impl ListNames {
 
     /// The list reads heap offsets `[from, to)` of a heap of `heap` blocks;
     /// `whole`: some of them, nobody knows which.
-    pub(super) fn note(&self, heap: usize, (from, to): (usize, usize), whole: bool) {
+    pub(super) fn note(&self, heap: usize, range: (usize, usize), whole: bool) {
+        self.names().add(heap, range, whole);
+    }
+
+    /// [`ListNames::note`] of each of `ranges`, under one hold.
+    pub(super) fn note_all(&self, heap: usize, ranges: impl Iterator<Item = (usize, usize)>) {
+        let mut names = self.names();
+        ranges.for_each(|range| names.add(heap, range, false));
+    }
+
+    /// The list is reset: nothing it named is read by it any more.
+    pub(crate) fn clear(&self) {
+        let mut names = self.names();
+        let Names { places, named, wide, last } = &mut *names;
+        for (block, _) in named.drain(..) {
+            places[block as usize] = 0;
+        }
+        (*wide, *last) = (None, (0, 0));
+    }
+}
+
+impl Names {
+    fn add(&mut self, heap: usize, (from, to): (usize, usize), whole: bool) {
         let to = to.min(heap * BLOCK);
         if from >= to {
             return;
         }
-        let mut names = self.names();
-        let Names { places, named, wide, last } = &mut *names;
+        let Names { places, named, wide, last } = self;
         if whole || to - from > WIDEST {
             *wide = Some(hull(*wide, (from, to)));
             return;
@@ -115,16 +136,6 @@ impl ListNames {
                 *all |= more;
             }
         }
-    }
-
-    /// The list is reset: nothing it named is read by it any more.
-    pub(crate) fn clear(&self) {
-        let mut names = self.names();
-        let Names { places, named, wide, last } = &mut *names;
-        for (block, _) in named.drain(..) {
-            places[block as usize] = 0;
-        }
-        (*wide, *last) = (None, (0, 0));
     }
 }
 

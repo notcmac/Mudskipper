@@ -205,6 +205,9 @@ fn build() -> &'static [u8; 32] {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+    // cmac-key:sibling-begin
+    say_mesh_lanes();
+    // cmac-key:sibling-end
     // cmac-key:added-begin
     if vodka_translates(container) {
         return vodka_translation(container, false, false);
@@ -220,6 +223,25 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| cmac_shader::emit::translate(c).map_err(|e| e.to_string());
     translation(container, "shader.dxil", translate)
 }
+
+// cmac-key:sibling-begin
+/// 2026-12-26. `CMAC_MESH_LANES` (`larp_shader::emit::mesh_lanes_so_far`): what the rewrite came
+/// to for the listed mesh programs translated in this run so far (a program found in the cache is
+/// not translated, so not counted), said at the first and at every doubling of them.
+fn say_mesh_lanes() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let (rewritten, refused) = larp_shader::emit::mesh_lanes_so_far();
+    let seen = rewritten + refused.iter().map(|r| r.1).sum::<u64>();
+    if seen.is_power_of_two() && SAID.swap(seen, Relaxed) != seen {
+        tracing::info!(
+            rewritten,
+            refused = ?refused,
+            "mesh lanes: listed mesh programs translated in this run so far (CMAC_MESH_LANES)"
+        );
+    }
+}
+// cmac-key:sibling-end
 
 // cmac-key:added-begin
 /// 2026-12-18. `CMAC_MESH_FOLD` (`cmac_shader::emit::mesh_fold_enabled`): what the fold came to

@@ -205,7 +205,25 @@ impl Bound {
 pub(super) const SHARED_BINDING: &str = "a raw reflection binding lies in shared pool memory";
 
 pub(super) fn require_own(copy: &HostTexture) -> Result<(), &'static str> {
-    if copy.pooled() { Err(SHARED_BINDING) } else { Ok(()) }
+    if copy.pooled() {
+        name_shared(copy);
+        return Err(SHARED_BINDING);
+    }
+    Ok(())
+}
+
+/// Says which shape of target the chain met in shared memory, each once: one `crate::poolheap`'s `apart` should have
+/// kept apart (2026-12-26).
+fn name_shared(copy: &HostTexture) {
+    static MET: Mutex<Vec<(u64, u32, i32, i32)>> = Mutex::new(Vec::new());
+    // SAFETY: a plain query on a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    let shape = (d.Width, d.Height, d.Format.0, d.Flags.0);
+    let mut met = MET.lock().unwrap_or_else(|e| e.into_inner());
+    if met.len() < 32 && !met.contains(&shape) {
+        met.push(shape);
+        tracing::warn!("CMAC_RR_RAW_SHARED {}x{}x{} {} mips format={} flags={:#x}", d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0, d.Flags.0);
+    }
 }
 
 fn bound(lookup: Lookup<'_>, slot: Slot) -> Option<Bound> {

@@ -403,7 +403,7 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
-    // Alt+Enter is the layer's (a console title has no such key): the
+    // F11 and Alt+Enter are the layer's (a console title has no such keys): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.
     if message == wm::WM_SETTINGCHANGE {

@@ -105,6 +105,22 @@ pub(crate) fn reads(list: &ListNames, address: u64, len: u64, picked: bool) {
     direct::reads(list, (at as usize, at.saturating_add(len) as usize), picked);
 }
 
+/// [`reads`] of several ranges (address, bytes) of one table, none of them picked from the view
+/// heap, under one hold of the list's notes.
+pub(crate) fn reads_all(list: &ListNames, ranges: impl Iterator<Item = (u64, u64)>) {
+    if !direct::in_use() {
+        return;
+    }
+    let start = RANGE[0].load(Ordering::Acquire);
+    direct::reads_all(
+        list,
+        ranges.filter_map(|(address, len)| {
+            let at = address.checked_sub(start)?;
+            Some((at as usize, at.saturating_add(len) as usize))
+        }),
+    );
+}
+
 /// A shader or a copy on the card is given `len` bytes at title address
 /// `address` of the fed heap to write (`by`: where in the layer): what the title
 /// announces there goes over from now on whether it changed or not
@@ -2277,7 +2293,7 @@ fn written_in_place(
                 take(a, dst, len);
                 Put::Done
             },
-            |stripes| {
+            |marks| {
                 let mut s = shard.lock().unwrap_or_else(|e| e.into_inner());
                 if moved() {
                     return Put::OwnMoved;
@@ -2290,8 +2306,8 @@ fn written_in_place(
                 }
                 // Moved only with every shard held: the take that gets this copy.
                 let generation = GENERATION.load(Ordering::Relaxed);
-                for stripe in stripes {
-                    stripe.queued(generation);
+                for mark in marks {
+                    mark.queued(generation);
                 }
                 publish_queued();
                 Put::Done
@@ -2839,6 +2855,13 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
 /// [`RANGE`] (set once in [`fill`] before [`RANGE`] is published).
 pub(crate) fn holding(start: u64, len: u64) -> Option<Arc<Shadow>> {
     holds(start, len).then(|| FED.get().cloned()).flatten()
+}
+
+/// The fed heap's title range (start, end), once its card buffer is made.
+#[inline]
+pub(crate) fn fed_range() -> Option<(u64, u64)> {
+    let end = RANGE[1].load(Ordering::Acquire);
+    (end != 0).then(|| (RANGE[0].load(Ordering::Acquire), end))
 }
 
 /// Whether title memory `[at, at + len)` lies in the fed heap (two loads).
@@ -4257,6 +4280,7 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
 /// once every writer of that generation has taken its bytes
 /// ([`writers_done`]).
 fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
+    use crate::submitzones::parts::{Part, timed};
     let mut made: Option<Made> = None;
     let (mut guard, held) = loop {
         let mut guard = feed();
@@ -4297,7 +4321,7 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     let mut shards_taken = None;
     if outside_lock() {
         let mut sc = SUBMIT_COALESCE.lock().unwrap_or_else(|e| e.into_inner());
-        let generation = take_all(number, &mut queued, &mut sc.coalesce);
+        let generation = timed(Part::Shards, || take_all(number, &mut queued, &mut sc.coalesce));
         shards_taken = Some((sc, generation));
     }
     // (Or small writes lost before, to go up now: 2026-12-22.)
@@ -4312,7 +4336,7 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     count(HELD_US, held.elapsed().as_micros() as u64);
     if let Some((mut sc, generation)) = shards_taken {
         if let Some((heap_start, _)) = &heap {
-            coalesce_shards(&mut sc, &mut queued, *heap_start, number, &mut made);
+            timed(Part::Coalesce, || coalesce_shards(&mut sc, &mut queued, *heap_start, number, &mut made));
         }
         coalesce_done(&mut sc.coalesce);
         // 2026-12-22. Small writes with no upload memory wait for the next
@@ -4324,10 +4348,10 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
         // (`CMAC_HEAP_DIRECT`: only now, each copy in `queued` has its upload
         // memory and will run. The rest keeps its stripes pending until the
         // take that goes up with it.)
-        direct::sent(queued.iter().map(|q| (q.at, q.len)), &sc.coalesce.lost, number, generation);
+        timed(Part::Marks, || direct::sent(queued.iter().map(|q| (q.at, q.len)), &sc.coalesce.lost, number, generation));
         drop(sc);
         drop(made.take());
-        writers_done(generation);
+        timed(Part::Writers, || writers_done(generation));
     }
     drop(made);
     if queued.is_empty() {

@@ -1944,6 +1944,7 @@ pub(crate) fn report() {
     }
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
+    crate::vmcalls::report_plain(frames);
     crate::descriptor::stage::ways::report(frames);
     if !stood.is_empty() {
         crate::overlay::record::logged("STOOD", format!(

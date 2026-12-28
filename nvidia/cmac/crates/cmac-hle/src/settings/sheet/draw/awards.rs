@@ -16,8 +16,8 @@ use mudskipper_menu::input::Rect;
 use super::{
     Area, At, BERRY, CAP_DOWN, CAP_PREV, CAP_UP, CAPS, CARD_CORNER, CARD_END, CARD_PAD, CARD_TOP, CARD_X, Canvas, Cascade, DIM, EDGE, FOCUS, FOOT, FOOT_RULE,
     GAP, Geo, Glyphs, HEADER, HEIGHT, INK, IVORY, LILAC, LIST_BOTTOM, LIST_LOOSE, LIST_TOP, LIST_X0, LIST_X1, MAIN_W, MINT, PAGE_KEYS, PEACH, PINK, PLUM, Paint,
-    RADIUS, RAIL_W, Rgb, SECOND, SHOWS, SLIVER, SNOW, SWITCH_W, TOOLS_END, TRACK, TRAY, WARM, WHITE, along, anim, below, brand, canvas, cap, chevron, feet, first, marker_at,
-    merged, mix, page_keys, rect, say, second, slider, strip, tray,
+    RADIUS, RAIL_W, Rgb, SECOND, SHOWS, SLIVER, SNOW, SWITCH_W, TOOLS_END, TRACK, TRAY, WARM, WHITE, anim, below, brand, canvas, cap, chevron, feet, first, marker_at,
+    merged, mix, page_keys, rect, ruled, say, second, slider, strip, tray,
 };
 
 // The page's canvas in reference pixels: the menu's two drawers as they are (`super`), and a wider
@@ -481,7 +481,7 @@ fn header(c: &mut Canvas, g: Geo, v: &View) {
     let small = g.cap(1.1);
     let under = if n > 0 { format!("{at} / {n}  \u{b7}  {}", v.order) } else { v.order.clone() };
     say(c, small, true, 13.5, LIST_X0, SECOND, At::Left, &small.fit(true, 13.5, &under, room), DIM, 1.0);
-    along(c, g, at, n);
+    ruled(c, g);
     // The metals won, where the menu's own pages have the frame rate.
     tray(c, g);
     let t = g.cap(1.0);

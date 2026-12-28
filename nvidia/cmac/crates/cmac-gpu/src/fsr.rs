@@ -295,9 +295,10 @@ struct OverrideVersion {
 /// The id of the version `CMAC_FSR_VERSION` asks for among those the
 /// runtime offers (2026-12-07, plan UI-7, as Mudskipper's
 /// `MUD_FSR_VERSION`): `3`/`3.1` the newest FSR 3.1, `4` the newest FSR 4;
-/// unset, empty or `auto`: none.
+/// unset, empty or `auto`: none, but FSR 3.1 on an AMD card FSR 4 is slower on
+/// ([`crate::hwinfo::amd_card_before_fsr4`], 2026-12-26).
 fn asked_version(library: ffx::Library) -> Option<u64> {
-    let asked = std::env::var("CMAC_FSR_VERSION").ok()?;
+    let asked = asked_for(std::env::var("CMAC_FSR_VERSION").ok(), crate::hwinfo::amd_card_before_fsr4)?;
     let offered = ffx::versions(library, ffx::CREATE_UPSCALE);
     match pick_version(&asked, &offered) {
         Ok(Some((id, name))) => {
@@ -310,6 +311,12 @@ fn asked_version(library: ffx::Library) -> Option<u64> {
             None
         }
     }
+}
+
+/// What [`asked_version`] asks for: `var`, or FSR 3.1 where nothing is asked and the card is `before` FSR 4.
+fn asked_for(var: Option<String>, before: impl FnOnce() -> bool) -> Option<String> {
+    let var = var.filter(|v| !matches!(v.trim(), "" | "auto"));
+    var.or_else(|| before().then(|| "3.1".to_owned()))
 }
 
 /// [`asked_version`]'s choice among `offered` (newest first).
@@ -642,7 +649,17 @@ pub(crate) fn report(frames: f64) -> String {
 /// `CMAC_FSR_VERSION`'s choice (2026-12-07, plan UI-7).
 #[cfg(test)]
 mod version_tests {
-    use super::pick_version;
+    use super::{asked_for, pick_version};
+
+    /// 2026-12-26: FSR 3.1 by itself on a card before FSR 4; a version asked for stands.
+    #[test]
+    fn a_card_before_fsr_4_takes_3_1_by_itself() {
+        let auto = || Some("auto".to_owned());
+        assert_eq!(asked_for(None, || true).as_deref(), Some("3.1"));
+        assert_eq!(asked_for(auto(), || true).as_deref(), Some("3.1"));
+        assert_eq!((asked_for(None, || false), asked_for(auto(), || false)), (None, None));
+        assert_eq!(asked_for(Some("4".to_owned()), || true).as_deref(), Some("4"));
+    }
 
     #[test]
     fn the_newest_of_the_version_asked_is_picked() {

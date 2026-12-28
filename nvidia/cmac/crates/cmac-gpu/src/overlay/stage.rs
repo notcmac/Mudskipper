@@ -1105,10 +1105,27 @@ static MIDDLE: Mutex<Option<Shown>> = Mutex::new(None);
 /// Draws the middle's staged picture into the back buffer at a present. Gives what the list
 /// reads; the flag says that the owner is done.
 pub(super) fn record(host: &crate::host::Host, to: &Surface, owner: &Arc<dyn Staged>) -> (Vec<Kept>, bool) {
-    let mut middle = MIDDLE.lock().unwrap_or_else(|e| e.into_inner());
+    record_at(&MIDDLE, host, to, owner.as_ref())
+}
+
+/// The picture over a black screen before the world (`super::loading`, 2026-12-26), under the menu.
+static LOADING: Mutex<Option<Shown>> = Mutex::new(None);
+
+/// Draws the loading picture into the back buffer at a present; gives what the list reads.
+pub(super) fn record_loading(host: &crate::host::Host, to: &Surface, owner: &dyn Staged) -> Vec<Kept> {
+    record_at(&LOADING, host, to, owner).0
+}
+
+/// The loading picture is not needed again in this run: its memory is let go.
+pub(super) fn loading_over() {
+    *LOADING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn record_at(place: &Mutex<Option<Shown>>, host: &crate::host::Host, to: &Surface, owner: &dyn Staged) -> (Vec<Kept>, bool) {
+    let mut middle = place.lock().unwrap_or_else(|e| e.into_inner());
     // (Shown anew by the same owner, the buffers stay: it says itself what changed.)
     let shown = middle.get_or_insert_with(Shown::default);
-    match present(host, to, shown, owner.as_ref()) {
+    match present(host, to, shown, owner) {
         Some(kept) => (kept, false),
         None => {
             *middle = None;

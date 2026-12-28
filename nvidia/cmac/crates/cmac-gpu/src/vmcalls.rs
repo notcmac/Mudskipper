@@ -13,7 +13,11 @@
 //! are, so that what an engine hook would spare can be counted in calls.
 //!
 //! Without the `diagnostics` feature [`timed`] is the call alone and the
-//! phases are nothing.
+//! phases are nothing. With `CMAC_CARD_TIMES` such a build counts the calls
+//! by kind ([`report_plain`], 2026-12-26): on Windows each that changes a
+//! mapping or a protection, or takes back the write watch's marks, empties
+//! the address caches of every processor the process runs on, so all its
+//! threads pay for it, which no sample of the calling thread shows.
 
 /// The calls counted.
 #[derive(Clone, Copy)]
@@ -46,10 +50,11 @@ pub(crate) enum Vm {
     /// A read of title memory in place (`crate::safecopy`): no call into
     /// the system, counted beside the kernel's reads it spares.
     ReadInPlace,
+    /// Pages given back to the system: `DiscardVirtualMemory` or a decommit
+    /// (2026-12-26).
+    GivenBack,
 }
-#[cfg(feature = "diagnostics")]
-const KINDS: usize = 11;
-#[cfg(feature = "diagnostics")]
+const KINDS: usize = 12;
 const KIND_NAMES: [&str; KINDS] = [
     "write watch",
     "write watch failing",
@@ -62,6 +67,7 @@ const KIND_NAMES: [&str; KINDS] = [
     "placeholder split (runtime)",
     "placeholder split failing (runtime)",
     "read in place (no call)",
+    "pages given back",
 ];
 
 /// Where a call is made: the phase of a submission on the submitting
@@ -214,10 +220,41 @@ pub(crate) fn timed<T>(f: impl FnOnce() -> T, kind: impl FnOnce(&T) -> Vm) -> T 
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        let _ = kind;
-        f()
+        if !crate::cardzones::times() {
+            return f();
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let started = std::time::Instant::now();
+        let r = f();
+        let c = &PLAIN[kind(&r) as usize];
+        c[0].fetch_add(1, Relaxed);
+        c[1].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        r
     }
 }
+
+/// By kind, the calls of a normal build with `CMAC_CARD_TIMES` since the last report and their
+/// nanoseconds.
+#[cfg(not(feature = "diagnostics"))]
+static PLAIN: [[std::sync::atomic::AtomicU64; 2]; KINDS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; KINDS];
+
+/// Behind the report of the card's time (`CMAC_CARD_TIMES`): the calls since the last report.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn report_plain(frames: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let said: Vec<String> = PLAIN
+        .iter()
+        .zip(KIND_NAMES)
+        .filter_map(|(c, name)| {
+            let [calls, ns] = [0, 1].map(|i| c[i].swap(0, Relaxed) as f64 / frames);
+            (calls > 0.0).then(|| format!("{name} {calls:.1} ({:.3} ms)", ns / 1e6))
+        })
+        .collect();
+    tracing::info!("calls into the system's memory map (CMAC_CARD_TIMES), per frame over {frames:.0} frames: {}", said.join(", "));
+}
+#[cfg(feature = "diagnostics")]
+pub(crate) fn report_plain(_frames: f64) {}
 
 /// A write-watch asking was not made: the memory is a known view
 /// (`crate::watch::known_view`).

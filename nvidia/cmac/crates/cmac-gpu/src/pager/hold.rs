@@ -8,13 +8,23 @@
 //! the card went 900 MB past what Windows allows it, Windows moved the rest to
 //! the PC's memory, and the game fell to 13 frames a second and less.
 //!
-//! So while the card's use is over its target the pool's budget goes down, a
-//! step at a time, from what the pool holds: the title is then refused as it is
-//! on a console whose pool is full, and lets go of what it needs least by its
-//! own order. Once the card has room again the budget goes back up a step at a
-//! time, to the title's own. Never under [`FLOOR`]; and where the title is
-//! refused for long at a budget it was lowered to, that much is what it shows,
-//! and the budget stays above it for a while ([`Hold::least`]).
+//! So while the card is about to go over what Windows allows it ([`line`]) the
+//! pool's budget goes down, a step at a time, from what the pool holds: the
+//! title is then refused as it is on a console whose pool is full, and lets go
+//! of what it needs least by its own order. Never under [`floor_for`]; and where
+//! the title is refused at a budget it was lowered to, that much is what it
+//! shows, and the budget stays above it for a while ([`Hold::least`]).
+//!
+//! The pool goes last and comes back first (2026-12-26). In 2.2.5-rc.1 it went
+//! down from the layer's target on, 700 MB under the budget and more while
+//! frames are generated, and came back 64 MB in 240 calm frames. On the same
+//! player's card it stood at 2,600 to 4,000 MB with 600 to 900 MB of the card
+//! free and as much again in the layer's own caches; the title was refused up
+//! to five million times a minute, and textures were blurred at any speed.
+//! Darner's native renderer leaves the title's 6,236 MB alone on that card and
+//! refuses nothing (3,500 to 4,300 MB in use, "0 refused" for an hour), and on
+//! smaller cards gives more each second while the card has room
+//! (`system/aim.rs`, 64dfaa6a, GPL-3.0-or-later): the rule taken here.
 //!
 //! `super::raise` is the other half (a pool that is full on a card with room).
 //! Ours, 2026-12-25.
@@ -26,19 +36,26 @@ use super::{ARENA, ASKED, Locked, title, title_use};
 
 /// What the budget goes down and up by at once.
 const STEP: u64 = 64 << 20;
-/// The least the pool is held to. (2,200 and 2,500 MB ran on a 6 GB card;
-/// about 1.7 GB did not: `super::auto_stream_budget`.)
-const FLOOR: u64 = 2600 << 20;
-/// Frames over the target before the budget goes down.
+/// The least the pool is held to on the smallest cards, and on one that has room
+/// for what the title shows in the city ([`floor_for`]). (2,200 and 2,500 MB ran
+/// on a 6 GB card; about 1.7 GB did not: `super::auto_stream_budget`.)
+const FLOOR_LEAST: u64 = 2600 << 20;
+const FLOOR_MOST: u64 = 4096 << 20;
+/// The least that stays free under the card's budget ([`line`]).
+const MARGIN: u64 = 160 << 20;
+/// Frames over the line before the budget goes down.
 const OVER: u32 = 8;
 /// Frames between two steps down: the title's fit runs and what it lets go
 /// leaves the card meanwhile.
 const SETTLE: u32 = 30;
-/// Frames with room on the card before a step up.
-const CALM: u32 = 240;
+/// Frames with room on the card before a step up, while nothing is refused.
+const CALM: u32 = 30;
+/// Frames between two steps up while the title is refused and the card has room:
+/// what the last step let in has to show in the card's use first.
+const GIVE: u32 = 6;
 /// Frames refused (less those not) at a lowered budget after which the pool
-/// holds what the title shows.
-const HUNGRY: u32 = 600;
+/// holds what the title shows, room or not.
+const HUNGRY: u32 = 120;
 /// Frames [`Hold::least`] stands.
 const LEAST_FOR: u32 = 5400;
 
@@ -57,6 +74,19 @@ fn enabled() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_STREAM_POOL_HOLD", "the title's streaming pool is held to what the card has room for")
 }
 
+/// The use of a card of `budget` from which the pool gives way: close under what
+/// Windows allows. The layer's own caches go by the target
+/// ([`crate::cardmem::Figures::target`]), which is lower: they give way before it.
+pub(crate) fn line(budget: u64) -> u64 {
+    budget.saturating_sub((budget / 64).max(MARGIN))
+}
+
+/// The least the pool is held to on a card of `budget`: three eighths of it.
+/// 2.6 GB with the 7.1 GB a card of 8 GB gives, 4 GB with a 12 GB card's.
+fn floor_for(budget: u64) -> u64 {
+    (budget / 8 * 3).clamp(FLOOR_LEAST, FLOOR_MOST)
+}
+
 /// One frame of the pool and the card.
 #[derive(Clone, Copy)]
 struct Sample {
@@ -65,7 +95,9 @@ struct Sample {
     /// The pool's use and budget now.
     used: u64,
     budget: u64,
-    /// The card's use is over its target.
+    /// The least it may be held to on this card ([`floor_for`]).
+    floor: u64,
+    /// The card's use is over its [`line`].
     over: bool,
     /// The card has room for more than a step up.
     room: bool,
@@ -86,8 +118,8 @@ struct Hold {
 impl Hold {
     const NEW: Hold = Hold { since: SETTLE, over: 0, calm: 0, hungry: 0, least: 0, least_for: 0 };
 
-    fn floor(&self, own: u64) -> u64 {
-        FLOOR.max(self.least).min(own)
+    fn floor(&self, s: &Sample) -> u64 {
+        s.floor.max(self.least).min(s.own)
     }
 
     /// The budget to set after this frame, if another.
@@ -104,6 +136,15 @@ impl Hold {
             (true, true) => self.hungry + 1,
             (true, false) => self.hungry.saturating_sub(1),
         };
+        // Refused with room on the card: it gets more at once.
+        if lowered && s.refused && s.room {
+            (self.over, self.calm) = (0, 0);
+            if self.since < GIVE {
+                return None;
+            }
+            self.since = 0;
+            return Some((s.budget + STEP).min(s.own));
+        }
         if self.hungry >= HUNGRY {
             let to = (s.budget + 2 * STEP).min(s.own);
             (self.hungry, self.since, self.calm) = (0, 0, 0);
@@ -116,7 +157,7 @@ impl Hold {
             if self.since < SETTLE || (lowered && s.used > s.budget && self.since < 8 * SETTLE) {
                 return None;
             }
-            let to = s.budget.min(s.used.div_ceil(STEP) * STEP).saturating_sub(STEP).max(self.floor(s.own));
+            let to = s.budget.min(s.used.div_ceil(STEP) * STEP).saturating_sub(STEP).max(self.floor(&s));
             if to >= s.budget {
                 return None;
             }
@@ -161,16 +202,17 @@ pub(crate) fn tick(frame: u64) {
     let total = super::REFUSED_TOTAL.load(Relaxed);
     let refused = total.saturating_sub(std::mem::replace(seen, total)) > 0;
     let (used, budget) = title_use();
-    let target = card.target();
+    let line = line(card.budget);
     let s = Sample {
         own,
         used,
         budget,
-        over: card.used > target,
-        room: card.used.saturating_add(4 * STEP) <= target,
+        floor: floor_for(card.budget),
+        over: card.used > line,
+        room: card.used.saturating_add(2 * STEP) <= line,
         refused,
     };
-    SPENT.store(s.over && budget <= hold.floor(own), Relaxed);
+    SPENT.store(s.over && budget <= hold.floor(&s), Relaxed);
     let Some(to) = hold.step(s) else { return };
     {
         // Under the title's lock, as its pager reads it.
@@ -188,10 +230,10 @@ pub(crate) fn tick(frame: u64) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::info!(
-                "streamed memory: the card is over its target ({} of {} MB), so the title's pool is held to {} MB of its {} MB \
+                "streamed memory: the card is nearly over its budget ({} MB, the line is {} MB), so the title's pool is held to {} MB of its {} MB \
                  and lets go of what it needs least (CMAC_STREAM_POOL_HOLD; said once, then in each minute's line)",
                 card.used >> 20,
-                target >> 20,
+                line >> 20,
                 to >> 20,
                 own >> 20
             );
@@ -218,7 +260,7 @@ mod tests {
     const OWN_MB: u64 = 6236 * MB;
 
     fn sample() -> Sample {
-        Sample { own: OWN_MB, used: 4000 * MB, budget: OWN_MB, over: false, room: true, refused: false }
+        Sample { own: OWN_MB, used: 4000 * MB, budget: OWN_MB, floor: FLOOR_LEAST, over: false, room: true, refused: false }
     }
 
     #[test]
@@ -243,7 +285,7 @@ mod tests {
         // The first step is under what the pool holds, not under the title's budget.
         assert!(seen[0] < 4000 * MB && seen[0] >= 4000 * MB - 2 * STEP, "{}", seen[0] / MB);
         assert!(seen.windows(2).all(|w| w[1] < w[0]));
-        assert_eq!(*seen.last().unwrap(), FLOOR);
+        assert_eq!(*seen.last().unwrap(), FLOOR_LEAST);
     }
 
     #[test]
@@ -271,6 +313,34 @@ mod tests {
         let mut h = Hold::NEW;
         let s = Sample { budget: 3000 * MB, room: false, ..sample() };
         assert!((0..5000).all(|_| h.step(s).is_none()));
+    }
+
+    /// The player's card of 2.2.5-rc.1 (12 GB, 2026-12-26): 10,380 MB in use of a budget of 11,044 took the pool
+    /// down to 2,600 MB. That is no card about to go over.
+    #[test]
+    fn a_12_gb_card_with_600_mb_free_keeps_the_whole_pool() {
+        let budget = 11_044 * MB;
+        assert!(10_380 * MB + 2 * STEP <= line(budget), "{}", line(budget) / MB);
+        assert!(line(budget) < budget && line(budget) > 10_800 * MB);
+        assert_eq!(floor_for(budget), FLOOR_MOST);
+        // A card of 8 GB: as little as before, and never more than half of it.
+        assert!((2600 * MB..2800 * MB).contains(&floor_for(7270 * MB)), "{}", floor_for(7270 * MB) / MB);
+        assert_eq!(floor_for(5226 * MB), FLOOR_LEAST);
+    }
+
+    #[test]
+    fn refused_with_room_it_is_back_at_the_titles_own_in_seconds() {
+        let mut h = Hold::NEW;
+        let mut s = Sample { budget: 2600 * MB, used: 2600 * MB, refused: true, ..sample() };
+        let mut frames = 0;
+        while s.budget < OWN_MB {
+            if let Some(to) = h.step(s) {
+                assert!(to > s.budget);
+                (s.budget, s.used) = (to, to);
+            }
+            frames += 1;
+            assert!(frames < 30 * 15, "{} MB after {frames} frames", s.budget / MB);
+        }
     }
 
     #[test]

@@ -242,7 +242,7 @@ fn give_up(pages: &[(usize, usize)]) {
         // SAFETY: committed pages of a chunk the title just placed that
         // hold only loaded textures' bytes, which are on the card now and
         // which nothing reads here again (above).
-        let done = unsafe { DiscardVirtualMemory(a as *mut _, len) } == 0;
+        let done = crate::vmcalls::timed(|| unsafe { DiscardVirtualMemory(a as *mut _, len) }, |_| crate::vmcalls::Vm::GivenBack) == 0;
         if done {
             discarded += len as u64;
             continue;

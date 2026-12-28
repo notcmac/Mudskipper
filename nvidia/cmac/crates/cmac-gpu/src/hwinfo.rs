@@ -349,6 +349,34 @@ fn first_card_amd() -> bool {
     false
 }
 
+/// Whether this run's card is an AMD one FSR 4 is slower than FSR 3.1 on: any before RDNA 4 (2026-12-26, OnlyMud:
+/// "it costs me 4 fps" on RDNA 3). The launcher has the same rule (`choices.rs` `made_for_fsr4`).
+pub fn amd_card_before_fsr4() -> bool {
+    static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    amd_card() && *BEFORE.get_or_init(|| !made_for_fsr4(&first_card_name()))
+}
+
+#[cfg(windows)]
+fn first_card_name() -> String {
+    card().map(|(name, ..)| name).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn first_card_name() -> String {
+    String::new()
+}
+
+/// Whether the AMD card `name` is made for FSR 4: Radeon RX 9000 and newer, Radeon AI PRO R9000. A name that was
+/// not read or is no Radeon's leaves the choice as it was.
+fn made_for_fsr4(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if !upper.contains("RADEON") || upper.contains("AI PRO R9") {
+        return true;
+    }
+    let number = upper.find("RX ").map(|at| upper[at + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect::<String>());
+    number.and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 9000)
+}
+
 /// A switch that is on by default except on an AMD card ([`amd_card`]): `0`, `off`, `false` or `no` turn it
 /// off, any other value turns it on, unset (or blank) leaves the card's default. Added 2026-12-11 for the
 /// vodka round-3 ports (`CMAC_MOUSE_RAW_THREAD`, `CMAC_TURN_LIMIT`'s patch, `CMAC_ALIAS_OVERLAP_LIMIT`,
@@ -387,6 +415,17 @@ fn a_switch_on_unless_amd_follows_its_value_then_the_card() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-26: FSR 4 on RDNA 4 and newer; a name not read leaves the choice.
+    #[test]
+    fn fsr_4_is_for_the_cards_made_for_it() {
+        for name in ["AMD Radeon RX 9070 XT", "AMD Radeon RX 10070", "AMD Radeon AI PRO R9700", ""] {
+            assert!(super::made_for_fsr4(name), "{name}");
+        }
+        for name in ["AMD Radeon RX 7900 XTX", "AMD Radeon RX 6800", "AMD Radeon 780M", "AMD Radeon(TM) Graphics"] {
+            assert!(!super::made_for_fsr4(name), "{name}");
+        }
+    }
 
     #[test]
     fn vendors_are_told_by_their_pci_id() {
