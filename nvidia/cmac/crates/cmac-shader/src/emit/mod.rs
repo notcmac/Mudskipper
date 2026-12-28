@@ -310,6 +310,10 @@ pub use bitcode::opt::zero_sign::{
     armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
     switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
     parse_with_default as parse_zero_sign_with_default,
+    // (2026-12-28, translator plan round 1, lane szero: the widened list and the tight form)
+    FORM_SWITCH as ZERO_FORM_SWITCH, XR1_SWITCH as ZERO_SIGN_XR1_SWITCH, XR1_TOP as ZERO_SIGN_XR1_TOP,
+    form_armed as zero_form_armed, form_switch as zero_form_switch, parse_form as parse_zero_form,
+    parse_widen as parse_zero_sign_widen, widen_switch as zero_sign_widen_switch, widened as zero_sign_widened,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

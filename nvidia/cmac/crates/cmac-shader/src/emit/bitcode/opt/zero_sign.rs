@@ -63,6 +63,25 @@
 //! fix-ups found, dropped by each proof and kept, again only when a later lowering changes those;
 //! `cmac-gpu` logs it, records a `log_event` and keeps the meta `shader.zero_sign` /
 //! `shader.zero_sign.counts`.
+//!
+//! **Round 1 of the translator plan (2026-12-28, lane szero), two more switches, AMD only and off
+//! unless set:**
+//!
+//! - `CMAC_AMD_XR1_ZERO_SIGN` ([`XR1_SWITCH`], [`parse_widen`]): widens the AMD default list
+//!   while `CMAC_AMD_ZERO_SIGN` is unset (a value set there still wins): an on word adds
+//!   [`XR1_TOP`] (the top-40 programs where an offline translation with `all` dropped at least
+//!   one fix-up), `all` takes every program, a hash list adds those. Nothing new: the same pass,
+//!   the same proofs, the same key feed, for more programs.
+//! - `CMAC_AMD_XR1_ZERO_FORM` ([`FORM_SWITCH`], [`parse_form`]; an on word or `all`: every
+//!   program, or a hash list): each fix-up the pass did not drop (or every fix-up, in a program
+//!   the drop does not take) gets the tight test ([`tighten`]): `(bits(a) | bits(b)) ==
+//!   0x80000000` in place of `((bits(a) | bits(b)) & 0x7fffffff) == 0`, one operation fewer.
+//!   Exact: both tests read only `x = bits(a) | bits(b)`; they differ only at `x == 0`, which is
+//!   `a == b == +0`, where the old form gives `float(0) = +0` and the new one the native `r =
+//!   FMax/FMin(+0, +0)`, an operand, so `+0`; every other `x` takes the same arm with the same
+//!   value (the same `r`, NaNs too, the same `a & b` / `a | b`). Keyed with its own tag in the
+//!   rules digest of each program it takes ([`feed`]). The survey counts the sites made tight
+//!   ([`ZeroSignCounts::tight`]).
 
 use super::super::{Bin, Cast, FxHashMap, Module, Op, Term, TypeDef, V, for_each_operand, pred};
 use std::collections::HashMap;
@@ -149,8 +168,8 @@ pub fn parse_with_default(value: Option<&str>) -> Switch {
     }
 }
 
-/// Whether this process's switch is the AMD default (the switch unset; false in tests, whose
-/// switch is [`with_switch`]'s).
+/// Whether this process's switch is the AMD default (the switch unset and not widened by
+/// [`XR1_SWITCH`]; false in tests, whose switch is [`with_switch`]'s).
 pub fn from_default() -> bool {
     #[cfg(test)]
     {
@@ -159,14 +178,153 @@ pub fn from_default() -> bool {
     #[cfg(not(test))]
     {
         static UNSET: OnceLock<bool> = OnceLock::new();
-        *UNSET.get_or_init(|| std::env::var_os(SWITCH).is_none())
+        *UNSET.get_or_init(|| std::env::var_os(SWITCH).is_none() && widen_switch() == Switch::Off)
     }
+}
+
+// ---- round 1 (2026-12-28, lane szero): the widened list and the tight form ----
+
+/// The switch that widens the AMD default list (P1).
+pub const XR1_SWITCH: &str = "CMAC_AMD_XR1_ZERO_SIGN";
+
+/// The switch of the tight fix-up form (P2).
+pub const FORM_SWITCH: &str = "CMAC_AMD_XR1_ZERO_FORM";
+
+/// The rules digest's tag for a program the tight form takes ([`feed`]).
+const FORM_TAG: u64 = 0x5a45_524f_5347_0002;
+
+/// 2026-12-28 (lane szero P1). The top-40 programs in which `cmac translate --host amd-rdna3`
+/// with `CMAC_AMD_ZERO_SIGN=all` dropped at least one fix-up [measured offline, 37 of the top 40
+/// translated], sorted; what an on word of [`XR1_SWITCH`] adds to [`AMD_DEFAULT`].
+pub const XR1_TOP: [u64; 21] = [
+    0x1cd9_bc63_4417_a981,
+    0x2dc3_64df_5d32_78b8,
+    0x34fb_51b8_a031_2e82,
+    0x4653_9424_133f_9b74,
+    0x4e35_b816_f2f9_1d68,
+    0x60aa_3af5_24b8_e3d4,
+    0x64ea_0f34_28db_6a24,
+    0x6d7f_e774_5ab9_c6d8,
+    0x8bbc_bda6_008e_aa37,
+    0x8cb2_7ccf_2d50_c606,
+    0x915e_d81e_a580_a276,
+    0x940c_2635_dc13_12f4,
+    0x982f_3ccc_d5c0_4294,
+    0xa6a6_702e_5c2a_8ba9,
+    0xa9a0_b814_cd93_8ec0,
+    0xb3ba_0ef9_ee35_2720,
+    0xb58e_b3ca_6ee4_6427,
+    0xccb2_ef0f_6122_3a15,
+    0xdf4b_2c77_98c1_4c90,
+    0xf0c9_1b4d_2578_f5bf,
+    0xf22a_76fc_b967_ee59,
+];
+
+/// Whether `v` is an on word (`1`, `on`, `true`, `yes`).
+fn on_word(v: &str) -> bool {
+    ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w))
+}
+
+/// [`XR1_SWITCH`]'s value as the programs it adds (`None`: unset, off): an on word [`XR1_TOP`],
+/// else [`parse`]'s (`all`, a hash list, or off).
+pub fn parse_widen(value: Option<&str>) -> Switch {
+    match value.map(str::trim) {
+        Some(v) if on_word(v) => Switch::Programs(XR1_TOP.to_vec()),
+        _ => parse(value),
+    }
+}
+
+/// The pass's switch from `CMAC_AMD_ZERO_SIGN`'s value (`base`) and [`XR1_SWITCH`]'s
+/// ([`parse_widen`]): a base value set is [`parse`]'s whatever the widening says; unset, the AMD
+/// default with the widening's programs added (every program for `all`).
+pub fn combine(base: Option<&str>, widen: &Switch) -> Switch {
+    if base.is_some() {
+        return parse(base);
+    }
+    match widen {
+        Switch::Off => parse_with_default(None),
+        Switch::All => Switch::All,
+        Switch::Programs(more) => {
+            let mut list: Vec<u64> = AMD_DEFAULT.iter().chain(more).copied().collect();
+            list.sort_unstable();
+            list.dedup();
+            Switch::Programs(list)
+        }
+    }
+}
+
+/// [`XR1_SWITCH`] as this process has it (read once; off in tests).
+pub fn widen_switch() -> Switch {
+    #[cfg(test)]
+    {
+        Switch::Off
+    }
+    #[cfg(not(test))]
+    {
+        static WIDEN: OnceLock<Switch> = OnceLock::new();
+        WIDEN.get_or_init(|| parse_widen(std::env::var(XR1_SWITCH).ok().as_deref())).clone()
+    }
+}
+
+/// Whether [`XR1_SWITCH`] made this process's list: it is on and `CMAC_AMD_ZERO_SIGN` unset
+/// (false in tests).
+pub fn widened() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os(SWITCH).is_none() && widen_switch() != Switch::Off
+    }
+}
+
+/// [`FORM_SWITCH`]'s value: an on word or `all` every program, a hash list those, else off.
+pub fn parse_form(value: Option<&str>) -> Switch {
+    match value.map(str::trim) {
+        Some(v) if on_word(v) => Switch::All,
+        _ => parse(value),
+    }
+}
+
+/// [`FORM_SWITCH`] as this process has it (read once; [`with_form`]'s in tests).
+pub fn form_switch() -> Switch {
+    #[cfg(test)]
+    {
+        TEST_FORM.with_borrow(Clone::clone)
+    }
+    #[cfg(not(test))]
+    {
+        static FORM: OnceLock<Switch> = OnceLock::new();
+        FORM.get_or_init(|| parse_form(std::env::var(FORM_SWITCH).ok().as_deref())).clone()
+    }
+}
+
+/// Whether the tight form is armed in this process: an AMD host and its switch not off.
+pub fn form_armed() -> bool {
+    armed_for(cfg!(test) || crate::emit::lower::host_is_amd(), &form_switch())
+}
+
+/// Whether the tight form runs in the program `hash`.
+pub fn form_takes(hash: u64) -> bool {
+    form_armed() && form_switch().takes(hash)
 }
 
 #[cfg(test)]
 thread_local! {
     /// A test's switch on its thread (else off: no other test's translation changes).
     static TEST_SWITCH: std::cell::RefCell<Switch> = const { std::cell::RefCell::new(Switch::Off) };
+    /// A test's tight-form switch on its thread (else off).
+    static TEST_FORM: std::cell::RefCell<Switch> = const { std::cell::RefCell::new(Switch::Off) };
+}
+
+/// Runs `f` with the tight form's switch as `switch` on this thread, on an AMD host (tests).
+#[cfg(test)]
+pub(crate) fn with_form<R>(switch: Switch, f: impl FnOnce() -> R) -> R {
+    let before = TEST_FORM.replace(switch);
+    let r = f();
+    TEST_FORM.set(before);
+    r
 }
 
 /// Runs `f` with the switch as `switch` on this thread, on an AMD host (tests).
@@ -188,7 +346,7 @@ pub fn switch() -> Switch {
     {
         static SWITCH_READ: OnceLock<Switch> = OnceLock::new();
         SWITCH_READ
-            .get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref()))
+            .get_or_init(|| combine(std::env::var(SWITCH).ok().as_deref(), &widen_switch()))
             .clone()
     }
 }
@@ -210,12 +368,19 @@ pub fn takes(hash: u64) -> bool {
 }
 
 /// The rules digest of the program `hash` (`by_hash::rules_for`): this part's code, only where
-/// the pass runs in it; nothing (and the digest as it was) for every other program.
+/// the pass or the tight form runs in it, after the tag of each that does; nothing (and the
+/// digest as it was) for every other program.
 pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bool {
-    if !takes(hash) {
+    let (drop, form) = (takes(hash), form_takes(hash));
+    if drop {
+        f.u64(ZERO_SIGN_TAG);
+    }
+    if form {
+        f.u64(FORM_TAG);
+    }
+    if !(drop || form) {
         return false;
     }
-    f.u64(ZERO_SIGN_TAG);
     f.bytes(crate::new_work_code(crate::NewWorkPart::ZeroSign));
     true
 }
@@ -705,6 +870,71 @@ pub struct ZeroSignCounts {
     pub signs: u32,
     /// Kept.
     pub kept: u32,
+    /// Of those kept, given the tight test ([`tighten`], `CMAC_AMD_XR1_ZERO_FORM`; 0 when off).
+    pub tight: u32,
+}
+
+/// 2026-12-28 (lane szero P2, [`FORM_SWITCH`]). Gives each fix-up left in the module the tight
+/// test: its `zeros` compare reads `bits(a) | bits(b)` against `0x80000000` in place of the same
+/// with `0x7fffffff` masked off against 0, and the mask's `and` leaves the block when nothing else
+/// reads it. Exact (the module docs): the tests differ only at `a == b == +0`, where the native
+/// result is that `+0`. A fix-up whose compare or mask something else reads too is left as it
+/// was. The number made tight.
+pub(super) fn tighten(m: &mut Module) -> u32 {
+    let found = sites(m);
+    if found.is_empty() {
+        return 0;
+    }
+    // every read of each instruction: operands, a branch condition, the class inputs
+    let mut uses = vec![0u32; m.insts.len()];
+    let mut count = |v: V| {
+        if let V::Inst(i) = v {
+            uses[i as usize] += 1;
+        }
+    };
+    for blk in &m.blocks {
+        for &u in blk.phis.iter().chain(&blk.body) {
+            for_each_operand(&m.insts[u as usize].op, &mut count);
+        }
+        if let Some(Term::CondBr(c, _, _)) = &blk.term {
+            count(*c);
+        }
+    }
+    for &v in &m.class_inputs {
+        count(v);
+    }
+    let mut sign_bit = None;
+    let mut gone: Vec<u32> = Vec::new();
+    let mut made = 0;
+    for s in &found {
+        let Op::Select(zeros, _, _) = m.insts[s.select as usize].op else {
+            continue;
+        };
+        let Some(z) = inst(zeros) else { continue };
+        let Op::Cmp(_, masked, _) = m.insts[z as usize].op else {
+            continue;
+        };
+        let Some(mi) = inst(masked) else { continue };
+        let Op::Bin(Bin::And, either, _) = m.insts[mi as usize].op else {
+            continue;
+        };
+        if uses[z as usize] != 1 {
+            continue;
+        }
+        let k = *sign_bit.get_or_insert_with(|| m.i32(0x8000_0000));
+        m.insts[z as usize].op = Op::Cmp(pred::EQ, either, k);
+        if uses[mi as usize] == 1 {
+            gone.push(mi);
+        }
+        made += 1;
+    }
+    if !gone.is_empty() {
+        gone.sort_unstable();
+        for blk in &mut m.blocks {
+            blk.body.retain(|i| gone.binary_search(i).is_err());
+        }
+    }
+    made
 }
 
 /// Drops the module's fix-ups that either proof allows; what it found and did.
@@ -744,13 +974,27 @@ pub(super) fn drop_fixups(m: &mut Module) -> ZeroSignCounts {
 }
 
 /// The pass in `Shader::finish`, before the clean-up: only in a program the switch takes, on an
-/// AMD host; told to the survey by the program's hash.
+/// AMD host, then the tight form ([`tighten`]) in a program its own switch takes; told to the
+/// survey by the program's hash.
 pub(in crate::emit) fn run_scoped(m: &mut Module) {
     let hash = crate::emit::by_hash::current_hash();
-    if !takes(hash) {
+    let (drop, form) = (takes(hash), form_takes(hash));
+    if !(drop || form) {
         return;
     }
-    let counts = drop_fixups(m);
+    let mut counts = if drop {
+        drop_fixups(m)
+    } else {
+        let n = sites(m).len() as u32;
+        ZeroSignCounts {
+            sites: n,
+            kept: n,
+            ..Default::default()
+        }
+    };
+    if form {
+        counts.tight = tighten(m);
+    }
     survey(hash, counts);
 }
 
@@ -769,6 +1013,8 @@ pub struct ZeroSignTotals {
     pub signs: u64,
     /// Kept.
     pub kept: u64,
+    /// Of those kept, made tight (`CMAC_AMD_XR1_ZERO_FORM`).
+    pub tight: u64,
 }
 
 /// One program the pass looked at, for the host's note ([`set_note`]).
@@ -836,6 +1082,7 @@ impl Survey {
                 t.dead -= u64::from(was.dead);
                 t.signs -= u64::from(was.signs);
                 t.kept -= u64::from(was.kept);
+                t.tight -= u64::from(was.tight);
             }
             None => t.programs += 1,
         }
@@ -843,6 +1090,7 @@ impl Survey {
         t.dead += u64::from(c.dead);
         t.signs += u64::from(c.signs);
         t.kept += u64::from(c.kept);
+        t.tight += u64::from(c.tight);
         true
     }
 }
@@ -1040,6 +1288,7 @@ mod tests {
             dead: n,
             signs: 0,
             kept: 0,
+            tight: 0,
         }
     }
 
@@ -1049,6 +1298,7 @@ mod tests {
             dead: 0,
             signs: 0,
             kept: n,
+            tight: 0,
         }
     }
 
@@ -1314,7 +1564,8 @@ mod tests {
                         sites: 1,
                         dead: 0,
                         signs: 1,
-                        kept: 0
+                        kept: 0,
+                        tight: 0
                     }
                 ),
                 "{what}"
@@ -1382,6 +1633,271 @@ mod tests {
         }
     }
 
+    // ---- round 1 (2026-12-28, lane szero) ----
+
+    /// P1: the widening adds its programs to the AMD default only while `CMAC_AMD_ZERO_SIGN` is
+    /// unset; off unless set; never on another maker's card.
+    #[test]
+    fn the_widening_adds_to_the_default_only_while_the_base_is_unset() {
+        assert!(XR1_TOP.is_sorted(), "takes binary-searches the list");
+        assert!(!XR1_TOP.contains(&AMD_DEFAULT[0]));
+        for off in [None, Some(""), Some("0"), Some("off"), Some("fd46")] {
+            assert_eq!(parse_widen(off), Switch::Off, "{off:?}");
+            assert_eq!(combine(None, &parse_widen(off)), parse_with_default(None), "{off:?}: the default as it was");
+        }
+        for on in ["1", "on", " ON ", "true", "yes"] {
+            assert_eq!(parse_widen(Some(on)), Switch::Programs(XR1_TOP.to_vec()), "{on:?}");
+        }
+        let top = combine(None, &parse_widen(Some("1")));
+        let Switch::Programs(list) = &top else { panic!("{top:?}") };
+        assert_eq!(list.len(), XR1_TOP.len() + 1);
+        assert!(list.is_sorted());
+        assert!(top.takes(AMD_DEFAULT[0]) && XR1_TOP.iter().all(|&h| top.takes(h)) && !top.takes(0x1171_43a2_78e9_a631));
+        assert_eq!(combine(None, &parse_widen(Some("all"))), Switch::All);
+        assert_eq!(
+            combine(None, &parse_widen(Some("7c649c422f6208e4"))),
+            Switch::Programs(vec![0x7c64_9c42_2f62_08e4, AMD_DEFAULT[0]])
+        );
+        // a base value set wins, an off word too
+        for base in ["off", "0", "all", "46539424133f9b74"] {
+            assert_eq!(combine(Some(base), &parse_widen(Some("1"))), parse(Some(base)), "{base:?}");
+        }
+        assert!(!armed_for(false, &top), "never on an NVIDIA card");
+        assert_eq!(widen_switch(), Switch::Off, "off in tests");
+        assert!(!widened());
+    }
+
+    /// P2: the tight form's switch: an on word or `all` every program, a hash list those, else
+    /// off; off unless set; never on another maker's card.
+    #[test]
+    fn the_tight_form_is_off_unless_set() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("no"), Some("fd46")] {
+            assert_eq!(parse_form(off), Switch::Off, "{off:?}");
+        }
+        for on in ["1", "on", "all", " ALL "] {
+            assert_eq!(parse_form(Some(on)), Switch::All, "{on:?}");
+        }
+        assert_eq!(parse_form(Some("8bbcbda6008eaa37")), Switch::Programs(vec![0x8bbc_bda6_008e_aa37]));
+        assert!(!form_armed() && !form_takes(7), "off by default");
+        with_form(Switch::Programs(vec![7]), || assert!(form_takes(7) && !form_takes(8)));
+        for s in [Switch::All, Switch::Programs(vec![7])] {
+            assert!(!armed_for(false, &s), "never on an NVIDIA card: {s:?}");
+        }
+    }
+
+    /// P2's selector, exhaustively: on every `x = bits(a) | bits(b)` (all 2^32) the old test
+    /// `(x & 0x7fffffff) == 0` and the tight one `x == 0x80000000` agree but at `x == 0`, which
+    /// is `a == b == +0` alone.
+    #[test]
+    fn the_tight_test_differs_only_where_both_operands_are_plus_zero() {
+        let mut differ = 0u64;
+        for x in 0..=u32::MAX {
+            let old = x & 0x7FFF_FFFF == 0;
+            let new = x == 0x8000_0000;
+            if old != new {
+                assert_eq!(x, 0);
+                differ += 1;
+            }
+        }
+        assert_eq!(differ, 1);
+        // and x == 0 only for a == b == 0 (an or is 0 only when both are)
+        for (a, b) in [(0u32, 0u32), (0, 0x8000_0000), (0x8000_0000, 0), (0, 1), (1, 0)] {
+            assert_eq!(a | b == 0, a == 0 && b == 0);
+        }
+    }
+
+    /// A tiny evaluator of a kit module: `inputs` by the load's index, the native max/min as
+    /// the host may do it with flushed denormals (`r_first`: which operand it returns when the
+    /// two compare equal, e.g. `+0` against `-0`; a NaN operand gives the other, two NaNs the
+    /// first), and the stored value.
+    fn eval_kit(m: &Module, inputs: &[u32], r_first: bool) -> u32 {
+        let mut vals: Vec<u32> = vec![0; m.insts.len()];
+        let get = |vals: &[u32], v: V| match v {
+            V::Inst(i) => vals[i as usize],
+            V::Const(_) => m.int_value(v).expect("an integer constant") as u32,
+            v => panic!("{v:?}"),
+        };
+        let mut out = None;
+        for &i in &m.blocks[0].body {
+            let x = match &m.insts[i as usize].op {
+                Op::Bin(Bin::And, a, b) => get(&vals, *a) & get(&vals, *b),
+                Op::Bin(Bin::Or, a, b) => get(&vals, *a) | get(&vals, *b),
+                Op::Cmp(pred::EQ, a, b) => u32::from(get(&vals, *a) == get(&vals, *b)),
+                Op::Cast(Cast::Bitcast, a) => get(&vals, *a),
+                Op::Select(c, t, f) => {
+                    if get(&vals, *c) != 0 {
+                        get(&vals, *t)
+                    } else {
+                        get(&vals, *f)
+                    }
+                }
+                Op::Call(f, args) => match m.funcs[*f as usize].name.as_str() {
+                    "dx.op.bufferLoad.f32" => inputs[m.int_value(args[1]).unwrap() as usize],
+                    "dx.op.bufferStore.f32" => {
+                        out = Some(get(&vals, args[2]));
+                        0
+                    }
+                    "dx.op.binary.f32" => {
+                        let flush = |b: u32| if b & 0x7F80_0000 == 0 { b & 0x8000_0000 } else { b };
+                        let (a, b) = (flush(get(&vals, args[1])), flush(get(&vals, args[2])));
+                        let (fa, fb) = (f32::from_bits(a), f32::from_bits(b));
+                        let max = m.int_value(args[0]) == Some(35);
+                        if fa.is_nan() && fb.is_nan() {
+                            a
+                        } else if fa.is_nan() {
+                            b
+                        } else if fb.is_nan() {
+                            a
+                        } else if fa == fb {
+                            if r_first { a } else { b }
+                        } else if (fa > fb) == max {
+                            a
+                        } else {
+                            b
+                        }
+                    }
+                    n => panic!("{n}"),
+                },
+                op => panic!("{op:?}"),
+            };
+            vals[i as usize] = x;
+        }
+        out.expect("a store")
+    }
+
+    /// The values the pairs are made of: both zeros, denormals of both signs, the smallest and
+    /// largest normals, ones, infinities, quiet and signalling NaNs of both signs, and a few more.
+    const EDGES: [u32; 24] = [
+        0x0000_0000,
+        0x8000_0000,
+        0x0000_0001,
+        0x8000_0001,
+        0x007F_FFFF,
+        0x807F_FFFF,
+        0x0080_0000,
+        0x8080_0000,
+        0x3F80_0000,
+        0xBF80_0000,
+        0x3F00_0000,
+        0x4000_0000,
+        0x7F7F_FFFF,
+        0xFF7F_FFFF,
+        0x7F80_0000,
+        0xFF80_0000,
+        0x7FC0_0000,
+        0xFFC0_0001,
+        0x7F80_0001,
+        0xFF80_0001,
+        0x7FFF_FFFF,
+        0xFFFF_FFFF,
+        0x1234_5678,
+        0x8765_4321,
+    ];
+
+    /// P2 against the old form on the kit: every pair of [`EDGES`], both orders, max and min,
+    /// both ways the host may order equal operands, and two million pairs more (from an LCG,
+    /// half of them with a zero or a denormal): the same stored bits. The compare reads the or
+    /// against `0x80000000` and the mask's `and` has left the block.
+    #[test]
+    fn the_tight_form_stores_the_same_bits_as_the_old() {
+        let build = |max: bool, tight: bool| {
+            let mut k = kit();
+            let (a, b) = (k.input(0), k.input(1));
+            let x = k.fixed(max, a, b);
+            k.put(x);
+            k.m.terminate(k.b, Term::Ret);
+            let made = if tight { tighten(&mut k.m) } else { 0 };
+            assert_eq!(made, u32::from(tight));
+            k.m
+        };
+        for max in [true, false] {
+            let (old, new) = (build(max, false), build(max, true));
+            let s = new.blocks[0].body.iter().find_map(|&i| match new.insts[i as usize].op {
+                Op::Cmp(pred::EQ, x, k) => Some((x, k)),
+                _ => None,
+            });
+            let (x, k) = s.expect("the compare");
+            assert_eq!(k32(&new, k), Some(0x8000_0000));
+            assert!(matches!(new.insts[inst(x).unwrap() as usize].op, Op::Bin(Bin::Or, _, _)));
+            assert_eq!(old.blocks[0].body.len(), new.blocks[0].body.len() + 1, "the mask's and is gone");
+            assert!(sites(&new).is_empty(), "no longer the old shape");
+            let check = |a: u32, b: u32| {
+                for r_first in [true, false] {
+                    let (o, n) = (eval_kit(&old, &[a, b], r_first), eval_kit(&new, &[a, b], r_first));
+                    assert_eq!(o, n, "max {max} ({a:#010x}, {b:#010x}) r_first {r_first}");
+                }
+            };
+            for &a in &EDGES {
+                for &b in &EDGES {
+                    check(a, b);
+                }
+            }
+            let mut s = 0x2545_f491_4f6c_dd1du64;
+            let mut next = || {
+                s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (s >> 32) as u32
+            };
+            for n in 0..1_000_000u32 {
+                let (mut a, mut b) = (next(), next());
+                if n % 2 == 0 {
+                    a &= 0x807F_FFFF;
+                    if n % 4 == 0 {
+                        b &= 0x8000_0000;
+                    }
+                }
+                check(a, b);
+            }
+        }
+    }
+
+    /// P2 leaves a fix-up whose compare something else reads too as it was; and a module with
+    /// no fix-up as it was.
+    #[test]
+    fn the_tight_form_leaves_a_shared_compare() {
+        let mut k = kit();
+        let (a, b) = (k.input(0), k.input(1));
+        let x = k.fixed(true, a, b);
+        let Op::Select(zeros, _, _) = k.m.insts[inst(x).unwrap() as usize].op else { panic!() };
+        let one = k.m.i32(1);
+        let zero = k.m.i32(0);
+        let other = k.m.select(k.b, zeros, one, zero);
+        let f32t = k.f32t;
+        let other = k.m.cast(k.b, Cast::Bitcast, other, f32t);
+        k.put(x);
+        k.put(other);
+        k.m.terminate(k.b, Term::Ret);
+        let before = format!("{:?}", k.m.insts);
+        assert_eq!(tighten(&mut k.m), 0);
+        assert_eq!(format!("{:?}", k.m.insts), before);
+        let mut k = kit();
+        let i = k.input(0);
+        k.put(i);
+        k.m.terminate(k.b, Term::Ret);
+        let consts = k.m.consts.len();
+        assert_eq!(tighten(&mut k.m), 0);
+        assert_eq!(k.m.consts.len(), consts, "no constant made for nothing");
+    }
+
+    /// P2 after the drop: the run counts the drop's numbers and the kept sites made tight.
+    #[test]
+    fn the_run_tightens_what_the_drop_kept() {
+        let mut k = kit();
+        let (a, b, c) = (k.input(0), k.input(1), k.input(2));
+        // one dropped (Log), one kept (stored)
+        let x = k.fixed(true, a, b);
+        let unary = k.unary;
+        let l = k.dx(unary, 23, &[x]);
+        k.put(l);
+        let y = k.fixed(false, a, c);
+        k.put(y);
+        k.m.terminate(k.b, Term::Ret);
+        let mut m = k.m;
+        let counts = drop_fixups(&mut m);
+        assert_eq!((counts.dead, counts.kept), (1, 1));
+        assert_eq!(tighten(&mut m), 1);
+        assert!(sites(&m).is_empty());
+    }
+
     /// A program lowered again counts by its latest lowering.
     #[test]
     fn a_program_lowered_again_counts_by_its_latest_lowering() {
@@ -1391,6 +1907,7 @@ mod tests {
             dead,
             signs,
             kept,
+            tight: 0,
         };
         assert!(s.take(7, c(3, 2, 0, 1)));
         assert!(!s.take(7, c(3, 2, 0, 1)), "the same again is not news");
@@ -1403,7 +1920,8 @@ mod tests {
                 sites: 5,
                 dead: 2,
                 signs: 1,
-                kept: 2
+                kept: 2,
+                tight: 0
             }
         );
     }

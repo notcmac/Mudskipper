@@ -397,6 +397,9 @@ mod tests {
         // first corpus run found it changing 12 of 180 sampled compute programs in NVIDIA's form.
         // Kept out until that is decided, so the rest stay checked.)
         ("CMAC_AMD_ZERO_SIGN", "all"),
+        // (2026-12-28, translator plan round 1, lane szero)
+        ("CMAC_AMD_XR1_ZERO_SIGN", "all"),
+        ("CMAC_AMD_XR1_ZERO_FORM", "all"),
         ("CMAC_AMD_INDIRECT_SIBLINGS", "1"),
     ];
 
@@ -496,6 +499,7 @@ mod tests {
             let armed = [
                 ("dead lds", emit::dead_lds_armed()),
                 ("zero sign", emit::zero_sign_armed()),
+                ("zero form", emit::zero_form_armed()),
                 ("scalar reads", emit::scalar_reads_armed()),
                 ("one exit", emit::one_exit_armed()),
                 ("helper own", emit::helper_own_armed()),

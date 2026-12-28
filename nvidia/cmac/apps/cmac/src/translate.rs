@@ -619,15 +619,25 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
     }
     // 2026-12-25 (the cut plan's X3): the signed-zero fix-ups found and dropped, while armed, a
     // line per program too (`CMAC_AMD_ZERO_SIGN`).
-    if emit::zero_sign_armed() {
+    // (2026-12-28, translator plan round 1, lane szero: `CMAC_AMD_XR1_ZERO_FORM`'s tight test,
+    // counted on the same lines while armed.)
+    let form = emit::zero_form_armed();
+    if emit::zero_sign_armed() || form {
         let t = emit::zero_sign_totals();
+        let tight = |n: u64| if form { format!(", {n} made tight (CMAC_AMD_XR1_ZERO_FORM)") } else { String::new() };
         println!(
             "zero sign    {} programs looked at, {} fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 \
-             operand), {} kept (CMAC_AMD_ZERO_SIGN)",
-            t.programs, t.sites, t.dead, t.signs, t.kept
+             operand), {} kept (CMAC_AMD_ZERO_SIGN){}",
+            t.programs,
+            t.sites,
+            t.dead,
+            t.signs,
+            t.kept,
+            tight(t.tight)
         );
         for (h, c) in emit::zero_sign_programs() {
-            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept", c.sites, c.dead, c.signs, c.kept);
+            let tight = if form { format!(", {} tight", c.tight) } else { String::new() };
+            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept{tight}", c.sites, c.dead, c.signs, c.kept);
         }
     }
     // 2026-12-25 (the cut plan's X7): the programs `CMAC_AMD_GUARD_SELECTS` named, while armed,

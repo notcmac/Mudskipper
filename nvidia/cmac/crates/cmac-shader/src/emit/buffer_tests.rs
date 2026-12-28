@@ -2238,6 +2238,40 @@ pub(super) mod gpu {
             }
         }
 
+        /// 2026-12-28 (translator plan round 1, lane szero P2, `CMAC_AMD_XR1_ZERO_FORM`). Lowered
+        /// through the translator and run on the card and on WARP: a max, a min and a max3 stored
+        /// as they are (every fix-up kept) with the tight test give the same bits as the old test
+        /// on every pair of edge values (exact compare, NaNs too), and the DXIL changes.
+        #[test]
+        fn zero_form_tight_test_runs_bit_for_bit() {
+            use crate::emit::bitcode::opt::zero_sign::{Switch, with_form};
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            let form = |on: bool| if on { Switch::All } else { Switch::Off };
+            let dxil = |on: bool, body: &[u32]| with_form(form(on), || with_float_bits(0, || build_valu_cs(body).dxil));
+            let run = |on: bool, body: &[u32]| with_form(form(on), || eval_shader(0, body, &cases));
+            // v_max3_f32 (GFX10 VOP3 0x154) v0 = max3(v1, v2, v1): two nested fix-ups
+            let max3 = [(0x35 << 26) | (0x154 << 16), (vgpr(1) as u32) << 18 | (vgpr(2) as u32) << 9 | vgpr(1) as u32];
+            for (name, body) in [
+                ("max", vec![vop2(0x10, 0, 2, vgpr(1))]),
+                ("min", vec![vop2(0x0F, 0, 2, vgpr(1))]),
+                ("max3", max3.to_vec()),
+            ] {
+                let off = dxil(false, &body);
+                assert_ne!(off, dxil(true, &body), "{name}: the tight test is made");
+                let (old, new) = (run(false, &body), run(true, &body));
+                for ((label, o), (_, n)) in old.iter().zip(new.iter()) {
+                    for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(o.iter().zip(n.iter())) {
+                        assert_eq!(g1, g0, "{label} {name} ({a:#010x}, {b:#010x}): tight {g1:#010x}, old {g0:#010x}");
+                    }
+                }
+            }
+        }
+
         #[test]
         fn legacy_mul_bit1_matches_baseline_across_edge_cases_and_constants() {
             let mut pair_cases = Vec::new();

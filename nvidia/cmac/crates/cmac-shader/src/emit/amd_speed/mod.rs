@@ -261,6 +261,8 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_MESH_ONE_SITE", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_MESH_ONE_SITE_VGPRS", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),
+    ("CMAC_AMD_XR1_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`; widens `CMAC_AMD_ZERO_SIGN`'s list), emit/bitcode/opt/zero_sign.rs"),
+    ("CMAC_AMD_XR1_ZERO_FORM", "new-work part ZeroSign (`new_work_code`, its own tag in `feed`), emit/bitcode/opt/zero_sign.rs"),
     ("CMAC_AMD_PROMOTE_CBVS", "per program in its rules digest (`emit::lower::promote::amd_feed`, emit/lower/promote.rs)"),
     ("CMAC_AMD_SPLIT_JOINS", "in `SWITCHES` (every key takes its value), emit/lower.rs"),
     (

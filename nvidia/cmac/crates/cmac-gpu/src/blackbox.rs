@@ -649,7 +649,38 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
     let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
-    bb::set_meta("shader.zero_sign.list", &list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default()));
+    // 2026-12-28 (translator plan round 1, lane szero P1): the list widened by
+    // `CMAC_AMD_XR1_ZERO_SIGN` (while `CMAC_AMD_ZERO_SIGN` is unset) is said once, as such.
+    let widened = cmac_shader::emit::zero_sign_widened();
+    let list = if widened {
+        let v = std::env::var(cmac_shader::emit::ZERO_SIGN_XR1_SWITCH).unwrap_or_default();
+        widen_words(&v, &cmac_shader::emit::zero_sign_widen_switch())
+    } else {
+        list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default())
+    };
+    if widened {
+        tracing::info!(switch = cmac_shader::emit::ZERO_SIGN_XR1_SWITCH, "translator: signed-zero drop list {list}");
+        bb::set_meta("shader.amd_xr1_zero_sign", &list);
+    }
+    bb::set_meta("shader.zero_sign.list", &list);
+    // (lane szero P2: the tight fix-up form, said once when armed)
+    if cmac_shader::emit::zero_form_armed() {
+        let form = zero_sign_switch_text(&cmac_shader::emit::zero_form_switch());
+        tracing::info!(
+            switch = cmac_shader::emit::ZERO_FORM_SWITCH,
+            "translator: signed-zero fix-ups kept get the tight test ((a|b) == 0x80000000, one op fewer, exact): {form}"
+        );
+        bb::set_meta("shader.amd_xr1_zero_form", &form);
+    }
+}
+
+/// 2026-12-28 (lane szero P1). The list meta's words where `CMAC_AMD_XR1_ZERO_SIGN` made it.
+fn widen_words(value: &str, widen: &cmac_shader::emit::ZeroSignSwitch) -> String {
+    let added = match widen {
+        cmac_shader::emit::ZeroSignSwitch::Programs(l) => format!("{} programs added", l.len()),
+        other => zero_sign_switch_text(other),
+    };
+    format!("widened: CMAC_AMD_XR1_ZERO_SIGN={} ({added} to the AMD default)", value.trim())
 }
 
 /// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
@@ -698,14 +729,22 @@ fn zero_sign(n: &cmac_shader::emit::ZeroSignNote) {
         "program {program}: {} signed-zero fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 operand), {} kept",
         c.sites, c.dead, c.signs, c.kept
     );
-    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, "translator zero sign: {message}");
+    // (2026-12-28, lane szero P2: the kept ones made tight, said only while the tight form is armed)
+    let form = cmac_shader::emit::zero_form_armed();
+    let message = if form { format!("{message}, {} made tight", c.tight) } else { message };
+    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, tight = c.tight, "translator zero sign: {message}");
     if bb::running() {
         let shape = bb::payload::fnv64(&[b"zero_sign", &[u8::from(c.kept > 0)]]);
         bb::log_event(3, "cmac_shader::zero_sign", shape, &message);
-        bb::set_meta(
-            "shader.zero_sign.counts",
-            &format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept),
-        );
+        if form && c.tight > 0 {
+            let shape = bb::payload::fnv64(&[b"zero_form", &[1]]);
+            bb::log_event(3, "cmac_shader::zero_form", shape, &message);
+        }
+        let mut counts = format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept);
+        if form {
+            counts.push_str(&format!(", made tight {}", t.tight));
+        }
+        bb::set_meta("shader.zero_sign.counts", &counts);
     }
 }
 
@@ -728,6 +767,15 @@ fn the_zero_sign_meta_names_its_programs() {
     assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
     assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", true, None), "the AMD default");
     assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", false, Some("off")), "explicit: CMAC_AMD_ZERO_SIGN=off");
+    // (2026-12-28, lane szero P1)
+    assert_eq!(
+        widen_words(" 1 ", &cmac_shader::emit::parse_zero_sign_widen(Some("1"))),
+        format!("widened: CMAC_AMD_XR1_ZERO_SIGN=1 ({} programs added to the AMD default)", cmac_shader::emit::ZERO_SIGN_XR1_TOP.len())
+    );
+    assert_eq!(
+        widen_words("all", &cmac_shader::emit::parse_zero_sign_widen(Some("all"))),
+        "widened: CMAC_AMD_XR1_ZERO_SIGN=all (on (every program) to the AMD default)"
+    );
     assert_eq!(
         list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),
         "explicit: CMAC_AMD_HALF_ALU=59b1ba494f18c894,71883e40620a567a"
