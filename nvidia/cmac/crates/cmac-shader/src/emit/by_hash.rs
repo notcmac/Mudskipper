@@ -937,6 +937,9 @@ fn rules_digest_with_scoped(
     // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its form and the
     // tuning part's code in its own digest alone, `one_exit::feed`.)
     any |= super::one_exit::feed(h, &mut f);
+    // (2026-12-28, phase 3b: a program `CMAC_AMD_XR3B_WAVE` takes on an AMD host, its tag and the
+    // tuning part's code in its own digest alone, `console_wave::feed`.)
+    any |= super::console_wave::feed(h, &mut f);
     // (2026-12-25, P11-K6: a program `CMAC_AMD_SCALAR_READS` names on an AMD host, the tuning
     // part's code and `alike.rs` in its own digest alone, `scalar_reads::feed`.)
     any |= super::scalar_reads::feed(h, &mut f);

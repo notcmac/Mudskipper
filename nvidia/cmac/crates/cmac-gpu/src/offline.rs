@@ -386,6 +386,7 @@ mod tests {
         ("CMAC_AMD_LEAN_REPLACE", "1"),
         ("CMAC_AMD_MESH_ONE_SITE", "all"),
         ("CMAC_AMD_ONE_EXIT", "all"),
+        ("CMAC_AMD_XR3B_WAVE", "all"),
         ("CMAC_AMD_PROMOTE_CBVS", "all"),
         ("CMAC_AMD_ROOT_VIEWS", "auto"),
         ("CMAC_AMD_RAYBIN_SCAN", "1"),

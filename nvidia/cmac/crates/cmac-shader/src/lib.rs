@@ -837,6 +837,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::Tune, include_str!("emit/new_work/gather_hoist.rs")),
     // (2026-12-25: the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`, under the tuning's part.)
     (NewWorkPart::Tune, include_str!("emit/new_work/one_exit.rs")),
+    // (2026-12-28: the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/console_wave.rs")),
     // (2026-12-25: the cut plan's P11-K6, `CMAC_AMD_SCALAR_READS`, under the tuning's part.)
     (NewWorkPart::Tune, include_str!("emit/new_work/scalar_reads.rs")),
     // (2026-12-28: order 66 row 7, `CMAC_AMD_HELPER_OWN`, under the tuning's part.)

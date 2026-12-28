@@ -6431,6 +6431,18 @@ impl<'a> Lower<'a> {
             }
             // cmac-key:sibling-begin
             // cmac-key:new-work-begin tune
+            // (2026-12-28, the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`: the console's
+            // wave of 32 declared for an undeclared compute program the switch takes, before the
+            // body is lowered, so the group's shape and thread ids follow it; `console_wave`.)
+            if super::console_wave::takes(super::by_hash::current_hash()) {
+                let compute = !s.pixel && s.mesh.is_none();
+                let outcome =
+                    super::console_wave::decide(compute, x.native.wave64, s.wave_size, cs.threads, host_max_wave());
+                if let Ok(w) = outcome {
+                    s.wave_size = Some(w);
+                }
+                super::console_wave::survey(super::by_hash::current_hash(), outcome);
+            }
             // (2026-12-23, the learning plan's B1: a tuned program's group-memory floor, after the
             // wave decision so a program without group memory keeps its declaration, and after
             // every slot the lowering hands out, so no address moves; `emit::tune`.)

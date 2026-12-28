@@ -108,6 +108,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/gather_hoist.rs",
     // (2026-12-25: divergent loops with one exit by program, `CMAC_AMD_ONE_EXIT`, the tuning's part.)
     "emit/new_work/one_exit.rs",
+    // (2026-12-28: the console's wave by program, `CMAC_AMD_XR3B_WAVE`, the tuning's part.)
+    "emit/new_work/console_wave.rs",
     // (2026-12-25: first-lane scalar reads by program, `CMAC_AMD_SCALAR_READS`, the tuning's part.)
     "emit/new_work/scalar_reads.rs",
     // (2026-12-25: group memory nothing reads by program, `CMAC_AMD_DEAD_LDS`, the tuning's part.)

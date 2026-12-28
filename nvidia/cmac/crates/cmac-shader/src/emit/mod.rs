@@ -282,6 +282,15 @@ pub use one_exit::{
     programs as one_exit_programs, set_note as set_one_exit_note, switch as one_exit_switch,
     from_default as one_exit_from_default, AMD_DEFAULT as ONE_EXIT_AMD_DEFAULT,
 };
+// 2026-12-28 (the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`): an AMD host's console wave
+// of 32 declared for an undeclared compute program, by program (`emit/new_work/console_wave.rs`).
+#[path = "new_work/console_wave.rs"]
+pub(crate) mod console_wave;
+pub use console_wave::{
+    ConsoleWaveCounts, ConsoleWaveNote, Kept as ConsoleWaveKept, SWITCH as XR3B_WAVE_SWITCH, Switch as ConsoleWaveSwitch,
+    armed as console_wave_armed, counts as console_wave_counts, parse as parse_console_wave,
+    programs as console_wave_programs, set_note as set_console_wave_note, switch as console_wave_switch,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin

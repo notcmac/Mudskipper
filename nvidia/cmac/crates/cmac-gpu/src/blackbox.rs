@@ -1539,6 +1539,77 @@ fn the_gather_hoist_meta_names_its_programs() {
     );
 }
 
+// ---- the translator's console wave by program (AMD, 2026-12-28, phase 3b) ----
+
+/// The host is made: on an AMD card the translator's console wave of 32 for undeclared compute
+/// programs (`CMAC_AMD_XR3B_WAVE`, `cmac_shader::emit`) may be armed; said once in the log when
+/// it is, and each program it takes is logged and recorded ([`console_wave`]). The meta
+/// `shader.amd_xr3b_wave` says the switch's state (on an AMD card only; never armed on another).
+pub(crate) fn console_wave_start(is_amd: bool) {
+    cmac_shader::emit::set_console_wave_note(console_wave);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::console_wave_armed();
+    let what = console_wave_switch_text(cmac_shader::emit::console_wave_switch());
+    if armed {
+        tracing::info!(armed, switch = cmac_shader::emit::XR3B_WAVE_SWITCH, "translator: console wave by program (phase 3b): {what}");
+    }
+    bb::set_meta("shader.amd_xr3b_wave", &what);
+}
+
+fn console_wave_switch_text(s: &cmac_shader::emit::ConsoleWaveSwitch) -> String {
+    use cmac_shader::emit::ConsoleWaveSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (all programs)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch takes (`cmac_shader::emit::ConsoleWaveNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::console_wave`; its shape says declared or the
+/// reason kept) and the meta `shader.amd_xr3b_wave.counts` updated.
+fn console_wave(n: &cmac_shader::emit::ConsoleWaveNote) {
+    let message = console_wave_text(n);
+    let program = format!("{:016x}", n.program);
+    tracing::info!(program, declared = n.outcome.is_ok(), "translator xr3b wave: {message}");
+    if bb::running() {
+        let code = match n.outcome {
+            Ok(_) => 0u8,
+            Err(k) => k.code() as u8,
+        };
+        let shape = bb::payload::fnv64(&[b"console_wave", &[code]]);
+        bb::log_event(3, "cmac_shader::console_wave", shape, &message);
+        let c = n.counts;
+        bb::set_meta("shader.amd_xr3b_wave.counts", &format!("declared {}, kept {}", c.declared, c.kept));
+    }
+}
+
+fn console_wave_text(n: &cmac_shader::emit::ConsoleWaveNote) -> String {
+    match n.outcome {
+        Ok(w) => format!("program {:016x}: the console's wave declared ({w} lanes)", n.program),
+        Err(k) => format!("program {:016x}: wave kept as the lowering made it ({})", n.program, k.words()),
+    }
+}
+
+/// 2026-12-28. The console-wave words name programs and the switch the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_console_wave_words_name_programs() {
+    use cmac_shader::emit::{ConsoleWaveCounts, ConsoleWaveKept, ConsoleWaveNote, parse_console_wave};
+    let c = ConsoleWaveCounts { declared: 1, kept: 0 };
+    let n = ConsoleWaveNote { program: 0x982f_3ccc_d5c0_4294, outcome: Ok(32), counts: c };
+    assert_eq!(console_wave_text(&n), "program 982f3cccd5c04294: the console's wave declared (32 lanes)");
+    let n = ConsoleWaveNote { program: 0x982f_3ccc_d5c0_4294, outcome: Err(ConsoleWaveKept::Declared), counts: c };
+    assert_eq!(console_wave_text(&n), "program 982f3cccd5c04294: wave kept as the lowering made it (a wave size declared already)");
+    assert_eq!(console_wave_switch_text(&parse_console_wave(Some("982f3cccd5c04294"))), "on (1 programs: 982f3cccd5c04294)");
+    assert_eq!(console_wave_switch_text(&parse_console_wave(None)), "off");
+}
+
 // ---- the translator's one-exit loops (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card the translator's one-exit loops by program

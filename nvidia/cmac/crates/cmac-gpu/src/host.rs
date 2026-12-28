@@ -5781,6 +5781,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD card's divergent loops
         // with one exit by program, logged and put in the black box per program.
         crate::blackbox::one_exit_start(is_amd);
+        // 2026-12-28 (the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`, off unless set): the
+        // console's wave of 32 for undeclared compute programs, logged once when on and per program.
+        crate::blackbox::console_wave_start(is_amd);
         // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
         // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
         crate::blackbox::scalar_reads_start(is_amd);

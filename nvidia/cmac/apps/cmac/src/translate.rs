@@ -684,6 +684,17 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             }
         }
     }
+    // 2026-12-28 (the translator plan's phase 3b): the programs `CMAC_AMD_XR3B_WAVE` took, while armed.
+    if emit::console_wave_armed() {
+        let c = emit::console_wave_counts();
+        println!("xr3b wave    {} declared 32, {} kept (CMAC_AMD_XR3B_WAVE)", c.declared, c.kept);
+        for (h, o) in emit::console_wave_programs() {
+            match o {
+                Ok(w) => println!("xr3b wave    {h:016x}: declared {w}"),
+                Err(k) => println!("xr3b wave    {h:016x}: kept ({})", k.words()),
+            }
+        }
+    }
     // 2026-12-28 (translator round 1, lane "fma"): the position programs
     // `CMAC_AMD_XR1_FMA_FUSE` fused (every FMad made Fma), while armed.
     {

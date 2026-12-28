@@ -257,6 +257,7 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_GUARD_SELECTS", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs)"),
     ("CMAC_AMD_GATHER_HOIST", "new-work part Tune (`new_work_code`, emit/new_work/gather_hoist.rs)"),
     ("CMAC_AMD_ONE_EXIT", "new-work part Tune (`new_work_code`, emit/new_work/one_exit.rs)"),
+    ("CMAC_AMD_XR3B_WAVE", "new-work part Tune (`new_work_code`, emit/new_work/console_wave.rs)"),
     ("CMAC_AMD_SCALAR_READS", "new-work part Tune (`new_work_code`, emit/new_work/scalar_reads.rs)"),
     ("CMAC_AMD_DEAD_LDS", "new-work part Tune (`new_work_code`, emit/new_work/dead_lds.rs)"),
     ("CMAC_AMD_HELPER_OWN", "new-work part Tune (`new_work_code`, emit/new_work/helper_own.rs)"),
