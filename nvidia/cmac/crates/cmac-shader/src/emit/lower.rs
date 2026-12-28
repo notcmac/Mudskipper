@@ -1243,6 +1243,9 @@ struct Lower<'a> {
     /// the switch takes the program.
     scalar_alike: Option<super::alike::Alike>,
     scalar_reads: Option<super::scalar_reads::ScalarReadCounts>,
+    /// 2026-12-28 (`CMAC_AMD_XR1_MED3_TRIM`, an AMD host only, round 1 lane guard): the
+    /// lowering's non-IEEE med3 sites and NaN selects dropped; `Some` while the trim is armed.
+    med3_trim: Option<super::bitcode::opt::guard_sel::Med3Counts>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
     /// The program tests float classes (`v_cmp_class_*`, `v_cmpx_class_*`): `FAST_MUL_LEGACY`
@@ -6714,6 +6717,7 @@ impl<'a> Lower<'a> {
             // cmac-key:new-work-begin tune
             scalar_alike,
             scalar_reads,
+            med3_trim: super::bitcode::opt::guard_sel::med3_counts(),
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             has_class_check,
@@ -7700,6 +7704,11 @@ impl<'a> Lower<'a> {
         // latest lowering; `emit/new_work/scalar_reads.rs`.)
         if let Some(counts) = self.scalar_reads {
             super::scalar_reads::survey(super::by_hash::current_hash(), counts);
+        }
+        // (2026-12-28, `CMAC_AMD_XR1_MED3_TRIM`: the program's med3 sites and trims, told by its
+        // latest lowering; `emit/new_work/guard_sel.rs`.)
+        if let Some(counts) = self.med3_trim {
+            super::bitcode::opt::guard_sel::med3_survey(super::by_hash::current_hash(), counts);
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
@@ -9748,6 +9757,25 @@ impl<'a> Lower<'a> {
         }
         let lo = self.binary(36, a, b);
         let median = self.median_with_pair_min(a, b, third, lo);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, `CMAC_AMD_XR1_MED3_TRIM`, an AMD host only, round 1 lane guard: with
+        // `x` and a smaller constant in the first two operands and the larger constant third, the
+        // NaN select below is the identity, so the median alone is the same bits in every lane;
+        // the proof and its tests are in `emit/new_work/guard_sel.rs`.)
+        if self.med3_trim.is_some() {
+            let k = [a, b, third].map(|x| self.s.m.float_k(x));
+            let trim = super::bitcode::opt::guard_sel::med3_nan_select_identity(k);
+            if let Some(n) = self.med3_trim.as_mut() {
+                n.sites += 1;
+                n.trimmed += u32::from(trim);
+            }
+            if trim {
+                return median;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let least = self.binary(36, lo, third);
         let nan_a = self.is_nan_f32(a);
         let nan_b = self.is_nan_f32(b);

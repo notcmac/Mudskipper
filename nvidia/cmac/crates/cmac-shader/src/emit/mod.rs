@@ -253,6 +253,12 @@ pub use bitcode::opt::guard_sel::{
     armed as guard_sel_armed, form_text as guard_sel_form_text, from_default as guard_sel_from_default,
     parse as parse_guard_sel, programs as guard_sel_programs,
     set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
+    // (2026-12-28, round 1 lane guard: `CMAC_AMD_XR1_GUARD_WIDE` and `CMAC_AMD_XR1_MED3_TRIM`.)
+    MED3_SWITCH as XR1_MED3_TRIM_SWITCH, Med3Counts as Xr1Med3Counts, Med3Note as Xr1Med3Note,
+    Med3Totals as Xr1Med3Totals, WIDE as XR1_GUARD_WIDE, WIDE_SWITCH as XR1_GUARD_WIDE_SWITCH,
+    med3_programs as xr1_med3_programs, med3_totals as xr1_med3_totals, med3_trim_armed as xr1_med3_trim_armed,
+    med3_trim_asked as xr1_med3_trim_asked, set_med3_note as set_xr1_med3_note, wide_armed as xr1_guard_wide_armed,
+    wide_asked as xr1_guard_wide_asked,
 };
 // (2026-12-25, the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`): an AMD host's loop-invariant
 // arithmetic out of loops by program (`emit/new_work/gather_hoist.rs`).

@@ -250,7 +250,9 @@ pub fn switch() -> &'static Switch {
     #[cfg(not(test))]
     {
         static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref()))
+        READ.get_or_init(|| {
+            parse_with_wide(std::env::var(SWITCH).ok().as_deref(), on_word(std::env::var(WIDE_SWITCH).ok().as_deref()))
+        })
     }
 }
 
@@ -321,15 +323,244 @@ pub(in crate::emit) fn passes_here() -> Option<u32> {
 /// The rules digest of the program `hash` (`by_hash::rules_for`): the tag, the form, the fewest
 /// selects and the tuning part's code, only for a program the switch takes; nothing (and the
 /// digest as it was) for every other program.
+///
+/// 2026-12-28 (round 1, lane guard): with `CMAC_AMD_XR1_MED3_TRIM` armed ([`med3_trim_armed`]),
+/// every program's digest also takes [`MED3_TAG`] and the part's code (the trim may reach any
+/// program with a non-IEEE med3); unset, or on another maker's card, nothing more is fed.
 pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bool {
-    let Some(form) = takes(hash) else {
+    let mut any = false;
+    if let Some(form) = takes(hash) {
+        f.u64(TAG);
+        f.u8(form);
+        f.usize(MIN_SELECTS);
+        f.bytes(crate::new_work_code(crate::NewWorkPart::Tune));
+        any = true;
+    }
+    if hash != 0 && med3_trim_armed() {
+        f.u64(MED3_TAG);
+        f.bytes(crate::new_work_code(crate::NewWorkPart::Tune));
+        any = true;
+    }
+    any
+}
+
+// ---- round 1 of the translator plan, lane guard (2026-12-28) ----
+//
+// Two AMD-only switches, both off unless set to an on word (`1`, `on`, `true`, `yes`):
+//
+// - `CMAC_AMD_XR1_GUARD_WIDE` (X7 widening): with `CMAC_AMD_GUARD_SELECTS` unset, the AMD default
+//   list is [`AMD_DEFAULT`] and [`WIDE`] (programs RGA showed better offline). A value set for
+//   `CMAC_AMD_GUARD_SELECTS` still wins whole, as before. Exact by the same proof as every X7 form
+//   (the module doc); what amdxc makes of it is RGA's and the flight's to show.
+// - `CMAC_AMD_XR1_MED3_TRIM`: the non-IEEE med3 (`Lower::med3`) drops its NaN select where the
+//   operands are `med3(x, k1, k2)` or `med3(k1, x, k2)` with constants `k1 < k2`, both finite and
+//   normal or zero ([`med3_nan_select_identity`]). Proof: where an operand is NaN it can only be
+//   `x`. Under the host rule that today's form already relies on (a NaN operand of FMin/FMax gives
+//   the other operand), lo = FMin(x,k1) = k1, FMax(x,k1) = k1, t = FMin(k1,k2) = k1,
+//   median = FMax(k1,k1) = k1 and least = FMin(k1,k2) = k1. Under IEEE-mode quieting of a
+//   signalling x (FMin/FMax give qNaN(x)): t = k2, median = FMax(qNaN,k2) = k2 and
+//   least = FMin(qNaN,k2) = k2. So in every NaN lane median == least and the select is the
+//   identity; in every other lane it already chose median. Strict `k1 < k2` and no subnormal
+//   constant keep FMin(k1,k2) one value (no +-0 tie, also after a denormal flush). Tested on every
+//   NaN `x` and, `#[ignore]`d, on all 2^32 `x` (`tests::med3_*`). Not proven: a host whose FMin
+//   and FMax follow different NaN rules from each other (none known).
+
+/// The X7 widening switch.
+pub const WIDE_SWITCH: &str = "CMAC_AMD_XR1_GUARD_WIDE";
+
+/// The med3 NaN-select trim switch.
+pub const MED3_SWITCH: &str = "CMAC_AMD_XR1_MED3_TRIM";
+
+/// The rules digest's tag of the med3 trim ([`feed`]; "XR1MED" 1).
+const MED3_TAG: u64 = 0x5852_314d_4544_0001;
+
+/// 2026-12-28 (round 1, lane guard). The programs and forms [`WIDE_SWITCH`] adds to
+/// [`AMD_DEFAULT`] (none of them is in it): of the top-40 guard-select programs RGA (gfx1100) could
+/// build, those 1.5% or more fewer VALU with no VGPR allocation step, not already running the pass
+/// set through a forced word (fd46, 59b1) and not latency-bound (the TL pixels 60aa, 1cd9, a9a0).
+pub const WIDE: &str =
+    "46539424133f9b74=gs,f0c91b4d2578f5bf=gs,940c2635dc1312f4=gs+if,2dc364df5d3278b8=gs,43e24028d4a1faef=gs";
+
+/// Whether a switch's value is an on word (`1`, `on`, `true`, `yes`; unset and anything else off).
+pub fn on_word(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)))
+}
+
+/// [`parse_with_default`] with the widening (`wide`): unset, [`AMD_DEFAULT`] and [`WIDE`]; any
+/// value set is [`parse`]'s, whatever `wide` says. `wide` false is [`parse_with_default`].
+pub fn parse_with_wide(value: Option<&str>, wide: bool) -> Switch {
+    match value {
+        None if wide => parse(Some(&format!("{AMD_DEFAULT},{WIDE}"))),
+        _ => parse_with_default(value),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's widening and med3 trim on its thread (else off).
+    static TEST_XR1: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+}
+
+/// Runs `f` with the widening and the med3 trim as given on this thread (tests; an AMD host).
+#[cfg(test)]
+pub(crate) fn with_xr1<R>(wide: bool, med3: bool, f: impl FnOnce() -> R) -> R {
+    let before = TEST_XR1.replace((wide, med3));
+    let r = f();
+    TEST_XR1.set(before);
+    r
+}
+
+/// Whether [`WIDE_SWITCH`] is set to an on word (read once; whatever the host).
+pub fn wide_asked() -> bool {
+    #[cfg(test)]
+    {
+        TEST_XR1.get().0
+    }
+    #[cfg(not(test))]
+    {
+        static READ: OnceLock<bool> = OnceLock::new();
+        *READ.get_or_init(|| on_word(std::env::var(WIDE_SWITCH).ok().as_deref()))
+    }
+}
+
+/// Whether the widening adds its programs in this process: asked, an AMD host, and
+/// `CMAC_AMD_GUARD_SELECTS` unset (a value set wins whole).
+pub fn wide_armed() -> bool {
+    wide_asked() && from_default() && (cfg!(test) || crate::emit::lower::host_is_amd())
+}
+
+/// Whether [`MED3_SWITCH`] is set to an on word (read once; whatever the host).
+pub fn med3_trim_asked() -> bool {
+    #[cfg(test)]
+    {
+        TEST_XR1.get().1
+    }
+    #[cfg(not(test))]
+    {
+        static READ: OnceLock<bool> = OnceLock::new();
+        *READ.get_or_init(|| on_word(std::env::var(MED3_SWITCH).ok().as_deref()))
+    }
+}
+
+/// [`med3_trim_armed`] on a host that is AMD's or not: never on another maker's card.
+pub fn med3_trim_armed_for(amd: bool, asked: bool) -> bool {
+    amd && asked
+}
+
+/// Whether the med3 trim runs in this process: asked and an AMD host (in tests the switch alone).
+pub fn med3_trim_armed() -> bool {
+    med3_trim_armed_for(cfg!(test) || crate::emit::lower::host_is_amd(), med3_trim_asked())
+}
+
+/// Whether a constant is one the trim takes: finite, and normal or a zero (no subnormal, which a
+/// host may flush).
+fn plain_constant(k: f32) -> bool {
+    k.is_finite() && (k == 0.0 || k.is_normal())
+}
+
+/// Whether the NaN select of a non-IEEE med3 with these operands (`Some` a constant, `None` not
+/// one) is the identity (the switch's proof above): the third a constant `k2`, exactly one of the
+/// first two a constant `k1`, both [`plain_constant`], and `k1 < k2`.
+pub fn med3_nan_select_identity(k: [Option<f32>; 3]) -> bool {
+    let [first, second, Some(k2)] = k else {
         return false;
     };
-    f.u64(TAG);
-    f.u8(form);
-    f.usize(MIN_SELECTS);
-    f.bytes(crate::new_work_code(crate::NewWorkPart::Tune));
-    true
+    let k1 = match (first, second) {
+        (Some(k1), None) | (None, Some(k1)) => k1,
+        _ => return false,
+    };
+    plain_constant(k1) && plain_constant(k2) && k1 < k2
+}
+
+/// One lowering's non-IEEE med3 sites and the NaN selects it dropped (`Lower::med3`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Med3Counts {
+    /// Non-IEEE med3 sites lowered.
+    pub sites: u32,
+    /// Of them, NaN selects dropped.
+    pub trimmed: u32,
+}
+
+/// `Some` (zero counts) for a lowering when the trim is armed, else `None` (the lowering's field).
+pub(in crate::emit) fn med3_counts() -> Option<Med3Counts> {
+    med3_trim_armed().then(Med3Counts::default)
+}
+
+/// The med3 trim's totals since the start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Med3Totals {
+    /// Programs lowered with the trim armed.
+    pub programs: u64,
+    /// Non-IEEE med3 sites in them.
+    pub sites: u64,
+    /// NaN selects dropped.
+    pub trimmed: u64,
+}
+
+/// One program lowered with the trim armed, for the host's note ([`set_med3_note`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Med3Note {
+    /// The program's hash.
+    pub program: u64,
+    pub counts: Med3Counts,
+    /// [`med3_totals`] with this lowering counted (in place of the program's earlier one).
+    pub totals: Med3Totals,
+}
+
+static MED3_NOTE: OnceLock<fn(&Med3Note)> = OnceLock::new();
+
+/// Who is told of each program the trim lowered (`cmac-gpu`). Once; later calls are ignored.
+pub fn set_med3_note(note: fn(&Med3Note)) {
+    let _ = MED3_NOTE.set(note);
+}
+
+#[derive(Default)]
+struct Med3Survey {
+    seen: HashMap<u64, Med3Counts>,
+    totals: Med3Totals,
+}
+
+static MED3_SURVEY: Mutex<Option<Med3Survey>> = Mutex::new(None);
+
+/// The med3 trim's totals so far.
+pub fn med3_totals() -> Med3Totals {
+    MED3_SURVEY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.totals).unwrap_or_default()
+}
+
+/// Each program lowered with the trim armed and a non-IEEE med3, as last lowered (by hash).
+pub fn med3_programs() -> Vec<(u64, Med3Counts)> {
+    let guard = MED3_SURVEY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<(u64, Med3Counts)> =
+        guard.as_ref().map(|s| s.seen.iter().map(|(&h, &c)| (h, c)).collect()).unwrap_or_default();
+    list.sort_unstable_by_key(|p| p.0);
+    list
+}
+
+/// A lowering's counts, at its end (`Lower`): told when news (a first lowering with a med3 site,
+/// or other numbers than the program's last).
+pub(in crate::emit) fn med3_survey(program: u64, c: Med3Counts) {
+    if c.sites == 0 {
+        return;
+    }
+    let totals = {
+        let mut guard = MED3_SURVEY.lock().unwrap_or_else(|e| e.into_inner());
+        let s = guard.get_or_insert_with(Med3Survey::default);
+        let t = &mut s.totals;
+        match s.seen.insert(program, c) {
+            Some(was) if was == c => return,
+            Some(was) => {
+                t.sites -= u64::from(was.sites);
+                t.trimmed -= u64::from(was.trimmed);
+            }
+            None => t.programs += 1,
+        }
+        t.sites += u64::from(c.sites);
+        t.trimmed += u64::from(c.trimmed);
+        s.totals
+    };
+    if let Some(note) = MED3_NOTE.get() {
+        note(&Med3Note { program, counts: c, totals });
+    }
 }
 
 // ---- the if-regions ----
@@ -1387,6 +1618,212 @@ mod tests {
             }
         );
         same_everywhere(&before, &k.m);
+    }
+    // ---- round 1, lane guard (2026-12-28) ----
+
+    /// The widening adds [`WIDE`] to the default only while `CMAC_AMD_GUARD_SELECTS` is unset;
+    /// off, the default is what it was; a value set wins whole either way.
+    #[test]
+    fn the_widening_adds_its_programs_to_the_default_only() {
+        assert_eq!(parse_with_wide(None, false), parse_with_default(None), "off: the default as before");
+        let wide = parse_with_wide(None, true);
+        let Switch::Programs(list) = &wide else { panic!("the widened default names programs") };
+        let Switch::Programs(base) = parse_with_default(None) else { panic!() };
+        let Switch::Programs(added) = parse(Some(WIDE)) else { panic!("WIDE parses") };
+        assert_eq!(list.len(), base.len() + added.len(), "no WIDE program is in the default already");
+        for &(h, f) in &base {
+            assert_eq!(wide.form(h), Some(f), "{h:016x} keeps its default form");
+        }
+        for &(h, f) in &added {
+            assert_eq!(wide.form(h), Some(f), "{h:016x}");
+        }
+        assert_eq!(wide.form(0x940c_2635_dc13_12f4), Some(FORM_GS | FORM_IF));
+        assert_eq!(wide.form(0xfd46_5200_3220_8bed), None, "fd46 runs its forced word's guard set already");
+        for v in ["0", "off", "a53a7977fe762268=g"] {
+            assert_eq!(parse_with_wide(Some(v), true), parse(Some(v)), "{v}");
+        }
+        assert!(!wide_asked() && !wide_armed(), "off unless set");
+        with_xr1(true, false, || assert!(wide_asked()));
+    }
+
+    #[test]
+    fn the_round_one_switches_take_on_words_only() {
+        for on in ["1", "on", "ON", " true ", "yes"] {
+            assert!(on_word(Some(on)), "{on:?}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off"), Some("2"), Some("all")] {
+            assert!(!on_word(off), "{off:?}");
+        }
+        assert!(!med3_trim_armed_for(false, true), "never on another maker's card");
+        assert!(med3_trim_armed_for(true, true) && !med3_trim_armed_for(true, false));
+        assert!(!med3_trim_armed() && med3_counts().is_none(), "off unless set");
+        with_xr1(false, true, || assert_eq!(med3_counts(), Some(Med3Counts::default())));
+    }
+
+    /// The trim keys every program while armed and none while off (the digest as it was).
+    #[test]
+    fn the_med3_trim_keys_only_while_armed() {
+        let digest = |h: u64| {
+            let mut f = crate::emit::by_hash::Feed::for_tests();
+            let fed = feed(h, &mut f);
+            (fed, f.finish_for_tests())
+        };
+        let empty = crate::emit::by_hash::Feed::for_tests().finish_for_tests();
+        assert_eq!(digest(7), (false, empty), "off: nothing fed");
+        with_xr1(true, false, || assert_eq!(digest(7), (false, empty), "the widening alone keys through takes()"));
+        with_xr1(false, true, || {
+            let (fed, d) = digest(7);
+            assert!(fed && d != empty);
+            assert_eq!(digest(7), (true, d), "the same twice");
+            assert_eq!(digest(0), (false, empty), "no program entered");
+        });
+    }
+
+    #[test]
+    fn the_med3_trim_takes_the_clamp_layouts_only() {
+        let (x, k) = (None, Some);
+        assert!(med3_nan_select_identity([x, k(0.0), k(1.0)]));
+        assert!(med3_nan_select_identity([k(0.0), x, k(1.0)]));
+        assert!(med3_nan_select_identity([x, k(-0.0), k(1.0)]));
+        assert!(med3_nan_select_identity([x, k(f32::MIN), k(f32::MAX)]));
+        assert!(med3_nan_select_identity([x, k(f32::MIN_POSITIVE), k(2.0)]));
+        for no in [
+            [x, k(1.0), k(0.0)],                     // the smaller constant third
+            [k(0.0), k(1.0), x],                     // the variable third
+            [x, k(1.0), k(1.0)],                     // no strict order
+            [x, k(-0.0), k(0.0)],                    // the +-0 tie
+            [x, k(1e-40), k(1.0)],                   // a subnormal bound
+            [x, k(0.0), k(1e-40)],                   // a subnormal bound
+            [x, k(f32::NEG_INFINITY), k(1.0)],       // not finite
+            [x, k(0.0), k(f32::INFINITY)],           // not finite
+            [x, k(f32::NAN), k(1.0)],                // NaN
+            [x, x, k(1.0)],                          // two variables
+            [k(0.0), k(0.5), k(1.0)],                // no variable
+            [x, k(0.0), x],                          // no third constant
+        ] {
+            assert!(!med3_nan_select_identity(no), "{no:?}");
+        }
+    }
+
+    /// A host's FMin / FMax with a NaN operand (the models the proof covers): `Other` gives the
+    /// other operand (D3D, AMD's non-IEEE mode); `Quiet` quiets a signalling NaN and gives it,
+    /// and a quiet one gives the other operand (IEEE mode); `First` gives the first NaN operand,
+    /// quieted (a propagating host; not D3D's, covered for good measure).
+    #[derive(Clone, Copy, Debug)]
+    enum Model {
+        Other,
+        Quiet,
+        First,
+    }
+
+    fn is_nan(x: u32) -> bool {
+        x & 0x7fff_ffff > 0x7f80_0000
+    }
+
+    fn min_max(model: Model, max: bool, x: u32, y: u32) -> u32 {
+        let quiet = |v: u32| v | 0x0040_0000;
+        let snan = |v: u32| is_nan(v) && v & 0x0040_0000 == 0;
+        match model {
+            Model::Other => {}
+            Model::Quiet => {
+                if snan(x) {
+                    return quiet(x);
+                }
+                if snan(y) {
+                    return quiet(y);
+                }
+            }
+            Model::First => {
+                if is_nan(x) {
+                    return quiet(x);
+                }
+                if is_nan(y) {
+                    return quiet(y);
+                }
+            }
+        }
+        if is_nan(x) {
+            return y;
+        }
+        if is_nan(y) {
+            return x;
+        }
+        let (a, b) = (f32::from_bits(x), f32::from_bits(y));
+        if (a > b) == max { x } else { y }
+    }
+
+    /// Today's non-IEEE med3 (`Lower::med3`) and the trimmed one, on a model host.
+    fn med3_both(model: Model, a: u32, b: u32, c: u32) -> (u32, u32) {
+        let min = |x, y| min_max(model, false, x, y);
+        let max = |x, y| min_max(model, true, x, y);
+        let lo = min(a, b);
+        let median = max(lo, min(max(a, b), c));
+        let least = min(lo, c);
+        let today = if is_nan(a) || is_nan(b) || is_nan(c) { least } else { median };
+        (today, median)
+    }
+
+    const PAIRS: [(f32, f32); 9] = [
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-0.0, 1.0),
+        (-2.0, -1.0),
+        (0.5, 0.500_000_06),
+        (f32::MIN, f32::MAX),
+        (f32::MIN_POSITIVE, 1.0),
+        (-65504.0, 65504.0),
+        (0.0, f32::MIN_POSITIVE),
+    ];
+
+    /// Every NaN `x` (both signs, every payload), each pair of [`PAIRS`] in both layouts the
+    /// trim takes and each host model: the trimmed med3 gives today's bits. The layout the trim
+    /// refuses (the smaller constant third) differs, so the test can tell.
+    #[test]
+    fn med3_trim_is_exact_on_every_nan() {
+        for (k1, k2) in PAIRS {
+            assert!(med3_nan_select_identity([None, Some(k1), Some(k2)]), "{k1} {k2}");
+            let (k1, k2) = (k1.to_bits(), k2.to_bits());
+            for model in [Model::Other, Model::Quiet, Model::First] {
+                for sign in [0, 0x8000_0000u32] {
+                    for payload in 1..=0x007f_ffffu32 {
+                        let x = sign | 0x7f80_0000 | payload;
+                        let (t, n) = med3_both(model, x, k1, k2);
+                        assert_eq!(t, n, "{model:?} x {x:08x} slot a, k {k1:08x} {k2:08x}");
+                        let (t, n) = med3_both(model, k1, x, k2);
+                        assert_eq!(t, n, "{model:?} x {x:08x} slot b, k {k1:08x} {k2:08x}");
+                    }
+                }
+            }
+        }
+        let (t, n) = med3_both(Model::Other, 0x7fc0_0000, 2.0f32.to_bits(), 1.0f32.to_bits());
+        assert_ne!(t, n, "the refused layout is not the identity");
+    }
+
+    /// All 2^32 `x` in both layouts, every model, three pairs (about a minute on 16 threads:
+    /// `cargo test --release -p cmac-shader med3_trim_is_exact_on_every_input -- --ignored`).
+    #[test]
+    #[ignore]
+    fn med3_trim_is_exact_on_every_input() {
+        let threads = 16u64;
+        std::thread::scope(|s| {
+            for t in 0..threads {
+                s.spawn(move || {
+                    let (from, to) = ((1u64 << 32) * t / threads, (1u64 << 32) * (t + 1) / threads);
+                    for (k1, k2) in [(0.0f32, 1.0f32), (-1.0, 1.0), (f32::MIN, f32::MAX)] {
+                        let (k1, k2) = (k1.to_bits(), k2.to_bits());
+                        for model in [Model::Other, Model::Quiet, Model::First] {
+                            for x in from..to {
+                                let x = x as u32;
+                                let (t, n) = med3_both(model, x, k1, k2);
+                                assert_eq!(t, n, "{model:?} x {x:08x} slot a");
+                                let (t, n) = med3_both(model, k1, x, k2);
+                                assert_eq!(t, n, "{model:?} x {x:08x} slot b");
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 // cmac-key:new-work-end

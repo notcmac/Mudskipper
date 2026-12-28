@@ -87,7 +87,9 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
         // (lower.rs: 4 before, and P11-K6's field, `alike`, construction, `smem` hook and survey)
-        ("emit/lower.rs", 9),
+        // (2026-12-28, round 1 lane guard: `CMAC_AMD_XR1_MED3_TRIM`, its hook in `med3`; its field,
+        // construction and survey lie in the scalar reads regions)
+        ("emit/lower.rs", 10),
         // (mod.rs: 3, then the cut plan P11-K9 `CMAC_AMD_ONE_EXIT`: its module and exports, and its
         // hook in `emit_forms`; P11-K6's module line; X15's exports, `CMAC_AMD_DEAD_LDS`; their feeds
         // lie in `rules_for`'s region, 2026-12-25)

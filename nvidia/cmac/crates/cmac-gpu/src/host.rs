@@ -5771,6 +5771,10 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25. An AMD card: the translator's guarded-write selects by program
         // (`CMAC_AMD_GUARD_SELECTS`, off unless the switch names programs), logged per program.
         crate::blackbox::guard_sel_start(is_amd);
+        // 2026-12-28 (translator round 1, lane guard): an AMD card's X7 widening
+        // (`CMAC_AMD_XR1_GUARD_WIDE`) and med3 NaN-select trim (`CMAC_AMD_XR1_MED3_TRIM`), both off
+        // unless set; logged once, the trim per program too (event 954).
+        crate::blackbox::xr1_guard_start(is_amd);
         // 2026-12-25 (the cut plan's P11-K1): an AMD card's loop-invariant arithmetic out of loops
         // by program (`CMAC_AMD_GATHER_HOIST`, off unless the switch names programs), logged per program.
         crate::blackbox::gather_hoist_start(is_amd);

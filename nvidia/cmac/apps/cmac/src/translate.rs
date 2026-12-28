@@ -652,6 +652,18 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("guard sel    {h:016x}: {} if-regions, {} selects, {} moved", c.regions, c.selects, c.sunk);
         }
     }
+    // 2026-12-28 (translator round 1, lane guard): the programs `CMAC_AMD_XR1_MED3_TRIM` lowered,
+    // while armed, and their non-IEEE med3 sites and NaN selects dropped.
+    if emit::xr1_med3_trim_armed() {
+        let t = emit::xr1_med3_totals();
+        println!(
+            "med3 trim    {} programs, {} non-IEEE med3 sites, {} NaN selects dropped (CMAC_AMD_XR1_MED3_TRIM)",
+            t.programs, t.sites, t.trimmed
+        );
+        for (h, c) in emit::xr1_med3_programs() {
+            println!("med3 trim    {h:016x}: {} sites, {} dropped", c.sites, c.trimmed);
+        }
+    }
     // 2026-12-25 (the cut plan's P11-K1): the programs `CMAC_AMD_GATHER_HOIST` named, while armed,
     // and the loop-invariant arithmetic moved and the reads or handles kept in each.
     if emit::gather_hoist_armed() {

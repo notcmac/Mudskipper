@@ -4817,6 +4817,12 @@ event_kinds! {
     /// lane (low 32); kept as another shape (a guarded or wave64 first-lane read). The note says it
     /// in words.
     AmdHelperOwn = 997, "amd_helper_own", ["program", "sites", "folded_not_uniform", "other"];
+    /// Translator round 1, lane guard (the CMAC engine's `guard_sel` med3 trim, 2026-12-28; AMD
+    /// cards with `CMAC_AMD_XR1_MED3_TRIM`), once per program with a non-IEEE med3 as it is
+    /// translated (again only when a later lowering changes the numbers): the program's hash; its
+    /// non-IEEE med3 sites; of them, NaN selects dropped (the clamp layouts proved the identity);
+    /// the programs counted so far. The note says it in words.
+    AmdXr1Med3Trim = 954, "amd_xr1_med3_trim", ["program", "sites", "trimmed", "programs"];
     /// Cut plan X15 (the CMAC engine's `dead_lds`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_DEAD_LDS`), once per program the switch names as it is translated (again only when
     /// a later lowering changes the outcome): the program's hash; why its group memory was kept

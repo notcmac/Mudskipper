@@ -1358,6 +1358,67 @@ fn the_guard_selects_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's round 1, lane guard (AMD, 2026-12-28) ----
+
+/// The host is made: on an AMD card the X7 widening (`CMAC_AMD_XR1_GUARD_WIDE`, the programs it
+/// adds to the guarded-write selects' default; each is then logged by [`guard_sel`], event 982)
+/// and the med3 NaN-select trim (`CMAC_AMD_XR1_MED3_TRIM`, each program it lowers logged and
+/// recorded, [`xr1_med3`]) may be armed. Said once when either is asked; the metas
+/// `shader.amd_xr1_guard_wide` and `shader.amd_xr1_med3_trim` say what each does (on an AMD card
+/// only).
+pub(crate) fn xr1_guard_start(is_amd: bool) {
+    use cmac_shader::emit;
+    emit::set_xr1_med3_note(xr1_med3);
+    if !is_amd {
+        return;
+    }
+    let wide = xr1_wide_text(emit::xr1_guard_wide_asked(), emit::xr1_guard_wide_armed());
+    let med3 = if emit::xr1_med3_trim_armed() { "on (every program's non-IEEE med3 clamp layouts)" } else { "off" };
+    if emit::xr1_guard_wide_asked() {
+        tracing::info!(switch = emit::XR1_GUARD_WIDE_SWITCH, "translator: X7 widening: {wide}");
+    }
+    if emit::xr1_med3_trim_armed() {
+        tracing::info!(switch = emit::XR1_MED3_TRIM_SWITCH, "translator: med3 NaN-select trim: {med3}");
+    }
+    bb::set_meta("shader.amd_xr1_guard_wide", &wide);
+    bb::set_meta("shader.amd_xr1_med3_trim", med3);
+}
+
+/// The widening's meta words: `off`, `on (adds: <hash>=<form>, ...)` or asked but standing aside.
+fn xr1_wide_text(asked: bool, armed: bool) -> String {
+    match (asked, armed) {
+        (false, _) => "off".to_owned(),
+        (true, true) => format!("on (adds: {})", cmac_shader::emit::XR1_GUARD_WIDE),
+        (true, false) => format!("asked, no effect: {} is set and wins", cmac_shader::emit::GUARD_SELECTS_SWITCH),
+    }
+}
+
+/// One program the med3 trim lowered (`cmac_shader::emit::Xr1Med3Note`): a log line, event 954
+/// `amd_xr1_med3_trim` with a note, and the meta `shader.amd_xr1_med3_trim.counts` updated.
+fn xr1_med3(n: &cmac_shader::emit::Xr1Med3Note) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!("program {program}: {} non-IEEE med3 sites, {} NaN selects dropped", c.sites, c.trimmed);
+    tracing::info!(program, sites = c.sites, trimmed = c.trimmed, "translator med3 trim: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.trimmed), t.programs];
+        bb::event_note(bb::EventKind::AmdXr1Med3Trim, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_xr1_med3_trim.counts",
+            &format!("programs {}, med3 sites {}, NaN selects dropped {}", t.programs, t.sites, t.trimmed),
+        );
+    }
+}
+
+/// 2026-12-28. The widening's meta says whether it adds its programs.
+#[cfg(test)]
+#[test]
+fn the_xr1_wide_meta_says_what_it_adds() {
+    assert_eq!(xr1_wide_text(false, false), "off");
+    assert!(xr1_wide_text(true, true).starts_with("on (adds: 46539424133f9b74=gs"));
+    assert_eq!(xr1_wide_text(true, false), "asked, no effect: CMAC_AMD_GUARD_SELECTS is set and wins");
+}
+
 // ---- the translator's loop-invariant arithmetic by program (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card the translator's narrowed loop hoist by program
