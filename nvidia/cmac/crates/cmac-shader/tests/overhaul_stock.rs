@@ -116,11 +116,18 @@ fn the_overhauls_lines_are_in_no_stock_code_or_text() {
 }
 
 /// Pure: nothing armed off AMD or with an off word; by default the default list (C11, 2026-12-27:
-/// 15c3, 17af, 4cde) on an RDNA 3 card alone; by hand on any AMD generation.
+/// 15c3, 17af, 4cde; since 2026-12-28 the phase 3 bundle's eleven) on an RDNA 3 card alone; by hand
+/// on any AMD generation.
 #[test]
 fn nothing_is_armed_by_default_on_any_card() {
     use overhaul::Setting;
-    assert_eq!(overhaul::DEFAULT_ARMED, &[0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043]);
+    // (2026-12-28: the phase 3 bundle's eleven programs, made the AMD default after the user's picture look)
+    assert_eq!(overhaul::DEFAULT_ARMED.len(), 11);
+    assert!(overhaul::DEFAULT_ARMED.is_sorted());
+    for c11 in [0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043] {
+        assert!(overhaul::DEFAULT_ARMED.contains(&c11), "{c11:016x}: C11's winners stay");
+    }
+    assert!(!overhaul::DEFAULT_ARMED.contains(&ARMED));
     for amd in [false, true] {
         for rdna3 in [false, true] {
             let want: &[u64] = if amd && rdna3 { overhaul::DEFAULT_ARMED } else { &[] };
@@ -176,13 +183,15 @@ fn run_as(run: &str) {
     for &hash in overhaul::DEFAULT_ARMED {
         assert_eq!(overhaul::overhaul_key_for(hash).is_some(), by_default.contains(&hash), "{run} {hash:016x}");
     }
-    for hash in PROGRAMS {
+    // (2026-12-28: f0c9 joined the default list with the phase 3 bundle; the list is checked above)
+    for hash in PROGRAMS.into_iter().filter(|h| !by_default.contains(h)) {
         assert_eq!(overhaul::overhaul_key_for(hash), None, "{run} {hash:016x}");
     }
     assert_eq!(overhaul::overhaul_key_for(ARMED).is_some(), armed, "{run}: the named program");
     assert_eq!(overhaul::overhaul_key_for(ARMED), overhaul::key_for(armed, ARMED), "{run}");
     let Some(dir) = std::env::var_os("CMAC_CORPUS_DXBC_DIR") else { return };
-    for hash in PROGRAMS {
+    // (2026-12-28: f0c9 joined the default list with the phase 3 bundle; the list is checked above)
+    for hash in PROGRAMS.into_iter().filter(|h| !by_default.contains(h)) {
         let Ok(bytes) = std::fs::read(Path::new(&dir).join(format!("{hash:016x}.dxbc"))) else { continue };
         // A program not armed: its rules digest is made with the hook feeding nothing.
         let _ = emit::rules_for(&bytes);

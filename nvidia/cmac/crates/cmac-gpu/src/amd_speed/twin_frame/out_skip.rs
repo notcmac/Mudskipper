@@ -1,6 +1,7 @@
 //! p04-s3 of the AMD speed plan: the copy out of a depth texture's colour twin into the depth
 //! texture (`crate::host`'s `twin_out`) left out where nothing reads the depth texture,
-//! `CMAC_AMD_TWIN_OUT_SKIP` (off by default; on only on an AMD card, vendor 0x1002,
+//! `CMAC_AMD_TWIN_OUT_SKIP` (an AMD default since 2026-12-28, the phase 3 bundle, `=0` off; on
+//! only on an AMD card, vendor 0x1002,
 //! [`super::super::Switch`]). It replaces the plan row's proposed `CMAC_AMD_TWIN_REDIRECT`: C1 found
 //! no reads to redirect (`research/speed-plan/exec/r2-p04s3-design.md`).
 //!
@@ -1335,8 +1336,12 @@ mod tests {
 
     #[test]
     fn off_or_another_card_no_slot_is_made_and_every_hook_returns_at_once() {
-        // (CMAC_AMD_TWIN_OUT_SKIP is never set in the tests: off on either card.)
-        for amd in [false, true] {
+        // (CMAC_AMD_TWIN_OUT_SKIP is never set in the tests. Since 2026-12-28 it is an AMD default
+        // (the phase 3 bundle): unset, on on an AMD card, off on any other.)
+        crate::amd_speed::test_card(true, || assert!(on(), "unset: the AMD defaults table's"));
+        assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
+        {
+            let amd = false;
             crate::amd_speed::test_card(amd, || {
                 assert!(!on());
                 assert!(!live());

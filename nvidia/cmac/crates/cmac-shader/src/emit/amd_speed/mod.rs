@@ -116,6 +116,46 @@ pub const AMD_DEFAULT_ON: &[&str] = &["CMAC_AMD_HALF_ALU_FMA"];
 /// default yet.
 pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[];
 
+/// The translator plan's phase 3 bundle (2026-12-28, made the AMD default after the user's picture
+/// look of its flights): the translator switches read with a value of their own (a program list,
+/// `all`, or an on word their own reader parses), each with the value it takes when unset on an
+/// AMD RDNA 3 card ([`default_value`]); every other generation and every other maker keeps stock.
+/// Any value set wins whole: an off word turns the switch off, a list replaces the default. Each
+/// switch's own reader asks [`default_value`] per call (the generation is said with the vendor,
+/// after a switch may first be read) and caches one parse per answer. The bundle's
+/// `CMAC_AMD_OVERHAUL`, `CMAC_AMD_SHARED_BOUNDS` and `CMAC_AMD_XR1_LIST_FOLD` are the overhaul's
+/// default list and rows instead (`overhaul::DEFAULT_ARMED`, `overhaul::TRANSFORMS`).
+pub const AMD_DEFAULT_VALUES_RDNA3: &[(&str, &str)] = &[
+    ("CMAC_AMD_HELPER_OWN", "60aa3af524b8e3d4,4cde906781d9b043,1cd9bc634417a981,48e74d16cbfa45e3,a9a0b814cd938ec0"),
+    ("CMAC_AMD_XR1_F16_VALUE", "all"),
+    ("CMAC_AMD_XR1_ZERO_SIGN", "1"),
+    ("CMAC_AMD_XR1_ZERO_FORM", "all"),
+    ("CMAC_AMD_XR1_GUARD_WIDE", "1"),
+    ("CMAC_AMD_XR1_MED3_TRIM", "1"),
+    ("CMAC_AMD_XR3_FORWARDERS", "982f3cccd5c04294,8cb27ccf2d50c606,a9a0b814cd938ec0,b58eb3ca6ee46427"),
+    ("CMAC_AMD_XR3_COMBINE", "982f3cccd5c04294,8bbcbda6008eaa37,915ed81ea580a276"),
+];
+
+/// The value `name` takes when unset on a host that is AMD's (`amd`) and RDNA 3 (`rdna3`) or not
+/// (pure): its [`AMD_DEFAULT_VALUES_RDNA3`] value on an AMD RDNA 3 card, else none.
+pub fn default_value_for(name: &str, amd: bool, rdna3: bool) -> Option<&'static str> {
+    if !(amd && rdna3) {
+        return None;
+    }
+    AMD_DEFAULT_VALUES_RDNA3.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
+/// [`default_value_for`] on this host ([`host_amd`], [`host_rdna3`]: two atomic loads).
+pub fn default_value(name: &str) -> Option<&'static str> {
+    default_value_for(name, host_amd(), host_rdna3())
+}
+
+/// `name`'s value in this process: the environment's where set, else `default` (a reader passes
+/// [`default_value`]'s answer, which also picks its cached parse).
+pub fn value_or(name: &str, default: Option<&'static str>) -> Option<String> {
+    std::env::var(name).ok().or_else(|| default.map(str::to_owned))
+}
+
 /// Whether `name` is asked for when unset, on a card that is RDNA 3 (`rdna3`) or not (pure):
 /// [`AMD_DEFAULT_ON`] on every AMD card, [`AMD_DEFAULT_ON_RDNA3`] on RDNA 3 alone.
 pub fn default_asked(name: &str, rdna3: bool) -> bool {
@@ -284,7 +324,7 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ),
     (
         "CMAC_AMD_XR1_LIST_FOLD",
-        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; no default row), emit/amd_speed/overhaul.rs",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),
     (
         "CMAC_AMD_LOOP_CAPS",
@@ -478,6 +518,47 @@ mod tests {
             test_rdna3(rdna3, || {
                 assert_eq!(host_rdna3(), rdna3);
                 assert_eq!(asked_value("CMAC_AMD_HALF_ALU_FMA", None), asked_value_for("CMAC_AMD_HALF_ALU_FMA", None, rdna3));
+            });
+        }
+    }
+
+    /// 2026-12-28 (phase 3 bundle): the valued defaults are an AMD RDNA 3 card's alone, each name
+    /// once, every one registered with the rule that keys it, and the values the bundle flew with.
+    #[test]
+    fn the_phase3_values_are_an_amd_rdna3_cards_alone() {
+        let names: Vec<&str> = AMD_DEFAULT_VALUES_RDNA3.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            [
+                "CMAC_AMD_HELPER_OWN",
+                "CMAC_AMD_XR1_F16_VALUE",
+                "CMAC_AMD_XR1_ZERO_SIGN",
+                "CMAC_AMD_XR1_ZERO_FORM",
+                "CMAC_AMD_XR1_GUARD_WIDE",
+                "CMAC_AMD_XR1_MED3_TRIM",
+                "CMAC_AMD_XR3_FORWARDERS",
+                "CMAC_AMD_XR3_COMBINE",
+            ]
+        );
+        for &(name, value) in AMD_DEFAULT_VALUES_RDNA3 {
+            assert!(
+                KEYED_SWITCHES.contains(&name) || KEYED_ELSEWHERE.iter().any(|e| e.0 == name),
+                "{name}: a keyed translator switch"
+            );
+            assert!(value_on(Some(value)), "{name}: an on value");
+            assert_eq!(default_value_for(name, true, true), Some(value));
+            for (amd, rdna3) in [(false, false), (false, true), (true, false)] {
+                assert_eq!(default_value_for(name, amd, rdna3), None, "{name}: amd {amd}, rdna3 {rdna3}");
+            }
+            assert!(!AMD_DEFAULT_ON.contains(&name) && !AMD_DEFAULT_ON_RDNA3.contains(&name), "{name}: one table");
+        }
+        assert_eq!(default_value_for("CMAC_AMD_XR3B_WAVE", true, true), None, "left out of the bundle");
+        assert_eq!(default_value_for("CMAC_AMD_XR1_F16_RTZ", true, true), None, "left out of the bundle");
+        for rdna3 in [false, true] {
+            test_rdna3(rdna3, || {
+                for amd in [false, true] {
+                    test_host(amd, || assert_eq!(default_value("CMAC_AMD_XR1_F16_VALUE").is_some(), amd && rdna3));
+                }
             });
         }
     }

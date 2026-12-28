@@ -1,6 +1,7 @@
 //! Translator phase 3 follow-up (2026-12-28, `research/translator/phase3/reopt.md`): empty
 //! forwarding blocks removed as LLVM's `simplifycfg` removes them (`CMAC_AMD_XR3_FORWARDERS`).
-//! Off by default; an AMD host only.
+//! Off by default but on an AMD RDNA 3 card (the phase 3 default list, 2026-12-28,
+//! `amd_speed::AMD_DEFAULT_VALUES_RDNA3`); an AMD host only.
 //!
 //! A forwarder is a block that holds nothing but an unconditional branch (no phi, no
 //! instruction). The translator's own `simplify_cfg` (`bitcode::opt`) keeps two kinds on
@@ -131,8 +132,11 @@ pub fn sel() -> Sel {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<Sel> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default list, `amd_speed::default_value`;
+        // one parse per answer)
+        static READ: [OnceLock<Sel>; 2] = [const { OnceLock::new() }; 2];
+        let default = crate::emit::amd_speed::default_value(SWITCH);
+        READ[usize::from(default.is_some())].get_or_init(|| parse(crate::emit::amd_speed::value_or(SWITCH, default).as_deref())).clone()
     }
 }
 

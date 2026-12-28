@@ -4946,7 +4946,8 @@ pub(super) mod gpu {
         use super::super::amd_speed::overhaul as oh;
         const P15C3: u64 = 0x15c3_4c90_6ac8_b908;
         let row = oh::transforms_for(P15C3);
-        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS]);
+        // (2026-12-28: the phase 3 bundle added the list fold, which finds no list read here)
+        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS, oh::LIST_FOLD]);
         let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
         let mut body: Vec<u32> = vec![vop1(0x001, 1, sgpr(4))]; // 0: v_mov v1, s4
         body.extend_from_slice(&offen(mubuf(0x0C, 0, 1, 8, false, 0))); // 1-2: buffer_load_dword v0, v1, s[8:11] offen

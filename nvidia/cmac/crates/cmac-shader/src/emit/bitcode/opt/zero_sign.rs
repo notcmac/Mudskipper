@@ -177,8 +177,8 @@ pub fn from_default() -> bool {
     }
     #[cfg(not(test))]
     {
-        static UNSET: OnceLock<bool> = OnceLock::new();
-        *UNSET.get_or_init(|| std::env::var_os(SWITCH).is_none() && widen_switch() == Switch::Off)
+        // (2026-12-28, phase 3 bundle: asked each call, as the widening's RDNA 3 default is)
+        std::env::var_os(SWITCH).is_none() && widen_switch() == Switch::Off
     }
 }
 
@@ -261,8 +261,12 @@ pub fn widen_switch() -> Switch {
     }
     #[cfg(not(test))]
     {
-        static WIDEN: OnceLock<Switch> = OnceLock::new();
-        WIDEN.get_or_init(|| parse_widen(std::env::var(XR1_SWITCH).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default, `amd_speed::default_value`;
+        // one parse per answer)
+        use crate::emit::amd_speed as sp;
+        static WIDEN: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
+        let default = sp::default_value(XR1_SWITCH);
+        WIDEN[usize::from(default.is_some())].get_or_init(|| parse_widen(sp::value_or(XR1_SWITCH, default).as_deref())).clone()
     }
 }
 
@@ -295,8 +299,11 @@ pub fn form_switch() -> Switch {
     }
     #[cfg(not(test))]
     {
-        static FORM: OnceLock<Switch> = OnceLock::new();
-        FORM.get_or_init(|| parse_form(std::env::var(FORM_SWITCH).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default, `amd_speed::default_value`)
+        use crate::emit::amd_speed as sp;
+        static FORM: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
+        let default = sp::default_value(FORM_SWITCH);
+        FORM[usize::from(default.is_some())].get_or_init(|| parse_form(sp::value_or(FORM_SWITCH, default).as_deref())).clone()
     }
 }
 
@@ -344,8 +351,9 @@ pub fn switch() -> Switch {
     }
     #[cfg(not(test))]
     {
-        static SWITCH_READ: OnceLock<Switch> = OnceLock::new();
-        SWITCH_READ
+        // (2026-12-28, phase 3 bundle: one per answer of the widening's RDNA 3 default)
+        static SWITCH_READ: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
+        SWITCH_READ[usize::from(crate::emit::amd_speed::default_value(XR1_SWITCH).is_some())]
             .get_or_init(|| combine(std::env::var(SWITCH).ok().as_deref(), &widen_switch()))
             .clone()
     }

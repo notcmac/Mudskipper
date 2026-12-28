@@ -52,8 +52,11 @@ pub const SWITCH: &str = "CMAC_AMD_OVERHAUL";
 /// The AMD default list (the rollout's rung 4, `PLAN.md` 4c): armed when [`SWITCH`] is unset on an
 /// RDNA 3 card, or set to an on word on any AMD card (sorted). Since 2026-12-27 (C11): the programs
 /// whose [`TRANSFORMS`] rows won their flights; 1cd9 is not one (dk-1 failed its RGA gate, SGPR
-/// 100 -> 102), nor 982f (loop caps neutral).
-pub const DEFAULT_ARMED: &[u64] = &[P_15C3, P_17AF, P_4CDE];
+/// 100 -> 102), nor 982f (loop caps neutral). Since 2026-12-28 (the translator plan's phase 3
+/// bundle, made the AMD default after the user's picture look of its flights): the bundle's eleven
+/// programs, the three of C11 among them.
+pub const DEFAULT_ARMED: &[u64] =
+    &[P_15C3, P_17AF, P_2DC3, P_4653, P_4CDE, P_64EA, P_940C, P_B58E, P_CCB2, P_F0C9, P_F22A];
 
 /// 15c3, a pixel program: dk-1 flat (exact), loop caps -0.001 to -0.005 ms (C11 s2, s3, virage).
 const P_15C3: u64 = 0x15c3_4c90_6ac8_b908;
@@ -62,12 +65,39 @@ const P_15C3: u64 = 0x15c3_4c90_6ac8_b908;
 const P_17AF: u64 = 0x17af_15c4_015c_b4b6;
 /// 4cde, a pixel program: dk-1 -0.005 / -0.018 ms (C11 s2, s3).
 const P_4CDE: u64 = 0x4cde_9067_81d9_b043;
+/// The phase 3 bundle's other programs (2026-12-28): shared bounds and the list fold, as its
+/// flights ran them (`CMAC_AMD_SHARED_BOUNDS=1`, `CMAC_AMD_XR1_LIST_FOLD=1`).
+const P_2DC3: u64 = 0x2dc3_64df_5d32_78b8;
+const P_4653: u64 = 0x4653_9424_133f_9b74;
+const P_64EA: u64 = 0x64ea_0f34_28db_6a24;
+const P_940C: u64 = 0x940c_2635_dc13_12f4;
+const P_B58E: u64 = 0xb58e_b3ca_6ee4_6427;
+const P_CCB2: u64 = 0xccb2_ef0f_6122_3a15;
+const P_F0C9: u64 = 0xf0c9_1b4d_2578_f5bf;
+const P_F22A: u64 = 0xf22a_76fc_b967_ee59;
+
+/// The phase 3 bundle's row (2026-12-28): what its two hand switches added to every armed program.
+const SB_LF: &[&str] = &[SHARED_BOUNDS, LIST_FOLD];
 
 /// Each program's transforms, by name (its key names them in this order): the defaults an armed
 /// program takes with no hand switch set (C11, 2026-12-27). 15c3 carries both; the two were not
-/// flown together (both exact by design; `research/next-plan/c11/result.md` section 3).
-pub const TRANSFORMS: &[(u64, &[&str])] =
-    &[(P_15C3, &[SHARED_BOUNDS, LOOP_CAPS]), (P_17AF, &[SHARED_BOUNDS]), (P_4CDE, &[SHARED_BOUNDS])];
+/// flown together (both exact by design; `research/next-plan/c11/result.md` section 3). Since
+/// 2026-12-28 (phase 3 bundle): every row also holds the list fold, in the order the bundle's hand
+/// switches gave its keys (the row, then [`HAND`]'s order), so the default keys and translations
+/// are the bundle's; `CMAC_AMD_SHARED_BOUNDS=0` or `CMAC_AMD_XR1_LIST_FOLD=0` takes one out.
+pub const TRANSFORMS: &[(u64, &[&str])] = &[
+    (P_15C3, &[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]),
+    (P_17AF, SB_LF),
+    (P_2DC3, SB_LF),
+    (P_4653, SB_LF),
+    (P_4CDE, SB_LF),
+    (P_64EA, SB_LF),
+    (P_940C, SB_LF),
+    (P_B58E, SB_LF),
+    (P_CCB2, SB_LF),
+    (P_F0C9, SB_LF),
+    (P_F22A, SB_LF),
+];
 
 /// The next plan's emul-2 (a) (wave N2, 2026-12-27): the view-shift wrap test as a compare,
 /// `off >u ~shift` in place of `(off + shift) <u shift` (`overhaul_xlate`). The same truth for
@@ -91,8 +121,8 @@ pub const HAND: &[(&str, &str)] = &[
 /// user-data word, `K` the console's constant offset), so the table's part is made once and each
 /// list read takes an immediate offset. The same dword of `t252` for every `u` the host writes (a
 /// multiple of 32 below 2^26; `cmac-gpu` checks each word while the switch is on) and every `K` the
-/// lowering takes (`overhaul_xlate::list_fold_applies`). A hand transform: off unless set, in
-/// armed programs alone, in no default row.
+/// lowering takes (`overhaul_xlate::list_fold_applies`). A hand transform: in armed programs
+/// alone; since 2026-12-28 (phase 3 bundle) in every [`TRANSFORMS`] row, `=0` takes it out.
 pub const LIST_FOLD: &str = "list_fold";
 
 /// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
@@ -873,18 +903,63 @@ mod tests {
     }
 
     /// C11 (2026-12-27): the default rows are exactly the programs that won their flights (dk-1 on
-    /// 17af, 15c3 and 4cde, never 1cd9; loop caps on 15c3 alone, never 17af, 1cd9 or 982f).
+    /// 17af, 15c3 and 4cde, never 1cd9; loop caps on 15c3 alone, never 17af, 1cd9 or 982f). Since
+    /// 2026-12-28 the phase 3 bundle's eleven programs, each with shared bounds and the list fold
+    /// (the bundle's two hand switches), 15c3 its loop caps too; still never 1cd9 or 982f.
     #[test]
-    fn the_default_rows_are_the_c11_winners_alone() {
+    fn the_default_rows_are_the_c11_winners_and_the_phase3_bundle() {
         const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
         const C982F: u64 = 0x982f_3ccc_d5c0_4294;
-        assert_eq!(DEFAULT_ARMED, &[0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043]);
-        assert_eq!(transforms_for(P_15C3), &[SHARED_BOUNDS, LOOP_CAPS]);
-        assert_eq!(transforms_for(P_17AF), &[SHARED_BOUNDS]);
-        assert_eq!(transforms_for(P_4CDE), &[SHARED_BOUNDS]);
+        let bundle: Vec<u64> = "15c34c906ac8b908,17af15c4015cb4b6,4cde906781d9b043,940c2635dc1312f4,46539424133f9b74,ccb2ef0f61223a15,2dc364df5d3278b8,f0c91b4d2578f5bf,64ea0f3428db6a24,b58eb3ca6ee46427,f22a76fcb967ee59"
+            .split(',')
+            .map(|h| u64::from_str_radix(h, 16).unwrap())
+            .collect();
+        let (Setting::Programs(parsed), _) = parse(Some(&bundle.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(","))) else {
+            panic!("the bundle's list")
+        };
+        let mut sorted = parsed.clone();
+        sorted.sort_unstable();
+        assert_eq!(DEFAULT_ARMED, &sorted[..], "the bundle's CMAC_AMD_OVERHAUL list");
+        assert_eq!(DEFAULT_ARMED.len(), 11);
+        assert_eq!(transforms_for(P_15C3), &[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]);
+        for &p in DEFAULT_ARMED.iter().filter(|&&p| p != P_15C3) {
+            assert_eq!(transforms_for(p), &[SHARED_BOUNDS, LIST_FOLD], "{p:016x}");
+        }
+        // Each row is what the bundle's hand switches gave its key: the C11 row, then HAND's order.
+        for &p in DEFAULT_ARMED {
+            let c11: &[&str] = if p == P_15C3 {
+                &[SHARED_BOUNDS, LOOP_CAPS]
+            } else if [P_17AF, P_4CDE].contains(&p) {
+                &[SHARED_BOUNDS]
+            } else {
+                &[]
+            };
+            assert_eq!(transforms_with(c11, &[SHARED_BOUNDS, LIST_FOLD]), transforms_for(p), "{p:016x}");
+        }
         for p in [C1CD9, C982F, A, B] {
             assert!(transforms_for(p).is_empty() && !DEFAULT_ARMED.contains(&p), "{p:016x}");
         }
+    }
+
+    /// 2026-12-28 (phase 3 bundle): unset on an RDNA 3 card, each default program's transforms and
+    /// key are those the bundle's explicit settings make (`CMAC_AMD_OVERHAUL` naming the eleven,
+    /// `CMAC_AMD_SHARED_BOUNDS=1`, `CMAC_AMD_XR1_LIST_FOLD=1`).
+    #[test]
+    fn unset_on_rdna3_the_keys_are_the_explicit_bundles() {
+        super::super::test_host(true, || {
+            super::super::test_rdna3(true, || {
+                test_hand_off(&[], || {
+                    for &p in DEFAULT_ARMED {
+                        let unset = test_setting(Setting::Unset, || test_hand(&[], || (transforms_now(p), overhaul_key_for(p))));
+                        let explicit = test_setting(Setting::Programs(DEFAULT_ARMED.to_vec()), || {
+                            test_hand(&[SHARED_BOUNDS, LIST_FOLD], || (transforms_now(p), overhaul_key_for(p)))
+                        });
+                        assert!(unset.1.is_some(), "{p:016x}: armed");
+                        assert_eq!(unset, explicit, "{p:016x}");
+                    }
+                })
+            })
+        });
     }
 
     /// The default rows on each host, unset: on an AMD RDNA 3 card the three programs are keyed
@@ -931,15 +1006,24 @@ mod tests {
                 test_hand(&[], || {
                     test_setting(Setting::Unset, || {
                         let now = |off: &[&'static str], p| test_hand_off(off, || transforms_now(p));
-                        assert_eq!(now(&[], P_15C3), [SHARED_BOUNDS, LOOP_CAPS]);
-                        assert_eq!(now(&[SHARED_BOUNDS], P_15C3), [LOOP_CAPS]);
-                        assert_eq!(now(&[LOOP_CAPS], P_15C3), [SHARED_BOUNDS]);
-                        assert_eq!(now(&[SHARED_BOUNDS, LOOP_CAPS], P_15C3), Vec::<&str>::new());
-                        assert_eq!(now(&[SHARED_BOUNDS], P_17AF), Vec::<&str>::new());
-                        assert_eq!(now(&[LOOP_CAPS], P_17AF), [SHARED_BOUNDS]);
+                        // (2026-12-28: the phase 3 bundle's list fold in every row, last)
+                        assert_eq!(now(&[], P_15C3), [SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]);
+                        assert_eq!(now(&[SHARED_BOUNDS], P_15C3), [LOOP_CAPS, LIST_FOLD]);
+                        assert_eq!(now(&[LOOP_CAPS], P_15C3), [SHARED_BOUNDS, LIST_FOLD]);
+                        assert_eq!(now(&[LIST_FOLD], P_15C3), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(now(&[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD], P_15C3), Vec::<&str>::new());
+                        assert_eq!(now(&[SHARED_BOUNDS], P_17AF), [LIST_FOLD]);
+                        assert_eq!(now(&[LOOP_CAPS], P_17AF), [SHARED_BOUNDS, LIST_FOLD]);
+                        assert_eq!(now(&[SHARED_BOUNDS, LIST_FOLD], P_17AF), Vec::<&str>::new());
                         // Each off word is its own key (an off flight compiles its own form).
                         let key = |off: &[&'static str]| test_hand_off(off, || overhaul_key_for(P_15C3)).unwrap();
-                        let all = [key(&[]), key(&[SHARED_BOUNDS]), key(&[LOOP_CAPS]), key(&[SHARED_BOUNDS, LOOP_CAPS])];
+                        let all = [
+                            key(&[]),
+                            key(&[SHARED_BOUNDS]),
+                            key(&[LOOP_CAPS]),
+                            key(&[LIST_FOLD]),
+                            key(&[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]),
+                        ];
                         for i in 0..all.len() {
                             for j in i + 1..all.len() {
                                 assert_ne!(all[i], all[j], "{i} {j}");
@@ -950,7 +1034,7 @@ mod tests {
                 // An on word: the hand rule, in every armed program (17af and 1cd9 too).
                 test_hand_off(&[], || {
                     test_setting(Setting::Programs(vec![P_17AF, C1CD9]), || {
-                        assert_eq!(test_hand(&[LOOP_CAPS], || transforms_now(P_17AF)), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(test_hand(&[LOOP_CAPS], || transforms_now(P_17AF)), [SHARED_BOUNDS, LIST_FOLD, LOOP_CAPS]);
                         assert_eq!(test_hand(&[SHARED_BOUNDS], || transforms_now(C1CD9)), [SHARED_BOUNDS]);
                         assert_eq!(test_hand(&[], || transforms_now(C1CD9)), Vec::<&str>::new(), "1cd9: no row");
                     })

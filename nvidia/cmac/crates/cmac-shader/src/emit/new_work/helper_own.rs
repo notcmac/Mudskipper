@@ -129,8 +129,12 @@ pub fn switch() -> Switch {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default list, `amd_speed::default_value`;
+        // one parse per answer, as the generation is said after the switch may first be read)
+        use crate::emit::amd_speed as sp;
+        static READ: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
+        let default = sp::default_value(SWITCH);
+        READ[usize::from(default.is_some())].get_or_init(|| parse(sp::value_or(SWITCH, default).as_deref())).clone()
     }
 }
 

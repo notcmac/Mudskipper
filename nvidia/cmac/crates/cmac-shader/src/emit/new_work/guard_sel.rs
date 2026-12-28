@@ -249,10 +249,11 @@ pub fn switch() -> &'static Switch {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| {
-            parse_with_wide(std::env::var(SWITCH).ok().as_deref(), on_word(std::env::var(WIDE_SWITCH).ok().as_deref()))
-        })
+        // (2026-12-28, phase 3 bundle: one per answer of the widening, whose RDNA 3 default is asked
+        // each call)
+        static READ: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
+        let wide = wide_asked();
+        READ[usize::from(wide)].get_or_init(|| parse_with_wide(std::env::var(SWITCH).ok().as_deref(), wide))
     }
 }
 
@@ -418,8 +419,7 @@ pub fn wide_asked() -> bool {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<bool> = OnceLock::new();
-        *READ.get_or_init(|| on_word(std::env::var(WIDE_SWITCH).ok().as_deref()))
+        on_word_or_default(WIDE_SWITCH)
     }
 }
 
@@ -437,9 +437,18 @@ pub fn med3_trim_asked() -> bool {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<bool> = OnceLock::new();
-        *READ.get_or_init(|| on_word(std::env::var(MED3_SWITCH).ok().as_deref()))
+        on_word_or_default(MED3_SWITCH)
     }
+}
+
+/// 2026-12-28 (phase 3 bundle): whether `name` ([`WIDE_SWITCH`] or [`MED3_SWITCH`]) says an on
+/// word: the environment's value where set (read once), else its AMD RDNA 3 default
+/// (`amd_speed::default_value`, asked each call).
+#[cfg(not(test))]
+fn on_word_or_default(name: &'static str) -> bool {
+    static READ: [OnceLock<Option<bool>>; 2] = [const { OnceLock::new() }; 2];
+    let set = READ[usize::from(name == MED3_SWITCH)].get_or_init(|| std::env::var(name).ok().map(|v| on_word(Some(&v))));
+    set.unwrap_or_else(|| on_word(crate::emit::amd_speed::default_value(name)))
 }
 
 /// [`med3_trim_armed`] on a host that is AMD's or not: never on another maker's card.

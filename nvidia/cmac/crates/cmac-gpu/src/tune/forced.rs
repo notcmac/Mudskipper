@@ -125,7 +125,8 @@ pub const SERIAL_PLACE: &str = "CMAC_AMD_SERIAL_PLACE";
 pub const SERIAL_PLACE_ENTRIES: &str = "ba8d7e9186d13c60=0x400000 cabb87599722e59a=0x400000 660814153af43185=0x400000";
 
 /// 2026-12-28 (the translator-efficiency plan's round 1, lane "scalar" P1). `CMAC_AMD_XR1_PLACE` (an
-/// AMD card only, off by default, not in the AMD defaults table): [`XR1_PLACE_ENTRIES`] added after
+/// AMD card only; since 2026-12-28 an RDNA 3 default, `amd_speed::AMD_DEFAULT_ON_RDNA3`, the phase 3
+/// bundle): [`XR1_PLACE_ENTRIES`] added after
 /// the other entries, past [`MOST`] up to [`XR1_MOST`] (the forced list alone: the tuning's plan
 /// keeps its own cap), for one flight pair.
 pub const XR1_PLACE: &str = "CMAC_AMD_XR1_PLACE";
@@ -665,7 +666,9 @@ mod tests {
         assert_eq!(f.len(), XR1_MOST);
         assert_eq!(refused.len(), extra.len());
         assert!(XR1_PLACE.starts_with(crate::amd_speed::PREFIX));
-        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&XR1_PLACE), "nothing new on by default");
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&XR1_PLACE), "not on every AMD card");
+        // (2026-12-28, phase 3 bundle: an RDNA 3 default)
+        assert!(crate::amd_speed::AMD_DEFAULT_ON_RDNA3.contains(&XR1_PLACE));
         crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(XR1_PLACE)));
         assert!(!from_xr1_place(extra[0].program), "unit tests add nothing");
         assert_eq!(switch_of(extra[0].program), SWITCH);

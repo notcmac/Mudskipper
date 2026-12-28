@@ -15,4 +15,5 @@
 # (2026-12-28, phase 3b forms: a new tuning-part source, console_wave.rs, and its lowering hook moved the code digest, still 2.2.5)
 # (2026-12-28, translator phase 3 follow-up: tt_forwarders.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
 # (2026-12-28, translator phase 3 reopt: tt_xr3_combine.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
-2.2.5 fdd68e6d423e423cf935e14a6a3b6e6a40d50e2371699e88b04742ab88bc4f18
+# (2026-12-28, phase 3 bundle made the AMD default after the user's picture look, still 2.2.5)
+2.2.5 54e4b6c6ff423390abc54b6315070acb70b8919dd8258df646f82a52fc429738

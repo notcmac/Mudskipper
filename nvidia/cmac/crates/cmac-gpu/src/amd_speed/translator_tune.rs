@@ -31,6 +31,7 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 /// `CMAC_AMD_39F0_HOIST_BOUND` set, the translator's note is registered and the switch said.
 /// Nothing on another card or with the switch unset (no log line, no meta, no event).
 pub fn start(is_amd: bool) {
+    rdna3_values_start(is_amd);
     wave_count::start(is_amd);
     half_fma_start(is_amd);
     fma_fuse_start(is_amd);
@@ -43,6 +44,28 @@ pub fn start(is_amd: bool) {
     tt::set_note(hoist_note);
     tracing::info!(switch = tt::HOIST_BOUND, "39f0 loop bound: armed (read through the first lane at {:#x} dword {}), in register: RGA", tt::BOUND_AT, tt::BOUND_DWORD);
     mudskipper_blackbox::set_meta("amd.39f0_hoist", "armed, not yet lowered");
+}
+
+/// 2026-12-28 (the translator plan's phase 3 bundle, made the AMD default after the user's picture
+/// look): each valued translator switch taken unset from the RDNA 3 defaults
+/// (`cmac_shader::emit::amd_speed::AMD_DEFAULT_VALUES_RDNA3`) says so once, a line and the meta
+/// `speed.<name>`, as a table default of [`super::translator_switch`] does. Nothing on another
+/// card, another generation, or for a switch set (its own reader says what it took).
+fn rdna3_values_start(is_amd: bool) {
+    use cmac_shader::emit::amd_speed as tr;
+    if !is_amd {
+        return;
+    }
+    for &(name, _) in tr::AMD_DEFAULT_VALUES_RDNA3 {
+        let Some(value) = rdna3_value_taken(name, std::env::var_os(name).is_some()) else { continue };
+        tracing::info!(value, "{name}: the AMD speed plan's translator switch, on by the translator's AMD RDNA 3 defaults (phase 3 bundle; =0 turns it off, a list replaces it)");
+        crate::blackbox::note_speed_switch(name, true);
+    }
+}
+
+/// The RDNA 3 default `name` takes on this host, unless it is set (`set`).
+fn rdna3_value_taken(name: &str, set: bool) -> Option<&'static str> {
+    if set { None } else { cmac_shader::emit::amd_speed::default_value(name) }
 }
 
 /// Whether [`start`] registers anything: an AMD card and the switch on. Pure.
@@ -365,7 +388,8 @@ fn overhaul_start(is_amd: bool) {
     super::overhaul_fallback::armed_event(&start.armed, start.unread.len(), start.rung, start.rdna3);
     // (Round 1 lane "scalar" P2: with `CMAC_AMD_XR1_LIST_FOLD` on, the draws check the table words
     // its proof rests on; said once.)
-    if start.hand.contains(&oh::LIST_FOLD) {
+    // (2026-12-28, phase 3 bundle: also where the default rows carry it, `oh::TRANSFORMS`.)
+    if start.list_fold() {
         LIST_FOLD_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         let text = format!(
             "list address fold on (CMAC_AMD_XR1_LIST_FOLD, armed programs alone: {}); every table word bound is checked (a multiple of 32 below 2^26)",
@@ -415,6 +439,13 @@ impl OverhaulStart {
         let of = Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3());
         let rows = of.armed.iter().map(|&h| (h, oh::transforms_now(h))).collect();
         Self { hand: oh::hand_on(), off: oh::hand_off(), rows, ..of }
+    }
+
+    /// Whether the list fold runs this process (pure): switched on by hand, or in an armed
+    /// program's row (the phase 3 bundle's default rows, 2026-12-28), so the draws check the table
+    /// words its proof rests on either way.
+    pub fn list_fold(&self) -> bool {
+        self.hand.contains(&oh::LIST_FOLD) || self.rows.iter().any(|(_, t)| t.contains(&oh::LIST_FOLD))
     }
 
     /// The line's words.
@@ -664,7 +695,12 @@ mod tests {
     #[test]
     fn the_list_fold_note_and_word_test() {
         assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::LIST_FOLD && *switch == "CMAC_AMD_XR1_LIST_FOLD"));
-        assert!(oh::TRANSFORMS.iter().all(|(_, t)| !t.contains(&oh::LIST_FOLD)), "in no default row");
+        // (2026-12-28, phase 3 bundle: in every default row, so the host checks the words unset too)
+        assert!(oh::TRANSFORMS.iter().all(|(_, t)| t.contains(&oh::LIST_FOLD)), "in every default row");
+        let start = OverhaulStart::of(oh::Setting::Unset, Vec::new(), true, true);
+        assert!(start.hand.is_empty() && start.list_fold(), "unset on RDNA 3: the rows ask for the word check");
+        assert!(!OverhaulStart::of(oh::Setting::Unset, Vec::new(), true, false).list_fold(), "another generation: none");
+        assert!(!OverhaulStart::of(oh::Setting::Unset, Vec::new(), false, true).list_fold(), "another maker: none");
         let n = oh::TransformNote { program: 0x34fb_51b8_a031_2e82, transform: oh::LIST_FOLD, sites: 9, left: 1 };
         assert!(list_fold_text(&n).is_some());
         assert!(list_fold_text(&oh::TransformNote { transform: oh::SHARED_BOUNDS, ..n }).is_none());

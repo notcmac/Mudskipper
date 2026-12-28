@@ -100,8 +100,13 @@ pub fn switch(form: Form) -> Switch {
     }
     #[cfg(not(test))]
     {
-        static READ: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
-        READ[form as usize].get_or_init(|| parse(std::env::var(form.switch_name()).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default, `amd_speed::default_value`;
+        // one parse per form and answer)
+        use crate::emit::amd_speed as sp;
+        static READ: [[OnceLock<Switch>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
+        let name = form.switch_name();
+        let default = sp::default_value(name);
+        READ[form as usize][usize::from(default.is_some())].get_or_init(|| parse(sp::value_or(name, default).as_deref())).clone()
     }
 }
 

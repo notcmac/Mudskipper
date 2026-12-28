@@ -1,6 +1,7 @@
 //! Translator phase 3, re-optimizing the translation (2026-12-28, `research/translator/phase3/
 //! reopt.md` route 2(b)): the integer folds of LLVM's `-instcombine` that made the instruction
-//! win on the translated DXIL (`CMAC_AMD_XR3_COMBINE`). Off by default; an AMD host only.
+//! win on the translated DXIL (`CMAC_AMD_XR3_COMBINE`). Off by default but on an AMD RDNA 3 card (the phase 3 default list, 2026-12-28,
+//! `amd_speed::AMD_DEFAULT_VALUES_RDNA3`); an AMD host only.
 //!
 //! What `-instcombine` changed on the translations (diffed before / after, `IDxcOptimizer`) and
 //! what this takes of it:
@@ -134,8 +135,11 @@ pub fn sel() -> Sel {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<Sel> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref())).clone()
+        // (2026-12-28, phase 3 bundle: unset, the AMD RDNA 3 default list, `amd_speed::default_value`;
+        // one parse per answer)
+        static READ: [OnceLock<Sel>; 2] = [const { OnceLock::new() }; 2];
+        let default = crate::emit::amd_speed::default_value(SWITCH);
+        READ[usize::from(default.is_some())].get_or_init(|| parse(crate::emit::amd_speed::value_or(SWITCH, default).as_deref())).clone()
     }
 }
 
