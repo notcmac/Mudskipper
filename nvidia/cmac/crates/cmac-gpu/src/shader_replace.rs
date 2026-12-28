@@ -736,8 +736,8 @@ pub(crate) fn identity() -> [u8; 32] {
     }
     // (and the cascade shadow program's tile list handle, 2026-12-10, [`TILES`])
     hash.update(&[u8::from(tiles_uint())]);
-    // (the local-light march retired, vodka a3afc7a, 2026-12-12: only when asked, so the identity of a
-    // run without `CMAC_RETIRE_LOCAL_LIGHT_MARCH` stays what it was)
+    // (the local-light march retired, vodka a3afc7a: the default since 2026-12-28, so the pipelines made
+    // with the replacement are not taken for the ones without it)
     if local_light_march_retired() {
         hash.update(b"local-light-march-retired");
     }
@@ -913,8 +913,8 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     if amd_left_out_for(hash, stage, amd_rt_replace()) {
         return None;
     }
-    // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
-    // `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks (see `LOCAL_LIGHT_MARCH`; off by default, 2026-12-12).
+    // From vodka a3afc7a, v0.6.1: the local-light march retired, unless
+    // `CMAC_RETIRE_LOCAL_LIGHT_MARCH=0` keeps it (see `LOCAL_LIGHT_MARCH`; the default since 2026-12-28).
     if retired_for(hash, stage, local_light_march_retired()) {
         return None;
     }
@@ -1406,9 +1406,10 @@ fn amd_lds_trimmed_builds_load_beside_the_packed_ones() {
 /// issues #663 and #675), 2026-12-12: the volumetric froxel light-march replacement this tree took in
 /// round 6 (vodka c0014e1, OceanDrive's shader, `shaders/replace/6697dff15287e544.compute.hlsl`) leaves
 /// bright blocks in nightclub fog, and vodka 0.6.1 retires it (its `RETIRED` list), so the title's own
-/// program, as translated, runs again. That changes the picture, so here it waits behind a switch that
-/// starts off: `CMAC_RETIRE_LOCAL_LIGHT_MARCH=1` (or `on`, `true`, `yes`) retires it as vodka does;
-/// unset (or anything else), the replacement stays in use as before. The shader file itself stays.
+/// program, as translated, runs again. It waited behind a switch here until 2026-12-28, when a player of
+/// 2.2.4 showed a club whose smoke stood in square tiles, gone from every tile with something near in it.
+/// Since then it is retired unless `CMAC_RETIRE_LOCAL_LIGHT_MARCH=0` (or `off`, `false`, `no`) keeps it,
+/// for comparisons. The shader file itself stays.
 /// Not Darner-credited code: the replacement is OceanDrive's, the translation the layer's.
 const LOCAL_LIGHT_MARCH: &str = "6697dff15287e544";
 
@@ -1428,12 +1429,12 @@ fn local_light_march_retired() -> bool {
     })
 }
 
-/// Whether a `CMAC_RETIRE_LOCAL_LIGHT_MARCH` value asks for the retirement: `1`, `on`, `true` or
-/// `yes` in any case, the spaces and quotes around it left out (2026-12-12).
+/// Whether a `CMAC_RETIRE_LOCAL_LIGHT_MARCH` value leaves the retirement on, as it is unset: all but
+/// `0`, `off`, `false` and `no` in any case, the spaces and quotes around it left out (2026-12-28).
 fn retire_asked(value: Option<&str>) -> bool {
     value
         .map(|v| v.trim().trim_matches('"').trim())
-        .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)))
+        .is_none_or(|v| !["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)))
 }
 
 /// Whether program `hash` of `stage` is the retired [`LOCAL_LIGHT_MARCH`] with `retire` asked: its
@@ -3969,17 +3970,17 @@ mod tests {
         }
     }
 
-    /// vodka a3afc7a, v0.6.1 (2026-12-12): the local-light march is retired only when
-    /// `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks, only its compute program and by its whole hash, as
-    /// vodka's `retired_replacements_match_whole_names_only`.
+    /// vodka a3afc7a, v0.6.1: the local-light march is retired unless
+    /// `CMAC_RETIRE_LOCAL_LIGHT_MARCH=0` keeps it (2026-12-28), only its compute program and by its
+    /// whole hash, as vodka's `retired_replacements_match_whole_names_only`.
     #[test]
-    fn the_local_light_march_is_retired_only_when_asked() {
+    fn the_local_light_march_is_retired_unless_it_is_kept() {
         use super::{LOCAL_LIGHT_MARCH, retire_asked, retired_for};
-        for on in ["1", "on", "ON", " true ", "\"yes\""] {
-            assert!(retire_asked(Some(on)), "{on:?}");
+        for on in [None, Some(""), Some("1"), Some("on"), Some(" true "), Some("\"yes\"")] {
+            assert!(retire_asked(on), "{on:?}");
         }
-        for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
-            assert!(!retire_asked(off), "{off:?}");
+        for off in ["0", "off", "OFF", " false ", "\"no\""] {
+            assert!(!retire_asked(Some(off)), "{off:?}");
         }
         assert!(retired_for(LOCAL_LIGHT_MARCH, "compute", true));
         assert!(retired_for("6697DFF15287E544", "compute", true));
