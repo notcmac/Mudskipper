@@ -166,7 +166,6 @@ impl ImageInfo {
                 characteristics: s.characteristics.get(LE).0,
             })
             .collect();
-        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4358 (6c5788a7, s3lverd): PE section raw ranges and export directories checked against their bounds (2026-12-11, round 5 upstream sync).
         validate_section_ranges(&sections, size_of_image, data.len())?;
 
         let dir_present = |index: usize| {

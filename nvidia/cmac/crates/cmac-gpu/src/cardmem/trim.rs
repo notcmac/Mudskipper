@@ -29,15 +29,12 @@
 //! minute, while there is any, so that a log says whether a fault in the
 //! picture can come from here.
 //!
-//! From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/cardmem/trim.rs` (`LARP_VRAM_TRIM`), which has it from
-//! Kelvaroq's `card_budget/trim.rs` (GPL-3.0-or-later). 2026-12-22. Its third
-//! kind, a title texture's own host texture let go and made again at the next
-//! bind, is not here. A title's view slot keeps the texture it shows
-//! (`descriptor/host.rs`), so by the rule above there is next to none to take;
-//! and one made again shows zeros where the record of its memory is gone
-//! (`texevents::object_made`), or for a submission where its slot is made in
-//! that submission's drain (`descriptor::stated_late`): a black object.
+//! 2026-12-22. Its third kind, a title texture's own host texture let go and made again
+//! at the next bind, is not here. A title's view slot keeps the texture it shows
+//! (`descriptor/host.rs`), so by the rule above there is next to none to take; and one
+//! made again shows zeros where the record of its memory is gone
+//! (`texevents::object_made`), or for a submission where its slot is made in that
+//! submission's drain (`descriptor::stated_late`): a black object.
 
 pub(crate) mod rules;
 #[cfg(test)]

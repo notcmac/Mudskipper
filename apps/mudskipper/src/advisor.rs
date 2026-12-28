@@ -1,19 +1,13 @@
 //! The advisor: memory that runs
 //! below its rated speed, said by the launcher's doctor and checks.
 //!
-//! The master plan's G3, added 2026-12-06 as the twin of larp's advisor
-//! (`nvidia\larp\apps\larp\src\advisor.rs`, `LARP_NO_ADVISOR`, GPL-3.0 as
-//! this): its second check, the memory's speed against what its modules are
-//! rated for, read from the firmware's SMBIOS tables (type 17, memory
-//! devices). Memory left at its fallback speed (XMP or EXPO off in the
-//! firmware: 2,133 or 4,800 MT/s for modules rated 3,600 or 6,000) slows the
-//! translator, the pipeline compiles and the title's own threads alike.
-//! Larp's first check, the NVIDIA driver's shader heap, is larp's own: an
-//! NVIDIA card plays larp. Read-only, well under a millisecond, no
-//! administrator rights; a message only, so it is on as larp's is (nothing
-//! to A/B). The launcher's `doctor` and its checks before play
-//! (`MUD_PREPLAY_SYSTEM=1`) say the same for both engines
-//! (`launcher::doctor::ram_speed`).
+//! Memory left at its fallback speed (XMP or EXPO off in the firmware: 2,133 or 4,800
+//! MT/s for modules rated 3,600 or 6,000) slows the translator, the pipeline compiles and
+//! the title's own threads alike. The first check, the NVIDIA driver's shader heap, is
+//! the own: an NVIDIA card plays another port. Read-only, well under a millisecond, no
+//! administrator rights; a message only, so it is on as another port's is (nothing to
+//! A/B). The launcher's `doctor` and its checks before play (`MUD_PREPLAY_SYSTEM=1`) say
+//! the same for both engines (`launcher::doctor::ram_speed`).
 
 /// The memory's configured and rated speed in MT/s, where a populated module
 /// runs more than 200 below what it is rated for (the slowest such one);

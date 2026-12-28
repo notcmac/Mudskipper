@@ -4,12 +4,6 @@
 //! title's `ExecuteCommandLists` return as soon as host-side command lists are
 //! detached.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) c0014e1, v0.6.0 wave 5,
-//! which ported LarpCity's pull request #5706 (larpcity/larp, `CMAC_SUBMIT_AHEAD`,
-//! GPL-3.0-or-later); ported here 2026-12-11 (round 6), adapted to this tree's
-//! queue (a `Vec<Held>`, no `WAITING_LEN` mirror) and its queue `Suspend`,
-//! which drains as upstream's does. Off unless set, as in vodka and upstream.
-//!
 //! What runs where:
 //! - On the title's thread, at `ExecuteCommandLists`: what touches the title's
 //!   lists (`crate::list::detach`, `detach_parts` from the first list cut at a
@@ -101,9 +95,7 @@ thread_local! {
     static WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the caller is the `cmac-submit-ahead` worker thread (for
-/// `crate::slotfree`'s stamps, 2026-12-22; vodka, skuza-oss/vodka,
-/// GPL-3.0-or-later, 8df4d24).
+/// Whether the caller is the `cmac-submit-ahead` worker thread.
 pub(crate) fn on_worker() -> bool {
     WORKER.get()
 }

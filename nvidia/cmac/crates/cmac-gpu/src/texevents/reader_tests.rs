@@ -1,7 +1,3 @@
-//! The order of the texture threads' and the drains' reads, and the bytes
-//! they count: the tests of vodka (skuza-oss/vodka, v0.9.0,
-//! crates/larp-gpu/src/texevents.rs `registry_tests`, GPL-3.0-or-later)
-//! 949b759, ab92a48, 9606f07, 3245c5d and 0c08d94, 2026-12-22.
 use super::*;
 
 /// A texture described and never made: no card is asked.

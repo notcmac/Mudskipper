@@ -5,16 +5,12 @@
 //! for (`CMAC_DSTORAGE_WORKERS`) or cores of the workers' own
 //! (`CMAC_CORES_BG=1`) are not touched.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `crates/larp-hle/src/modules/dstorage.rs` `worker_pool` (6d7f053, after
-//! @Koaio #3318, @andrewpozdnakov7-jpg 7b2b890 and @Finesse9x #4268), where
-//! it is off too; ported 2026-12-22. Off here because it is a lower number in place of the one in
-//! use, and fewer loading threads means later textures. There the last two of them are helpers
-//! below normal priority that take a read only when several wait. Here they
-//! are workers like the others: a submitted read wakes one worker, not all
-//! (`CMAC_DSTORAGE_WAKE`), so one that is not needed sleeps already.
+//! Off here because it is a lower number in place of the one in use, and fewer loading threads
+//! means later textures. There the last two of them are helpers below normal priority that take a
+//! read only when several wait. Here they are workers like the others: a submitted read wakes one
+//! worker, not all (`CMAC_DSTORAGE_WAKE`), so one that is not needed sleeps already.
 
-/// Workers that always serve, up to 12 threads and up to 16, and vodka's helpers.
+/// Workers that always serve, up to 12 threads and up to 16, and the helpers.
 const UP_TO_12: usize = 3;
 const UP_TO_16: usize = 4;
 const HELPERS: usize = 2;
@@ -71,7 +67,6 @@ mod tests {
             assert_eq!(pool(Some(32), threads, false, false), super::super::dstorage_workers_for(Some(32), Some(64), threads));
             assert_eq!(pool(Some(32), threads, true, true), pool(Some(32), threads, false, false));
         }
-        // (vodka's sums: 3 and 2, 4 and 2; 16 GiB of RAM allow 4 in all.)
         assert_eq!(pool(Some(32), 12, true, false), 5);
         assert_eq!(pool(Some(64), 16, true, false), 6);
         assert_eq!(pool(Some(16), 12, true, false), 4);

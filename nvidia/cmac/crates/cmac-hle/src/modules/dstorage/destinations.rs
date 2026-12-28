@@ -12,11 +12,9 @@ pub(super) struct Destinations {
     // class only starts within one maximum length of the query can meet it.
     ranges: [BTreeMap<(usize, usize), usize>; 32],
     nonempty: u32,
-    // Shared with the scheduler for lock-free negative probes. Only the
-    // index writes this count, under the index's own lock (merged 2026-12-22;
-    // the lanes lock in the source), including duplicates.
-    // (With its two updates below from LARP More Better v0.8.1, 82a3657,
-    // GPL-3.0-or-later, `crates/larp-hle/src/modules/dstorage/destinations.rs`; 2026-12-22.)
+    // Shared with the scheduler for lock-free negative probes. Only the index writes this
+    // count, under the index's own lock (merged 2026-12-22; the lanes lock in the source),
+    // including duplicates.
     pub(super) active: Arc<AtomicUsize>,
 }
 

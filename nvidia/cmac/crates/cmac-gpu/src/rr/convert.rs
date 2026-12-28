@@ -6,21 +6,14 @@
 //! - Optional hit distance (`R16F`, metres, from the title's signed reflection hit distance)
 //! - Optional bias mask (`R8`) and cleaned colour (the colour's own format)
 //!
-//! From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/rr/convert.rs`),
-//! 2026-12-19.
-//!
 //! 2026-12-22, for the shimmer on wet and reflecting surfaces ("All surfaces with water, and
 //! that has a reflection"):
 //! - The water's surface in the guides (`water`, `keep_water`, [`Table`], [`Water`], [`TURNS`]):
-//!   from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, commits a7faaf5 and f00685b,
-//!   `crates/larp-gpu/src/rr/convert.rs`).
 //! - The hit distance decoded and filtered (`hit_distance`, `linear_depth`), the sky told by the
-//!   depth: from larp-more-better v0.8.1 (commit 82a3657, GPL-3.0-or-later,
-//!   `crates/larp-gpu/src/rrdecode.rs`). Before it the title's value went to DLSS as it is: a
-//!   distance with a sign that means something else, and 10000 for a ray that met only sky.
-//! - The bias mask's guard (`firefly`) and the cleaned colour (`color_out`): from
-//!   larp-more-better v0.8.1 (as above, `crates/larp-gpu/src/dlss/mask_combine.rs`), here in
-//!   this pass and not one of its own.
+//!   depth: Before it the title's value went to DLSS as it is: a distance with a sign that means
+//!   something else, and 10000 for a ray that met only sky.
+//! - The bias mask's guard (`firefly`) and the cleaned colour (`color_out`):, here in this
+//!   pass and not one of its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -455,13 +448,11 @@ void keep_water(uint3 id : SV_DispatchThreadID) {
 
 /// The 32-bit root constants at `b0`.
 const CONSTANTS: u32 = 20;
-/// The table's shader resource views, `t0..t11`, from its start. `t6` and `t7`
-/// are the title's reactive mask and its transparency mask, joined into
-/// the bias mask where the title gives them (vodka 2d46a58 and 72a165b,
-/// skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22): car glass and other
-/// see-through surfaces trust the new frame over history. From `t8` the kept
-/// water's surface and depth ([`super::water`]), the scene's depth and the film on wet surfaces
-/// ([`super::wet`]).
+/// The table's shader resource views, `t0..t11`, from its start. `t6` and `t7` are the title's
+/// reactive mask and its transparency mask, joined into the bias mask where the title gives
+/// them: car glass and other see-through surfaces trust the new frame over history. From `t8`
+/// the kept water's surface and depth ([`super::water`]), the scene's depth and the film on wet
+/// surfaces ([`super::wet`]).
 const SRVS: u32 = 12;
 /// The table's unordered access views, `u0..u7`, after the SRVs: the [`GUIDES`],
 /// the kept water's depth and surface, and the cleaned colour.
@@ -558,9 +549,7 @@ impl<T: Send + Sync + 'static> Behind<T> {
             return Some(made);
         }
         if !self.asked.swap(true, Ordering::Relaxed) {
-            // The stack of the pipeline workers (vodka 6e0cddb,
-            // skuza-oss/vodka, GPL-3.0-or-later, has its `worker_builder`
-            // here; 2026-12-22): a driver's pipeline making can need more
+            // The stack of the pipeline workers: a driver's pipeline making can need more
             // than a thread's default.
             let mut thread = std::thread::Builder::new().name("cmac-rr-convert".into());
             if let Some(stack) = crate::pipeline::worker_stack_size() {
@@ -998,7 +987,7 @@ pub(super) fn hit_target(size: [u32; 2]) -> Result<ID3D12Resource, String> {
     targets(&host.device, size, want)?.hit.ok_or_else(|| "the hit distance target was not made".to_owned())
 }
 
-/// A slot of views to fill, in the order of the root table (vodka v0.9.0).
+/// A slot of views to fill, in the order of the root table.
 pub(super) struct Table {
     device: ID3D12Device,
     heap: ID3D12DescriptorHeap,
@@ -1130,10 +1119,9 @@ impl Has {
         }
     }
 
-    /// The shader's `flags`: 1 the hit distance is written, 2 the bias
-    /// mask is written, and with it 4 the title's reactive mask joined,
-    /// 8 its transparency mask (vodka 2d46a58 and 72a165b), 16 the kept
-    /// water, whose turn is in bits 6 and 7.
+    /// The shader's `flags`: 1 the hit distance is written, 2 the bias mask is written,
+    /// and with it 4 the title's reactive mask joined, 8 its transparency mask, 16 the
+    /// kept water, whose turn is in bits 6 and 7.
     fn flags(self) -> u32 {
         let Has { hit, reactive, masks, water, .. } = self;
         // Bit 5 is free.
@@ -1198,8 +1186,6 @@ fn run(
     list.keep(&table.heap);
     let (to_uav, to_srv): (Vec<Texture>, Vec<Texture>) =
         writes.iter().map(|t| srv_to_uav_around(t)).map(|[to_uav, to_srv]| (to_uav, to_srv)).unzip();
-    // (The title's barriers are in the list already: `crate::list` records
-    // each as it comes, where vodka has some to flush here.)
     record_textures(&list.list, &to_uav);
     dispatch(&list.list, (root, pso), table, words);
     record_textures(&list.list, &to_srv);
@@ -1440,7 +1426,7 @@ mod tests {
         }
     }
 
-    // vodka 2d46a58's test (GPL-3.0-or-later), with the water of its v0.9.0.
+    // Test, with the water of its v0.9.0.
     #[test]
     fn mask_combine_uses_independent_inputs_only_with_a_reactive_output() {
         for (masks, flags) in [([false, false], 2), ([true, false], 6), ([false, true], 10), ([true, true], 14)] {
@@ -1480,7 +1466,7 @@ mod tests {
         assert_eq!(Has::default().planes(), [0.0, 0.0]);
     }
 
-    // vodka v0.9.0's test (GPL-3.0-or-later).
+    // Test.
     #[test]
     fn water_replaces_the_guides_only_where_it_is_in_front() {
         let water = block_after("void water(uint2 pixel) {");
@@ -1491,15 +1477,13 @@ mod tests {
         assert!(block_after("if ((flags & 16u) != 0u) {").contains("water(id.xy);"));
     }
 
-    // vodka 02b49c4's test (GPL-3.0-or-later): the decode 2d46a58 changed
-    // and 02b49c4 put back, which this tree had throughout.
     #[test]
     fn specular_decode_matches_material_masks() {
         assert!(SOURCE.contains("float3 x2 = specular * specular;"));
         assert!(SOURCE.contains("specular = x2 * (2.0 - x2);"));
     }
 
-    // vodka 72a165b's test (GPL-3.0-or-later).
+    // Test.
     #[test]
     fn mask_combine_uses_luminance_only_without_a_title_mask() {
         let title = block_after("if ((flags & 4u) != 0u) {");
@@ -1937,8 +1921,8 @@ mod pass_tests {
         (got - expected).abs() <= expected.abs() * 0.01 + 0.01
     }
 
-    /// The cases of larp-more-better's two tests of its decode, and the title's as they were given
-    /// to DLSS until now.
+    /// The cases of the two tests of its decode, and the title's as they were given to DLSS until
+    /// now.
     #[test]
     fn a_signed_distance_and_a_ray_into_the_sky_become_a_distance() {
         let card = Card::new();
@@ -2101,8 +2085,8 @@ mod pass_tests {
         }
     }
 
-    /// vodka v0.9.0's `kept_water_replaces_the_guides_where_it_is_in_front_and_only_in_its_turn`
-    /// (GPL-3.0-or-later), here with no list of the layer's.
+    /// `kept_water_replaces_the_guides_where_it_is_in_front_and_only_in_its_turn`, here with no
+    /// list of the layer's.
     #[test]
     fn kept_water_replaces_the_guides_where_it_is_in_front_and_only_in_its_turn() {
         use super::super::water::{DEPTH, SURFACE};

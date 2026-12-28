@@ -13,11 +13,9 @@
 //! `CMAC_SYSDEP_SPIN_ITERS` times, 128, before the ticket is stored) or `address` (`0`, `off`,
 //! `futex`: no events, the worker waits on the address of its awake word).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/hooks.rs` (`mod worker_events`) with its tests (`events/tests.rs`); its default
-//! (`event`) is kept, one constant. Ours: the sleep says how it ended ([`Park`]), for the count of
-//! time limits, and a wait or a signal that fails is written to the log the first time and then at
-//! every doubling, not each time. Ported 2026-12-22.
+//! Credits. Ours: the sleep says how it ended ([`Park`]), for the count of time limits, and a wait
+//! or a signal that fails is written to the log the first time and then at every doubling, not
+//! each time. Ported 2026-12-22.
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize};

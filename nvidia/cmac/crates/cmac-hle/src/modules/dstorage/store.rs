@@ -1,10 +1,8 @@
-//! The decoded-result store: the bytes a BCPack request with a file source
-//! decoded to, kept across runs so that the same request again is a read
-//! of the store and a copy, with no inflate and no BCPack decode. Plain zlib
-//! requests of 16 KiB or more were kept as well, under their own 8 GiB cap
-//! (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487). Since
-//! 2026-12-22 those a former run stored are still served and no more are
-//! written ([`ZlibStore`]; vodka v0.9.0, fd610c0 and 8bb6d89, its #4993).
+//! The decoded-result store: the bytes a BCPack request with a file source decoded to,
+//! kept across runs so that the same request again is a read of the store and a copy,
+//! with no inflate and no BCPack decode. Plain zlib requests of 16 KiB or more were kept
+//! as well, under their own 8 GiB cap. Since 2026-12-22 those a former run stored are
+//! still served and no more are written.
 //!
 //! An entry is keyed by what decides its bytes: the file as the title
 //! opened it (its path, size and modification time), the source offset and
@@ -63,8 +61,7 @@ pub(crate) use library::add_status_hook;
 pub(crate) fn check() -> bool {
     static CHECK: OnceLock<bool> = OnceLock::new();
     cfg!(feature = "diagnostics")
-        // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-        // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+        // (2026-12-12).
         && *CHECK.get_or_init(|| std::env::var_os("CMAC_DSTORAGE_CACHE_CHECK").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
 }
 
@@ -82,12 +79,10 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
-/// Plain zlib requests (no BCPack) can be kept too, from this destination size
-/// up, under their own cap of [`DEFAULT_ZLIB_CAP_MB`] (`CMAC_DSTORAGE_ZLIB_CAP_MB`;
-/// which of them are served and written: [`ZlibStore`]). Smaller reads cost more
-/// to look up and read back than to inflate. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later), 2475487 "persist plain-ZLIB
-/// dstorage store with 8 GiB cap".
+/// Plain zlib requests (no BCPack) can be kept too, from this destination size up, under
+/// their own cap of [`DEFAULT_ZLIB_CAP_MB`] (`CMAC_DSTORAGE_ZLIB_CAP_MB`; which of them
+/// are served and written: [`ZlibStore`]). Smaller reads cost more to look up and read
+/// back than to inflate.
 const ZLIB_STORE_MIN_BYTES: u32 = 16 * 1024;
 const DEFAULT_ZLIB_CAP_MB: u64 = 8192;
 /// What the store leaves free on its drive: the rest of the cache, the
@@ -310,13 +305,9 @@ fn parse_zlib_cap_bytes(raw: Option<&str>) -> u64 {
 
 /// What the store does with plain zlib requests (`CMAC_DSTORAGE_STORE_ZLIB`).
 ///
-/// They were written to the disk while the player drove, up to 8 GiB of them,
-/// to save the inflate of a block at its next use: vodka took that
-/// writing out of play in v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, fd610c0
-/// and 8bb6d89, its #4993), for every PC. There the entries of earlier runs
-/// are no longer read either. Here they still are, unless told not to: they
-/// are on the player's disk already, a hit saves the inflate and costs no
-/// write (ours, 2026-12-22).
+/// There the entries of earlier runs are no longer read either. Here they still are,
+/// unless told not to: they are on the player's disk already, a hit saves the inflate and
+/// costs no write (ours, 2026-12-22).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZlibStore {
     /// `0`: neither served nor written.
@@ -735,9 +726,8 @@ enum WriteOutcome {
     DriveFull,
 }
 
-/// Records grouped in the writer's buffer before one data write (vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, d494eb0, #2826 by @fantastic-candy). A
-/// single header and its merged payload can exceed it.
+/// Records grouped in the writer's buffer before one data write. A single header and its
+/// merged payload can exceed it.
 const WRITE_GROUP_BYTES: usize = 256 << 10;
 /// Most entries and payload bytes taken from the queue for one index write.
 const WRITE_BATCH_MAX: usize = 32;
@@ -766,14 +756,12 @@ fn append_entry(
     Ok(outcomes.first().copied().unwrap_or(WriteOutcome::Duplicate))
 }
 
-/// Appends `batch` to `files` in order: the data records of adjacent entries
-/// grouped into writes of up to [`WRITE_GROUP_BYTES`] (a large payload
-/// written from its own bytes, not copied), then one index write for them
-/// all, and only then publishes them into `store.index`. `room` says whether
-/// a record of `len` bytes may go at `end` (the drive's free space). Each
-/// entry's outcome is pushed to `outcomes`. A failed write publishes nothing:
-/// at the next start, index records past the data are cut off. Ported from
-/// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), d494eb0 (#2826).
+/// Appends `batch` to `files` in order: the data records of adjacent entries grouped into
+/// writes of up to [`WRITE_GROUP_BYTES`] (a large payload written from its own bytes, not
+/// copied), then one index write for them all, and only then publishes them into
+/// `store.index`. `room` says whether a record of `len` bytes may go at `end` (the
+/// drive's free space). Each entry's outcome is pushed to `outcomes`. A failed write
+/// publishes nothing: at the next start, index records past the data are cut off.
 #[allow(clippy::too_many_arguments)]
 fn append_batch_with(
     store: &Store,
@@ -822,8 +810,8 @@ fn append_batch_with(
             crc: zlib_rs::crc32::crc32(0, bytes),
             slot: first_slot.saturating_add(committed.len() as u32),
         };
-        // Each kind under its own cap: plain zlib under `zlib_cap`, BCPack (the
-        // rest of the data) under `cap` (vodka 0.8.1, 2475487).
+        // Each kind under its own cap: plain zlib under `zlib_cap`, BCPack (the rest of
+        // the data) under `cap`.
         let plain_zlib = entry.key.plain_zlib();
         let (held_zlib, held_bcpack) = match lib {
             Some(_) => (live_zlib, live_bcpack),
@@ -1162,7 +1150,7 @@ impl Key {
         &self.0
     }
 
-    /// A plain zlib entry's key: its last word holds only ZLIB (vodka 0.8.1).
+    /// A plain zlib entry's key: its last word holds only ZLIB.
     fn plain_zlib(&self) -> bool {
         u32::from_le_bytes(self.0[44..48].try_into().unwrap_or_default()) == ZLIB as u32
     }
@@ -1191,10 +1179,9 @@ pub(crate) struct Wanted<'a> {
     file: &'a FileId,
 }
 
-/// The store's interest in a request: a BCPack request (with or without
-/// zlib), or a plain zlib one of at least [`ZLIB_STORE_MIN_BYTES`], from a
-/// file the store can tell apart, while the store is open. (Plain zlib was
-/// left out before; vodka 0.8.1 keeps it under its own cap, 2475487.)
+/// The store's interest in a request: a BCPack request (with or without zlib), or a plain
+/// zlib one of at least [`ZLIB_STORE_MIN_BYTES`], from a file the store can tell apart,
+/// while the store is open.
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
     let bcpack = request.options & BCPACK != 0;
     let plain_zlib = !bcpack
@@ -1797,8 +1784,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// vodka 0.8.1 (2475487): a plain zlib key is told apart from a BCPack
-    /// one and leaves the size between the stages out; BCPack keys keep it.
     #[test]
     fn plain_zlib_key_is_distinct_from_bcpack_and_ignores_intermediate_size() {
         let file = fake_file(r"G:\Data\Zlib.rpf");
@@ -1825,8 +1810,7 @@ mod tests {
         assert_eq!(parse_zlib_cap_bytes(Some(" 16 ")), 16 << 20);
     }
 
-    /// vodka v0.9.0 (fd610c0, #4993): plain zlib results are not written to
-    /// the disk by default. Those a former run stored are still served.
+    /// Those a former run stored are still served.
     #[test]
     fn plain_zlib_is_read_but_not_written_unless_asked_for() {
         for value in [None, Some(""), Some("read"), Some("2")] {
@@ -1868,8 +1852,8 @@ mod tests {
         assert_eq!(parse_cap_bytes(Some("18446744073709551615")), u64::MAX);
     }
 
-    /// vodka 0.8.1 (d494eb0, #2826): a batch groups its data writes and its
-    /// index records into one write, and reads back as single writes do.
+    /// Another port: a batch groups its data writes and its index records into one write,
+    /// and reads back as single writes do.
     #[test]
     fn a_batch_groups_its_writes_and_reads_back_as_single_writes() {
         let dir = TempDir::new("batch");

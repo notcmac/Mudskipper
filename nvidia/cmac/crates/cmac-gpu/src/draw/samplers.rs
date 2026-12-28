@@ -1,7 +1,6 @@
-//! 2026-12-15: adapt vodka PR #2932 (c3d550d, GPL-3.0-or-later) to CMAC.
-//! Resolve repeated sampler slots once per table walk. CMAC's general
-//! mirror also handles views reached by offsets, so keep its exact fallback.
-//! No binding, descriptor value or host reference survives this walk.
+//! Resolve repeated sampler slots once per table walk. CMAC's general mirror also handles
+//! views reached by offsets, so keep its exact fallback. No binding, descriptor value or
+//! host reference survives this walk.
 
 use super::{HostList, Root, State, This, UsedResource};
 

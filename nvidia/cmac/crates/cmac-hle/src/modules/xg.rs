@@ -109,11 +109,8 @@ pub extern "system" fn XGCreateTextureComputer(
     let (Some(&desc), false) = (unsafe { desc.as_ref() }, out.is_null()) else {
         return E_INVALIDARG;
     };
-    // From LarpCity (larpcity/larp, GPL-3.0) #6248 342140d27 (mihalij): a crash fix; the title's zero-format
-    // 1D probe gets a computer instead of E_INVALIDARG (2026-12-12, round 8).
-    // The title immediately calls the 64 KiB tiling slot for this 1D probe
-    // without checking the HRESULT (#6242). Give just this probe a one-byte
-    // element and one mip, keeping the requested display swizzle.
+    // The title immediately calls the 64 KiB tiling slot for this 1D probe without checking the HRESULT
+    // (#6242). Give just this probe a one-byte element and one mip, keeping the requested display swizzle.
     let desc = match desc {
         ResourceDesc {
             dimension: TEXTURE_1D,

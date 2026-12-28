@@ -1,9 +1,5 @@
-//! Smooth frame pacing: an adaptive blocking-flip controller adapted from
-//! @MiB119's VODKA PR #2566 (a310a04f, GPL-3.0-or-later), as vodka v0.9.0
-//! (skuza-oss/vodka, e71f45a, GPL-3.0-or-later, its
-//! `crates/larp-gpu/src/frame/framepace.rs`) has it; ported 2026-12-22 with
-//! its tests, the numbers unchanged. Enabled unless `CMAC_FRAME_PACING` opts
-//! out, and never while frames are generated (`super::generation_owns_flip`).
+//! Enabled unless `CMAC_FRAME_PACING` opts out, and never while frames are generated
+//! (`super::generation_owns_flip`).
 //!
 //! Until the median gap between releases outgrows the title's interval, leave
 //! the clock alone. Then start at the observed mean plus 3% and estimate spare

@@ -27,14 +27,8 @@
 //! backend source: whether the runtime records barriers of its own on what
 //! it is handed.
 //!
-//! The order of the two ([`with_dispatch_resources`]) is from vodka v0.9.0
-//! (skuza-oss/vodka, GPL-3.0-or-later), 25f7ef9,
-//! `crates/larp-gpu/src/fsr.rs`, there from VGLALALA's larpcity/larp #3606:
-//! naming a mask may record a copy into it from the texture it shares memory
-//! with, in the layouts the title left the two in. Until 2026-12-22 the
-//! resources were moved first, so such a copy named a layout its source or
-//! the mask was no longer in. NVIDIA Image Scaling in place of FSR's own
-//! sharpening is from vodka too (34dcd53; `crate::sharpen`).
+//! Until 2026-12-22 the resources were moved first, so such a copy named a layout its
+//! source or the mask was no longer in.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -475,15 +469,13 @@ pub(crate) fn card_name(library: ffx::Library) -> &'static str {
     }
 }
 
-/// Everything a dispatch names, resolved, moved and moved back (vodka
-/// 25f7ef9; module comment): `resolve` gives each place's host resource, and
-/// may record an alias copy from another of them, so every one is resolved in
-/// the layouts the title left them in, `original`, before any is moved. Then
-/// each with a host resource the layer drives (`tracked`) and a state without
-/// the runtime's use is moved to it, `record` is called with the host
-/// resources and the states they are now in, and exactly those moved are
-/// moved back, the last first, also after a dispatch that failed or recorded
-/// nothing.
+/// Everything a dispatch names, resolved, moved and moved back: `resolve` gives each
+/// place's host resource, and may record an alias copy from another of them, so every one
+/// is resolved in the layouts the title left them in, `original`, before any is moved.
+/// Then each with a host resource the layer drives (`tracked`) and a state without the
+/// runtime's use is moved to it, `record` is called with the host resources and the
+/// states they are now in, and exactly those moved are moved back, the last first, also
+/// after a dispatch that failed or recorded nothing.
 fn with_dispatch_resources<T, R>(
     original: [u32; RESOURCE_COUNT],
     resolve: impl FnMut(usize) -> Option<T>,
@@ -690,7 +682,7 @@ mod tests {
     };
     use crate::ffx::{self, STATE_COMPUTE_READ as READ, STATE_UNORDERED_ACCESS as UAV};
 
-    /// vodka 25f7ef9's (this and the next).
+    /// (This and the next).
     #[test]
     fn both_mask_alias_copies_precede_transitions_and_failure_restores_in_reverse() {
         let events = std::cell::RefCell::new(Vec::new());

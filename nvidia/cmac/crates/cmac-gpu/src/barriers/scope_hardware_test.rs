@@ -1,4 +1,3 @@
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, Logan): submit scopes split at terminal texture accesses (2026-12-11, round 5 upstream sync).
 use std::ptr::{from_ref, null};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -122,8 +121,6 @@ fn title_barrier(list: &HostList, entry: TextureRecord) {
     title_barriers(list, &[entry]);
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: several entries in one call, and the hardware tests of
-// the zeros (CMAC_DISCARD_ZEROS) and of a replaced alias pool let go (CMAC_POOL_LET_GO) (2026-12-12, round 8).
 fn title_barriers(list: &HostList, entries: &[TextureRecord]) {
     let group = Group {
         kind: GROUP_TEXTURE,
@@ -264,6 +261,117 @@ fn generated_copyback_scopes_on_hardware() {
         .unwrap();
     unsafe { done.SetEventOnCompletion(1, Default::default()) }.unwrap(); // null event waits synchronously
     discard.land_readbacks_for_test();
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    if let Some(callback) = callback {
+        callback.assert_clean();
+    }
+}
+
+/// The title copies a box of a picture to another corner than the first of a footprint in its
+/// buffer, and a whole picture into a footprint larger than it: both land where D3D12 says, and
+/// what lies beside them in the title's buffer stays (`crate::resource::Landing`, 2026-12-28).
+#[test]
+#[ignore = "requires a hardware D3D12 adapter with enhanced barriers; run in isolation"]
+fn a_part_of_a_picture_lands_and_nothing_beside_it_on_hardware() {
+    let host = host().expect("D3D12 host with enhanced barriers");
+    eprintln!("D3D12 adapter: {}", wait_test_support::adapter_name(host));
+    static ERROR: AtomicI32 = AtomicI32::new(-1);
+    let callback = Callback::listen(host, &ERROR);
+    eprintln!("D3D12's own checks: {}", callback.is_some());
+    // 64 by 4 texels: 0x22 all over, 0x66 in the box.
+    let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    let picture = TitleTexture::new(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, 1, target);
+    let boxed = [9u32, 1, 0, 12, 3, 1];
+
+    const SIZE: usize = 4096;
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: SIZE as u64,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut raw = null();
+    let made = resource::create_committed(
+        null(),
+        from_ref(&heap).cast(),
+        0,
+        from_ref(&desc).cast(),
+        D3D12_RESOURCE_STATE_COPY_DEST.0 as u32,
+        null(),
+        &resource::PAGEABLE_IIDS[0],
+        &mut raw,
+    );
+    assert_eq!(made, S_OK);
+    // As in `TitleTexture::new`.
+    let _owner = unsafe { IUnknown::from_raw(raw.cast_mut().cast()) };
+    let (bytes, size) = resource::buffer_bytes(raw).expect("the title's buffer");
+    assert_eq!(size as usize, SIZE);
+
+    // The box, the corner, the footprint's size and pitch (one no host copy could have), and the size copied.
+    for (region, corner, [width, height, pitch], [w, h]) in [
+        (Some(boxed), [5u32, 2, 0], [20u32, 4, 96], [3usize, 2usize]),
+        (None, [0; 3], [80, 6, 320], [64, 4]),
+        (None, [16, 2, 0], [80, 6, 336], [64, 4]),
+    ] {
+        // Buffers of ours are used again: what the first round left must not come up in the next.
+        for round in 0..3 {
+            unsafe { bytes.write_bytes(0xEE, SIZE) };
+            let mut list = host.new_list().unwrap();
+            list.mark_title();
+            list.uses(picture.guest(), &picture.1, target.0 as u32);
+            let rtv = host.rtv(0, Some(&picture.1.texture), None);
+            let rect = windows::Win32::Foundation::RECT { left: 9, top: 1, right: 12, bottom: 3 };
+            unsafe {
+                list.list.ClearRenderTargetView(rtv, &[f32::from(0x22u8) / 255.0; 4], None);
+                list.list.ClearRenderTargetView(rtv, &[f32::from(0x66u8) / 255.0; 4], Some(&[rect]));
+            }
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(None),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 512,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                            Width: width,
+                            Height: height,
+                            Depth: 1,
+                            RowPitch: pitch,
+                        },
+                    },
+                },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(None),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            crate::list::read_back_for_test(&list, (raw, &to), corner, (picture.guest(), &from), region).expect("the read back");
+            list.close();
+            host.execute(&[&list]);
+            let title = unsafe { std::slice::from_raw_parts(bytes, SIZE) };
+            let mut expected = vec![0xEEu8; SIZE];
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = region.is_some() || ((9..12).contains(&x) && (1..3).contains(&y));
+                    let at = 512 + (y + corner[1] as usize) * pitch as usize + (x + corner[0] as usize) * 4;
+                    expected[at..at + 4].fill(if inside { 0x66 } else { 0x22 });
+                }
+            }
+            let wrong = title.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "{region:?} to {corner:?}, round {round}: bytes that differ");
+        }
+    }
     unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
     if let Some(callback) = callback {
         callback.assert_clean();
@@ -797,13 +905,11 @@ fn a_replaced_pool_goes_once_no_live_view_shows_it_on_hardware() {
     drop(live);
     host.let_replaced_pools_go_at(later + 10_000);
     assert_eq!(slots.kept_by(LIVE), None);
-    // 2026-12-22: not at once. A target the title releases is also held by
-    // the thread that ends the slots still showing it (`descriptor::released`,
-    // CMAC_RELEASED_SLOTS, larp-amd's, in this tree beside LarpCity's look at
-    // the slots since the day this test came): it looks every two seconds, and
-    // only then are the texture and with it the heap free. This test asked at
-    // once and had failed since; no heap stayed. So: wait until nothing but
-    // the reference above holds the texture, for a few seconds at most.
+    // 2026-12-22: not at once. A target the title releases is also held by the thread
+    // that ends the slots still showing it: it looks every two seconds, and only then are
+    // the texture and with it the heap free. This test asked at once and had failed
+    // since; no heap stayed. So: wait until nothing but the reference above holds the
+    // texture, for a few seconds at most.
     let began = std::time::Instant::now();
     while crate::host::references(&texture) > 1 {
         assert!(began.elapsed().as_secs() < 10, "something holds the released member for good");
@@ -822,7 +928,7 @@ fn a_replaced_pool_goes_once_no_live_view_shows_it_on_hardware() {
 
 // 2026-12-22, at the merge of test build 3. The barriers of a copy on the card (`super::card_copy_before`,
 // `super::card_copy_after`: the list's padded copies of a host copy, on by default with the rain fix, and Beer RR's
-// copies) had run on no card. The three tests below run them there. Nothing of LarpCity's above is changed.
+// copies) had run on no card. The three tests below run them there. Nothing of the above is changed.
 
 /// A committed buffer in memory of `kind`, made with `flags` in `state`, or D3D12's refusal.
 fn committed_buffer(
@@ -1084,7 +1190,7 @@ fn d3d12_refuses_a_copy_barrier_its_buffer_was_not_made_for_and_takes_a_compute_
         }
     };
     let (direct, compute) = (D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE);
-    // LARP More Better's way: unordered access named whatever the buffer was made as.
+    // Way: unordered access named whatever the buffer was made as.
     let wrong = closes(direct, false, &plain, CopyWriters::Shaders, true);
     eprintln!("unordered access named of a buffer made without it: the list's close says {wrong:?}");
     assert!(wrong.is_err(), "D3D12 here takes a barrier its buffer was not made for: the tests above would not see a wrong one");

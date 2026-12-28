@@ -283,9 +283,7 @@ impl Context {
         // On an RX 9000 card (RDNA 4) frame generation is pinned to FSR 3.1 when
         // `CMAC_FSR_FG_VERSION` is unset: FSR 4.0's frame generation hung the card there
         // (0x887A0005 / 0x887A0006). `default` keeps the runtime's newest, `4.0` asks for it.
-        // 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 81345dc (#522,
-        // Androtim); larp-amd (iceboerg00/larp-amd) pins 3.1 under AMD's swap chain for the same
-        // RX 9070 XT hang. Every other card is as before (no pin unless asked).
+        // Every other card is as before (no pin unless asked).
         let rdna4 = library == ffx::Library::Amd
             && crate::host::host().and_then(|h| h.amd_generation()) == Some(crate::amdgen::AmdGen::Rdna4);
         let wanted = fg_version_wanted(requested.as_deref(), rdna4);
@@ -431,13 +429,12 @@ fn version_matches(requested: &str, offered: &str) -> bool {
 }
 
 /// The frame generation version an RX 9000 card (RDNA 4) takes when `CMAC_FSR_FG_VERSION` is
-/// unset (2026-12-11, MiniXS 81345dc).
+/// unset.
 const RDNA4_FG_VERSION: &str = "3.1";
 
 /// The version to look for among the offered ones: `CMAC_FSR_FG_VERSION` (`requested`) as
 /// asked, none for `default` (the runtime's newest, asked for), and when unset or empty
-/// [`RDNA4_FG_VERSION`] on an RDNA 4 card, none elsewhere. 2026-12-11, from MiniXS
-/// (Androtim/MiniXS, GPL-3.0-or-later) 81345dc (#522, Androtim), its `resolve_pinned_version`.
+/// [`RDNA4_FG_VERSION`] on an RDNA 4 card, none elsewhere.
 fn fg_version_wanted(requested: Option<&str>, rdna4: bool) -> Option<String> {
     match requested.map(str::trim).filter(|s| !s.is_empty()) {
         Some(asked) if asked.eq_ignore_ascii_case("default") => None,
@@ -554,8 +551,8 @@ where
 mod tests {
     use super::*;
 
-    /// MiniXS 81345dc's test (2026-12-11; Androtim/MiniXS, GPL-3.0-or-later), on this tree's
-    /// two steps: RDNA 4 takes 3.1 when unset, `default` and `4.0` still choose.
+    /// Test, on this tree's two steps: RDNA 4 takes 3.1 when unset, `default` and `4.0`
+    /// still choose.
     #[test]
     fn rdna4_defaults_to_fsr_31_when_unset_while_allowing_explicit_opt_in() {
         let offered = vec![(0x4002, "4.0.2".to_owned()), (0x3106, "3.1.6".to_owned())];

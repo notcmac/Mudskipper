@@ -1,4 +1,4 @@
-//! Snapshot hair colour uploads when recording the copy (#4932, larpcity/larp#3450).
+//! Snapshot hair colour uploads when recording the copy.
 //!
 //! The title fills two small textures from a buffer every frame. Each character
 //! references rows whose positions can change as characters come and go. At
@@ -7,8 +7,6 @@
 //!
 //! The hair resolve's descriptor table identifies the two textures ([`note`]).
 //! Subsequent uploads to either texture are read at recording in `crate::list`.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 31c12b6 and 2d2073b, 2026-12-21.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};

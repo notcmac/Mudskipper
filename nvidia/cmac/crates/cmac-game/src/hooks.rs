@@ -440,11 +440,9 @@ pub struct CopyBack {
     /// `tex_water_query_readback_step_q` (state 3): a query target's address,
     /// read right after.
     pub query_read: CallSite,
-    /// Direct calls of `LinearLayout::Init(layout, &item->desc)` where `rdx` is
-    /// `item + 8` and the reader indexes `item + 0x18` directly via
-    /// `LinearLayout::vt+0x10` (image export, full JPEG `GA411`, cropped JPEG `GA811`).
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, after Aintor's
-    /// VGLALALA/vodka-rdna #118; ported 2026-12-22.
+    /// Direct calls of `LinearLayout::Init(layout, &item->desc)` where `rdx` is `item +
+    /// 8` and the reader indexes `item + 0x18` directly via `LinearLayout::vt+0x10`
+    /// (image export, full JPEG `GA411`, cropped JPEG `GA811`).
     pub linear_layout_inits: [CallSite; 3],
     pub calls: CopyBackCalls,
     pub globals: CopyBackGlobals,
@@ -518,7 +516,7 @@ pub struct CopyBackCalls {
     pub cmdlist_begin: usize,
     /// `j_j_xmem_free_any_allocator_0(memory)`.
     pub free: usize,
-    /// `tex_linear_layout_init_q(layout, desc)` (`0x141F7A220`; vodka 0baee1c, 2026-12-22).
+    /// `tex_linear_layout_init_q(layout, desc)`.
     pub linear_layout_init: usize,
 }
 
@@ -670,9 +668,8 @@ pub struct MipCounts {
     pub motion: usize,
 }
 
-/// The title's rule for streamed textures while the player drives fast
-/// (`apps/cmac` `hooks.rs` `band_at_speed`). From Yotikz 4.3
-/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later), 2026-12-26.
+/// The title's rule for streamed textures while the player drives fast (`apps/cmac`
+/// `hooks.rs` `band_at_speed`).
 #[derive(Debug, Clone, Copy)]
 pub struct SpeedRule {
     /// `tex_stream_band_motion_demote_q(new, old, entity) -> band` (cl, dl,
@@ -780,11 +777,9 @@ pub struct StreamPager {
     /// a copy is wanted, `xmem_new16`, the size of a plain texture.
     pub readback_dest: Function,
     pub readback_calls: ReadbackCalls,
-    /// The maker of the title's mip jobs, `fn(free bytes)`: it stores the
-    /// free bytes as 64 KiB pages in the job, which another function makes
-    /// into bytes again in 32 bits with a sign. For
-    /// `cmac_gpu::pager::raise`; from LARP More Better v0.8.1 (82a3657,
-    /// GPL-3.0-or-later) `larp-game/src/hooks.rs` `mip_job_alloc`, 2026-12-22.
+    /// The maker of the title's mip jobs, `fn(free bytes)`: it stores the free bytes as
+    /// 64 KiB pages in the job, which another function makes into bytes again in 32 bits
+    /// with a sign.
     pub mip_job_alloc: Function,
     /// Offsets in the image of `g_xmem_pager_lock` and the functions that
     /// take and give it.
@@ -1233,13 +1228,10 @@ pub struct RecordPool {
     pub record: usize,
 }
 
-/// The title's fixed list of drawn instances and the two routines that append to
-/// it (`apps/cmac` `title_guards.rs`; on unless `CMAC_INSTANCE_LIST_GUARD=0`), with
-/// the array of the batches they came in. The setup at `+0x80d5c3` writes both
-/// capacities (47,500 and 5,500) into the scan's settings, but neither routine reads
-/// them.
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f87f5a6 (#2700, @sanleesam's
-/// #3217); ported 2026-12-22.
+/// The title's fixed list of drawn instances and the two routines that append to it
+/// (`apps/cmac` `title_guards.rs`; on unless `CMAC_INSTANCE_LIST_GUARD=0`), with the
+/// array of the batches they came in. The setup at `+0x80d5c3` writes both capacities
+/// (47,500 and 5,500) into the scan's settings, but neither routine reads them.
 #[derive(Debug, Clone, Copy)]
 pub struct InstanceList {
     /// `(object) -> record`: adds one record.
@@ -1259,10 +1251,8 @@ pub struct InstanceList {
     pub batches_used: usize,
 }
 
-/// The room of the record pool ([`RecordPool`]): where the title keeps its
-/// extent, laid out once behind the frame heaps of one memory region
-/// (`apps/cmac` `record_room.rs`). From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 15449c1, @sanleesam's PR #3802; ported 2026-12-22.
+/// The room of the record pool ([`RecordPool`]): where the title keeps its extent, laid
+/// out once behind the frame heaps of one memory region (`apps/cmac` `record_room.rs`).
 #[derive(Debug, Clone, Copy)]
 pub struct RecordRoom {
     /// The call of the function that lays the frame heaps out; the pool is
@@ -1527,8 +1517,7 @@ pub struct Hooks {
     pub video_planes: Option<VideoPlanes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
-    /// More room for the draw-record pool, and its end caught (`apps/cmac` `record_room.rs`). From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 15449c1 (#3802); ported 2026-12-22.
+    /// More room for the draw-record pool, and its end caught (`apps/cmac` `record_room.rs`).
     pub record_room: Option<RecordRoom>,
     /// See [`InstanceList`].
     pub instance_list: Option<InstanceList>,
@@ -1549,18 +1538,14 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
-    /// The aim and speed vignette's two blocks (`apps/cmac` `hooks.rs` `aim_vignette`). From
-    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+    /// The aim and speed vignette's two blocks (`apps/cmac` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
-    /// The title's population density getters (`apps/cmac` `hooks.rs` `population`). From
-    /// vodka 225e47f (2026-12-10).
+    /// The title's population density getters (`apps/cmac` `hooks.rs` `population`).
     pub population: Option<Population>,
     /// The jump to where the title turns the last frame's camera towards this one when the turn between them
     /// is above a rate (~330 deg/s) times the frame's time. The motion vectors come from that clamped camera,
     /// so fast turns gave far too short ones: ghosting and breakup in the upscaler and frame generation. Made
-    /// nops (`apps/cmac` `hooks.rs` `turn_limit`). From SAS CNF CMAC LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0,
-    /// 3c3ed03; via larpcity/larp #3362), as vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it, its
-    /// issue #117; ported 2026-12-11.
+    /// nops (`apps/cmac` `hooks.rs` `turn_limit`).
     pub turn_limit: Option<Load>,
     /// The render-context state clear, done natively where the processor lacks `clzero`
     /// ([`ClearState`]; CMAC Engine, 2026-12-12).
@@ -2042,7 +2027,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         aside: 0x98D_7820,
         radius_at: 0xC8,
     }),
-    // (From Darner b71ed859, GPL-3.0-or-later, `engine/finer.rs`.)
     screen_scale: Some((0xB1_8F8C, [0xC5, 0xFA, 0x10, 0x05, 0x44, 0xDF, 0x4A, 0x05])),
     settings: Some(SettingsManager {
         apply: Function {
@@ -2301,7 +2285,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         draw_record_at: 0x60,
         draw_record: 92,
     }),
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 15449c1 (#3802); ported 2026-12-22.
     record_room: Some(RecordRoom {
         laid_out: CallSite { rva: 0xCB_A720, bytes: [0xE8, 0x4B, 0xDA, 0x00, 0x00] },
         records: 0x77A_E2F8,
@@ -2313,7 +2296,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         taken: Function { rva: 0x4F3_FC06, entry: &[0x89, 0x06, 0x48, 0x89, 0xF8], rip_relative: &[] },
         none: 0x6BA_7C30,
     }),
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f87f5a6; ported 2026-12-22.
     instance_list: Some(InstanceList {
         add: Function {
             rva: 0x25E_6310,
@@ -2376,8 +2358,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1, after Darner's vi_patch (TrustNo1)
-    // and ZiZc3's VI-Patch by way of VIda (2026-12-10).
     aim_vignette: Some(AimVignette {
         guards: [
             // cmp byte [rip+7700FF6h], 1; jne +27h: SPOTMETER_aiming's block.
@@ -2386,8 +2366,6 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
         ],
     }),
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563
-    // (2026-12-10).
     population: Some(Population {
         // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
         ped_desired_scale: Function {
@@ -2420,8 +2398,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[4],
         },
     }),
-    // ja +326h becomes nops (fast mouse turns keep full motion vectors). From vodka 79a6612, after
-    // larpcity/larp #3362 (SASKOMANDO); 2026-12-11.
+    // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
     // The render-context clear (title+0x4E8_AA10 to the next function at +0x4E8_ABD0), its entry
     // `lea rax, [rcx+40h]; lea r10, [rcx+39C0h]` as the 2026-12-11 decompile study gives it
@@ -2442,11 +2419,6 @@ const HOOKS: &[Hooks] = &[Hooks {
 /// `_vignettefix`) when moving fast. Each brings a black vignette and moves the spot the
 /// exposure is metered on. With the option off both blocks are skipped: the `jne rel8` ahead
 /// of each becomes a `jmp rel8` with the same displacement.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10), which took it from
-/// Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1, release
-/// v2026.12.04.01), one of ZiZc3's VI-Patch effects for the PS5 build, by way of VIda, per
-/// Darner's notes.
 #[derive(Debug, Clone, Copy)]
 pub struct AimVignette {
     /// Offsets in the image of the two blocks' guards, with their bytes, each ending in the
@@ -2463,8 +2435,7 @@ impl AimVignette {
 }
 
 /// The title's population density getters (`cmac_hle::population`), scaled on return to
-/// adjust ambient pedestrian crowds and road and parked traffic live. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563 (2026-12-10).
+/// adjust ambient pedestrian crowds and road and parked traffic live.
 #[derive(Debug, Clone, Copy)]
 pub struct Population {
     /// The pedestrian population's desired active count fraction (`0..=1.0` returned in `xmm0`).
@@ -2516,8 +2487,8 @@ pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
 mod tests {
     use super::*;
 
-    /// The three phone photo readers' calls (vodka 0baee1c's test, 2026-12-22): each a
-    /// direct call of the one initializer, and only the build's whole hash has them.
+    /// The three phone photo readers' calls: each a direct call of the one initializer,
+    /// and only the build's whole hash has them.
     #[test]
     fn photo_layout_sites_call_the_same_retail_initializer() {
         const RETAIL: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -2580,8 +2551,7 @@ mod tests {
         assert_eq!(s.force_stereo_rva, 0x9AE_A534);
     }
 
-    /// Each aim vignette guard ends in the short `jne` that becomes a `jmp`. From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+    /// Each aim vignette guard ends in the short `jne` that becomes a `jmp`.
     #[test]
     fn the_aim_vignette_guards_end_in_a_short_jne() {
         let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
@@ -2596,7 +2566,7 @@ mod tests {
     }
 
     /// The density getters' prologues fit a detour: five bytes or more, the RIP-relative
-    /// displacements inside them (vodka 225e47f; 2026-12-10).
+    /// displacements inside them.
     #[test]
     fn the_population_getters_meet_detour_invariants() {
         let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
@@ -2609,7 +2579,7 @@ mod tests {
     }
 
     /// The turn limit is one `ja rel32` made nops of the same length: the way of a slow turn, with nothing else
-    /// in the function moved. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (2026-12-11).
+    /// in the function moved.
     #[test]
     fn the_turn_limit_is_a_ja_made_nops_of_its_length() {
         for h in HOOKS {
@@ -2667,8 +2637,7 @@ mod tests {
         assert_eq!((list.scan_next_at % 8, list.batches_used % 4), (0, 0));
     }
 
-    /// The record room's table agrees with the record pool's and with what the title's code is safe with. From
-    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 15449c1 (#3802); ported 2026-12-22.
+    /// The record room's table agrees with the record pool's and with what the title's code is safe with.
     #[test]
     fn record_room_names_the_frame_heaps_layout() {
         let hash = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";

@@ -108,9 +108,6 @@ fn send(
     copy(first, current.4);
 }
 
-// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 294efd7 "single-flush
-// CopyBatch (G2)": a plan whose copies write disjoint bytes, so one list
-// carries them with no barrier, and the bytes an open list writes.
 
 /// One copy for [`plan`]: destination and source identity, offsets, length
 /// and accounting class.

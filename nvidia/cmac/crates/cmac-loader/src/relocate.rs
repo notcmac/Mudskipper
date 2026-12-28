@@ -94,9 +94,6 @@ const DIRECTORIES_READ: usize = 6;
 
 /// # Safety
 /// `base` is a mapped PE32+ image.
-// From LarpCity (larpcity/larp, GPL-3.0) #4383 b20145818 (s3lverd): every header, section, exception-table and
-// relocation read is bounded by `SizeOfImage`, and the optional header must hold directories 3 and 5, so a
-// malformed image is refused instead of read past its end (2026-12-12, round 8).
 unsafe fn layout(base: usize) -> Option<Layout> {
     // SAFETY: a mapped image keeps its headers (the DOS stub, the PE
     // header and the start of the optional header, where `SizeOfImage`

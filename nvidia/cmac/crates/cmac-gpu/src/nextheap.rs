@@ -10,17 +10,13 @@
 //! look is taken, no heap is made ahead or given back by this file
 //! ([`start_from`], and the tests).
 //!
-//! This tree's own, 2026-12-22, after vodka 0.7.7 (skuza-oss/vodka,
-//! GPL-3.0-or-later, commit 6a4f304, `crates/larp-gpu/src/heaps.rs`), which
-//! does it for one kind: "upload heaps are made ahead in the background when
-//! their room runs low (`LARP_HEAP_GROW_ONE`, default on)" (`perf_flags.rs`),
-//! with `request_growth` handing the making to a thread `larp-upload-heaps`
-//! when `needs_room` finds under two free pieces of the largest size, "so
-//! small command-list scratch chunks cannot drain the pool to zero and hit a
-//! synchronous 128 MiB CreateHeap stall on a translator thread" (its comment
-//! at `heaps.rs:540`). No code of vodka's is copied: its pools are built
-//! otherwise. More Better v0.8.1 has no such thing for heaps of placed
-//! buffers.
+//! This tree's own, 2026-12-22, which does it for one kind: "upload heaps are made ahead
+//! in the background when their room runs low" (`perf_flags.rs`), with `request_growth`
+//! handing the making to a thread `larp-upload-heaps` when `needs_room` finds under two
+//! free pieces of the largest size, "so small command-list scratch chunks cannot drain
+//! the pool to zero and hit a synchronous 128 MiB CreateHeap stall on a translator
+//! thread" (its comment at `heaps.rs:540`). Another port has no such thing for heaps of
+//! placed buffers.
 //!
 //! **Why.** `crate::heaps` makes a heap (128 MiB; 4 MiB for the fixed tiles)
 //! on the thread whose ask finds no room: a recording or submitting thread,
@@ -46,14 +42,15 @@
 //!   memory a texture is placed by, and no budget or texture is lowered.
 //! - A heap in the PC's memory only while the commit valve is not pressed
 //!   (`crate::commit::pressed`).
-//! - Given back under pressure: while the card's use is at or over the
-//!   target, the card's empty heap of buffers is released once it has stayed
-//!   empty for five seconds (`crate::heaps::release_idle_empty`), on any
-//!   card. (`crate::heaps`' own release of that spare, vodka 4880fc4, is for
-//!   cards under 10 GiB only and stays as it is. A spare in use every frame
-//!   is never empty for five seconds, and stays.) The PC kinds' and the fixed
-//!   tiles' one spare stays under pressure, as before: none is made ahead
-//!   then.
+//! - Given back under pressure: while the card's use is at or over the target, the card's
+//!   empty heap of buffers is released once it has stayed empty for five seconds
+//!   (`crate::heaps::release_idle_empty`), on any card. (`crate::heaps`' own release of
+//!   that spare, another port, is for cards under 10 GiB only and stays as it is. A spare
+//!   in use every frame is never empty for five seconds, and stays.) The PC kinds' and
+//!   the fixed tiles' one spare stays under pressure, as before: none is made ahead then.
+//! - Since 2026-12-28 this worker also says where there is room for two more empty heaps of a
+//!   kind (`crate::heaps::room_to_keep`, `CMAC_KEEP_EMPTY_HEAPS`): the driver can take 200 ms to
+//!   destroy one, in the middle of play. Without room they are given back, one a look.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -122,6 +119,16 @@ fn card_room(used: u64, target: u64, size: u64) -> bool {
     used.saturating_add(size.saturating_mul(2)) <= target
 }
 
+/// Whether the card has room to keep empty heaps of `size` bytes beyond the spare
+/// (`crate::heaps::room_to_keep`), with `was` the answer before: from two heaps under the point
+/// where the streamed textures begin to be held back (`reserve` under the target), until that
+/// point is reached. So no texture has less room for them, and an answer does not come and go
+/// with one heap.
+fn card_keeps(was: bool, used: u64, target: u64, reserve: u64, size: u64) -> bool {
+    let more = if was { 0 } else { size.saturating_mul(2) };
+    used.saturating_add(reserve).saturating_add(more) <= target
+}
+
 /// Whether the worker was started. Never while the switch is off.
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -151,17 +158,18 @@ fn start_from(on: bool, once: &OnceLock<()>, spawn: impl FnOnce()) {
 }
 
 fn worker() {
-    // (At normal priority, unlike More Better's workers: it takes the lock of the heaps' table
-    // for its look, which every thread that places a buffer takes. Below them, it could be
-    // put aside with the lock held on a busy processor and hold them all up. It sleeps but
-    // for some microseconds twenty times a second, so it takes no time from them.)
+    // (Below them, it could be put aside with the lock held on a busy processor and hold them
+    // all up. It sleeps but for some microseconds twenty times a second, so it takes no time
+    // from them.)
     let mut refusing: Vec<bool> = Vec::new();
+    let mut keeping: Vec<bool> = Vec::new();
     let mut made_at: Option<Instant> = None;
     loop {
         std::thread::sleep(LOOK);
         let Some(host) = crate::host::host_if_initialized() else { continue };
         let rooms = crate::heaps::rooms(&host.device);
         refusing.resize(rooms.len(), false);
+        keeping.resize(rooms.len(), false);
         // The card's figures as last looked at: this thread never asks the system for them.
         let card = crate::cardmem::last_figures();
         let commit_pressed = crate::commit::pressed();
@@ -173,6 +181,17 @@ fn worker() {
             } else {
                 (!commit_pressed, commit_pressed)
             };
+            // Whether more empty heaps than the spare stay (2026-12-28). While there is no room
+            // for them, one goes at each look. (No figures at this look, as while another thread
+            // takes them: the answer stays, so that no heap goes for that.)
+            keeping[i] = if r.on_card {
+                card.map_or(keeping[i], |f| card_keeps(keeping[i], f.used, f.target(), f.reserve(), r.size))
+            } else {
+                !commit_pressed
+            };
+            if crate::heaps::room_to_keep(r.kind, keeping[i]) {
+                tracing::debug!(kind = r.kind as usize, mb = r.size >> 20, "next heap ahead: a kept empty heap given back");
+            }
             let what = step(r.wanted, r.empty, room, pressed);
             if what != Step::Refuse {
                 refusing[i] = false;
@@ -319,6 +338,21 @@ mod tests {
         assert!(!card_room(target - 2 * HEAP + 1, target, HEAP));
         assert!(!card_room(target, target, HEAP));
         assert!(!card_room(u64::MAX, target, HEAP), "no overflow");
+    }
+
+    /// Empty heaps are kept from two heaps under the textures' reserve on, and given back once
+    /// the use reaches it.
+    #[test]
+    fn empty_heaps_are_kept_while_the_textures_have_their_reserve() {
+        const HEAP: u64 = 128 << 20;
+        let (target, reserve) = (15u64 << 30, 512u64 << 20);
+        let line = target - reserve;
+        assert!(card_keeps(false, 10 << 30, target, reserve, HEAP));
+        assert!(card_keeps(false, line - 2 * HEAP, target, reserve, HEAP));
+        assert!(!card_keeps(false, line - 2 * HEAP + 1, target, reserve, HEAP));
+        assert!(card_keeps(true, line, target, reserve, HEAP), "kept until the reserve is reached");
+        assert!(!card_keeps(true, line + 1, target, reserve, HEAP));
+        assert!(!card_keeps(true, u64::MAX, target, reserve, HEAP), "no overflow");
     }
 
     /// A long random run of looks, with heaps wanted, made, used up, emptied

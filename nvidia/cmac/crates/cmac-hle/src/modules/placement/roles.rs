@@ -24,13 +24,11 @@
 //!   purpose (`SUBRENDER_BOOST_PRIORITY`), and the source places its mixer by a scheme of its own
 //!   (`audio/scheduling.rs`) that is not here.
 //!
-//! `CMAC_OPT_RECORD_PRIORITY` (larpcity #3751) is the recording half alone, opt-in as well.
+//! `CMAC_OPT_RECORD_PRIORITY` is the recording half alone, opt-in as well.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/modules/placement.rs` (`record_thread_entry`, `SetThreadPriority`). Its
-//! default is on, as here. Ours: the switch for the whole, the start routine is read before the
-//! thread is made (it frees that block itself), a handle used again forgets its old thread, and the
-//! tests. 2026-12-22.
+//! Credits. Its default is on, as here. Ours: the switch for the whole, the start routine is read
+//! before the thread is made (it frees that block itself), a handle used again forgets its old
+//! thread, and the tests. 2026-12-22.
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};

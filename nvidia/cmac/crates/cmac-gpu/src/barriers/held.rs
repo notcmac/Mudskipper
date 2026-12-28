@@ -10,28 +10,22 @@
 //! - `CMAC_COPY_BATCH_BARRIERS`: the wait after a copy on the card is held, and with the wait
 //!   before the next copy becomes one wait of copies on copies ([`Holder::copy_before`]).
 //!
-//! From LARP More Better v0.8.1 (larp-more-better/larp-more-better, 82a3657, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/barriers.rs` (`PendingBarriers`, `flush`, `flush_for_dispatch`,
-//! `narrow_sync_after_for_dispatch`, `refine_textures`, `can_collapse_copy_wait`), where both are
-//! off unless asked for (`LARP_DEEP_BARRIERS`, `LARP_COPY_BATCH_BARRIERS`); 2026-12-22.
-//!
-//! **What records what is held.** More Better calls its `flush` by hand ahead of every command,
-//! some sixty places. Here the list itself does it: a host list's D3D12 list is reached through
-//! [`crate::rec::Rec`] alone, and every way to it but two records what is held first
-//! ([`Holder::before_command`]). The two are for state no barrier matters to (`Rec::quiet`) and
-//! for the list's reset, close and submission (`Rec::raw`, with the close recording what is held
-//! ahead of it, `Rec::closing`). So no command can come between a barrier and its place, whoever
-//! records it. A pointer taken from the list earlier passes this by, so only what the title itself
-//! calls may hold (its barrier calls, the end of a copy on the card): no such pointer outlives one
-//! call of the title's, and what our own passes ask for is recorded at once ([`Hold::No`]).
+//! **What records what is held.** Here the list itself does it: a host list's D3D12 list is
+//! reached through [`crate::rec::Rec`] alone, and every way to it but two records what is held
+//! first ([`Holder::before_command`]). The two are for state no barrier matters to (`Rec::quiet`)
+//! and for the list's reset, close and submission (`Rec::raw`, with the close recording what is
+//! held ahead of it, `Rec::closing`). So no command can come between a barrier and its place,
+//! whoever records it. A pointer taken from the list earlier passes this by, so only what the
+//! title itself calls may hold (its barrier calls, the end of a copy on the card): no such pointer
+//! outlives one call of the title's, and what our own passes ask for is recorded at once
+//! ([`Hold::No`]).
 //!
 //! **What may be joined.** The barriers of one call have no order among themselves, those of two
-//! calls do. More Better joins whenever no texture is named twice. Here a call is joined only if
+//! calls do. Another port joins whenever no texture is named twice. Here a call is joined only if
 //! each pair of a held and a new barrier orders by one of the two alone what both ordered in turn
 //! ([`joins`]); else what is held is recorded first, as before.
 //!
-//! Not taken over: More Better drops a barrier between two reads in one layout. A later stage may
-//! then never have been told to wait for the texture's writer.
+//! A later stage may then never have been told to wait for the texture's writer.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -1028,8 +1022,7 @@ fn narrow_for_dispatch(globals: &mut [Global], textures: &mut [Texture]) -> (usi
         .iter_mut()
         .filter(|t| t.layout[0] == LAYOUT_UNORDERED_ACCESS && written(t.sync[0], t.access[0]))
     {
-        // (With copies after it, More Better narrows the way into GENERIC_READ alone: what `side`
-        // makes of a shader's read. The other layouts a dispatch uses go with shaders alone.)
+        // (The other layouts a dispatch uses go with shaders alone.)
         let fits = t.layout[1] == LAYOUT_GENERIC_READ
             || t.sync[1] & SYNC_COPY == 0
                 && matches!(

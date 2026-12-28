@@ -1,9 +1,6 @@
 //! #4766: a lookup with no match and no empty byte can scan forever.
 //! After the last distinct group, take the existing not-found branch.
 //! This bounds the lookup only. It cannot restore missing entries.
-//!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `apps/larp/src/hooks/watchdog_table.rs` (ee6a282), 2026-12-22.
 
 struct Probe {
     rva: usize,

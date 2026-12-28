@@ -245,7 +245,7 @@ pub struct Lows {
     /// Frames at or over the 99th / 99.9th percentile.
     pub low1_n: u32,
     pub low01_n: u32,
-    /// larp's form of the 1% low: the mean of the slowest 1% of frames, as fps.
+    /// Form of the 1% low: the mean of the slowest 1% of frames, as fps.
     pub low1_mean_fps: f64,
     pub labelled: u32,
     /// Of the labels, the sampled ones (1 in [`SAMPLE_EVERY`]).

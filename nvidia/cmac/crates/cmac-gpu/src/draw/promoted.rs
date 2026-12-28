@@ -8,14 +8,8 @@
 //! where it lies when it is on 256 bytes with the view's room, and is copied into the list's
 //! scratch memory when it is not.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its promoted constant views
-//! (`promoted_cbv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's Whiskey v0.1.1.
-//!
 //! 2026-12-18. A list keeps where each range of bytes was bound ([`Kept`]): a later view of
 //! the same bytes in the list is pointed there with nothing asked and nothing copied again.
-//! After vodka's cache of a list's constant views by address (`cbv_gpu_cache` and
-//! `prepare_cbv_cache` there, with what its 0.7.3, 0.7.4 and 0.7.6 settled: an answer read
-//! on the card is never kept, and none outlives work that may write buffers on the card).
 
 use super::replay::{CbvUse, Named, SrvUse};
 use super::{Arg, Constants, PACKED_SLOT_MASK, Root, Source, State, entries_in, table_constants};
@@ -135,9 +129,8 @@ fn keep_past_changes() -> bool {
 /// shaders write of it stays in that buffer (`Shadow::writes_stay`), and the card reads the
 /// bytes there at its draw, in the list's order, whatever was written before. All that a
 /// look-up again does is ask the list to hold the copy, which the list does until it is reset.
-/// The answers copied into the list's scratch memory are dropped as before (vodka revalidates
-/// those behind its `LARP_CBV_SCRATCH_REUSE`, also off by default; not taken). No translation
-/// and no key changes with it.
+/// The answers copied into the list's scratch memory are dropped as before. No translation and
+/// no key changes with it.
 fn keep_past_writes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -264,9 +257,9 @@ fn meets(range: (u64, u32), changes: &[(u64, u64)]) -> bool {
 /// The answers stand while the list is the same one with its refreshes not emptied (a title
 /// copy runs between: `HostList::refresh_key`), no change of the host copies was told
 /// (`crate::descriptor::stage::seq`) and the frame is the same, as [`super::Memo`] and the
-/// recorded input buffers stand; and, as vodka's do, no further than a bind that may write
-/// buffers on the card (a dispatch, a stage that stores), so that no answer is older than
-/// the last such write. Emptied also when the list's tables are done or its state cleared.
+/// recorded input buffers stand; and, no further than a bind that may write buffers on the
+/// card (a dispatch, a stage that stores), so that no answer is older than the last such
+/// write. Emptied also when the list's tables are done or its state cleared.
 ///
 /// The counts are the state's own until they are told (no counter shared between the
 /// recording threads is touched at a bind).
@@ -305,6 +298,14 @@ pub(super) struct Kept {
     /// the maps now, or reads zeros whatever the maps hold. Only those may be bound again by
     /// their records ([`super::replay`]); a view that is not counted here ends its stage's.
     pub(super) sure: usize,
+    /// 2026-12-28 (`CMAC_NATIVE_KEEP`, [`super::keep`]). Raw root views of a buffer object's copy: the
+    /// answer holds until a write lock on an object opens, as that of a staged view of one does
+    /// (`crate::draw`'s `Steady::Object`), and is dropped as those of `raws` are where a change meets
+    /// its bytes. (No bind drops it: only the CPU writes such an object.) Looked at and filled only for
+    /// a stage that asks for it (`open_kept`), under the locks opened by `opened`.
+    objects: crate::host::FastMap<(u64, u32), u64>,
+    opened: u64,
+    pub(super) open_kept: bool,
 }
 
 impl Kept {
@@ -317,7 +318,29 @@ impl Kept {
 
     /// The answers kept, of every map.
     fn answers(&self) -> usize {
-        self.ranges.len() + self.lying.len() + self.raws.len() + self.padded.len()
+        self.ranges.len() + self.lying.len() + self.raws.len() + self.padded.len() + self.objects.len()
+    }
+
+    /// 2026-12-28. Before a bind that looks at the answers for buffer objects, `opened` write locks
+    /// opened so far (`crate::bufobj::opened`): those of another count are over.
+    pub(super) fn locks_opened(&mut self, opened: u64) {
+        if std::mem::replace(&mut self.opened, opened) != opened && !self.objects.is_empty() {
+            self.objects.clear();
+            self.drops += 1;
+        }
+    }
+
+    /// `CMAC_NATIVE_KEEP=check`: `gpu` is the list's copy of these constants.
+    pub(super) fn has_a_copy(&self, address: u64, len: u32, gpu: u64) -> bool {
+        self.ranges.get(&(address, len)) == Some(&gpu)
+    }
+
+    /// `CMAC_NATIVE_KEEP=check`: what the list has kept for these constants: where they lie, a copy of
+    /// them, and copies with zeros after them.
+    pub(super) fn kept_for(&self, address: u64, len: u32) -> (Option<u64>, Option<u64>, Vec<(u32, u64)>) {
+        let range = (address, len);
+        let padded = self.padded.iter().filter(|(k, _)| (k.0, k.1) == range).map(|(k, &gpu)| (k.2, gpu));
+        (self.lying.get(&range).copied(), self.ranges.get(&range).copied(), padded.collect())
     }
 
     /// 2026-12-22. A stage's constant views were bound by a replay: `[at bytes, null, other]`.
@@ -337,6 +360,23 @@ impl Kept {
         self.raw_counts[RAW_OTHER] += other;
     }
 
+    /// [`State::cbv_where_it_lies`] with the list's read of the bytes left for the caller to note.
+    #[inline]
+    pub(super) fn cbv_place(&mut self, address: u64, len: u64, rows: bool) -> Option<(u64, u32)> {
+        let fed = crate::heapfeed::copy_holding(address, len).filter(|copy| copy.fed())?;
+        let offset = fed.offset_in(address)?;
+        let gpu = fed.gpu(address);
+        let past = gpu % 256;
+        let in_place = past == 0 && offset.is_multiple_of(256);
+        if !(in_place || (rows && below_fits(past, offset, len)))
+            || fed.room(address) + past < (past + len).next_multiple_of(256)
+        {
+            return None;
+        }
+        self.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
+        Some((gpu - past, (past / 16) as u32))
+    }
+
     /// A draw or dispatch is being bound; `writes`: it may write buffers on the card.
     #[inline]
     pub(super) fn bind(&mut self, writes: bool) {
@@ -352,7 +392,7 @@ impl Kept {
 
     /// Empties it where what its answers stand under moved, before a stage's views are
     /// looked up.
-    fn scope(&mut self, list: &HostList) {
+    pub(super) fn scope(&mut self, list: &HostList) {
         // Before the finds: a change they do not see moves the count after.
         let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
         if self.at != at {
@@ -367,7 +407,7 @@ impl Kept {
     fn moved(&mut self, same_list: bool, from: u64, to: u64) {
         let all = self.answers();
         let had = self.ranges.len() + self.lying.len();
-        let changes = if same_list && had + self.raws.len() + self.padded.len() != 0 && keep_past_changes() {
+        let changes = if same_list && all != 0 && keep_past_changes() {
             crate::descriptor::stage::changes_in(from, to).filter(|c| c.len() <= CHANGES_MOST)
         } else {
             None
@@ -377,12 +417,14 @@ impl Kept {
                 self.ranges.retain(|&range, _| !meets(range, &changes));
                 self.lying.retain(|&range, _| !meets(range, &changes));
                 self.raws.retain(|&range, _| !meets(range, &changes));
+                self.objects.retain(|&range, _| !meets(range, &changes));
                 self.padded.retain(|&(at, len, _), _| !meets((at, len), &changes));
             }
             None => {
                 self.ranges.clear();
                 self.lying.clear();
                 self.raws.clear();
+                self.objects.clear();
                 self.padded.clear();
             }
         }
@@ -402,6 +444,7 @@ impl Kept {
         self.ranges.clear();
         self.lying.clear();
         self.raws.clear();
+        self.objects.clear();
         self.padded.clear();
         self.tell();
     }
@@ -567,11 +610,6 @@ const TABLE_LISTS_AT_HAND: usize = 4;
 /// beside every staged, single and null slot, for the copies to read
 /// (`nvidia/cmac-port-notes.md`). With the switch unset nothing here runs: no stage has a
 /// bundle, so no run is cut and nothing is copied.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its `FlatBundleCache` and
-/// `bundle_run`, after @frizzynero's Whiskey v0.1.1. vodka's also keys runs by the table's
-/// records before any slot is found (its `BundleRecordCache`); here the list's words are
-/// at hand already, so the slots are the key.
 #[derive(Default)]
 pub(super) struct Bundles {
     /// The hash of a run's heap and slots: its index in `runs`.
@@ -621,8 +659,8 @@ const B_IN_PLACE: usize = 7;
 const B_TAILS: usize = 8;
 /// The binds of bundles after which the counts are said again (a power of two).
 const BUNDLES_SAID_EVERY: u64 = 1 << 20;
-/// The slots a list takes from the heap at once to cut bundles' runs from (vodka's
-/// `BUNDLE_SLOTS_AT_ONCE`): one lock of the heap's allocator a batch, not a run.
+/// The slots a list takes from the heap at once to cut bundles' runs from: one lock of
+/// the heap's allocator a batch, not a run.
 const RUN_SLOTS_AT_ONCE: u32 = 64;
 
 /// `CMAC_PROMOTE_BUNDLE_FRESH` (off unless `1`): no run is kept, every bind of a bundle
@@ -747,9 +785,6 @@ pub(crate) fn refused_runs() -> u64 {
 /// after the one before): the stage's table is pointed there, with nothing copied and no slot
 /// taken. The slots are those the stage's list names, which show the same views for as long
 /// as the list can bind them ([`Bundles`]), so the run is the copy a bundle would have made.
-///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `contiguous_bundle` (on unless
-/// `LARP_BUNDLE_RUNS` is off there; always here).
 fn in_a_row(slots: &[u32]) -> Option<u32> {
     let &first = slots.first()?;
     slots
@@ -763,19 +798,16 @@ impl State {
     /// 2026-12-18. Points a stage's bundle (`CMAC_PROMOTE_BUNDLE`,
     /// `pipeline::host::PromotedBundle`) at a run of view slots that holds, at each view's
     /// place in the row, a copy of the view the stage's list has for its entry at this bind
-    /// ([`State::table_lists`] ran before this), and the null view at the places between:
-    /// the run the list made for those very slots before ([`Bundles`]), or one cut now from
+    /// ([`State::table_lists`] ran before this), and the null view at the places between: the
+    /// run the list made for those very slots before ([`Bundles`]), or one cut now from
     /// dynamic slots the list holds until its submission has run. An entry the list has no
     /// slot of its own for is the null view, as for a table of one view
-    /// ([`State::bind_promoted_tables`]). None if no run of slots is free: the caller
-    /// drops the draw or dispatch, whose stage would read whatever the table was last
-    /// pointed at. (2026-12-18: else the shifts of its raw buffer views that have a place
-    /// in the stage's shifts dword, which only a stage of vodka 0.7.7's translator has,
+    /// ([`State::bind_promoted_tables`]). None if no run of slots is free: the caller drops
+    /// the draw or dispatch, whose stage would read whatever the table was last pointed at.
+    /// (2026-12-18: else the shifts of its raw buffer views that have a place in the stage's
+    /// shifts dword, which only a stage of the translator has,
     /// `CMAC_SHADER_TRANSLATOR=vodka077`; and its bundle of unordered-access views is bound so
     /// too. Nothing for a stage of this tree's translator.)
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
-    /// `promoted_bundle_slot` and `finish_bundle`, after @frizzynero's Whiskey v0.1.1.
     pub(super) fn bind_promoted_bundle(
         &mut self,
         list: &HostList,
@@ -840,22 +872,35 @@ impl State {
                 }
             }
         }
-        self.promoted_bundles.counts[B_BOUND] += 1;
         self.promoted_bundles.counts[B_NULL] += nulls;
+        let first = self.bundle_run(heap_key, host, slots)?;
+        // SAFETY: an open list with the pipeline's root signature and the view heap set; a run
+        // of that heap's slots the list holds until its submission has run, each a copy of a
+        // view the list's refresh keeps as it does the list's own.
+        unsafe { self.sent.set(list, compute, bundle.param, Arg::Table, host.gpu_handle(first).ptr) };
+        Some(shifts)
+    }
+
+    /// The first of a run of slots of the view heap `host` that holds copies of the views at
+    /// `slots`, in their order: the run the list made for those very slots before ([`Bundles`]),
+    /// the slots themselves where they lie in a row, or a run cut now from dynamic slots the list
+    /// holds until its submission has run. None if no run of slots is free.
+    pub(super) fn bundle_run(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap, slots: &[u32]) -> Option<u32> {
+        self.promoted_bundles.counts[B_BOUND] += 1;
         let keep = !fresh();
         let hash = Bundles::hash(heap_key, slots);
-        let first = match self.promoted_bundles.find(hash, heap_key, slots).filter(|_| keep) {
+        Some(match self.promoted_bundles.find(hash, heap_key, slots).filter(|_| keep) {
             Some(first) => {
                 self.promoted_bundles.counts[B_FOUND] += 1;
                 first
             }
-            // 2026-12-19. Slots in a row already: bound where they are (vodka 0.8.1).
+            // 2026-12-19. Slots in a row already: bound where they are.
             None if in_a_row(slots).is_some() => {
                 self.promoted_bundles.counts[B_IN_PLACE] += 1;
                 slots[0]
             }
             None => {
-                let n = count as u32;
+                let n = slots.len() as u32;
                 let first = match self.promoted_bundles.cut(heap_key, n) {
                     Some(first) => Some(first),
                     None => {
@@ -889,12 +934,7 @@ impl State {
                 }
                 first
             }
-        };
-        // SAFETY: an open list with the pipeline's root signature and the view heap set; a run
-        // of that heap's slots the list holds until its submission has run, each a copy of a
-        // view the list's refresh keeps as it does the list's own.
-        unsafe { self.sent.set(list, compute, bundle.param, Arg::Table, host.gpu_handle(first).ptr) };
-        Some(shifts)
+        })
     }
 
     /// 2026-12-22. The slot of a raw view of the same bytes as the typed buffer view at host slot
@@ -912,11 +952,7 @@ impl State {
     /// made at later binds. A typed view in a single slot of the list's own has its raw view in
     /// another single slot of the list ([`Bundles::twins`]). A view that has none is not asked
     /// again: for its life if it can have none, else for this list.
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 17b0a51 (v0.9.0:
-    /// `promoted_table_view_fallback` in `larp-gpu`'s `draw.rs`): see
-    /// `crate::descriptor::host::raw_twin_to`. vodka makes each a single slot of the list.
-    fn raw_twin(
+    pub(super) fn raw_twin(
         &mut self,
         host: &crate::descriptor::host::HostHeap,
         heap_key: usize,
@@ -982,9 +1018,6 @@ impl State {
     /// list is submitted and held until it has run. The list has every entry the stage reads
     /// (`TablePlan::least`). False where there is none or it begins off the 256 bytes a
     /// root constant view has to begin on: the caller drops the draw.
-    ///
-    /// From LARP More Better v0.8.1 (GPL-3.0-or-later, 82a3657), the flat tables of its
-    /// `larp-gpu`'s `draw.rs`, which writes each its own copy.
     pub(super) fn bind_flat_tables(&mut self, list: &HostList, compute: bool, tables: &[(u8, u32)]) -> bool {
         for &(slot, param) in tables {
             let Some(placed) = self.scratch.starts.iter().rfind(|p| p.slot == slot) else {
@@ -1019,7 +1052,7 @@ impl State {
 
     /// The words of the list the stage reads at this bind for the table at root parameter
     /// `slot`: the table's standing list, or the stage's own copy of it.
-    fn listed_words(&self, compute: bool, slot: u8) -> Option<&[u32]> {
+    pub(super) fn listed_words(&self, compute: bool, slot: u8) -> Option<&[u32]> {
         let placed = self.scratch.starts.iter().rfind(|p| p.slot == slot)?;
         let words = match placed.source {
             Source::Own(first) => self.scratch.words.get(first..)?,
@@ -1044,11 +1077,6 @@ impl State {
     ///
     /// An entry the list has no slot of its own for (its table not placed, bytes named by
     /// their place) is pointed at the null slot, as an entry past its table is in the list.
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its tier-3 table views
-    /// (`promoted_table_view_slot` in `larp-gpu`'s `draw.rs`), after @frizzynero's Whiskey
-    /// v0.1.1. vodka makes each such view a slot of its own at the bind and keeps no list for
-    /// it; here the list stays, and with it everything that keeps its views alive and right.
     pub(super) fn bind_promoted_tables(&mut self, list: &HostList, compute: bool, tables: &[(u8, u32, u32, u8)]) -> u32 {
         let Some((heap_key, host)) = (match self.heaps[0] {
             0 => None,
@@ -1156,10 +1184,6 @@ impl State {
     /// of a copy of the view's own bytes with zeros after them, as the console reads them
     /// ([`Self::short_srv`]; 2026-12-22: it was bound where it lies and the code read on into
     /// whatever followed the view, another object's data in memory used before).
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its promoted root shader
-    /// resource views (`promoted_srv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's
-    /// Whiskey v0.1.1.
     pub(super) fn bind_promoted_srvs(
         &mut self,
         list: &HostList,
@@ -1168,8 +1192,7 @@ impl State {
     ) -> Option<u32> {
         self.promoted_kept.scope(list);
         // 2026-12-22. The stage's records first, all of them; a bind of the list whose records
-        // were the same is made again from what it found, where that still stands
-        // ([`super::replay`], after vodka 0.9.0).
+        // were the same is made again from what it found, where that still stands.
         let mut records = std::mem::take(&mut self.replay.records);
         records.clear();
         self.promoted_records(Some(list.id()), compute, srvs.iter().map(|p| (p.0, p.1)), &mut records);
@@ -1181,6 +1204,50 @@ impl State {
         shifts
     }
 
+    /// Where the buffer view named by `record` is bound, for one of a stage's raw root views; the
+    /// bytes between there and its first go into the stage's `shifts`. None: it reads zeros, and
+    /// there is no buffer of them.
+    pub(super) fn srv_named(
+        &mut self,
+        list: &HostList,
+        (slot, entry, _, end, place): SrvUse,
+        record: Named,
+        shifts: &mut u32,
+    ) -> Option<u64> {
+        self.promoted_kept.raw_counts[RAW_ALL] += 1;
+        let at = match viewed(record) {
+            None => Err(RAW_NULL),
+            Some(view) => self.promoted_srv(list, &view, u64::from(end)),
+        };
+        match at {
+            Ok(gpu) => {
+                self.promoted_kept.raw_counts[RAW_AT] += 1;
+                // (0, 4, 8 or 12 bytes, in units of 4.)
+                *shifts |= (((gpu & 15) >> 2) as u32) << (2 * u32::from(place));
+                Some(gpu & !15)
+            }
+            Err(why) => {
+                self.promoted_kept.raw_counts[why] += 1;
+                match why {
+                    // (A null view or another kind of view reads zeros at every bind.)
+                    RAW_NULL => self.promoted_kept.sure += 1,
+                    RAW_OTHER => {
+                        self.promoted_kept.sure += 1;
+                        once!(slot, entry, "promoted bindings: a table entry read as a raw root view holds no buffer view, it reads zeros")
+                    }
+                    RAW_MISSED => {
+                        once!(slot, entry, "promoted bindings: a raw root view's bytes could not be had, it reads zeros")
+                    }
+                    RAW_SHORT => {
+                        once!(slot, entry, end, "promoted bindings: a raw root view's host copy ends before the code's reads, it reads zeros")
+                    }
+                    _ => {}
+                }
+                crate::shadow::zeros()
+            }
+        }
+    }
+
     /// [`State::bind_promoted_srvs`] with the views' records read (`records`, one each).
     fn bind_srvs_named(&mut self, list: &HostList, compute: bool, srvs: &[SrvUse], records: &[Named]) -> Option<u32> {
         let mut shifts = 0u32;
@@ -1188,47 +1255,16 @@ impl State {
         let before = counts(&self.promoted_kept);
         self.promoted_kept.sure = 0;
         self.replay.args.clear();
-        for (&(slot, entry, param, end, place), &record) in srvs.iter().zip(records) {
-            self.promoted_kept.raw_counts[RAW_ALL] += 1;
-            let at = match viewed(record) {
-                None => {
-                    // 2026-12-27 (the review of dk-2): no view, where the list names bytes by their
-                    // place in the heap, which the unpromoted read reads: counted for
-                    // `CMAC_AMD_ROOT_VIEWS` (a record of nothing reads zeros both ways).
-                    if crate::blackbox::root_views_counting() && self.listed_by_place(compute, slot, entry) {
-                        crate::blackbox::root_views_past(slot, entry, end, 0);
-                    }
-                    Err(RAW_NULL)
-                }
-                Some(view) => self.promoted_srv(list, &view, u64::from(end)),
-            };
-            let gpu = match at {
-                Ok(gpu) => {
-                    self.promoted_kept.raw_counts[RAW_AT] += 1;
-                    // (0, 4, 8 or 12 bytes, in units of 4.)
-                    shifts |= (((gpu & 15) >> 2) as u32) << (2 * u32::from(place));
-                    gpu & !15
-                }
-                Err(why) => {
-                    self.promoted_kept.raw_counts[why] += 1;
-                    match why {
-                        // (A null view or another kind of view reads zeros at every bind.)
-                        RAW_NULL => self.promoted_kept.sure += 1,
-                        RAW_OTHER => {
-                            self.promoted_kept.sure += 1;
-                            once!(slot, entry, "promoted bindings: a table entry read as a raw root view holds no buffer view, it reads zeros")
-                        }
-                        RAW_MISSED => {
-                            once!(slot, entry, "promoted bindings: a raw root view's bytes could not be had, it reads zeros")
-                        }
-                        RAW_SHORT => {
-                            once!(slot, entry, end, "promoted bindings: a raw root view's host copy ends before the code's reads, it reads zeros")
-                        }
-                        _ => {}
-                    }
-                    crate::shadow::zeros()?
-                }
-            };
+        let counting = crate::blackbox::root_views_counting();
+        for (&of, &record) in srvs.iter().zip(records) {
+            let (slot, entry, param, end, _) = of;
+            // 2026-12-27 (the review of dk-2): no view, where the list names bytes by their place in the
+            // heap, which the unpromoted read reads: counted for `CMAC_AMD_ROOT_VIEWS` (a record of
+            // nothing reads zeros both ways).
+            if counting && viewed(record).is_none() && self.listed_by_place(compute, slot, entry) {
+                crate::blackbox::root_views_past(slot, entry, end, 0);
+            }
+            let gpu = self.srv_named(list, of, record, &mut shifts)?;
             // SAFETY: an open list with the pipeline's root signature set; the address is in
             // a host copy the list holds until it is reset, with the code's reads inside it,
             // or in the buffer of zeros (64 KiB, as far as any such read goes).
@@ -1298,6 +1334,14 @@ impl State {
             self.promoted_kept.sure += 1;
             return Ok(gpu);
         }
+        if self.promoted_kept.open_kept
+            && len >= end
+            && let Some(&gpu) = self.promoted_kept.objects.get(&key)
+        {
+            self.promoted_kept.raw_counts[RAW_KEPT] += 1;
+            self.promoted_kept.sure += 1;
+            return Ok(gpu);
+        }
         let Some((copy, at, _)) = crate::descriptor::host::buffer_copy(view) else {
             return Err(raw_missed(end));
         };
@@ -1327,6 +1371,9 @@ impl State {
             // object later in the list is noted by the ask, `Shadow::owned_use`.)
             self.promoted_kept.raws.insert(key, gpu);
             self.promoted_kept.sure += 1;
+        } else if self.promoted_kept.open_kept {
+            self.promoted_kept.objects.insert(key, gpu);
+            self.promoted_kept.sure += 1;
         }
         Ok(gpu)
     }
@@ -1337,9 +1384,6 @@ impl State {
     /// no barrier is recorded, and the list keeps the answer. Anything else is copied on the
     /// card in the list's order (`HostList::card_padded`). (On 2026-12-19 all of them were
     /// copied on the card, about 26,000 a second, which cost a third of the frame rate.)
-    ///
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later), its padded promoted views
-    /// (`promoted_srv_gpu_with` in `larp-gpu`'s `draw.rs`).
     fn short_srv(
         &mut self,
         list: &HostList,
@@ -1432,6 +1476,57 @@ impl State {
         words
     }
 
+    /// Where the constant view named by `record` reads, for one of a stage's promoted constant
+    /// views; the rows it is bound below its bytes go into the stage's rows `words`. None: it
+    /// reads zeros, and there is no buffer of them.
+    pub(super) fn cbv_named(
+        &mut self,
+        list: &HostList,
+        (slot, entry, _, number, end): CbvUse,
+        record: Named,
+        words: &mut [u32; PROMOTED_ROWS_WORDS],
+    ) -> Option<u64> {
+        let bound = match Read::of(record) {
+            Read::Null => Bound::Null,
+            Read::Other => Bound::Other,
+            // 2026-12-22. A view that ends before the stage's reads of it: its bytes
+            // with zeros after them, looked for before any answer kept by the bytes
+            // alone (another stage may have had a shorter copy of the same view kept).
+            Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
+                Some(need) => self.padded_cbv(list, address, size, need),
+                None => self.promoted_cbv(list, address, size, number != 0xFF),
+            },
+        };
+        self.promoted_kept.counts[match bound {
+            Bound::At(..) => 0,
+            Bound::Null => 1,
+            Bound::Other => 2,
+            Bound::Missed => 3,
+        }] += 1;
+        match bound {
+            Bound::At(gpu, rows) => {
+                if rows != 0 {
+                    words[usize::from(number / 8)] |= rows << (4 * u32::from(number % 8));
+                }
+                Some(gpu)
+            }
+            // (A null view or another kind of view reads zeros at every bind.)
+            Bound::Null => {
+                self.promoted_kept.sure += 1;
+                crate::shadow::zeros()
+            }
+            Bound::Other => {
+                self.promoted_kept.sure += 1;
+                once!(slot, entry, "promoted bindings: a table entry read as constants holds another kind of view, it reads zeros");
+                crate::shadow::zeros()
+            }
+            Bound::Missed => {
+                once!(slot, entry, "promoted bindings: a constant view's bytes could not be had, it reads zeros");
+                crate::shadow::zeros()
+            }
+        }
+    }
+
     /// [`State::bind_promoted`] with the views' records read (`records`, one each).
     fn bind_cbvs_named(
         &mut self,
@@ -1446,59 +1541,26 @@ impl State {
         let before = counts(&self.promoted_kept);
         self.promoted_kept.sure = 0;
         self.replay.args.clear();
-        for (&(slot, entry, param, number, end), &record) in promoted.iter().zip(records) {
-            let bound = match Read::of(record) {
-                Read::Null => Bound::Null,
-                Read::Other => Bound::Other,
-                // 2026-12-22. A view that ends before the stage's reads of it: its bytes
-                // with zeros after them, looked for before any answer kept by the bytes
-                // alone (another stage may have had a shorter copy of the same view kept).
-                Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
-                    Some(need) => {
-                        // 2026-12-25 (cut plan X6): counted for `CMAC_AMD_PROMOTE_CBVS`, whose
-                        // exactness holds only while no such bind happens; (2026-12-27, the review
-                        // of dk-2) for `CMAC_AMD_ROOT_VIEWS` where dk-2 names the stage's program.
-                        if crate::blackbox::root_views_owns(compute, program) {
-                            crate::blackbox::root_views_past(slot, entry, end, size);
-                        } else {
-                            crate::blackbox::amd_promote_past(slot, entry, end, size);
-                        }
-                        self.padded_cbv(list, address, size, need)
-                    }
-                    None => self.promoted_cbv(list, address, size, number != 0xFF),
-                },
-            };
-            self.promoted_kept.counts[match bound {
-                Bound::At(..) => 0,
-                Bound::Null => 1,
-                Bound::Other => 2,
-                Bound::Missed => 3,
-            }] += 1;
-            let gpu = match bound {
-                Bound::At(gpu, rows) => {
-                    if rows != 0 {
-                        words[usize::from(number / 8)] |= rows << (4 * u32::from(number % 8));
-                    }
-                    Some(gpu)
+        let counting = crate::blackbox::root_views_counting() || cmac_shader::emit::amd_promote_armed();
+        for (&of, &record) in promoted.iter().zip(records) {
+            let (slot, entry, param, _, end) = of;
+            // 2026-12-25 (cut plan X6). A view that ends before the stage's reads of it: counted for
+            // `CMAC_AMD_PROMOTE_CBVS`, whose exactness holds only while no such bind happens;
+            // (2026-12-27, the review of dk-2) for `CMAC_AMD_ROOT_VIEWS` where dk-2 names the stage's
+            // program.
+            if counting
+                && let Read::Constants(_, size) = Read::of(record)
+                && fixed_cbv_padding(end, size).is_some()
+            {
+                if crate::blackbox::root_views_owns(compute, program) {
+                    crate::blackbox::root_views_past(slot, entry, end, size);
+                } else {
+                    crate::blackbox::amd_promote_past(slot, entry, end, size);
                 }
-                // (A null view or another kind of view reads zeros at every bind.)
-                Bound::Null => {
-                    self.promoted_kept.sure += 1;
-                    crate::shadow::zeros()
-                }
-                Bound::Other => {
-                    self.promoted_kept.sure += 1;
-                    once!(slot, entry, "promoted bindings: a table entry read as constants holds another kind of view, it reads zeros");
-                    crate::shadow::zeros()
-                }
-                Bound::Missed => {
-                    once!(slot, entry, "promoted bindings: a constant view's bytes could not be had, it reads zeros");
-                    crate::shadow::zeros()
-                }
-            };
+            }
             // (No buffer of zeros, which a run has from its start: the parameter keeps what the
             // list had there.)
-            let Some(gpu) = gpu else { continue };
+            let Some(gpu) = self.cbv_named(list, of, record, &mut words) else { continue };
             // SAFETY: an open list with the pipeline's root signature set; the address is in
             // a buffer that lives until the list has run (a host copy the list's refresh
             // holds, the list's own scratch or card copy, or the buffer of zeros).
@@ -1510,20 +1572,30 @@ impl State {
         words
     }
 
+    /// The host address of `len` bytes of constants at title address `address` that lie in the fed
+    /// heap where a root view can begin, and the rows of 16 bytes between it and them (0 but where
+    /// the stage's code adds the `rows`); the list's read of them is noted. None: bytes elsewhere,
+    /// or where no view begins, or with no room for a view's 256 bytes.
+    #[inline]
+    pub(super) fn cbv_where_it_lies(&mut self, list: &HostList, address: u64, len: u64, rows: bool) -> Option<(u64, u32)> {
+        let at = self.promoted_kept.cbv_place(address, len, rows)?;
+        crate::heapfeed::copy_holding(address, len)?.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
+        Some(at)
+    }
+
     /// Where a constant view of `size` bytes at title address `address` reads; `rows`: the
     /// stage's code adds the view's rows, so it may be bound below its bytes.
     fn promoted_cbv(&mut self, list: &HostList, address: u64, size: u32, rows: bool) -> Bound {
         // 2026-12-18. Bytes the list bound before: there again ([`Kept`]). (Kept below their
         // first byte: for a stage that adds the rows.)
         let range = (address, size);
-        // (2026-12-18: with `keep_past_writes`, in one of two maps.)
-        let kept = match self.promoted_kept.lying.get(&range) {
-            Some(kept) => Some(kept),
-            None => self.promoted_kept.ranges.get(&range),
-        };
-        if let Some(&kept) = kept
-            && (rows || kept & 0xFF == 0)
-        {
+        // (2026-12-18: with `keep_past_writes`, in one of two maps. 2026-12-28: in either, where the
+        // stage can take it: bytes kept below their first byte for one that adds the rows hid the copy
+        // made for one that does not, which was made again at every bind.)
+        let of = &self.promoted_kept;
+        let taken = |kept: &&u64| rows || **kept & 0xFF == 0;
+        let kept = of.lying.get(&range).filter(taken).or_else(|| of.ranges.get(&range).filter(taken));
+        if let Some(&kept) = kept {
             self.promoted_kept.counts[KEPT] += 1;
             self.promoted_kept.sure += 1;
             return Bound::At(kept & !0xFF, (kept & 0xFF) as u32);
@@ -1536,23 +1608,11 @@ impl State {
         // where they lie too, at the 256 bytes below them with the rows between (the card
         // reads the bytes the unpromoted read finds through the heap view; nothing is copied).
         let len = u64::from(size);
-        if let Some(fed) = crate::heapfeed::copy_holding(address, len)
-            && fed.fed()
-            && let Some(offset) = fed.offset_in(address)
-        {
-            let gpu = fed.gpu(address);
-            let past = gpu % 256;
-            let in_place = past == 0 && offset.is_multiple_of(256);
-            if (in_place || (rows && below_fits(past, offset, len)))
-                && fed.room(address) + past >= (past + len).next_multiple_of(256)
-            {
-                fed.refresh(list, address, len, Ask::sized(Who::TableCbv, len));
-                self.promoted_kept.counts[if in_place { IN_PLACE } else { BELOW }] += 1;
-                let kept = &mut self.promoted_kept;
-                kept.sure += 1;
-                if keep_past_writes() { &mut kept.lying } else { &mut kept.ranges }.insert(range, (gpu - past) | (past / 16));
-                return Bound::At(gpu - past, (past / 16) as u32);
-            }
+        if let Some((gpu, below)) = self.cbv_where_it_lies(list, address, len, rows) {
+            let kept = &mut self.promoted_kept;
+            kept.sure += 1;
+            if keep_past_writes() { &mut kept.lying } else { &mut kept.ranges }.insert(range, gpu | u64::from(below));
+            return Bound::At(gpu, below);
         }
         let mut filled = 0;
         match table_constants(list, None, &mut self.memo, address, size, Some(&mut filled)) {
@@ -1583,9 +1643,6 @@ impl State {
     /// from title memory into the list's upload memory when it is submitted or closed. That
     /// fill is the one answer a list keeps ([`Kept::padded`], by the bytes and the reads'
     /// end), as [`Self::promoted_cbv`] keeps its own.
-    ///
-    /// From tequila (recompdev/tequila, GPL-3.0) 24d09388c (`promoted_cbv_gpu_tracked` in its
-    /// `larp-gpu`'s `draw.rs`).
     fn padded_cbv(&mut self, list: &HostList, address: u64, size: u32, need: u64) -> Bound {
         let key = (address, size, need as u32);
         if let Some(&gpu) = self.promoted_kept.padded.get(&key) {
@@ -1691,9 +1748,7 @@ pub(crate) fn fixed_end(reads: &[(u8, u32, u32, u32)], slot: u8, entry: u32) -> 
 /// bytes where the reads pass the view's own bytes and stay inside the 64 KiB a root constant
 /// view shows; none where they end inside the view (it is bound as it was). A fixed offset can
 /// be inside that window and outside this draw's view.
-///
-/// From tequila (recompdev/tequila, GPL-3.0) 24d09388c, its `fixed_cbv_padding`.
-fn fixed_cbv_padding(end: u32, size: u32) -> Option<u64> {
+pub(super) fn fixed_cbv_padding(end: u32, size: u32) -> Option<u64> {
     (end > size && end <= 0x1_0000).then(|| u64::from(end).next_multiple_of(256))
 }
 
@@ -1825,9 +1880,7 @@ mod tests {
 
     // 2026-12-22. A promoted constant view is bound in a copy with zeros after its bytes
     // exactly where its stage's fixed reads pass the bytes this draw's view has: up to the
-    // reads' end on 256 bytes. From tequila (recompdev/tequila, GPL-3.0) 24d09388c, its test
-    // of the same name; the look-up of the reads' end is made when the pipeline is laid out
-    // here, so the two halves are tested together.
+    // reads' end on 256 bytes.
     #[test]
     fn promoted_cbv_padding_follows_the_bound_view_and_fixed_read_end() {
         use super::{fixed_cbv_padding, fixed_end};
@@ -1913,6 +1966,27 @@ mod tests {
         kept.raws.insert((0x1000, 16), 0x5008);
         kept.clear();
         assert!(kept.raws.is_empty());
+    }
+
+    // 2026-12-28. Where a buffer object's bytes are bound stands while no write lock on an object
+    // opens, past a bind that may write buffers, and goes with the list; and whoever remembers a bind
+    // by [`Kept::stands`] is told of either.
+    #[test]
+    fn an_answer_for_a_buffer_object_stands_until_a_write_lock_opens() {
+        let mut kept = Kept::default();
+        kept.locks_opened(3);
+        kept.objects.insert((0x1000, 16), 0x5008);
+        let stands = kept.stands();
+        kept.bind(true);
+        kept.bind(false);
+        kept.locks_opened(3);
+        assert_eq!((kept.objects.len(), kept.stands()), (1, stands));
+        kept.locks_opened(4);
+        assert!(kept.objects.is_empty() && kept.stands() != stands, "a lock opened");
+        kept.objects.insert((0x1000, 16), 0x5008);
+        let stands = kept.stands();
+        kept.moved(false, 0, 1);
+        assert!(kept.objects.is_empty() && kept.stands() != stands, "another list's");
     }
 
     // 2026-12-18. A view bound as a table of one view is at the slot the list the stage

@@ -73,11 +73,9 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     )
 }
 
-/// Whether a group of a submission that no list is left in takes the fence
-/// mark of the group before it, with no call of no lists and no signal of
-/// its own (`CMAC_REUSE_MARKS`, on unless `0`/`off`; `crate::host`
-/// `plan_group_actions`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-/// 7a943dd, which has no switch for it; ported 2026-12-10.
+/// Whether a group of a submission that no list is left in takes the fence mark of the
+/// group before it, with no call of no lists and no signal of its own
+/// (`CMAC_REUSE_MARKS`, on unless `0`/`off`; `crate::host` `plan_group_actions`).
 #[inline]
 pub(crate) fn reuse_marks() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -86,33 +84,26 @@ pub(crate) fn reuse_marks() -> bool {
 
 /// Whether a submission's lists are sent in more than one `ExecuteCommandLists` call where a
 /// title texture's barrier ends its execution scope (SyncBefore/SyncAfter NONE, Debug Layer ID
-/// 1417; `crate::host` `scopes`): `CMAC_SUBMIT_SCOPES`, on unless `0`/`off`. From LarpCity
-/// (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, by Logan), which has no switch for it; the
-/// switch is ours, so `0` sends each fence group in one call as before (2026-12-11, round 5
-/// upstream sync).
+/// 1417; `crate::host` `scopes`): `CMAC_SUBMIT_SCOPES`, on unless `0`/`off`.
 #[inline]
 pub(crate) fn submit_scopes() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "CMAC_SUBMIT_SCOPES", "submissions cut at the title's scope ends")
 }
 
-/// Texture events' upload arenas (`crate::texevents`): one thread makes the
-/// next arena while the others wait for it, arenas made and not needed are
-/// kept as spares (`CMAC_UPLOAD_ARENA_SHARED`, default on). Off: every
-/// thread short of room makes an arena of its own and all but one are let go,
-/// as before. From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1,
-/// its adaptation of iPixzl's texture streaming work ("reduce texture
-/// streaming stalls when aiming"), ported 2026-12-12.
+/// Texture events' upload arenas (`crate::texevents`): one thread makes the next arena
+/// while the others wait for it, arenas made and not needed are kept as spares
+/// (`CMAC_UPLOAD_ARENA_SHARED`, default on). Off: every thread short of room makes an
+/// arena of its own and all but one are let go, as before.
 #[inline]
 pub(crate) fn upload_arena_shared() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "CMAC_UPLOAD_ARENA_SHARED", "shared texture upload arenas")
 }
 
-/// The texture events' next upload arena made in the background once a
-/// quarter of the current one is cut (`CMAC_UPLOAD_ARENA_AHEAD`, default on;
-/// only with `CMAC_UPLOAD_ARENA_SHARED`). From vodka a3afc7a, v0.6.1, ported
-/// 2026-12-12.
+/// The texture events' next upload arena made in the background once a quarter of the
+/// current one is cut (`CMAC_UPLOAD_ARENA_AHEAD`, default on; only with
+/// `CMAC_UPLOAD_ARENA_SHARED`).
 #[inline]
 pub(crate) fn upload_arena_ahead() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

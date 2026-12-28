@@ -5,10 +5,8 @@
 //! list (`cmac-hle\src\settings\sheet\awards.rs`), from the same store, table,
 //! orders and badges (`mudskipper_menu::{achievements, badge}`).
 //!
-//! It only shows: the store is read by `super::achievements` and written by
-//! the engine alone. That LARP More Better's launcher (v0.8.1,
-//! GPL-3.0-or-later) has such a page gave the idea; the look and the code are
-//! ours. Its table's names and descriptions are credited on the page.
+//! It only shows: the store is read by `super::achievements` and written by the engine
+//! alone. Its table's names and descriptions are credited on the page.
 //!
 //! The mouse opens a tile; the arrow keys and a pad go over the tiles, also
 //! those scrolled out of sight ([`key`]); Esc or B leaves an opened one, then
@@ -662,4 +660,4 @@ pub(super) fn sample(n: u32) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

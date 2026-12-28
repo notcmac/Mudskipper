@@ -2,36 +2,26 @@
 //! placed together in 4 MiB heaps (`CMAC_CARD_POOL`, on by default; `0`
 //! disables).
 //!
-//! Ported from LARP More Better v0.8.1 (GPL-3.0-or-later), commit 82a3657,
-//! `crates/larp-gpu/src/card_pool.rs`; 2026-12-22. The name `LARP_CARD_POOL`
-//! is `CMAC_CARD_POOL` here, the default is More Better's.
+//! Reason: every committed resource in the card's memory is a kernel paging call on all
+//! GPUs (and 256 KiB of the card on AMD) even for a 256-byte indirect budget or a
+//! piece-hash buffer of a few dozen bytes. Buffers of at most 256 KiB whose every byte is
+//! written before it is read go into 4 MiB heaps instead. The two it places so are the
+//! two this tree committed: a command list's indirect budget (`Host` `make_card_budget`),
+//! made when a list is, and the hashes of a card copy's pieces (`Host::card_before`),
+//! made on the submitting thread the first time a shader write of the copy is declared.
 //!
-//! More Better's reason: every committed resource in the card's memory is a
-//! kernel paging call on all GPUs (and 256 KiB of the card on AMD) even for
-//! a 256-byte indirect budget or a piece-hash buffer of a few dozen bytes.
-//! Buffers of at most 256 KiB whose every byte is written before it is read
-//! go into 4 MiB heaps instead. The two it places so are the two this tree
-//! committed: a command list's indirect budget (`Host` `make_card_budget`),
-//! made when a list is, and the hashes of a card copy's pieces
-//! (`Host::card_before`), made on the submitting thread the first time a
-//! shader write of the copy is declared.
-//!
-//! **What differs from More Better: no second allocator.** More Better keeps
-//! heaps and a bitmap of 64 KiB slots of its own here, and finds a slot free
-//! by asking once a second whether anything still holds its buffer. This
-//! tree already has that allocator and a better give-back: `crate::heaps`
-//! places buffers in heaps of ours and gets a piece back the moment the host
-//! destroys the buffer, and its [`Kind::CardTilesFixed`] is heaps of 4 MiB in
-//! the card's memory for small pieces that live long and go in no order (ray
-//! tracing's fixed tiles, vodka ec760fe). So this file is More Better's
-//! interface ([`on`], [`MOST`], [`buffer`]) on those heaps:
+//! **What differs: no second allocator.** This tree already has that allocator and a
+//! better give-back: `crate::heaps` places buffers in heaps of ours and gets a piece back
+//! the moment the host destroys the buffer, and its [`Kind::CardTilesFixed`] is heaps of
+//! 4 MiB in the card's memory for small pieces that live long and go in no order. So this
+//! file is the interface ([`on`], [`MOST`], [`buffer`]) on those heaps:
 //! - counted where placed buffers are (`crate::hostmem`: the heap at
 //!   `Place::Card`, the piece into the asker's pool), released when empty but
 //!   for one 4 MiB spare (`crate::heaps`, "Heaps go back"), released through
 //!   whatever `crate::heaps` releases heaps through;
-//! - More Better's `trim(keep_empty)` and its calls (its sweep keeps two
-//!   empty heaps, its card-pressure paths none) have nothing to do here: an
-//!   empty heap beyond the one spare is released at once;
+//! - `trim(keep_empty)` and its calls (its sweep keeps two empty heaps, its card-pressure
+//!   paths none) have nothing to do here: an empty heap beyond the one spare is released
+//!   at once;
 //! - its bitmap tests (`masks_cover_the_slots_asked`,
 //!   `room_finds_runs_of_free_slots`,
 //!   `reserved_slot_survives_trim_empty_and_can_be_rolled_back`) have no

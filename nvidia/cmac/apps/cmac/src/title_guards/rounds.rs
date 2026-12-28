@@ -1,10 +1,8 @@
-//! `CMAC_GROUP_ROUND_GUARD` (on unless `0`): the title's physics solves a large
-//! group of bodies with helper threads, one round after another, and a helper
-//! that is late for its round can be counted in the next one. That round then
-//! waits for a thread that has left, for ever, and the title's 30 s watchdog
-//! ends the game (`+0x22106e0`, breakpoint 0x80000003). Ours, 2026-12-23, from
-//! the owner's hang dump of 2026-12-22; neither vodka v0.9.0 nor LARP More
-//! Better v0.8.1 has it.
+//! `CMAC_GROUP_ROUND_GUARD` (on unless `0`): the title's physics solves a large group of
+//! bodies with helper threads, one round after another, and a helper that is late for its
+//! round can be counted in the next one. That round then waits for a thread that has
+//! left, for ever, and the title's 30 s watchdog ends the game (`+0x22106e0`, breakpoint
+//! 0x80000003).
 //!
 //! The group's block (`r13` at the leader, `rdi` at a helper): `+0x168` flags,
 //! `+0x170` the round's number, `+0x174` the phase, `+0x178` how many threads

@@ -154,12 +154,7 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
         [(SRV, byte(11)), (UAV, byte(13)), (CBV, byte(15))]
     };
     let len: usize = runs.iter().map(|r| r.1 as usize).sum();
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2df037d: the entries
-    // are written in one pass into room reserved for all of them, with no
-    // push and no check an entry, and published only if none names a slot
-    // past the table's size; a layout that does goes through the loop
-    // below, as before, which leaves those out. The same entries either
-    // way (`CMAC_TABLE_BULK`, on unless `0`/`off`) (2026-12-10).
+    // The same entries either way (`CMAC_TABLE_BULK`, on unless `0`/`off`) (2026-12-10).
     if len != 0 && table_bulk() {
         let start = out.len();
         out.reserve(len);
@@ -284,9 +279,7 @@ impl Persistent {
     /// The device wrote the view descriptors `[dst, dst + len)` (bytes): each
     /// persistent table it meets has its count of writes moved.
     ///
-    /// 2026-12-20. Asked for every view the title makes: the range test stays
-    /// inline and the search sits in [`Self::moved`], as vodka 0.8.1
-    /// (skuza-oss/vodka, GPL-3.0-or-later) aba9afc has it.
+    /// 2026-12-20.
     #[inline]
     fn written(&self, dst: u64, len: u64) {
         if len == 0 {
@@ -366,13 +359,11 @@ pub(crate) fn writes(i: u32) -> u64 {
 /// (bytes): in a rewrite of a global table, each persistent table they meet is
 /// kept from draws until the rewrite ends.
 ///
-/// Nothing is done outside a rewrite, and there is none unless list calls are
-/// written down (`CMAC_DEFER_LISTS`). From larpcity/larp #3863 (happyrain01,
-/// Jonas G. Morsch), as in vodka a6ec222 (2026-12-10).
+/// Nothing is done outside a rewrite, and there is none unless list calls are written
+/// down (`CMAC_DEFER_LISTS`).
 ///
-/// 2026-12-20. Asked for every view the title makes, nearly all outside a
-/// rewrite: only the thread's flag is read inline, the search sits in a
-/// function of its own (vodka 0.8.1 aba9afc, GPL-3.0-or-later).
+/// 2026-12-20. Asked for every view the title makes, nearly all outside a rewrite: only
+/// the thread's flag is read inline, the search sits in a function of its own.
 #[inline]
 pub(crate) fn will_write(dst: u64, len: u64) {
     if crate::list::tables_rewriting() {
@@ -538,17 +529,12 @@ thread_local! {
 /// A thread's counts go to the total after this many additions.
 const TOGETHER: u32 = 256;
 
-/// Counts `by` of `n`. The recording threads count at every bind of every
-/// table, so each counts for itself and adds to the total [`TOGETHER`] at a
-/// time (a report is short of what its threads still hold: under that many
-/// additions each); and only where a report is printed (a diagnostics
-/// build, or with the card's time). What is rare and says a premise is
-/// wrong is counted at once, always.
-/// (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: the two checks
-/// are inlined where a bind counts, and the counting itself, which a
-/// release build without the card's times never reaches, is a cold call of
-/// its own, [`add_slow`]. Nothing counted differently, so no switch,
-/// 2026-12-10.)
+/// (Counts `by` of `n`. The recording threads count at every bind of every table, so each
+/// counts for itself and adds to the total [`TOGETHER`] at a time (a report is short of
+/// what its threads still hold: under that many additions each); and only where a report
+/// is printed (a diagnostics build, or with the card's time). What is rare and says a
+/// premise is wrong is counted at once, always. Nothing counted differently, so no
+/// switch, 2026-12-10.)
 #[inline(always)]
 pub(crate) fn add(n: N, by: u64) {
     if matches!(n, N::Dropped | N::OddLayouts) {
@@ -697,10 +683,6 @@ mod tests {
         )
     }
 
-    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2df037d, with the
-    /// decode in one pass: a layout's entries are appended behind what the
-    /// list holds, and a layout that names a slot past the table's size has
-    /// that entry left out, the others kept in their order.
     #[test]
     fn bulk_decode_appends_entries_and_fallback_omits_invalid_slots() {
         // A transient layout: its slot count at +8, its shader views at +11,

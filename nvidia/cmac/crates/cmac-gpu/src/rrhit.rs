@@ -1,19 +1,7 @@
-//! What Beer RR (Raw Reflections, [`crate::rrraw`]) takes from the stock side
-//! of the reflections: whether they are traced at the render's full size, and
-//! the camera in the left-handed form larp-more-better works in.
+//! Beer RR by Beer, as credited.
 //!
-//! Beer RR by Beer, as credited by larp-more-better. Ported in part from
-//! larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),
-//! `crates/larp-gpu/src/rrhit.rs`, itself ported from rickestrickster/larp
-//! v1.3.0-rr-release (GPL-3.0-or-later, `crates/larp-gpu/src/dlssrr.rs`
-//! `snapshot_hit_distance`); 2026-12-22.
-//!
-//! LMB's file also copies the title's own hit distance out of its reflection
-//! resolve and keeps rings of the camera for it. That part is left out: CMAC
-//! has its own of vodka's (`crate::rr` `note_view`, `note_hit_distance`,
-//! `rr/convert.rs`), which stays the stock path as it is, and with Beer RR on
-//! LMB does not read that copy either (`rrraw::replaces_hit`): the hit
-//! distance is the raw trace's ([`crate::rrraw::distance`]).
+//! LMB's file also copies the title's own hit distance out of its reflection resolve and
+//! keeps rings of the camera for it.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 

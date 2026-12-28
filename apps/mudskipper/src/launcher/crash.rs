@@ -1,25 +1,13 @@
 //! What a failed run most likely died of, in plain words with its fix, in
 //! the display language (2026-12-10).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 3de473b and 570d8d6,
-//! skuza: its launcher's `read_recent_crash_tail` (the engine's
-//! `crashes.log` when it was written in the last 120 seconds, its last 24
-//! lines) and its table of exit codes: 0xC0000005 (by the module it names),
-//! 0x887A0005/6, 0xC0000409 (a panic or memory), 0x80000003, "os error 1455"
-//! (the page file) and exit 78 (a card without hardware ray tracing). Told
-//! generically, without the game's file names; vodka's watchdog offsets are
-//! `doctor`'s already ([`doctor::explain`](super::doctor::explain)), whose
-//! findings that name a place stay first.
+//! Told generically, without the game's file names; the watchdog offsets are `doctor`'s
+//! already ([`doctor::explain`](super::doctor::explain)), whose findings that name a
+//! place stay first.
 //!
-//! 2026-12-22, after vodka v0.9.0's `launcher/src-tauri/src/process/crash.rs`
-//! (e0a1e09, #4897, and the rules before it, GPL-3.0-or-later): the cause is
-//! told by the fault the run itself reported ([`evidence`]), not by any
-//! mention of a file in its output, and more causes are told apart (RivaTuner
-//! in frame generation, an archive that cannot be read, web start, Direct3D's
-//! own files, the memory limit, a C++ error, a wrong instruction). Two were
-//! told wrongly before: every access violation on an NVIDIA card was the
-//! driver's, because the log always names Streamline's files, and one that
-//! ended the run with 0xC0000409 was "out of memory".
+//! Two were told wrongly before: every access violation on an NVIDIA card was the
+//! driver's, because the log always names Streamline's files, and one that ended the run
+//! with 0xC0000409 was "out of memory".
 
 mod evidence;
 
@@ -49,10 +37,9 @@ const DEVICE_LOST_NVIDIA: Cause = cause("launcher.crash.device_lost.cause", "lau
 const OUT_OF_MEMORY: Cause = cause("launcher.crash.out_of_memory.cause", "launcher.crash.out_of_memory.fix");
 const PANIC: Cause = cause("launcher.crash.panic.cause", "launcher.crash.panic.fix");
 const STOPPED: Cause = cause("launcher.crash.stopped.cause", "launcher.crash.stopped.fix");
-// 2026-12-22, after vodka v0.9.0's rules. For RivaTuner vodka's second advice
-// is to turn frame generation off; it is not given here (the owner: frame
-// generation stays on), its first one, closing RivaTuner, is. (Their words
-// are in the catalogs since the same day; they stood here in English.)
+// For RivaTuner another port's second advice is to turn frame generation off; it is not
+// given here (the owner: frame generation stays on), its first one, closing RivaTuner,
+// is. (Their words are in the catalogs since the same day; they stood here in English.)
 const RIVATUNER: Cause = cause("launcher.crash.rivatuner.cause", "launcher.crash.rivatuner.fix");
 const ARCHIVE: Cause = cause("launcher.crash.archive.cause", "launcher.crash.archive.fix");
 const WEB_START: Cause = cause("launcher.crash.web_start.cause", "launcher.crash.web_start.fix");
@@ -80,13 +67,12 @@ const NVIDIA_FILES: [&str; 10] = [
 /// AMD's shader compiler.
 const AMD_FILES: [&str; 1] = ["amdxc64.dll"];
 
-/// Cmac's exit code where the card has no hardware ray tracing
-/// (`EXIT_UNSUPPORTED_GPU`, cmac-gpu's host; vodka's table has it too).
+/// Cmac's exit code where the card has no hardware ray tracing.
 const UNSUPPORTED_CARD_EXIT: u32 = 78;
 
-/// How recent the engine's crash log must be to be this run's (vodka's 120 s).
+/// How recent the engine's crash log must be to be this run's.
 const RECENT: Duration = Duration::from_secs(120);
-/// The crash log's last lines read (vodka's 24).
+/// The crash log's last lines read.
 const TAIL_LINES: usize = 24;
 
 /// `doctor`'s findings that only name a kind of failure, which the table
@@ -103,9 +89,7 @@ pub(super) fn general(key: &str) -> bool {
 pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
     let lower = text.to_ascii_lowercase();
     let has = |needle: &str| lower.contains(needle);
-    // Out of commit, whatever the code (vodka 570d8d6: the shader compiler's
-    // "LLVM ERROR: out of memory" and Windows' error 1455; the engine's own
-    // words for it, 2026-12-22).
+    // Out of commit, whatever the code.
     if has("os error 1455") || has("paging file is too small") || has("llvm error: out of memory") || has("windows commit limit reached while committing") {
         return Some(PAGE_FILE);
     }
@@ -134,7 +118,7 @@ pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
         UNSUPPORTED_CARD_EXIT if has("the d3d12 device was made, but") => Some(DEVICE_SETUP),
         UNSUPPORTED_CARD_EXIT => Some(UNSUPPORTED_CARD),
         0x887A_0005..=0x887A_0007 => Some(device_lost()),
-        // A Rust panic ends with either code (vodka: "internal error").
+        // A Rust panic ends with either code.
         101 | 0xC000_0409 if has("panicked at") || has("internal error") => Some(PANIC),
         0xC000_0409 => Some(OUT_OF_MEMORY),
         0x8000_0003 if fault.as_ref().is_some_and(|fault| evidence::archive_unreadable(fault, text)) => Some(ARCHIVE),
@@ -166,10 +150,8 @@ pub(super) fn reported(text: &str) -> bool {
     evidence::first_fault(text).is_some()
 }
 
-/// Whether the game's own watchdog ended it: the first fault, or one of the
-/// calls right before it, is in one of its two places. Under 0xC0000005 too
-/// (vodka's `watchdog` rule, and a record of 2026-12-20, in which the game's
-/// reporter then failed a check of its own that reads as "memory pool full").
+/// Whether the game's own watchdog ended it: the first fault, or one of the calls right
+/// before it, is in one of its two places. Under 0xC0000005 too.
 pub(super) fn by_the_watchdog(text: &str) -> bool {
     evidence::first_fault(text).is_some_and(|fault| matches!(fault.code, 0xC000_0005 | 0x8000_0003) && fault.in_the_game_at(&[0x221_5c35, 0x23c_f683]))
 }
@@ -203,8 +185,7 @@ pub(super) fn recent_crash_tail(home: &Path, now: SystemTime) -> Option<String> 
 mod tests {
     use super::*;
 
-    /// Vodka's table (3de473b, 570d8d6), told by code and by what the crash
-    /// log names.
+    /// Table, told by code and by what the crash log names.
     #[test]
     fn each_code_has_its_cause() {
         let nv = Maker::NvidiaRtx;
@@ -252,8 +233,6 @@ mod tests {
         assert_eq!(cause_of(1, &text, nv), None);
     }
 
-    /// vodka e0a1e09 (#4897): RivaTuner, only in its own order and only where
-    /// it is what ended the run.
     #[test]
     fn rivatuner_in_frame_generation_is_told() {
         let hooked = evidence::RIVATUNER;
@@ -291,7 +270,7 @@ mod tests {
         }
     }
 
-    /// The other causes of vodka v0.9.0's rules, in this engine's words.
+    /// The other causes of another port's rules, in this engine's words.
     #[test]
     fn the_newer_causes_are_told() {
         let nv = Maker::NvidiaRtx;

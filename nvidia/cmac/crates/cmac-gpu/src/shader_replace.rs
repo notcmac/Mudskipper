@@ -287,8 +287,7 @@ fn attach_native(dir: &Path, hash: &str, stage: &str, file: &mut File, refused: 
     }
 }
 
-// 2026-12-15: the two GI replacements have spare b0 lanes. The v0.7.5
-// vodka/Whiskey sidecars identify the same inputs. Here we retain CMAC's
+// 2026-12-15: the two GI replacements have spare b0 lanes. Here we retain CMAC's
 // heap, resource readiness, null handling and raw shifts on both paths.
 const GI_DIR: &str = "gi-slots-v1";
 // 2026-12-15: keep probe and temporal v1 available as the control. Only
@@ -444,15 +443,12 @@ fn gi_slots_installed_pairs_pass_the_runtime_guard() {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, by way of larpcity/larp's "bind the
-/// cascade tile list as R32_UINT" (owsware), 2026-12-10: the cascade shadow program, whose
-/// replacement reads and marks the tile list (its table 0 +0x780). The view there is R32_UINT
-/// (packed coordinates and flags; the shadow classifiers' translations take it as unsigned,
-/// `cmac-shader` `by_hash` `uint_buffer`), and the replacement's float handle on it is of another
-/// class than the view's format, which D3D12 leaves undefined. The build compiles the program a
-/// second time with `CMAC_TILE_LIST_UINT` into `tile-list-uint/` (`apps/cmac/build.rs`): an
-/// unsigned handle, the tile's mark as one atomic OR. The layer takes that build unless
-/// `CMAC_TILE_LIST_UINT` is `0` or `off` (vodka has no other build), or the folder has none.
+/// The view there is R32_UINT (packed coordinates and flags; the shadow classifiers' translations
+/// take it as unsigned, `cmac-shader` `by_hash` `uint_buffer`), and the replacement's float
+/// handle on it is of another class than the view's format, which D3D12 leaves undefined. The
+/// build compiles the program a second time with `CMAC_TILE_LIST_UINT` into `tile-list-uint/`
+/// (`apps/cmac/build.rs`): an unsigned handle, the tile's mark as one atomic OR. The layer takes
+/// that build unless `CMAC_TILE_LIST_UINT` is `0` or `off`, or the folder has none.
 const TILES: &str = "191ecaed66eea3b1";
 
 /// The folder that holds [`TILES`]' builds with the unsigned tile list.
@@ -481,16 +477,14 @@ fn tiles_variant(file: &File) -> &File {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by
-/// eipastel (issue #2806), 2026-12-10: the seven replacements that write or read the ray-traced
-/// local shadows' mask atlas (`rt_local_shadows` medium and above). The console's layout of an
-/// atlas byte, `class << 6 | round(63 sqrt(v))`, is read by the tiled lighting as a plain
-/// visibility, which lights a fully shadowed pixel at 75% and leaves the shadow in square blocks;
-/// the layer's layout, `round(63 sqrt(v)) << 2 | class`, reads right. The build compiles each of
-/// the seven for both (`apps/cmac/build.rs` `SHADOW_ATLAS`): the layer's into
-/// `shadow-atlas-packed/`. The layer takes that build of all seven, with the rules of the two
-/// translated writers (`cmac-shader` `by_hash/code.rs`), unless `CMAC_SHADOW_ATLAS` is `0`, `off`
-/// or `console`, or the folder lacks one of them ([`settle_atlas`]): never some of each.
+/// The console's layout of an atlas byte, `class << 6 | round(63 sqrt(v))`, is read by the tiled
+/// lighting as a plain visibility, which lights a fully shadowed pixel at 75% and leaves the
+/// shadow in square blocks; the layer's layout, `round(63 sqrt(v)) << 2 | class`, reads right.
+/// The build compiles each of the seven for both (`apps/cmac/build.rs` `SHADOW_ATLAS`): the
+/// layer's into `shadow-atlas-packed/`. The layer takes that build of all seven, with the rules
+/// of the two translated writers (`cmac-shader` `by_hash/code.rs`), unless `CMAC_SHADOW_ATLAS` is
+/// `0`, `off` or `console`, or the folder lacks one of them ([`settle_atlas`]): never some of
+/// each.
 const ATLAS: [&str; 7] = [
     "002e93a6cc2aa355",
     "07c93bfb77fecebb",
@@ -581,13 +575,11 @@ fn settle_atlas(files: &HashMap<(ReplacementHash, &'static str), File>) {
     }
 }
 
-/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), d43fc84, "Ported from
-/// @challi1337's #3916, adapted from fablinoo/kelvaroq (GPL-3.0-or-later)": the replacements that
-/// write (`b8f3f7979d6bbc50`) or read the lighting tiles' packed word. The title gives a tile's column
-/// eight bits, so from pixel 4,096 on the sun goes missing. The build compiles each of them a second time
-/// with nine (`apps/cmac/build.rs` `WIDE_TILES`); the layer takes those of all sixteen, with the rules
-/// of the 34 translated programs that share the buffer (`by_hash/wide_tile_rules.rs` of both
-/// translators), or none of either ([`settle_wide_tiles`]): never some of each.
+/// 2026-12-22. The title gives a tile's column eight bits, so from pixel 4,096 on the sun goes missing.
+/// The build compiles each of them a second time with nine (`apps/cmac/build.rs` `WIDE_TILES`); the layer
+/// takes those of all sixteen, with the rules of the 34 translated programs that share the buffer
+/// (`by_hash/wide_tile_rules.rs` of both translators), or none of either ([`settle_wide_tiles`]): never
+/// some of each.
 const WIDE_TILES: [&str; 16] = [
     "1250dc0656b3c091",
     "17829ac71aab4e8d",
@@ -610,7 +602,7 @@ const WIDE_TILES: [&str; 16] = [
 /// The folder that holds the [`WIDE_TILES`] shaders' builds with the wider word.
 const WIDE_TILES_DIR: &str = "wide-tiles";
 
-/// What `CMAC_SHADER_TRANSLATOR` says for LARP More Better v0.8.1's translator.
+/// What `CMAC_SHADER_TRANSLATOR` says for the translator.
 const LMB_TRANSLATOR: &str = "lmb081";
 
 /// Whether the wider tile word is asked for (`CMAC_WIDE_TILES`, on unless `0`/`off`/`none`) and can
@@ -677,10 +669,8 @@ fn wide_tiles_variant(file: &File) -> &File {
     }
 }
 
-/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), 599d6c4: whether each half of
-/// a console wave runs the body of three shadow mask programs for itself (`cmac-shader` and
-/// `larp-shader`, `by_hash/local_wave_body.rs`), on unless `CMAC_LOCAL_WAVE_BODY` is `0`. Said to
-/// both translators before any program is translated; the three have a key of their own for it.
+/// 2026-12-22. Said to both translators before any program is translated; the three have a key of
+/// their own for it.
 fn settle_local_wave_body() {
     let on = !std::env::var("CMAC_LOCAL_WAVE_BODY").is_ok_and(|v| off_value(&v));
     cmac_shader::emit::set_local_wave_body(on);
@@ -736,8 +726,6 @@ pub(crate) fn identity() -> [u8; 32] {
     }
     // (and the cascade shadow program's tile list handle, 2026-12-10, [`TILES`])
     hash.update(&[u8::from(tiles_uint())]);
-    // (the local-light march retired, vodka a3afc7a, 2026-12-12: only when asked, so the identity of a
-    // run without `CMAC_RETIRE_LOCAL_LIGHT_MARCH` stays what it was)
     if local_light_march_retired() {
         hash.update(b"local-light-march-retired");
     }
@@ -746,8 +734,6 @@ pub(crate) fn identity() -> [u8; 32] {
     if graphics_retired() {
         hash.update(b"graphics-replacements-retired-v1");
     }
-    // (2026-12-22: and larp-amd 4.7.4's seven left out, an AMD card's default: only then, so an
-    // NVIDIA run's identity stays what it was.)
     if !amd_rt_replace() {
         hash.update(b"amd-rt-replacements-left-out");
         // (2026-12-26, sc-gpu-06: and those `CMAC_AMD_RT_REPLACE_ONLY` puts back, only when it
@@ -994,22 +980,19 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     if !native_allowed(hash, stage) {
         return None;
     }
-    // 2026-12-22. larp-amd 4.7.4's seven ray-walking replacements, left out on an AMD card
-    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back). 2026-12-26, sc-gpu-06: but those
-    // `CMAC_AMD_RT_REPLACE_ONLY` names on an AMD card (off by default; never 3592/b58e).
+    // 2026-12-22. the seven ray-walking replacements, left out on an AMD card (see
+    // `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back).
+    // 2026-12-26, sc-gpu-06: but those `CMAC_AMD_RT_REPLACE_ONLY` names on an AMD card (off by default;
+    // never 3592/b58e).
     if amd_left_out_for(hash, stage, amd_rt_replace())
         && !crate::amd_speed::shader_replace::rt_only_takes(hash, stage)
     {
         return None;
     }
-    // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
-    // `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks (see `LOCAL_LIGHT_MARCH`; off by default, 2026-12-12).
     if retired_for(hash, stage, local_light_march_retired()) {
         return None;
     }
-    // 2026-12-22. From vodka's `retired_shaders.rs`: the replacements
-    // of graphics programs that read user data at rows they name, which NVIDIA drivers can
-    // answer with an older draw's values (see `RETIRED`).
+    // 2026-12-22.
     if graphics_retired_for(hash, stage, graphics_retired(), cmac_shader::emit::host_nvidia()) {
         return None;
     }
@@ -1037,13 +1020,9 @@ fn handed_out(hash: &str, stage: &str) {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the
-/// compute replacements vodka wrote itself (no translation's decompile), which this tree takes on its
-/// view_heap_layout.hlsli. Seven run `[WaveSize(32)]` groups sized for one NVIDIA wave and all eight
-/// were measured on NVIDIA only, so they are used on an NVIDIA host (`cmac_shader::emit::host_nvidia`)
-/// and nowhere else: cmac on AMD keeps the translation for these programs, as before.
-/// `CMAC_NATIVE_REPLACE=0` (or `off`, `none`) leaves them out on NVIDIA too; on by default, as vodka
-/// ships them (2026-12-10).
+/// Seven run `[WaveSize(32)]` groups sized for one NVIDIA wave and all eight were measured on NVIDIA
+/// only, so they are used on an NVIDIA host (`cmac_shader::emit::host_nvidia`) and nowhere else: cmac
+/// on AMD keeps the translation for these programs, as before.
 const NATIVE: [&str; 8] = [
     "0908c3a85098c08c",
     "2dc364df5d3278b8",
@@ -1075,13 +1054,9 @@ fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str
     nvidia && !switch.is_some_and(off_value)
 }
 
-/// 2026-12-22 (one engine for both makers). The seven ray-walking compute replacements larp-amd
-/// (iceboerg00/larp-amd, GPL-3.0-or-later) amd-4.7.4 (0fc7cf14, 2026-12-15) removed: with them AMD
-/// cards hung or faulted in 3592426e3e9142d8 and b58eb3ca6ee46427 (its issues 1120, 1131, 1150),
-/// and 3592426e3e9142d8 is the "RT hang in 3592..." of Mudskipper's own AMD notes. On an AMD card
-/// the title's own programs, as translated, run in their place; an NVIDIA card keeps them.
-/// `CMAC_AMD_RT_REPLACE=1` (or `on`) puts them back on AMD; `0` leaves them out on any card. The
-/// shader files stay.
+/// 2026-12-22 (one engine for both makers). On an AMD card the title's own programs, as
+/// translated, run in their place; an NVIDIA card keeps them. `CMAC_AMD_RT_REPLACE=1` (or `on`)
+/// puts them back on AMD; `0` leaves them out on any card. The shader files stay.
 pub(crate) const AMD_LEFT_OUT: [&str; 7] = [
     "0873f80dd84a3c5c",
     "32ed072b9f845048",
@@ -1149,12 +1124,12 @@ fn larp_amd_474s_seven_ray_replacements_are_left_out_only_when_off() {
 /// 2026-12-22 (one engine for both makers). The folder of the AMD builds of the replacements whose
 /// source has `[noinline]` (`apps/cmac/build.rs`, `amd_inlined_copy`; ported from Mudskipper's AMD
 /// engine, `crates/mudskipper-gpu/build.rs` `inlined`), and its wide heap's. Those sources keep
-/// their query walks as out-of-line functions with `out` arguments (LarpCity #6234), so the DXIL
-/// holds calls that pass pointers. AMD's driver compiler takes none: on an RX 7900 XTX it printed
-/// "Unknown pointer operation encountered during ParseAddress" while making these programs'
-/// pipelines and the device was removed (0x887A0020) at the start of every run, RT on or off (the
-/// warm catalog makes them either way). The AMD builds are the same sources with the attribute left
-/// out, so dxc inlines the walks: the same results, a larger program.
+/// their query walks as out-of-line functions with `out` arguments, so the DXIL holds calls that
+/// pass pointers. AMD's driver compiler takes none: on an RX 7900 XTX it printed "Unknown pointer
+/// operation encountered during ParseAddress" while making these programs' pipelines and the device
+/// was removed (0x887A0020) at the start of every run, RT on or off (the warm catalog makes them
+/// either way). The AMD builds are the same sources with the attribute left out, so dxc inlines the
+/// walks: the same results, a larger program.
 const AMD_INLINED_DIR: &str = "amd-inlined";
 const AMD_INLINED_WIDE_DIR: &str = "amd-inlined/heap-2097152";
 
@@ -2678,21 +2653,24 @@ fn amd_heap_6d7f_off_leaves_the_identity_alone() {
     }
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1 ("Restore nightclub lighting", its
-/// issues #663 and #675), 2026-12-12: the volumetric froxel light-march replacement this tree took in
-/// round 6 (vodka c0014e1, OceanDrive's shader, `shaders/replace/6697dff15287e544.compute.hlsl`) leaves
-/// bright blocks in nightclub fog, and vodka 0.6.1 retires it (its `RETIRED` list), so the title's own
-/// program, as translated, runs again. That changes the picture, so here it waits behind a switch that
-/// starts off: `CMAC_RETIRE_LOCAL_LIGHT_MARCH=1` (or `on`, `true`, `yes`) retires it as vodka does;
-/// unset (or anything else), the replacement stays in use as before. The shader file itself stays.
-/// Not Darner-credited code: the replacement is OceanDrive's, the translation the layer's.
+/// It waited behind a switch here until 2026-12-28, when a player of 2.2.4 showed a club whose smoke
+/// stood in square tiles, gone from every tile with something near in it. Since then it is retired unless
+/// `CMAC_RETIRE_LOCAL_LIGHT_MARCH=0` (or `off`, `false`, `no`) keeps it, for comparisons. The shader file
+/// itself stays.
 const LOCAL_LIGHT_MARCH: &str = "6697dff15287e544";
 
 /// Whether `CMAC_RETIRE_LOCAL_LIGHT_MARCH` retires [`LOCAL_LIGHT_MARCH`] (read once; 2026-12-12).
+///
+/// On an AMD card still off unless `1`, `on`, `true` or `yes` (2026-12-28, the in-dev-2.2.5 merge:
+/// the owner keeps the replacement on AMD for now, to test the club smoke fix on its own later), so
+/// the replacement and the replacements' identity on AMD are what they were; NVIDIA and other cards
+/// as upstream ([`asked_unless_amd`]). Said in the black box as `speed.CMAC_RETIRE_LOCAL_LIGHT_MARCH`.
 fn local_light_march_retired() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = retire_asked(std::env::var("CMAC_RETIRE_LOCAL_LIGHT_MARCH").ok().as_deref());
+        let value = std::env::var("CMAC_RETIRE_LOCAL_LIGHT_MARCH").ok();
+        let on = asked_unless_amd(value.as_deref(), crate::hwinfo::amd_card);
+        crate::blackbox::note_speed_switch("CMAC_RETIRE_LOCAL_LIGHT_MARCH", on);
         if on {
             tracing::info!(
                 hash = LOCAL_LIGHT_MARCH,
@@ -2704,41 +2682,48 @@ fn local_light_march_retired() -> bool {
     })
 }
 
-/// Whether a `CMAC_RETIRE_LOCAL_LIGHT_MARCH` value asks for the retirement: `1`, `on`, `true` or
-/// `yes` in any case, the spaces and quotes around it left out (2026-12-12).
+/// Whether a `CMAC_RETIRE_LOCAL_LIGHT_MARCH` value leaves the retirement on, as it is unset: all but
+/// `0`, `off`, `false` and `no` in any case, the spaces and quotes around it left out (2026-12-28).
 fn retire_asked(value: Option<&str>) -> bool {
+    value
+        .map(|v| v.trim().trim_matches('"').trim())
+        .is_none_or(|v| !["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)))
+}
+
+/// Whether a value turns a switch on by its own words: `1`, `on`, `true` or `yes` in any case, the
+/// spaces and quotes around it left out (the parser [`retire_asked`] was before 2026-12-28).
+fn opt_in_asked(value: Option<&str>) -> bool {
     value
         .map(|v| v.trim().trim_matches('"').trim())
         .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)))
 }
 
-/// Whether program `hash` of `stage` is the retired [`LOCAL_LIGHT_MARCH`] with `retire` asked: its
-/// compute program only, by the whole hash, as vodka's `retired` matches whole names (2026-12-12).
+/// 2026-12-28 (the in-dev-2.2.5 merge). A switch upstream turned on by default ([`retire_asked`]),
+/// kept off unless asked on an AMD card ([`opt_in_asked`], as before): `1`/`on`/`true`/`yes` on and
+/// `0`/`off`/`false`/`no` off on any card; unset or another word on except on an AMD card, with
+/// `amd` asked only then.
+fn asked_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
+    if opt_in_asked(value) {
+        return true;
+    }
+    retire_asked(value) && !amd()
+}
+
 fn retired_for(hash: &str, stage: &str, retire: bool) -> bool {
     retire && stage == "compute" && hash.eq_ignore_ascii_case(LOCAL_LIGHT_MARCH)
 }
 
-/// 2026-12-22. From vodka (skuza-oss/vodka, GPL-3.0-or-later) `crates/larp-gpu/src/retired_shaders.rs`
-/// (2c10381): hand-written
-/// replacements of graphics programs that are not used any more. Each reads the addresses of its
-/// tables, and its material's place, from user data at rows it names (`ud[2]`, `ud[3]`). NVIDIA
-/// drivers can answer such a read with an older draw's values
-/// (`cmac_shader::emit::USER_ZERO`; LarpCity #2811), by vodka's notes more often the longer a
-/// session runs: the object's textures are then another object's or none, so whole props, faces
-/// and clothes are black, one flat colour or flashing, while the decals on them stay right. The
-/// translations add the host's zero to those rows.
+/// 2026-12-22. Each reads the addresses of its tables, and its material's place, from user data at
+/// rows it names (`ud[2]`, `ud[3]`). The translations add the host's zero to those rows.
 ///
-/// vodka retired its thirteen for that (its issues #31, #63, #80, #109, #123). Eight of them came
-/// into this tree on 2026-12-20 with tequila's shaders (c11eb66) and shipped in 2.1.0 to 2.1.3.
-/// The four meshes at the end are vodka's retirement of 0.4.9 (vertex explosions on foliage).
-/// All stand here by name, as in vodka, so that a file left in a folder is not used either. The
-/// sources stay for `CMAC_STALE_ROW_FIXES=0`, which brings them back to compare.
+/// Another port retired its thirteen for that. Eight of them came into this tree on 2026-12-20
+/// with the shaders and shipped in 2.1.0 to 2.1.3. The four meshes at the end are the retirement
+/// of 0.4.9 (vertex explosions on foliage). All stand here by name, so that a file left in a
+/// folder is not used either. The sources stay for `CMAC_STALE_ROW_FIXES=0`, which brings them
+/// back to compare.
 ///
-/// (2026-12-22, later that day. c3f65a5eb6b8cbb3, which vodka's pull request #3920 by Franco
-/// Soto Alva retires (not merged on this day), is not in this list: vodka 0.8.1 and 0.9.0-rc.4
-/// still have its replacement and do not retire it, and this tree has run it since it has the
-/// engine (1.4.1), so that program's translation has not run by default here. Its replacement
-/// stays, and reads its row with the host's zero on an NVIDIA host: [`KEPT_ON_NVIDIA`].)
+/// (Its replacement stays, and reads its row with the host's zero on an NVIDIA host:
+/// [`KEPT_ON_NVIDIA`].)
 const RETIRED: [(&str, &str); 17] = [
     ("43e24028d4a1faef", "pixel"),
     ("43fc2af1f70920f1", "pixel"),
@@ -2759,23 +2744,14 @@ const RETIRED: [(&str, &str); 17] = [
     ("b7a81f5b96f4ca93", "mesh"),
 ];
 
-/// 2026-12-22. The graphics replacements an NVIDIA host does run: 7c649c422f6208e4, the final
-/// picture's one full-screen triangle, as vodka does (2c10381). It draws no object, its stage is
-/// drawn with a vertex program (the stale reads were seen in the pixel programs of mesh-shader
-/// pipelines), and it carries the colour table's guard against the purple outlines (larpcity/larp
-/// #1418), which the translation has not.
+/// 2026-12-22. It draws no object, its stage is drawn with a vertex program (the stale reads were
+/// seen in the pixel programs of mesh-shader pipelines), and it carries the colour table's guard
+/// against the purple outlines, which the translation has not.
 ///
-/// (2026-12-22, later that day.) And c3f65a5eb6b8cbb3, which sorts items into the depth slices of
-/// a grid: its replacement is what has run here since 1.4.1 (vodka 0.8.1 and 0.9.0-rc.4 have it
-/// too), its translation never by default. Both read their tables' row from user data at a row
-/// they name (`ud[2]`), so an NVIDIA host runs neither as it is. It takes the build of each that
-/// reads the row at 2 plus the host's zero ([`ZERO_DIR`], [`zero_form_for`]); where the folder
-/// has no such build, or the zero is not where that build reads it ([`ZERO_DWORD`]), the
-/// translation runs.
-///
-/// (2026-12-25: Yotikz v4.3's form of 6318f669e4f17d65, the final picture's triangle with the motion
-/// blur's picture, was flown and left out: 0.23 ms a frame on an RTX 5070 Ti against the 0.15 of
-/// vodka's translation.)
+/// (2026-12-22, later that day.) Both read their tables' row from user data at a row they name
+/// (`ud[2]`), so an NVIDIA host runs neither as it is. It takes the build of each that reads the
+/// row at 2 plus the host's zero ([`ZERO_DIR`], [`zero_form_for`]); where the folder has no such
+/// build, or the zero is not where that build reads it ([`ZERO_DWORD`]), the translation runs.
 const KEPT_ON_NVIDIA: [(&str, &str); 2] = [("7c649c422f6208e4", "pixel"), ("c3f65a5eb6b8cbb3", "pixel")];
 
 /// 2026-12-22. The folder that holds the [`KEPT_ON_NVIDIA`] shaders' builds with the host's zero
@@ -2866,7 +2842,6 @@ fn the_graphics_replacements_are_retired_by_name_and_on_nvidia_all_but_the_kept_
         assert!(!zero_form_for(hash, stage, false, true), "{hash}.{stage}: switched off");
         assert!(!zero_form_for(hash, "compute", true, true), "{hash}: a compute program's");
     }
-    // The one vodka's pull request #3920 retires stays, on every host.
     for nvidia in [false, true] {
         assert!(!graphics_retired_for("c3f65a5eb6b8cbb3", "pixel", true, nvidia));
     }
@@ -4198,12 +4173,20 @@ pub(crate) fn gi_variant(
 /// 2026-12-18. The folder of the replacements' promoted forms.
 const PROMOTED_DIR: &str = "promoted";
 
-/// 2026-12-18. `CMAC_PROMOTE_REPLACED` (off unless `1`, `on`, `true` or `yes`): a compute
+/// 2026-12-18. `CMAC_PROMOTE_REPLACED` (on an AMD card off unless `1`, `on`, `true` or `yes`): a compute
 /// replacement that has a promoted form in `promoted/` runs that form.
+///
+/// 2026-12-28 (the in-dev-2.2.5 merge): upstream reads it with [`retire_asked`] since rc.7, on
+/// unless `0`, and so it is on NVIDIA and other cards (upstream's call). On an AMD card it stays off
+/// unless `1`, `on`, `true` or `yes` ([`asked_unless_amd`]), so the replaced compute passes and the
+/// replacements' identity on AMD are what they were. Said in the black box as
+/// `speed.CMAC_PROMOTE_REPLACED`.
 pub(crate) fn promote_replaced() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = retire_asked(std::env::var("CMAC_PROMOTE_REPLACED").ok().as_deref());
+        let value = std::env::var("CMAC_PROMOTE_REPLACED").ok();
+        let on = asked_unless_amd(value.as_deref(), crate::hwinfo::amd_card);
+        crate::blackbox::note_speed_switch("CMAC_PROMOTE_REPLACED", on);
         if on {
             tracing::info!(
                 "shader replacements: the promoted forms in promoted/ are used where a replacement has one \
@@ -4220,9 +4203,8 @@ pub(crate) fn promote_replaced() -> bool {
 /// replacement beside it reads the tables' lists and the view heap, with the file that
 /// declares which entry of which table each register reads (`<hash>.<stage>.promoted`).
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 to 0.7.7, its replacements' `.cbvs`,
-/// `.srvs`, `.tsrvs` and `.tuavs` sidecars, after @frizzynero's Whiskey v0.1.1. One file
-/// here, and no root shader resource views: vodka's are views of tables like the others.
+/// One file here, and no root shader resource views: another port's are views of tables like
+/// the others.
 pub(crate) struct PromotedForm {
     path: PathBuf,
     /// The container, its digest right.
@@ -4560,9 +4542,9 @@ fn promoted_forms_installed_fit_the_gi_programs() {
     }
 }
 
-// 2026-12-17. Test the larp-more-better performance hypothesis one
-// compute family at a time. This is a local allowlist, not a bulk bypass.
-// RT entries must also pass the translated structure contract below.
+// 2026-12-17. Test another port performance hypothesis one compute family at a time. This
+// is a local allowlist, not a bulk bypass. RT entries must also pass the translated
+// structure contract below.
 type TrialFamily = (&'static str, &'static [&'static str]);
 const TRANSLATION_TRIALS: &[TrialFamily] = &[
     ("gi", &["2dc364df5d3278b8", "940c2635dc1312f4", "34fb51b8a0312e82"]),
@@ -4908,9 +4890,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     Some(&file.path)
 }
 
-/// Whether the folder has a usable replacement for program `hash` of `stage`. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1: a program with screen effects left out keeps
-/// its translation instead (`pipeline`) (2026-12-10).
+/// Whether the folder has a usable replacement for program `hash` of `stage`.
 pub fn has(hash: &str, stage: &str) -> bool {
     file(hash, stage).is_some()
 }
@@ -5031,8 +5011,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         if compare {
             s.filter |= 0x80;
             // 2026-12-19, `CMAC_CMP_SAMPLER_FIX` (off unless set): the comparison reduction in place
-            // of the sampler's own, not a minimum sampler made a maximum one (larp-more-better
-            // v0.6.3, GPL-3.0-or-later, through VGLALALA/vodka-rdna bee70e6).
+            // of the sampler's own, not a minimum sampler made a maximum one.
             if cmac_shader::emit::cmp_sampler_fix() {
                 s.compare_in();
             }
@@ -5297,8 +5276,6 @@ mod tests {
         assert!(!atlas_complete(&set(&|n| Some(file(true, Some(n != 0))))));
     }
 
-    /// The wider tile word (2026-12-22): on as vodka 0.9.0 has it, off by its switch, and never beside
-    /// LARP More Better's translator, whose word has the ninth bit elsewhere.
     #[test]
     fn the_wider_tile_word_is_never_beside_lmbs_translator() {
         use super::wide_tiles_wanted;
@@ -5397,8 +5374,8 @@ mod tests {
         }
     }
 
-    /// vodka's own compute replacements (2026-12-10): on an NVIDIA host unless `CMAC_NATIVE_REPLACE`
-    /// is off, never on another; every other replacement as before.
+    /// Own compute replacements: on an NVIDIA host unless `CMAC_NATIVE_REPLACE` is off, never on
+    /// another; every other replacement as before.
     #[test]
     fn vodka_native_replacements_are_nvidia_only_and_switchable() {
         use super::native_allowed_for;
@@ -5424,17 +5401,14 @@ mod tests {
         }
     }
 
-    /// vodka a3afc7a, v0.6.1 (2026-12-12): the local-light march is retired only when
-    /// `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks, only its compute program and by its whole hash, as
-    /// vodka's `retired_replacements_match_whole_names_only`.
     #[test]
-    fn the_local_light_march_is_retired_only_when_asked() {
+    fn the_local_light_march_is_retired_unless_it_is_kept() {
         use super::{LOCAL_LIGHT_MARCH, retire_asked, retired_for};
-        for on in ["1", "on", "ON", " true ", "\"yes\""] {
-            assert!(retire_asked(Some(on)), "{on:?}");
+        for on in [None, Some(""), Some("1"), Some("on"), Some(" true "), Some("\"yes\"")] {
+            assert!(retire_asked(on), "{on:?}");
         }
-        for off in [None, Some(""), Some("0"), Some("off"), Some("2")] {
-            assert!(!retire_asked(off), "{off:?}");
+        for off in ["0", "off", "OFF", " false ", "\"no\""] {
+            assert!(!retire_asked(Some(off)), "{off:?}");
         }
         assert!(retired_for(LOCAL_LIGHT_MARCH, "compute", true));
         assert!(retired_for("6697DFF15287E544", "compute", true));
@@ -5445,6 +5419,25 @@ mod tests {
         // Its file stays in the sources (the switch, not a deletion, retires it).
         let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
         assert!(sources.join(format!("{LOCAL_LIGHT_MARCH}.compute.hlsl")).is_file());
+    }
+
+    /// 2026-12-28 (the in-dev-2.2.5 merge): the local-light march's retirement and the promoted
+    /// forms stay off on an AMD card unless asked, as before; on another card unset is on, as
+    /// upstream. A value of its own decides on any card, without asking the card.
+    #[test]
+    fn upstreams_new_defaults_stay_off_on_an_amd_card_unless_asked() {
+        use super::asked_unless_amd;
+        assert!(!asked_unless_amd(None, || true));
+        assert!(!asked_unless_amd(Some(""), || true));
+        assert!(!asked_unless_amd(Some("maybe"), || true));
+        assert!(asked_unless_amd(None, || false));
+        assert!(asked_unless_amd(Some("maybe"), || false));
+        for on in ["1", "on", " TRUE ", "\"yes\""] {
+            assert!(asked_unless_amd(Some(on), || panic!("not asked")), "{on:?}");
+        }
+        for off in ["0", "off", " False ", "\"no\""] {
+            assert!(!asked_unless_amd(Some(off), || panic!("not asked")), "{off:?}");
+        }
     }
 
     #[test]

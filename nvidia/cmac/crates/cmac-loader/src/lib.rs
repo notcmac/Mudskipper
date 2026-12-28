@@ -21,9 +21,6 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
-// line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
-// (2026-12-12).
 /// `println!`, `eprintln!` and `eprint!` for this crate, over
 /// `cmac_core::out`: the standard ones panic when the write fails (a
 /// closed pipe, a full disk). The crash report and the threads' stacks

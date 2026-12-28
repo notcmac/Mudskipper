@@ -1,10 +1,8 @@
-//! 2026-12-22. A cache pack: the player's own translated shaders and compiled
-//! pipelines in one file, for a reinstall or a second PC. The engine makes
-//! and reads it (`nvidia/cmac/crates/cmac-gpu/src/cachepack.rs`, the file's
-//! layout from LARP More Better v0.8.1, GPL-3.0-or-later) in its preparation
-//! stage `pack`, without the game; this is the launcher's side of it, behind
-//! the two buttons in Settings > Advanced. Nothing is read or written unless
-//! one of them is pressed, and Play is never given either switch.
+//! 2026-12-22. A cache pack: the player's own translated shaders and compiled pipelines
+//! in one file, for a reinstall or a second PC. The engine makes and reads it in its
+//! preparation stage `pack`, without the game; this is the launcher's side of it, behind
+//! the two buttons in Settings > Advanced. Nothing is read or written unless one of them
+//! is pressed, and Play is never given either switch.
 
 use super::{BTreeMap, Choices, Cmac, HWND, Path, PathBuf, Result, preparation};
 use crate::launcher::{self, Progress, window};

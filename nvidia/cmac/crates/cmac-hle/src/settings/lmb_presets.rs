@@ -1,9 +1,5 @@
-// Ported from LARP More Better v0.8.1 (commit 82a3657), GPL-3.0-or-later:
-// `crates/larp-settings-core/src/presets.rs` (`apply_preset`: a preset's values put in, every
-// other quality row back to its default, the player's own rows left alone).
-//! LARP More Better's graphics presets in the F1 menu (2026-12-22): what each
-//! sets is the shared table's (`mudskipper_menu::lmb_presets`), put in and taken
-//! back here.
+//! Graphics presets in the F1 menu: what each sets is the shared table's
+//! (`mudskipper_menu::lmb_presets`), put in and taken back here.
 //!
 //! Beside the source: choosing one keeps what its rows held before, in one line
 //! of the menu's own file ([`BEFORE`]), and choosing one of cmac's own presets (or

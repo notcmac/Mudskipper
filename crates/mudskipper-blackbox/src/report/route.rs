@@ -5,7 +5,7 @@
 //! ms, hitches, card, line and busiest-thread ms, the busiest thread's
 //! split (detector 572's table) and the worst route seconds (573). The
 //! numbers are [`crate::detect::route::analyse`]'s, so the section and the
-//! verdicts never differ. `claude-tools/route-compare.py` reads it.
+//! verdicts never differ. `route-compare.py` reads it.
 
 use super::json::J;
 use crate::detect::route::{Analysis, Split, ZoneStats, analyse};

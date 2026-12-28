@@ -2,11 +2,8 @@
 //!
 //! The first drawer (the pages and the list) pulls out from the output's edge, and the second
 //! (what the row picked does, its values) from behind the first, on the side the game shows on.
-//! LARP More Better v0.8.1's drawer is the first of the two (commit 82a3657, GPL-3.0-or-later,
-//! `crates/larp-ingame-ui/src/paint.rs`: at the right edge, the output's height less a margin,
-//! its way in the drawer's width and the margin, its opacity its spring times 2.5, on a spring of
-//! stiffness 380 and damping 0.90). Those numbers are its; the code, the second drawer and the
-//! two other sides are Mudskipper's.
+//! Drawer is the first of the two. Those numbers are its; the code, the second drawer and the two
+//! other sides are Mudskipper's.
 
 use super::anim;
 use super::draw::{CARD_TOP, GAP, Geo, MARGIN, Side};

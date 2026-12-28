@@ -1,5 +1,3 @@
-//! Ported from Darner (tyr0nsur/Darner, crates/darner-game/src/prompts/font.rs, GPL-3.0-or-later).
-
 //! Glyph outlines from the host's fonts, for the key caps' labels. It reads
 //! outlines through GDI and draws nothing.
 
@@ -275,7 +273,6 @@ mod tests {
 
     use super::{EM_PIXELS, Fonts, contours};
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
     #[test]
     fn the_host_font_has_every_nintendo_button_label() {
         let fonts = Fonts::open();

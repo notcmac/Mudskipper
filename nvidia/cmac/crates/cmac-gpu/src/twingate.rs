@@ -1,10 +1,7 @@
 //! A depth texture's colour twin is copied in and out only once a shader can reach it.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/host.rs` `twin_asked_gate`,
-//! `twin_in_should_copy` and `twin_out_targets` (`LARP_TWIN_ASKED_GATE`, on there), with the
-//! `asked` marks of `resource.rs`. `CMAC_TWIN_ASKED_GATE` here, on unless `0`; off, every
-//! barrier of the title's into and out of unordered access copies, as before.
+//! `CMAC_TWIN_ASKED_GATE` here, on unless `0`; off, every barrier of the title's into and
+//! out of unordered access copies, as before.
 //!
 //! The title makes depth textures that allow unordered access too. Shaders write a colour
 //! texture of ours in their place ([`crate::resource::Twin`]), and each barrier into and out of
@@ -18,14 +15,14 @@
 //!
 //! - a host view of the twin is made (`crate::descriptor::host`, `View::Unordered`),
 //! - a barrier of the older kind names the twin (`crate::list`),
-//! - and, not in More Better, at the barrier itself where the title has registered an unordered
-//!   access view of the plane the twin stands for ([`look`]): the title makes such a view when
-//!   it makes the texture, long before the view's first use, so the copy in before that first
-//!   use is not missed.
+//! - and, not, at the barrier itself where the title has registered an unordered access view of
+//!   the plane the twin stands for ([`look`]): the title makes such a view when it makes the
+//!   texture, long before the view's first use, so the copy in before that first use is not
+//!   missed.
 //!
 //! What is left: a view registered only between the barrier into unordered access and the first
 //! dispatch that uses it. The twin then holds zeros where that dispatch writes nothing, once in
-//! the texture's life. More Better has the same.
+//! the texture's life. Another port has the same.
 //!
 //! The depth plane's own twin (a texture with a stencil plane) is made at its first view, and
 //! its pass runs whenever it is made, gate or not.

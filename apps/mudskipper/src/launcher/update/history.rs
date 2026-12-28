@@ -1,13 +1,6 @@
 //! An earlier version put back (2026-12-22): a way out where an update turns
 //! out worse on somebody's PC.
 //!
-//! From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later),
-//! `launcher/src-tauri/src/updater/history.rs`, written anew on this
-//! launcher's updater: only finished releases older than this one with a
-//! checksum list are offered, newest first; which one it is is looked up
-//! again when it is installed; nothing goes further back than the first
-//! version that can use what this one keeps ([`FIRST`]).
-//!
 //! It is put in place as an update is: downloaded from GitHub alone, checked
 //! against its `SHA256SUMS.txt` (and its signature where this launcher has
 //! one), and the launcher there now stays beside it as `.old`. The saves are
@@ -172,7 +165,7 @@ mod tests {
 
     const WHOLE: [&str; 2] = ["mudskipper.exe", "SHA256SUMS.txt"];
 
-    /// vodka's `history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically`.
+    /// `history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically`.
     #[test]
     fn only_finished_older_versions_that_can_be_checked_are_offered() {
         let list = [

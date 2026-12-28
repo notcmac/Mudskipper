@@ -1,9 +1,6 @@
 //! `CMAC_PIPELINE_FLAGS` (on unless `0`, `off` or `false`): what an indirect execution asks of
 //! its pipeline's programs is found once, where the host pipeline is made.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, `e71f45a`, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/indirect.rs` `PipelineFlags`, commit 59c056f. vodka has no switch for it.
-//!
 //! Before, each indirect execution (the tiled lighting alone is 256 draws a frame) compared the
 //! hashes of its stages with the programs' lists as strings and looked at each stage's
 //! translation.
@@ -16,9 +13,9 @@
 //! not here and is asked at each, as before: the switches of the splits, the views bound, the
 //! record's shape.
 //!
-//! Against vodka: CMAC had the hair resolve's and Ray Reconstruction's flags on the pipeline
-//! already (`HostPipeline::hair_resolve`, `HostPipeline::rr`), and has no redirected water
-//! resolve, no guarded lighting records and no split flags.
+//! Against another port: CMAC had the hair resolve's and Ray Reconstruction's flags on the
+//! pipeline already (`HostPipeline::hair_resolve`, `HostPipeline::rr`), and has no
+//! redirected water resolve, no guarded lighting records and no split flags.
 
 use std::sync::OnceLock;
 

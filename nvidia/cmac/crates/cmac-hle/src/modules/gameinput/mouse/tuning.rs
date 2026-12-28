@@ -1,8 +1,6 @@
-//! Saved mouse preferences (2026-12-18). The optional
-//! sprint timing follow vodka 0.7.7 (commit 6a4f304, GPL-3.0-or-later,
-//! settings/menu.rs and modules/gameinput/mnk.rs). CMAC uses a time-based
-//! stick filter, so expose a multiplier there. Keep all existing defaults and
-//! keep auto-sprint independent of the action already named sprint in files.
+//! Saved mouse preferences (2026-12-18). CMAC uses a time-based stick filter, so expose a
+//! multiplier there. Keep all existing defaults and keep auto-sprint independent of the
+//! action already named sprint in files.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};

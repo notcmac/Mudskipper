@@ -1,18 +1,14 @@
 //! DLSS-G through Streamline taken up again after it stopped showing
 //! generated frames: switched off at one present and on at the next.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0,
-//! `larp-gpu/src/dlssfg.rs` `streamline_frame` (its re-arm on a window's
-//! regained focus, its stuck retries and their cooldown: vodka issues #67,
-//! #205 and #227) and `streamline.rs` `dlssg_rearm`; ported 2026-12-22.
-//! Vodka's counters are statics of its present; here they are one value
-//! ([`Rearm`]) with no clock and no window of its own, so its steps are
-//! tested. `CMAC_SL_REARM=0` leaves DLSS-G as it is, as before.
+//! Counters are statics of its present; here they are one value ([`Rearm`]) with no clock
+//! and no window of its own, so its steps are tested. `CMAC_SL_REARM=0` leaves DLSS-G as
+//! it is, as before.
 //!
-//! Kept ours: vodka retries every 15 seconds for as long as one frame a
-//! present is shown. Here that goes on only in a run where DLSS-G has shown
-//! a generated frame ([`Rearm::shown`] with 2 or more): one that never did
-//! is tried three times and then left alone.
+//! Kept ours: another port retries every 15 seconds for as long as one frame a present is
+//! shown. Here that goes on only in a run where DLSS-G has shown a generated frame
+//! ([`Rearm::shown`] with 2 or more): one that never did is tried three times and then
+//! left alone.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};

@@ -28,9 +28,6 @@ macro_rules! assert_layout {
     }};
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
-// line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
-// (2026-12-12).
 /// `println!` and `eprintln!` for this crate, over `cmac_core::out`: the
 /// standard ones panic when the write fails (a closed pipe, a full disk),
 /// which from a hook the title calls ends the game. Defined before the
@@ -51,14 +48,12 @@ macro_rules! eprintln {
     };
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23, with vanya890): achievement progress the title reports offline, kept on this PC (2026-12-11, round 6 upstream sync; `CMAC_ACHIEVEMENTS`).
 pub mod achievements;
 pub mod firstperson;
 pub mod fov;
 mod host;
 pub mod mousehook;
-// The crowd and traffic density rows (from vodka, skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
-// 2026-12-10).
+// The crowd and traffic density rows.
 pub mod population;
 pub mod screenfx;
 pub mod modules;
@@ -81,22 +76,19 @@ mod vehicle_names;
 pub mod weather;
 // Three guards of the title's ray tracing (`CMAC_RT_GUARDS`) and, only when asked, what
 // tunes it (`CMAC_RT_GI_ULTRA`, `CMAC_RT_EXPERIMENTAL`, `CMAC_RR_DENOISER`,
-// `CMAC_RT_QUALITY`), build 1.0.2.1 only. From LARP More Better v0.8.1 (82a3657,
-// GPL-3.0-or-later), `crates/larp-hle/src/rtultra.rs`; 2026-12-22.
+// `CMAC_RT_QUALITY`), build 1.0.2.1 only.
 pub mod rtguards;
 // The water disturbers' order against their rotation (`CMAC_WATER_DISTURBER_ORDER`) and hair in the
-// sun's tiled shadows at `rt_local_shadows` Low (`CMAC_HAIR_TILE_SHADOWS`), both on unless `0`. From
-// LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), `crates/larp-hle/src/water_order.rs` and
-// `apps/larp/src/hair.rs`; 2026-12-22.
+// sun's tiled shadows at `rt_local_shadows` Low (`CMAC_HAIR_TILE_SHADOWS`), both on unless `0`.
 pub mod hairshadow;
 pub mod water_order;
 // Two guards against crashes of the title's own on build 1.0.2.1, on unless `0`: a child object that
 // is gone (`CMAC_CHILD_GUARD`) and a list whose 16-bit size wraps in a long session
-// (`CMAC_RECSET_GUARD`). From LARP More Better v0.8.1, `crates/larp-hle/src`; 2026-12-22.
+// (`CMAC_RECSET_GUARD`).
 pub mod crashguard;
 pub mod recguard;
 // Job workers woken for queued work when the title's main thread starts to wait
-// (`CMAC_JOIN_WAKE`). From LARP More Better v0.8.1, `crates/larp-hle/src`; 2026-12-22.
+// (`CMAC_JOIN_WAKE`).
 pub mod joinwake;
 // Beer RR's part in the title's code (`CMAC_RR_RAW`, set by its row), from the same source;
 // it calls the guards' module by the source's name for it.
@@ -120,8 +112,6 @@ pub use cmac_gpu::cardzones;
 pub use cmac_gpu::dlss;
 pub use cmac_gpu::dlssfg;
 pub use cmac_gpu::ffx;
-// (For the global table hook under `CMAC_DEFER_LISTS`: larpcity/larp #3863,
-// as in vodka a6ec222; 2026-12-10.)
 pub use cmac_gpu::list::thin_drain;
 pub use cmac_gpu::fsr;
 pub use cmac_gpu::xess;

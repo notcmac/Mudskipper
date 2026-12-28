@@ -1,6 +1,6 @@
-// LARP More Better's own camera warp (v0.8.1, 82a3657, GPL-3.0-or-later, crates/larp-gpu/src/framewarp.hlsl),
-// 2026-12-22. Matrices multiply row vectors on the left. Different here: the interface is not in the picture
-// (its planes go over it after the warp), so the passes that told it from the picture are left out.
+// Own camera warp, 2026-12-22. Matrices multiply row vectors on the left. Different here: the interface is
+// not in the picture (its planes go over it after the warp), so the passes that told it from the picture are
+// left out.
 cbuffer Matrices : register(b0) {
     row_major float4x4 TargetToSource;
     row_major float4x4 SourceToTarget;

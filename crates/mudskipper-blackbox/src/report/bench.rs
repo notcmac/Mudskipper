@@ -1,7 +1,7 @@
 //! The fixed benchmark's numbers (plan step A3, section 10.1; 2026-12-19):
 //! the frames between the marks `bench start <id>` and `bench end <id>`
 //! that a run with `MUD_BENCH_RUN` makes (mudskipper-gpu `bench.rs`), as
-//! `claude-tools/bench.ps1` tabulates them: mean, median, p99, 1% low,
+//! `bench.ps1` tabulates them: mean, median, p99, 1% low,
 //! frames of 50 ms or more (and a minute), the card's and the line's ms
 //! side by side, and the card by pass where `MUD_SHADER_COSTS` measured it.
 //! Also the locked time of day (`MUD_TIME_OF_DAY`) and how often the game's

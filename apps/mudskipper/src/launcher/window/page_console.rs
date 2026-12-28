@@ -1,12 +1,9 @@
-//! The Console (2026-12-10, the launcher rework; a tab of the Settings page
-//! since 2026-12-11, the user: (words left out)
-//!): what the game and the
-//! launcher's jobs print, shown as it happens. Modelled on the Console page
-//! of vodka's launcher (skuza-oss/vodka, GPL-3.0-or-later, f779d93,
-//! `launcher/src/main.ts`: a toolbar over a monospace log that follows its
-//! newest line, with a button back to it), in our own look. Its
-//! All/Game/Shaders filter and its count of lines are left out, at the
-//! user's word. The lines themselves are `launcher\console.rs`'s.
+//! The Console (2026-12-10, the launcher rework; a tab of the Settings page since
+//! 2026-12-11, the user: (words left out)):
+//! what the game and the launcher's jobs print, shown as it happens. Modelled on the
+//! Console page of the launcher, in our own look. Its All/Game/Shaders filter and its
+//! count of lines are left out, at the user's word. The lines themselves are
+//! `launcher\console.rs`'s.
 //!
 //! The page keeps its own state in its own statics. `draw` runs while the
 //! window's state is locked: it must not call the window's own functions
@@ -232,8 +229,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
         log(ui, panel, &lines)
     };
     toolbar(ui, [x, y, w, BUTTON_H], auto, !lines.is_empty());
-    // Away from the newest line: a button back to it, over the log's corner
-    // (vodka's "Jump to latest").
+    // Away from the newest line: a button back to it, over the log's corner.
     if jump {
         let back = Button::primary(t("launcher.console.jump")).icon(Icon::Down);
         let back_w = ui.button_w(&back);
@@ -261,10 +257,9 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     // the logs a bug report needs, on the Desktop (`super::bug_report`). It
     // was a row of the Game & tools tab before.
     let report = Button::primary(t("launcher.bug_report.label")).icon(Icon::Page);
-    // With the two that are for someone who helps (2026-12-22, from vodka
-    // v0.9.0's "Copy diagnostics"): the short text for a chat, where the bug
-    // report is the zip. It has something to say with an empty console too
-    // (the PC, the choices, the last failure kept).
+    // With the two that are for someone who helps: the short text for a chat, where the
+    // bug report is the zip. It has something to say with an empty console too (the PC,
+    // the choices, the last failure kept).
     let short = Button::secondary(t("launcher.console.copy_report")).icon(Icon::Pc);
     let all = [(&follow, AUTO_SCROLL), (&copy, COPY), (&clear, CLEAR), (&short, COPY_REPORT), (&logs, OPEN_LOGS), (&report, BUG_REPORT)];
     let gaps = (all.len() as i32 - 1) * 8;
@@ -276,9 +271,13 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
         for (n, (b, id)) in all.into_iter().enumerate() {
             ui.button([x + n as i32 * (each + 8), y, each, BUTTON_H], b, id);
         }
+        super::lit_after_a_crash(ui, [x + 5 * (each + 8), y, each, BUTTON_H]);
         return;
     }
     ui.button([x, y, ui.button_w(&follow), BUTTON_H], &follow, AUTO_SCROLL);
+    // (Lit after a crash, 2026-12-28.)
+    let report_w = ui.button_w(&report);
+    super::lit_after_a_crash(ui, [x + w - report_w, y, report_w, BUTTON_H]);
     let mut right = x + w;
     for (b, id) in [(&report, BUG_REPORT), (&logs, OPEN_LOGS), (&short, COPY_REPORT), (&clear, CLEAR), (&copy, COPY)] {
         right = ui.button_right(right, y, b, id);

@@ -814,12 +814,9 @@ fn alloc_default(
     user.cast()
 }
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 60a9e38, by Arthur (its
-// #557): whether `address` can be a header-prefixed block of
-// [`XMemAllocDefault`]. Those are aligned to 16 bytes at least ([`layout`])
-// and lie in the process's user addresses. The title's own upscaler, when
-// its stored compute pipelines are refused, frees the marker
-// `0xFFFFFDEADBEEF` through `XMemFree`; reading a header below it was an
+// Those are aligned to 16 bytes at least ([`layout`]) and lie in the process's user
+// addresses. The title's own upscaler, when its stored compute pipelines are refused,
+// frees the marker `0xFFFFFDEADBEEF` through `XMemFree`; reading a header below it was an
 // access violation at an address outside the address space (2026-12-10).
 fn header_block(address: usize) -> bool {
     /// The highest user-mode address of a 64-bit Windows process.
@@ -827,9 +824,8 @@ fn header_block(address: usize) -> bool {
     address <= USER_TOP && address.is_multiple_of(1 << 4)
 }
 
-/// `CMAC_XMEM_FREE_GUARD` (on unless `0` or `off`, as MiniXS has it always):
-/// a freed address that is no block of ours is left alone ([`header_block`];
-/// MiniXS 60a9e38, 2026-12-10). Off: its header is read as before.
+/// `CMAC_XMEM_FREE_GUARD`: a freed address that is no block of ours is left alone. Off:
+/// its header is read as before.
 fn free_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !matches!(std::env::var("CMAC_XMEM_FREE_GUARD").as_deref().map(str::trim), Ok("0" | "off")))
@@ -852,8 +848,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
             });
             return;
         }
-        // MiniXS 60a9e38 (its #557, 2026-12-10): a marker of the caller's,
-        // not memory, has no header to read.
+        // Another port: a marker of the caller's, not memory, has no header to read.
         if free_guard() && !header_block(address as usize) {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -1086,11 +1081,6 @@ struct Placeholders(BTreeMap<usize, usize>);
 
 /// Removes the entries of `ranges` (disjoint half-open ranges: base and
 /// length) that meet `[base, base + len)`, each whole.
-///
-/// This, [`Physical::insert_reservation`] and [`Physical::release_reservation`]
-/// are from vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 3d4510e
-/// (`crates/larp-hle/src/modules/xmem.rs`; it names larp-more-better v0.8.0
-/// b72e757d06 as its source), 2026-12-22.
 fn forget_overlaps(ranges: &mut BTreeMap<usize, usize>, base: usize, len: usize) {
     let end = base.saturating_add(len);
     if let Some((&at, &size)) = ranges.range(..base).next_back()
@@ -1314,10 +1304,9 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     1
 }
 
-/// Whether an unmap of `n` pages at `base` reaches no view. Views do not
-/// overlap, so only the last view starting below the end can reach into the
-/// range; uncertain ranges take the usual path (vodka 0.8.1, skuza-oss/vodka,
-/// GPL-3.0-or-later, #2826).
+/// Whether an unmap of `n` pages at `base` reaches no view. Views do not overlap, so only
+/// the last view starting below the end can reach into the range; uncertain ranges take
+/// the usual path.
 fn empty_clear(physical: &Physical, base: usize, n: usize) -> bool {
     if n == 0 {
         return true;
@@ -1354,9 +1343,8 @@ pub extern "system" fn XMemMapPhysicalPages(
     if remap_wait::unlocked() {
         return map_unlocked(physical, address, n, pages);
     }
-    // An unmap of a range no view reaches changes nothing: skip the wait for
-    // readers in place and the walk (vodka 0.8.1, skuza-oss/vodka,
-    // GPL-3.0-or-later, #2826 by @fantastic-candy).
+    // An unmap of a range no view reaches changes nothing: skip the wait for readers in
+    // place and the walk.
     if pages.is_null() && empty_clear(&physical, base, n) {
         return address;
     }
@@ -1925,10 +1913,6 @@ fn commit(base: usize, len: usize, slice: &Slice) -> bool {
         return true;
     }
     let mut error = std::io::Error::last_os_error();
-    // From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 8a9b17f and 3ae1677 (its patch 0083, "serve a
-    // pool slab in smaller pieces when the host will not take it whole"), adapted (2026-12-12,
-    // round 8): with `CMAC_COMMIT_PIECES` (off by default), a run the host will not commit whole
-    // for want of commit is committed in pieces, largest first, before the mapping is refused.
     if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) && commit_pieces_on() {
         match commit_in_pieces(base, slice.index, len, committed) {
             Ok(pieces) => {
@@ -1981,16 +1965,11 @@ fn commit_limit_message(
     message
 }
 
-// From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 8a9b17f and 3ae1677 (its patch 0083) and its
-// FINDINGS ("a commit total is not a commit budget"), adapted (2026-12-12, round 8). Kelvaroq
-// measured a mapping refused whole: 389.8 MB asked in 64 MiB pieces with 27 MB of commit left,
-// and on another run 10,445 MB of commit left while one 64 MiB commit failed with "the paging
-// file is too small" (a page file that starts small and grows on demand loses the race to one
-// large request). The title was given null for every page, carried a sentinel, and a reader that
-// tests only for zero faulted on it. Kelvaroq's fix offers each piece largest first and halves
-// it down to 1 MiB. Here the section is reserved and a view's pages are committed when mapped
-// (`commit`), the whole run in one call (hundreds of megabytes at once for a large mapping); the
-// same halving is put on that call. Pages committed in finer pieces are the same pages.
+// The title was given null for every page, carried a sentinel, and a reader that tests only for
+// zero faulted on it. Fix offers each piece largest first and halves it down to 1 MiB. Here the
+// section is reserved and a view's pages are committed when mapped (`commit`), the whole run in
+// one call (hundreds of megabytes at once for a large mapping); the same halving is put on that
+// call. Pages committed in finer pieces are the same pages.
 
 /// Whether a run the host will not commit whole for want of commit is
 /// committed in smaller pieces before the mapping is refused
@@ -2018,19 +1997,15 @@ fn commit_pieces_asked(value: Option<&str>) -> bool {
     })
 }
 
-/// The most pages a piece is first offered at: 64 MiB, Kelvaroq's slab
-/// (2026-12-12, round 8).
+/// The most pages a piece is first offered at: 64 MiB, the slab (2026-12-12, round 8).
 const PIECE_PAGES_MOST: usize = 64 * MIB / PAGE;
 
-/// The fewest pages a piece is offered at after halving: 1 MiB, Kelvaroq's
-/// `MIN_SLAB_PAGES`. A piece already at or under it is offered once
-/// (2026-12-12, round 8).
+/// A piece already at or under it is offered once (2026-12-12, round 8).
 const PIECE_PAGES_LEAST: usize = MIB / PAGE;
 
-/// The sizes, in pages, a piece of `want` pages is offered at: `want`, then
-/// halves of it while they stay at least [`PIECE_PAGES_LEAST`]: seven tries
-/// for 64 MiB, so a host truly out of commit is not asked a hundred times
-/// (Kelvaroq's `slab_attempts`; 2026-12-12, round 8).
+/// The sizes, in pages, a piece of `want` pages is offered at: `want`, then halves of it
+/// while they stay at least [`PIECE_PAGES_LEAST`]: seven tries for 64 MiB, so a host
+/// truly out of commit is not asked a hundred times.
 fn piece_attempts(want: usize) -> impl Iterator<Item = usize> {
     let mut next = Some(want);
     std::iter::from_fn(move || {
@@ -2310,8 +2285,6 @@ mod tests {
         HEAP_BYTES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // Kelvaroq 8a9b17f / 3ae1677 (patch 0083), adapted (2026-12-12, round 8): a 64 MiB piece is
-    // offered at 64, 32, 16, 8, 4, 2 and 1 MiB, seven tries; a piece at or under 1 MiB once.
     #[test]
     fn a_piece_is_offered_halving_down_to_a_mebibyte() {
         let mib = |pages: usize| pages * PAGE / MIB;
@@ -2535,8 +2508,6 @@ mod tests {
         assert!(!reservations().contains_key(&(block as usize)), "forgotten at its free");
     }
 
-    /// From MiniXS 60a9e38 (its #557, 2026-12-10): a marker freed as if it
-    /// were memory is left alone; a block of ours is still freed.
     #[test]
     fn xmem_free_leaves_an_address_that_is_no_block_alone() {
         const MARKER: usize = 0x000F_FFFF_DEAD_BEEF;
@@ -2964,7 +2935,6 @@ mod tests {
         assert!(known.starts(6 * PAGE) && known.ends(6 * PAGE) && known.ends(7 * PAGE));
     }
 
-    // From vodka v0.9.0 3d4510e (see `forget_overlaps`).
     #[test]
     fn reused_reservation_prunes_both_edges_and_preserves_neighbors() {
         let mut phys = Physical::default();

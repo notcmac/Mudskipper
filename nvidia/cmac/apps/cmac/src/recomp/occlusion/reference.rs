@@ -1,11 +1,7 @@
 //! A plain reference of the four occlusion routines, one lane and one sample at a time, and the randomised
 //! tests of both forms against it (ours, 2026-12-22; the source has no such reference).
 //!
-//! Written from the title's routines as LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later) documents
-//! them in `crates/larp-recomp/src/occlusion.rs`: its comments on the title's code (the order of the fused
-//! multiply-adds, which comparisons take "not a number" as true, `vrcpps` with two Newton-Raphson steps, the
-//! layout of the graph, the lists and the picture of depth) and its AVX2 form, which it says follows the
-//! title's instructions one for one. GPL-3.0-or-later like the file it describes.
+//! GPL-3.0-or-later like the file it describes.
 //!
 //! No vector code here but one instruction: the processor's approximate reciprocal (`rcpps`), whose bits are
 //! the processor's own and which no arithmetic gives. A fused multiply-add is `f32::mul_add`, x86's minimum

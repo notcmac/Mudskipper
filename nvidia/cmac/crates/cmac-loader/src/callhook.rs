@@ -1,6 +1,4 @@
-//! Ported from Darner (crates/darner-loader/src/callhook.rs, GPL-3.0, TrustNo1,
-//! the Darner repository, release v2026.12.04.01) for the native mouse camera
-//! (`cmac_hle::mousehook`). Unchanged but for this note.
+//! Unchanged but for this note.
 //!
 //! Small hooks in the title's code: a `call rel32` redirected to a thunk
 //! (call-site redirect), or a function entry turned into a jump to one

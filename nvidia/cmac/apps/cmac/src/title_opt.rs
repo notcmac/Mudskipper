@@ -14,11 +14,9 @@
 //! - `CMAC_FAST_SCAN_4DA9EC0`: the scan of a mostly empty table (+0x4da9ec0), 128 bytes at a time
 //!   (AVX2; left out on a processor without it).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `apps/larp/src/title_opt.rs`, with its tests; its defaults are kept. Not taken: the two parts it
-//! leaves off itself (`LARP_RT_COLLECTOR_PREFETCH`, `LARP_FAST_SCAN_4D9D9F0`) and the hand-over to
-//! its recompiled title functions, which CMAC does not have. What each is worth in frame time was
-//! not measured here. Ported 2026-12-22.
+//! Credits. Not taken: the two parts it leaves off itself (`LARP_RT_COLLECTOR_PREFETCH`,
+//! `LARP_FAST_SCAN_4D9D9F0`) and the hand-over to its recompiled title functions, which CMAC does
+//! not have. What each is worth in frame time was not measured here. Ported 2026-12-22.
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 

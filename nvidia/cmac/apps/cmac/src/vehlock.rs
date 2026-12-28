@@ -10,9 +10,7 @@
 //! again inside itself (the alloc's free-first calls the guarded free). It touches no byte of the
 //! title: with `CMAC_VEH_LOCK=0` the detours run as they are, one inside another thread's or not.
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `apps/larp/src/vehlock.rs` (`LARP_VEH_LOCK`) with its three tests; its default
-//! (on) is kept. Ported 2026-12-22.
+//! Credits. Ported 2026-12-22.
 
 use std::cell::{Cell, UnsafeCell};
 use std::sync::OnceLock;

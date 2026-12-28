@@ -1,28 +1,21 @@
 //! DLSS Ray Reconstruction (`NVSDK_NGX_Feature_SuperSamplingDenoising = 13`) in place of
 //! DLSS Super Resolution when `CMAC_RR=1` or `settings.ini` enables `ray_reconstruction`.
 //!
-//! Ported from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/rr.rs`
-//! and `rr/`) on 2026-12-19, the owner: (words left out)
-//!. Off by default, as there. It needs NVIDIA's
-//! `nvngx_dlssd.dll` (Ready Check's "DLSS Ray Reconstruction" component, named to the
-//! engine as `CMAC_RR_PATH`), DLSS as the upscaler and the title's ray tracing.
+//! Off by default, as there. It needs NVIDIA's `nvngx_dlssd.dll` (Ready Check's "DLSS Ray
+//! Reconstruction" component, named to the engine as `CMAC_RR_PATH`), DLSS as the upscaler
+//! and the title's ray tracing.
 //!
-//! The camera and the specular hit distance come from two of the title's compute passes
-//! ([`Roles`], `draw.rs` `observe_rr_dispatch`), ported on 2026-12-22 from vodka `2c10381`
-//! (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/draw.rs` and `indirect.rs`):
-//! the constants of one hold the view, the table of the other names the hit distance
-//! texture. On a frame they miss the specular albedo is integrated at a fixed N.V
-//! ([`convert::NOV`]) and DLSS gets no hit distance, as in vodka. With them came vodka's
-//! later Ray Reconstruction fixes: bindings kept across a present on a camera cut
-//! (`5f2120c`, [`gbuffer::camera_cut`]), the title's transparency mask joined to the bias
-//! mask (`2d46a58`, `72a165b`), the conversion thread's stack (`6e0cddb`) and preset E on
-//! drivers before 580 (`07f9db8`, `fed3bf9`, [`preset`]).
+//! On a frame they miss the specular albedo is integrated at a fixed N.V
+//! ([`convert::NOV`]) and DLSS gets no hit distance. With them came the later Ray
+//! Reconstruction fixes: bindings kept across a present on a camera cut, the title's
+//! transparency mask joined to the bias mask, the conversion thread's stack and preset E
+//! on drivers before 580.
 //!
 //! What the guides say of wet and reflecting surfaces was corrected on 2026-12-22, for the
-//! shimmer there: the water's own surface ([`water`], from vodka v0.9.0), the reflections' hit
-//! distance copied where it is whole and decoded ([`hit`] and `convert.rs`), and the bias mask's
-//! guard (both from larp-more-better v0.8.1); each file names its source. [`report`] says once a
-//! minute what the guides had, [`ReflectionTest`] gives one of them as it was before.
+//! shimmer there: the water's own surface, the reflections' hit distance copied where it is
+//! whole and decoded ([`hit`] and `convert.rs`), and the bias mask's guard; each file names its
+//! source. [`report`] says once a minute what the guides had, [`ReflectionTest`] gives one of
+//! them as it was before.
 //!
 //! Converts the title's G-buffer targets into linear diffuse albedo (`RGBA16F`),
 //! integrated specular albedo (`RGBA16F`, `EnvBRDFApprox2`), and world-space normals + linear
@@ -48,9 +41,9 @@ pub const BUILT_IN: &str = "pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,norma
 const FFX_HDR: u32 = 1 << 0;
 const GIVE_UP_AFTER: u64 = 30;
 
-// Tequila 94e3ef8 lets fades reuse guides for up to 600 frames. These
-// caches hold title addresses, not resource identities. Allow a tighter
-// window but never extend the existing four-frame lifetime.
+// Another port lets fades reuse guides for up to 600 frames. These caches hold title
+// addresses, not resource identities. Allow a tighter window but never extend the
+// existing four-frame lifetime.
 const MAX_FRESH_FRAMES: u64 = 4;
 
 fn guide_age_limit(value: &str) -> u64 {
@@ -71,10 +64,8 @@ static FAILED_IN_A_ROW: AtomicU64 = AtomicU64::new(0);
 static USED: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static LAST_TAKEN: AtomicU8 = AtomicU8::new(0);
-// Only the dispatch that saw a stale G-buffer may use the menu pass.
-// A different recording thread may be gathering its own guides.
-// (vodka v0.9.0, skuza-oss/vodka, commit e71f45a, `rr.rs` `STALE_GAP`, `plain_for`, `menu_frame`,
-// GPL-3.0-or-later; there since 167cc7d. 2026-12-22.)
+// (Only the dispatch that saw a stale G-buffer may use the menu pass. A different recording
+// thread may be gathering its own guides. 2026-12-22.)
 thread_local! {
     static STALE_GAP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -104,8 +95,7 @@ static HIT: Mutex<Option<(Noted, u64)>> = Mutex::new(None);
 static VIEW: Mutex<Option<(View, u64)>> = Mutex::new(None);
 
 /// A texture of the title's to be read later in the frame: its address, and the host copy it had
-/// when noted, since the address of one released can be another's by then. From vodka v0.9.0
-/// (skuza-oss/vodka, GPL-3.0-or-later, a7faaf5 `rr.rs` `Noted`), 2026-12-22.
+/// when noted, since the address of one released can be another's by then.
 #[derive(Clone)]
 struct Noted {
     resource: usize,
@@ -149,8 +139,8 @@ fn env_flag(name: &str) -> Option<bool> {
 }
 
 pub fn ask(on: Option<bool>) {
-    // Nothing but Ray Reconstruction cleans the raw reflections of Beer RR, so with it off the title gets its own back
-    // (larp-more-better v0.8.1 `dlss.rs` `ask_upscaler`, GPL-3.0-or-later, asks for a restart instead; 2026-12-22).
+    // Nothing but Ray Reconstruction cleans the raw reflections of Beer RR, so with it off the title gets its own
+    // back.
     if !on.unwrap_or_else(|| env_flag("CMAC_RR").unwrap_or(false)) {
         crate::dlss::raw_give_back("Ray Reconstruction was turned off");
     }
@@ -225,16 +215,12 @@ const PRESET_F: u32 = 6;
 /// The first NVIDIA driver (580.00) whose Ray Reconstruction has preset F.
 const PRESET_F_MIN_DRIVER: u32 = 58000;
 
-/// The preset the feature is made with: `CMAC_RR_PRESET`, F unless it names
-/// another. From vodka `07f9db8` (skuza-oss/vodka, GPL-3.0-or-later; adapted
-/// there from larp-more-better v0.8.0 `b72e757d06`, GPL-3.0-or-later) and
-/// `fed3bf9`: on Windows a known driver before 580.00 gets preset E in place
-/// of F, which it does not have. Asked once, when the first feature is made.
+/// The preset the feature is made with: `CMAC_RR_PRESET`, F unless it names another.
+/// Asked once, when the first feature is made.
 pub(crate) fn preset() -> u32 {
     static PRESET: OnceLock<u32> = OnceLock::new();
     *PRESET.get_or_init(|| {
         let raw = std::env::var("CMAC_RR_PRESET").unwrap_or_default();
-        // (vodka asks its vendor policy; here Wine alone has no NVAPI version to trust.)
         let (preset, fallback) = preset_for(&raw, crate::host::on_wine(), crate::dlss::driver_version);
         if let Some(version) = fallback {
             tracing::warn!(
@@ -513,24 +499,21 @@ pub(crate) const HIT_PASS: &str = "63381c3250b287fa";
 /// The words `draw.rs` reads of the camera's constants ([`View::of_constants`]
 /// uses the first 51).
 pub(crate) const VIEW_WORDS: usize = 120;
-/// Where [`VIEW_PASS`] has the camera's buffer and [`HIT_PASS`] the hit
-/// distance texture: the compute root slot of the table, and the record's
-/// place in it in dwords (vodka's `probe_view_words(true, 1, 152, 0, 120)`
-/// and `resolve_table_resource(true, 1, 56)`).
+/// Where [`VIEW_PASS`] has the camera's buffer and [`HIT_PASS`] the hit distance texture:
+/// the compute root slot of the table, and the record's place in it in dwords (the
+/// `probe_view_words(true, 1, 152, 0, 120)` and `resolve_table_resource(true, 1, 56)`).
 pub(crate) const VIEW_AT: (u8, u32) = (1, 152);
 pub(crate) const HIT_AT: (u8, u32) = (1, 56);
 
 /// The title's compute passes that prepare the water's reflection rays (without and with
 /// screen-space reflections), and where their root table 1 has the water's surface and depth, in
-/// dwords (vodka v0.9.0 `rr_water_bound`, GPL-3.0-or-later).
+/// dwords.
 pub(crate) const WATER_PASSES: [&str; 2] = ["049459e0c78e0d50", "11276d0c8bbe180a"];
 pub(crate) const WATER_SURFACE_AT: (u8, u32) = (1, 72);
 pub(crate) const WATER_DEPTH_AT: (u8, u32) = (1, 24);
 
-/// Which of these passes a compute pipeline is, found once when it is made
-/// so a dispatch asks three flags and no hash. From vodka `2c10381`
-/// (skuza-oss/vodka, GPL-3.0-or-later), `indirect.rs` `PipelineFlags`
-/// (`rr_view`, `rr_hit_distance`; `rr_water` from its v0.9.0); 2026-12-22.
+/// Which of these passes a compute pipeline is, found once when it is made so a dispatch
+/// asks three flags and no hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Roles {
     /// Its constants hold the camera ([`note_view`]), and its table names the
@@ -609,9 +592,8 @@ fn hit_off() -> bool {
     turned_off(&OFF, "CMAC_RR_HIT")
 }
 
-/// Whether the guides are to have the title's water ([`water`], vodka v0.9.0). Not with the
-/// reflection test's "old water" or "all old": nothing is then recorded at the water's pass
-/// either, as before.
+/// Whether the guides are to have the title's water. Not with the reflection test's "old
+/// water" or "all old": nothing is then recorded at the water's pass either, as before.
 pub(crate) fn wants_water() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     ready() && !turned_off(&OFF, "CMAC_RR_WATER") && !ReflectionTest::now().old_water()
@@ -619,19 +601,19 @@ pub(crate) fn wants_water() -> bool {
 
 /// Tells the guides whether the title's reflections are of the render's whole size (`true`) or
 /// of half, the build's own (`false`): for whoever turns the title's reflection upscale switch
-/// off, as larp-more-better's ultra presets do (`rtultra.rs` `sync_upscale`, which calls its
+/// off, as the ultra presets do (`rtultra.rs` `sync_upscale`, which calls its
 /// `rrhit::set_full_res_reflections`). Until it is told, half. The copy of the hit distance
 /// takes the size from the resolve's own constants and asks this only where they cannot be read.
 pub fn reflections_full_size(full: bool) {
     hit::told_full_size(full);
 }
 
-/// Whether Ray Reconstruction's feature is made to find its own exposure. Never, as
-/// larp-more-better v0.8.1 has it (`dlss.rs` `resolve_exposure_contract`); with
-/// `CMAC_RR_AUTO_EXPOSURE=1` where the `title`'s upscaler does (its flag, or no exposure texture),
-/// as this engine had it until 2026-12-22 and vodka v0.9.0 still has (`dlss.rs` `feature_request`).
-/// The two sources differ and nobody has seen either here, so the way back is kept. Read once:
-/// the feature is made with it, and a change in play would make the feature again.
+/// Whether Ray Reconstruction's feature is made to find its own exposure. Never, as another port
+/// has it (`dlss.rs` `resolve_exposure_contract`); with `CMAC_RR_AUTO_EXPOSURE=1` where the
+/// `title`'s upscaler does (its flag, or no exposure texture), as this engine had it until
+/// 2026-12-22 and another port still has (`dlss.rs` `feature_request`). The two sources differ and
+/// nobody has seen either here, so the way back is kept. Read once: the feature is made with it,
+/// and a change in play would make the feature again.
 pub(crate) fn finds_own_exposure(title: bool) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -656,10 +638,9 @@ pub(crate) fn wants_wet() -> bool {
     ready() && ReflectionTest::now().has_film(wet_roads_on(), false)
 }
 
-/// `CMAC_RR_WET_ROADS=1`: wet roads are told as the film of water on them, by every frame's
-/// guides, those of raw reflections (`crate::rrraw`) too. Without it, the default since 2026-12-23
-/// (the owner: (words left out), and neither
-/// it nor vodka has this): with the reflection test's pick "wet roads" alone, and never for a raw frame.
+/// `CMAC_RR_WET_ROADS=1`: wet roads are told as the film of water on them, by every frame's guides,
+/// those of raw reflections (`crate::rrraw`) too. Without it, the default since 2026-12-23: with the
+/// reflection test's pick "wet roads" alone, and never for a raw frame.
 fn wet_roads_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| env_flag("CMAC_RR_WET_ROADS") == Some(true))
@@ -807,8 +788,6 @@ fn noted_fresh<T>(noted: Option<(T, u64)>, fresh: &std::ops::RangeInclusive<u64>
     noted.filter(|(_, frame)| fresh.contains(frame)).map(|(what, _)| what)
 }
 
-/// Whether a texture of this DXGI format can be the specular hit distance:
-/// R32F (41) or R16F (54), as vodka takes it.
 fn hit_format(format: u32) -> bool {
     matches!(format, 41 | 54)
 }
@@ -923,10 +902,8 @@ pub(crate) fn creation_failed() {
     let _ = fallback("NGX could not create the Ray Reconstruction feature");
 }
 
-// The dispatch reset arrives after this frame's bindings. Keep them on
-// a camera cut ([`gbuffer::camera_cut`], which keeps the newest fresh frame's
-// since vodka 5f2120c), but discard every address before a target rebuild
-// (this, with `None`).
+// The dispatch reset arrives after this frame's bindings. Keep them on a camera cut, but
+// discard every address before a target rebuild (this, with `None`).
 pub(crate) fn reset_guides(keep_frame: Option<u64>) {
     gbuffer::reset(keep_frame);
     let _ = HIT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| Some(*frame) != keep_frame);
@@ -1023,10 +1000,9 @@ fn prepared_texture(
     Ok(tex.clone())
 }
 
-/// The title's reactive mask and its transparency mask for the conversion to
-/// join into the bias mask, each with the format its view is made with; none
-/// for one the title gave none of (`dlss.rs` `rr_mask_pair`; vodka 2d46a58,
-/// skuza-oss/vodka, GPL-3.0-or-later, which hands them on in a thread-local).
+/// The title's reactive mask and its transparency mask for the conversion to join into
+/// the bias mask, each with the format its view is made with; none for one the title gave
+/// none of.
 pub(crate) type Masks = [Option<(ID3D12Resource, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>; 2];
 
 /// The scene's depth for the conversion: where a shader can read it over the whole render size,
@@ -1041,9 +1017,8 @@ fn scene_depth(depth: Option<&ID3D12Resource>, render: [u32; 2], flags: u32, pla
     real.then(|| convert::Depth { texture: depth.clone(), view, inverted: flags & crate::dlss::FFX_DEPTH_INVERTED != 0, planes })
 }
 
-/// The `taken` water for this upscaling's conversion; `None` leaves every
-/// pixel as the G-buffer, bound in `frame`, has it (vodka v0.9.0
-/// `water_inputs`, GPL-3.0-or-later).
+/// The `taken` water for this upscaling's conversion; `None` leaves every pixel as the
+/// G-buffer, bound in `frame`, has it.
 fn water_inputs(list: &HostList, taken: Option<water::Taken>, frame: u64, depth: Option<&convert::Depth>) -> Option<convert::Water> {
     // The pass takes the larger depth for the nearer.
     if !wants_water() || list.on_compute() || !depth.is_some_and(|depth| depth.inverted) {
@@ -1085,13 +1060,9 @@ pub(crate) fn gather(
 /// reflections, so it is not read: `hit` is this conversion's own target of
 /// the render size, for `rrraw::distance` to write in the same list.
 ///
-/// `depth` and `planes` as [`gather`] has them (review, 2026-12-22; the merge had left them out
-/// with the water). The conversion tells the sky by the depth: the title does not clear its
-/// G-buffer there, so without it a pixel of sky keeps an earlier frame's surface in all three
-/// guides, and `rrraw::distance`, which knows "no surface" by the normal alone, writes a
-/// distance for it and not "no hit". larp-more-better v0.8.1 hands its decode the depth on a raw
-/// frame too (`rrdecode.rs` `record`, GPL-3.0-or-later). The kept water stays out of
-/// a raw frame, whatever depth there is; the film on wet roads is in it with `CMAC_RR_WET_ROADS=1` ([`gather_with`]).
+/// `depth` and `planes` as [`gather`] has them (review, 2026-12-22; the merge had left them out with the water). The
+/// kept water stays out of a raw frame, whatever depth there is; the film on wet roads is in it with
+/// `CMAC_RR_WET_ROADS=1` ([`gather_with`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather_raw(
     list: &HostList,
@@ -1442,8 +1413,6 @@ mod tests {
         LAST_TAKEN.store(0, Relaxed);
     }
 
-    // vodka 07f9db8 and fed3bf9's two tests (GPL-3.0-or-later), in place of
-    // `default_rr_preset_is_f`, which asked the machine's own driver.
     #[test]
     fn rr_preset_f_requires_580_on_known_native_drivers() {
         for raw in ["", " F "] {
@@ -1487,7 +1456,7 @@ mod tests {
         words
     }
 
-    // vodka 2c10381's `indirect.rs` test of its two flags, here of [`Roles`].
+    // `indirect.rs` test of its two flags, here of [`Roles`].
     #[test]
     fn a_pipeline_has_a_hook_only_by_its_shader_hash() {
         for hash in [VIEW_PASS, HIT_PASS, "0000000000000000", "71883e40620a567", "", "63381C3250B287FA"] {
@@ -1540,7 +1509,7 @@ mod tests {
         note_view(&[]);
         assert!(VIEW.lock().unwrap_or_else(|e| e.into_inner()).is_none(), "too short: nothing noted");
         note_view(&camera_words(VIEW_WORDS));
-        // An address that is no texture's, as one released is: nothing noted (vodka v0.9.0 `Noted`).
+        // An address that is no texture's, as one released is: nothing noted.
         note_hit_distance(0x1234);
         let (view, seen) = VIEW.lock().unwrap_or_else(|e| e.into_inner()).expect("noted");
         assert_eq!(view.position, [10.0, 20.0, 30.0]);

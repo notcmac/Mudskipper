@@ -26,9 +26,8 @@ fn settings_fields_fit_in_the_title_block() {
                 check_field(width_at, 4);
                 check_field(height_at, 4);
             }
-            // This tree's draw distance scale (from vodka 225e47f) is in the block without a
-            // field of its own: it scales fields other settings name, each checked above
-            // (2026-12-10, with upstream LarpCity #5197's test, cf400d3d).
+            // This tree's draw distance scale is in the block without a field of its own: it
+            // scales fields other settings name, each checked above.
             Target::DrawScale => {}
             target => assert!(
                 !target.in_block(),

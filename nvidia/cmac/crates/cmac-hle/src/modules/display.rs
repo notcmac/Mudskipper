@@ -140,12 +140,9 @@ fn last_error() -> HRESULT {
 
 /// XAppCaptureTakeScreenshotResult from XAppCapture.h.
 ///
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c (its #1756), ported
-/// 2026-12-22, down to [`write_new`]: the game's Photo Mode takes its picture
-/// with this call, which answered "not supported" until now, so nothing was
-/// kept. Now the frame is saved as a whole-size PNG in [`PHOTO_FOLDER`] of
-/// the data folder (`%LOCALAPPDATA%\mudskipper\cmac\data\screenshots` from
-/// the launcher, whose Saves page shows the folder and opens it).
+/// Now the frame is saved as a whole-size PNG in [`PHOTO_FOLDER`] of the data folder
+/// (`%LOCALAPPDATA%\mudskipper\cmac\data\screenshots` from the launcher, whose Saves page
+/// shows the folder and opens it).
 #[repr(C)]
 struct XAppCaptureTakeScreenshotResult {
     local_id: [u8; 250],
@@ -173,9 +170,9 @@ impl XAppCaptureTakeScreenshotResult {
     }
 }
 
-/// The folder of the data folder the Photo Mode pictures go to, as vodka
-/// names it. (The launcher's Saves page joins the same name, `PHOTO_FOLDER` in
-/// `apps/mudskipper` `launcher/window/library.rs`: one changes with the other.)
+/// The folder of the data folder the Photo Mode pictures go to, as another port names it.
+/// (The launcher's Saves page joins the same name, `PHOTO_FOLDER` in `apps/mudskipper`
+/// `launcher/window/library.rs`: one changes with the other.)
 const PHOTO_FOLDER: &str = "screenshots";
 
 extern "system" fn take_screenshot(
@@ -219,8 +216,6 @@ fn save_screenshot() -> Screenshot {
     let path = folder.join(format!("{local_id}.png"));
     cmac_core::policy::ensure_outside_repo(&path)?;
     write_new(&path, |file| file.write_all(&png))?;
-    // (The whole path, where vodka names the folder only: a player who reads
-    // the log finds the file.)
     tracing::info!(path = %path.display(), "screenshot: Photo Mode picture saved as a PNG");
     Ok(result)
 }
@@ -264,7 +259,6 @@ static CAPTURE_VTABLE: Methods<6> = Methods([
     take_screenshot as *const (), // 0x28
 ]);
 
-// (vodka 0baee1c's tests, 2026-12-22.)
 #[cfg(test)]
 mod tests {
     use super::*;

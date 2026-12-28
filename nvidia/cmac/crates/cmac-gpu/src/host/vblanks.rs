@@ -1,9 +1,6 @@
-//! Vertical sync at a frame-rate cap: a cap that divides the screen's rate is
-//! held for whole refreshes (30 on a 60 Hz screen: each frame for two).
-//! From vodka v0.9.0 (skuza-oss/vodka, e71f45a, GPL-3.0-or-later, its
-//! `crates/larp-gpu/src/host/vblanks.rs`), which adapted it from
-//! larp-more-better v0.8.0 (b72e757d06, GPL-3.0-or-later); ported 2026-12-22
-//! with its tests. `CMAC_VSYNC_CAPS=0` turns it off (`super::vsync_caps`).
+//! Vertical sync at a frame-rate cap: a cap that divides the screen's rate is held for
+//! whole refreshes (30 on a 60 Hz screen: each frame for two). `CMAC_VSYNC_CAPS=0` turns
+//! it off (`super::vsync_caps`).
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;

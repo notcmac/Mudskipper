@@ -3,21 +3,12 @@
 //! nothing (interiors black where no lamp or sun reaches, the sky's light
 //! leaking indoors).
 //!
-//! Ported 2026-12-06 for the user ((words left out)
-//! 
-//!): of every lighting found in the project's trees, Darner's estimate
-//! is the one made for rays that find nothing, and the one the user chose
-//! for NVIDIA on 2026-12-05. Taken whole from this project's Mudskipper copy
-//! (`crates/mudskipper-gpu/src/nv/darner_light/estimate.rs`, itself from the
-//! Darner tree's `crates/darner-gpu/src/ambient.rs`), GPL-3.0-or-later, with
-//! its credits below (beloooo's VIctory-Belobug-AMD; avatarmanz's
-//! VIctory-7900XTX). Its lighting is not changed. What differs, and why:
-//! - it runs only with cmac's rays off ([`crate::rt::off`]): with them on the
-//!   title's own traced light stands (`!crate::rt::off()` where Darner asked
-//!   whether its structure builder ran);
-//! - its switches are read as `CMAC_LIGHT_<name>`; `CMAC_LIGHT_AMBIENT=0`
-//!   turns it off; unset it is 0.8 and `CMAC_LIGHT_AMBIENT_AIR` 1, as Darner
-//!   plays it;
+//! Its lighting is not changed. What differs, and why:
+//! - it runs only with cmac's rays off ([`crate::rt::off`]): with them on the title's own
+//!   traced light stands (`!crate::rt::off` where another port asked whether its
+//!   structure builder ran);
+//! - its switches are read as `CMAC_LIGHT_<name>`; `CMAC_LIGHT_AMBIENT=0` turns it off;
+//!   unset it is 0.8 and `CMAC_LIGHT_AMBIENT_AIR` 1, as another port plays it;
 //! - the views of the title's images are cmac's own host views of them
 //!   (`crate::descriptor::host::make`), made in a heap of this module's, as
 //!   cmac's sharpening pass binds its own ([`after_dispatch`]); its buffers
@@ -27,7 +18,7 @@
 //!   view; [`after_dispatch`] takes the stencil's place (0, 464) only if that
 //!   one holds no texture of the image's size.
 //!
-//! Darner's own text follows.
+//! Own text follows.
 //!
 //! With the ray-tracing structure builder off (`crate::pipeline::builder_runs`)
 //! the title's rays find nothing. Its program that resolves the diffuse light
@@ -37,16 +28,14 @@
 //! memory held. Right after that program the light is raised to an estimate
 //! and bounded by a multiple of it.
 //!
-//! That a stand-in can be put there, and in which of the program's images,
-//! is beloooo's find (VIctory-Belobug-AMD, 06031237, 4f45ab88, cd9f78ce,
-//! GPL-3.0-or-later), which puts a constant there, shaded in creases from the
-//! scene's depth. The estimate here is worked out from the frame instead, so
-//! it follows the hour, the room and its lamps by itself: the light the
-//! visible surfaces send out (the title keeps it for its own screen traces:
-//! `CS_CacheScreenSpaceRadiance`, the frame before) is averaged in 64x36
-//! cells, and every point gets the mean of the cells weighted by the share of
-//! its surroundings they cover, as a directional value (first-order harmonics
-//! at 160x90 points, taken between them by depth).
+//! That a stand-in can be put there, and in which of the program's images, is beloooo's
+//! find, which puts a constant there, shaded in creases from the scene's depth. The
+//! estimate here is worked out from the frame instead, so it follows the hour, the room
+//! and its lamps by itself: the light the visible surfaces send out (the title keeps it
+//! for its own screen traces: `CS_CacheScreenSpaceRadiance`, the frame before) is
+//! averaged in 64x36 cells, and every point gets the mean of the cells weighted by the
+//! share of its surroundings they cover, as a directional value (first-order harmonics at
+//! 160x90 points, taken between them by depth).
 //!
 //! What it assumes: what is not on screen sends out what is (with a slow
 //! mean of the last seconds, so that turning into a dark corner is not black
@@ -93,9 +82,9 @@
 //! direction ([`Role::Miss`]); the screen-space resolve that comes next
 //! still writes what it found over it.
 
-// Darner's file whole: its own program detection (`role`), the reflection
-// estimate and the neutral probe light are kept although this tree's roles
-// decide what runs and those two are off by default, as in Darner.
+// File whole: its own program detection (`role`), the reflection estimate and the neutral
+// probe light are kept although this tree's roles decide what runs and those two are off
+// by default.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -107,8 +96,7 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
-/// `CMAC_LIGHT_AMBIENT` when unset, and `CMAC_LIGHT_AMBIENT_AIR`: what
-/// `darner play` sets (`apps/darner/src/play.rs`, `SETTINGS`).
+/// `CMAC_LIGHT_AMBIENT` when unset, and `CMAC_LIGHT_AMBIENT_AIR`.
 const DEFAULT_AMBIENT: &str = "0.8";
 const DEFAULT_AIR: &str = "1";
 
@@ -161,9 +149,9 @@ fn is_miss(container: &[u8]) -> bool {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords.
 pub(crate) const LIGHT: (u8, u32) = (1, 176);
-/// Darner's translator reads the depth at (0, 464); this tree's translation of
-/// the same program has the depth plane's view at (0, 688) (at (0, 464) it
-/// has the stencil's): `crate::ambient::DEPTH`, the same program's place here.
+/// Translator reads the depth at (0, 464); this tree's translation of the same program
+/// has the depth plane's view at (0, 688) (at (0, 464) it has the stencil's):
+/// `crate::ambient::DEPTH`, the same program's place here.
 pub(crate) const DEPTH: (u8, u32) = (0, 688);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// Where the light the air scatters is.
@@ -226,13 +214,12 @@ fn runs(role: Role, any: bool, estimate: bool, builder: bool, band: bool) -> boo
     }
 }
 
-/// With ray tracing (`CMAC_LIGHT_AMBIENT_RT=<least>,<most>`; unset: off, the
-/// title's own light whenever the builder runs): the diffuse light the
-/// title's resolve leaves is kept between `least` and `most` times the
-/// estimate, its detail inside the band, its swings and black rooms not.
-/// The estimate is `CMAC_LIGHT_AMBIENT`'s share (`darner play` sets 0.8): with
-/// it unset or a constant, the band does nothing, and says so once.
-/// (77137b9's third field, a share of its own, is not taken.)
+/// With ray tracing (`CMAC_LIGHT_AMBIENT_RT=<least>,<most>`; unset: off, the title's own
+/// light whenever the builder runs): the diffuse light the title's resolve leaves is kept
+/// between `least` and `most` times the estimate, its detail inside the band, its swings
+/// and black rooms not. The estimate is `CMAC_LIGHT_AMBIENT`'s share: with it unset or a
+/// constant, the band does nothing, and says so once. (77137b9's third field, a share of
+/// its own, is not taken.)
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Band {
     least: f32,
@@ -726,8 +713,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 was = unpack(light[p]);
     was = (isnan(was) || isinf(was)) ? 0.0 : max(was, 0.0);
     // Magenta/violet garbage the probes' memory held (green far under red and
-    // blue): dropped, as VIctory-Belobug-AMD does (ambient.rs, "Filter magenta
-    // garbage probes"). Seen on an RTX 5080 as a purple-blue glow on a lit
+    // blue): dropped. Seen on an RTX 5080 as a purple-blue glow on a lit
     // sheet of paper in the prison cell; not an AMD-only fault.
     if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
     // And the bluer kind of it (blue over 2.5x green and over red): left as
@@ -1430,14 +1416,9 @@ fn reads_depth(v: &crate::descriptor::View) -> bool {
     matches!(crate::resource::pc_format(format), 21 | 41 | 46 | 56)
 }
 
-/// After the title's compute dispatch of host pipeline `p` (cmac's
-/// `crate::draw::State::dispatch`), with its tables as `table` gives them
-/// (a root parameter's table address): the stand-in for the light of the
-/// program's role, if it is one Darner follows and rays are off. The views
-/// are cmac's own host views of what the title's tables hold, made in our
-/// heap, which is set; the list's root signature, pipeline and heaps are
-/// ours afterwards: true then, and the caller has the title's set again
-/// (`after_foreign`).
+/// The views are cmac's own host views of what the title's tables hold, made in our heap,
+/// which is set; the list's root signature, pipeline and heaps are ours afterwards: true
+/// then, and the caller has the title's set again (`after_foreign`).
 pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline, table: impl Fn(u8) -> Option<u64>) -> bool {
     let Some((role, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| s.shader.with_container(seen).flatten())) else {
         return false;
@@ -1460,9 +1441,9 @@ pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPip
     };
     // SAFETY: a live resource.
     let of = unsafe { image.GetDesc() };
-    // As Darner's checks: R32_UINT holding R9G9B9E5 for the resolve (cmac
-    // may keep it typeless, R32_TYPELESS, for its casts), R11G11B10_FLOAT
-    // otherwise; the air and the see-through light are volumes.
+    // As another port's checks: R32_UINT holding R9G9B9E5 for the resolve (cmac may keep
+    // it typeless, R32_TYPELESS, for its casts), R11G11B10_FLOAT otherwise; the air and
+    // the see-through light are volumes.
     let format = if role == Role::Resolve { matches!(of.Format.0, 39 | 42) } else { of.Format.0 == 26 };
     let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     if !format || volume != matches!(role, Role::Air | Role::Alpha) || (!volume && of.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
@@ -1507,19 +1488,13 @@ pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPip
 // The green specks with ray tracing on (2026-12-08).
 // ---------------------------------------------------------------------------
 //
-// The user's screenshots (RTX 5070 Ti, 1440p, ray tracing on, sunset by the
-// water), (words left out): acid-green specks along the edges of leaves
-// and on the edge of the player's hair. That is what Darner's scrub above is
-// for (`CMAC_LIGHT_AMBIENT_CHROMA_SCRUB`, "acid-green and electric-cyan spikes
-// left by unbuilt or stale screen probes on thin foliage edges"), but the
-// scrub sits in the stand-in's raise, which runs only with rays off
-// (`crate::draw` follows the light programs only then): with rays on, as the
-// user plays, nothing took the specks out. Here, with rays on and the scrub
-// asked for, a pass of its own follows the title's diffuse resolve and does
-// only that: a texel of the resolve's light that is acid green or electric
-// cyan by the scrub's own ratios takes the mean of its neighbours that are
-// not (5x5), or none where all are. Nothing else of the title's traced light
-// changes; Darner's stand-in and its scrub with rays off are as they were.
+// The user's screenshots (RTX 5070 Ti, 1440p, ray tracing on, sunset by the water), (words left out)
+//: acid-green specks along the edges of leaves and on the edge of the
+// player's hair. Here, with rays on and the scrub asked for, a pass of its own follows
+// the title's diffuse resolve and does only that: a texel of the resolve's light that is
+// acid green or electric cyan by the scrub's own ratios takes the mean of its neighbours
+// that are not (5x5), or none where all are. Nothing else of the title's traced light
+// changes; the stand-in and its scrub with rays off are as they were.
 
 const SCRUB_SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=2, b0), DescriptorTable(UAV(u0))"

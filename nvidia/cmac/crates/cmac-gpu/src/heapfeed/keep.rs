@@ -1,9 +1,7 @@
 //! The fed heap's large upload buffers kept and used again.
 //!
-//! Ported 2026-12-22 from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit
-//! 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/heapfeed/keep.rs`
-//! (`LARP_OPT_FEED_KEEP_UPLOAD`, on there). `CMAC_FEED_KEEP_UPLOAD` here, on unless
-//! `0`; off, every such buffer is made for its one copy and let go behind it, as before.
+//! `CMAC_FEED_KEEP_UPLOAD` here, on unless `0`; off, every such buffer is made for its one
+//! copy and let go behind it, as before.
 //!
 //! A piece of more than 4 MiB (`crate::staging`, `ARENA_PIECE_MOST`; the frame heap's flip is
 //! about 12 MiB) does not come from the 16 MiB arenas: it is an upload buffer of its own, made,
@@ -18,7 +16,8 @@
 //! number of the submission behind it, as it does for the arenas' pieces.
 //!
 //! **Where it is thrown away**: after [`IDLE_SWEEPS`] idle sweeps
-//! (`crate::heapfeed::trim_uploads`), and the smallest idle one where a new one has no room; both
+//! (`crate::heapfeed::trim_uploads`; since 2026-12-28 only while the PC's memory is short,
+//! [`holds_idle`]), and the smallest idle one where a new one has no room; both
 //! through the release path every upload buffer goes. A buffer's old bytes never count: a piece
 //! is written whole before its copy goes (`crate::heapfeed::Pending`), and a copy reads the
 //! piece's length only.
@@ -26,8 +25,7 @@
 //! The heap written in place in the card's memory needs no upload memory, and this then finds
 //! nothing to keep.
 //!
-//! Beside it, [`gap`]: More Better's wider join of small writes (`LARP_OPT_FEED_MERGE`, off
-//! there), which in this feed is a number.
+//! Beside it, [`gap`]: the wider join of small writes, which in this feed is a number.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -51,20 +49,20 @@ fn on() -> bool {
     crate::lmbsmall::on(&ON, "CMAC_FEED_KEEP_UPLOAD", "the fed heap's large upload buffers are kept and used again")
 }
 
-/// More Better's `GAP_MOST`: the bytes between two small writes that are copied with them.
+/// `GAP_MOST`: the bytes between two small writes that are copied with them.
 const WIDER_GAP: u64 = 4096;
 
 /// The gap between two small writes of the fed heap that makes them one copy, where
-/// `CMAC_HEAP_GAP` names none: `usual`, or [`WIDER_GAP`] with `CMAC_FEED_MERGE=1` (More Better's
-/// `LARP_OPT_FEED_MERGE`). Off unless asked for, as there: its author says the wider join can copy
-/// stale memory, which is a wrong picture.
+/// `CMAC_HEAP_GAP` names none: `usual`, or [`WIDER_GAP`] with `CMAC_FEED_MERGE=1`. Off unless
+/// asked for, as there: its author says the wider join can copy stale memory, which is a wrong
+/// picture.
 ///
-/// More Better joins a thread's announcement to its last one over a gap; this feed joins the
+/// Another port joins a thread's announcement to its last one over a gap; this feed joins the
 /// small writes of all threads over a gap when they go up (`super::coalesce_spans_into`), so the
-/// switch is the same join with More Better's width. What could be wrong with a joined gap is
-/// what More Better says of its own: the bytes in it were never announced and may be newer than
-/// the writes beside them. As with the usual gap, none is joined across the card's own memory,
-/// across a larger copy of the same submission, or before the card's own ranges are known.
+/// switch is the same join with the width. What could be wrong with a joined gap is what another
+/// port says of its own: the bytes in it were never announced and may be newer than the writes
+/// beside them. As with the usual gap, none is joined across the card's own memory, across a
+/// larger copy of the same submission, or before the card's own ranges are known.
 pub(super) fn gap(usual: u64) -> u64 {
     static ON: OnceLock<bool> = OnceLock::new();
     if crate::lmbsmall::asked(&ON, "CMAC_FEED_MERGE", "the fed heap's small writes up to 4 KiB apart are one copy") {
@@ -115,12 +113,18 @@ impl<B> Pool<B> {
 
     /// Keeps `e`. What went to make room for it; and `e` itself where there is none (every kept
     /// one is still read) or it is too large.
+    #[cfg(test)]
     fn put(&mut self, e: Entry<B>, finished: u64) -> (Vec<Entry<B>>, Option<Entry<B>>) {
+        self.put_within(e, finished, (MOST_COUNT, MOST_BYTES))
+    }
+
+    /// [`Pool::put`] with the most buffers and bytes kept given ([`limits`]).
+    fn put_within(&mut self, e: Entry<B>, finished: u64, (count, bytes): (usize, u64)) -> (Vec<Entry<B>>, Option<Entry<B>>) {
         if e.len > ONE_MOST {
             return (Vec::new(), Some(e));
         }
         let mut gone = Vec::new();
-        while self.kept.len() >= MOST_COUNT || self.bytes() + e.len > MOST_BYTES {
+        while self.kept.len() >= count || self.bytes() + e.len > bytes {
             let idle = self
                 .kept
                 .iter()
@@ -203,14 +207,30 @@ pub(crate) fn keep(buffer: ID3D12Resource, number: u64) -> Option<ID3D12Resource
     // SAFETY: pairs with the nested Map above.
     unsafe { buffer.Unmap(0, Some(&raw const nothing)) };
     let entry = Entry { buffer, data: data.cast(), len, sent_in: number, idle_sweeps: 0 };
-    let (gone, back) = POOL.lock().unwrap_or_else(|e| e.into_inner()).put(entry, crate::host::finished());
+    let most = limits(holds_idle());
+    let (gone, back) = POOL.lock().unwrap_or_else(|e| e.into_inner()).put_within(entry, crate::host::finished(), most);
     let_go(gone);
     back.map(|e| e.buffer)
 }
 
+/// Whether idle buffers stay until the PC's memory runs short (`CMAC_KEEP_EMPTY_HEAPS`, as the
+/// heaps of placed buffers: `crate::heaps`).
+///
+/// 2026-12-28: in a player's session 64 MiB of them went after three idle seconds, one of them for
+/// 188 ms, and the frame waited as long. The next burst makes them again.
+fn holds_idle() -> bool {
+    crate::heaps::keep_empties_on() && !crate::commit::pressed()
+}
+
+/// The most buffers and bytes kept: the double while idle ones stay, so that a burst's large
+/// ones do not push out those of every frame.
+fn limits(holds: bool) -> (usize, u64) {
+    if holds { (2 * MOST_COUNT, 2 * MOST_BYTES) } else { (MOST_COUNT, MOST_BYTES) }
+}
+
 /// One idle sweep ([`super::trim_uploads`]).
 pub(super) fn sweep() {
-    if !on() {
+    if !on() || holds_idle() {
         return;
     }
     let gone = POOL.lock().unwrap_or_else(|e| e.into_inner()).sweep(crate::host::finished());
@@ -252,6 +272,22 @@ mod tests {
     }
 
     const MB: u64 = 1 << 20;
+
+    /// While idle buffers stay, a burst's two largest leave room for those of every frame.
+    #[test]
+    fn a_bursts_large_buffers_do_not_push_out_the_frames_own() {
+        let kept = |most| {
+            let mut pool = Pool::new();
+            let mut gone = 0;
+            for (id, len) in [(1, 32 * MB), (2, 32 * MB), (3, 13 * MB), (4, 13 * MB), (5, 13 * MB)] {
+                let (went, back) = pool.put_within(e(id, len, 1), 9, most);
+                gone += went.len() + usize::from(back.is_some());
+            }
+            (pool.kept.len(), gone)
+        };
+        assert_eq!(kept(limits(true)), (5, 0));
+        assert!(kept(limits(false)).1 > 0, "with the usual bounds some went");
+    }
 
     #[test]
     fn in_use_buffer_is_never_reused() {

@@ -1,5 +1,4 @@
-//! The choice and the exchange of `compact.rs`, with textures that were never made. From Darner
-//! (GPL-3.0-or-later) bfa34126 and 6eeac56c, `mips/compact_tests.rs`, 2026-12-25.
+//! The choice and the exchange of `compact.rs`, with textures that were never made.
 
 use super::compact::{Packing, PUT_OFF_FRAMES, movables, packing, pass_now, show_moved};
 use super::*;

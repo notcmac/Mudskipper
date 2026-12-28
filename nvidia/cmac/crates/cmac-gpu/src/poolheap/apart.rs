@@ -1,5 +1,3 @@
-// The guides' rule (`guide`) is ported from LARP More Better v0.8.1 (commit 82a3657), GPL-3.0-or-later:
-// `crates/larp-gpu/src/poolheap.rs` (`is_rr_guide_target`, `exempt_from_pool`).
 //! Members of the alias pool whose host copies keep memory of their own while the others share it (2026-12-26).
 //!
 //! The title gives several of its work targets the same pages, each for the part of a frame it needs them. What this

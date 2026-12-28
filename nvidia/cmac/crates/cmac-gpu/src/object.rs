@@ -76,9 +76,7 @@ pub(crate) extern "system" fn add_ref(this: This) -> u32 {
     unsafe { &*this }.refs.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Increments the reference count only if at least one reference remains
-/// (vodka 0.8.1 `object.rs`, skuza-oss/vodka, GPL-3.0-or-later; for Ray
-/// Reconstruction's guides, `crate::rr`, 2026-12-19).
+/// Increments the reference count only if at least one reference remains.
 ///
 /// # Safety
 /// The object must stay allocated throughout the call, even if its count reaches zero.

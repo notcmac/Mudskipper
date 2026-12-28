@@ -1,10 +1,8 @@
 //! Why a graphics profile was not imported: which of its values is wrong and
 //! what it may be (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later): its
-//! import names the setting and the reason. Written anew here for this
-//! launcher's own file (`.mudprofile`: `Mudskipper graphics 2`, the name, a
-//! line of numbers, the frame cap, then `key=value` lines), of which only
+//! Written anew here for this launcher's own file (`.mudprofile`: `Mudskipper graphics
+//! 2`, the name, a line of numbers, the frame cap, then `key=value` lines), of which only
 //! "Invalid graphics profile." was said.
 //!
 //! Asked only once a file was refused (`window::profiles::Picture::decode`

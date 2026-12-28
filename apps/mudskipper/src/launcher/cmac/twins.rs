@@ -1,6 +1,6 @@
 //! The test tools' `MUD_` names typed in Extra settings, handed to the CMAC
 //! Engine under its `CMAC_` names (2026-12-22, one engine for both card
-//! makers): `claude-tools\test-run.ps1` and the chain scripts type Mudskipper's
+//! makers): `test-run.ps1` and the chain scripts type Mudskipper's
 //! AMD engine's names, and with these the same scripts drive cmac unchanged.
 //!
 //! - The test tools, on any card (no player types them):

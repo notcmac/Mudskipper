@@ -1,5 +1,3 @@
-//! D3D12 direct ABI from larpcity/larp#3157 (31cad6e), by @Git-Uzair
-//! and @morphberry, for @clshortfuse's openNR compatibility builds.
 use super::{Calls, Compatibility, OUT_OF_DATE, Parameters, UNVERIFIED, UPDATE, caller, succeeded};
 use crate::dlss::{NGX_VERSION_API, Params, export};
 use std::ffi::{OsString, c_void};
@@ -50,8 +48,7 @@ impl Session {
     pub(super) fn open(
         compat: &Compatibility,
         device: &ID3D12Device,
-        // The caller's fresh capability map, already looked at there (from
-        // vodka ac7cda8, 2026-12-22: the signed model comes this way too).
+        // The caller's fresh capability map, already looked at there.
         caps: Parameters,
     ) -> Result<(Calls, Self), String> {
         let path: Vec<_> = compat

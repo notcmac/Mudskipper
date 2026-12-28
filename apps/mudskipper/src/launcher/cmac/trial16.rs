@@ -18,10 +18,10 @@ const MEMORY: &[Pair] = &[
 const EARLY: &[Pair] = &[("CMAC_REQUIRED_INLINE", "1")];
 const FEED: &[Pair] = &[("CMAC_FEED_SHORT_WAIT", "1")];
 const REFLECTIONS: &[Pair] = &[("CMAC_REV8", "compute,overlap")];
-/// 2026-12-18. Build 13d's candidate on top of the combined trial: the
-/// promoted bindings and the four promoted programs the pack carries in
-/// `shader-replace\promoted` (the launcher's `CMAC_SHADER_REPLACE`), vodka
-/// 0.7.7's translator for the rest. Level with vodka 0.7.7 on the owner's PC.
+/// 2026-12-18. Build 13d's candidate on top of the combined trial: the promoted bindings
+/// and the four promoted programs the pack carries in `shader-replace\promoted` (the
+/// launcher's `CMAC_SHADER_REPLACE`), the translator for the rest. Level with another
+/// port on the owner's PC.
 const PROMOTED: &[Pair] = &[
     ("CMAC_PROMOTE_BINDINGS", "1"),
     ("CMAC_PROMOTE_CBV_ROWS", "1"),
@@ -35,16 +35,10 @@ const PROMOTED: &[Pair] = &[
     ("CMAC_SHADER_TRANSLATOR", "vodka077"),
 ];
 
-/// 2026-12-19. What the ordinary RTX Play ("r16-play") leaves out of
-/// [`PROMOTED`]: the switches that change what the picture's programs read.
-/// The owner saw lit surfaces shimmer inside the first house on 13d's
-/// candidate; its play log had a raw root view's host copy ending before the
-/// code's reads (zeros read) and, from four minutes in, 124,928 refusals of a
-/// run of view slots for vodka 0.7.7's bundles, each a dropped draw. Vodka
-/// 0.8.1 (GPL-3.0-or-later) binds its promoted views in its own translator's
-/// layout, which this tree does not carry; its translations are not 0.7.7's.
-/// The optimiser mask and legacy multiply stay: vodka 0.8.1's NVIDIA default.
-/// A named `r16-promoted` still runs the whole candidate.
+/// 2026-12-19. What the ordinary RTX Play ("r16-play") leaves out of [`PROMOTED`]: the
+/// switches that change what the picture's programs read. The optimiser mask and legacy
+/// multiply stay: the NVIDIA default. A named `r16-promoted` still runs the whole
+/// candidate.
 const PROMOTED_PICTURE: &[&str] = &[
     "CMAC_PROMOTE_BINDINGS",
     "CMAC_PROMOTE_CBV_ROWS",
@@ -184,8 +178,8 @@ fn same_picture_and_clock_for_the_control_and_candidates() {
     assert_eq!(profile("r16-control"), super::rev9_trial("r9-open"));
 }
 
-/// 2026-12-18. Build 13d's candidate: the combined trial the rig measured,
-/// with the promoted bindings, programs and vodka 0.7.7's translator over it.
+/// 2026-12-18. Build 13d's candidate: the combined trial the rig measured, with the
+/// promoted bindings, programs and the translator over it.
 #[test]
 fn the_promoted_candidate_is_the_combined_trial_with_its_switches() {
     let v = profile("r16-promoted").unwrap();

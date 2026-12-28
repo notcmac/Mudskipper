@@ -3,11 +3,7 @@
 //! where the striped write watch is on, `CMAC_WATCH_STRIPED=1`, whose
 //! journals keep the marks; the watch as it was keeps none).
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, by skuza, the same
-//! file as MiniXS's (Androtim/MiniXS e7a8ae4, its #482, by Androtim), which
-//! ported it from CaullenOmdahl/Boxon 19db553; taken whole with its tests
-//! (2026-12-10). Ours in it: [`Written::pages_mut`], for this tree's journal
-//! pruning.
+//! Ours in it: [`Written::pages_mut`], for this tree's journal pruning.
 //!
 //! A refresh walks every 64 KiB page of its range and compares the asking the
 //! copy last took the page at with the asking that last found it written

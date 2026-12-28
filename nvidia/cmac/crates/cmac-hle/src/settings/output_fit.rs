@@ -1,7 +1,5 @@
-//! The output size where nothing asks for one, or where one asked for cannot
-//! be made: what the title's settings block is given then (vodka v0.9.0's
-//! `settle_output` and `ui_layout`, skuza-oss/vodka, GPL-3.0-or-later;
-//! 2026-12-22).
+//! The output size where nothing asks for one, or where one asked for cannot be made:
+//! what the title's settings block is given then.
 //!
 //! - Nothing asked for ([`when_sized`]): the title starts at the size of its
 //!   own save. The console's own size is left alone. Any other has the 4K

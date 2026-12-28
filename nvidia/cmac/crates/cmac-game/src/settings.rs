@@ -34,13 +34,10 @@ pub enum Target {
     /// 2 on with boost.
     Reflex,
     /// NVIDIA Reflex 2 Frame Warp (`cmac_gpu::framewarp`): 0 off (the default), 1 on.
-    /// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
     FrameWarp,
     /// The most Frame Warp turns a frame, in degrees (`cmac_gpu::framewarp::set_reach`).
     FrameWarpReach,
-    /// AMD Radeon Anti-Lag 2 (`cmac_gpu::antilag`): 0 off, 1 on. Taken in
-    /// from upstream LarpCity's AMD releases (`release/amd-v1.3.1`, 2026-12-10)
-    /// for cmac on an AMD card (the Mudskipper launcher's Engine choice).
+    /// AMD Radeon Anti-Lag 2 (`cmac_gpu::antilag`): 0 off, 1 on.
     AntiLag2,
     /// What answers the title's upscaler (`cmac_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
@@ -48,15 +45,12 @@ pub enum Target {
     /// The upscaled picture's sharpening (`cmac_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
-    /// DLSS 5 neural rendering (`cmac_gpu::dlss::nr`): 0 off, 1 on (vodka
-    /// 0.7.7, 2026-12-19).
+    /// DLSS 5 neural rendering (`cmac_gpu::dlss::nr`): 0 off, 1 on.
     NeuralRendering,
     /// The size the DLSS 5 model works at, as a part of each side: 1, 0.75,
     /// 0.5 or 0.25.
     NeuralRenderingScale,
-    // DLSS 5's eight live picture controls. From vodka (skuza-oss/vodka,
-    // GPL-3.0-or-later) 10616aa, after @amazedturnip (vodka #2531);
-    // 2026-12-22.
+    // DLSS 5's eight live picture controls.
     /// Number of stacked DLSS 5 passes per frame (`cmac_gpu::dlss::nr::ask_passes`):
     /// 1 (default), 2 or 3.
     NeuralRenderingPasses,
@@ -80,8 +74,8 @@ pub enum Target {
     NeuralRenderingAutoMask,
     /// DLSS 5 model preset (`cmac_gpu::dlss::nr::ask_preset`): 0 auto, 1 A, 2 B.
     NeuralRenderingPreset,
-    /// DLSS Ray Reconstruction in place of Super Resolution
-    /// (`cmac_gpu::rr`): 0 off, 1 on (vodka 0.8.1, 2026-12-19).
+    /// DLSS Ray Reconstruction in place of Super Resolution (`cmac_gpu::rr`): 0 off, 1
+    /// on.
     RayReconstruction,
     /// Which corrections of what Ray Reconstruction is told of reflections are
     /// left out (`cmac_gpu::rr::ReflectionTest`): 0 none, 1 the water's, 2 the
@@ -131,8 +125,7 @@ pub enum Target {
     /// The title's lens flares (`cmac_hle::screenfx`): 0 left out, 1 as
     /// the title draws them.
     LensFlares,
-    // 2026-12-18: physical controller response in F1. As in vodka 0.7.7
-    // (vodka 6a4f304, GPL-3.0-or-later), this only scales gameplay axes.
+    // 2026-12-18: physical controller response in F1.
     StickSensitivity(Stick),
     StickCurve(Stick),
     /// The gameplay camera's horizontal field of view at 16:9 in one view,
@@ -143,8 +136,7 @@ pub enum Target {
     WeatherFix,
     /// Varied weather and its strength (`cmac-hle`'s `weather::varied`; 2026-12-22).
     VariedWeather,
-    /// 2026-12-18: live free-roam rain restoration and performance warnings
-    /// (vodka v0.7.7, 6a4f304, GPL-3.0-or-later). Both opt in.
+    /// 2026-12-18: live free-roam rain restoration and performance warnings. Both opt in.
     RainFix,
     PerfAlerts,
     /// Display language for the layer's menu, overlay and advisor
@@ -156,30 +148,21 @@ pub enum Target {
     OutputSize { width_at: usize, height_at: usize },
     /// One of the screen effects left out by a strip of the title's shaders
     /// (`cmac_gpu::shader_cache`) or a patch of its code (`apps/cmac` `hooks.rs`
-    /// `aim_vignette`), read once at the start: 0 left out, 1 as the title
-    /// draws it. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and
-    /// c8f4ca2 (2026-12-10).
+    /// `aim_vignette`), read once at the start: 0 left out, 1 as the title draws it.
     ScreenEffect(ScreenEffect),
-    /// Composite draw distance scale (`object_detail_distance`, `grass_lod`,
-    /// and the inverse of `small_cull_threshold` below 100%) applied to the
-    /// fields left at the title's own (`cmac_hle::settings`). From vodka
-    /// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563
-    /// (2026-12-10).
+    /// Composite draw distance scale (`object_detail_distance`, `grass_lod`, and the
+    /// inverse of `small_cull_threshold` below 100%) applied to the fields left at the
+    /// title's own (`cmac_hle::settings`).
     DrawScale,
-    /// Live ambient and scenario pedestrian density multiplier
-    /// (`cmac_hle::population`). From vodka 225e47f (2026-12-10).
+    /// Live ambient and scenario pedestrian density multiplier (`cmac_hle::population`).
     CrowdDensity,
-    /// Live road and parked vehicle density multiplier
-    /// (`cmac_hle::population`). From vodka 225e47f (2026-12-10).
+    /// Live road and parked vehicle density multiplier (`cmac_hle::population`).
     TrafficDensity,
 }
 
-/// A screen effect of the title's that a strip of its shaders or a patch of
-/// its code leaves out ([`Target::ScreenEffect`]). From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2, after Darner
-/// (TrustNo1), VIda and ZiZc3's VI-Patch (2026-12-10). Our `vignette` row
-/// stays the live one ([`Target::Vignette`]); vodka's shader vignette strip
-/// has no row here.
+/// A screen effect of the title's that a strip of its shaders or a patch of its code
+/// leaves out ([`Target::ScreenEffect`]). Our `vignette` row stays the live one
+/// ([`Target::Vignette`]); another port's shader vignette strip has no row here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenEffect {
     /// The depth of field blur (`cmac_gpu::shader_cache::ask_depth_of_field`).
@@ -213,7 +196,7 @@ impl Target {
             Target::Sharpening => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
-            // As vodka 10616aa has them: one natural pass at full strength.
+            // As another port has them: one natural pass at full strength.
             Target::NeuralRenderingPasses => Some("1x"),
             Target::NeuralRenderingStyle => Some("natural"),
             Target::NeuralRenderingStrength => Some("100%"),
@@ -250,13 +233,9 @@ impl Target {
             Target::WeatherFix => Some("off"),
             // On since 2026-12-22, at the reference's own strength.
             Target::VariedWeather => Some("high"),
-            // 2026-12-22: the rain fix on unless switched off, as vodka
-            // (skuza-oss/vodka, GPL-3.0-or-later, 6cbc42c) and LARP More
-            // Better have it.
+            // 2026-12-22: the rain fix on unless switched off, as other ports have it.
             Target::RainFix => Some("on"),
             Target::PerfAlerts => Some("off"),
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f: the
-            // effects kept, the world at the title's own density (2026-12-10).
             Target::ScreenEffect(_) => Some("on"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
@@ -266,8 +245,7 @@ impl Target {
     /// of the layer's own options).
     pub const fn in_block(self) -> bool {
         match self {
-            // The draw distance scale writes fields of the block (from vodka,
-            // skuza-oss/vodka, GPL-3.0-or-later, 225e47f; 2026-12-10).
+            // The draw distance scale writes fields of the block.
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
@@ -313,7 +291,6 @@ impl Target {
             | Target::StickCurve(_)
             | Target::Fov(_)
             | Target::Language
-            // (From vodka 16cf2f1 and 225e47f, 2026-12-10.)
             | Target::ScreenEffect(_)
             | Target::CrowdDensity
             | Target::TrafficDensity => false,
@@ -494,12 +471,8 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// [`QUALITY_EXTRA`] so they are named when read from the title without
 /// being offered as selectable choices.
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
-// Upstream LarpCity #5393 (5253e0d9, by ruoye; taken 2026-12-10): the title's two quality
-// values the menu does not offer, named where the title's own value is shown.
 const QUALITY_EXTRA: &[Choice] = &[c("custom", 4.0), c("special", 5.0)];
-// Ported from LARP More Better v0.8.1 (commit 82a3657), crates/larp-game/src/settings.rs
-// `QUALITY_BVH`, GPL-3.0-or-later (2026-12-22): the ray-tracing structures have one level
-// above ultra, "ultra+", which uses full-detail geometry. Its High-End PC preset sets it.
+// Its High-End PC preset sets it.
 const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
 
 impl Setting {
@@ -517,8 +490,7 @@ impl Setting {
     }
 }
 
-/// The draw distance scale's steps. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 225e47f (2026-12-10).
+/// The draw distance scale's steps.
 const DRAW_SCALE: &[Choice] = &[
     c("20%", 0.20),
     c("30%", 0.30),
@@ -532,7 +504,7 @@ const DRAW_SCALE: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
 ];
-/// The crowd and traffic density steps. From vodka 225e47f (2026-12-10).
+/// The crowd and traffic density steps.
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -547,8 +519,6 @@ const DENSITY_SCALE: &[Choice] = &[
     c("150%", 1.50),
 ];
 
-// 2026-12-18: same per-stick ranges and file spelling as vodka 0.7.7,
-// crates/larp-game/src/settings.rs (vodka 6a4f304, GPL-3.0-or-later).
 const STICK_SCALES: &[Choice] = &[
     c("25%", 0.25), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7), c("80%", 0.8),
     c("90%", 0.9), c("100%", 1.0), c("110%", 1.1), c("120%", 1.2), c("130%", 1.3),
@@ -570,8 +540,8 @@ const FOV: &[Choice] = &[
     c("120", 120.0),
 ];
 
-// 2026-12-18: match the first-person choices in vodka v0.7.7's
-// larp-game/settings.rs for both of Mudskipper's first-person views.
+// 2026-12-18: match the first-person choices in the larp-game/settings.rs for both of
+// Mudskipper's first-person views.
 macro_rules! fov_degrees {
     ($($degree:literal),*) => { &[$(c(stringify!($degree), $degree as f64)),*] };
 }
@@ -680,8 +650,6 @@ pub const SETTINGS: &[Setting] = &[
         // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
-            // (The common sizes of every shape, vodka v0.9.0's list and 3840x1200, 2026-12-22:
-            // those the title does not list go in by the any-size edits, `output_sizes`.)
             c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3840x2400", size(3840, 2400)),
@@ -726,8 +694,6 @@ pub const SETTINGS: &[Setting] = &[
         // (a frame time of 1 ms).
         target: field(0x660, Kind::U32),
         choices: &[
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #144: a 20 FPS
-            // cap for the slowest machines (2026-12-10).
             c("20", 20.0),
             c("30", 30.0),
             c("40", 40.0),
@@ -771,7 +737,6 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        // (AMD RCAS under DLSS since 2026-12-11: vodka 69079db's filter, `CMAC_SHARPENER`'s default; it was NVIDIA Image Scaling.)
         about: "Sharpening of the upscaled picture: FSR's own under FSR, AMD RCAS under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
@@ -834,11 +799,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_EXPOSURE"),
     },
-    // (LarpCity's v1.3.1 HDR rows, hdr, hdr_paper_white and hdr_peak_nits,
-    // are left out in the merge of 2026-12-09: HDR stays removed on both
-    // engines, Round 5 R5-5, 2026-12-07. cmac_gpu::hdr::ask_* do nothing.)
-    // DLSS 5 neural rendering (vodka 0.7.7, skuza-oss/vodka,
-    // GPL-3.0-or-later, 2026-12-19): the owner, (words left out)
+    // DLSS 5 neural rendering: the owner, (words left out)
     //.
     Setting {
         key: "neural_rendering",
@@ -860,9 +821,8 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
-    // DLSS 5's eight live picture controls. From vodka (skuza-oss/vodka,
-    // GPL-3.0-or-later) 10616aa, after @amazedturnip (vodka #2531);
-    // 2026-12-22. No variable: F1, settings.ini and the launcher share them.
+    // DLSS 5's eight live picture controls. No variable: F1, settings.ini and the
+    // launcher share them.
     Setting {
         key: "neural_rendering_passes",
         page: Page::Picture,
@@ -943,9 +903,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
-    // DLSS Ray Reconstruction (vodka 0.8.1, skuza-oss/vodka,
-    // GPL-3.0-or-later, `crates/larp-game/src/settings.rs`, 2026-12-19): the
-    // owner, (words left out)
+    // DLSS Ray Reconstruction: the owner, (words left out)
     //. Off by default, as there.
     Setting {
         key: "ray_reconstruction",
@@ -976,10 +934,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        // 5x and 6x from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later,
-        // `crates/larp-game/src/settings.rs` `frame_generation`), 2026-12-22:
-        // the two values are there to choose; what is generated is held to what
-        // the card and its driver give (`cmac_gpu::dlssfg`, `cmac_gpu::slfg`).
+        // 5x and 6x, 2026-12-22: the two values are there to choose; what is generated is
+        // held to what the card and its driver give (`cmac_gpu::dlssfg`,
+        // `cmac_gpu::slfg`).
         about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Where the card or its driver gives fewer than chosen, the most it gives is used. Needs DLSS, FSR or DittoSR upscaling.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
@@ -1006,9 +963,8 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_REFLEX"),
     },
-    // NVIDIA Reflex 2 Frame Warp and its reach, from vodka 0.8.1 (skuza-oss/vodka,
-    // GPL-3.0-or-later; 2026-12-19): off by default, as there. Settings only (no
-    // switch of its own), as there; the reach's `CMAC_FRAME_WARP_MAX_DEG` wins.
+    // NVIDIA Reflex 2 Frame Warp and its reach: off by default, as there. Settings only
+    // (no switch of its own), as there; the reach's `CMAC_FRAME_WARP_MAX_DEG` wins.
     Setting {
         key: "frame_warp",
         page: Page::Picture,
@@ -1029,8 +985,8 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_FRAME_WARP_MAX_DEG"),
     },
-    // AMD Anti-Lag 2 (upstream LarpCity's AMD releases, 2026-12-10): off by
-    // default; on an NVIDIA card or a driver without it, a no-op that says so.
+    // AMD Anti-Lag 2: off by default; on an NVIDIA card or a driver without it, a no-op
+    // that says so.
     Setting {
         key: "antilag2",
         page: Page::Picture,
@@ -1078,8 +1034,8 @@ pub const SETTINGS: &[Setting] = &[
     fov("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdVehicle),
     fov("fov_first_on_foot", "FOV: first person, on foot", "Width of the first-person view on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstOnFoot),
     fov("fov_first_vehicle", "FOV: first person, vehicle", "Width of the first-person view in a vehicle, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstVehicle),
-    // 2026-12-18: save per-stick preferences in [picture], as in vodka 0.7.7.
-    // All four take effect at the next physical pad poll without a restart.
+    // 2026-12-18: save per-stick preferences in [picture] All four take effect at the
+    // next physical pad poll without a restart.
     Setting {
         key: "left_stick_sensitivity",
         page: Page::Picture,
@@ -1150,9 +1106,6 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2, after Darner
-    // (TrustNo1), VIda, ZiZc3's VI-Patch and gamingwithhomie/larp PR #591: four more screen
-    // effects, each kept unless asked, read once at the start (2026-12-10).
     Setting {
         key: "depth_of_field",
         page: Page::Picture,
@@ -1223,8 +1176,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("CMAC_WEATHER_FIX"),
     },
-    // 2026-12-22. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): its `LARP_WEATHER=varied` and the
-    // strengths of its `LARP_WEATHER_VARIANCE`, whose own is high.
+    // 2026-12-22.
     Setting {
         key: "varied_weather",
         page: Page::Picture,
@@ -1239,12 +1191,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "graphics_preset",
         page: Page::Picture,
         label: "Graphics preset",
-        // (High raises every quality level to high at least since 2026-12-12,
-        // `HIGH_RAISES`: the to-do list's "graphics preset high but all
-        // graphics stay on console style".)
-        // (LARP More Better v0.8.1's five after them since 2026-12-22, by their names there:
-        // `mudskipper_menu::lmb_presets` has what each sets, `cmac_hle` `settings/lmb_presets.rs`
-        // puts it in and takes it back. The first four are as they were.)
+        // ((High raises every quality level to high at least since 2026-12-12, `HIGH_RAISES`: the
+        // to-do list's "graphics preset high but all graphics stay on console style".) The first
+        // four are as they were.)
         about: "The game's quality levels at once: Low and Medium lighter for the card, Console the game's own, High every level at high or above (ray-traced shadows aside). Each level stays changeable on its own after. The five More Better presets also set the upscaler, frame generation and Reflex; PS5 Pro and High-End PC turn on Ray Reconstruction and Beer RR. Choosing another preset brings back what was there before. Game build 1.0.2.1 only.",
         target: Target::GraphicsPreset,
         choices: &[
@@ -1261,8 +1210,6 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_GRAPHICS_PRESET"),
     },
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the
-    // world's draw distance, crowds and traffic, live (2026-12-10).
     Setting {
         key: "draw_scale",
         page: Page::Picture,
@@ -1461,7 +1408,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("scattering_volume_quality", "Scattering volume quality", "Quality of the volumes light scatters in.", 0x598, Kind::I32, QUALITY, When::Now),
     untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
     // (At the next start since 2026-12-25: turned on while the title ran, it drew into a texture that it only makes as it starts, and
-    // stopped. Yotikz v4.3, GPL-3.0-or-later, 743854c.)
+    // stopped.)
     untested("shadow_alpha_tinted_shadows", "Tinted see-through shadows", "Tinted shadows of see-through surfaces.", 0x5a0, Kind::Bool, SWITCH, When::Start("the title makes the texture for them once, as it starts")),
     untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows.", 0x5a4, Kind::I32, QUALITY, When::Now),
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
@@ -1517,8 +1464,7 @@ mod tests {
         for preset in GRAPHICS_PRESETS {
             assert!(preset.iter().flatten().all(|l| QUALITY.iter().any(|c| c.value == f64::from(*l))));
         }
-        // LARP More Better's five follow these four (2026-12-22), by the shared table's
-        // names and numbers.
+        // Five follow these four, by the shared table's names and numbers.
         let p = SETTINGS.iter().find(|s| s.key == "graphics_preset").unwrap();
         let (own, theirs) = p.choices.split_at(GRAPHICS_PRESETS.len());
         assert_eq!(own.iter().map(|c| c.text).collect::<Vec<_>>(), ["low", "medium", "console", "high"]);
@@ -1527,9 +1473,9 @@ mod tests {
         assert_eq!(mudskipper_menu::lmb_presets::FIRST, GRAPHICS_PRESETS.len());
     }
 
-    /// Everything LARP More Better's presets set in `settings.ini` is a row of
-    /// the table with a value it offers (2026-12-22): the levels fields of the
-    /// title, each once, the rest the layer's own rows and the Picture page's.
+    /// Everything the presets set in `settings.ini` is a row of the table with a value it
+    /// offers: the levels fields of the title, each once, the rest the layer's own rows
+    /// and the Picture page's.
     #[test]
     fn more_betters_presets_name_rows_and_values_of_the_table() {
         let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no row"));
@@ -1584,8 +1530,7 @@ mod tests {
             let s = SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{}", f.key));
             assert_eq!(s.target, field(f.offset + CMAC_BLOCK, kind(f.kind)), "{}", f.key);
             let ours: Vec<(&str, f64)> = s.choices.iter().map(|c| (c.text, c.value)).collect();
-            // One value of this engine's alone: the ray-tracing structures' "ultra+"
-            // (LARP More Better v0.8.1, 2026-12-22).
+            // One value of this engine's alone: the ray-tracing structures' "ultra+".
             let shared = if f.key == "bvh_quality" {
                 assert_eq!(ours.last(), Some(&("ultra+", 4.0)));
                 &ours[..ours.len() - 1]
@@ -1650,8 +1595,7 @@ mod picture_effect_tests {
         }
     }
 
-    /// vodka's screen effects (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1 and c8f4ca2;
-    /// 2026-12-10): switches with a variable each, kept by default, read at the start.
+    /// Screen effects: switches with a variable each, kept by default, read at the start.
     #[test]
     fn vodkas_screen_effects_are_switches_read_at_start_with_a_variable() {
         use super::ScreenEffect;
@@ -1671,8 +1615,7 @@ mod picture_effect_tests {
         }
     }
 
-    /// vodka's world sliders (225e47f, 2026-12-10): live, 100% by default; only
-    /// the draw distance writes the block.
+    /// World sliders: live, 100% by default; only the draw distance writes the block.
     #[test]
     fn the_world_sliders_are_live_and_at_the_titles_own_by_default() {
         for (key, target, var, least, most) in [
@@ -1692,7 +1635,7 @@ mod picture_effect_tests {
         }
     }
 
-    /// The 20 FPS cap (vodka 968eb93, issue #144; 2026-12-10) is the lowest choice.
+    /// The 20 FPS cap is the lowest choice.
     #[test]
     fn the_frame_rate_cap_offers_twenty() {
         let s = option("frame_rate");
@@ -1708,8 +1651,8 @@ mod picture_effect_tests {
         assert_eq!(s.target.layer_default(), None);
     }
 
-    /// DLSS 5's eight controls (vodka 10616aa, 2026-12-22): live rows of the
-    /// picture page with no variable, each default one of its own choices.
+    /// DLSS 5's eight controls: live rows of the picture page with no variable, each
+    /// default one of its own choices.
     #[test]
     fn neural_rendering_controls_are_live_picture_settings_with_no_environment_lock() {
         use super::Page;

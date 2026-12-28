@@ -2,37 +2,28 @@
 //! title buffers (`CMAC_COPY_SLABS`, on by default), and one maker for a new
 //! copy (`CMAC_ONE_MAKER`, on by default) in `crate::shadow::lookup`.
 //!
-//! Ported from LARP More Better v0.8.1 (GPL-3.0-or-later), commit 82a3657,
-//! `crates/larp-gpu/src/copyslab.rs`; 2026-12-22. Names `LARP_X` are
-//! `CMAC_X` here, the defaults are More Better's.
-//!
-//! - **Standing slabs.** A small title buffer's copy (`crate::shadow`'s
-//!   `mirrored`) was one committed buffer each, made by the recording thread
-//!   that first drew with it: a kernel allocation in the middle of a frame
-//!   (More Better's note: 100-420 ms stalls). Here buffers of 64 KiB to
-//!   960 KiB are placed and mapped ahead, in 4 MiB heaps of the PC's memory
-//!   (write-back, pool L0: what `Host::shared_buffer` makes), by a worker
-//!   thread below the frame's threads (`cmac-copy-slabs`). A piece given back
-//!   waits until nothing else holds its buffer and every submission running
-//!   then has finished (`crate::host::retire`), and is zeroed before it is
-//!   handed out again: a committed buffer starts as zeros, and a copy is read
-//!   where nothing was written.
+//! - **Standing slabs.** A small title buffer's copy (`crate::shadow`'s `mirrored`) was
+//!   one committed buffer each, made by the recording thread that first drew with it: a
+//!   kernel allocation in the middle of a frame. Here buffers of 64 KiB to 960 KiB are
+//!   placed and mapped ahead, in 4 MiB heaps of the PC's memory (write-back, pool L0:
+//!   what `Host::shared_buffer` makes), by a worker thread below the frame's threads
+//!   (`cmac-copy-slabs`). A piece given back waits until nothing else holds its buffer
+//!   and every submission running then has finished (`crate::host::retire`), and is
+//!   zeroed before it is handed out again: a committed buffer starts as zeros, and a copy
+//!   is read where nothing was written.
 //! - **One maker.** Two to eight recording threads that ask for the same new
 //!   copy at once each made it and all but one threw theirs away. Now one
 //!   makes it and the others wait for it (200 ms at most), with a guard
 //!   against a thread waiting for itself.
 //!
-//! **What differs from More Better** (this tree's fit):
 //! - No card memory is used: the heaps are the PC's. They are counted where
 //!   this tree counts heaps of pieces (`crate::hostmem`: `heap_of_pieces` at
 //!   `Place::Pc`, a piece into `Pool::Copies` while a copy holds it), so the
 //!   stock shows as "free in the layer's heaps" and not as copies.
 //! - The stock's bookkeeping ([`Class`]) is apart from the host's objects, so
 //!   a test runs a long random pattern of take and give with no device.
-//! - A piece goes back when its [`Slab`] is dropped (More Better: a call in
-//!   the copy's drop), so a copy made and thrown away gives it back too.
-//! - Under commit pressure (`crate::commit::pressed`) idle heaps go at once
-//!   and down to one quarter heap of stock; More Better waits 60 s always.
+//! - A piece goes back when its [`Slab`] is dropped, so a copy made and thrown away gives
+//!   it back too.
 //! - Counters for the session watch's minute line ([`minute`]).
 
 use std::cell::RefCell;
@@ -49,9 +40,7 @@ const STEP: u64 = 64 << 10;
 const CLASSES: usize = 15;
 /// Target bytes per standing PC slab heap.
 const HEAP_TARGET: u64 = 4 << 20;
-/// How long a heap stays with every piece free before it goes (More Better's
-/// `heaps::idle_pool_ttl`, 60 s; its 30 s on a PC with little RAM is not
-/// ported: this tree's commit valve does that work, see [`trim_idle`]).
+/// How long a heap stays with every piece free before it goes.
 const IDLE_TTL: Duration = Duration::from_secs(60);
 
 fn class_of(size: u64) -> Option<usize> {
@@ -430,10 +419,6 @@ fn surplus_heaps(
     released
 }
 
-/// The hold and the stock kept when heaps go: More Better's (60 s idle, two
-/// heaps' low mark), or, while the PC's commit is under its floor
-/// (`crate::commit::pressed`, this tree's valve), at once and down to one
-/// low mark, so that what is made ahead goes back under pressure.
 fn trim_terms(i: usize, pressed: bool) -> (usize, Duration) {
     let low = low_stock(i) as usize;
     if pressed { (low, Duration::ZERO) } else { (2 * low, IDLE_TTL) }
@@ -450,8 +435,6 @@ fn trim_idle(s: &Slabs, now: Instant) {
         }
         let count = heaps.len() as u64;
         // Free placed resources before their heaps, outside the queue lock.
-        // (The heaps on the release thread, `crate::releases`, as every heap goes since the merge
-        // with vodka v0.9.0's.)
         drop(pieces);
         crate::releases::release_each(heaps, |_| n * class_bytes(i));
         let bytes = count * n * class_bytes(i);
@@ -837,11 +820,9 @@ mod tests {
             panic!("nested same-thread call must not wait");
         };
         assert!(nested.is_none());
-        // Another thread waits until `guard` drops, then gets `Turn::Waited`.
-        // (This tree's, 2026-12-22: the guard is dropped once the second thread is seen
-        // waiting, by its count, not after More Better's 15 ms. A busy machine did not start
-        // the thread within 15 ms once: it came after the guard was gone and rightly made the
-        // copy itself, and the test failed.)
+        // (Another thread waits until `guard` drops, then gets `Turn::Waited`. A busy machine
+        // did not start the thread within 15 ms once: it came after the guard was gone and
+        // rightly made the copy itself, and the test failed.)
         let waited = || COUNT[N::Waited as usize].load(Relaxed);
         let before = waited();
         let handle = std::thread::spawn(move || matches!(turn_for(key), Turn::Waited));
@@ -853,7 +834,7 @@ mod tests {
         assert!(handle.join().unwrap(), "second thread should observe Turn::Waited");
     }
 
-    // ---- this tree's own tests (not More Better's) ----
+    // ---- this tree's own tests ----
 
     #[test]
     fn the_bound_is_256_mb_and_stays_within_16_and_4096() {

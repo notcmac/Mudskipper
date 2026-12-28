@@ -1,7 +1,5 @@
-//! `CMAC_NODE_LOCK_PAIR` (on unless `0`): a lock of the title's motion tasks that
-//! nobody gives back, after which the game stands still for good. From
-//! recompdev/tequila v0.6.0 (520ac57, GPL-3.0-or-later), `apps/larp/src/hooks/node_lock.rs`,
-//! ported 2026-12-24 with its tests; only the names are ours.
+//! `CMAC_NODE_LOCK_PAIR` (on unless `0`): a lock of the title's motion tasks that nobody
+//! gives back, after which the game stands still for good.
 //!
 //! A node of the title's motion tasks is worked on in steps of two halves:
 //! the first takes the node's lock and returns with it held, the second

@@ -3,14 +3,6 @@
 //! size asked for, or at the monitor's own where none is asked for, with its
 //! camera, HUD, menus, pause map and loading art fitted to that shape.
 //!
-//! The edits of the title's code are VI-Ultrawide v0.1.9 by outcome
-//! (github.com/outcome/VI-Ultrawide), as vodka built it in (skuza-oss/vodka,
-//! GPL-3.0-or-later, 0e0b3ca and e414efc): the `cmac-ultrawide` crate
-//! plans them, this module asks for them and writes them. Ported 2026-12-10
-//! without vodka's mod loader, its options file and anything that touches
-//! the game's files: the options are switches of ours, and the list is
-//! written once here, before the title starts.
-//!
 //! It goes in after every hook of the layer's, so what it finds changed it
 //! adapts to or refuses: every byte it would change is compared first, and
 //! one difference writes nothing (the log names where). With it on, the
@@ -39,10 +31,10 @@ pub fn on() -> bool {
     *ON.get_or_init(|| switch(std::env::var("CMAC_ULTRAWIDE").ok().as_deref()))
 }
 
-/// The output size the title is edited for when ultrawide output is on:
-/// `requested` (the resolution row or `CMAC_RESOLUTION`) where it is one the
-/// edits take, else the primary monitor's own size, as VI-Ultrawide's
-/// `auto_res` does. `None`: off, or no usable size (said in the log).
+/// The output size the title is edited for when ultrawide output is on: `requested` (the
+/// resolution row or `CMAC_RESOLUTION`) where it is one the edits take, else the primary
+/// monitor's own size, as the `auto_res` does. `None`: off, or no usable size (said in
+/// the log).
 pub fn size(requested: Option<(u32, u32)>) -> Option<(u32, u32)> {
     if !on() {
         // A size only these edits can make turns them on by itself (2026-12-22).
@@ -75,9 +67,8 @@ unsafe extern "system" {
     fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
 }
 
-/// The primary monitor's size in its own pixels. Asked per-monitor DPI
-/// aware: a process that declared nothing is told the size divided by the
-/// display scale (5120x2160 at 150% came back as 3413x1440; vodka e414efc).
+/// The primary monitor's size in its own pixels. Asked per-monitor DPI aware: a process
+/// that declared nothing is told the size divided by the display scale.
 fn monitor_size() -> Option<(u32, u32)> {
     /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
     const PER_MONITOR: isize = -4;
@@ -115,9 +106,9 @@ fn options(res: (u32, u32), hud: Option<&str>, loading: Option<&str>, render_sca
     }
 }
 
-/// Fresh, zeroed, executable memory of `bytes` within rel32 reach above
-/// the image at `base` of `size` bytes (VI-Ultrawide's `alloc_near`): for
-/// the HUD's stub page and the page pool's moved array. Never freed.
+/// Fresh, zeroed, executable memory of `bytes` within rel32 reach above the image at
+/// `base` of `size` bytes: for the HUD's stub page and the page pool's moved array. Never
+/// freed.
 fn alloc_near(base: usize, size: usize, bytes: usize) -> Option<usize> {
     const COMMIT_RESERVE: u32 = 0x3000;
     const EXECUTE_READWRITE: u32 = 0x40;
@@ -129,11 +120,10 @@ fn alloc_near(base: usize, size: usize, bytes: usize) -> Option<usize> {
     })
 }
 
-/// Plans VI-Ultrawide's edits for an output of `res` on the mapped image
-/// and writes them. `Ok(true)`: written, the title draws at `res`.
-/// `Ok(false)`: nothing was written (another build, or code that differs;
-/// said in the log), and the caller falls back on the layer's own sizing.
-/// `Err`: a write failed part way, which must not run.
+/// Plans the edits for an output of `res` on the mapped image and writes them.
+/// `Ok(true)`: written, the title draws at `res`. `Ok(false)`: nothing was written
+/// (another build, or code that differs; said in the log), and the caller falls back on
+/// the layer's own sizing. `Err`: a write failed part way, which must not run.
 ///
 /// # Safety
 /// `base` is the mapped title image of `size` bytes, after every hook of
@@ -158,9 +148,9 @@ pub unsafe fn apply(base: usize, size: usize, res: (u32, u32), hash: &str, serie
         std::env::var("CMAC_ULTRAWIDE_LOADING").ok().as_deref(),
         cmac_gpu::dlss::scale_asked(),
     );
-    // A size that turned the edits on by itself: the heap, the page pool and the
-    // back buffer pool stay the layer's own where those hold it (vodka v0.9.0's
-    // `hosted`, 2026-12-22). The player's own ultrawide switch: as it was.
+    // A size that turned the edits on by itself: the heap, the page pool and the back
+    // buffer pool stay the layer's own where those hold it. The player's own ultrawide
+    // switch: as it was.
     let o = Options { hosted: !on() && cmac_ultrawide::host_covers(&o), ..o };
     let plan = match cmac_ultrawide::plan(&o, &read, &mut near) {
         Ok(plan) => plan,

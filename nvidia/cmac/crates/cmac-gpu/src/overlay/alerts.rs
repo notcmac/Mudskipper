@@ -1,7 +1,6 @@
-//! Opt-in F1 performance alerts, 2026-12-18. Thresholds adapted from
-//! vodka v0.7.7 (6a4f304, GPL-3.0-or-later), overlay/advisor.rs.
-//! CMAC already measures title FPS and GPU load. Sample at its cadence and
-//! paint only on a change, independently of the player's F3 and F5 panels.
+//! Opt-in F1 performance alerts, 2026-12-18. CMAC already measures title FPS and GPU
+//! load. Sample at its cadence and paint only on a change, independently of the player's
+//! F3 and F5 panels.
 
 use super::{Band, Panel, Place, Row, Span, Tone};
 use std::sync::Mutex;

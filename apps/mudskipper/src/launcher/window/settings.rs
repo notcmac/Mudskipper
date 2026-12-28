@@ -1,31 +1,21 @@
-//! The Settings page. Since 2026-12-18 (the launcher revamp) it follows
-//! vodka's Settings page (launcher/src/pages/settings.ts and settings/*,
-//! skuza-oss/vodka, GPL-3.0-or-later): a search over every setting, the
-//! settings changed from their defaults with a way back for one, a group or
-//! all, and an approximate video memory bar from the launcher's own budget (`memory.rs`). Ctrl+F, Ctrl+K
-//! or / go to the search; Esc clears it.
+//! The Settings page. Ctrl+F, Ctrl+K or / go to the search; Esc clears it.
 //!
 //! 2026-12-23, the owner: (words left out)
-//!, with the explanation "on the
-//! right hand side of the screen", everything "pushed up really far", no
-//! title and a small search box over the video memory. So one topic is open
-//! at a time ([`Tab`]), its settings one compact line each under headings
-//! (`catalog::heading`), and what the one under the mouse or the keys does
-//! stands on the right in full ([`about`]). (Until then: groups that opened
-//! and closed down one page, each setting with its text under it.)
+//!, with the explanation "on the right hand side
+//! of the screen", everything "pushed up really far", no title and a small search box
+//! over the video memory. So one topic is open at a time ([`Tab`]), its settings one
+//! compact line each under headings (`catalog::heading`), and what the one under the
+//! mouse or the keys does stands on the right in full ([`about`]). (Until then: groups
+//! that opened and closed down one page, each setting with its text under it.)
 //!
 //! 2026-12-25, the owner: (words left out)
-//!, then of
-//! the first try that day: "make it cleaner, easier to read, have profile
-//! options ... take info from the best builds". So the places stand down the
-//! left ([`nav`]), and the page opens on Quick setup ([`start`]): the presets,
-//! a card each, and under them the few settings that matter most, in large
-//! lines with the value for this PC's card starred. My profiles is a place of
-//! its own (`profiles::page`), and each topic one of its own, roomy, with what a
-//! setting does on the right. "Show all settings" adds the expert ones. (Plain
-//! starting points with every setting open in each, and what a setting costs:
-//! PengVIn's; few choices filled in from the card and starred: VCRR's; both
-//! GPL-3.0-or-later; written anew.)
+//!, then of the first try that day:
+//! "make it cleaner, easier to read, have profile options ... take info from the best
+//! builds". So the places stand down the left ([`nav`]), and the page opens on Quick
+//! setup ([`start`]): the presets, a card each, and under them the few settings that
+//! matter most, in large lines with the value for this PC's card starred. My profiles is
+//! a place of its own (`profiles::page`), and each topic one of its own, roomy, with what
+//! a setting does on the right. "Show all settings" adds the expert ones.
 //!
 //! Every card and engine has its own rows ([`catalog::entries`]): none
 //! that means nothing there.
@@ -88,8 +78,6 @@ pub(super) fn kind_of(what: What) -> Kind {
         | What::SlowCores
         | What::Prepare
         | What::CompileFirst
-        | What::ThemeTune
-        | What::OpeningFilm
         // (The saves choice, 2026-12-12.)
         | What::FreshGame
         | What::ImportSave => Kind::Switch,
@@ -388,14 +376,12 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     if group.is_none() {
         *c = d.clone();
     }
-    // (A graphics preset of LARP More Better's sets the upscaler too, as it is put back below: a
-    // group's Reset leaves the upscaler of the preset or profile in use as it stood, 2026-12-26.
-    // Where another graphics preset was picked, which moved it, it goes back with that one.)
+    // (A graphics preset of the sets the upscaler too, as it is put back below: a group's Reset
+    // leaves the upscaler of the preset or profile in use as it stood, 2026-12-26. Where another
+    // graphics preset was picked, which moved it, it goes back with that one.)
     let upscaler = Id::Row(What::Fsr);
     let beside = group.is_some_and(|g| rest.is_some() && !all.iter().any(|e| e.id == upscaler && e.group == g));
     let stood = beside.then(|| if changed(Id::Row(What::MediumGraphics), c, &d, rest.as_ref()) { rest_at(upscaler, &d, rest.as_ref()) } else { catalog::options(upscaler, c).1 });
-    // (LARP More Better's one click and presets first, 2026-12-22: what they bring
-    // back is then set to its default as well.)
     let resets = |id: Id| all.iter().any(|e| e.id == id && group.is_none_or(|g| e.group == g));
     if resets(Id::Mine(Mine::BeerRr)) {
         super::super::more_better::beer(c, false);
@@ -429,11 +415,9 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Where the search goes besides the settings (2026-12-22; vodka v0.9.0's
-/// search over everything the launcher can do, written anew over
-/// `comfort::find`): the other pages, the console, and the profiles'
-/// New, Import and Export. Each with its name, its picture and what a press
-/// on it is.
+/// Where the search goes besides the settings: the other pages, the console, and the
+/// profiles' New, Import and Export. Each with its name, its picture and what a press on
+/// it is.
 fn places() -> Vec<(&'static str, Icon, Hit)> {
     let mut all: Vec<(&'static str, Icon, Hit)> =
         Page::TABS.into_iter().filter(|page| *page != Page::Settings).map(|page| (t(page.name()), super::shell::icon_of(page), Hit::Own(Own::Nav(page)))).collect();
@@ -709,20 +693,91 @@ fn nav(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, open: Option<Tab>, view: View
     ui.switch([x + w - SWITCH_W - 4, every[1] + (H - SWITCH_H) / 2, SWITCH_W, SWITCH_H], view == View::All, true, own(Action::Advanced));
 }
 
-/// The Quick setup (2026-12-25): the five presets and nothing else (2026-12-26, the owner: (words left out)
-///); every setting stands on its own page. Under them only
-/// what there is to do: a changed preset put back or its changes kept, and Undo; and the video
-/// memory where the settings ask for more than there is. Returns its height.
+/// The settings everyone has a use for, whatever the PC, in the order the Quick setup has them
+/// (2026-12-28; one the card has not is left out).
+const QUICK: [Id; 12] = [
+    Id::Row(What::Output),
+    Id::Row(What::Borderless),
+    Id::Row(What::Cap),
+    Id::Row(What::Fsr),
+    Id::Row(What::FramegenLevel),
+    Id::Key("CMAC_VSYNC"),
+    Id::Row(What::RayTracing),
+    Id::Key("CMAC_TEXTURE_DETAIL"),
+    Id::Ini("directional_shadow_quality"),
+    Id::Key("CMAC_MOTION_BLUR"),
+    Id::Key("CMAC_DEPTH_OF_FIELD"),
+    Id::Row(What::PerfOverlay),
+];
+/// A quick setting's name over its control, and the room under it.
+const QUICK_NAME_H: i32 = 22;
+const QUICK_H: i32 = QUICK_NAME_H + CHOICE_H + 14;
+
+/// The quick settings (2026-12-28, the owner: (words left out)
+///): three
+/// beside each other, each its name and under it its values, side by side where they fit (off on
+/// the left, on on the right), else one between two arrows. The same settings as on their own
+/// pages. Returns their height.
+fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
+    const ACROSS: usize = 3;
+    const BETWEEN: i32 = 16;
+    let c = &s.choices;
+    let there = entries_in(View::All, c);
+    let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
+    let cell = (w - (ACROSS as i32 - 1) * BETWEEN) / ACROSS as i32;
+    for (n, &id) in mine.iter().enumerate() {
+        let (cx, cy) = (x + (n % ACROSS) as i32 * (cell + BETWEEN), y + (n / ACROSS) as i32 * QUICK_H);
+        if !ui.visible(cy, QUICK_H) {
+            continue;
+        }
+        let on = can_change(s, id, enabled);
+        let (all, chosen) = catalog::options(id, c);
+        let labels: Vec<&str> = all.iter().map(String::as_str).collect();
+        ui.c.text(catalog::label(id), [cx + 2, cy, cell - 2, QUICK_NAME_H], 13, 600, if on { INK } else { FAINT }, LINE);
+        let place = [cx, cy + QUICK_NAME_H, cell, CHOICE_H];
+        let pick = |n: usize| match id {
+            Id::Row(what) if is_switch(id) => Hit::Own(Own::Toggle(what)),
+            Id::Row(what) => Hit::Own(Own::Pick(what, n as u8)),
+            _ => Hit::Own(own(Action::Choose(id, n as u16))),
+        };
+        if ui.segmented_w(&labels) <= cell {
+            ui.segmented(place, &labels, chosen, on && labels.len() > 1, pick);
+            continue;
+        }
+        let count = all.len().max(1);
+        let (back, fwd) = match id {
+            Id::Row(what) if !is_switch(id) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),
+            _ => (pick((chosen + count - 1) % count), pick((chosen + 1) % count)),
+        };
+        // (What stands in brackets after a name goes where the whole does not fit between the arrows.)
+        let whole = all.get(chosen).map_or("", String::as_str);
+        let fits = ui.c.text_width(whole, 13, 600) <= cell - 2 * CHOICE_H - 12;
+        let said = if fits { whole } else { whole.split(['(', '\u{ff08}']).next().unwrap_or(whole).trim_end() };
+        ui.stepper(place, said, on, back, fwd);
+        if on {
+            ui.hit([place[0] + CHOICE_H, place[1], place[2] - 2 * CHOICE_H, place[3]], fwd);
+        }
+    }
+    mine.len().div_ceil(ACROSS) as i32 * QUICK_H
+}
+
+/// The Quick setup (2026-12-25): the five presets, and under them the settings everyone uses
+/// ([`quick`], 2026-12-28; the presets alone from 2026-12-26). Every setting stands on its own page
+/// too. Between the two only what there is to do: a changed preset put back or its changes kept,
+/// and Undo; at the end the video memory where the settings ask for more than there is. Returns
+/// its height.
 fn start(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
     let c = &s.choices;
     let mut at = y;
     ui.c.text(t("launcher.settings.start.lead"), [x, at, w, 24], 17, 700, INK, LINE);
-    at += 24 + 14;
-    at += profiles::cards(ui, c, [x, at, w], enabled) + 14;
+    at += 24 + 10;
+    at += profiles::cards(ui, c, [x, at, w], enabled) + 10;
     if ui.visible(at, profiles::TOOLS_H) {
         profiles::tools(ui, c, [x, at, w], enabled);
     }
     at += profiles::TOOLS_H;
+    at += ui.section(x, at, w, t("launcher.settings.quick"));
+    at += quick(ui, s, [x, at, w], enabled);
     if card_mb(s).is_some_and(|card| !super::super::memory::plan(c, card, 0).fits) {
         at += 14;
         memory_bar(ui, s, [x + 12, at, w - 24]);
@@ -820,12 +875,11 @@ fn last_peak(s: &State, card: u64) -> Option<u64> {
     super::session::peak().map(|p| p.card_mb).filter(|&mb| mb > 0)
 }
 
-/// The video memory bar (vodka 0.7.7's VRAM meter, `settings/vram-fit.ts`),
-/// from the launcher's own budget ([`super::super::memory::plan`]: what
-/// Windows gives a game, what the game needs at these choices, and the
-/// texture budget that keeps it at 85%). Approximate, and it says so: the
-/// figures are rounded from play logs, and other programs are not counted.
-/// Approximate; other programs are not counted.
+/// The video memory bar, from the launcher's own budget ([`super::super::memory::plan`]:
+/// what Windows gives a game, what the game needs at these choices, and the texture
+/// budget that keeps it at 85%). Approximate, and it says so: the figures are rounded
+/// from play logs, and other programs are not counted. Approximate; other programs are
+/// not counted.
 fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     use super::super::memory::{gb, plan};
     let Some(card) = card_mb(s) else { return };
@@ -847,9 +901,9 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let bar = [x, y + 30, w, 6];
     ui.c.round_argb(bar, 3, 0x16ffffff);
     let scale = p.usable_mb.max(total).max(1) as f64;
-    // "Last run" (vodka 0.8.0, 2026-12-19): the card memory the last run
-    // held at most, from its play log (`session::peak`), as a pill by the
-    // title and a tick on the bar. Read after the game ends, never during.
+    // "Last run": the card memory the last run held at most, from its play log
+    // (`session::peak`), as a pill by the title and a tick on the bar. Read after the
+    // game ends, never during.
     if let Some(peak) = last_peak(s, card) {
         let word = tf("launcher.vram.last_run", &[&gb(peak)]);
         let tw = ui.c.text_width(title, 13, 600);
@@ -874,8 +928,8 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
     ui.c.fill_rect_argb([ax, bar[1] - 3, 2, bar[3] + 6], 0xe0ffffff);
     if !p.fits {
-        // "Trim to fit" (2026-12-19, vodka 0.8.0): the fewest steps down
-        // that fit (`memory::trim`), undoable from the preset bar.
+        // "Trim to fit": the fewest steps down that fit (`memory::trim`), undoable from
+        // the preset bar.
         let trim = Button::link(t("launcher.vram.trim")).enabled(super::super::memory::trim(c, card).is_some());
         let trim_w = ui.button_w(&trim);
         ui.c.text(t("launcher.vram.over"), [x, y + 41, w - trim_w - 8, 16], 11, 600, AMBER, LINE);
@@ -1380,13 +1434,28 @@ mod tests {
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         let p = rows(Tab::Advanced, &nvidia);
         assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
-        // (The performance overlay sits with the display's rows since
-        // 2026-12-19, as vodka 0.8.1's Display > Overlays has it.)
         assert!(!p.contains(&What::PerfOverlay) && graphics(&nvidia).contains(&What::PerfOverlay));
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!rows(Tab::Advanced, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {
-            assert_eq!(rows(Tab::Launcher, c), [What::OpeningFilm, What::ThemeTune]);
+            // (The opening's two switches went with it, 2026-12-28.)
+            assert!(rows(Tab::Launcher, c).is_empty());
+        }
+    }
+
+    /// The Quick setup's settings are there on every card, each a choice of two or more with its
+    /// value among them (2026-12-28, the owner: (words left out)
+    ///); a press of a value is that setting's own.
+    #[test]
+    fn the_quick_settings_are_everyones() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            let there = entries_in(View::All, &c);
+            for id in QUICK {
+                assert!(there.iter().any(|e| e.id == id), "{maker:?}: {id:?} is not there");
+                let (all, chosen) = catalog::options(id, &c);
+                assert!(all.len() >= 2 && chosen < all.len(), "{maker:?}: {id:?} has {} values, {chosen} chosen", all.len());
+            }
         }
     }
 

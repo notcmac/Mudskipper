@@ -35,8 +35,6 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, mpsc};
     use std::time::Duration;
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6130 (Jeff Mitchell, 6bf24d1fb): the two
-    // tests take turns (test only, 2026-12-12).
     /// The tests share `FACTS`, and one holds its lock: a read of another
     /// test's in that time gets nothing, as [`super::get`] says. One at a time.
     fn alone() -> MutexGuard<'static, ()> {

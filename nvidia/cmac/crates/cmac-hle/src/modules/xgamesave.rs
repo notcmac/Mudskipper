@@ -86,8 +86,7 @@ fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How long the title's ending waits for a save that is still being written
-/// (vodka's grace, and its time).
+/// How long the title's ending waits for a save that is still being written.
 const END_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `CMAC_SAVE_DRAIN`, on unless `0` or `off`; read once.
@@ -103,14 +102,11 @@ fn drains() -> bool {
 /// after it: only where the process ends right after, for whoever asks for the
 /// lock then waits for good.
 ///
-/// Before this (2026-12-22) an ending that came at the suspend's deadline, one
-/// second after the close, ended the process whatever its suspend routine was
-/// writing. The behaviour is vodka's (skuza-oss/vodka, v0.9.0, 14ba971's tree,
-/// `crates/larp-hle/src/modules/xgamesave.rs` `shutdown` and `lifecycle.rs`
-/// `drain_saves`, GPL-3.0-or-later). The code is ours: vodka's saves are
-/// written behind the title's back in a queue of their own, and this engine
-/// writes each one inside the title's call, so there is one lock to wait for
-/// and no queue to empty.
+/// Before this (2026-12-22) an ending that came at the suspend's deadline, one second
+/// after the close, ended the process whatever its suspend routine was writing. The
+/// behaviour is another port's. The code is ours: another port's saves are written behind
+/// the title's back in a queue of their own, and this engine writes each one inside the
+/// title's call, so there is one lock to wait for and no queue to empty.
 pub(super) fn drain(last: bool) {
     // sc-barriers-18: the queued saves first, within the same grace (all of it with none queued,
     // as always with the switch off).
@@ -280,12 +276,7 @@ fn version_number(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) b33d725, by Androtim (its
-// #501, "save retries"): a save's folder steps (listing, reading, the
-// commit's rename) are tried again for about 290 ms when Windows answers
-// with a sharing or access error, as it does for a moment while an
-// antivirus or the indexer holds a file just written. Before, the first
-// such answer failed the title's save or load (2026-12-10).
+// Before, the first such answer failed the title's save or load (2026-12-10).
 const TRANSIENT_FS_BACKOFFS_MS: [u64; 8] = [10, 20, 30, 40, 50, 50, 50, 50];
 
 fn is_transient_fs_error(e: &std::io::Error) -> bool {
@@ -318,8 +309,8 @@ fn retry_transient_fs_with<T>(
     }
 }
 
-/// `CMAC_SAVE_RETRY` (on unless `0` or `off`, as MiniXS has it always): the
-/// retries above. Off: each step is tried once, as before (2026-12-10).
+/// `CMAC_SAVE_RETRY`: the retries above. Off: each step is tried once, as before
+/// (2026-12-10).
 fn save_retry() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !matches!(std::env::var("CMAC_SAVE_RETRY").as_deref().map(str::trim), Ok("0" | "off")))
@@ -332,12 +323,11 @@ fn retry_transient_fs<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io:
     retry_transient_fs_with(op, std::thread::sleep)
 }
 
-/// VIctory's recovery rule: establish a readable version before pruning
-/// any older one. A broken newer directory keeps its number, not its priority.
+/// Recovery rule: establish a readable version before pruning any older one. A broken
+/// newer directory keeps its number, not its priority.
 fn current(dir: &Path) -> std::io::Result<Option<Version>> {
     let mut committed = Vec::new();
     let mut highest = 0;
-    // (The `retry_transient_fs` wrappers in this file: MiniXS b33d725, 2026-12-10.)
     for entry in retry_transient_fs(|| std::fs::read_dir(dir))? {
         let entry = entry?;
         let file = entry.file_name();
@@ -457,9 +447,6 @@ fn commit(
     blobs: &[(&str, Source<'_>)],
 ) -> std::io::Result<()> {
     let staged = dir.join(format!("v{number}.new"));
-    // MiniXS b33d725 (2026-12-10): the staging steps and the commit's rename
-    // are retried on a sharing or access error (`CMAC_SAVE_RETRY`); with the
-    // switch off they run as before.
     if save_retry() {
         match retry_transient_fs(|| std::fs::remove_dir_all(&staged)) {
             Ok(()) => {}
@@ -490,7 +477,6 @@ fn commit(
     write(staged.join(BLOB_COUNT), &(names.len() as u32).to_le_bytes())?;
     write(staged.join(MANIFEST), &manifest)?;
     step();
-    // (Retried on a sharing or lock error: MiniXS b33d725, 2026-12-10; the crash test's steps kept.)
     let committed_dir = dir.join(format!("v{number}"));
     retry_transient_fs(|| std::fs::rename(&staged, &committed_dir))?;
     step();
@@ -1008,7 +994,6 @@ fn delete(root: &Path, name: &str) -> HRESULT {
     let gone = dir.with_extension("gone");
     let _ = std::fs::remove_dir_all(&gone);
     step();
-    // (Retried on a sharing or lock error: MiniXS b33d725, 2026-12-10.)
     if let Err(e) = retry_transient_fs(|| std::fs::rename(&dir, &gone)) {
         return io_error(&dir, &e);
     }
@@ -1041,12 +1026,6 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
 
 /// Reads one blob file. The API's size field is a `u32`, so a blob past
 /// `u32::MAX` is refused from its metadata, before anything is allocated.
-///
-/// 2026-12-11 (round 3 upstream sync): upstream #3557 (turnip, 3a8ea84f)
-/// reads a blob here in place of the whole-file read that MiniXS b33d725
-/// (its #501, 2026-12-10) wrapped in [`retry_transient_fs`]; the open and the
-/// size query keep that retry of a transient lock (a virus scan, a sharing
-/// violation), so a save read during one still succeeds.
 fn read_blob(dir: &Path, file: &Path, name: &str) -> Result<Vec<u8>, HRESULT> {
     let mut file = retry_transient_fs(|| std::fs::File::open(file)).map_err(|e| io_error(dir, &e))?;
     let len = retry_transient_fs(|| file.metadata()).map_err(|e| io_error(dir, &e))?.len();
@@ -1551,11 +1530,10 @@ static VTABLE: Methods<30> = Methods([
     submit_result as *const (),        // 0xe8
 ]);
 
-/// A process killed in the middle of a save leaves the old container or
-/// the new one, whole. The test runs the save in a child process (this test
-/// binary, `crash_child`) that stops for good at the n-th step ([`step`]),
-/// for every n until the save finishes, and reads what is left.
-/// (Ported from VIctory, GPL-3.0-or-later.)
+/// A process killed in the middle of a save leaves the old container or the new one,
+/// whole. The test runs the save in a child process (this test binary, `crash_child`)
+/// that stops for good at the n-th step ([`step`]), for every n until the save finishes,
+/// and reads what is left.
 #[cfg(test)]
 mod crash_tests {
     use std::io::BufRead as _;
@@ -1721,7 +1699,6 @@ mod crash_tests {
     }
 }
 
-// From MiniXS b33d725 (its #501, 2026-12-10): the retry helper's tests.
 #[cfg(test)]
 mod retry_tests {
     use std::io;

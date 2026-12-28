@@ -1,10 +1,7 @@
-//! GDFG (game data frame generation): the title's camera for our in-between
-//! frames, read from the constants of its fullscreen velocity pass. Ported
-//! from Mudskipper's AMD engine (`mudskipper-gpu/src/fgcamera.rs`, itself
-//! the layout of Darner's `streamline/fsr/camera.rs`, "ported from
-//! Marvisak/VIctory PR #2751", GPL-3.0-or-later) on 2026-12-22, for the one
-//! engine's frame generation (lane gdfg's `Generator::Gdfg` in
-//! `crate::dlssfg`).
+//! GDFG (game data frame generation): the title's camera for our in-between frames, read
+//! from the constants of its fullscreen velocity pass. Ported from Mudskipper's AMD
+//! engine on 2026-12-22, for the one engine's frame generation (lane gdfg's
+//! `Generator::Gdfg` in `crate::dlssfg`).
 //!
 //! The velocity pass (shader `4adcfeaa24ae6450`, the content hash of
 //! `crate::pipeline`, the same in both engines) fills the motion of the

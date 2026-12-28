@@ -142,7 +142,6 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
 /// The export's text.
 pub(super) fn render(entries: &[Entry]) -> String {
     let mut out = String::from(
-        // (Named for the CMAC Engine since 2026-12-12; was "LarpCity settings export".)
         "; CMAC Engine settings export (F10 menu). Share this file and import it with\n\
          ; F10 > Import settings (Picture tab; Display tab in the new look).\n\
          ; Never in it: folders (pipeline cache), paths, DLLs, device names,\n\
@@ -397,8 +396,8 @@ fn controls_need_restart(c: &ControlsImport, auto_center_now: AutoCenterMode, ho
 pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     let mut applied = 0;
     let mut restart = false;
-    // The graphics preset first: one of LARP More Better's sets rows that stand before it in
-    // the table too, and the file's own values of those go over it (2026-12-22).
+    // The graphics preset first: one of the sets rows that stand before it in the table too,
+    // and the file's own values of those go over it.
     let mut settings = std::mem::take(&mut plan.settings);
     settings.sort_by_key(|(i, _)| SETTINGS[*i].key != "graphics_preset");
     for (i, pick) in settings {

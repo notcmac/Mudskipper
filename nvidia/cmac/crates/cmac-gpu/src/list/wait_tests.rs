@@ -70,8 +70,6 @@ fn queue(kind: u32) -> GuestObject {
     GuestObject(result)
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06: guest fences, waits, signals and presents for the
-// scoped present pass's tests (2026-12-12, round 8).
 fn fence() -> GuestObject {
     let mut result = null();
     assert_eq!(
@@ -366,8 +364,6 @@ fn wait32_mask_on_guest_queues() {
     );
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06: other queues keep their waits at a present
-// (2026-12-12, round 8).
 #[test]
 fn present_x_keeps_other_fence_waits() {
     let _guard = QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner());

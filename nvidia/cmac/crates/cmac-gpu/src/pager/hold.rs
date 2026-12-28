@@ -15,16 +15,14 @@
 //! the title is refused at a budget it was lowered to, that much is what it
 //! shows, and the budget stays above it for a while ([`Hold::least`]).
 //!
-//! The pool goes last and comes back first (2026-12-26). In 2.2.5-rc.1 it went
-//! down from the layer's target on, 700 MB under the budget and more while
-//! frames are generated, and came back 64 MB in 240 calm frames. On the same
-//! player's card it stood at 2,600 to 4,000 MB with 600 to 900 MB of the card
-//! free and as much again in the layer's own caches; the title was refused up
-//! to five million times a minute, and textures were blurred at any speed.
-//! Darner's native renderer leaves the title's 6,236 MB alone on that card and
-//! refuses nothing (3,500 to 4,300 MB in use, "0 refused" for an hour), and on
-//! smaller cards gives more each second while the card has room
-//! (`system/aim.rs`, 64dfaa6a, GPL-3.0-or-later): the rule taken here.
+//! The pool goes last and comes back first (2026-12-26). In 2.2.5-rc.1 it went down from
+//! the layer's target on, 700 MB under the budget and more while frames are generated,
+//! and came back 64 MB in 240 calm frames. On the same player's card it stood at 2,600 to
+//! 4,000 MB with 600 to 900 MB of the card free and as much again in the layer's own
+//! caches; the title was refused up to five million times a minute, and textures were
+//! blurred at any speed. Native renderer leaves the title's 6,236 MB alone on that card
+//! and refuses nothing (3,500 to 4,300 MB in use, "0 refused" for an hour), and on
+//! smaller cards gives more each second while the card has room: the rule taken here.
 //!
 //! `super::raise` is the other half (a pool that is full on a card with room).
 //! Ours, 2026-12-25.

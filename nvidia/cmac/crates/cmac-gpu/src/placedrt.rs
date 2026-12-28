@@ -13,10 +13,7 @@
 //! with) on a queue of this module's own, waited for. A step refused: warned
 //! once, counted, made committed as before.
 //!
-//! From LarpCity (larpcity/larp, GPL-3.0) #3285 / #4573, 512cfb7a6 and d063ce6aa (Rudra), taken 2026-12-12 in
-//! round 8: in its pull request's run on an RTX 5080 (27 minutes, same route), 93 textures and 1,812 MiB of
-//! hidden allocation went, card use 11.7-12.2 GB instead of 12.9-14.3 GB, frame time +0.3 %, no change in the
-//! picture. Off by default as upstream; the one to try on 8 to 12 GB cards.
+//! Off by default as upstream; the one to try on 8 to 12 GB cards.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};

@@ -25,8 +25,7 @@ use crate::{HleModule, hle_export};
 
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
-// Port of VIctory's constrained-before-quiesced delivery. A desktop host
-// does not deliver the constrained notification on a title window close.
+// A desktop host does not deliver the constrained notification on a title window close.
 type Registration = (usize, Routine, usize);
 struct Subscribers {
     entries: Vec<Registration>,
@@ -295,7 +294,7 @@ fn hook(hwnd: HWND) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(hwnd as usize, previous);
-        // The swap chain prefers the title's own windows over a mod's (vodka 0.8.0 #3996).
+        // The swap chain prefers the title's own windows over a mod's.
         cmac_gpu::note_title_window(hwnd);
         SetLastError(0);
         let replaced = wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, ours);
@@ -345,7 +344,8 @@ fn icon(hwnd: HWND) {
         //); the caption's figures follow once frames are shown.
         // "CMAC" since 2026-12-12 (the user: (words left out)
         //; the engine is the CMAC Engine).
-        let name: Vec<u16> = "Mudskipper \u{00d7} CMAC\0".encode_utf16().collect();
+        // (The engine's own name since 2026-12-28.)
+        let name: Vec<u16> = format!("Mudskipper \u{00d7} {}\0", cmac_gpu::engine_name()).encode_utf16().collect();
         wm::SetWindowTextW(hwnd, name.as_ptr());
         let program = GetModuleHandleW(std::ptr::null());
         for (which, x, y) in [(wm::ICON_BIG, wm::SM_CXICON, wm::SM_CYICON), (wm::ICON_SMALL, wm::SM_CXSMICON, wm::SM_CYSMICON)] {
@@ -474,11 +474,9 @@ fn close_request(message: u32, wparam: WPARAM, close_target: bool) -> Option<&'s
     }
 }
 
-/// The window the picture is shown in is gone, or the layer's own window was
-/// closed (`cmac_gpu::on_window_gone`): the title ends as on a close, with no
-/// `std::process::exit`, whose DLL teardown would run under the frame
-/// generation threads. From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385,
-/// 0b59cf6 by rinsrevenge, issue #267 (2026-12-12, round 8).
+/// The window the picture is shown in is gone, or the layer's own window was closed
+/// (`cmac_gpu::on_window_gone`): the title ends as on a close, with no
+/// `std::process::exit`, whose DLL teardown would run under the frame generation threads.
 pub(crate) fn window_gone() {
     end_title("window gone", Box::new(|| {}));
 }
@@ -497,9 +495,8 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         let mut then = then.lock().unwrap_or_else(|e| e.into_inner());
         tracing::info!("title: ending ({how})");
         if let Some(then) = then.take() {
-            // A save the suspend is still writing is waited for, before a
-            // relaunch too, also where the deadline came first (vodka v0.9.0
-            // `end_title`, GPL-3.0-or-later; 2026-12-22).
+            // A save the suspend is still writing is waited for, before a relaunch too,
+            // also where the deadline came first.
             super::xgamesave::drain(true);
             then();
         }

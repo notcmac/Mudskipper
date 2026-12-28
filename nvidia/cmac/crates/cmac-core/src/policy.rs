@@ -1,7 +1,7 @@
 //! Rule #1, enforced at runtime: game-derived data never lands in the repo.
 //!
 //! Everything cmac produces from the user's files (converted assets,
-//! prepared images, shader caches, crash dumps) is as much (words left out)
+//! prepared images, shader caches, crash dumps) is as much "from the game"
 //! as the files themselves. Every tool that writes such output must call
 //! [`ensure_outside_repo`] on the destination first.
 
@@ -36,12 +36,10 @@ pub enum PolicyError {
 /// account of whoever built it. (A tree counted only when its marker was
 /// there, so the marker alone refuses the same paths.)
 ///
-/// Existing symlink components in the not-yet-existing tail are expanded
-/// first (bounded, failing closed on loops), so a dangling link such as
-/// `cache/link -> <repo>/newdir` is judged by where it points, not by
-/// where it sits. The check is point-in-time: a symlink swapped in after
-/// it returns is a documented residual race. (Upstream LarpCity #4353, taken
-/// 2026-12-10.)
+/// Existing symlink components in the not-yet-existing tail are expanded first (bounded,
+/// failing closed on loops), so a dangling link such as `cache/link -> <repo>/newdir` is
+/// judged by where it points, not by where it sits. The check is point-in-time: a symlink
+/// swapped in after it returns is a documented residual race.
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
 

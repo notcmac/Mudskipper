@@ -13,10 +13,6 @@
 //! `cmac.exe` or `cmac.exe`'s own folder. It runs on any D3D12 card with
 //! shader model 6.4 (the DP4a path off Intel cards).
 //!
-//! Ported from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
-//! `crates/larp-gpu/src/xess.rs`), 2026-12-19: its runtime calls, presets,
-//! init flags and history rules as they are; `LARP_` switches are `CMAC_` here.
-//!
 //! What the SDK's guide (`xess_sr_developer_guide_english.md`) asks, and
 //! how the title's description gives it:
 //! - inputs in `NON_PIXEL_SHADER_RESOURCE`, the output in

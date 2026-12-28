@@ -1,12 +1,9 @@
 //! One-shot photo mode capture. The presenter only supplies a completed
 //! readback. Mapping, pixel conversion and PNG compression run on the caller.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c (its #1756), ported
-//! 2026-12-22: the game's Photo Mode asks the system for a picture
-//! (`cmac_hle::modules::display`), which until now answered "not supported".
-//! The picture is the frame as it reaches the screen, whole size, without the
-//! layer's own panel (the F1 menu, the performance overlay). HDR stays out of
-//! the player's builds, so the HDR10 arm below is as vodka's and unused.
+//! The picture is the frame as it reaches the screen, whole size, without the layer's own
+//! panel (the F1 menu, the performance overlay). HDR stays out of the player's builds, so
+//! the HDR10 arm below is as another port's and unused.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};

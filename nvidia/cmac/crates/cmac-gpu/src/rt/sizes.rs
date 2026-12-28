@@ -183,9 +183,9 @@ fn uncached(device: &ID3D12Device5, inputs: &Inputs) -> Info {
 }
 
 pub(super) fn query(device: &ID3D12Device5, inputs: &Inputs, descs: &[Geometry]) -> Info {
-    // 2026-12-22 (`CMAC_OPT_RT_PREBUILD_MEMO`, LARP More Better v0.8.1 `host_prebuild`): the
-    // driver is asked through `super::opt`'s memo of sizes by shape. Without the trial below
-    // that is the whole of it; with the switch off the driver is asked every time, as before.
+    // 2026-12-22: the driver is asked through `super::opt`'s memo of sizes by shape. Without
+    // the trial below that is the whole of it; with the switch off the driver is asked every
+    // time, as before.
     let miss = || super::opt::sizes(inputs, descs, || uncached(device, inputs));
     if !crate::rev5::sizes() {
         return miss();

@@ -2,23 +2,16 @@
 //! the host list's side of it. Who shares a list with whom is decided in
 //! `crate::list`'s `thin::carriers`.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/host.rs: `carriers_on`, `carried`,
-//! `close_tail`, `can_carry`, `claim_tail`, `begin_segment`, `end_segment`,
-//! `carries_on`, `close_left_open` (7e212c8, 73c7d8b, 7ab2025, 7ffd323,
-//! c52887f, c859a81, 08a579b, 0fb3445). SPDX-License-Identifier:
-//! GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
-//! The title resets a list for every task of a phase, well over a hundred a
-//! frame, and each is a host list of its own: a native `Reset` and `Close`,
-//! then every heap, root signature, pipeline and root argument set again and
-//! every per-list cache of views filled again. A *carrier* is one open host
-//! list that takes several title recordings one after the other, each a
-//! *segment* of it. Between two segments nothing is recorded but what the
-//! title's close records at the end of the first: the title's state is as after
-//! its reset, and nothing the host list has bound is taken as set
-//! (`crate::draw`'s `segment`; vodka keeps what stayed the same). What is saved
-//! is the native `Reset` and `Close`, the allocator and the views filled again.
+//! The title resets a list for every task of a phase, well over a hundred a frame, and
+//! each is a host list of its own: a native `Reset` and `Close`, then every heap, root
+//! signature, pipeline and root argument set again and every per-list cache of views
+//! filled again. A *carrier* is one open host list that takes several title recordings
+//! one after the other, each a *segment* of it. Between two segments nothing is recorded
+//! but what the title's close records at the end of the first: the title's state is as
+//! after its reset, and nothing the host list has bound is taken as set. What is saved is
+//! the native `Reset` and `Close`, the allocator and the views filled again.
 //!
 //! What keeps that the same on the card:
 //! - Only recordings of one `ExecuteCommandLists` call of the title's share a
@@ -27,11 +20,10 @@
 //!   may wait for, a wait for earlier work, an evaluate of Ray Reconstruction or
 //!   any call made outside the written-down stream stays in a list of its own,
 //!   as does one the call names twice.
-//! - Between two recordings in one list no `ExecuteCommandLists` call can end.
-//!   Where the layer would have ended one, before a barrier that waits for
-//!   nothing on a texture the recordings before used (`scopes`), the barrier
-//!   waits for all work ahead of it instead (`Read::wait_for_carried` in
-//!   `crate::barriers`; vodka has no such calls to end).
+//! - Between two recordings in one list no `ExecuteCommandLists` call can end. Where the
+//!   layer would have ended one, before a barrier that waits for nothing on a texture the
+//!   recordings before used (`scopes`), the barrier waits for all work ahead of it
+//!   instead.
 //! - Everything a segment needs until the card has run it (views, scratch
 //!   memory, uploads, resources, the allocator) is held by the one host list
 //!   and its one draw state, and is let go of where those of any host list are:
@@ -45,9 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering:
 
 use super::HostList;
 
-/// Whether the title recordings of one submission may share host lists
-/// (`CMAC_CARRIERS`, on unless `0`, `off`, `false` or `no`; vodka's
-/// `LARP_CARRIERS`, off there unless `1`).
+/// Whether the title recordings of one submission may share host lists.
 ///
 /// Off where each title list is looked at by itself: a build with diagnostics
 /// (captures, pass records, times of each list), `CMAC_GPU_TIMING` (each list
@@ -220,11 +210,6 @@ impl HostList {
     /// recording that goes on in the list.
     fn end_recording(&self) {
         let moved = self.has_away.load(Relaxed);
-        // The barriers and waits held back (`CMAC_DEEP_BARRIERS`,
-        // `CMAC_COPY_BATCH_BARRIERS`) are recorded ahead of all a close records, as
-        // vodka's `prepare_close` does it, and what that holds itself (the wait after
-        // the budget's copy) behind it: nothing is held where the list is left open,
-        // or where the next recording begins.
         self.list.parted();
         self.prepare_close();
         self.end_pix_events();

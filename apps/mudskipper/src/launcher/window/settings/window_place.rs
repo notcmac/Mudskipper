@@ -1,9 +1,6 @@
-//! 2026-12-18, the launcher revamp (vodka 0.7.7's "Remember window size and
-//! position" and "Desktop shortcut", launcher/src/pages/settings-launcher-rows.ts;
-//! skuza-oss/vodka, GPL-3.0-or-later). Settings > Launcher: the window comes
-//! back where it was, at the size it was (since 2026-12-18) and maximised
-//! where it was, and
-//! a shortcut to the launcher on the desktop.
+//! 2026-12-18, the launcher revamp. Settings > Launcher: the window comes back where it
+//! was, at the size it was (since 2026-12-18) and maximised where it was, and a shortcut
+//! to the launcher on the desktop.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

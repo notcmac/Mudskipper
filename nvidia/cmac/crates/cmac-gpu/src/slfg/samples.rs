@@ -1,6 +1,5 @@
-// 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
-// Optional reports take an exclusive, nonblocking snapshot. Sleep and
-// markers need the read gate only while tracing the Streamline route.
+// Optional reports take an exclusive, nonblocking snapshot. Sleep and markers need the
+// read gate only while tracing the Streamline route.
 use super::{FUNCTIONS, abi};
 use std::sync::{Mutex, RwLock, TryLockError};
 

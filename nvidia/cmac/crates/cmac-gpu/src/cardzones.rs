@@ -147,12 +147,10 @@ pub(crate) const START: &str = "list start, before a draw or dispatch";
 /// hold otherwise.
 pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler dispatch";
 
-/// Whether the card's time is summed by what ran (`CMAC_CARD_TIMES` on, in
-/// the switch words of `cmac_core::switch`: `set CMAC_CARD_TIMES=0 && ...`
-/// stores `"0 "`, which is off).
-/// 2026-12-20: once known, answered by one byte (1 off, 2 on) with no
-/// `OnceLock` check, unless `CMAC_HOT_FLAGS_CACHE=0` (vodka 0.8.1,
-/// skuza-oss/vodka, GPL-3.0-or-later, 8af762a).
+/// Whether the card's time is summed by what ran (`CMAC_CARD_TIMES` on, in the switch
+/// words of `cmac_core::switch`: `set CMAC_CARD_TIMES=0 && ...` stores `"0 "`, which is
+/// off). 2026-12-20: once known, answered by one byte (1 off, 2 on) with no `OnceLock`
+/// check, unless `CMAC_HOT_FLAGS_CACHE=0`.
 #[inline(always)]
 pub(crate) fn times() -> bool {
     static CARDZONES_STATE: AtomicU8 = AtomicU8::new(0);
@@ -963,7 +961,6 @@ fn marked(
     scope: Option<&'static str>,
     name: Cow<'static, str>,
 ) {
-    // (Read once a mark: vodka 0.8.1 8af762a, 2026-12-20.)
     let limit = limit();
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
@@ -1169,9 +1166,8 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
         }
     };
     layer.zones.reset();
-    // A send ahead held for the submission's own call (`crate::foldsends`)
-    // runs among its lists, before its first title list (from wizardslop
-    // ca05808, ported 2026-12-10).
+    // A send ahead held for the submission's own call (`crate::foldsends`) runs among its
+    // lists, before its first title list.
     let held = ahead && crate::foldsends::holding();
     (layer.list, layer.queue, layer.ahead, layer.at) =
         (list.as_raw() as usize, crate::queues::GRAPHICS, ahead && !held, held.then_some(0));
@@ -2640,10 +2636,9 @@ pub(crate) fn last_costs() -> Option<Costs> {
 /// [`report`] finds the draws by it).
 const DRAWS: &str = "draws: ";
 
-/// What a pipeline's work goes under: its programs, each by [`program`]
-/// and joined by " + ". Made once per pipeline and kept, written straight
-/// into one string with no list of names first (vodka 0.8.1 8af762a,
-/// 2026-12-20).
+/// What a pipeline's work goes under: its programs, each by [`program`] and joined by " +
+/// ". Made once per pipeline and kept, written straight into one string with no list of
+/// names first.
 pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, str> {
     Cow::Borrowed(p.card_name.get_or_init(|| {
         if p.stages.is_empty() {
@@ -2722,7 +2717,6 @@ fn program_names() -> &'static std::collections::HashMap<String, String> {
 
 #[test]
 fn times_matches_the_once_lock_with_or_without_the_cache() {
-    // From vodka 0.8.1 8af762a (2026-12-20).
     let expected = cmac_core::switch::on("CMAC_CARD_TIMES");
     let state = AtomicU8::new(0);
     let on = OnceLock::new();

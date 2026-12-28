@@ -17,9 +17,9 @@
 //! block and taken back after it, the file untouched. `nothing` shows how much
 //! two equal ways differ. The frame rate must not be capped.
 //!
-//! After Yotikz's (Kosko4578/yotikz, GPL-3.0-or-later, `2759c07`),
-//! `crates/yotikz-gpu/src/turns.rs`: the blocks, what is left out of them, how
-//! they are compared and the test are its; 2026-12-26.
+//! Beside the frame's time it says what a draw costs the threads that translate the title's lists,
+//! in processor cycles ([`Translating`]): a few percent of that work are far below what a frame's
+//! time can show, and are plain there.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -50,9 +50,17 @@ pub(crate) enum Way {
     /// Buffers' copies found again after any change, as with `CMAC_NATIVE_FINDS=0`
     /// (`crate::nativefind`).
     FindsAnew = 7,
+    /// Programs asked at every bind, as with `CMAC_NATIVE_BINDS=0` (`crate::nativebind`).
+    BindsAsked = 8,
+    /// A list made for every stage's tables, as with `CMAC_NATIVE_DIRECT=0`
+    /// (`crate::nativedirect`).
+    ListsMade = 10,
+    /// Every entry of a stage worked out at every bind, as with `CMAC_NATIVE_KEEP=0`
+    /// (`crate::nativekeep`).
+    BoundAnew = 11,
 }
 
-const WAYS: [(&str, Way); 8] = [
+const WAYS: [(&str, Way); 11] = [
     ("nothing", Way::Nothing),
     ("halfsun", Way::HalfSun),
     ("asidethreads", Way::DriverThreadsAside),
@@ -61,6 +69,9 @@ const WAYS: [(&str, Way); 8] = [
     ("tablesatbind", Way::TablesAtBind),
     ("titlesfill", Way::TitlesFill),
     ("findsanew", Way::FindsAnew),
+    ("bindsasked", Way::BindsAsked),
+    ("listsmade", Way::ListsMade),
+    ("boundanew", Way::BoundAnew),
 ];
 
 /// Fewer draws a frame than this, and a block tells nothing.
@@ -136,10 +147,37 @@ struct Blocks {
     draws: Vec<Option<f64>>,
     /// The draws made at the last block's end.
     drawn: u64,
+    /// The cycles of translation a draw, and those spent at the last block's end.
+    cycles: Vec<Option<f64>>,
+    spent: u64,
 }
 
-static BLOCKS: Mutex<Blocks> =
-    Mutex::new(Blocks { now: Vec::new(), means: Vec::new(), slowest: Vec::new(), draws: Vec::new(), drawn: 0 });
+static BLOCKS: Mutex<Blocks> = Mutex::new(Blocks {
+    now: Vec::new(),
+    means: Vec::new(),
+    slowest: Vec::new(),
+    draws: Vec::new(),
+    drawn: 0,
+    cycles: Vec::new(),
+    spent: 0,
+});
+
+/// The processor cycles spent translating the title's lists so far, on every thread that does.
+static SPENT: AtomicU64 = AtomicU64::new(0);
+
+/// A piece of a list being translated on this thread: what it takes is counted at its end.
+pub(crate) struct Translating(u64);
+
+/// Counts from here on; none with nothing in turn.
+pub(crate) fn translating() -> Option<Translating> {
+    (!asked().is_empty()).then(|| Translating(crate::thinhitch::thread_cycles()))
+}
+
+impl Drop for Translating {
+    fn drop(&mut self) {
+        SPENT.fetch_add(crate::thinhitch::thread_cycles().saturating_sub(self.0), Relaxed);
+    }
+}
 
 /// A frame was presented, `interval` after the one before.
 pub(crate) fn presented(interval: Duration) {
@@ -182,6 +220,9 @@ pub(crate) fn presented(interval: Duration) {
     b.means.push(counts.then(|| of(&now[now.len() / 4..now.len() * 3 / 4])));
     b.slowest.push(counts.then(|| of(&now[now.len() - now.len().div_ceil(10)..])));
     b.draws.push(counts.then(|| made as f64 / block as f64));
+    let spent = SPENT.load(Relaxed);
+    let cycles = spent.saturating_sub(std::mem::replace(&mut b.spent, spent));
+    b.cycles.push(counts.then(|| cycles as f64 / made.max(1) as f64));
     let n = b.means.len();
     if n < 11 || n % 10 != 1 {
         return;
@@ -190,8 +231,9 @@ pub(crate) fn presented(interval: Duration) {
         let middle = compared(&b.means, i, turns.len());
         let slow = compared(&b.slowest, i, turns.len());
         let draws = compared(&b.draws, i, turns.len());
+        let cycles = compared(&b.cycles, i, turns.len());
         tracing::info!(
-            "turns (CMAC_TURNS), {name}: {:+.2} ms a frame, give or take {:.2}, over {} turns, of {:.2} ms without; {:+.0} of {:.0} draws; the slowest tenth {:+.2} ms, give or take {:.2}, of {:.2}",
+            "turns (CMAC_TURNS), {name}: {:+.2} ms a frame, give or take {:.2}, over {} turns, of {:.2} ms without; {:+.0} of {:.0} draws; the slowest tenth {:+.2} ms, give or take {:.2}, of {:.2}; translating a draw {:+.0} cycles, give or take {:.0}, of {:.0}",
             middle.mean / 1e3,
             2.0 * middle.error / 1e3,
             middle.pairs,
@@ -200,7 +242,10 @@ pub(crate) fn presented(interval: Duration) {
             draws.around,
             slow.mean / 1e3,
             2.0 * slow.error / 1e3,
-            slow.around / 1e3
+            slow.around / 1e3,
+            cycles.mean,
+            2.0 * cycles.error,
+            cycles.around
         );
     }
 }

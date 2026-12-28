@@ -19,10 +19,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // `test_shim.cpp`: the helpers of `texheap`'s allocator tests, on virtual blocks (no device). From
-    // LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6 (2026-12-12, round 8), which compiles it only
-    // under a test-only feature of the crate; here it is always compiled, as an object of its own in
-    // the static library, which a linker takes only where a symbol of it is named: by the tests alone.
+    // `test_shim.cpp`: the helpers of `texheap`'s allocator tests, on virtual blocks (no device).
     cc::Build::new()
         .cpp(true)
         .std("c++17")

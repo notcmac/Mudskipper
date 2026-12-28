@@ -368,10 +368,8 @@ static LIVE_TRIGGER_INTENSITY: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0xFF);
 
 /// `CMAC_DS_TRIGGER_STRENGTH` as set: one of its four words, read as
-/// [`cmac_core::switch::word`] reads them (as before), or a whole number from 0
-/// to 100, a percentage of the title's strength (0 off, 100 strong). The
-/// percentage is LARP More Better v0.8.1's `LARP_DS_TRIGGER_STRENGTH` (82a3657,
-/// GPL-3.0-or-later, `playstation.rs` `triggers`), 2026-12-22.
+/// [`cmac_core::switch::word`] reads them (as before), or a whole number from 0 to 100, a
+/// percentage of the title's strength (0 off, 100 strong).
 fn parse_trigger_strength(raw: Option<&std::ffi::OsStr>) -> super::ps5_trigger::Intensity {
     let percent = raw
         .and_then(std::ffi::OsStr::to_str)
@@ -491,10 +489,6 @@ fn parse_wall_mode(raw: Option<&str>) -> bool {
 /// title has set no effect of its own on (`CMAC_DS_TRIGGER_RUMBLE`): as a
 /// vibration (not set, as before), as a rigid wall (`wall`, as before), or not
 /// at all, which leaves the triggers to the title's own PS5 effects.
-///
-/// `Off` is from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
-/// `playstation.rs`, `TriggerRumble::Off` and `parse_trigger_rumble`, its
-/// "DualSense trigger rumble" row), 2026-12-22.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TriggerRumble {
     Vibrate,
@@ -543,11 +537,10 @@ fn vibration_as(level: f32, rumble: TriggerRumble) -> Trigger {
     }
 }
 
-/// Whether the engine's own resistance curve ([`pull`]) is added on a pulled
-/// trigger the title has set no effect on (`CMAC_DS_TRIGGER_PULL`). LARP More
-/// Better v0.8.1 (82a3657) and vodka have no such curve: there a trigger moves
-/// freely unless the title says otherwise, which is `Off` here. `Auto` (not
-/// set) is what this engine did before the switch: the curve follows the
+/// Whether the engine's own resistance curve ([`pull`]) is added on a pulled trigger the
+/// title has set no effect on (`CMAC_DS_TRIGGER_PULL`). Other ports have no such curve:
+/// there a trigger moves freely unless the title says otherwise, which is `Off` here.
+/// `Auto` (not set) is what this engine did before the switch: the curve follows the
 /// `pad` word of the trial (`cmac_gpu::trial_pad_feedback`). 2026-12-22.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PullSetting {
@@ -940,12 +933,9 @@ fn apply_split_click(state: &mut PadState, create_held: bool) {
     state.buttons |= MENU;
 }
 
-/// A stick byte (0 to 255, the pad's centre 128) as -1 to 1 with the centre
-/// exactly 0: 128 steps below it, 127 above. No calibration and no dead zone:
-/// the ends still reach -1 and 1. From vodka (skuza-oss/vodka) v0.9.0, b9378de
-/// (its #4179; there from recompdev/tequila v0.3.0, 49973e7, GPL-3.0),
-/// `gameinput/playstation.rs` `stick_axis`, GPL-3.0-or-later; 2026-12-22.
-/// `CMAC_DS_STICK_CENTRE=0` reads [`stick_axis_before`].
+/// A stick byte (0 to 255, the pad's centre 128) as -1 to 1 with the centre exactly 0:
+/// 128 steps below it, 127 above. No calibration and no dead zone: the ends still reach
+/// -1 and 1. `CMAC_DS_STICK_CENTRE=0` reads [`stick_axis_before`].
 fn stick_axis(v: u8) -> f32 {
     let from_centre = f32::from(v) - 128.0;
     (from_centre / if v < 128 { 128.0 } else { 127.0 }).clamp(-1.0, 1.0)
@@ -1199,12 +1189,9 @@ pub(super) fn release_report(
 }
 
 /// Sends a trigger release and, when it did not go out and `retry`
-/// (`CMAC_DS_RELEASE_RETRY`), once more a moment later: after the last one the
-/// handle is closed and nobody is left to try, and a DualSense keeps its
-/// resistance until it is switched off. The idea is vodka's (skuza-oss/vodka
-/// v0.9.0, 2ee1ff2, #4703, `ReleaseRetry`, GPL-3.0-or-later); while a pad is
-/// open this reader already sends an unconfirmed release again every 50 ms
-/// until it goes out, where vodka's sends one more. 2026-12-22.
+/// (`CMAC_DS_RELEASE_RETRY`), once more a moment later: after the last one the handle is
+/// closed and nobody is left to try, and a DualSense keeps its resistance until it is
+/// switched off. 2026-12-22.
 #[cfg(any(windows, test))]
 fn send_release(retry: bool, mut send: impl FnMut() -> bool) -> bool {
     if send() {
@@ -2578,8 +2565,8 @@ mod tests {
         assert!((pad.left_trigger - 0.5).abs() < 0.01);
     }
 
-    /// vodka v0.9.0's `a_centred_stick_reads_exactly_zero_and_the_ends_reach_one` (b9378de), and
-    /// what the reading was before.
+    /// `a_centred_stick_reads_exactly_zero_and_the_ends_reach_one`, and what the reading was
+    /// before.
     #[test]
     fn a_centred_stick_reads_exactly_zero_and_the_ends_reach_one() {
         use super::{stick_axis, stick_axis_before};
@@ -2602,8 +2589,8 @@ mod tests {
         assert_eq!(stick_axis_before(128), 0.5 / 127.5);
     }
 
-    /// vodka v0.9.0's `every_stick_byte_reads_the_same_on_both_sticks_and_transports` (b9378de),
-    /// also with `CMAC_DS_STICK_CENTRE=0`, whose reading is the one from before.
+    /// `every_stick_byte_reads_the_same_on_both_sticks_and_transports`, also with
+    /// `CMAC_DS_STICK_CENTRE=0`, whose reading is the one from before.
     #[test]
     fn every_stick_byte_reads_the_same_on_both_sticks_and_transports() {
         // Y is inverted (down on the pad is positive); X is not. Each report form carries the
@@ -2969,11 +2956,10 @@ mod tests {
         assert_eq!(vib[9], 80);
     }
 
-    /// 2026-12-22. Trigger rumble can be turned off, as LARP More Better v0.8.1's
-    /// "DualSense trigger rumble" row does (82a3657, `parse_trigger_rumble`): the
-    /// levels `SetRumble` carries then give no effect, and the title's own effect
-    /// on a trigger still reaches the pad. Not set and `wall` give the bytes they
-    /// gave before.
+    /// 2026-12-22. Trigger rumble can be turned off, as another port's "DualSense trigger
+    /// rumble" row does: the levels `SetRumble` carries then give no effect, and the
+    /// title's own effect on a trigger still reaches the pad. Not set and `wall` give the
+    /// bytes they gave before.
     #[test]
     fn trigger_rumble_can_be_turned_off_and_is_otherwise_as_it_was() {
         assert_eq!(parse_trigger_rumble(None), TriggerRumble::Vibrate);
@@ -3017,10 +3003,9 @@ mod tests {
         assert_eq!(resolve_trigger_transition(before, wanted).left, effect_off());
     }
 
-    /// 2026-12-22. `CMAC_DS_TRIGGER_PULL`: not set, the engine's own pull curve
-    /// follows the trial as it did before the switch; `0` leaves the triggers to
-    /// the title's own effects alone (LARP More Better v0.8.1 and vodka have no
-    /// such curve); `1` adds the curve without the trial.
+    /// 2026-12-22. `CMAC_DS_TRIGGER_PULL`: not set, the engine's own pull curve follows
+    /// the trial as it did before the switch; `0` leaves the triggers to the title's own
+    /// effects alone; `1` adds the curve without the trial.
     #[test]
     fn the_pull_curve_follows_its_switch_and_the_trial_when_not_set() {
         use std::ffi::OsStr;
@@ -3062,9 +3047,7 @@ mod tests {
         assert_eq!(curve.wire(own, [0.0, 0.5], super::super::ps5_trigger::Intensity::Strong, true).right, weapon);
     }
 
-    /// 2026-12-22. `CMAC_DS_TRIGGER_STRENGTH` takes a percentage as well, as LARP
-    /// More Better v0.8.1's `LARP_DS_TRIGGER_STRENGTH` does (82a3657); its four
-    /// words read as before, and so does a value that is neither.
+    /// 2026-12-22.
     #[test]
     fn the_trigger_strength_takes_its_words_or_a_percentage() {
         use super::super::ps5_trigger::Intensity;

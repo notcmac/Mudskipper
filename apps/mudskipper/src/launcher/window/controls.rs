@@ -15,14 +15,11 @@ thread_local! {
     static LIST: RefCell<Option<(u8, comfort::List)>> = const { RefCell::new(None) };
 }
 
-// 2026-12-22. An open list by keyboard (`comfort::List`, after vodka v0.9.0's
-// `launcher/src/dropdown.ts`): in the Play settings menu, Up and Down move a row and stop at the ends, Home and End go to the
-// first and the last, Enter and the space choose the row that is lit, and a
-// letter goes to the next row that starts with it (more letters typed quickly
-// go on with the word). Esc closes the list as before (`window::procedure`,
-// `settings::keys`). Before, the arrows went by the places of the regions,
-// Home, End and letters did nothing, and a letter that is a key of the
-// window's (Q, E, H) did its own work under the open list.
+// 2026-12-22. An open list by keyboard: in the Play settings menu, Up and Down move a row and stop at the ends, Home and End
+// go to the first and the last, Enter and the space choose the row that is lit, and a letter goes to the next row that starts
+// with it (more letters typed quickly go on with the word). Esc closes the list as before (`window::procedure`,
+// `settings::keys`). Before, the arrows went by the places of the regions, Home, End and letters did nothing, and a letter
+// that is a key of the window's (Q, E, H) did its own work under the open list.
 
 /// The list that is open: which (0 the Play settings menu; 1 was Settings'
 /// profile menu until 2026-12-25) and its rows from the top, each with what a
@@ -138,7 +135,7 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
 /// `WM_CHAR`: a letter, a digit or the space typed where a list is open
 /// (2026-12-22); `true` where it was the list's.
 pub(super) fn typed(window: HWND, character: usize) -> bool {
-    OPENING.load(Ordering::Relaxed) == OPEN_IN && in_list(window, character, true)
+    in_list(window, character, true)
 }
 
 pub(super) fn clear() {
@@ -204,9 +201,6 @@ fn next(items: &[kit::Region], current: Option<Hit>, key: usize) -> Option<Hit> 
 }
 
 pub(super) fn key(window: HWND, key: usize) -> bool {
-    if OPENING.load(Ordering::Relaxed) != OPEN_IN {
-        return false;
-    }
     // (The achievements' tiles are gone over also where they are scrolled out of sight.)
     if !hub::modal() && !play_menu::is_open() && with(|s| s.page == Page::Achievements).unwrap_or(false) && page_achievements::key(key) {
         again(window);

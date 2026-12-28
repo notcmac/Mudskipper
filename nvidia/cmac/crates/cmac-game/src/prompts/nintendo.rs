@@ -1,7 +1,5 @@
 //! Switch Pro and paired Joy-Con labels for the title's positional Xbox controls. Only the
 //! pictures change: SDL keeps supplying the same south/east/west/north input.
-//!
-//! From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
 
 use cmac_core::pad::PadControl;
 

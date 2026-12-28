@@ -36,6 +36,12 @@ pub(crate) fn native() -> bool {
     })
 }
 
+/// The engine that plays, by the name the launcher has for it (its `cmac::native::NAME`), the same
+/// in every language: the window's title, F5's panel and the F1 menu's foot say it.
+pub fn engine_name() -> &'static str {
+    if native() { "CMAC Windows (Native)" } else { "CMAC" }
+}
+
 /// What a part's own switch asks for (`CMAC_NATIVE_TABLES`, `CMAC_NATIVE_FINDS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

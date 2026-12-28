@@ -1,12 +1,9 @@
 //! The launcher's own settings files (`launcher.txt`, `overlay.txt`), read and
 //! written so that a damaged or a held one is never lost (2026-12-22).
 //!
-//! The behaviour is vodka's (skuza-oss/vodka, v0.9.0, commits 4740ce7,
-//! d601add and 67ab19f, GPL-3.0-or-later, `launcher/src-tauri/src/config.rs`:
-//! an unreadable settings file is kept as `.bak` before it is written over),
-//! written anew here for this launcher's `key=value` files. Until then
-//! ([`super::read`]) a file with one wrong letter, or one another program
-//! held open for a moment, was read as no file at all: every choice was the
+//! The behaviour is another port's, written anew here for this launcher's `key=value`
+//! files. Until then ([`super::read`]) a file with one wrong letter, or one another
+//! program held open for a moment, was read as no file at all: every choice was the
 //! default's again, and the next click wrote that over the player's file.
 //!
 //! * A file held open is asked for again for half a second. One that stays

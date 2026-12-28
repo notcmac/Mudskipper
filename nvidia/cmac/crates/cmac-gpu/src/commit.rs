@@ -18,18 +18,15 @@
 //! free pages. It says so once, then counts. Over the floor nothing
 //! changes.
 //!
-//! Paced since 2026-12-13 ([`let_go_due`], [`next_wait_ms`]): a friend's
-//! RTX 5080 benchmark (a 49 GB commit limit, 32 GB of RAM and a small page
-//! file; about 1.4 to 3.9 GB left in play) had the valve engaged for the
-//! rest of the session, and each sweep's let-go gave back 0 to 16 MB while
-//! the title made every host list, draw state and send buffer again on its
-//! next frame: one frame of 66 to 103 ms every second (p99 17-29 ms before
-//! the valve engaged, 67-99 ms after; 1% low 11.9 fps against vodka's 23.8
-//! on the same PC and route). The other dev's word was "memory release and
-//! it refills". Now a let-go that gives back little doubles the wait before
-//! the next (2 s up to 5 min); one that gives back 64 MB or more keeps the
-//! sweep's pace; under a quarter of the floor (1 GiB), or 512 MB less left
-//! than at the last let-go, one is made at once.
+//! Paced since 2026-12-13 ([`let_go_due`], [`next_wait_ms`]): a friend's RTX 5080
+//! benchmark (a 49 GB commit limit, 32 GB of RAM and a small page file; about 1.4 to 3.9
+//! GB left in play) had the valve engaged for the rest of the session, and each sweep's
+//! let-go gave back 0 to 16 MB while the title made every host list, draw state and send
+//! buffer again on its next frame: one frame of 66 to 103 ms every second. The other
+//! dev's word was "memory release and it refills". Now a let-go that gives back little
+//! doubles the wait before the next (2 s up to 5 min); one that gives back 64 MB or more
+//! keeps the sweep's pace; under a quarter of the floor (1 GiB), or 512 MB less left than
+//! at the last let-go, one is made at once.
 //!
 //! And the room the page files can still grow into counts as left since
 //! 2026-12-13 ([`grow_room`]): the friend's page file was Windows' to size

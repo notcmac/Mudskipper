@@ -2,9 +2,7 @@
 //! The stage can clear its optional object before one unchecked virtual call.
 //! Other exceptions continue through the ordinary crash diagnostics.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
-//! `crates/larp-loader/src/parachute_guard.rs`, 2026-12-22. On unless
-//! `CMAC_PARACHUTE_GUARD=0` (`apps/cmac` `title_guards.rs`); off in vodka.
+//! On unless `CMAC_PARACHUTE_GUARD=0` (`apps/cmac` `title_guards.rs`); off.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;

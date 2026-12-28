@@ -87,10 +87,9 @@ const WHO_WORDS: [&str; WHOS] = [
     "ray-tracing whole copy",
 ];
 
-/// What a refresh was scheduled for: who, and the bytes from its address
-/// the title's call declares (`None`: no size is known). Outside
-/// diagnostics builds only who: the placement mover reads it
-/// (`crate::cardmem::placeline`, vodka 64253c8, 2026-12-10).
+/// What a refresh was scheduled for: who, and the bytes from its address the title's call
+/// declares (`None`: no size is known). Outside diagnostics builds only who: the
+/// placement mover reads it.
 #[derive(Clone, Copy)]
 pub(crate) struct Ask {
     who: Who,

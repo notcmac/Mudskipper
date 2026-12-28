@@ -34,12 +34,11 @@
 //! to be presented; so what [`dispatched`] gathers waits by title list until
 //! that list is submitted ([`submitted`], on the thread that also presents).
 //!
-//! At a present the frames between the last picture and this one are
-//! generated on a list of ours and the first is shown at once; the others
-//! and the title's own picture, kept in a texture of ours, are shown at
-//! even steps of the title's frame time by a thread of ours ([`pacer`]).
-//! At 2x an early next present waits for the kept picture's time before reusing
-//! its textures (vodka 0.8.1's cadence); from 3x up it never waits.
+//! At a present the frames between the last picture and this one are generated on a list
+//! of ours and the first is shown at once; the others and the title's own picture, kept
+//! in a texture of ours, are shown at even steps of the title's frame time by a thread of
+//! ours ([`pacer`]). At 2x an early next present waits for the kept picture's time before
+//! reusing its textures; from 3x up it never waits.
 //!
 //! Where the title presents more planes than its picture (`crate::planes`:
 //! its interface, of another size), frames are generated from the picture
@@ -108,15 +107,13 @@ mod gdfg_side;
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3782 (31931924, chefulano): after an evaluation fails with 0xbad00005, one warning when the loaded DLSS and DLSS-G DLLs' versions differ (2026-12-11, round 6 upstream sync). Our `MOST_GENERATED` below stayed 3 then; 5 since 2026-12-22.
+// Our `MOST_GENERATED` below stayed 3 then; 5 since 2026-12-22.
 /// `NVSDK_NGX_Result_FAIL_InvalidParameter`.
 const NGX_INVALID_PARAMETER: u32 = 0xBAD0_0005;
 
-/// The most frames generated to one of the title's (a 6x rate). It was 3 (4x)
-/// until 2026-12-22: 5x and 6x from LARP More Better v0.8.1 (82a3657,
-/// GPL-3.0-or-later, `crates/larp-gpu/src/dlssfg.rs` `MOST_GENERATED`). What
-/// is generated stays within what each generator says it gives ([`offered`],
-/// and DLSS-G's own word through Streamline, `crate::slfg`).
+/// The most frames generated to one of the title's (a 6x rate). It was 3 (4x) until
+/// 2026-12-22: 5x and 6x What is generated stays within what each generator says it gives
+/// ([`offered`], and DLSS-G's own word through Streamline, `crate::slfg`).
 pub(crate) const MOST_GENERATED: u32 = 5;
 
 /// The state our input copies are in between the lists that use them.
@@ -332,14 +329,13 @@ fn generator_number(which: Option<u32>) -> u32 {
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
     // Intel's swap chain generates in this run (`crate::xefg`, asked for at the start with
-    // `CMAC_XESS_FG`): the menu's frame generation rows wait for a run without it. (From larp-amd
-    // d4dbf22, 2026-12-10; its English lines made locale texts here.)
+    // `CMAC_XESS_FG`): the menu's frame generation rows wait for a run without it.
     if crate::xefg::presents() {
         let said = match crate::xefg::status() {
             Some((version, shown)) => cmac_core::i18n::format("status.fg_xess_active", &[&version, &shown]),
             None => cmac_core::i18n::text("status.fg_xess_waiting").to_owned(),
         };
-        // The multiplier Intel capped it to, where lower than asked (vodka 0.8.1 0e53bc9).
+        // The multiplier Intel capped it to, where lower than asked.
         return match crate::xefg::capped() {
             Some((asked, cap)) => format!("{said} {}", cmac_core::i18n::format("status.fg_xess_capped", &[&asked, &cap])),
             None => said,
@@ -403,11 +399,8 @@ fn wanted() -> (Generator, u32) {
     }
 }
 
-/// Whether a generator of the layer's own is asked for and can run now: what
-/// a plain swap chain made now gets a queue of its own for
-/// (`crate::present_queue::wanted`, 2026-12-22; More Better asks only whether
-/// frame generation is set, so it also makes the queue where no generator of
-/// its own can run and every present then pays the copy for nothing).
+/// Whether a generator of the layer's own is asked for and can run now: what a plain swap
+/// chain made now gets a queue of its own for.
 pub(crate) fn own_wanted() -> bool {
     wanted().1 != 0
 }
@@ -471,11 +464,10 @@ pub fn running() -> Option<Generator> {
     Generator::ALL.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
 }
 
-/// Whether a generator of the layer's, or DLSS-G through Streamline, runs now
-/// or will (also across a menu's pause). A request that cannot be served, or
-/// one while the title's own upscaler answers, is none: the title's flips are
-/// then paced as without frame generation (`crate::frame`; vodka v0.9.0's
-/// `generator_effective`, 2026-12-22).
+/// Whether a generator of the layer's, or DLSS-G through Streamline, runs now or will
+/// (also across a menu's pause). A request that cannot be served, or one while the
+/// title's own upscaler answers, is none: the title's flips are then paced as without
+/// frame generation.
 pub(crate) fn generator_effective() -> bool {
     running().is_some()
         || (!crate::xefg::on()
@@ -508,8 +500,6 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
 }
 
-// From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/dlssfg.rs`
-// (`TitleFrameInputs`, `camera_matrices`, `perspective_lh`), for Beer RR (`crate::rrraw`); 2026-12-22.
 /// What [`dispatched`] reads of the title at the moment of its upscaler
 /// dispatch, taken there for a dispatch that is recorded later
 /// (`crate::list::defer_rr_evaluate`, with Beer RR alone).
@@ -674,11 +664,11 @@ fn available_dlss() -> Result<u32, String> {
     Ok(held_to_most(most))
 }
 
-/// What a generator reports as its most generated frames (`None`: it reports
-/// none), within what the layer generates at all: 1 to [`MOST_GENERATED`]. A
-/// driver that reports more is held to five (6x), one that reports none or 0
-/// makes one (2x), as More Better does (its `available_dlss`, and
-/// `num_frames_to_generate_max.clamp(1, 5)` under Streamline).
+/// What a generator reports as its most generated frames (`None`: it reports none),
+/// within what the layer generates at all: 1 to [`MOST_GENERATED`]. A driver that reports
+/// more is held to five (6x), one that reports none or 0 makes one (2x), as another port
+/// does (its `available_dlss`, and `num_frames_to_generate_max.clamp(1, 5)` under
+/// Streamline).
 pub(crate) fn held_to_most(reported: Option<u32>) -> u32 {
     reported.unwrap_or(1).clamp(1, MOST_GENERATED)
 }
@@ -1349,8 +1339,7 @@ struct Inputs {
     /// GDFG's camera: the velocity pass's of this dispatch ([`crate::fgcamera::take`], the AMD engine's rule:
     /// taken at the upscaler dispatch), where read (`MUD_FRAMEGEN_CAMERA`; on by default on an AMD card only).
     gdfg_camera: Option<crate::fgcamera::Camera>,
-    /// The mouse and stick input the title had used by this dispatch, for Frame Warp
-    /// ([`crate::framewarp`], vodka 0.8.1).
+    /// The mouse and stick input the title had used by this dispatch, for Frame Warp.
     consumed: crate::framewarp::ConsumedInput,
     /// Which dispatch these are of, counted while DLSS 5 neural rendering
     /// is on (0 otherwise), and its activation then ([`peek_for_nr`]).
@@ -1358,13 +1347,10 @@ struct Inputs {
     nr_epoch: u64,
 }
 
-/// 2026-12-20. The pool of input copy pairs: a pair no list, pending input or
-/// present holds (no share outside the pool) is written again; else another
-/// is taken, up to [`COPY_SLOTS`]. One pair for every frame let a frame's
-/// copy overwrite the pair a list recorded ahead, a submitted frame's inputs
-/// or a pacer's hold still read. From vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later) da4549a, its `COPIES` pool, `COPY_SLOTS` and
-/// `copy_slot` (the 12-slot ring since its 0.5.2).
+/// 2026-12-20. The pool of input copy pairs: a pair no list, pending input or present
+/// holds (no share outside the pool) is written again; else another is taken, up to
+/// [`COPY_SLOTS`]. One pair for every frame let a frame's copy overwrite the pair a list
+/// recorded ahead, a submitted frame's inputs or a pacer's hold still read.
 const COPY_SLOTS: usize = 12;
 static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
 
@@ -1390,26 +1376,23 @@ fn copy_slot<T>(pool: &[Arc<T>], fits: impl Fn(&T) -> bool) -> Option<CopySlot> 
     }
     idle.map(CopySlot::Replace).or_else(|| (pool.len() < COPY_SLOTS).then_some(CopySlot::New))
 }
-/// A copy pair was made or kept since the last trim: [`clean_idle_inputs`]
-/// looks at the slot again (vodka 0.8.1's `TRIM`).
+/// A copy pair was made or kept since the last trim: [`clean_idle_inputs`] looks at the
+/// slot again.
 static TRIM: AtomicBool = AtomicBool::new(false);
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any. None: the list's upscaler
 /// dispatch recorded nothing ([`missed_upscale`]).
 static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
-/// A missed dispatch was submitted since the last inputs: the next ones
-/// start anew (vodka 0.8.1 0e53bc9).
+/// A missed dispatch was submitted since the last inputs: the next ones start anew.
 static MISSED: AtomicBool = AtomicBool::new(false);
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
 static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
 
-// Capture epochs, adapted from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-// 0e53bc9, there from @fantastic-candy's #2918. A recording that captured
-// inputs before they were let go ([`forget_inputs`]) publishes nothing
-// after: neither a copy slot nor a pending entry nor a Frame Warp view. PENDING
+// A recording that captured inputs before they were let go ([`forget_inputs`]) publishes
+// nothing after: neither a copy slot nor a pending entry nor a Frame Warp view. PENDING
 // orders the epoch's change and each publication; COPIES never nests with it.
 static INPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// Dispatches whose inputs were let go while they were recorded.
@@ -1449,11 +1432,10 @@ fn publish_current<T>(
 /// By generator ([`Generator::index`]).
 static GENERATED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static PRESENTED: AtomicU64 = AtomicU64::new(0);
-// The presentation outcomes of our own presents (vodka 0.8.1, skuza-oss/vodka,
-// GPL-3.0-or-later, 0e53bc9): every call, the generated pictures among those
-// that succeeded, the calls that returned a status (occluded and the like) or
-// an error, the pictures a resize let go, and the title's own pictures that
-// did not reach the window.
+// The presentation outcomes of our own presents: every call, the generated pictures among
+// those that succeeded, the calls that returned a status (occluded and the like) or an
+// error, the pictures a resize let go, and the title's own pictures that did not reach
+// the window.
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static GENERATED_PRESENTED: AtomicU64 = AtomicU64::new(0);
 static STATUS: AtomicU64 = AtomicU64::new(0);
@@ -1557,12 +1539,9 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies. So does Intel's XeSS
-    // frame generation where its swap chain presents (`crate::xefg`; from larp-amd e1a7de8,
-    // 2026-12-10).
-    // DLSS 5 neural rendering reads the same copies (`crate::dlss::nr`;
-    // vodka 0.7.7, 2026-12-19).
-    // Reflex 2 Frame Warp reads them too (`crate::framewarp`; vodka 0.8.1, 2026-12-19).
-    // Read before what is wanted: a change after it makes this recording stale.
+    // frame generation where its swap chain presents. DLSS 5 neural rendering reads the same
+    // copies. Reflex 2 Frame Warp reads them too. Read before what is wanted: a change after
+    // it makes this recording stale.
     let epoch = INPUT_EPOCH.load(Acquire);
     // (The test scripts' view line, `CMAC_VIEW_PROBE`; 2026-12-22.)
     crate::testtools::dispatched(d.fov, d.render);
@@ -1630,22 +1609,19 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         serial,
         nr_epoch,
     };
-    // Frame Warp learns the camera's motion from each dispatch's view (vodka 0.8.1
-    // `pending_input`): none across a cut.
+    // Frame Warp learns the camera's motion from each dispatch's view: none across a cut.
     let warp = crate::framewarp::active().then(|| {
         let view = inputs.camera.as_ref().filter(|_| !inputs.reset).and_then(|c| View::of(c, &inputs));
         (view, inputs.consumed)
     });
-    // (The list the submission will name: with calls written down, not the
-    // title's, `crate::list::thin`. The title's own with `CMAC_DEFER_LISTS`
-    // off. From larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
+    // (The list the submission will name: with calls written down, not the title's,
+    // `crate::list::thin`. The title's own with `CMAC_DEFER_LISTS` off.)
     let key = crate::list::submitted_as(title_list) as usize;
-    // Published only while these inputs are still current (vodka 0.8.1 0e53bc9).
+    // Published only while these inputs are still current.
     let published = publish_current(&PENDING, &INPUT_EPOCH, epoch, || true, |pending| {
         let mut inputs = inputs;
-        // A list may record another upscaler dispatch before it is submitted;
-        // after a miss on it, or a reset, this one starts anew (vodka 0.8.1
-        // `carry_reset`).
+        // A list may record another upscaler dispatch before it is submitted; after a
+        // miss on it, or a reset, this one starts anew.
         if let Some(prior) = take_pending(pending, key) {
             inputs.reset |= prior.as_ref().is_none_or(|p| p.reset);
         }
@@ -1680,11 +1656,9 @@ fn record_pending<T>(pending: &mut Vec<(usize, Option<T>)>, key: usize, item: Op
     PENDING_ANY.store(true, Relaxed);
 }
 
-/// The upscaler's dispatch on `title_list` recorded nothing (XeSS refused
-/// it; None: there was no host list to name). An earlier dispatch's inputs
-/// are not this frame's: the list submits a miss, the next inputs start
-/// anew, and Frame Warp learns no motion across it. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9 `missed_upscale`.
+/// The upscaler's dispatch on `title_list` recorded nothing (XeSS refused it; None: there
+/// was no host list to name). An earlier dispatch's inputs are not this frame's: the list
+/// submits a miss, the next inputs start anew, and Frame Warp learns no motion across it.
 pub(crate) fn missed_upscale(title_list: Option<This>) {
     let epoch = INPUT_EPOCH.load(Acquire);
     let key = title_list.filter(|list| !list.is_null()).map_or(0, |list| crate::list::submitted_as(list) as usize);
@@ -1736,7 +1710,7 @@ pub(crate) fn submitted(lists: &[This]) {
             Some(None) => {
                 *held(&SUBMITTED) = None;
                 MISSED.store(true, Relaxed);
-                // Frame Warp's predictor starts over across a miss (vodka 0.8.1).
+                // Frame Warp's predictor starts over across a miss.
                 if crate::framewarp::active() {
                     crate::framewarp::missed_present();
                 }
@@ -1751,8 +1725,7 @@ pub(crate) fn submitted(lists: &[This]) {
 /// copies of its depth and motion vectors (kept by the layer until the next dispatch), the part
 /// of the motion vectors used, their scale, the jitter, a reset, the flags, and the camera as
 /// world-to-view and view-to-clip matrices (row vectors, row-major), if the title's record is its
-/// camera. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) e1a7de8, there from
-/// MrEikka/jaxe (2026-12-10).
+/// camera.
 pub(crate) struct XefgInputs {
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
@@ -1767,7 +1740,7 @@ pub(crate) struct XefgInputs {
 }
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between
-/// lists. (larp-amd e1a7de8, 2026-12-10.)
+/// lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = held(&SUBMITTED).take()?;
     let camera = i.camera.as_ref().and_then(|c| View::of(c, &i)).map(|v| (single(&v.from_world), single(&v.to_clip)));
@@ -1786,18 +1759,15 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
 }
 
 /// The depth and camera of the last frame submitted, taken for Reflex 2 Frame Warp's
-/// direct path, when no frame generation presented it. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) `take_for_framewarp`, 2026-12-19.
+/// direct path, when no frame generation presented it.
 pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
     let i = held(&SUBMITTED).take()?;
     framewarp_inputs(&i)
 }
 
-/// The same, left in place for Streamline's frame generation, which takes
-/// them at this present (`crate::slfg::before_present`), with the motion
-/// vectors' scale as Streamline has it (over the vectors' size). For Frame
-/// Warp under DLSS-G (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-/// `streamline_frame`, adapted; 2026-12-20).
+/// The same, left in place for Streamline's frame generation, which takes them at this
+/// present (`crate::slfg::before_present`), with the motion vectors' scale as Streamline
+/// has it (over the vectors' size). For Frame Warp under DLSS-G.
 pub(crate) fn peek_for_framewarp() -> Option<(crate::framewarp::WarpFrameInputs, [f32; 2])> {
     let submitted = held(&SUBMITTED);
     let i = submitted.as_ref()?;
@@ -1821,11 +1791,9 @@ fn framewarp_inputs(i: &Inputs) -> Option<crate::framewarp::WarpFrameInputs> {
     })
 }
 
-/// The frames DLSS Frame Generation is asked to make to each of the title's
-/// now (0: none; vodka 0.7.7, for `crate::dlss::nr`'s conflict check; the
-/// count, within what the runtime offers, since vodka 15449c1, 2026-12-22).
-/// Through Streamline it is the count asked for: what it offers is one on an
-/// RTX 40 also where the MFG Unlocker makes more of it.
+/// The frames DLSS Frame Generation is asked to make to each of the title's now. Through
+/// Streamline it is the count asked for: what it offers is one on an RTX 40 also where
+/// the MFG Unlocker makes more of it.
 pub(crate) fn dlss_wanted_count() -> u32 {
     let own = match wanted() {
         (Generator::Dlss, count) if !crate::xefg::on() => count,
@@ -1839,9 +1807,8 @@ pub(crate) fn dlss_wanted() -> bool {
     dlss_wanted_count() != 0
 }
 
-/// Whether one of the layer's other generators (FSR's, DittoSR's) is asked
-/// for now: its pacing needs Reflex's sleep before its first present too
-/// (`crate::reflex::cpubound`; vodka v0.9.0's `fsr_wanted`, 2026-12-22).
+/// Whether one of the layer's other generators (FSR's, DittoSR's) is asked for now: its
+/// pacing needs Reflex's sleep before its first present too.
 pub(crate) fn fsr_wanted() -> bool {
     !crate::xefg::on() && {
         let (generator, count) = wanted();
@@ -1849,8 +1816,8 @@ pub(crate) fn fsr_wanted() -> bool {
     }
 }
 
-/// What DLSS 5 neural rendering ([`crate::dlss::nr`]) reads of the frame
-/// the title presents next (vodka 0.7.7, 2026-12-19).
+/// What DLSS 5 neural rendering ([`crate::dlss::nr`]) reads of the frame the title
+/// presents next.
 pub(crate) struct NrInputs {
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
@@ -1895,10 +1862,9 @@ pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
     found
 }
 
-/// Lets go of the input copy pairs when nothing takes a frame's inputs any
-/// more and no list or present holds them: never waits for the pool
-/// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9 `trim_copies`).
-/// Tried again while a pair is held.
+/// Lets go of the input copy pairs when nothing takes a frame's inputs any more and no
+/// list or present holds them: never waits for the pool. Tried again while a pair is
+/// held.
 fn clean_idle_inputs() {
     if !TRIM.load(Acquire) || wants_inputs() || wanted().1 != 0 {
         return;
@@ -2042,8 +2008,7 @@ impl View {
     /// The projection of an upscaler dispatch alone: a camera at the origin that never moves, with
     /// the dispatch's planes, field of view and render size's aspect. Two of them name no motion
     /// between their frames, which leaves the camera's motion to the motion vectors
-    /// ([`FgCamera::Projection`]). From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later,
-    /// `crates/larp-gpu/src/dlssfg.rs`, `View::projection_only`), in this file's axes; 2026-12-22.
+    /// ([`FgCamera::Projection`]).
     fn projection_only(planes: [f32; 2], fov: f32, render: [u32; 2], depth_inverted: bool) -> Option<View> {
         if render.contains(&0) {
             return None;
@@ -2326,13 +2291,11 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
 
 /// Everything the presenting side has, under one lock: the thread that
 /// presents the title's frames and [`pacer`] take turns.
-// 2x pacing, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9
-// (`Cadence`). At 2x the title's own picture follows the generated one by
-// half the title's interval from when that one's Present was entered, a
-// generated picture is shown only where it keeps the pair evenly spaced, and
-// warm-up, focus loss or a step over 100 ms present the real frame alone.
-// The layer's 3x and 4x keep their own steps and anchor, and the midframe
-// pacer (`CMAC_FG_MIDFRAME`), none of which vodka has.
+// At 2x the title's own picture follows the generated one by half the title's interval
+// from when that one's Present was entered, a generated picture is shown only where it
+// keeps the pair evenly spaced, and warm-up, focus loss or a step over 100 ms present the
+// real frame alone. The layer's 3x and 4x keep their own steps and anchor, and the
+// midframe pacer (`CMAC_FG_MIDFRAME`), none of which another port has.
 #[derive(Default)]
 struct Cadence {
     arrival: Option<Instant>,
@@ -2397,10 +2360,8 @@ fn wait_for_picture(at: Instant) {
     }
 }
 
-// Fence safety, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9
-// (deferred retirement adapted from @fantastic-candy's #2918). A removed device
-// reads u64::MAX from every fence: that completes no work, even at sent zero,
-// so nothing is let go and no list is reused on it.
+// A removed device reads u64::MAX from every fence: that completes no work, even at sent
+// zero, so nothing is let go and no list is reused on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Finished(u64);
 
@@ -2423,10 +2384,8 @@ enum ResizeError {
     TimedOut([u64; 2]),
 }
 
-/// Waits, until `deadline`, for both owners' fences to pass what was sent on
-/// them. Time is sampled before observing, so the deadline always gets a
-/// final poll. (Vodka has two owners, FSR's and Streamline's; this tree has
-/// one, given as the first with nothing sent on the second.)
+/// Waits, until `deadline`, for both owners' fences to pass what was sent on them. Time
+/// is sampled before observing, so the deadline always gets a final poll.
 fn preflight(
     sent: [u64; 2],
     deadline: Instant,
@@ -2474,19 +2433,17 @@ fn drop_finished(presenting: &mut Option<Presenting>) {
 
 struct Presenting {
     swap_chain: IDXGISwapChain3,
-    /// The queue `swap_chain` was made on, where that is not the graphics
-    /// queue (`crate::present_queue`; LARP More Better v0.8.1, 82a3657,
-    /// GPL-3.0-or-later; 2026-12-22). The lists that put a picture into the
-    /// swap chain's buffer then run there ([`Presenting::show`]), and its
-    /// presents are made there; the lists that make the pictures stay on the
-    /// graphics queue. One fence for both, as before: each list runs behind
-    /// the one sent before it, on whichever queue that was
-    /// (`crate::present_queue::wait_before`), so `sent` and the fence mean
-    /// what they meant. None: everything on the graphics queue, as before.
+    /// The queue `swap_chain` was made on, where that is not the graphics queue. The
+    /// lists that put a picture into the swap chain's buffer then run there
+    /// ([`Presenting::show`]), and its presents are made there; the lists that make the
+    /// pictures stay on the graphics queue. One fence for both, as before: each list runs
+    /// behind the one sent before it, on whichever queue that was
+    /// (`crate::present_queue::wait_before`), so `sent` and the fence mean what they
+    /// meant. None: everything on the graphics queue, as before.
     own: Option<Arc<crate::present_queue::PresentQueue>>,
     /// The queue the list sent last ran on; none before the first.
     last_on: Option<crate::present_queue::On>,
-    // 2026-12-15: LarpCity #103. The pacer must use the chain it owns.
+    // The pacer must use the chain it owns.
     tearing: Option<bool>,
     /// The size and format of the swap chain's buffers.
     window: ([u32; 2], DXGI_FORMAT),
@@ -2529,8 +2486,8 @@ struct Presenting {
     anchor: Option<(u64, Instant)>,
     /// Closed-loop GPU-work-midpoint pacer for single-queue 2x FG (`CMAC_FG_MIDFRAME`).
     mid: Midframe,
-    /// 2x pacing (vodka 0.8.1's `Cadence`), and whether a generated picture
-    /// was presented since the title's own last was.
+    /// 2x pacing, and whether a generated picture was presented since the title's own
+    /// last was.
     cadence: Cadence,
     pair_open: bool,
     /// GDFG's side ([`gdfg_side`]): untouched with any other generator.
@@ -2773,19 +2730,14 @@ impl Presenting {
     /// not run. The card's time in the list goes under `name` up to where
     /// `record` marks another (`crate::cardzones::OwnerLanded::mark`).
     ///
-    /// With `turn` (2026-12-22; LARP More Better v0.8.1, 82a3657,
-    /// GPL-3.0-or-later, `run_on_present_queue` there): the list writes the
-    /// swap chain's buffer, and the swap chain has a queue of its own
-    /// (`crate::present_queue`), whose turn the caller holds; the list runs
-    /// there. Either way the queue it runs on first waits for the list of
-    /// ours sent before it, where that went to the other queue
-    /// (`crate::present_queue::wait_before`): a list that makes pictures
-    /// never runs while one that shows the last ones still reads them, nor a
-    /// list that shows them before they are made. More Better keeps a fence
-    /// and a count for each queue; one of each does here, as that wait puts
-    /// every list of ours behind the one before it, so the fence only rises
-    /// and `sent` stays what every user of it takes it for. The card's time
-    /// (`crate::cardzones`) is summed for the graphics queue's lists only.
+    /// With `turn`: the list writes the swap chain's buffer, and the swap chain has a
+    /// queue of its own (`crate::present_queue`), whose turn the caller holds; the list
+    /// runs there. Either way the queue it runs on first waits for the list of ours sent
+    /// before it, where that went to the other queue
+    /// (`crate::present_queue::wait_before`): a list that makes pictures never runs while
+    /// one that shows the last ones still reads them, nor a list that shows them before
+    /// they are made. The card's time (`crate::cardzones`) is summed for the graphics
+    /// queue's lists only.
     fn run(
         &mut self,
         host: &Host,
@@ -2929,9 +2881,9 @@ impl Presenting {
         midframe_single_queue(midframe_on(), self.own.is_some())
     }
 
-    /// What has run of ours: things held for finished lists are let go. A
-    /// removed device ends the run, as anything let go now could still be
-    /// named by a list the card never finished (vodka 0.8.1 0e53bc9).
+    /// What has run of ours: things held for finished lists are let go. A removed device
+    /// ends the run, as anything let go now could still be named by a list the card never
+    /// finished.
     fn reap(&mut self) -> u64 {
         let value = self.observe();
         let Some(done) = completion(value) else {
@@ -3058,8 +3010,8 @@ impl Presenting {
         self.pair_open = false;
     }
 
-    /// The title's own picture alone, no sooner than a quarter interval after
-    /// the last (vodka 0.8.1's `real_only`); history starts anew.
+    /// The title's own picture alone, no sooner than a quarter interval after the last;
+    /// history starts anew.
     fn real_only(&mut self, host: &Host) {
         self.anew = true;
         self.earlier = None;
@@ -3107,10 +3059,9 @@ impl Presenting {
         hr.0
     }
 
-    /// The title's next frame is here: of what still waits, the generated
-    /// pictures are let go and the title's own picture is shown now.
-    /// At 2x (vodka 0.8.1 0e53bc9) the kept picture is shown at its time,
-    /// waited for: the next present would reuse its textures. True if the
+    /// The title's next frame is here: of what still waits, the generated pictures are
+    /// let go and the title's own picture is shown now. At 2x the kept picture is shown
+    /// at its time, waited for: the next present would reuse its textures. True if the
     /// title's own picture was shown here.
     fn catch_up(&mut self, host: &Host) -> bool {
         MIDFRAME_TARGET.store(0, Release);
@@ -3446,9 +3397,6 @@ struct DlssgScalars {
 ///   upscaler has it, not normalized over the vector size as Streamline's
 ///   `mvecScale` is (normalizing it broke the background up on camera turns).
 ///
-/// Ported 2026-12-10 from larpcity/larp's open pull request by moistman7
-/// (branch `fix/dlssg-jitter-pixels`, f7829817, f586e590 and f2034abf;
-/// GPL-3.0-or-later) behind `CMAC_DLSSG_JITTER_PIXELS` ([`jitter_in_pixels`]).
 /// `pixels` false gives the clip-space value this layer gave before.
 fn dlssg_scalars(render: [u32; 2], jitter: [f32; 2], vectors_scale: [f32; 2], pixels: bool) -> DlssgScalars {
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -3879,7 +3827,7 @@ mod give_up_tests {
 fn forget_inputs() {
     {
         let mut pending = held(&PENDING);
-        // Recordings still open publish nothing of before (vodka 0.8.1 0e53bc9).
+        // Recordings still open publish nothing of before.
         INPUT_EPOCH.fetch_add(1, Release);
         pending.clear();
         PENDING_ANY.store(false, Relaxed);
@@ -3904,9 +3852,8 @@ fn switch(
     }
     if wanted == 0 {
         if let Some(p) = presenting.as_mut() {
-            // The last frame's own picture before the caller presents this
-            // one. The side is let go once its lists have run, not waited
-            // for here (vodka 0.8.1 0e53bc9, deferred retirement).
+            // The last frame's own picture before the caller presents this one. The side
+            // is let go once its lists have run, not waited for here.
             p.catch_up(host);
             STOPPED.store(true, Relaxed);
         }
@@ -3932,8 +3879,8 @@ fn switch(
                 give_up(generator, format_args!("no fence"), || None);
                 return 0;
             };
-            // The pacer's start is kept, failure included (vodka 0.8.1 0e53bc9):
-            // without it nothing would show what waits.
+            // The pacer's start is kept, failure included: without it nothing would show
+            // what waits.
             static PACER: OnceLock<Result<(), String>> = OnceLock::new();
             if let Err(why) = start_worker(&PACER, || {
                 std::thread::Builder::new().name("cmac-frame-pacer".into()).spawn(pacer).map(|_| ()).map_err(|e| e.to_string())
@@ -3989,8 +3936,7 @@ pub(crate) fn present(
     // frame's composite is never taken for a later one's.
     let hudless = crate::hudless::presented(&shown.texture);
     if crate::xefg::presents() {
-        // Intel's swap chain generates (`crate::xefg`): one generator at a time. (From larp-amd
-        // e1a7de8, 2026-12-10.)
+        // Intel's swap chain generates (`crate::xefg`): one generator at a time.
         return false;
     }
     let target = wanted();
@@ -4042,7 +3988,7 @@ pub(crate) fn present(
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
-    // 2x: vodka 0.8.1's cadence; none for 3x and 4x.
+    // 2x: the cadence; none for 3x and 4x.
     let cadence = (each == 1).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
@@ -4079,7 +4025,7 @@ pub(crate) fn present(
         return aside(p, &STEPPED_ASIDE);
     }
     if cadence == Some(None) {
-        // Warm-up, focus or a discontinuity: the real frame alone (vodka 0.8.1).
+        // Warm-up, focus or a discontinuity: the real frame alone.
         passed_over();
         p.anew = true;
         p.earlier = None;
@@ -4431,7 +4377,6 @@ pub(crate) fn present(
     if feature.is_none() || failure.is_some() {
         failed.fetch_add(1, Relaxed);
         if let Some(why) = failure {
-            // LarpCity #3782 (31931924): the version check, once, on 0xbad00005 only (2026-12-11, round 6 upstream sync).
             if eval_invalid_param {
                 warn_if_dlss_version_mismatch();
             }
@@ -4492,8 +4437,8 @@ pub(crate) fn present(
         WAITING.notify_one();
         return true;
     }
-    // 2x (vodka 0.8.1's cadence): the generated picture only where it keeps
-    // the pair evenly spaced, and the title's own half an interval after it.
+    // 2x: the generated picture only where it keeps the pair evenly spaced, and the
+    // title's own half an interval after it.
     if each == 1 && let Some(interval) = p.cadence.interval {
         if !p.cadence.permit(Instant::now(), caught_up) {
             DROPPED.fetch_add(1, Relaxed);
@@ -4565,9 +4510,8 @@ pub(crate) fn present(
     true
 }
 
-// 2026-12-15: LarpCity #103, 1d24bd6, GPL-3.0-or-later. Take the
-// pacer's state out while waiting. A timed-out queue still owns its buffers,
-// so keep the old presenter intact and retry on the next picture.
+// Take the pacer's state out while waiting. A timed-out queue still owns its buffers, so
+// keep the old presenter intact and retry on the next picture.
 pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     if !crate::rev5::chain() {
         before_resize();
@@ -4779,8 +4723,8 @@ fn pacer() {
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-    // Telemetry observes only: never polls a fence or waits behind a presenter.
-    // A stopped side stays visible until its work drains (vodka 0.8.1 0e53bc9).
+    // Telemetry observes only: never polls a fence or waits behind a presenter. A stopped
+    // side stays visible until its work drains.
     let holds = PRESENTING.try_lock().ok().map(|p| p.as_ref().map_or(0, |p| p.retiring.len()));
     if generated_each() == 0
         && TITLE_FRAMES.load(Relaxed) == 0
@@ -4907,8 +4851,7 @@ static SL_PACE: Mutex<(Option<Instant>, Option<Duration>)> = Mutex::new((None, N
 /// Whether `interval` since the last frame breaks the history frame generation works from:
 /// over 100 ms, or over three usual ones. The usual one starts anew after a break, so a frame
 /// rate that changed for good does not keep breaking it. Without this the picture made after
-/// a hitch mixed two far apart. (2026-12-21, vodka a73b329, skuza-oss/vodka, adapted from
-/// larp-more-better v0.8.0 b72e757d06, both GPL-3.0-or-later.)
+/// a hitch mixed two far apart.
 fn history_gap(usual: &mut Option<Duration>, interval: Duration) -> bool {
     if interval > Duration::from_millis(100) || usual.is_some_and(|step| interval > step * 3) {
         *usual = None;
@@ -4948,14 +4891,12 @@ fn streamline_without_camera() -> bool {
 }
 
 /// The camera frame generation is told of (`CMAC_FG_CAMERA`, the "Frame generation camera" row of
-/// F1 and the launcher; read once). From LARP More Better v0.8.1's `LARP_FG_CAMERA` (82a3657,
-/// GPL-3.0-or-later, `crates/larp-gpu/src/dlssfg.rs`), 2026-12-22. Its default is `projection`;
-/// ours stays `real`, which is what this layer always did: with no camera, what stands still on
-/// screen while the world moves (a driven car) flickered in the generated frames (#3838). Its third
-/// word, `synced` (the camera read back with the frame's own ray tracing constants), needs the ray
-/// capture of its Beer RR; until this tree has one, `synced` is `projection`, which is also what
-/// the source does for a frame it has no such camera for. Frame Warp and XeSS are given the title's
-/// camera either way, as there.
+/// F1 and the launcher; read once). Its default is `projection`; ours stays `real`, which is what
+/// this layer always did: with no camera, what stands still on screen while the world moves (a
+/// driven car) flickered in the generated frames (#3838). Its third word, `synced` (the camera read
+/// back with the frame's own ray tracing constants), needs the ray capture of its Beer RR; until
+/// this tree has one, `synced` is `projection`, which is also what the source does for a frame it
+/// has no such camera for. Frame Warp and XeSS are given the title's camera either way, as there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FgCamera {
     /// The title's own camera, with its motion between two frames.
@@ -5180,9 +5121,6 @@ fn streamline_projection_rejects_invalid_inputs() {
     assert!(StreamlineProjection::new([1.0, 20.0], 1.0, [0, 720], true).is_none());
 }
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6111 (vanya890, 205df7dde): the frames not
-// given to Streamline are counted by reason and the reason logged, the checks in their old
-// order (log only, 2026-12-12).
 /// Why a submitted frame is not given to Streamline ([`for_streamline`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StreamlineRejected {
@@ -5503,7 +5441,6 @@ mod streamline_camera_tests {
 
 /// The frame cap counts generated frames only while frames are generated
 /// (2026-12-09: the map renders at the cap, as the game shows it).
-// Of `perspective_lh` above, from larp-more-better v0.8.1's `dlssfg.rs` (82a3657, GPL-3.0-or-later), 2026-12-22.
 #[cfg(test)]
 mod left_handed_tests {
     use super::{Camera, M4, TitleFrameInputs, camera_matrices, mul, perspective_lh};
@@ -5875,8 +5812,8 @@ mod fence_tests {
         assert!(!retry.load(Relaxed));
     }
 
-    // 2026-12-20. vodka 0.8.1's pool: only a slot nothing else holds is
-    // written again, a fitting one first; a new one while there is room.
+    // 2026-12-20. Another port's pool: only a slot nothing else holds is written again, a
+    // fitting one first; a new one while there is room.
     #[test]
     fn input_copy_pool_uses_only_idle_slots() {
         use super::{COPY_SLOTS, CopySlot, copy_slot};

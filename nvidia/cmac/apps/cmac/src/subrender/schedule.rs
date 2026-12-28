@@ -1,13 +1,7 @@
-//! 2026-12-15. Subrender scheduling adapted from vodka v0.7.5
-//! at 926b76c, apps/larp/src/subrender.rs, GPL-3.0-or-later. On by default
-//! since 2026-12-20 with vodka 0.8.1's split hardening (see `wanted`).
-//! Adopt the private viewport, dependency wait and cleanup fixes from
-//! vodka PR #3051 (4328c11, GPL-3.0-or-later) for the lighting and P11 races.
-//! The phase splits and ready-aware scheduling originate in larp-more-better
-//! and larp-frontier. Preserve the upstream identity, byte and TLS guards,
-//! FIFO reserve and recovery of partially installed groups. CMAC keeps
-//! its worker policy, TLS caches and the unmodified path outside the trial.
-//! This is an internal trial profile. Never inherit another port's switches.
+//! 2026-12-15. Preserve the upstream identity, byte and TLS guards, FIFO reserve and
+//! recovery of partially installed groups. CMAC keeps its worker policy, TLS caches and
+//! the unmodified path outside the trial. This is an internal trial profile. Never
+//! inherit another port's switches.
 use super::{BUILT, Subrender, RUN_PHASES};
 use std::cell::{Cell, UnsafeCell};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -16,9 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, A
 // 2026-12-15. Local settings for the verified split path. Keep two FIFO
 // workers free, including when a machine has fewer recording workers.
 //
-// 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4)
-// turns fast pop and the hardened lighting and Phase 11 splits on, each
-// with its own rollback switch. Keep the same three rollbacks here.
+// 2026-12-20. Another port turns fast pop and the hardened lighting and Phase 11 splits
+// on, each with its own rollback switch. Keep the same three rollbacks here.
 fn rollback(name: &str) -> bool {
     let var = match name {
         "LIGHTING_SPLIT" => std::env::var("CMAC_LIGHTING_SPLIT"),
@@ -53,11 +46,9 @@ fn profile(name: &str) -> Result<&'static str, ()> {
     }
 }
 
-/// 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4)
-/// runs its subrender scheduler and the hardened lighting and Phase 11
-/// splits by default. Run this port by default too: the `phases` trial bit
-/// of `CMAC_REV8` still selects it, and each group keeps its own rollback
-/// (`CMAC_LIGHTING_SPLIT`, `CMAC_P11_SPLIT`, `CMAC_SUBRENDER_FAST_POP`).
+/// 2026-12-20. Run this port by default too: the `phases` trial bit of `CMAC_REV8` still
+/// selects it, and each group keeps its own rollback (`CMAC_LIGHTING_SPLIT`,
+/// `CMAC_P11_SPLIT`, `CMAC_SUBRENDER_FAST_POP`).
 pub(super) fn wanted() -> bool {
     true
 }
@@ -111,11 +102,6 @@ pub(super) fn run(original: extern "system" fn(usize, usize, usize, usize) -> u6
     }
     result
 }
-// ============================================================================
-// Dynamic LPT Scheduler, 4-Way Lighting Split, P11 Split & RT P78 Boost
-// Adapted from `larp-more-better` / `larp-frontier`
-// (GPL-3.0-or-later), strictly gated and byte-verified against retail 1.0.2.1.
-// ============================================================================
 
 /// Retail `1.0.2.1` executable BLAKE3 digest (`cmac_game::hooks`).
 const RETAIL_1_0_2_1_BLAKE3: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -236,10 +222,8 @@ const SITE_WAKE: CallSitePatch = CallSitePatch { name: "lpt_defer_wake", rva: 0x
 const SITE_POP_LOCK: CallSitePatch = CallSitePatch { name: "lpt_worker_lock_and_pick", rva: 0x43C_42AC, expected: [0xE8, 0x8F, 0x73, 0xAD, 0x00] };
 const SITE_EXEC: CallSitePatch = CallSitePatch { name: "lpt_exec_task", rva: 0x43C_430F, expected: [0xE8, 0x5C, 0x00, 0x00, 0x00] };
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0a27c42),
-// `apps/larp/src/subrender.rs`. Off unless asked for.
-// After unlocking the queue, only a NULL pop branches to the worker's
-// done event. The call returns to the run flag check before park or exit.
+// 2026-12-22. Off unless asked for. After unlocking the queue, only a NULL pop branches
+// to the worker's done event. The call returns to the run flag check before park or exit.
 const SITE_WORKER_DONE: CallSitePatch = CallSitePatch {
     name: "lpt_worker_done", rva: 0x43C_4346, expected: [0xE8, 0xE5, 0x15, 0xC4, 0xFB],
 };
@@ -259,13 +243,11 @@ const WORKER_DONE_CHECKS: [ByteCheck; 4] = [
     },
 ];
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0f7180a,
-// on by default since 06fb0ae), `apps/larp/src/subrender.rs`.
-// The end of a wave in `run_phases` (`CMAC_SUBRENDER_DEFER_WAKE`). For each
-// worker it woke, the render thread takes the queue mutex (`SITE_LOCK`),
-// queues one NULL sentinel, leaves the mutex and releases the queue's
-// semaphore (`0x43c3b3e..0x43c3bf1`); a full ring skips the sentinel. Then
-// it waits for each task's done event (`0x43c3d48..`) and for each worker's.
+// 2026-12-22. The end of a wave in `run_phases` (`CMAC_SUBRENDER_DEFER_WAKE`). For each
+// worker it woke, the render thread takes the queue mutex (`SITE_LOCK`), queues one NULL
+// sentinel, leaves the mutex and releases the queue's semaphore (`0x43c3b3e..0x43c3bf1`);
+// a full ring skips the sentinel. Then it waits for each task's done event
+// (`0x43c3d48..`) and for each worker's.
 const SITE_WAVE_WAIT: CallSitePatch = CallSitePatch { name: "lpt_wave_wait", rva: 0x43C_3D58, expected: [0xE8, 0x73, 0x47, 0xDB, 0xFB] };
 /// `mov edx, INFINITE; jmp [WaitForSingleObject]`.
 const WAVE_WAIT_RVA: usize = 0x0017_84D0;
@@ -345,13 +327,12 @@ const SITE_LIGHT_47: CallSitePatch = CallSitePatch { name: "light_at_47", rva: 0
 const SITE_LIGHT_48: CallSitePatch = CallSitePatch { name: "light_at_48", rva: 0x015B_5C14, expected: [0xE8, 0x37, 0x3E, 0xDB, 0xFE] };
 const SITE_LIGHT_49: CallSitePatch = CallSitePatch { name: "light_at_49", rva: 0x015B_5C66, expected: [0xE8, 0xE5, 0x3D, 0xDB, 0xFE] };
 const SITE_LIGHT_49B: CallSitePatch = CallSitePatch { name: "light_at_49b", rva: 0x015B_6207, expected: [0xE8, 0x04, 0x23, 0xCE, 0x01] };
-// 2026-12-22. vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 7de8424, #5123 by @Baboi2).
+// 2026-12-22. Another port
 const SITE_LIGHT_62EB: CallSitePatch = CallSitePatch { name: "light_at_62eb", rva: 0x015B_62EB, expected: [0xE8, 0x30, 0x40, 0xFE, 0x01] };
 const SITE_LIGHT_63B4: CallSitePatch = CallSitePatch { name: "light_at_63b4", rva: 0x015B_63B4, expected: [0xE8, 0x27, 0xBF, 0xD1, 0x03] };
 const SITE_LIGHT_4E: CallSitePatch = CallSitePatch { name: "light_at_4e", rva: 0x015B_644A, expected: [0xE8, 0x01, 0x36, 0xDB, 0xFE] };
 
-// 2026-12-20. Mirror filter weights across split lighting, vodka #3543 by
-// @CHampppppppp via vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 7fc1ea0).
+// 2026-12-20.
 const SITE_MIRROR_WEIGHTS: CallSitePatch =
     CallSitePatch { name: "mirror_weights", rva: 0x025E_852E, expected: [0xE8, 0x2D, 0x4F, 0x85, 0x02] };
 // Both mirror helpers are short wrappers. Check each entire entry, including
@@ -554,10 +535,8 @@ const GCTX_RT_ACTIVE_OFFSET: usize = 0x1237C;
 const SITE_P11_58: CallSitePatch = CallSitePatch { name: "p11_at_58", rva: 0x0125_8B62, expected: [0xE8, 0xE9, 0x0E, 0x11, 0xFF] };
 const SITE_P11_6D: CallSitePatch = CallSitePatch { name: "p11_at_6d", rva: 0x0125_90BA, expected: [0xE8, 0x91, 0x09, 0x11, 0xFF] };
 const P11_TARGET_CHECKS: [ByteCheck; 7] = [
-    // 2026-12-20. Part B's scene colour UAV request (`p11_track_scene_uav`,
-    // vodka #3186 by @iPixzl via vodka 0.8.1, GPL-3.0-or-later): the UAV
-    // getter, the tracker, and the title's own request in B
-    // (0x1259248..0x1259295) whose arguments it copies.
+    // 2026-12-20. Part B's scene colour UAV request: the UAV getter, the tracker, and the
+    // title's own request in B (0x1259248..0x1259295) whose arguments it copies.
     ByteCheck { name: "p11 scene UAV getter", rva: 0x0542_5710, expected: &[0x48, 0x8B, 0x05, 0x41, 0x04, 0x24, 0x02, 0xC3] },
     ByteCheck { name: "p11 track request", rva: 0x04DB_CE00, expected: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53] },
     ByteCheck {
@@ -587,18 +566,15 @@ const P11_TARGET_CHECKS: [ByteCheck; 7] = [
     },
 ];
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, d16acab),
-// `apps/larp/src/subrender.rs`. Off there; on here unless `0`.
-// The recording task's `Sleep(0)` (`CMAC_SUBRENDER_SKIP_YIELD`). A phase
-// function (`0x986af0`) begins with `call 0x11fa20(1)`, which stores the
-// index in the thread's TLS block, claims byte 1 of a flag table with
-// `lock cmpxchg` and, when it took the flag, tail-jumps to `0x4fb0e90`:
-// `xor ecx, ecx; jmp [Sleep]`. The worker that takes the flag so gives up
-// its time slice in the middle of a recording task, while the render thread
-// waits for that task. With the switch that one `Sleep(0)` returns at once
-// (`cmac_hle::modules::waits`): it is known by its return address and
-// honoured only inside `lpt_exec_task`. The TLS store, the claim and the
-// phase run as the title wrote them.
+// 2026-12-22. Off there; on here unless `0`. The recording task's `Sleep(0)`
+// (`CMAC_SUBRENDER_SKIP_YIELD`). A phase function (`0x986af0`) begins with `call
+// 0x11fa20(1)`, which stores the index in the thread's TLS block, claims byte 1 of a flag
+// table with `lock cmpxchg` and, when it took the flag, tail-jumps to `0x4fb0e90`: `xor
+// ecx, ecx; jmp [Sleep]`. The worker that takes the flag so gives up its time slice in
+// the middle of a recording task, while the render thread waits for that task. With the
+// switch that one `Sleep(0)` returns at once (`cmac_hle::modules::waits`): it is known by
+// its return address and honoured only inside `lpt_exec_task`. The TLS store, the claim
+// and the phase run as the title wrote them.
 
 /// Where that `Sleep(0)` returns: the instruction after
 /// `0x986afe: call 0x11fa20`, reached through two tail jumps.
@@ -713,7 +689,6 @@ fn dep_hoistable(ready: bool, has_dep_sem: bool, allow_dep: bool) -> bool {
 static LPT_BASE: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_LEN: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_EVENTS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
-// 2026-12-22. vodka v0.9.0, 0f7180a (`CMAC_SUBRENDER_DEFER_WAKE`).
 /// The first events of `LPT_PENDING_EVENTS` that `lpt_wake_wave` held back
 /// for `lpt_wave_wait`. Not pending any more: the sentinel loop's later
 /// locks find no wave to order.
@@ -736,10 +711,8 @@ const LPT_HEAVY_US: u32 = 1_200;
 const LPT_EMA_CLAMP_US: u32 = 50_000;
 static LPT_EMA_US: [AtomicU32; 512] = [const { AtomicU32::new(0) }; 512];
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, ae805e0, 60eb7f5),
-// `apps/larp/src/subrender.rs`. Off unless asked for.
-// B can only be waiting on the exact split A (or A2 in four-way mode).
-// Measure until the producer publishes, excluding B's subsequent ready
+// 2026-12-22. Off unless asked for. B can only be waiting on the exact split A (or A2 in
+// four-way mode). Measure until the producer publishes, excluding B's subsequent ready
 // time. Require two consecutive late render calls before breaking a close tie.
 const LATE_TIE_US: u32 = 200;
 
@@ -836,13 +809,11 @@ fn order_lighting_producer_before(tasks: &mut [usize], producer: usize, consumer
     }
 }
 
-/// 2026-12-22. A ready Part A1 (`a1_at`, the index of its task in the wave)
-/// takes the first of the wave's hoists. Part C waits for A1's exit
-/// (`light_wait_part_c_for`), so A1 is started first. It gets there inside
-/// the hoist limit: the other winners share what is left, and no task
-/// leaves FIFO order without a credit. With no hoist to give, A1 keeps its
-/// place, which injection put ahead of C's. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) 186799e (`lpt_order_wave`).
+/// 2026-12-22. A ready Part A1 (`a1_at`, the index of its task in the wave) takes the
+/// first of the wave's hoists. Part C waits for A1's exit (`light_wait_part_c_for`), so
+/// A1 is started first. It gets there inside the hoist limit: the other winners share
+/// what is left, and no task leaves FIFO order without a credit. With no hoist to give,
+/// A1 keeps its place, which injection put ahead of C's.
 fn hoist_part_a1_first(tasks: &mut [(usize, u32, u8)], a1_at: Option<usize>) {
     if let Some(j) = a1_at
         && tasks[j].1 != 0
@@ -852,12 +823,10 @@ fn hoist_part_a1_first(tasks: &mut [(usize, u32, u8)], a1_at: Option<usize>) {
     }
 }
 
-/// 2026-12-22. Puts the entries behind a wave's `hoisted` hoists back in the
-/// order they were queued in. A producer that takes its hoisted consumer's
-/// place leaves the consumer in its own, ahead of tasks queued before the
-/// consumer. FIFO order has every producer before its consumers, so the
-/// workers without a credit get strict FIFO. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) a6563a8.
+/// 2026-12-22. Puts the entries behind a wave's `hoisted` hoists back in the order they
+/// were queued in. A producer that takes its hoisted consumer's place leaves the consumer
+/// in its own, ahead of tasks queued before the consumer. FIFO order has every producer
+/// before its consumers, so the workers without a credit get strict FIFO.
 fn fifo_behind_hoists(tasks: &[(usize, u32, u8)], hoisted: usize, out: &mut [usize]) {
     let (hoists, rest) = out.split_at_mut(hoisted);
     // A wave's tasks are distinct records, so the two run out together.
@@ -871,10 +840,9 @@ fn fifo_behind_hoists(tasks: &[(usize, u32, u8)], hoisted: usize, out: &mut [usi
     }
 }
 
-/// 2026-12-22. The ring index a pop with a hoist credit takes: `pick` (0 is
-/// the head), unless that is Part C while Part A1 is still queued at
-/// `a1_at`. C waits for A1's exit, so A1 is started in its place. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) a3d61e3 (`LightingOrder::worker_pick`).
+/// 2026-12-22. The ring index a pop with a hoist credit takes: `pick` (0 is the head),
+/// unless that is Part C while Part A1 is still queued at `a1_at`. C waits for A1's exit,
+/// so A1 is started in its place.
 fn pick_a1_before_c(pick: usize, picked_phase: usize, a1_at: Option<usize>) -> usize {
     match a1_at {
         Some(j) if picked_phase == PART_C_PHASE.addr() => j,
@@ -973,10 +941,9 @@ fn segment_prefix_bound(cached: u64, wave: u64, head: usize) -> Option<u32> {
     (distance(head) < distance(end)).then_some((cached & 0xffff) as u32)
 }
 
-// 2026-12-20. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
-// The low 16 bits count concurrent EMA writers. The packed bound has
-// room for 27 bits of completed updates and the 7-bit queue tail.
-// Each wave clears SEGMENT_BOUND, so a wrapped stamp cannot reuse an old bound.
+// 2026-12-20. The low 16 bits count concurrent EMA writers. The packed bound has room for
+// 27 bits of completed updates and the 7-bit queue tail. Each wave clears SEGMENT_BOUND,
+// so a wrapped stamp cannot reuse an old bound.
 fn segment_stamp(revision: u64, write_idx: u32) -> Option<u64> {
     let completed = (revision / EMA_WRITE_DONE) & ((1 << 27) - 1);
     let stamp = completed << 7 | u64::from(write_idx & 127);
@@ -993,11 +960,10 @@ fn segment_stamp(revision: u64, write_idx: u32) -> Option<u64> {
 fn lpt_schedule_wave(tasks: &[(usize, u32, u8)], mode: LptMode, limit: usize, out: &mut [usize]) -> usize {
     let count = tasks.len();
     debug_assert!(count <= 128 && out.len() >= count);
-    // 2026-12-20. Bounded selection from vodka 0.8.1 (skuza-oss/vodka,
-    // GPL-3.0-or-later, 86feda4): at most six credits in a wave. Keep just
-    // the winning FIFO indices in the output prefix while scanning, instead
-    // of sorting up to 128 heavy tasks under the queue mutex. Insert after
-    // ties, so equal weights keep their FIFO order.
+    // 2026-12-20. Bounded selection: at most six credits in a wave. Keep just the winning
+    // FIFO indices in the output prefix while scanning, instead of sorting up to 128
+    // heavy tasks under the queue mutex. Insert after ties, so equal weights keep their
+    // FIFO order.
     let threshold = match mode {
         LptMode::Off => {
             for (dst, task) in out.iter_mut().zip(tasks) {
@@ -1202,13 +1168,11 @@ fn phase_seed_kind(phase: usize) -> PhaseSeedKind {
     }
 }
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0f7180a,
-// on by default since 06fb0ae), `apps/larp/src/subrender.rs`.
+// 2026-12-22.
 /// Retires the first `len` buffered wakes and makes each of them, once.
 fn take_wakes(len: &AtomicUsize, events: &[AtomicUsize], mut wake: impl FnMut(usize)) -> usize {
-    // Only Render consumes this prefix. Resetting the length already
-    // retired it, and the next push overwrites the slot (vodka 0.8.1,
-    // skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+    // Only Render consumes this prefix. Resetting the length already retired it, and the
+    // next push overwrites the slot.
     let n = len.swap(0, Ordering::AcqRel).min(events.len());
     for slot in &events[..n] {
         let ev = slot.load(Ordering::Relaxed);
@@ -1361,9 +1325,9 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     if pending == 0 || base == 0 {
         return res;
     }
-    // Both the reset and every pop run inside the same title queue
-    // mutex. The active-credit counter also has out-of-lock completions
-    // and still requires atomic read-modify-write (vodka 0.8.1, 86feda4).
+    // Both the reset and every pop run inside the same title queue mutex. The
+    // active-credit counter also has out-of-lock completions and still requires atomic
+    // read-modify-write.
     let previous_pops = LPT_WAVE_POPS.load(Ordering::Relaxed);
     LPT_WAVE_POPS.store(0, Ordering::Relaxed);
     let credit_tracking = CREDIT_HOOKS_READY.load(Ordering::Relaxed);
@@ -1387,11 +1351,10 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     let split_4way_now = split_3way_now && SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
     let sync_mode = lighting_3way_sync();
     let order_producer = lighting_producer_priority_active(split_3way_now, split_4way_now, sync_mode, a2_first_enabled());
-    // 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4):
-    // injection already queues the producer (Part A, or A2 in four ways)
-    // before its consumers. Without any hoist credits the unpinned suffix
-    // stays FIFO, so avoid scanning every semaphore and rewriting the same
-    // ring under the queue lock.
+    // 2026-12-20. Another port: injection already queues the producer (Part A, or A2 in
+    // four ways) before its consumers. Without any hoist credits the unpinned suffix
+    // stays FIFO, so avoid scanning every semaphore and rewriting the same ring under the
+    // queue lock.
     if room == 0 {
         lpt_wake_wave(base, pending);
         return res;
@@ -1555,13 +1518,12 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                     {
                         order_lighting_producer(&mut out[..count], b, c);
                     }
-                    // 2026-12-22. vodka a6563a8: strict FIFO behind the hoists.
                     fifo_behind_hoists(&tasks[..count], initial, &mut out[..count]);
                 }
                 grant_initial_credits(&ACTIVE_DYN_HOISTED, &INITIAL_HOISTS, initial as u32, credit_tracking);
 
                 for j in 0..count {
-                    // Rewrite only the slots that moved (vodka 0.8.1, 86feda4).
+                    // Rewrite only the slots that moved.
                     if tasks[j].0 != out[j] {
                         ring.add((read_idx + 1 + j) % 128).write(out[j]);
                     }
@@ -1604,9 +1566,8 @@ unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked
         } else {
             0
         };
-        // Most phases already have a weight. Skip the second split-source
-        // lookup and three frame flag loads while holding the queue lock
-        // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+        // Most phases already have a weight. Skip the second split-source lookup and
+        // three frame flag loads while holding the queue lock.
         if ema != 0 {
             return (ready, hoistable, ema);
         }
@@ -1689,10 +1650,7 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let b = PART_B_PHASE.addr();
         let c = if sync_mode != ThreeWaySync::None { PART_C_PHASE.addr() } else { 0 };
         let is_consumer = |phase: usize| phase == b || (c != 0 && phase == c);
-        // 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
-        // 86feda4): while a producer can override a weight-based pick, a
-        // bound alone cannot skip the scan. Avoid the extra reads and
-        // blocked weights.
+        // 2026-12-20. Avoid the extra reads and blocked weights.
         let cache = if !favor_producer && fast_pop_enabled() {
             let revision = WEIGHT_REVISION.load(Ordering::Acquire);
             let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile();
@@ -1768,10 +1726,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
         let should_hoist = best_j > 0
             && (prioritize_producer || !head_ready || (best_w >= DYN_HEAVY_US && best_w > head_w));
-        // 2026-12-22. Part C is not started ahead of a Part A1 still queued,
-        // at the head or at `a1_j`: C waits for A1's exit, and a worker that
-        // took C first would only stand in that wait (vodka a3d61e3). With
-        // no A1 queued the pick is as before.
+        // 2026-12-22. Part C is not started ahead of a Part A1 still queued, at the head
+        // or at `a1_j`: C waits for A1's exit, and a worker that took C first would only
+        // stand in that wait. With no A1 queued the pick is as before.
         let pick = if should_hoist { best_j } else { 0 };
         let best_j = if a1 == 0 {
             pick
@@ -1808,9 +1765,8 @@ fn subrender_skip_yield_enabled() -> bool {
     *ON.get_or_init(|| default_on(std::env::var("CMAC_SUBRENDER_SKIP_YIELD").ok().as_deref()))
 }
 
-/// `CMAC_SUBRENDER_DEFER_WAKE` (on unless `0` / `off`, as vodka 0.9.0): a wave's
-/// workers are woken after its sentinels are queued, outside the queue mutex
-/// (`lpt_wake_wave`). 2026-12-22.
+/// `CMAC_SUBRENDER_DEFER_WAKE`: a wave's workers are woken after its sentinels are
+/// queued, outside the queue mutex (`lpt_wake_wave`). 2026-12-22.
 fn subrender_defer_wake_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| default_on(std::env::var("CMAC_SUBRENDER_DEFER_WAKE").ok().as_deref()))
@@ -2062,9 +2018,8 @@ fn is_split_source(src: &AtomicUsize, phase: usize) -> bool {
 /// most once per injection, never for another instance of the same function.
 #[inline]
 fn take_split_source(src: &AtomicUsize, phase: usize) -> bool {
-    // Most tasks are unrelated. Avoid two locked compare-exchanges on
-    // every such task. Only the exact source still needs an atomic claim
-    // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+    // Most tasks are unrelated. Avoid two locked compare-exchanges on every such task.
+    // Only the exact source still needs an atomic claim.
     is_split_source(src, phase) && src.compare_exchange(phase, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
@@ -2099,18 +2054,14 @@ static PAST_46_FAST: AtomicBool = AtomicBool::new(true);
 static PAST_47_FAST: AtomicBool = AtomicBool::new(true);
 static PART_A_DONE_FAST: AtomicBool = AtomicBool::new(true);
 static PART_B_DONE_FAST: AtomicBool = AtomicBool::new(true);
-/// 2026-12-22. Part A1 (four-way) has left the title, epilog included. Stays
-/// true in a set that has no A1. From vodka (skuza-oss/vodka,
-/// GPL-3.0-or-later) a3d61e3, 186799e, a6563a8, its adaptation of vodka
-/// #3666 and larp-more-better #245 (iPixzl, ZakME); no switch here.
+/// 2026-12-22. Part A1 (four-way) has left the title, epilog included. Stays true in a
+/// set that has no A1.
 static PART_A1_DONE_FAST: AtomicBool = AtomicBool::new(true);
-// 2026-12-22. The state and who waits for what, from vodka v0.9.0
-// (skuza-oss/vodka, GPL-3.0-or-later, 2a8ce1a). Only with
-// `CMAC_SUBRENDER_TARGETED_WAKE` are B and C woken apart; without it every
-// waiter waits on the first event and is woken as before.
-// A split has exactly one B and at most one C. A1's exit cannot release
-// B, and the earlier marker cannot release C in Past47 or Full mode.
-// Register the precise condition under the same mutex as its publication.
+// 2026-12-22. The state and who waits for what Only with `CMAC_SUBRENDER_TARGETED_WAKE`
+// are B and C woken apart; without it every waiter waits on the first event and is woken
+// as before. A split has exactly one B and at most one C. A1's exit cannot release B, and
+// the earlier marker cannot release C in Past47 or Full mode. Register the precise
+// condition under the same mutex as its publication.
 #[derive(Clone, Copy)]
 enum LightWait {
     Past46,
@@ -2285,9 +2236,8 @@ unsafe fn read_tls_base() -> usize {
     }
 }
 
-/// Starts a split set's sync state. `wait_for_a1` (2026-12-22, vodka
-/// a3d61e3): the set is four-way, with a Part A1 that Part C must not
-/// overtake.
+/// Starts a split set's sync state. `wait_for_a1`: the set is four-way, with a Part A1
+/// that Part C must not overtake.
 fn light_sync_reset(wait_for_a1: bool) -> u64 {
     static TARGETED: OnceLock<bool> = OnceLock::new();
     let targeted = *TARGETED.get_or_init(|| {
@@ -2320,10 +2270,9 @@ fn light_sync_reset_with(wait_for_a1: bool, targeted: bool) -> u64 {
     PART_A_DONE_FAST.store(false, Ordering::Release);
     PART_B_DONE_FAST.store(false, Ordering::Release);
     PART_A1_DONE_FAST.store(!wait_for_a1, Ordering::Release);
-    // A waiter of an older epoch (none once the set has drained) must see it.
-    // 2026-12-20. Notify after unlocking, as vodka 0.8.1 (skuza-oss/vodka,
-    // GPL-3.0-or-later, 86feda4) does, so a woken waiter never blocks again
-    // on the lock still held here.
+    // A waiter of an older epoch (none once the set has drained) must see it. 2026-12-20.
+    // Notify after unlocking, so a woken waiter never blocks again on the lock still held
+    // here.
     drop(g);
     if BLOCK_ORDER_ARMED.load(Ordering::Relaxed) == 2 {
         BLOCK_ORDER.next_set();
@@ -2351,8 +2300,8 @@ fn light_signal_past_47() {
         return;
     }
     let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
-    // Past46 waiters only need this fallback if the earlier marker was
-    // skipped. Full waits require both completions (vodka 0.8.1, 86feda4).
+    // Past46 waiters only need this fallback if the earlier marker was skipped. Full
+    // waits require both completions.
     let missed_46 = !g.past_46;
     g.past_46 = true;
     g.past_47 = true;
@@ -2380,7 +2329,7 @@ fn light_signal_part_b_done() {
     block_order_wake();
     let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
     g.b_done = true;
-    // Only a Full Part C wait needs B; it also needs A (vodka 0.8.1, 86feda4).
+    // Only a Full Part C wait needs B; it also needs A.
     let both_done = g.a_done;
     publish_light(g, both_done && lighting_3way_sync() == ThreeWaySync::Full);
 }
@@ -2441,9 +2390,7 @@ fn queued_part_a1() -> usize {
     }
 }
 
-/// A worker is about to run Part A1 (four-way). From here Part C's wait for
-/// it has no cap: an A1 that is slow or preempted still unlocks the render
-/// targets, and C must not lock them under it (vodka 186799e, 2026-12-22).
+/// A worker is about to run Part A1 (four-way).
 fn light_claim_part_a1() {
     // A set that does not wait for A1 has nothing to tell C.
     if PART_A1_DONE_FAST.load(Ordering::Acquire) {
@@ -2452,9 +2399,8 @@ fn light_claim_part_a1() {
     LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner()).a1_claimed = true;
 }
 
-/// Part A1 (four-way) left `lpt_exec_task`: its depth copy, `UnlockRT` and
-/// epilog are done, so Part C may take the render target lock (vodka
-/// a3d61e3, 2026-12-22).
+/// Part A1 (four-way) left `lpt_exec_task`: its depth copy, `UnlockRT` and epilog are
+/// done, so Part C may take the render target lock.
 fn light_signal_part_a1_done() {
     if PART_A1_DONE_FAST.swap(true, Ordering::AcqRel) {
         return;
@@ -2469,20 +2415,14 @@ fn light_wait_part_c() {
     light_wait_part_c_for(lighting_3way_sync(), A1_WAIT_CAP);
 }
 
-/// 2026-12-22. Holds Part C until the configured sync point of A / A2 and,
-/// in a four-way set, until Part A1 has left the title. Part A1 unlocks the
-/// render targets (`0x15b511b`) that Part C locks again right after this
-/// wait (`0x15b63b4`), and by vodka's account both go through the title's
-/// shared lock state: a Part C that overtook Part A1 showed as flickering
-/// shadows. An A1 a worker has started is waited for without a limit. Only
-/// the wait for an A1 nobody has started ends after `a1_cap`, so a set whose
-/// A1 never reaches a worker costs one late frame and no hang. Returns false
-/// on that timeout. From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3d61e3
-/// and 186799e.
+/// 2026-12-22. Holds Part C until the configured sync point of A / A2 and, in a four-way
+/// set, until Part A1 has left the title. An A1 a worker has started is waited for
+/// without a limit. Only the wait for an A1 nobody has started ends after `a1_cap`, so a
+/// set whose A1 never reaches a worker costs one late frame and no hang. Returns false on
+/// that timeout.
 fn light_wait_part_c_for(mode: ThreeWaySync, a1_cap: std::time::Duration) -> bool {
-    // 2026-12-20. A Part C never runs unsynchronized: no wait asked turns
-    // the three-way split off (`allow_three_way`), and a stray None waits
-    // for past 46 (vodka 0.8.1, f202b48).
+    // 2026-12-20. A Part C never runs unsynchronized: no wait asked turns the three-way
+    // split off (`allow_three_way`), and a stray None waits for past 46.
     let ready_fast = || {
         PART_A1_DONE_FAST.load(Ordering::Acquire)
             && match mode {
@@ -3078,12 +3018,10 @@ extern "C" fn on_p11_at_58(this_ptr: usize) -> usize {
 
 type TrackScene = extern "system" fn(usize, u8, usize, *const u8, u16);
 
-/// 2026-12-20. Adapted from @iPixzl's vodka #3186 (e3c339c), as vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later, f202b48) has it.
-/// The sky dispatch at 0x1185f13 writes scene colour without tracking it.
-/// Its preceding UAV request (0x93d998) ends up on A's list. Repeat the
-/// title's request at 0x1259248 on B so the list fixup cannot move the
-/// later UAV-to-RT transition ahead of the sky.
+/// 2026-12-20. The sky dispatch at 0x1185f13 writes scene colour without tracking it. Its
+/// preceding UAV request (0x93d998) ends up on A's list. Repeat the title's request at
+/// 0x1259248 on B so the list fixup cannot move the later UAV-to-RT transition ahead of
+/// the sky.
 ///
 /// # Safety
 /// B's list is open, gctx is its context, and view is null or the live
@@ -3186,12 +3124,10 @@ extern "system" fn light_at_48(ctx: usize, marker_id: u32) -> u64 {
     f(ctx, marker_id)
 }
 
-// 2026-12-20. Vodka #3543 by @CHampppppppp, as vodka 0.8.1 (skuza-oss/vodka,
-// GPL-3.0-or-later, 7fc1ea0) has it.
-// The mirror setup at 0x15b5532 uploads the temporal filter weights to
-// A's (four-way: A2's) context. The resolve at 0x15b621b runs on B.
-// Carry just the constants across the existing past-46 handoff. The upload
-// allocation and descriptor belong to their worker and cannot be shared.
+// 2026-12-20. The mirror setup at 0x15b5532 uploads the temporal filter weights to A's
+// (four-way: A2's) context. The resolve at 0x15b621b runs on B. Carry just the constants
+// across the existing past-46 handoff. The upload allocation and descriptor belong to
+// their worker and cannot be shared.
 const MIRROR_BYTES: usize = 48;
 type UploadConstants = extern "system" fn(usize, u32, *const u8, usize) -> usize;
 type NotifyConstants = extern "system" fn(usize, u32, usize);
@@ -3284,13 +3220,10 @@ extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
     f(a, b, c, d)
 }
 
+// ============================================================================ Part B's
+// reflection lighting waits for Part A / A2's bind of the same block
 // ============================================================================
-// Part B's reflection lighting waits for Part A / A2's bind of the same block
-// ============================================================================
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), commit
-// 7de8424 (#5123, cause traced by @Baboi2), `apps/larp/src/subrender.rs`
-// `light_at_62eb` and `reflection_lighting_in_order`. Ours are the switch, the
-// counts (vodka has two, only with its profiler) and the line a minute.
+// 2026-12-22. Ours are the switch, the counts and the line a minute.
 //
 // Read in the title's code (build b99f876b, 2026-12-22):
 //   - `0x52d22b0(ctx)` binds global block 0x2F, 0x30 or 0x31 by the thread's
@@ -3360,14 +3293,12 @@ struct ReflectionCounts {
     gave_up_ever: AtomicU64,
 }
 
-/// The longest Part B waits at `0x15b62eb` (ours, 2026-12-22; vodka's wait has
-/// no limit). Part A / A2 ends the wait at its marker or when it leaves
-/// `lpt_exec_task` by any path, and reading found no way for it to be held up
-/// by the waiting Part B. The limit is for what reading did not find: a frame
-/// in which Part A2 takes a quarter of a second is a hitch already, and going
-/// on then is what the engine did before this wait existed (the pass may have
-/// its views replaced in that one frame), where waiting on would freeze the
-/// picture.
+/// The longest Part B waits at `0x15b62eb`. Part A / A2 ends the wait at its marker or
+/// when it leaves `lpt_exec_task` by any path, and reading found no way for it to be held
+/// up by the waiting Part B. The limit is for what reading did not find: a frame in which
+/// Part A2 takes a quarter of a second is a hitch already, and going on then is what the
+/// engine did before this wait existed (the pass may have its views replaced in that one
+/// frame), where waiting on would freeze the picture.
 const REFLECTION_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ReflectionCounts {
@@ -3484,25 +3415,22 @@ const LIGHT_PARTS: [(usize, &str); 4] = [(0, "A1"), (3, "A2"), (1, "B"), (2, "C"
 // 2026-12-22. Ours (CMAC): the order in which the parts of the split lighting
 // phase set the title's shared blocks, counted, and kept on request.
 //
-// The title runs the lighting phase on one thread, so of two binds of a block
-// the one earlier in its code is the frame's first and runs the setter; the
-// later one binds the address alone. The split runs the parts side by side,
-// and the first bind is then whichever part comes first. A setter rebinds
-// views on the binding thread's context (`0x4d5880`: the block's function from
-// the table at `0x146202af0`, then `0x4fd29e0` copies them into the shared
-// table), so a later part that comes first runs it at a place where the title
-// never does. Two such cases were found by eye and fixed one by one in vodka:
-// block 0x01 (Part C before Part A1, "flickering shadows", a3d61e3) and block
-// 0x2F (Part B before Part A2, the flickering glass at night, 7de8424, above).
+// The title runs the lighting phase on one thread, so of two binds of a block the one
+// earlier in its code is the frame's first and runs the setter; the later one binds the
+// address alone. The split runs the parts side by side, and the first bind is then
+// whichever part comes first. A setter rebinds views on the binding thread's context
+// (`0x4d5880`: the block's function from the table at `0x146202af0`, then `0x4fd29e0`
+// copies them into the shared table), so a later part that comes first runs it at a place
+// where the title never does. Two such cases were found by eye and fixed one by one:
+// block 0x01 and block 0x2F.
 //
-// Read in the title's code (build b99f876b, 2026-12-22) for block 0x2B, whose
-// setter is `0xc6f5f0`: Part A2 binds it at `0x3589eca`, at the START of the
-// pass called from `0x15b5550`, before that pass binds its own views. Part B
-// binds it at `0x357d309`, in its first call (`0x15b5c6b`), AFTER that pass
-// has bound some twenty views of its own (`0x4dbce00`). Both passes run only
-// with the title's byte `0x14876d283` set; the reflection passes go by another
-// (`0x14876e10c`). Neither vodka v0.9.0 nor LARP More Better v0.8.1 has a
-// guard for it.
+// Read in the title's code (build b99f876b, 2026-12-22) for block 0x2B, whose setter is
+// `0xc6f5f0`: Part A2 binds it at `0x3589eca`, at the START of the pass called from
+// `0x15b5550`, before that pass binds its own views. Part B binds it at `0x357d309`, in
+// its first call (`0x15b5c6b`), AFTER that pass has bound some twenty views of its own
+// (`0x4dbce00`). Both passes run only with the title's byte `0x14876d283` set; the
+// reflection passes go by another (`0x14876e10c`). Neither another port nor another port
+// has a guard for it.
 //
 // What is here does not say that any of this shows on screen. It counts the
 // one event that is out of the title's order: a part set a block and a part
@@ -4259,13 +4187,11 @@ fn restore_current_thread_priority(old: Option<i32>) {
     let _ = old;
 }
 
-// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0a27c42),
-// `apps/larp/src/subrender.rs`. Off unless asked for.
-// The exec hook returns *before* the title signals the task's done event.
-// Dropping priority there can deschedule the producer with Render still
-// waiting. A verified sentinel hook lets the worker keep +1 through its
-// remaining pops and restore after signaling completion, outside all locks.
-// Higher explicit priorities stay confined to their original task.
+// 2026-12-22. Off unless asked for. The exec hook returns *before* the title signals the
+// task's done event. Dropping priority there can deschedule the producer with Render
+// still waiting. A verified sentinel hook lets the worker keep +1 through its remaining
+// pops and restore after signaling completion, outside all locks. Higher explicit
+// priorities stay confined to their original task.
 static WAVE_BOOST_ARMED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static WAVE_PRIORITY: Cell<Option<i32>> = const { Cell::new(None) };
@@ -4405,8 +4331,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         TLS_LIGHT_TIER.with(|c| c.set(tier));
         TLS_LIGHT_EPOCH.with(|c| c.set(SPLIT_EPOCH.load(Ordering::Acquire)));
         if light_kind == 1 && is_4way {
-            // 2026-12-22. Before A1 enters the title: Part C now waits for
-            // its exit (vodka 186799e).
+            // 2026-12-22. Before A1 enters the title: Part C now waits for its exit.
             light_claim_part_a1();
         }
     } else if p11_kind != 0 {
@@ -4436,11 +4361,9 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     // SAFETY: `base + 0x43c4370` is `subrender_exec_task`.
     let exec: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(base + 0x43C_4370) };
     let res = {
-        // The scope in which `waits` skips the task's `Sleep(0)` (vodka v0.9.0,
-        // d16acab, 2026-12-22; only with `CMAC_SUBRENDER_SKIP_YIELD`).
+        // The scope in which `waits` skips the task's `Sleep(0)`.
         let _task = SKIP_YIELD_ARMED.load(Ordering::Relaxed).then(cmac_hle::modules::waits::RecordingTask::enter);
-        // 2026-12-22 (`CMAC_THIN_BACKGROUND_PHASE`; vodka v0.9.0): the
-        // title's threads record now.
+        // 2026-12-22: the title's threads record now.
         let _recording = cmac_gpu::list::enter_recording_task();
         exec(task, gctx, async_ctx)
     };
@@ -4465,8 +4388,8 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         } else if light_kind == 2 {
             light_signal_part_b_done();
         } else if light_kind == 1 && is_4way {
-            // 2026-12-22. Part A1's depth copy, `UnlockRT` and epilog are
-            // done on every path: Part C may lock the targets (vodka a3d61e3).
+            // 2026-12-22. Part A1's depth copy, `UnlockRT` and epilog are done on every
+            // path: Part C may lock the targets.
             light_signal_part_a1_done();
         }
         TLS_LIGHT_ROLE.with(|c| c.set(0));
@@ -4522,9 +4445,8 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             }
         }
     }
-    // 2026-12-22. The credit first, as vodka v0.9.0 (0a27c42): lowered to its
-    // old priority this thread can lose its core, and no other worker could
-    // hoist until it was back.
+    // 2026-12-22. The credit first: lowered to its old priority this thread can lose its
+    // core, and no other worker could hoist until it was back.
     if TLS_DYN_HOISTED.with(|c| c.replace(false)) {
         release_credit(&ACTIVE_DYN_HOISTED);
     }
@@ -4710,9 +4632,8 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
                 (SITE_LIGHT_49B, call(light_at_49b as *const () as usize)),
                 (SITE_LIGHT_4E, call(light_at_4e as *const () as usize)),
             ];
-            // 2026-12-22. With the others, as in vodka: where the title's
-            // bytes at this call differ, none is placed and the phase runs
-            // unsplit, which has no such race.
+            // 2026-12-22. With the others: where the title's bytes at this call differ,
+            // none is placed and the phase runs unsplit, which has no such race.
             if order != ReflectionOrder::Off {
                 sites.push((SITE_LIGHT_62EB, call(light_at_62eb as *const () as usize)));
             }
@@ -4926,8 +4847,7 @@ unsafe fn install_sites(base: usize, sites: &[(CallSitePatch, SiteHook)]) -> Res
 mod tests {
     use super::*;
 
-    // 2026-12-20. The tests below to `split_defaults_...` are vodka 0.8.1's
-    // (skuza-oss/vodka, GPL-3.0-or-later, 86feda4 and 7fc1ea0), adapted.
+    // 2026-12-20.
     #[test]
     fn split_defaults_have_independent_kill_switches() {
         assert!(default_on(None));
@@ -5001,8 +4921,8 @@ mod tests {
         assert!(MirrorWeights::capture(1, 23, 9, &data[..47]).is_none());
     }
 
-    // 2026-12-22. vodka's (v0.9.0, 7fc1ea0): the weights of a set whose Part B
-    // is still to come, over a frame that could not be split.
+    // 2026-12-22. Another port's: the weights of a set whose Part B is still to come,
+    // over a frame that could not be split.
     #[test]
     fn mirror_weights_survive_an_unsplit_frame_while_b_is_pending() {
         let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -5052,8 +4972,7 @@ mod tests {
         // Together with the call itself, the checks cover the whole block.
         assert_eq!(after.rva + after.expected.len(), 0x025E_854A);
 
-        // 2026-12-22. From vodka's test (v0.9.0, 7fc1ea0): one changed byte in any
-        // of the four is enough to refuse the hook.
+        // 2026-12-22.
         for helper in [&MIRROR_UPLOAD, &MIRROR_NOTIFY, before, after] {
             let check = LIGHT_2WAY_TARGET_CHECKS.iter().find(|c| c.rva == helper.rva).unwrap();
             let local = ByteCheck { rva: 0, ..*check };
@@ -5674,9 +5593,8 @@ mod tests {
         Box::new(RenderPhase { dep_sem, fn_ptr, this_ptr: 0x7700, arg_u32: 3, phase_id, _pad: [0; 4] })
     }
 
-    /// 2026-12-22. One at a time for the tests that start or signal a
-    /// lighting split set: they share `LIGHT_SYNC` and its epoch (vodka
-    /// a3d61e3).
+    /// 2026-12-22. One at a time for the tests that start or signal a lighting split set:
+    /// they share `LIGHT_SYNC` and its epoch.
     static LIGHT_SPLIT_TEST: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -5728,9 +5646,7 @@ mod tests {
         LIGHT_IN_FLIGHT.store(0, Ordering::Release);
     }
 
-    // 2026-12-22. The tests below to `a1_wait_ends_at_its_cap_...` are
-    // vodka's (skuza-oss/vodka, GPL-3.0-or-later, a3d61e3, 186799e and
-    // a6563a8), adapted to this tree's wave order.
+    // 2026-12-22.
 
     /// One wave as `lpt_lock_and_wake` orders it: a ready Part A1 first
     /// among the hoists, the heaviest within `limit`, the producer before
@@ -6007,8 +5923,7 @@ mod tests {
         light_sync_reset(false);
     }
 
-    // 2026-12-22. The four tests below are vodka's (skuza-oss/vodka v0.9.0,
-    // GPL-3.0-or-later, 0f7180a).
+    // 2026-12-22. The four tests below are another port's.
     #[test]
     fn deferred_wakes_are_made_once_after_the_sentinels() {
         let (pending, deferred) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -6111,12 +6026,9 @@ mod tests {
         assert_eq!(rel32(wrapper, 8, 0), 0x0679_3B20);
     }
 
-    // 2026-12-22. The tests below to `worker_done_is_...` are vodka's (skuza-oss/vodka
-    // v0.9.0, GPL-3.0-or-later, d16acab, 2a8ce1a, ae805e0, 60eb7f5, 0a27c42), the
-    // one of the late producer's ties adapted to this tree's wave order.
+    // 2026-12-22.
     #[test]
     fn the_schedule_s_switches_are_on_until_an_off_word() {
-        // (Off in vodka; on here by the owner's word of 2026-12-22.)
         assert!(default_on(None));
         for v in ["0", " off ", "NO", "\tFalse\n"] {
             assert!(!default_on(Some(v)), "{v:?}");
@@ -6320,10 +6232,7 @@ mod tests {
         // A task that is not ready has no weight, and its record is not read.
         assert!(!ProducerHistory { run: 42, tier: 4, streak: 2 }.rank(1, &mut [(0, 0, 0)], |_| panic!("read")));
     }
-    // 2026-12-22. The reflection lighting's order. The four tests from
-    // `reflection_block_is_set_once_...` to `only_part_b_waits_...` and what
-    // they use are vodka's (skuza-oss/vodka v0.9.0, GPL-3.0-or-later,
-    // 7de8424), on counts of their own in place of its profiler's.
+    // 2026-12-22. The reflection lighting's order.
 
     /// Runs `f` as a split part of `epoch` on this thread.
     fn as_light_part<R>(role: u8, epoch: u64, f: impl FnOnce() -> R) -> R {

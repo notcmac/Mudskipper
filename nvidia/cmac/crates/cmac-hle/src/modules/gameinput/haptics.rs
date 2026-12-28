@@ -34,8 +34,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Condvar;
 use std::sync::Mutex;
 
-// LARP More Better v0.8.1's later parts of this file (PS5 feel, pad speaker, police radio, rumble
-// as a hum, Bluetooth haptics), in files of their own; each use below is one line (2026-12-22).
+// Later parts of this file (PS5 feel, pad speaker, police radio, rumble as a hum, Bluetooth
+// haptics), in files of their own; each use below is one line.
 pub(super) mod more;
 
 /// The mixer's per-group output step (title offset) and its first 17 bytes
@@ -137,9 +137,6 @@ impl Ring {
         }
     }
 
-    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2436 (couldbelightz-glitch, f2905a2a7):
-    // the haptics ring takes a mixer frame in contiguous runs, off the mixer thread's per-sample
-    // divides (2026-12-12).
     /// Pushes a mixer frame's samples in contiguous runs: one `push` per
     /// mixer frame ran two integer divides per sample on the title's mixer
     /// thread (a hard audio deadline), where a run copy needs two divides

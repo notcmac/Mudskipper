@@ -21,19 +21,14 @@ anyhow.workspace = true
 cmac-formats.workspace = true
 cmac-pipeline.workspace = true
 cmac-shader.workspace = true
-# (2026-12-18: vodka 0.7.7's translator, `src/vodka077.rs`, `CMAC_SHADER_TRANSLATOR=vodka077`.)
 larp-shader.workspace = true
-# (2026-12-22: LARP More Better v0.8.1's translator, `src/lmb081.rs`, `CMAC_SHADER_TRANSLATOR=lmb081`. Its path is
-# here and not in the workspace's `Cargo.toml`: that whole file is part of `larp-shader`'s digest
-# (`translation_format.rs`, `INPUTS`), so one line there has every player translate every shader again.)
+# (2026-12-22: the translator, `src/lmb081.rs`, `CMAC_SHADER_TRANSLATOR=lmb081`. Its path is here and not in the
+# workspace's `Cargo.toml`: that whole file is part of `larp-shader`'s digest (`translation_format.rs`, `INPUTS`),
+# so one line there has every player translate every shader again.)
 lmb-shader = { path = "../lmb-shader" }
-# (2026-12-20: inline lists on the submission path, as vodka 0.8.1 d0456a4; the
-# version Cargo.lock already pins.)
 smallvec = "1.16"
-# (`Win32_System_Diagnostics_ToolHelp`: the driver compiler threads' priority,
-# `CMAC_THROTTLE_NV_COMPILER`, `pipeline/make.rs`; from vodka abd2817, 2026-12-10.)
-# (`Win32_Storage_FileSystem`: the free space a page file can grow into, the
-# commit valve's `commit.rs`, 2026-12-13.)
+# (`Win32_Storage_FileSystem`: the free space a page file can grow into, the commit
+# valve's `commit.rs`, 2026-12-13.)
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",

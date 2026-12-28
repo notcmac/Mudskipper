@@ -17,11 +17,8 @@
 //! was, and [`hook_pad_speaker`] says which. With `CMAC_DS_POLICE_RADIO=0` the radio's four places
 //! (two written, two compared) are left out altogether.
 //!
-//! Ported from LARP More Better v0.8.1 (larp-more-better/larp-more-better, commit 82a3657,
-//! GPL-3.0-or-later), `crates/larp-hle/src/modules/gameinput/haptics.rs` (the parts of it that
-//! CMAC's `haptics.rs`, an earlier state of the same file, does not have), with its tests;
-//! 2026-12-22. CMAC's own here: the name of the site that did not match, and the tests on a
-//! stand-in image.
+//! CMAC's own here: the name of the site that did not match, and the tests on a stand-in
+//! image.
 //!
 //! Not tried on a controller: no PlayStation pad was connected to the PC this was written on.
 
@@ -454,7 +451,7 @@ pub(super) enum NotHooked {
     /// No page of our own could be had within a jump's reach of the image: nothing was written.
     NoPage,
     /// The title's code would not become writable; the places before the one that would not are
-    /// written (More Better's order: the group, the route table, the branch, the rewrite, the radio).
+    /// written.
     NotWritable,
 }
 
@@ -462,7 +459,7 @@ pub(super) enum NotHooked {
 /// the police radio route 6, in the image of `size` bytes at `base`. Every place is compared
 /// first: one that is not this build's code is named in the `Err`, and nothing is written then.
 /// Without `radio` (`CMAC_DS_POLICE_RADIO=0`) the radio's places are neither compared nor
-/// written: CMAC's own, More Better writes them and leaves the radio's route alone.
+/// written: CMAC's own, another port writes them and leaves the radio's route alone.
 ///
 /// # Safety
 /// The image is mapped and none of its code runs yet.

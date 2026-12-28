@@ -215,7 +215,6 @@ pub(crate) fn mapped(
 
 // ----- The copies -----
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, Logan): submit scopes split at terminal texture accesses (2026-12-11, round 5 upstream sync).
 /// A recorded copyback list and the host textures it reads, with the NONE
 /// sides of the barriers around each read (neither if no bracket is needed).
 pub(crate) struct Behind {
@@ -271,7 +270,7 @@ pub(crate) fn behind(
     }
     let order_first = crate::host::copylane::copyback_order(host);
     let list = last.record_behind(|list| {
-        // More Better's two calls instead of three (`crate::barriers::groups`, 2026-12-22).
+        // Two calls instead of three (`crate::barriers::groups`, 2026-12-22).
         if let Some(list7) = crate::barriers::groups::copyback(list) {
             let (before, after) = readbacks::around_reads(&buffer_copies);
             crate::barriers::groups::record_buffers_and_textures(&list7, &before, &to);

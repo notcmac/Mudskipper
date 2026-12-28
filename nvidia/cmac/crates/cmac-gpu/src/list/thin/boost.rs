@@ -5,11 +5,7 @@
 //! Before this the thread looked at that itself, between chunks: one the
 //! system had taken off its processor could not.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs: `WorkerSlot`, `OwnerGuard`,
-//! `boost_owner`, `reserve_boost`, `demotion_due` (vodka's demand mode),
-//! `priority_hold` (f7f5f00) and `TailBoost` (9dfe76a, on by default since
-//! c4a8763). SPDX-License-Identifier: GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
 //! Nothing here changes what is translated, its order or what the card gets.
 
@@ -17,11 +13,9 @@ use super::{Mutex, OnceLock, Policy, READY, Recording, early, held};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 
-/// `CMAC_THIN_DONATE` (on unless `0`; only with `CMAC_THIN_PRIORITY=demand`,
-/// where vodka always does it): a thread blocked on a list raises the
-/// translator that has it. `0`: the translator raises itself between chunks, as
-/// test build 2 did, and the two switches below do nothing. Off with
-/// `CMAC_THIN_SCHEDULER=cmac` ([`super::send::rules`]).
+/// `CMAC_THIN_DONATE`: a thread blocked on a list raises the translator that has it. `0`:
+/// the translator raises itself between chunks, as test build 2 did, and the two switches
+/// below do nothing. Off with `CMAC_THIN_SCHEDULER=cmac` ([`super::send::rules`]).
 pub(super) fn donates() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     super::send::vodka()
@@ -29,10 +23,9 @@ pub(super) fn donates() -> bool {
         && crate::perf_flags::env_bool(&ON, "CMAC_THIN_DONATE", "a blocked submission raises the translator it waits for")
 }
 
-/// `CMAC_THIN_PRIORITY_HOLD` (on unless `0`; vodka's
-/// `LARP_THIN_PRIORITY_HOLD`): a raised translator is not lowered where that
-/// only hurts. On a busy processor the system takes a thread off its core the
-/// moment it is lowered, so:
+/// `CMAC_THIN_PRIORITY_HOLD`: a raised translator is not lowered where that only hurts.
+/// On a busy processor the system takes a thread off its core the moment it is lowered,
+/// so:
 /// - not between taking a recording and saying whose it is: a submission that
 ///   needs it could not raise the thread again, and would wait behind the
 ///   title's threads for it;
@@ -46,8 +39,8 @@ pub(super) fn holds() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_THIN_PRIORITY_HOLD", "a raised translator is lowered only with other work in hand")
 }
 
-/// `CMAC_THIN_TAIL_BOOST` (on unless `0`; vodka's `LARP_THIN_TAIL_BOOST`): the
-/// one translator a submission has slept on for 5 ms goes one step higher.
+/// `CMAC_THIN_TAIL_BOOST`: the one translator a submission has slept on for 5 ms goes one
+/// step higher.
 pub(super) fn tail() -> Option<&'static TailBoost> {
     static ON: OnceLock<bool> = OnceLock::new();
     static TAIL: OnceLock<TailBoost> = OnceLock::new();
@@ -552,7 +545,6 @@ impl TailBoost {
     }
 }
 
-// From vodka v0.9.0's scheduler tests.
 #[cfg(test)]
 mod tests {
     use super::*;

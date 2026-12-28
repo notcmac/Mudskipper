@@ -1,11 +1,9 @@
 //! Small host copies packed in shared slabs of card memory the CPU maps
 //! (`D3D12_HEAP_TYPE_GPU_UPLOAD`).
 //!
-//! Ported from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 82200c5,
-//! its `directslab` (itself adapted from LMB v0.6.3), 2026-12-20. A host
-//! copy of a small buffer object (`crate::shadow` `uploaded_copy`) or of a
-//! small range of memory the GPU owns (`owned_copy`) is otherwise a buffer
-//! of its own on 64 KiB; here it is a slice of a 4 MiB slab on 1536 bytes.
+//! A host copy of a small buffer object (`crate::shadow` `uploaded_copy`) or of a small
+//! range of memory the GPU owns (`owned_copy`) is otherwise a buffer of its own on 64
+//! KiB; here it is a slice of a 4 MiB slab on 1536 bytes.
 //!
 //! - 1536 bytes is the least common multiple of 512 (a placed footprint's
 //!   offset), 256 (a constant view), 16, 12, 8, 4, 2 and 1 (element sizes):
@@ -19,12 +17,6 @@
 //!   used again is zeroed by the CPU first (and the write-combined writes
 //!   fenced), so a copy is zeroed as a committed buffer is.
 //! - A slab with nothing live and nothing waiting is released at once.
-//! - From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commits c68d37d
-//!   and 2d2073b, `crates/larp-gpu/src/directslab.rs` (2026-12-22,
-//!   `CMAC_FED_DIRECT_PACK`): a slice is cut from the fullest slab it fits,
-//!   so that the sparser ones empty and go back, and the slabs' memory is
-//!   bounded ([`may_grow_slab`]): past the bound a copy is a buffer of its
-//!   own, as one too long for a slice is.
 //!
 //! `CMAC_FED_DIRECT`: on by default on a card with less than 14 GiB of
 //! dedicated memory unless `CMAC_ALIAS_SHARE=0`; `1` on any card, `0` off.
@@ -144,10 +136,7 @@ impl Ranges {
     }
 }
 
-/// `CMAC_FED_DIRECT_PACK` (default on, as vodka 0.9.0 has it with no switch;
-/// `0`: the oldest slab first, no bound, cards under 10 GiB that share their
-/// alias pool, as before 2026-12-22): this file's vodka 0.9.0 rules (module
-/// comment).
+/// `CMAC_FED_DIRECT_PACK`: this file's another port rules (module comment).
 fn pack_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_FED_DIRECT_PACK", "small host copies go to the fullest slab, the slabs' memory bounded")
@@ -159,19 +148,18 @@ fn pack_on() -> bool {
 static BACKING_BYTES: AtomicU64 = AtomicU64::new(0);
 static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// Whether one more slab may be made: at most a sixteenth of the budget
-/// (between 64 and 256 MiB), and at most twice the bytes held and 32 MiB. A
-/// bound of their own instead of a refusal while the card is past its target:
-/// a copy that gets no slice costs 64 KiB of the card. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit 2d2073b.
+/// Whether one more slab may be made: at most a sixteenth of the budget (between 64 and
+/// 256 MiB), and at most twice the bytes held and 32 MiB. A bound of their own instead of
+/// a refusal while the card is past its target: a copy that gets no slice costs 64 KiB of
+/// the card.
 fn may_grow_slab(live: u64, backing: u64, budget: u64) -> bool {
     let cap = (budget / 16).clamp(64 << 20, 256 << 20);
     let next = backing.saturating_add(SLAB_SIZE);
     next <= cap && next <= live.saturating_mul(2).saturating_add(32 << 20)
 }
 
-/// A slab's bytes in [`BACKING_BYTES`], from before its making until its
-/// buffer is let go (vodka 2d2073b).
+/// A slab's bytes in [`BACKING_BYTES`], from before its making until its buffer is let
+/// go.
 struct SlabCharge<'a>(&'a AtomicU64);
 
 impl<'a> SlabCharge<'a> {
@@ -214,10 +202,9 @@ struct Waiting {
     until: u64,
 }
 
-/// The fullest slab with a slice of `len`, the lowest number of equals, so
-/// that sparser slabs empty. Free bytes in pieces are not a slice: a slab
-/// needs one free range, or its never used end, that long. From vodka
-/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit c68d37d.
+/// The fullest slab with a slice of `len`, the lowest number of equals, so that sparser
+/// slabs empty. Free bytes in pieces are not a slice: a slab needs one free range, or its
+/// never used end, that long.
 fn pick_fullest_slab<'a>(slabs: impl Iterator<Item = (u64, &'a Ranges)>, len: u64) -> Option<u64> {
     slabs
         .filter_map(|(id, ranges)| {
@@ -372,8 +359,8 @@ fn enabled(host: &crate::host::Host) -> bool {
             _ => None,
         };
         let pack = pack_on();
-        // With vodka 0.9.0's rules the alias pool's own switch still says no
-        // here, and its 10 GiB of budget is no condition any more (c68d37d).
+        // With another port's rules the alias pool's own switch still says no here, and
+        // its 10 GiB of budget is no condition any more.
         let on = enabled_for(asked, host.adapter_memory(), pack)
             && (!pack || !alias_share_off(std::env::var("CMAC_ALIAS_SHARE").ok().as_deref()))
             && host.gpu_upload_heaps();
@@ -382,10 +369,8 @@ fn enabled(host: &crate::host::Host) -> bool {
     })
 }
 
-/// On by default on a card with less than 14 GiB of its own memory: 8 and
-/// 12 GB cards, not 16 GB ones that report about 15.7 GiB (vodka v0.9.0,
-/// c68d37d; `pack` false: less than 10 GiB, as before). A lower budget alone
-/// does not turn it on.
+/// On by default on a card with less than 14 GiB of its own memory: 8 and 12 GB cards,
+/// not 16 GB ones that report about 15.7 GiB. A lower budget alone does not turn it on.
 fn enabled_for(asked: Option<bool>, dedicated: u64, pack: bool) -> bool {
     asked.unwrap_or(dedicated != 0 && dedicated < if pack { 14 << 30 } else { 10 << 30 })
 }
@@ -495,10 +480,8 @@ pub(crate) fn reclaim() {
     release_slabs(empty);
 }
 
-/// Empty slabs' buffers go on the release thread (`crate::releases`): `cut`
-/// runs where a recording thread first uses a copy, `reclaim` where the title
-/// submits. From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, c694c8a,
-/// `directslab.rs` (2026-12-22).
+/// Empty slabs' buffers go on the release thread (`crate::releases`): `cut` runs where a
+/// recording thread first uses a copy, `reclaim` where the title submits.
 fn release_slabs(empty: Vec<Slab>) {
     crate::releases::release_each(empty, |_| SLAB_SIZE);
 }
@@ -594,7 +577,7 @@ mod tests {
         assert!(enabled_for(None, 8 << 30, false));
         assert!(enabled_for(None, (10 << 30) - 1, false));
         assert!(!enabled_for(None, 10 << 30, false));
-        // vodka v0.9.0 (c68d37d): 8 and 12 GB cards, no 16 GB one.
+        // Another port: 8 and 12 GB cards, no 16 GB one.
         for dedicated in [8 << 30, 10 << 30, 12 << 30, (14 << 30) - 1] {
             assert!(enabled_for(None, dedicated, true));
         }
@@ -611,7 +594,6 @@ mod tests {
         }
     }
 
-    /// Vodka v0.9.0, c68d37d.
     #[test]
     fn the_fullest_slab_needs_one_range_that_long_and_the_lowest_of_equals_wins() {
         let sparse = Ranges::default();
@@ -626,7 +608,6 @@ mod tests {
         assert_eq!(pick(&full), Some(2));
     }
 
-    /// Vodka v0.9.0, 2d2073b.
     #[test]
     fn slabs_grow_up_to_a_share_of_the_budget_and_of_what_is_held() {
         let mib = 1 << 20;
@@ -639,7 +620,6 @@ mod tests {
         assert!(!may_grow_slab(2 * mib - 1, 32 * mib, 8 << 30));
     }
 
-    /// Vodka v0.9.0, 2d2073b.
     #[test]
     fn two_threads_at_the_bound_make_one_slab_and_its_room_comes_back() {
         let bytes = AtomicU64::new(28 << 20);

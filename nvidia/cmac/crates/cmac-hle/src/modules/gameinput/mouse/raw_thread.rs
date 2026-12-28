@@ -1,23 +1,19 @@
 //! The mouse's raw input on a thread of its own (`cmac-raw-mouse`), added 2026-12-11.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (its 0.5.3, `mouselook.rs`
-//! `start_raw_input_thread`), fitted to this tree's mouse ([`super`]). The mouse's `WM_INPUT`
-//! went to the title's window, whose messages the title takes once a frame (`PeekMessage`): at a
-//! held frame rate the counts came in bursts, a frame with none and the next with two frames'
-//! worth, and the camera stepped. Here a hidden message-only window on its own thread, above
-//! normal priority, takes the mouse's raw input for the process (`RIDEV_INPUTSINK`) and adds each
-//! report as it comes ([`super::raw_thread_input`]); the title's window keeps its button and
-//! wheel messages, which raw input does not take from it.
+//! The mouse's `WM_INPUT` went to the title's window, whose messages the title takes once a frame
+//! (`PeekMessage`): at a held frame rate the counts came in bursts, a frame with none and the
+//! next with two frames' worth, and the camera stepped. Here a hidden message-only window on its
+//! own thread, above normal priority, takes the mouse's raw input for the process
+//! (`RIDEV_INPUTSINK`) and adds each report as it comes ([`super::raw_thread_input`]); the
+//! title's window keeps its button and wheel messages, which raw input does not take from it.
 //!
-//! `CMAC_MOUSE_RAW_THREAD` (vodka's name): on by default except on an AMD card
-//! (`cmac_gpu::hwinfo::on_unless_amd`; upstream's AMD release has no such thread), `0` or `off`
-//! keeps the title's window as before. Should the thread not start (no window, no
-//! registration, or no answer within half a second), the title's window is used as before.
-//! Never started in tests, which mock the system's calls.
+//! `CMAC_MOUSE_RAW_THREAD`: on by default except on an AMD card, `0` or `off` keeps the title's
+//! window as before. Should the thread not start (no window, no registration, or no answer
+//! within half a second), the title's window is used as before. Never started in tests, which
+//! mock the system's calls.
 //!
 //! Since 2026-12-22 (`CMAC_MOUSE_RECLAIM`, on) it looks once a second whether the mouse is still its
-//! own ([`super::raw_owner`], from vodka v0.9.0, ff08ad6 and e9debac, `mouselook.rs`,
-//! GPL-3.0-or-later). Before, an overlay that took the mouse left the look dead until a restart.
+//! own. Before, an overlay that took the mouse left the look dead until a restart.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -62,8 +58,7 @@ pub(super) fn active() -> bool {
 }
 
 /// Whether `CMAC_MOUSE_RAW_THREAD` asks for the thread (read once; never in tests). Unset: on
-/// except on an AMD card, and on every card with `CMAC_MOUSE_PORT=1` (larp-more-better v0.8.1's
-/// thread is on by default; lane inputa, 2026-12-22).
+/// except on an AMD card, and on every card with `CMAC_MOUSE_PORT=1`.
 pub(super) fn wanted() -> bool {
     if cfg!(test) {
         return false;
@@ -102,8 +97,8 @@ pub(super) fn ensure_started() -> bool {
     *STARTED.get_or_init(start) && active()
 }
 
-/// The thread's priority: the highest with `CMAC_MOUSE_PORT=1` (larp-more-better v0.8.1's
-/// `THREAD_PRIORITY_HIGHEST`), else above normal (vodka's); with the black box's code.
+/// The thread's priority: the highest with `CMAC_MOUSE_PORT=1`, else above normal; with
+/// the black box's code.
 fn priority() -> (i32, u64) {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
     if crate::mousehook::port_on() { (THREAD_PRIORITY_HIGHEST, 2) } else { (THREAD_PRIORITY_ABOVE_NORMAL, 1) }
@@ -155,8 +150,7 @@ fn run(tx: &std::sync::mpsc::SyncSender<Result<(), String>>) {
         SetTimer, WM_TIMER, WNDCLASSEXW,
     };
     // SAFETY: this thread's own priority; it only takes a few small messages, so above normal
-    // keeps reports on time when the processor is busy (vodka's; the highest with the port,
-    // larp-more-better's).
+    // keeps reports on time when the processor is busy.
     unsafe { SetThreadPriority(GetCurrentThread(), priority().0) };
     let class_name: Vec<u16> = "CmacRawMouseInput\0".encode_utf16().collect();
     // SAFETY: a null name is this executable's module.
@@ -377,9 +371,9 @@ mod tests {
         }
     }
 
-    /// vodka's `live_raw_mouse_reclaim_recovers_game_window_and_ephemeral_foreign_window`: waits
-    /// while the game is behind, takes a redirect to the game's window back in front, leaves a live
-    /// foreign window the mouse, and takes it back once `DestroyWindow` closed that window.
+    /// `live_raw_mouse_reclaim_recovers_game_window_and_ephemeral_foreign_window`: waits while the
+    /// game is behind, takes a redirect to the game's window back in front, leaves a live foreign
+    /// window the mouse, and takes it back once `DestroyWindow` closed that window.
     #[test]
     fn live_raw_mouse_reclaim_recovers_game_window_and_ephemeral_foreign_window() {
         let _guard = super::super::test_lock();
@@ -443,7 +437,7 @@ mod tests {
         }
     }
 
-    /// End to end, vodka's `raw_thread_hands_over_when_another_component_takes_the_mouse`: the real
+    /// End to end, the `raw_thread_hands_over_when_another_component_takes_the_mouse`: the real
     /// thread sees a later registration of the mouse, steps back so that the title's window can take
     /// over, and does not steal the mouse. Without a title window it then ends.
     #[test]

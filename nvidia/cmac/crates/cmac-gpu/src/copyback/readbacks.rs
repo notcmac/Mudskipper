@@ -511,8 +511,7 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
     }
 }
 
-/// The barriers around `copies` on their card buffers, for the grouped copy-back list
-/// (`crate::barriers::groups`; More Better's, 2026-12-22).
+/// The barriers around `copies` on their card buffers, for the grouped copy-back list.
 pub(super) fn around_reads(copies: &[Copy]) -> (Vec<crate::barriers::Buffer>, Vec<crate::barriers::Buffer>) {
     crate::barriers::groups::around_reads(copies.iter().map(|c| &c.shadow.buffer))
 }

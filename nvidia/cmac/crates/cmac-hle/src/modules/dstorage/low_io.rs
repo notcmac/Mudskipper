@@ -5,9 +5,7 @@
 //! set once on each handle the workers read through; the file's own handle keeps the normal
 //! priority. A drive or driver that refuses it is read as before (said once).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/modules/dstorage.rs` (`low_io_priority`, `hint_bulk_reader`,
-//! `set_low_io_priority`), with its default; its totals at exit are left out. 2026-12-22.
+//! Credits. 2026-12-22.
 use std::os::windows::io::AsRawHandle;
 use std::sync::{Once, OnceLock};
 

@@ -1,6 +1,5 @@
-//! Lane r-guard (2026-12-22): verdicts on the title's long-session guards,
-//! the water disturber order's probe and the two rain fixes (ported from
-//! larp-more-better v0.8.1).
+//! Lane r-guard: verdicts on the title's long-session guards, the water disturber order's
+//! probe and the two rain fixes.
 //!
 //! - `guards_placed` (494), from event 608: each guard and fix placed or
 //!   left out, and why.

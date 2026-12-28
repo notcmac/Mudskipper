@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub(super) use cmac_gpu::overlay::spring::{Kind, Spring};
 
 /// The menu pulling out from the output's edge: 90 % of the way at about 175 ms, about 0.2 %
-/// past its place (LARP More Better's own drawer spring, `larp-ingame-ui/src/shell.rs`).
+/// past its place.
 pub(super) const OPEN: Kind = (380.0, 0.90);
 /// The details pulling out from behind the first drawer: a little softer, so that it follows.
 pub(super) const CARD: Kind = (330.0, 0.88);

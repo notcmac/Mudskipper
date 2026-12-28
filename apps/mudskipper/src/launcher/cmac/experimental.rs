@@ -1,16 +1,12 @@
-//! 2026-12-18. The title's settings whose effect on this host is not known
-//! (cmac's F1 "Untested" page, `cmac-game` `settings.rs` `untested(...)`),
-//! offered in Settings > Experimental as vodka 0.7.7 offers them
-//! (launcher/src/controls.ts, its `advanced` fields grouped by
-//! `advancedGroup`; skuza-oss/vodka, GPL-3.0-or-later). None has a switch:
-//! a value chosen is kept in the launcher's Extra settings as
-//! `ini.<key>=<value>` and handed to cmac's `settings.ini` at Play
-//! ([`super::cmac_env`]), as the ray tracing levels are. Unset, the title
-//! keeps its own value and F1 can change it. The table is cmac's own keys,
-//! labels and values, copied from that file; its two "(unused)" rows are
-//! left out.
+//! 2026-12-18. The title's settings whose effect on this host is not known (cmac's F1
+//! "Untested" page, `cmac-game` `settings.rs` `untested(...)`), offered in Settings >
+//! Experimental as another port offers them. None has a switch: a value chosen is kept in
+//! the launcher's Extra settings as `ini.<key>=<value>` and handed to cmac's
+//! `settings.ini` at Play ([`super::cmac_env`]), as the ray tracing levels are. Unset,
+//! the title keeps its own value and F1 can change it. The table is cmac's own keys,
+//! labels and values, copied from that file; its two "(unused)" rows are left out.
 
-/// Where a row stands in the Experimental group (vodka's `advancedGroup`).
+/// Where a row stands in the Experimental group.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Sub {
     Shadows,
@@ -30,7 +26,7 @@ pub(crate) enum Sub {
 impl Sub {
     pub(crate) const ALL: [Sub; 5] = [Sub::Shadows, Sub::Lighting, Sub::Water, Sub::Detail, Sub::World];
 
-    /// Its heading (vodka's group names, shortened).
+    /// Its heading.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Sub::Shadows => "Shadows and ray tracing",
@@ -68,7 +64,6 @@ const fn x(key: &'static str, label: &'static str, about: &'static str, sub: Sub
 /// settings block at start ("the title's own values:" in a run's log, the console's, build
 /// 1.0.2.1), then cmac's own settings' defaults (cmac_game::settings). A value the menu does
 /// not offer (custom, special: above ultra) stands at the last.
-/// (2026-12-22: `rain_fix=on`, cmac's default since that day, as vodka 6cbc42c has it.)
 const OWN: &str = "resolution=3840x2160, frame_rate=30, scaling_mode=1/1, taa=2, motion_blur=on, motion_blur_limit=16, motion_blur_scale=1, gamma=15, sync_interval=2, ambient_lighting_quality=medium, desired_fps=30, directional_shadow_quality=high, global_illumination_quality=medium, graphics_quality_preset=0, hair_quality=high, lighting_quality=medium, local_shadow_quality=high, mirror_quality=high, particle_quality=medium, reflection_quality=low, subsurface_scatter_quality=medium, tessellation=high, texture_quality=high, volumetrics_quality=custom, water_quality=custom, async_compute_enabled=on, alpha_transmission=high, bvh_quality=high, damage_models_enabled=on, decal_quality=high, decoration_texture_shift=0, deepsurface_quality=high, directional_screen_space_shadow_quality=0, fur_display_quality=medium, grass_lod=1, hair_gpu_memory_budget=high, hair_simulation_quality=high, object_detail_distance=1, texture_distance_all=1, texture_distance_high_mat=0.25, texture_distance_medium_mat=0.5, texture_distance_low_mat=1, texture_distance_buildings=1, texture_distance_objects=1, texture_distance_hd_models=1, texture_distance_lone_hd=1, texture_distance_distant=2, texture_distance_far_1=4, texture_distance_far_2=8, texture_distance_far_3=16, texture_distance_far_4=32, small_cull_threshold=1, texture_upgrades_a_frame=5, texture_streaming_quality=medium, lens_flares_screen_res_div_exponent=2, particle_lighting_quality=high, people_texture_limit=ultra, people_props_texture_limit=ultra, pom_quality=medium, rt_directional_shadows=low, rt_local_shadows=low, rt_lod_light_shadows=off, rt_dynamic_shadows=on, scattering_volume_quality=medium, shadow_alpha_shadow_quality=medium, shadow_alpha_tinted_shadows=on, shadow_grass_shadows=medium, shadow_long_shadows=off, shadow_particle_shadows=on, shadow_soft_shadows=high, sharpen_intensity=1, ssro_sample_count=2, terrain_quality=medium, terrain_shadow_quality=medium, transfer_queues_enabled=on, tree_quality=medium, tree_tessellation_enabled=off, imposter_quality=medium, vehicle_lod_bias=0, vehicle_texture_limit=ultra, vehicle_hd_count=2, volumetrics_lighting_quality=medium, volumetrics_raymarch_resolution_unclamped=off, water_lighting_quality=high, water_reflection_res_x=512, water_reflection_res_y=256, water_reflection_ssr=on, water_reflection_quality=medium, water_refraction_quality=medium, water_simulation_quality=high, water_surface_wave_sim_quality=high, water_tessellation_quality=low, weapon_texture_limit=medium, world_height_shadow_quality=0, map_msaa=off, vrs_enabled=off, timecycle_quality=medium, texture_level_bias=0, vignette=on, perf_alerts=auto, rain_fix=on, first_person=off, fov_first_on_foot=80, fov_first_vehicle=80, left_stick_sensitivity=100%, left_stick_curve=linear, right_stick_sensitivity=100%, right_stick_curve=linear, frame_warp=off, frame_warp_reach=1.9";
 
 /// Where key's row stands when F1's file does not set it ([OWN]).
@@ -102,7 +97,6 @@ pub(crate) const ALL: &[Field] = &[
     x("water_quality", "Water quality", "Quality of water.", Sub::Water, QUALITY),
     x("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", Sub::World, SWITCH),
     x("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", Sub::Lighting, QUALITY),
-    // ("ultra+" is LARP More Better's High-End PC preset's, 2026-12-22.)
     x("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", Sub::Shadows, &["low", "medium", "high", "ultra", "ultra+"]),
     x("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", Sub::World, SWITCH),
     x("decal_quality", "Decal quality", "Quality of decals.", Sub::World, QUALITY),
@@ -174,10 +168,10 @@ pub(crate) const ALL: &[Field] = &[
     x("texture_level_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", Sub::Detail, &["-2", "-1", "-0.5", "0", "0.5", "1"]),
 ];
 
-/// The title's picture settings with no switch of their own that vodka's
-/// Advanced fields offer (cmac's F1 Picture page): kept and handed over as
-/// the Experimental ones are. (Its render scale, `scaling_mode`, is left
-/// out: DLSS and FSR set the render size themselves.)
+/// The title's picture settings with no switch of their own that another port's Advanced
+/// fields offer (cmac's F1 Picture page): kept and handed over as the Experimental ones
+/// are. (Its render scale, `scaling_mode`, is left out: DLSS and FSR set the render size
+/// themselves.)
 pub(crate) const PICTURE: &[Field] = &[
     x("taa", "Temporal anti-aliasing", "The game's own TAA. Under DLSS or FSR leave it at the game's own.", Sub::World, &["0", "1", "2"]),
     x("motion_blur_limit", "Motion blur limit", "The longest blur (the game's own is 16).", Sub::World, &["4", "8", "12", "16", "24", "32"]),
@@ -190,13 +184,8 @@ const STICK: &[&str] = &["25%", "50%", "60%", "70%", "80%", "90%", "100%", "110%
 const STICK_CURVE: &[&str] = &["linear", "quadratic"];
 const FRAME_WARP_REACH: &[&str] = &["1.0", "1.5", "1.9", "2.5", "3.0", "4.0"];
 
-/// 2026-12-19. The player's own F1 rows that vodka 0.8.1's launcher offers
-/// in its Graphics, Display, Game and Controls sections (launcher/src/pages/
-/// settings/sections.ts; skuza-oss/vodka, GPL-3.0-or-later), each a cmac
-/// `settings.ini` key with no switch of its own: kept and handed over as
-/// the Experimental ones are, by cmac's own value names (`cmac-game`
-/// `settings.rs`). The first-person views' widths are a stepper's share of
-/// cmac's 70 to 120 degrees.
+/// 2026-12-19. The first-person views' widths are a stepper's share of cmac's 70 to 120
+/// degrees.
 pub(crate) const PLAYER: &[Field] = &[
     x("vignette", "Vignette", "Darkens the corners of the screen.", Sub::World, SWITCH),
     x("gamma", "Gamma", "Higher values look darker. The game's own is 15.", Sub::World, &["0", "3", "6", "9", "12", "15", "18", "21", "24", "27", "30"]),
@@ -209,13 +198,12 @@ pub(crate) const PLAYER: &[Field] = &[
     x("left_stick_curve", "Left stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
     x("right_stick_sensitivity", "Right stick sensitivity", "Below 100% also lowers the top turn speed.", Sub::World, STICK),
     x("right_stick_curve", "Right stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
-    // NVIDIA Reflex 2 Frame Warp and its reach (`cmac-gpu` `framewarp.rs`, from vodka
-    // 0.8.1; 2026-12-19): F1's two Upscaling > Latency rows, off and 1.9 by default.
+    // NVIDIA Reflex 2 Frame Warp and its reach: F1's two Upscaling > Latency rows, off
+    // and 1.9 by default.
     x("frame_warp", "Reflex 2 Frame Warp", "Warps the last frame to your latest mouse or stick movement just before it's shown, so aiming feels more responsive. Needs Reflex.", Sub::World, SWITCH),
     x("frame_warp_reach", "Frame Warp reach", "The most Frame Warp may turn a frame, in degrees. Above 1.9 the screen's edges can smear.", Sub::World, FRAME_WARP_REACH),
-    // 2026-12-19: DLSS Ray Reconstruction (cmac `cmac-gpu` `rr`, ported from
-    // vodka 0.8.1's Image quality row; its default off). Settings greys it
-    // without DLSS, ray tracing or Ready Check's component.
+    // 2026-12-19: DLSS Ray Reconstruction. Settings greys it without DLSS, ray tracing or
+    // Ready Check's component.
     x(
         "ray_reconstruction",
         "Ray Reconstruction",
@@ -254,13 +242,12 @@ pub(crate) fn chosen(extra: &str) -> Vec<(&'static str, String)> {
 /// launcher never passes), read by `cmac run` before the title starts.
 pub(crate) const START_PREFIX: &str = "start.";
 
-/// Those start options and their values (cmac-hle `settings/extra.rs`
-/// `STARTS`): the title's streamed memory and the card memory counted on,
-/// in MB. vodka's Advanced "stream budget" and "card budget". And the
-/// achievements' three options, which its F1 menu keeps in the same file
-/// (2026-12-22, cmac-hle `settings/sheet/awards.rs` `OPTIONS`).
+/// Those start options and their values (cmac-hle `settings/extra.rs` `STARTS`): the
+/// title's streamed memory and the card memory counted on, in MB. Another port's Advanced
+/// "stream budget" and "card budget". And the achievements' three options, which its F1
+/// menu keeps in the same file (2026-12-22, cmac-hle `settings/sheet/awards.rs`
+/// `OPTIONS`).
 pub(crate) const STARTS: [(&str, &[&str]); 5] = [
-    // (3600 is LARP More Better's Low Spec 8 GB preset's, 2026-12-22.)
     ("stream_budget", &["2000", "3000", "3600", "4000", "5000", "6000"]),
     ("card_budget", &["4096", "6144", "8192", "10240", "12288"]),
     ("achievement_popup", &["0", "1"]),
@@ -328,8 +315,8 @@ mod tests {
         );
     }
 
-    /// 2026-12-22. The rain fix's row stands at On where nothing is set (cmac's default since
-    /// that day, vodka 6cbc42c), and a chosen Off is still handed to cmac's `settings.ini`.
+    /// 2026-12-22. The rain fix's row stands at On where nothing is set, and a chosen Off is
+    /// still handed to cmac's `settings.ini`.
     #[test]
     fn the_rain_fix_stands_at_on_unset_and_off_is_handed_over() {
         let row = field("rain_fix").expect("the rain fix's row");

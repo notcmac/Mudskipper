@@ -20,8 +20,7 @@
 //!
 //! The weather kinds, their hashes and the mission handling follow a GPL-3.0-or-later community
 //! weather fix; the chapter season pairs are the ones the game's own season script uses.
-// 2026-12-22. From LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-weather/src/brain.rs`, which
-// ported it from Beer 0.13.0 by Foxhound (`crates/beer-weather`, GPL-3.0-or-later).
+// 2026-12-22.
 
 /// Weather type name hashes (joaat), as the game's data names them.
 pub mod hash {

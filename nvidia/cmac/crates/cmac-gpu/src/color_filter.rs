@@ -2,12 +2,9 @@
 //! and green over blue taken back a little, before frame generation, frame
 //! warp and separate interface planes take the picture.
 //!
-//! From vodka v0.9.0's `color_filter.rs` (skuza-oss/vodka, e71f45a, its
-//! ce38f2d, a port of somacoder's larpcity/larp pull request 3069;
-//! GPL-3.0-or-later), 2026-12-22. Ours are the switch read here
-//! (`CMAC_COLOR_FILTER`, 0 to 100, the menu's row calls [`ask`]), lists of its
-//! own as DLSS 5's ([`crate::dlss::nr`]), and the pipeline made with the swap
-//! chain ([`warm`]): none is made once the world shows.
+//! Ours are the switch read here (`CMAC_COLOR_FILTER`, 0 to 100, the menu's row calls
+//! [`ask`]), lists of its own as DLSS 5's ([`crate::dlss::nr`]), and the pipeline made
+//! with the swap chain ([`warm`]): none is made once the world shows.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Once};

@@ -2,12 +2,7 @@
 //! thread waits for, what it translates itself meanwhile, and which of its
 //! lists may go to the card before the rest is translated.
 //!
-//! Ported 2026-12-22 from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later,
-//! efb4938), crates/larp-gpu/src/list/thin.rs: `Prefix`, `claim_pending`,
-//! `publish_cut` and the drain of `submitted_prefix` (86f9bf3 steal-smallest
-//! and the ordered prefix flush; 914f82d and cfa5027, which took two rules of
-//! 823ce57 back; 5f461e6 the queue's side). SPDX-License-Identifier:
-//! GPL-3.0-or-later.
+//! SPDX-License-Identifier: GPL-3.0-or-later.
 //!
 //! What may be sent early is one group only: the lists before the first one
 //! that was cut at a wait for a memory value (`crate::list::cut`). A
@@ -25,15 +20,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 /// them, go by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::list) enum Rules {
-    /// vodka v0.9.0's: this module, [`super::boost`], the early pick of
-    /// [`super::demand`] and the count on processors of two kinds of core.
+    /// Another port's: this module, [`super::boost`], the early pick of [`super::demand`]
+    /// and the count on processors of two kinds of core.
     Vodka,
     /// CMAC's of 2026-12-20, as test build 2 had them.
     Cmac,
 }
 
-/// What a run with `CMAC_THIN_SCHEDULER` unset goes by. vodka ships its rules
-/// on; ours are one word away.
 const DEFAULT_RULES: Rules = Rules::Vodka;
 
 fn rules_from(asked: Option<&str>) -> (Rules, bool) {
@@ -45,18 +38,11 @@ fn rules_from(asked: Option<&str>) -> (Rules, bool) {
     }
 }
 
-/// `CMAC_THIN_SCHEDULER` (2026-12-22, the review of this port; read once):
-/// `vodka` (as unset), or `cmac` for CMAC's own rules of 2026-12-20, exactly as
-/// test build 2 had them: the submitting thread takes the first queued list of
-/// its submission at once and then the smallest one queued, whatever the
-/// translators do; it sleeps on the list with the most work left; nothing is
-/// sent before the whole submission is translated; a translator raises its own
-/// priority between chunks; the oldest list is begun first; translators are
-/// counted on the frame threads' processors. With `cmac` the single switches
-/// of vodka's rules (`CMAC_THIN_FIRST_GAP`, `CMAC_THIN_STEAL_SMALLEST`,
-/// `CMAC_THIN_PREFIX_FLUSH`, `CMAC_THIN_DONATE`, `CMAC_THIN_PRIORITY_HOLD`,
-/// `CMAC_THIN_TAIL_BOOST`, `CMAC_THIN_EARLY_LARGE`, `CMAC_THIN_HYBRID`,
-/// `CMAC_THIN_CAP_16T`, `CMAC_THIN_ADAPTIVE_SHED`,
+/// `CMAC_THIN_SCHEDULER`: `vodka` (as unset), or `cmac` for CMAC's own rules of 2026-12-20.
+/// With `cmac` the single switches of the first rules (`CMAC_THIN_FIRST_GAP`,
+/// `CMAC_THIN_STEAL_SMALLEST`, `CMAC_THIN_PREFIX_FLUSH`, `CMAC_THIN_DONATE`,
+/// `CMAC_THIN_PRIORITY_HOLD`, `CMAC_THIN_TAIL_BOOST`, `CMAC_THIN_EARLY_LARGE`,
+/// `CMAC_THIN_HYBRID`, `CMAC_THIN_CAP_16T`, `CMAC_THIN_ADAPTIVE_SHED`,
 /// `CMAC_SUBMIT_AHEAD_TRANSLATE`) are not read: all are off.
 pub(in crate::list) fn rules() -> Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();
@@ -75,36 +61,33 @@ pub(in crate::list) fn rules() -> Rules {
     })
 }
 
-/// vodka's rules are in force ([`rules`]).
+/// Rules are in force ([`rules`]).
 pub(in crate::list) fn vodka() -> bool {
     rules() == Rules::Vodka
 }
 
-/// `CMAC_THIN_FIRST_GAP` (on unless `0`): a submitting thread sleeps on the
-/// first list in the title's order that is not translated yet, while a group
-/// can still be sent early, else on the first of those it waits for. `0`: on
-/// the one with the most work left, as test build 2 did (vodka 823ce57, which
-/// vodka took back in cfa5027: 42.45 against 40.83 frames a second there).
+/// `CMAC_THIN_FIRST_GAP` (on unless `0`): a submitting thread sleeps on the first list in
+/// the title's order that is not translated yet, while a group can still be sent early,
+/// else on the first of those it waits for. `0`: on the one with the most work left, as
+/// test build 2 did.
 pub(super) fn first_gap() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     vodka() && crate::perf_flags::env_bool(&ON, "CMAC_THIN_FIRST_GAP", "a submission sleeps on its first unfinished list")
 }
 
-/// `CMAC_THIN_STEAL_SMALLEST` (on unless `0`; vodka's
-/// `LARP_THIN_STEAL_SMALLEST`): the lists a submission waits for are the
-/// translators' first. The submitting thread takes one only once every
-/// translator has work, and then the smallest. `0`, as in vodka: it takes the
-/// first one at once, and later the first one still queued. (That is not test
-/// build 2's rule, which took the first at once and then the smallest queued:
-/// `CMAC_THIN_SCHEDULER=cmac` gives that one, [`claim_smallest_queued`].)
+/// `CMAC_THIN_STEAL_SMALLEST`: the lists a submission waits for are the translators'
+/// first. The submitting thread takes one only once every translator has work, and then
+/// the smallest. `0`: it takes the first one at once, and later the first one still
+/// queued. (That is not test build 2's rule, which took the first at once and then the
+/// smallest queued: `CMAC_THIN_SCHEDULER=cmac` gives that one,
+/// [`claim_smallest_queued`].)
 pub(super) fn steal_smallest() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     vodka() && crate::perf_flags::env_bool(&ON, "CMAC_THIN_STEAL_SMALLEST", "translators pick first, a submission steals the smallest")
 }
 
-/// `CMAC_THIN_PREFIX_FLUSH` (on unless `0`; vodka's
-/// `LARP_THIN_PREFIX_FLUSH`): the group before the first memory wait of a
-/// submission is sent as soon as it is translated.
+/// `CMAC_THIN_PREFIX_FLUSH`: the group before the first memory wait of a submission is
+/// sent as soon as it is translated.
 pub(in crate::list) fn prefix_flush() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     vodka() && crate::perf_flags::env_bool(&ON, "CMAC_THIN_PREFIX_FLUSH", "the lists before a memory wait are sent before the rest is translated")
@@ -201,11 +184,9 @@ pub(super) fn claim_pending(
     ready.remove(best?.0)
 }
 
-/// CMAC's rule of 2026-12-20 for the same ([`Rules::Cmac`]), word for word as
-/// test build 2 had it in `submitted`: of this submission's queued recordings
-/// the one with the least work left, whether or not a translator is free to
-/// take it. (After vodka 823ce57 and 86f9bf3; vodka took the "whether or not"
-/// back in 914f82d.)
+/// CMAC's rule of 2026-12-20 for the same ([`Rules::Cmac`]), word for word as test build
+/// 2 had it in `submitted`: of this submission's queued recordings the one with the least
+/// work left, whether or not a translator is free to take it.
 pub(super) fn claim_smallest_queued(
     ready: &mut VecDeque<Arc<Recording>>,
     pending: &[Arc<Recording>],
@@ -324,7 +305,6 @@ mod tests {
         std::ptr::from_ref(list).cast()
     }
 
-    // From vodka v0.9.0's scheduler tests.
     #[test]
     fn submitted_keeps_direct_and_duplicate_slots_after_a_missing_back() {
         let direct = closed_list();
@@ -349,7 +329,6 @@ mod tests {
         assert!(submitted(&[gap], false).is_empty());
     }
 
-    // From vodka v0.9.0's scheduler tests.
     #[test]
     fn the_group_waits_for_the_first_gap_and_the_tail_is_finished_once() {
         let backs: Vec<_> = (0..4).map(|_| closed_list()).collect();
@@ -396,7 +375,6 @@ mod tests {
         assert_eq!(all, executed);
     }
 
-    // From vodka v0.9.0's scheduler tests.
     #[test]
     fn a_group_never_crosses_an_unknown_list_or_a_missing_back() {
         let list = closed_list();
@@ -590,8 +568,7 @@ mod tests {
         }
     }
 
-    /// vodka cfa5027: the first gap while a group can be sent, else the first
-    /// pending one. The rule it took back stays behind the switch.
+    /// The rule it took back stays behind the switch.
     #[test]
     fn a_submission_sleeps_on_its_first_gap_and_not_on_the_largest() {
         let [small, big, tail] = [10, 500, 20].map(job);
@@ -612,7 +589,6 @@ mod tests {
         assert_eq!(on(1, true, false), (Arc::as_ptr(&tail), false));
     }
 
-    // From vodka v0.9.0's scheduler tests.
     #[test]
     fn translators_pick_first_and_a_submission_takes_the_smallest() {
         let [a, b, c, other] = [30, 5, 5, 1].map(job);
@@ -640,7 +616,6 @@ mod tests {
         assert!(Arc::ptr_eq(&claim_pending(&mut ready, &pending, false, 0, 8).unwrap(), &a));
     }
 
-    // From vodka v0.9.0's scheduler tests.
     #[test]
     fn simultaneous_translator_and_smallest_steals_have_one_owner_each() {
         let jobs: Vec<_> = (1..=64).map(job).collect();
@@ -685,11 +660,6 @@ mod tests {
         }
     }
 
-    /// Test build 2's rule for the submitting thread (`CMAC_THIN_SCHEDULER=cmac`),
-    /// beside the two of vodka's it must not be taken for: the smallest of the
-    /// submission's queued lists, with every translator free (vodka's rule:
-    /// none), and not the first in the order of the work (vodka's own switch
-    /// off: in Play that is the largest).
     #[test]
     fn our_rule_of_december_20_takes_the_smallest_queued_whatever_the_translators_do() {
         let [a, b, c, other] = [30, 5, 7, 1].map(job);
@@ -716,12 +686,8 @@ mod tests {
 
     const OURS_IN_A_PROCESS: &str = "with_our_rules_a_submission_never_waits_for_a_translator_to_come";
 
-    /// Run by the test below in a process of its own with
-    /// `CMAC_THIN_SCHEDULER=cmac`; nothing without it. A translator is there,
-    /// has no work and never comes for the queue: under vodka's rule the
-    /// submitting thread leaves its queued lists to it, under ours of
-    /// 2026-12-20 it takes them itself at once, and every single switch of
-    /// vodka's rules is off.
+    /// Run by the test below in a process of its own with `CMAC_THIN_SCHEDULER=cmac`;
+    /// nothing without it.
     #[test]
     fn with_our_rules_a_submission_never_waits_for_a_translator_to_come() {
         if std::env::var("CMAC_THIN_SCHEDULER").as_deref() != Ok("cmac") {

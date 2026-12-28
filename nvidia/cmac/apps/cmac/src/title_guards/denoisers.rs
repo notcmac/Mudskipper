@@ -3,9 +3,6 @@
 //! taken out, to look at what a denoiser of ours gets. Off unless asked: without
 //! them car windows show red blotches and a scene of reflections costs more.
 //!
-//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `apps/larp/src/run.rs`
-//! (`apply_denoiser_patches`) and `crates/larp-game/src/lib.rs`, 2026-12-22.
-//!
 //! The ray reconstruction work (`cmac_hle` `rrtitle`) has three of these places
 //! too and compares them first, as this does: whichever comes second leaves the
 //! place alone and says so.

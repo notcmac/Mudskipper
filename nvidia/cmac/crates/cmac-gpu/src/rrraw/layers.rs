@@ -2,21 +2,19 @@
 //! samples, each weighed by the rate at which its ray was kept, written into the title's
 //! output of that layer as packed light.
 //!
-//! Ported from larp-more-better v0.8.1 (commit 82a3657, `crates/larp-gpu/src/rrraw/layers.rs`,
-//! GPL-3.0-or-later) on 2026-12-22. Beer RR by Beer, as credited by larp-more-better. The
-//! HLSL is theirs but for one line.
+//! Beer RR by Beer, as credited. The HLSL is theirs but for one line.
 //!
 //! Ours (2026-12-25): a sample brighter than 48 was thrown away and came out black. Where a bright
 //! overcast sky passes that, windows and water showed black patches with torn edges in it (a
 //! player's picture, and the porch window of the house by the water at noon). It keeps its colour
 //! now and is held at 256; the opaque layer's pass never had such a bound.
 //!
-//! Ours (2026-12-26): on water a ray far brighter than the rays around it is held down to
-//! [`HOLD`] times their mean. The opaque pass weighs such a ray against its neighbours
-//! (`super::energy`); these layers took it as it was, and where one met a small distant lamp the
-//! water under a lit shore flashed white for a single frame (a player's report, seen at night from
-//! the high bridge). An evenly bright patch, a sky or a near lamp's own reflection, stays as it is.
-//! `CMAC_RR_RAW_WATER_HOLD=0`: every ray as it is, as in larp-more-better.
+//! Ours (2026-12-26): on water a ray far brighter than the rays around it is held down to [`HOLD`]
+//! times their mean. The opaque pass weighs such a ray against its neighbours (`super::energy`);
+//! these layers took it as it was, and where one met a small distant lamp the water under a lit
+//! shore flashed white for a single frame (a player's report, seen at night from the high bridge).
+//! An evenly bright patch, a sky or a near lamp's own reflection, stays as it is.
+//! `CMAC_RR_RAW_WATER_HOLD=0`: every ray as it is.
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_SHADER_RESOURCE_VIEW_DESC, ID3D12Resource};

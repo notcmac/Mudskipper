@@ -17,27 +17,18 @@
 //! the table's order, and kept ([`prime`]). The places are part of a blob's
 //! name ([`places`]): blobs written before this are not read.
 //!
-//! So is a [`GENERATION`]: blobs with static samplers written before it
-//! (LarpCity 1.2.2 to 1.2.6-rc.1, whose names had none) are not read either, and
-//! their pipelines are compiled again, once, in the same order and places.
-//! Only cmac's own blob names change: the serialized root signatures stay
-//! byte for byte the same, so the driver's own shader cache still serves
-//! what it holds, and pipelines without static samplers, AMD, Intel and Wine
-//! are as before.
-//!
-//! The same idea as Darner's static sampler order (TrustNo1/Darner,
-//! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
+//! So is a [`GENERATION`]: blobs with static samplers written before it are not read
+//! either, and their pipelines are compiled again, once, in the same order and places.
+//! Only cmac's own blob names change: the serialized root signatures stay byte for byte
+//! the same, so the driver's own shader cache still serves what it holds, and pipelines
+//! without static samplers, AMD, Intel and Wine are as before.
 //!
 //! Where the title's static samplers are given another anisotropy or mip bias
-//! (`crate::sampler::Sharpen`; 16x is the default since 2026-12-22), the ones
-//! it makes of [`TITLE`]'s are made right after them ([`listed`]), at places
-//! of their own: pipelines without them keep their blobs whichever way the
-//! switch is, and those with them have one blob for each. From vodka v0.9.0
-//! (skuza-oss/vodka, GPL-3.0-or-later), 951d032,
-//! `crates/larp-gpu/src/pipeline/samplers.rs`, which has the four of 16x as a
-//! table; here they follow from the switch's value, so that 8x or a bias has
-//! places of its own too. The names take the samplers as the host is given
-//! them; before, they took the title's.
+//! (`crate::sampler::Sharpen`; 16x is the default since 2026-12-22), the ones it makes of
+//! [`TITLE`]'s are made right after them ([`listed`]), at places of their own: pipelines
+//! without them keep their blobs whichever way the switch is, and those with them have
+//! one blob for each. The names take the samplers as the host is given them; before, they
+//! took the title's.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -117,14 +108,11 @@ pub(crate) fn first() -> Vec<Words> {
     listed(if all_listed() { TITLE.len() } else { LISTED_BEFORE }, crate::sampler::sharpen())
 }
 
-/// How many of [`TITLE`] were listed before larpcity/larp's open pull request
-/// #3431 (Pavan Rikhi, branch `prikhi/title-two-samplers`, 4847d3c1 to
-/// 7c7c932f; GPL-3.0-or-later), ported 2026-12-10. A census of the title's
-/// programs found 27 distinct static samplers; the last two are only in
-/// pixel shaders that play rarely meets. A pipeline with either had a name of
-/// its run's own on native Windows NVIDIA, so it was compiled again at every
-/// start. The port also keeps the samplers placed before one the driver
-/// refuses, where the whole order was dropped.
+/// A census of the title's programs found 27 distinct static samplers; the last two are
+/// only in pixel shaders that play rarely meets. A pipeline with either had a name of its
+/// run's own on native Windows NVIDIA, so it was compiled again at every start. The port
+/// also keeps the samplers placed before one the driver refuses, where the whole order
+/// was dropped.
 const LISTED_BEFORE: usize = 25;
 
 /// `CMAC_STATIC_SAMPLERS_ALL` (on; `0` or `off`: only the first
@@ -450,8 +438,6 @@ mod tests {
         super::places_in(list, samplers, Sharpen::default(), run, unlisted)
     }
 
-    /// The four of vodka's `TITLE_ANISO16` (v0.9.0, 951d032), made right after
-    /// [`TITLE`] at 16x: the same places as there.
     const ANISO16: [Words; 4] = [
         [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
         [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
@@ -592,14 +578,11 @@ mod tests {
         assert_eq!(distinct.len(), TITLE.len());
     }
 
-    /// A blob written by LarpCity 1.2.2 to 1.2.6-rc.1 was named by
-    /// `"sampler places"` and the places alone. With the [`GENERATION`] after
-    /// the tag, the same root signature names another blob, so those are
-    /// never read; a blob with no static samplers keeps its name. (The old
-    /// bytes cannot come back either: under one root signature the sampler
-    /// count is the same, so the new bytes are 4 longer for every stage with
-    /// samplers than old ones without a run's number, and those with one were
-    /// never read.)
+    /// With the [`GENERATION`] after the tag, the same root signature names another blob,
+    /// so those are never read; a blob with no static samplers keeps its name. (The old
+    /// bytes cannot come back either: under one root signature the sampler count is the
+    /// same, so the new bytes are 4 longer for every stage with samplers than old ones
+    /// without a run's number, and those with one were never read.)
     #[test]
     fn generation_passes_over_earlier_blobs() {
         let root = b"a serialized root signature".as_slice();

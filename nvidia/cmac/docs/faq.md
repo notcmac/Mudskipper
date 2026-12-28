@@ -68,7 +68,7 @@ Two possibilities:
 ### 8. Where did the source code come from, and what if I don't trust prebuilt `.exe` files?
 - The original `src.zip` (`commit 1c2a608`, `GPL-3.0-or-later`) was published by CNF in Fluxer announcements.
 - The [`stock-original`](https://github.com/larpcity/larp/tree/stock-original) branch is the **exact, unmodified** source archive.
-- Every single line added in LarpCity (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p cmac` yourself.
+- If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p cmac` yourself.
 
 ---
 
@@ -103,7 +103,6 @@ On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident
 
 ---
 
-<!-- 2026-12-11 (round 6 upstream sync): LarpCity #4948 (Saurabh Bhoir, ff15528a); numbered 14 here, as this file has one question fewer than LarpCity's. -->
 ### 14. Why does `cmac.exe` connect to the internet (an Akamai address) with frame generation on?
-- That connection is the NVIDIA Streamline runtime's, not LarpCity's: cmac has no HTTP client, update check, or telemetry of its own, and the title's own imports cannot reach out either (audited on [#4540](https://github.com/larpcity/larp/issues/4540) against the v1.3.0 source behind that report). With frame generation active, Streamline runs inside `cmac.exe`, so its traffic shows the `cmac.exe` process name and an Akamai CDN address; the reporter on #4540 confirmed it was Streamline, and their runs without frame generation made no connection.
+- With frame generation active, Streamline runs inside `cmac.exe`, so its traffic shows the `cmac.exe` process name and an Akamai CDN address; the reporter on #4540 confirmed it was Streamline, and their runs without frame generation made no connection.
 - To stop it: turn frame generation off in `F10 → Picture`, or block outbound traffic for `cmac.exe` in Windows Firewall. Note the second can break frame generation itself — Streamline is a vendor runtime inside the process, and cmac does not intercept its network stack to filter it selectively.

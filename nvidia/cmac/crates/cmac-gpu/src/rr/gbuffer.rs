@@ -1,9 +1,6 @@
 //! Watches `OMSetRenderTargets` bindings to track the title's G-buffer pass at render
 //! size (or any pass named by `CMAC_RR_GBUFFER`), plus optional `CMAC_RR_PROBE=<n>`
 //! binding dump to inspect target formats on unknown scenes/builds.
-//!
-//! From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/rr/gbuffer.rs`),
-//! 2026-12-19.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -54,9 +51,7 @@ impl SizeCache {
         self.entries.retain(|bound| Some(bound.frame) == keep_frame);
     }
 
-    // From vodka 5f2120c (skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22):
-    // Present can advance between binding and dispatch. Keep all sizes
-    // stamped with the newest fresh frame, never an older scene's sizes.
+    // Keep all sizes stamped with the newest fresh frame, never an older scene's sizes.
     fn camera_cut(&mut self, now: u64, limit: u64) -> Option<u64> {
         let newest = self.entries.iter().map(|b| b.frame).max().filter(|&frame| frame >= now.saturating_sub(limit));
         self.reset(newest);
@@ -78,10 +73,8 @@ pub(super) fn reset(keep_frame: Option<u64>) {
     LATEST.lock().unwrap_or_else(|e| e.into_inner()).reset(keep_frame);
 }
 
-/// The dispatch's reset (a camera cut), `now` being the frame it is recorded
-/// in. From vodka 5f2120c (skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22):
-/// unlike a target rebuild, a dispatch reset follows the current scene's
-/// bindings. Keep hit distance and camera data recorded with them or later.
+/// The dispatch's reset (a camera cut), `now` being the frame it is recorded in. Keep hit
+/// distance and camera data recorded with them or later.
 ///
 /// Before it the cut kept only what was stamped with the dispatch's own frame.
 /// A present that fell between the G-buffer's binding and the dispatch then
@@ -444,7 +437,7 @@ mod tests {
         assert!(cache.latest().is_none());
     }
 
-    // vodka 5f2120c's test (GPL-3.0-or-later).
+    // Test.
     #[test]
     fn cut_keeps_all_newest_sizes_across_present_but_never_extends_freshness() {
         let mut cache = SizeCache::default();

@@ -15,10 +15,8 @@
 //! live bytes past `0xff00`, the oldest live records are killed down to `0x8000`
 //! via the title's own kill (`0x144e4e790`) and compacted (`0x145296600`).
 //!
-//! Credits. Ported from LARP More Better v0.8.1 (commit 82a3657, GPL-3.0-or-later),
-//! `crates/larp-hle/src/recguard.rs`, with its tests; its default (on) is kept. What the guard
-//! says of the title ("[exe]") is that project's reading, not checked again here. Ported
-//! 2026-12-22.
+//! Credits. What the guard says of the title ("[exe]") is that project's reading, not checked
+//! again here. Ported 2026-12-22.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};

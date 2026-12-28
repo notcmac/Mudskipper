@@ -1,6 +1,5 @@
-//! 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 pipeline/host.rs
-//! (GPL-3.0-or-later). A mesh above the hardware output limit needs the
-//! specific pixel consumer. Keep both variants private to this creation.
+//! 2026-12-16. A mesh above the hardware output limit needs the specific pixel consumer.
+//! Keep both variants private to this creation.
 use super::{Arc, D3D12_SHADER_VISIBILITY, Shader, Translated};
 use cmac_shader::emit;
 
@@ -68,19 +67,18 @@ pub(super) fn pair(
     }
 }
 
-/// 2026-12-18. The same for a pair whose mesh stage vodka 0.7.7's translator made
+/// 2026-12-18. The same for a pair whose mesh stage the translator made
 /// (`CMAC_SHADER_TRANSLATOR=vodka077`) as the reduced form it keeps of a mesh program above the
-/// hardware output limit (`crate::vodka077::More::mesh_reduced`): the stage translated anew
-/// for its pixel stage, and the pixel stage with it where that translator made it too
-/// (`crate::vodka077::link_mesh`, `link_pixel`; vodka's `pipeline/host.rs` at v0.7.7,
-/// skuza-oss/vodka, GPL-3.0-or-later, 6a4f304). `chosen`: each stage's translation as the
-/// pipeline is laid out for it, `lean` whether that is its form without promoted bindings.
-/// A pixel stage with a replacement, or one of this tree's translator, stays the code it is.
+/// hardware output limit (`crate::vodka077::More::mesh_reduced`): the stage translated anew for
+/// its pixel stage, and the pixel stage with it where that translator made it too. `chosen`:
+/// each stage's translation as the pipeline is laid out for it, `lean` whether that is its form
+/// without promoted bindings. A pixel stage with a replacement, or one of this tree's
+/// translator, stays the code it is.
 ///
 /// None for a pipeline of any other shape than the mesh stage and one pixel stage, which
-/// is made from the stages as they are (vodka links none either). An error where the pair
-/// does not link or a linked stage's bindings are not those laid out: the pipeline is
-/// refused, as vodka refuses it (the reduced form feeds no pixel stage).
+/// is made from the stages as they are. An error where the pair does not link or a linked
+/// stage's bindings are not those laid out: the pipeline is refused, as another port
+/// refuses it (the reduced form feeds no pixel stage).
 pub(super) fn vodka_pair(
     stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
     chosen: &[&Translated],
@@ -99,7 +97,6 @@ pub(super) fn vodka_pair(
         let Some(linked) = crate::vodka077::link_mesh(&source, cached, pixel, lean_ms)? else {
             return Ok(None);
         };
-        // (What the record has no place for is compared too, as vodka compares its whole record.)
         if !crate::vodka077::same_more(&linked.dxil, ms) {
             return Err("mesh link changed what the stage binds beyond its record".into());
         }

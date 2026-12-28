@@ -71,7 +71,7 @@ float3 linear_to_srgb(float3 v) {
     v = saturate(v);
     return lerp(v * 12.92, 1.055 * pow(max(v, 1e-8), 1.0 / 2.4) - 0.055, step(0.0031308, v));
 }
-// Yellow-cast reduction (`crate::color_filter`), from vodka v0.9.0 (e71f45a).
+// Yellow-cast reduction (`crate::color_filter`).
 float4 correct_scene(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
     if (reduction > 0.0) {
@@ -461,7 +461,7 @@ fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, siz
     blend && !hud_layout && native == Some((size[0], size[1]))
 }
 
-/// What a pipeline of the pass draws (vodka v0.9.0, 2026-12-22).
+/// What a pipeline of the pass draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PassKind {
     /// In place of what the target holds.

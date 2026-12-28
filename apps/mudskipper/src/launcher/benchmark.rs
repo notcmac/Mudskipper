@@ -3,16 +3,7 @@
 //! them, measured with a warm-up and so many runs, and every result is kept
 //! and can be compared.
 //!
-//! After vodka v0.9.0's benchmark page (skuza-oss/vodka, GPL-3.0-or-later,
-//! `launcher/src-tauri/src/benchmark.rs`): the warm-up, the repeats, the
-//! current settings first and up to three variants of them, the uncapped
-//! frame rate, a folder for each result with what it was made with, a failed
-//! run that ends the series, only results made the same way compared, and
-//! mods kept out. Written anew, with these differences:
-//! - it measures without any download: the CMAC Engine's own measuring
-//!   (`cmac-gpu` `overlay/bench.rs`), at the place the player goes to. vodka's
-//!   scene tool, which flies a fixed track by itself, is an extra the player
-//!   may add with a press ([`tool`]);
+//! Written anew, with these differences:
 //! - frame generation stays as it is set. What the game itself drew is the
 //!   result, and the rate shown with frame generation stands beside it as a
 //!   figure of its own.
@@ -187,9 +178,8 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
         .collect()
 }
 
-/// Frame generation off for a scene flight, whatever is set (2026-12-23, as
-/// vodka has it): the scene tool counts every frame that is shown, and would
-/// give the generated ones as the game's own.
+/// Frame generation off for a scene flight, whatever is set: the scene tool counts every
+/// frame that is shown, and would give the generated ones as the game's own.
 const NO_GENERATION: &str = "CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off";
 
 /// [`settings`] as they are measured by `how`.
@@ -620,7 +610,6 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         write(&dir, &entry)?;
         look(window as HWND);
         went?;
-        // (vodka's: a result that is not whole ends the series.)
         if !entry.whole() {
             if !stopping() {
                 bail!("{}", if entry.note.is_empty() { t("launcher.bench.ended_early").to_owned() } else { entry.note });

@@ -1,8 +1,6 @@
-//! Frame-job context pool expansion from @notgoodatstocks (#4882),
-//! originally Vilocity 85e8db98 (GPL-3.0-or-later). Only the startup
-//! call for this pool changes. All other pool sizes use the original lookup.
-//! Taken from vodka (skuza-oss/vodka, GPL-3.0-or-later) d0f2baa, 2026-12-21;
-//! the two switches from its v0.9.0 `apps/larp/src/batch_contexts.rs`, 2026-12-22:
+//! Frame-job context pool expansion from @notgoodatstocks (#4882), originally Vilocity
+//! 85e8db98 (GPL-3.0-or-later). Only the startup call for this pool changes. All other
+//! pool sizes use the original lookup.
 //! - `CMAC_FRAME_BATCH_POOL`: 3 to 32 contexts in place of four times the
 //!   title's own count (the default); `0` (ours): the title's own count.
 //! - `CMAC_FRAME_BATCH_RECOVERY` (on unless `0`): an empty pool is waited for

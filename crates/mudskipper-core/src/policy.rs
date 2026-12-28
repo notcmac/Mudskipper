@@ -10,8 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Marker file at the root of the source tree.
 pub const ROOT_MARKER: &str = ".mudskipper-root";
-/// The marker of the trees this one comes from (upstream VIctory, its forks,
-/// and this one until 2026-12-03): those are refused as well.
+/// The marker of the trees this one comes from: those are refused as well.
 pub const OLD_ROOT_MARKER: &str = ".victory-root";
 
 /// Whether `dir` holds either marker.

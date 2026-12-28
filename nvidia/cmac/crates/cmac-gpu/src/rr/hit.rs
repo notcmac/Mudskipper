@@ -8,10 +8,8 @@
 //! resolve's own constants. [`snapshot`] copies that region into a texture of ours in front of the
 //! resolve, on the graphics queue, and [`take`] hands it to the conversion of the same frame.
 //!
-//! From larp-more-better v0.8.1 (rickestrickster/larp and its successors, GPL-3.0-or-later, commit
-//! 82a3657, `crates/larp-gpu/src/rrhit.rs`), 2026-12-22. Before it this engine named the texture
-//! the spatial filter reads (`super::HIT_PASS`, vodka 2c10381) and read it at the upscaling, the
-//! unfiltered distance of one ray a pixel: larp-more-better keeps that as its option `prespatial`.
+//! Before it this engine named the texture the spatial filter reads and read it at the upscaling,
+//! the unfiltered distance of one ray a pixel: another port keeps that as its option `prespatial`.
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -31,8 +29,6 @@ pub(crate) const TEXTURE_AT: (u8, u32) = (1, 16);
 /// Where it has the constants that begin with the active region's size, two floats.
 pub(crate) const SIZE_AT: (u8, u32) = (0, 1032);
 
-/// How many frames an older copy still serves, where a frame has none (a list recorded ahead of
-/// its frame, a cut): larp-more-better's two and one of carrying.
 const KEPT_FRAMES: u64 = 3;
 
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -135,8 +131,7 @@ pub(super) fn told_full_size(full: bool) {
 /// The active region in a texture of `source` size: the size the resolve's constants say (`said`)
 /// where it is one that fits; without them the whole of a texture that is of half the render size,
 /// or, of one that is not, the whole where the reflections are of `full` size and the half where
-/// they are not (larp-more-better's `resolve_active_size_for_tier`: the half of a full one is a
-/// quarter of the picture laid over all of it). None: the constants name no such size.
+/// they are not. None: the constants name no such size.
 fn active_size(source: [u32; 2], said: Option<[f32; 2]>, render: Option<[u32; 2]>, full: bool) -> Option<[u32; 2]> {
     if source.contains(&0) {
         return None;
@@ -238,7 +233,7 @@ fn serves(frame: u64, now: u64) -> bool {
 mod tests {
     use super::*;
 
-    /// larp-more-better's cases of the same (GPL-3.0-or-later).
+    /// Cases of the same.
     #[test]
     fn the_active_region_is_what_the_constants_say_or_the_half_without_them() {
         let full = [1712, 960];

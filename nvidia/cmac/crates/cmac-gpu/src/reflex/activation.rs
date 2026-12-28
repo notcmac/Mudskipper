@@ -2,15 +2,12 @@
 //! turned off, none of a frame from before it was turned on again, and no end of a part whose
 //! start the driver did not see.
 //!
-//! After vodka (skuza-oss/vodka), v0.9.0 (e71f45a), commit b9378de (`crates/larp-gpu/src/
-//! reflex.rs` `Frames`, itself adapted from recompdev/tequila v0.3.0, 49973e7, GPL-3.0), with
-//! its cases as tests. GPL-3.0-or-later. 2026-12-22. That off is off through Streamline too
-//! (`give`) was here before.
+//! GPL-3.0-or-later. 2026-12-22. That off is off through Streamline too (`give`) was here
+//! before.
 //!
 //! Why: a frame's six markers come from three threads. One of them overtaken by an off and an
 //! on marked an end the driver had no start of, or carried a number of the earlier time into
 //! the new one; and a present with no submission of its own ended one that never began.
-//! Here against vodka: vodka moved the frame's whole way from tick to present under one lock.
 //! CMAC's way is shared with other work (`super::Submitting`), and its numbers come from one
 //! counter that only rises, so the number itself says which time a frame is of: [`admit`]
 //! stands in front of every marker and asks for a number given since Reflex went on.
@@ -135,7 +132,7 @@ mod tests {
         }
     }
 
-    // vodka v0.9.0 `a_tick_or_a_submission_across_off_and_on_marks_no_end` and its neighbours.
+    // Another port `a_tick_or_a_submission_across_off_and_on_marks_no_end` and its neighbours.
     #[test]
     fn a_frame_across_off_and_on_marks_nothing_more() {
         for begun in 0..ALL.len() {

@@ -142,8 +142,7 @@ fn read_config() -> Option<Config> {
         copies: var("CMAC_RECORD_COPIES", 64u32),
         consts: var("CMAC_RECORD_CONSTANTS", 512u32),
         ring: mb("CMAC_RECORD_RING_MB", 2048),
-        // LarpCity #5850 (RedactedMule, b44b6c9ed): the value is read with the spaces around it gone
-        // (cmd keeps one after `set X=1 && ...`) (2026-12-12).
+        // (2026-12-12).
         flash: std::env::var_os("CMAC_RECORD_FLASH").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")),
         crop,
         depth: var("CMAC_RECORD_DEPTH", 1u32) != 0,

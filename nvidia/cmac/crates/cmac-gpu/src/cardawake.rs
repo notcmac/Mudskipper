@@ -1,7 +1,4 @@
 //! Keeps the card awake while the title draws next to nothing (`CMAC_CARD_AWAKE`).
-//! From recompdev/tequila v0.6.0 (520ac57, GPL-3.0-or-later),
-//! `crates/larp-gpu/src/cardawake.rs`, ported 2026-12-24 with its tests; the figures
-//! below are its authors'.
 //!
 //! Behind its pause menu, on the black screen between two scenes and while a
 //! save loads, the title gives the card a few draws a frame. The driver takes
