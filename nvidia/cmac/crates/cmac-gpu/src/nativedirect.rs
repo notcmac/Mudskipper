@@ -20,8 +20,7 @@
 //!   picks an entry by a number, traces rays or is given anything else by its lists goes the other
 //!   way.
 //! - Which binds: each of the stage's tables filled and told in this recording. A table that is
-//!   kept from frame to frame, and an entry only a list can name (a buffer's bytes by their
-//!   place), send the whole bind the other way, before any argument is set.
+//!   kept from frame to frame sends the whole bind the other way, before any argument is set.
 //! - What each view asks for is asked for as before, by the same functions: that a texture is ready
 //!   to be read, that a buffer's bytes are up to date.
 //!
@@ -72,7 +71,9 @@ pub(crate) enum Why {
     /// No view heap, or not the one with the staged views, or a table of another heap than the
     /// program takes it for.
     Heap,
-    /// A table nothing was told of: kept from frame to frame, or filled by other means.
+    /// A table that is kept from frame to frame.
+    Kept,
+    /// Another table nothing was told of.
     NotTold,
     /// An entry the table's layout does not name.
     NoLine,
@@ -84,7 +85,7 @@ pub(crate) enum Why {
     NoRoom,
 }
 
-const WHYS: usize = 6;
+const WHYS: usize = 7;
 
 /// Stages laid out for it, and those that have a list made at every bind.
 static LAID: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -95,26 +96,41 @@ pub(crate) fn lay(stages: &mut [Stage]) {
         return;
     }
     for stage in stages.iter_mut().filter(|s| s.plan.lists) {
-        stage.direct = laid(stage);
+        stage.direct = laid(stage).ok();
         LAID[usize::from(stage.direct.is_none())].fetch_add(1, Relaxed);
     }
 }
 
-fn laid(stage: &Stage) -> Option<Direct> {
+/// `check`: a bind of `stage`, which has lists made at every bind, is counted by what in its
+/// program asks for that. (Worked out again each time: for finding out, not for playing.)
+pub(crate) fn why_never(stage: &Stage) {
+    static BY: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static ALL: AtomicU64 = AtomicU64::new(0);
+    let Err(why) = laid(stage) else { return };
+    let mut by = BY.lock().unwrap_or_else(|e| e.into_inner());
+    *by.entry(why).or_default() += 1;
+    let n = ALL.fetch_add(1, Relaxed) + 1;
+    if n >= 1 << 12 && n.is_power_of_two() {
+        tracing::info!(binds = n, ?by, "native direct: what in a program asks for lists, by binds");
+    }
+}
+
+fn laid(stage: &Stage) -> Result<Direct, &'static str> {
     let plan = &stage.plan;
-    let given_otherwise = plan.memory
-        || plan.structures
-        || stage.heap_structures
-        || stage.gi.is_some()
-        || stage.native.is_some()
-        || stage.inline.plan.is_some()
-        || stage.promoted_uav_bundle.is_some()
-        || !stage.promoted_samplers.is_empty()
-        || !stage.flat_tables.is_empty()
-        || stage.root_srvs.iter().any(|&(slot, _)| slot == SLOT_TABLES)
-        || stage.translated().host.user_data.iter().any(|u| u.root == RootType::Other(USER_TABLE_WORD));
-    if given_otherwise {
-        return None;
+    let user = &stage.translated().host.user_data;
+    let given_otherwise = [
+        (stage.root_srvs.iter().any(|&(slot, _)| slot == SLOT_TABLES), "reads a list"),
+        (plan.memory, "memory by address"),
+        (plan.structures || stage.heap_structures, "ray tracing"),
+        (stage.gi.is_some() || user.iter().any(|u| u.root == RootType::Other(USER_TABLE_WORD)), "words of a list"),
+        (stage.native.is_some(), "a native form"),
+        (stage.inline.plan.is_some(), "an inline form"),
+        (stage.promoted_uav_bundle.is_some(), "written views together"),
+        (!stage.promoted_samplers.is_empty(), "samplers of its own"),
+        (!stage.flat_tables.is_empty(), "lists as constants"),
+    ];
+    if let Some((_, why)) = given_otherwise.into_iter().find(|(is, _)| *is) {
+        return Err(why);
     }
     let bundled = stage.promoted_bundle.iter().flat_map(|b| b.views.iter().map(|v| (v.0, v.1)));
     let bound: Vec<(u8, u32)> = (stage.promoted_tables.iter().map(|v| (v.0, v.1)))
@@ -128,24 +144,41 @@ fn laid(stage: &Stage) -> Option<Direct> {
         if samplers != 0 && samplers == table.used.len() {
             continue;
         }
-        if samplers != 0
-            || table.least != 0
-            || !(table.indexed.is_empty() && table.halves.is_empty() && table.half_dwords.is_empty())
-            || !each_has_its_own(&table.named, table.slot, &bound)
-        {
-            return None;
+        if samplers != 0 {
+            return Err("samplers among views");
         }
+        if table.least != 0 || !table.indexed.is_empty() {
+            return Err("an entry picked by a number");
+        }
+        if !(table.halves.is_empty() && table.half_dwords.is_empty()) {
+            return Err("halves");
+        }
+        each_has_its_own(&table.named, table.slot, &bound)?;
         views.push(table.slot);
     }
-    (!views.is_empty() && bound.iter().all(|(slot, _)| views.contains(slot))).then(|| Direct { views: views.into() })
+    if views.is_empty() {
+        return Err("no view table");
+    }
+    if !bound.iter().all(|(slot, _)| views.contains(slot)) {
+        return Err("an argument of no table");
+    }
+    Ok(Direct { views: views.into() })
 }
 
 /// Whether each of the entries `named` of the table at root parameter `slot` is a view that is only
-/// read, with a root argument of its own among those `bound`.
-fn each_has_its_own(named: &[Option<ResourceType>], slot: u8, bound: &[(u8, u32)]) -> bool {
-    named.iter().enumerate().filter_map(|(k, kind)| Some((k as u32, (*kind)?))).all(|(k, kind)| {
-        matches!(kind, ResourceType::Srv | ResourceType::Cbv) && bound.contains(&(slot, k))
-    })
+/// read, with a root argument of its own among those `bound`; else what is not so.
+fn each_has_its_own(named: &[Option<ResourceType>], slot: u8, bound: &[(u8, u32)]) -> Result<(), &'static str> {
+    for (k, kind) in named.iter().enumerate().filter_map(|(k, kind)| Some((k as u32, (*kind)?))) {
+        let own = bound.contains(&(slot, k));
+        match (kind, own) {
+            (ResourceType::Srv | ResourceType::Cbv, true) => {}
+            (ResourceType::Uav, _) => return Err("a view that is written"),
+            (ResourceType::Srv, false) => return Err("a view with no argument"),
+            (ResourceType::Cbv, false) => return Err("constants with no argument"),
+            _ => return Err("an entry of another kind"),
+        }
+    }
+    Ok(())
 }
 
 /// Binds a thread counts before it adds them to the run's.
@@ -187,10 +220,10 @@ fn add_up() {
     if before != 0 && all.leading_zeros() == before.leading_zeros() {
         return;
     }
-    let [direct, heap, not_told, no_line, listed, typed, no_room] = now;
+    let [direct, heap, kept, not_told, no_line, listed, typed, no_room] = now;
     let [stages, others] = [0, 1].map(|k| LAID[k].load(Relaxed));
     tracing::info!(
-        direct, heap, not_told, no_line, listed, typed, no_room, stages, others,
+        direct, heap, kept, not_told, no_line, listed, typed, no_room, stages, others,
         "native direct: binds with no list so far, and why the others had one"
     );
 }
@@ -226,17 +259,19 @@ mod tests {
     fn every_entry_named_needs_an_argument() {
         use ResourceType::{Cbv, Srv, Uav};
         let named = [Some(Srv), None, Some(Cbv)];
-        assert!(each_has_its_own(&named, 3, &[(3, 0), (3, 2)]));
-        assert!(!each_has_its_own(&named, 3, &[(3, 0)]), "entry 2 only a list names");
-        assert!(!each_has_its_own(&named, 3, &[(3, 0), (4, 2)]), "another table's entry");
-        assert!(!each_has_its_own(&[Some(Uav)], 3, &[(3, 0)]), "a view that is written");
-        assert!(each_has_its_own(&[], 3, &[]));
+        let own = |named: &[_], bound: &[_]| each_has_its_own(named, 3, bound);
+        assert_eq!(own(&named, &[(3, 0), (3, 2)]), Ok(()));
+        assert_eq!(own(&named, &[(3, 0)]), Err("constants with no argument"), "entry 2 only a list names");
+        assert_eq!(own(&named, &[(3, 0), (4, 2)]), Err("constants with no argument"), "another table's entry");
+        assert_eq!(own(&named, &[(3, 2)]), Err("a view with no argument"));
+        assert_eq!(own(&[Some(Uav)], &[(3, 0)]), Err("a view that is written"));
+        assert_eq!(own(&[], &[]), Ok(()));
     }
 
     /// Each reason has a place of its own among the counts.
     #[test]
     fn each_reason_has_its_count() {
-        let whys = [Why::Heap, Why::NotTold, Why::NoLine, Why::Listed, Why::Typed, Why::NoRoom];
+        let whys = [Why::Heap, Why::Kept, Why::NotTold, Why::NoLine, Why::Listed, Why::Typed, Why::NoRoom];
         assert_eq!(whys.map(|w| w as usize), std::array::from_fn::<_, WHYS, _>(|k| k));
     }
 }

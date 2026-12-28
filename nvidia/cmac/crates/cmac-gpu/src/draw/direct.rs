@@ -122,7 +122,11 @@ impl State {
         let key = std::ptr::from_ref(heap) as usize;
         // Every table first: nothing is asked for a stage that goes the other way for one of them.
         for &slot in &of.views {
-            self.told_at(compute, slot).ok_or(Why::NotTold)?;
+            if self.told_at(compute, slot).is_none() {
+                let at = self.table_slots[usize::from(compute)].get(usize::from(slot));
+                let kept = at.is_some_and(|at| matches!(at.described, Described::Persistent(_)));
+                return Err(if kept { Why::Kept } else { Why::NotTold });
+            }
         }
         let (staged_here, now) = self.begin_views(list, host, key);
         if !staged_here {
@@ -270,9 +274,6 @@ impl State {
         let &Views { list, host, key, .. } = views;
         let e = line.entry();
         let k = e & INDEX;
-        if line.kind() == Line::BYTES {
-            return Err(Why::Listed);
-        }
         let there = at.table + u64::from(k) * 32;
         let again;
         let alone = line.kind() != Line::RECORD && descriptor::words_alone(line.generation);
@@ -280,11 +281,14 @@ impl State {
             again = descriptor::record_of(line.i, line.generation);
             snapped(&again)
         } else {
-            if bytes_word(list, host, there).is_some() {
-                return Err(Why::Listed);
-            }
             there
         };
+        // A buffer's bytes a list would name by their place: a slot is made that shows them, as for
+        // a stage that takes a list's word as a slot alone.
+        if line.kind() == Line::BYTES || !alone && bytes_word(list, host, there).is_some() {
+            let word = self.view_entry(list, host, key, handle, entry_kind(e), views.now).ok_or(Why::NoRoom)?;
+            return if word & cmac_shader::emit::BYTES_IN_HEAP == 0 { Ok(word & PACKED_SLOT_MASK) } else { Err(Why::Listed) };
+        }
         let entry = self
             .list_entry(list, Some(at.first + k), host, key, true, handle, entry_kind(e), true, None)
             .ok_or(Why::NoRoom)?;

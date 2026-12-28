@@ -6495,6 +6495,10 @@ impl State {
             // found so and bound the other way.
             let direct = match &stage.direct {
                 Some(of) if plan.lists && crate::nativedirect::on() => self.bind_direct(list, stage, of, compute),
+                None if plan.lists && crate::nativedirect::checking() => {
+                    crate::nativedirect::why_never(stage);
+                    None
+                }
                 _ => None,
             };
             let (direct, to_compare) = if crate::nativedirect::checking() { (None, direct) } else { (direct, None) };
