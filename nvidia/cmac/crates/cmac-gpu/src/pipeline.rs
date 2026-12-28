@@ -2202,8 +2202,7 @@ pub(crate) fn blobs_dir() -> Option<&'static std::path::Path> {
 }
 mod canon;
 mod guard;
-// A fault of the driver's compiler in a creation, caught (`CMAC_COMPILER_SEH`; from larp-amd
-// fdfe2bd, 2026-12-10).
+// A crash of the driver's compiler in a creation, caught (`CMAC_COMPILER_SEH`; `seh_frame.c`).
 mod seh;
 pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};

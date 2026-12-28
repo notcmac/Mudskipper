@@ -129,9 +129,10 @@ const RUNTIME_ONLY: [&str; 63] = [
     "CMAC_PIPELINE_WAIT_MOST_S",
     "CMAC_DSTORAGE_ORDER",
     // The run-time switches of the larp-amd ports (2026-12-10): queue order, a budget's
-    // reservation, how lists are grouped into calls, the compiler fault guard, read limits,
-    // XeSS frame generation and the swap chain's buffers. None reaches a pipeline's
-    // description, so setting one for play and not for a preload pass keeps the manifest.
+    // reservation, how lists are grouped into calls, read limits, XeSS frame generation and the
+    // swap chain's buffers; and the compiler fault frame (`CMAC_COMPILER_SEH`, our own since
+    // 2026-12-28). None reaches a pipeline's description, so setting one for play and not for a
+    // preload pass keeps the manifest.
     // (`CMAC_AMD_SPLIT_JOINS`, `CMAC_HEAP_NONUNIFORM` and `CMAC_AMD_LEAVE_OUT` do change what
     // is made, and stay in the identity.)
     "CMAC_TILES_AFTER_COPIES",

@@ -806,9 +806,8 @@ pub(crate) fn pipeline(
     // and none kept (`super::static_samplers`).
     // Made again after the driver ran out of memory, on a small card with
     // `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
-    // A fault of the driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is
-    // on (an AMD card): the creation then fails as a refusal does (`super::seh`; from larp-amd,
-    // iceboerg00/larp-amd, GPL-3.0-or-later, fdfe2bd by Gabriel; 2026-12-10).
+    // A crash of the driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is
+    // on (an AMD card): the creation then fails as a refusal does (`super::seh`).
     let create = |cached: Option<&[u8]>| {
         crate::smallcard::retried(|| {
             let mode = if cached.is_some() { "load" } else { "make" };
