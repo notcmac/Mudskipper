@@ -70,6 +70,16 @@ pub mod wave_count {
 /// `tt_half_fma_lower.rs`, a child of `lower.rs`.
 #[path = "tt_half_fma.rs"]
 pub mod half_fma;
+
+/// Translator round 1, lane "fma" (2026-12-28): a position program's multiply-adds as one fused op
+/// the driver cannot split (`CMAC_AMD_XR1_FMA_FUSE`; not today's bits where the driver split them,
+/// so off until the user's picture call). The pass is `tt_fma_fuse.rs`, a child of `bitcode::opt`
+/// for `Module`'s own fields.
+pub mod fma_fuse {
+    pub use crate::emit::bitcode::opt::tt_fma_fuse::{
+        FuseCounts, FuseKind, FuseNote, SWITCH, Sel, armed, counts, parse, position_program, sel, set_note, takes, takes_for,
+    };
+}
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 

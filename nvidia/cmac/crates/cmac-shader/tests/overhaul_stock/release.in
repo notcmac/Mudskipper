@@ -10,5 +10,6 @@
 # (2026-12-28, to-do 11: the part knobs' tuned-scope hooks in overhaul.rs moved the code digest once more, still 2.2.5)
 # (2026-12-28, round 1 lane f16: a new half-alu source file, f16_xr1.rs, moved the code digest once more, still 2.2.5)
 # (2026-12-28, round 1 lane "scalar" P2: CMAC_AMD_XR1_LIST_FOLD's hand transform and its lowering hook moved the code digest, still 2.2.5)
+# (2026-12-28, translator round 1 "fma": tt_fma_fuse.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
 # (2026-12-28, round 1 merged: helper, f16, szero, guard, scalar, fma; still 2.2.5)
-2.2.5 PENDING
+2.2.5 62eaac98a373d1bca06205fbefa5aca536793551e6e76539dc8308ca60911aa6

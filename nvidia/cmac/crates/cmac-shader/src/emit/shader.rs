@@ -1250,6 +1250,14 @@ impl Shader {
         super::bitcode::opt::overhaul_xlate::run_scoped(&mut self.m);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-28, translator round 1, lane "fma", `CMAC_AMD_XR1_FMA_FUSE`: a position
+        // program's `FMad`s made `Fma`, which the driver cannot split, after everything that
+        // reads `FMad`; nothing in a program the switch does not take, `bitcode::opt::tt_fma_fuse`.)
+        super::bitcode::opt::tt_fma_fuse::run_scoped(&mut self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
         let mut resources = None;

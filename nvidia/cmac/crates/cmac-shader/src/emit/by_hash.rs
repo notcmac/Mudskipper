@@ -983,6 +983,10 @@ fn rules_digest_with_scoped(
     // the switch set and the native half form taking it has its tag and the form's code in its
     // own digest alone; nothing for any other program, `translator_tune::half_fma::feed`.)
     any |= super::amd_speed::translator_tune::half_fma::feed(h, &mut f);
+    // (2026-12-28, translator round 1 "fma", `CMAC_AMD_XR1_FMA_FUSE`: a program the switch takes on
+    // an AMD host has its tag and the form's code in its own digest alone; nothing for any other
+    // program, `bitcode::opt::tt_fma_fuse::feed`.)
+    any |= super::bitcode::opt::tt_fma_fuse::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin overhaul
     // (2026-12-27, the next plan's scale-2, `CMAC_AMD_OVERHAUL`: a program on the armed list, on an

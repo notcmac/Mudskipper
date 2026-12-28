@@ -4958,6 +4958,11 @@ event_kinds! {
     /// `aux` 0 armed (once), 1 a lowering surveyed; the program's hash, native `v_fma_f16` |
     /// `v_fmac_f16` << 32, native `v_pk_fma_f16` | kept << 32, lowerings so far.
     AmdTtHalfFma = 724, "amd_tt_half_fma", ["program", "fma_fmac", "pk_kept", "lowerings"];
+    /// Speed plan translator-tune, translator round 1 lane "fma" (`CMAC_AMD_XR1_FMA_FUSE`, 2026-12-28,
+    /// AMD only): a position program's multiply-adds as one fused op (`FMad` made `Fma`). `aux` 0
+    /// armed (once), 1 a program fused; the program's hash, its `FMad`s made `Fma`, programs fused |
+    /// made `Fma` in all << 32, runs so far.
+    AmdTtFmaFuse = 725, "amd_tt_fma_fuse", ["program", "fused", "programs_fused_all", "runs"];
     /// Speed plan registry spare 737 for mips sc-streaming-07 (`CMAC_AMD_W0_COUNTERS`,
     /// `CMAC_AMD_FILLED_FAST`), once a minute with the flicker line: `aux` 1 with the fast watch on;
     /// `pack_u32x2(watch passes, entries looked at)`, the watch's level tests, `pack_u32x2(watch µs,

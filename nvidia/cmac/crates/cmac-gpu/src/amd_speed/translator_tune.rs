@@ -5,7 +5,8 @@
 //!
 //! Codes used: 721 `amd_tt_39f0_hoist` (p02-g2, [`hoist_note`]); 722 `amd_tt_wave_count_armed` and
 //! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
-//! [`half_fma_note`]). 725-728 are free.
+//! [`half_fma_note`]); 725 `amd_tt_fma_fuse` (translator round 1, lane "fma", [`fma_fuse_note`]). 726-728
+//! are free.
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -31,6 +32,7 @@ pub const EVENT_39F0_HOIST: u16 = 721;
 pub fn start(is_amd: bool) {
     wave_count::start(is_amd);
     half_fma_start(is_amd);
+    fma_fuse_start(is_amd);
     overhaul_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
@@ -131,6 +133,70 @@ fn half_fma_note(n: &hf::FmaNote) {
             hf::FmaKind::Lowered => format!("native {}, kept {}, lowerings {}", n.counts.native, n.counts.kept, n.counts.lowerings),
         };
         mudskipper_blackbox::set_meta("amd.half_alu_fma", &meta);
+    }
+}
+
+/// Event 725: translator round 1's lane "fma", a position program's multiply-adds as one fused op
+/// (`CMAC_AMD_XR1_FMA_FUSE`). `aux` = [`ff::FuseKind::code`] (0 armed: a program keyed with the
+/// switch on, once; 1 a program fused); words: program hash, its `FMad`s made `Fma`, programs
+/// fused | `FMad`s made `Fma` in all << 32, runs so far.
+pub const EVENT_FMA_FUSE: u16 = 725;
+
+use cmac_shader::emit::amd_speed::translator_tune::fma_fuse as ff;
+
+/// Lane "fma" at the host's start: on an AMD card with the switch on (every program or a list),
+/// the translator's note is registered and the switch said once in the log and the meta
+/// `amd.xr1_fma_fuse`. Nothing on another card or with the switch off.
+fn fma_fuse_start(is_amd: bool) {
+    let sel = ff::sel();
+    if !start_plan(is_amd, sel != ff::Sel::Off) {
+        return;
+    }
+    ff::set_note(fma_fuse_note);
+    let what = fma_fuse_sel_text(&sel);
+    tracing::info!(switch = ff::SWITCH, "fma fuse: armed for {what} (a position program's FMad made Fma, rounded once as the console; not today's bits where the driver split them)");
+    mudskipper_blackbox::set_meta("amd.xr1_fma_fuse", &format!("armed for {what}, not yet lowered"));
+}
+
+/// The switch's words: `every program` or `N programs: <hash>, ...`.
+pub fn fma_fuse_sel_text(sel: &ff::Sel) -> String {
+    match sel {
+        ff::Sel::Off => "off".to_owned(),
+        ff::Sel::All => "every program".to_owned(),
+        ff::Sel::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("{} programs: {}", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// The log line's words for a note.
+pub fn fma_fuse_text(n: &ff::FuseNote) -> String {
+    match n.kind {
+        ff::FuseKind::Armed => format!("fma fuse: program {:016x} keyed with the switch on, Fma due if it writes a position", n.program),
+        ff::FuseKind::Fused => format!(
+            "fma fuse: program {:016x} FMad made Fma {}, programs {}, {} in all, runs {}",
+            n.program, n.fused, n.counts.programs, n.counts.fused, n.counts.runs
+        ),
+    }
+}
+
+/// Event 725's words for a note.
+pub fn fma_fuse_words(n: &ff::FuseNote) -> [u64; 4] {
+    [n.program, u64::from(n.fused), n.counts.programs | n.counts.fused << 32, n.counts.runs]
+}
+
+/// The translator's note (`ff::set_note`): a log line, event 725 and the meta.
+fn fma_fuse_note(n: &ff::FuseNote) {
+    let text = fma_fuse_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_FMA_FUSE, n.kind.code(), fma_fuse_words(n));
+        let meta = match n.kind {
+            ff::FuseKind::Armed => "armed, not yet lowered".to_owned(),
+            ff::FuseKind::Fused => format!("programs {}, FMad made Fma {}, runs {}", n.counts.programs, n.counts.fused, n.counts.runs),
+        };
+        mudskipper_blackbox::set_meta("amd.xr1_fma_fuse", &meta);
     }
 }
 
@@ -511,5 +577,22 @@ mod tests {
         );
         assert_eq!(half_fma_words(&n), [hf::PROGRAMS[0], 30 | 6 << 32, 20 | 3 << 32, 2]);
         assert_eq!((hf::FmaKind::Armed.code(), hf::FmaKind::Lowered.code()), (0, 1));
+    }
+
+    #[test]
+    fn fma_fuse_is_off_on_nvidia_and_its_event_is_the_lanes() {
+        // NVIDIA / another card: nothing is registered, whatever is set.
+        assert!(!start_plan(false, true));
+        assert!(!ff::takes_for(&ff::Sel::All, false, 1));
+        assert!(crate::amd_speed::plan_code(EVENT_FMA_FUSE));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_FMA_FUSE), mudskipper_blackbox::schema::reserved_events::speed_plan_lane(721));
+        const P: u64 = 0x3a08_7a87_f2a2_ad3c;
+        let counts = ff::FuseCounts { armed: true, programs: 3, fused: 90, runs: 4 };
+        let n = ff::FuseNote { program: P, kind: ff::FuseKind::Fused, fused: 57, counts };
+        assert_eq!(fma_fuse_text(&n), "fma fuse: program 3a087a87f2a2ad3c FMad made Fma 57, programs 3, 90 in all, runs 4");
+        assert_eq!(fma_fuse_words(&n), [P, 57, 3 | 90 << 32, 4]);
+        assert_eq!((ff::FuseKind::Armed.code(), ff::FuseKind::Fused.code()), (0, 1));
+        assert_eq!(fma_fuse_sel_text(&ff::Sel::All), "every program");
+        assert_eq!(fma_fuse_sel_text(&ff::parse(Some("3a087a87f2a2ad3c"))), "1 programs: 3a087a87f2a2ad3c");
     }
 }

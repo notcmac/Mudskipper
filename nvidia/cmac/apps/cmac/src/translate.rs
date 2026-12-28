@@ -684,6 +684,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             }
         }
     }
+    // 2026-12-28 (translator round 1, lane "fma"): the position programs
+    // `CMAC_AMD_XR1_FMA_FUSE` fused (every FMad made Fma), while armed.
+    {
+        use emit::amd_speed::translator_tune::fma_fuse as ff;
+        if ff::armed() {
+            let c = ff::counts();
+            println!("fma fuse     {} programs, {} FMad made Fma, {} runs (CMAC_AMD_XR1_FMA_FUSE)", c.programs, c.fused, c.runs);
+        }
+    }
     // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
     // pixel helper selects folded.
     if emit::helper_own_armed() {

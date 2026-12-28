@@ -223,6 +223,7 @@ pub fn switch(name: &'static str) -> bool {
 pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::HOIST_BOUND,
     translator_tune::half_fma::SWITCH,
+    translator_tune::fma_fuse::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
     root_views::SWITCH,
@@ -238,6 +239,7 @@ pub const UNKEYED_SWITCHES: &[&str] =
 const KEY_CASES: &[fn() -> key_test::Case] = &[
     translator_tune::key_case,
     half_fma_key_case,
+    fma_fuse_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
     root_views::key_case,
@@ -300,6 +302,20 @@ fn half_fma_key_case() -> key_test::Case {
             test_host(amd, || hf::test_asked(asked, || super::half_alu::with_switch(half, || f())))
         },
         source: include_str!("tt_half_fma.rs"),
+    }
+}
+
+/// Translator round 1's lane "fma" case (`CMAC_AMD_XR1_FMA_FUSE`): the switch takes any program;
+/// the test names two.
+#[cfg(test)]
+fn fma_fuse_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_fma_fuse as ff;
+    key_test::Case {
+        switch: ff::SWITCH,
+        programs: &ff::KEY_TEST_PROGRAMS,
+        feed: ff::feed,
+        with: |amd, asked, f| test_host(amd, || ff::test_asked(asked, || f())),
+        source: include_str!("tt_fma_fuse.rs"),
     }
 }
 

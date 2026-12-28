@@ -153,6 +153,15 @@ pub(in crate::emit) mod tt_wave_count;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-28, translator round 1, lane "fma", `CMAC_AMD_XR1_FMA_FUSE`: a position program's
+// `FMad`s made `Fma` last, an AMD host only; a child here for `Module`'s own fields, as
+// `tt_wave_count` is; keyed in the programs it takes alone while on.)
+#[path = "../amd_speed/tt_fma_fuse.rs"]
+pub(in crate::emit) mod tt_fma_fuse;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin overhaul
 // (2026-12-27, the next plan's wave N2: the overhaul's transforms, `amd_speed::overhaul_xlate`,
 // each only in a program `CMAC_AMD_OVERHAUL` arms with its own switch on; a child here for
