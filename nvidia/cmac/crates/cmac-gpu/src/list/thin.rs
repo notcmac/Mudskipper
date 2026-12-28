@@ -364,6 +364,8 @@ pub(super) struct Front {
     /// recording's stream ([`PHASE`]; 0, 0: none, as a recording begins).
     /// Looked at only while lists take timestamps (`crate::cardzones::phased`).
     phase_said: [u64; 2],
+    /// The tables this recording bound last (`crate::nativeagain`, 2026-12-28).
+    lasts: crate::nativeagain::Lasts,
 }
 
 impl Drop for Front {
@@ -438,6 +440,7 @@ impl Front {
         self.closed = false;
         self.submitted = false;
         self.phase_said = [0, 0];
+        self.lasts.begin();
         // 2026-12-15: allocate once per participating front, never per bind.
         if self.pins.is_none() && crate::rev5::recording() {
             self.pins = Some(Box::default());
@@ -3143,21 +3146,47 @@ extern "system" fn graphics_constants(this: This, slot: u32, count: u32, values:
 fn bind_table(this: This, compute: bool, slot: u32, handle: u64) {
     let noted = crate::tablefill::noted(handle);
     let words = [u64::from(compute) | u64::from(noted.is_some()) << 1 | u64::from(slot) << 32, handle, noted.unwrap_or(0)];
+    let f = front(this);
     if noted.is_none() {
-        front(this).put(TABLE, &words);
+        f.lasts.other(compute, slot);
+        f.put(TABLE, &words);
         return;
     }
     // (And what the thread found the table to hold, `crate::tabletold`: behind the three words, the
     // count it stands under, the table's size and its lines.)
     crate::tabletold::taken(handle, |told| match told {
-        Some(told) => front(this).put_with(
-            TABLE,
-            &[words[0], words[1], words[2], told.moved, u64::from(told.count)],
-            &[crate::tabletold::as_bytes(&told.lines)],
-        ),
-        None => front(this).put(TABLE, &words),
+        Some(told) => {
+            // (2026-12-28, `CMAC_NATIVE_REPEATS`: what the table before it holds is not told again;
+            // the word behind the three is that table.)
+            if crate::nativeagain::on()
+                // SAFETY: the title filled this table a moment ago on this thread, and the one
+                // before it in this recording.
+                && let Some(before) = unsafe { f.lasts.again(compute, slot, handle, words[2], told) }
+            {
+                let checks = crate::nativeagain::checking();
+                f.put(TABLE, &[words[0] | AGAIN | if checks { AGAIN_CHECKED } else { 0 }, handle, words[2], before]);
+                if !checks {
+                    return;
+                }
+            }
+            f.put_with(
+                TABLE,
+                &[words[0], words[1], words[2], told.moved, u64::from(told.count)],
+                &[crate::tabletold::as_bytes(&told.lines)],
+            );
+        }
+        None => {
+            f.lasts.other(compute, slot);
+            f.put(TABLE, &words);
+        }
     });
 }
+
+/// In a [`TABLE`]'s first word: the parameter keeps the table it has, which the fourth word names
+/// (`crate::nativeagain`); and that is compared, not followed.
+const AGAIN: u64 = 1 << 2;
+const AGAIN_CHECKED: u64 = 1 << 3;
+
 extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
     bind_table(this, true, slot, handle);
 }
@@ -3404,6 +3433,10 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
             TABLE => {
                 let (compute, noted, slot) = (w[0] & 1 != 0, w[0] & 2 != 0, (w[0] >> 32) as u32);
                 let (handle, layout) = (w[1], noted.then_some(w[2]));
+                if w[0] & AGAIN != 0 {
+                    with_state(list, |_, s| s.table_again(compute, slot, (handle, w[2]), w[3], w[0] & AGAIN_CHECKED != 0));
+                    continue;
+                }
                 let told = (w.len() > 5).then(|| (w[3], w[4] as u32, crate::tabletold::in_words(&w[5..])));
                 with_state(list, |_, s| s.set_table_told(compute, slot, handle, layout, told));
             }

@@ -86,6 +86,12 @@ impl Line {
         Line { what: entry & 0x3FF | (entry >> CLASS_SHIFT & 3) << 10 | kind << 12, ..Line::default() }
     }
 
+    /// A line that names `entry` and says nothing of it.
+    #[cfg(test)]
+    pub(crate) fn bare(entry: u32) -> Line {
+        Self::new(entry, Self::RECORD)
+    }
+
     /// The entry as `crate::tablefill::entries` has it: its index, its class at
     /// `CLASS_SHIFT`.
     #[inline]

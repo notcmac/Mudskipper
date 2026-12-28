@@ -338,6 +338,8 @@ pub mod nativefill;
 mod nativefind;
 /// What a bind asks of a program, laid out once, its third part.
 mod nativebind;
+/// A table that says what the one before it says is that one, its fourth part.
+mod nativeagain;
 mod vmcalls;
 mod watch;
 pub mod wcheap;
