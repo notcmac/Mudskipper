@@ -63,7 +63,31 @@ difference. It gave no fps by itself, so it was removed and not mended.
 
 ### Measured
 
-(What follows was measured with Repeats in, unless it says otherwise.)
+All five parts together against none, by turns within one flight
+(`CMAC_NATIVE=1;CMAC_TURNS=titlesfill+findsanew+bindsasked+listsmade+boundanew`), 2026-12-28, two
+flights each, RTX 5070 Ti, Ryzen 7 9800X3D, 1080p, frame generation off:
+
+| Place | Less a frame, ms | Of | Fps |
+|---|---|---|---|
+| Avenue, all cores | 0.41 and 0.42 | 16.4 and 16.5 | 60.8 to 62.4 |
+| South, all cores | 0.25 and 0.47 | 16.6 and 17.2 | 59.1 to 60.4 |
+| West, all cores | 0.12 and -0.04 | 16.5 and 16.4 | none |
+| Street, all cores | -0.04 and -0.07 | 13.4 and 14.9 | none |
+| South, four cores | 1.04 and 0.96 | 27.0 and 25.8 | 37.9 to 39.3 |
+
+(Give or take 0.07 to 0.21 in each with all cores, 0.25 to 0.28 with four.) A draw takes 3,800 to
+4,700 processor cycles less to translate in all of them, 9 to 18 in 100. With four cores the slowest
+tenth of the frames gains 2.5 to 2.8 ms.
+
+The picture, the same day: the same three routes flown with all parts and with none (street and
+beach road by day, fog at night), 53 pictures of each at the same seconds, are as bright and have as
+many nearly black parts as each other; the engine with Repeats in it, flown beside them on the
+street, had up to 15 in 100 nearly black where the others had 0.1. The game started from a save
+(one place by day, the phone, the mod menu) looks as it does without the parts. One end of the
+program inside the driver (`nvwgf2umx.dll`, 0xC0000409) was seen in one of three runs with `check`
+on and not again; its cause is not known.
+
+(What follows was measured with Repeats in, and is older.)
 
 2026-12-28, RTX 5070 Ti, Ryzen 7 9800X3D, 1080p, frame generation off, parts 1 to 4 off / on / on /
 off, one flight each:
@@ -107,8 +131,8 @@ Parts 1 to 6, the same day and settings, two rounds of off / on / on / off:
 | Street, all cores, round 1 | 71.65 | 73.79 | 71.00 | 71.65 | +0.7, noise |
 | Street, all cores, round 2 | 71.00 | 71.18 | 71.48 | 71.12 | +0.3, noise |
 
-The first gain. All six parts together against none, by turns within one flight
-(`CMAC_TURNS=titlesfill+findsanew+bindsasked+tablestold+listsmade+boundanew`), which shows far
+The first gain. All six parts of that day together against none, by turns within one flight (the
+`CMAC_TURNS` ways of the parts joined with `+`, then with `tablestold` for Repeats), which shows far
 smaller differences than two flights do:
 
 | Place | Less a frame, ms | Of | Flights | Fps |
