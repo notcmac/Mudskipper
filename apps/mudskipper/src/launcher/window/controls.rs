@@ -138,7 +138,7 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
 /// `WM_CHAR`: a letter, a digit or the space typed where a list is open
 /// (2026-12-22); `true` where it was the list's.
 pub(super) fn typed(window: HWND, character: usize) -> bool {
-    OPENING.load(Ordering::Relaxed) == OPEN_IN && in_list(window, character, true)
+    in_list(window, character, true)
 }
 
 pub(super) fn clear() {
@@ -204,9 +204,6 @@ fn next(items: &[kit::Region], current: Option<Hit>, key: usize) -> Option<Hit> 
 }
 
 pub(super) fn key(window: HWND, key: usize) -> bool {
-    if OPENING.load(Ordering::Relaxed) != OPEN_IN {
-        return false;
-    }
     // (The achievements' tiles are gone over also where they are scrolled out of sight.)
     if !hub::modal() && !play_menu::is_open() && with(|s| s.page == Page::Achievements).unwrap_or(false) && page_achievements::key(key) {
         again(window);

@@ -410,16 +410,6 @@ pub(super) struct Choices {
     /// The engine that plays: CMAC, or CMAC Windows (Native), the same program with its native
     /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered.
     pub native_engine: bool,
-    /// The launcher's opening tune every time it opens, the fish's glow
-    /// following it (2026-12-12, the user: (words left out)
-    ///; `super::music::theme`). Off since
-    /// 2026-12-26, the owner: only (words left out)
-    ///; the very first opening has it whatever this says. Kept
-    /// under a name of its own then: the old one was on for everyone.
-    pub theme_tune: bool,
-    /// The mudskipper in 3D as the launcher opens (2026-12-26, the owner:
-    /// (words left out); `window::film`).
-    pub opening_film: bool,
     /// The saves the next Play starts with (2026-12-12, the to-do list: "have
     /// an option to pick your save in settings before you play - make it a
     /// check that you click (one for fresh game) or one for (import game)";
@@ -894,8 +884,6 @@ impl Default for Choices {
             prepare_mode: 0,
             lazy_pipelines: false,
             native_engine: false,
-            theme_tune: false,
-            opening_film: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
             import_save: false,
@@ -1181,10 +1169,6 @@ impl Choices {
         c.lazy_pipelines = on("lazy_pipelines", false);
         // The engine that plays (2026-12-26).
         c.native_engine = own.get("engine").is_some_and(|v| v == "cmac-windows");
-        // The opening tune (2026-12-12).
-        c.theme_tune = on("tune_every_time", c.theme_tune);
-        // The opening film (2026-12-26).
-        c.opening_film = on("opening_film", c.opening_film);
         // The saves choice for the next Play (2026-12-12): import only with
         // its folder.
         c.fresh_game = on("fresh_game", c.fresh_game);
@@ -1328,10 +1312,6 @@ impl Choices {
             ("lazy_pipelines", bit(self.lazy_pipelines)),
             // The engine that plays (2026-12-26).
             ("engine", if self.native_engine { "cmac-windows" } else { "cmac" }),
-            // The opening tune (2026-12-12).
-            ("tune_every_time", bit(self.theme_tune)),
-            // The opening film (2026-12-26).
-            ("opening_film", bit(self.opening_film)),
             // The saves choice for the next Play (2026-12-12).
             ("fresh_game", bit(self.fresh_game)),
             ("import_save", bit(self.import_save)),
@@ -2121,9 +2101,6 @@ mod tests {
             prepare_mode: 1,
             lazy_pipelines: true,
             native_engine: true,
-            // The opening tune at every opening, kept (2026-12-26).
-            theme_tune: true,
-            opening_film: false,
             // An import chosen for the next Play, kept with its folder (2026-12-12).
             fresh_game: false,
             import_save: true,

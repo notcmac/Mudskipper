@@ -1195,7 +1195,7 @@ pub(super) fn put_back(c: &mut Choices) {
 /// is asked, set up or running; the next [`REFRESH`] asks then.
 pub(super) fn renew(window: HWND) {
     let Some(index) = LIST.with_borrow(|l| l.renew) else { return };
-    let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) || OPENING.load(Ordering::Relaxed) != OPEN_IN;
+    let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire);
     if busy || ask::modal() || setup::open() {
         return;
     }

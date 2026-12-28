@@ -66,8 +66,6 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
-// The opening film (2026-12-26).
-mod film;
 /// The achievements' card on Home: what the NVIDIA engine has recorded, read
 /// only (2026-12-22).
 mod achievements;
@@ -519,11 +517,6 @@ enum What {
     Prepare,
     /// The compile-before-play question's "Always do this" (2026-12-06).
     CompileFirst,
-    /// The opening tune when the launcher opens (2026-12-12, Game & tools,
-    /// Sound; `super::music::theme`).
-    ThemeTune,
-    /// The film when the launcher opens (2026-12-26, [`film`]).
-    OpeningFilm,
     /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
     /// `super::saves`): a fresh game, or a save imported from a folder.
     FreshGame,
@@ -672,44 +665,11 @@ fn page_key() -> u64 {
     kit::key("page", 0)
 }
 
-/// The first-show animation's key: the side bar's items come in one after
-/// the other.
-fn intro_key() -> u64 {
-    kit::key("intro", 0)
-}
+// (The launcher's opening went on 2026-12-28, the owner: (words left out)
+//: half a second of black and a fade, then the film of the
+// logo and the opening tune. The window opens with its page drawn, in silence.)
 
-// The launcher's opening (2026-12-12, the user: (words left out)
-//; shortened the same
-// afternoon, the user: (words left out)
-//): the opening
-// tune begins as the window shows (where Sound has it on), the window stands
-// black for [`OPEN_DARK_MS`], and then the whole launcher fades in from black
-// over [`OPEN_FADE_MS`], the side bar's items and the page easing in as
-// before. Where Visual effects is off it comes in at once after the black, as
-// every other movement does. (Until then: two seconds of silent black, the
-// tune, and the fade a quarter of a second into it.)
-
-/// How long the window stands black at the opening (half a second since
-/// 2026-12-12 afternoon; was 2 s).
-const OPEN_DARK_MS: u32 = 500;
-/// How long the launcher takes to come in from black.
-const OPEN_FADE_MS: u32 = 900;
-/// The opening's timer.
-const OPEN_TICK: usize = 3;
-/// The opening's stages ([`OPENING`]): black (the tune already begun), and
-/// the launcher in (or coming in). (The stage of black with the tune begun,
-/// between the two, went on 2026-12-12 afternoon: the tune begins with the
-/// black now.)
-const OPEN_DARK: u8 = 0;
-/// The opening film plays ([`film`], 2026-12-26): the launcher is under it.
-const OPEN_FILM: u8 = 1;
-const OPEN_IN: u8 = 2;
-/// Where the opening is. The launcher is in unless `run` begins an opening,
-/// so the tests' pictures and every paint after the opening draw it.
-static OPENING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(OPEN_IN);
-// (`OPEN_TUNE`, whether the opening's timer began the tune, went on 2026-12-12
-// afternoon: `run` begins it as the window shows.)
-/// The window's dusk-plum border, black while the opening is.
+/// The window's dusk-plum border.
 const FRAME_BORDER: u32 = 0x4a2968;
 
 /// Windows' border around the window in the skin's colour (2026-12-18).
@@ -717,82 +677,6 @@ fn frame_border(window: HWND) {
     let border = colour(skin::rgb(FRAME_BORDER));
     // SAFETY: an attribute of our own window, from a value that outlives the call.
     unsafe { DwmSetWindowAttribute(window, 34, (&raw const border).cast(), 4) };
-}
-
-/// The opening's next stage after `stage`, and how long until the one after
-/// it (none once the launcher is in). (Since 2026-12-12 afternoon the black
-/// leads straight to the launcher: the tune no longer waits for the black.)
-fn opening_step(stage: u8) -> (u8, Option<u32>) {
-    let _ = stage;
-    (OPEN_IN, None)
-}
-
-/// The black sheet's key over the whole launcher as it comes in: 0.0 as the
-/// fade begins, 1.0 once it is in.
-fn open_key() -> u64 {
-    kit::key("opening", 0)
-}
-
-/// The opening's timer fired: the launcher comes in. (The tune began here
-/// until 2026-12-12 afternoon; it begins as the window shows now, `run`.)
-fn open_step(window: HWND) {
-    if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
-        // (The film has had its time to begin, 2026-12-26: with a picture
-        // shown it goes on, without one the launcher opens as it does alone.)
-        if film::seen() {
-            // SAFETY: our window's own timer.
-            unsafe { KillTimer(window, OPEN_TICK) };
-            return;
-        }
-        film::stop();
-    }
-    let (next, after) = opening_step(OPENING.load(Ordering::Relaxed));
-    OPENING.store(next, Ordering::Relaxed);
-    // SAFETY: our window's own timer and attributes.
-    unsafe {
-        match after {
-            Some(ms) => {
-                // (The same timer again, for a next stage; none now.)
-                SetTimer(window, OPEN_TICK, ms, None);
-            }
-            None => {
-                KillTimer(window, OPEN_TICK);
-                frame_border(window);
-                {
-                    let (mut tables, now) = (kit_tables(), now_ms());
-                    tables.restart(page_key(), 0.0, now);
-                    tables.restart(intro_key(), 0.0, now);
-                    tables.restart(open_key(), 0.0, now);
-                }
-                again(window);
-                // (What waits for the opening to be over: [`profiles::renew`].)
-                PostMessageW(window, REFRESH, 0, 0);
-            }
-        }
-    }
-}
-
-/// The film is over (2026-12-26): `seen`, the launcher is there already; not
-/// seen (it could not be made), it comes in as it does without one.
-fn film_over(window: HWND, seen: bool) {
-    film::end();
-    if OPENING.load(Ordering::Relaxed) == OPEN_IN {
-        return;
-    }
-    if !seen {
-        OPENING.store(OPEN_DARK, Ordering::Relaxed);
-        open_step(window);
-        return;
-    }
-    OPENING.store(OPEN_IN, Ordering::Relaxed);
-    // SAFETY: our window's own timer, and a wakeup for what waits for the
-    // opening to be over ([`profiles::renew`]).
-    unsafe {
-        KillTimer(window, OPEN_TICK);
-        PostMessageW(window, REFRESH, 0, 0);
-    }
-    frame_border(window);
-    again(window);
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -1363,9 +1247,6 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::SlowCores => &mut c.slow_cores,
         What::Prepare => &mut c.prepare,
         What::CompileFirst => &mut c.compile_first,
-        // The opening tune (2026-12-12).
-        What::ThemeTune => &mut c.theme_tune,
-        What::OpeningFilm => &mut c.opening_film,
         // The saves choice for the next Play (2026-12-12; Import a save is
         // turned on through its folder, `toggle_saves`).
         What::FreshGame => &mut c.fresh_game,
@@ -2071,7 +1952,7 @@ fn toasts_over(ui: &mut Ui, s: &State) {
 }
 
 /// What lies over the pages and over the first setup alike: a box, the keys'
-/// ring, the window's edge and the opening's fade.
+/// ring and the window's edge.
 fn over_all(ui: &mut Ui, s: &State) {
     // A box over everything while it is open (2026-12-22, `ask`; it covers
     // what is under it itself, and fades as it goes).
@@ -2082,13 +1963,6 @@ fn over_all(ui: &mut Ui, s: &State) {
     controls::ring(ui);
     // A thin edge around the frameless window.
     ui.c.stroke_round_argb([0, 0, lw() - 1, lh() - 1], 0, 1.0, 0x26ffffff);
-    // The opening's fade from black over it all (2026-12-12, [`OPENING`]);
-    // the text boxes, real controls that cannot fade, come once it is done.
-    let dark = 1.0 - ui.anim(open_key(), 1.0, OPEN_FADE_MS);
-    ui.sheet([0, 0, lw(), lh()], 0x000000, dark);
-    if dark > 0.004 {
-        s.edits.set(NO_EDITS);
-    }
 }
 
 /// The window's timer, which runs only while something moves slowly (a
@@ -2324,8 +2198,6 @@ struct Layer {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
-    /// Its pixels, row by row from the top (the film lies over them, 2026-12-26).
-    bits: *mut std::ffi::c_void,
 }
 
 impl Layer {
@@ -2348,7 +2220,7 @@ impl Layer {
             }
             let old = SelectObject(dc, bitmap);
             SetBkMode(dc, TRANSPARENT as i32);
-            Some(Layer { dc, bitmap, old, bits })
+            Some(Layer { dc, bitmap, old })
         }
     }
 
@@ -2451,22 +2323,6 @@ fn paint(window: HWND) {
     // SAFETY: one off-screen painting of our window, blitted once to prevent flicker.
     unsafe {
         let dc = BeginPaint(window, &mut p);
-        // Fully black while the opening is (2026-12-12, [`OPENING`]): no
-        // launcher, no text boxes, nothing to click.
-        if OPENING.load(Ordering::Relaxed) == OPEN_FILM {
-            film::paint(window, dc);
-            EndPaint(window, &p);
-            return;
-        }
-        if OPENING.load(Ordering::Relaxed) != OPEN_IN {
-            let mut client = RECT::default();
-            GetClientRect(window, &mut client);
-            let brush = CreateSolidBrush(0);
-            FillRect(dc, &client, brush);
-            DeleteObject(brush);
-            EndPaint(window, &p);
-            return;
-        }
         let mut client = RECT::default();
         GetClientRect(window, &mut client);
         paint_page(window, dc, client);
@@ -2509,8 +2365,7 @@ fn paint(window: HWND) {
 
 /// The launcher itself onto `dc`, which is as large as the window's `client`
 /// area: the night around it where the window fills the screen, and the page
-/// with everything over it. (Out of [`paint`] on 2026-12-26: the opening film
-/// draws it under itself.)
+/// with everything over it. (Out of [`paint`] on 2026-12-26.)
 ///
 /// # Safety
 /// `dc` is a live device context of that size, and GDI+ is started.
@@ -4114,13 +3969,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         // 2026-12-17. Keyboard and controller input operate the same hit regions as the mouse.
-        // The opening film (2026-12-26): any click, key or controller button
-        // ends it and does nothing else, not even where it is held down.
-        film::OVER => { film_over(window, w == 1); 0 }
-        WM_KEYDOWN if film::on() => { film::skip(true); 0 }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN if film::on() => { film::skip(false); 0 }
-        WM_CHAR | WM_LBUTTONUP | WM_MOUSEWHEEL if film::on() => 0,
-        WM_KEYDOWN if film::held(l & (1 << 30) != 0) => 0,
         ask::NOTICE => { ask::notice(window); 0 }
         ask::WAKE => { ask::wake(window, w == 1); 0 }
         WM_TIMER if w == ask::TOAST_TICK => { ask::tick(window); 0 }
@@ -4156,14 +4004,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // The fish's glow held still: paint again once it may move, as more
         // of the window can be seen or the game's music has begun
         // (2026-12-12).
-        // The opening's stages (2026-12-12, [`OPENING`]).
-        WM_TIMER if w == OPEN_TICK => {
-            open_step(window);
-            0
-        }
-        // No key does anything while the opening is black (2026-12-12): there
-        // is nothing to see it act on yet.
-        WM_KEYDOWN | WM_CHAR if OPENING.load(Ordering::Relaxed) != OPEN_IN => 0,
         WM_TIMER if w == SIGHT_TICK => {
             // (With whether a game runs, 2026-12-12 midday: the breath goes on
             // wherever it is seen until a game starts.)
@@ -4420,8 +4260,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 // SAFETY: as the system called us.
                 return unsafe { DefWindowProcW(window, message, w, l) };
             }
-            // (Nothing behind a box that asks, nor while the opening is black.)
-            if !ask::modal() && OPENING.load(Ordering::Relaxed) == OPEN_IN {
+            // (Nothing behind a box that asks.)
+            if !ask::modal() {
                 if back { go_back(window) } else { go_forward(window) }
             }
             1
@@ -4625,7 +4465,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_DESTROY => {
-            film::stop();
             settings::window_place::keep(window);
             // 2026-12-17. Never orphan a speculative preparation job.
             super::cmac::stop_preparing();
@@ -4727,9 +4566,6 @@ pub(super) fn run() -> Result<()> {
     // (`kept` may write them; 2026-12-22, `setup`).
     setup::begin();
     let mut first = kept();
-    if first.opening_film {
-        film::prepare();
-    }
     // A new player starts in a preset, Medium (2026-12-24: the Series X, the
     // launcher's console before the presets), not in Custom; the first setup's
     // own choice still comes after.
@@ -4809,12 +4645,9 @@ pub(super) fn run() -> Result<()> {
         // Windows 11: rounded corners, a dark dusk-plum border, and a dark
         // frame for whatever the system still draws of it.
         let corner_round = 2i32; // DWMWCP_ROUND
-        // (Black while the opening is, then the plum, 2026-12-12: [`OPENING`].)
-        let border = colour(0);
         let dark = 1i32;
         DwmSetWindowAttribute(window, 20, (&raw const dark).cast(), 4);
         DwmSetWindowAttribute(window, 33, (&raw const corner_round).cast(), 4);
-        DwmSetWindowAttribute(window, 34, (&raw const border).cast(), 4);
         // (The frame is worked out again now that the window is there: the
         // client area is the whole window, `WM_NCCALCSIZE`.)
         SetWindowPos(window, null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4832,43 +4665,19 @@ pub(super) fn run() -> Result<()> {
         super::addons::look(window, first.maker, false);
         // (The game's place they looked at, 2026-12-10, the shell's joins.)
         *GAME_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = first.exe.clone();
-        // The opening (2026-12-12, the user: (words left out)
-        //; that afternoon:
-        // "the black is like half a second maybe and then the launcher fades
-        // in, dont wait for black to go to play music"; [`OPENING`]): the
-        // tune (the fish's glow following it; the user: (words left out)
-        //; Settings > Game & tools > Sound turns it off) begins now,
-        // as the window shows black (asked before the window shows: it is
-        // decoded on its own thread first), and after [`OPEN_DARK_MS`] the
-        // content eases in from black: the side bar's items one after the
-        // other, the page sliding up a little ([`open_step`]).
-        OPENING.store(OPEN_DARK, Ordering::Relaxed);
         hub::init(window, &first);
+        // (After `init` has loaded the skin: the border is in its colour.)
+        frame_border(window);
         session::look(window);
         achievements::look(window);
         setup::opened(window);
         settings::window_place::restore(window);
-        // The opening film in the black's place (2026-12-26, the owner:
-        // (words left out), (words left out)
-        //; [`film`]): the window
-        // opens with its first picture. Not with Windows' animations off.
-        let film = first.opening_film && !kit_tables().instant && !PLAYING.load(Ordering::Relaxed) && film::begin(window);
-        if film {
-            OPENING.store(OPEN_FILM, Ordering::Relaxed);
-            film::first_picture(std::time::Duration::from_millis(400));
-        } else {
-            film::never_mind();
-        }
-        // (The first opening ever has its tune, the later ones where it is
-        // asked for; the owner, 2026-12-26.)
-        if first.theme_tune || setup::new_pc() {
-            super::music::theme();
-        }
         ShowWindow(window, SW_SHOW);
-        // The black at once: a WM_PAINT waits until no other message is
+        // The page at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
         UpdateWindow(window);
-        SetTimer(window, OPEN_TICK, if film { film::PATIENCE_MS } else { OPEN_DARK_MS }, None);
+        // (What is asked once the launcher is there: [`profiles::renew`].)
+        PostMessageW(window, REFRESH, 0, 0);
         super::update::check_soon(window, test_builds, false);
         before_the_workers();
         let mut message = MSG::default();
@@ -4902,24 +4711,6 @@ mod tests {
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
     /// (words left out)).
-    /// The opening (2026-12-12, the user: (words left out)
-    ///; that afternoon: "the
-    /// black is like half a second maybe and then the launcher fades in,
-    /// dont wait for black to go to play music"): half a second of black
-    /// with the tune already begun, then the launcher fades in; a paint
-    /// without an opening (the tests', every one after it) is the launcher
-    /// itself, not black.
-    #[test]
-    fn the_opening_is_half_a_second_of_black_then_the_launcher() {
-        assert_eq!(OPEN_DARK_MS, 500);
-        assert_eq!(opening_step(OPEN_DARK), (OPEN_IN, None), "the launcher comes in after the black");
-        assert_eq!(opening_step(OPEN_IN), (OPEN_IN, None), "and stays in");
-        // (The fade's length, checked as the program is built: one that can
-        // be seen.)
-        const { assert!(OPEN_FADE_MS >= 500) };
-        assert_eq!(OPENING.load(Ordering::Relaxed), OPEN_IN, "no opening unless the window's run begins one");
-    }
-
     #[test]
     fn the_version_shows_the_third_number_unless_it_is_zero() {
         let full = format!("v{}", env!("CARGO_PKG_VERSION"));

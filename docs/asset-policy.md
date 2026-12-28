@@ -56,10 +56,10 @@ user picks (Game & Tools, "Add DLSS files"); nothing is downloaded.
 
 `apps/mudskipper/assets/launcher-theme.mp3` (about 354 KB): the launcher's
 opening tune, nine seconds made for Mudskipper by m3dw1g (credited in
-`CREDITS.md` and on the launcher's Info page since 2026-12-12) and given by
-the project owner (2026-12-12), as a 320 kbps MP3 with its tag removed. The launcher plays it
-when it opens and the fish's glow follows it (`apps/mudskipper/src/launcher/music.rs`).
-It is not from the game and is listed in `xtask/src/policy.rs`.
+`CREDITS.md`) and given by the project owner (2026-12-12), as a 320 kbps MP3
+with its tag removed. The launcher played it when it opened until 2026-12-28;
+the file is kept, no program holds it. It is not from the game and is listed in
+`xtask/src/policy.rs`.
 
 ## Where data lives
 

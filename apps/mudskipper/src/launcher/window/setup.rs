@@ -838,9 +838,6 @@ pub(super) fn keys(window: HWND, key: usize, l: LPARAM) -> bool {
     if !open() || hub::modal() || key == usize::from(VK_F11) {
         return false;
     }
-    if OPENING.load(Ordering::Relaxed) != OPEN_IN {
-        return true;
-    }
     let held = l & (1 << 30) != 0;
     match key {
         _ if key == usize::from(VK_ESCAPE) || key == usize::from(b'Q') => {

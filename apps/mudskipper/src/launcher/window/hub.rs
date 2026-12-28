@@ -50,14 +50,14 @@ pub(super) fn init(window: HWND, c: &Choices) {
     unsafe {
         SetTimer(window, controls::POLL, 35, None);
         if FIRST.load(Ordering::Acquire) {
-            SetTimer(window, WELCOME, OPEN_DARK_MS + OPEN_FADE_MS, None);
+            // (The page is seen first.)
+            SetTimer(window, WELCOME, 600, None);
         }
     }
 }
 
 pub(super) fn welcome(window: HWND) {
-    // (And not into the opening film, 2026-12-26: the timer asks again.)
-    if ask::modal() || BUSY.load(Ordering::Acquire) || OPENING.load(Ordering::Relaxed) != OPEN_IN {
+    if ask::modal() || BUSY.load(Ordering::Acquire) {
         return;
     }
     // SAFETY: timer installed in init.

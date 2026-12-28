@@ -91,15 +91,7 @@ const LOGO_TO: f32 = 0.73;
 const NAME_ABOVE: i32 = 10;
 const NAME_H: i32 = 38;
 const TAG_H: i32 = 20;
-/// The opening theme's credit under the engine and version (2026-12-12 late
-/// evening, the user: (words left out), after
-/// "in launcher add a credit to m3dw1g for opening theme for both amd and
-/// nvidia": it stood on the Info page alone, three cards down): the room above
-/// it and its line. Its room is kept whether it shows or not, so the hero
-/// never moves when the theme is turned on or off.
-const CREDIT_ABOVE: i32 = 6;
-const CREDIT_H: i32 = 18;
-/// The launcher's updater under the credit (2026-12-18, the launcher revamp,
+/// The launcher's updater under the tag (2026-12-18, the launcher revamp,
 /// from vodka's updater card): the room above it and its height.
 const UPDATE_ABOVE: i32 = 14;
 const UPDATE_H: i32 = 36;
@@ -144,10 +136,6 @@ struct View {
     version: &'static str,
     /// Where the chosen game is; `None` until it is chosen.
     game: Option<String>,
-    /// Whether the opening theme is on (Settings > Game & tools > Sound):
-    /// its maker is credited under the hero while it is (2026-12-12 late
-    /// evening, [`CREDIT_H`]).
-    theme: bool,
     /// The launcher's updater, as it stands (2026-12-18).
     update: Updater,
     /// The last session, beside the game's row (2026-12-18, `super::session`).
@@ -212,7 +200,6 @@ impl View {
             // or frame cap in it; Mudskipper's own engine keeps its version.)
             version: NV_VERSION,
             game: super::game_chosen(c).then(|| c.exe.clone()),
-            theme: c.theme_tune,
             update: Updater::now(),
             session: super::session::last(),
             recap: super::session::recap::lines(),
@@ -250,8 +237,6 @@ struct Stack {
     top: i32,
     name: i32,
     tag: i32,
-    /// The opening theme's credit's top (2026-12-12 late evening).
-    credit: i32,
     /// The updater's top (2026-12-18), and the console's button's (2026-12-23).
     update: i32,
     console: i32,
@@ -265,8 +250,7 @@ struct Stack {
 /// the game's row no longer stand in the column, 2026-12-11; nor the engine
 /// choice, with CMAC for AMD, the same day.)
 fn stack(top: i32, room: i32) -> Stack {
-    // (The opening theme's credit under the tag since 2026-12-12 late evening.)
-    let words = NAME_ABOVE + NAME_H + TAG_H + CREDIT_ABOVE + CREDIT_H + UPDATE_ABOVE + UPDATE_H + CONSOLE_ABOVE + CONSOLE_H;
+    let words = NAME_ABOVE + NAME_H + TAG_H + UPDATE_ABOVE + UPDATE_H + CONSOLE_ABOVE + CONSOLE_H;
     let band = LOGO_TO - LOGO_FROM;
     let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
@@ -274,9 +258,8 @@ fn stack(top: i32, room: i32) -> Stack {
     let from = top + ((room - all) / 2).max(4);
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
-    let credit = tag + TAG_H + CREDIT_ABOVE;
-    let update = credit + CREDIT_H + UPDATE_ABOVE;
-    Stack { side, seen, top: from, name, tag, credit, update, console: update + UPDATE_H + CONSOLE_ABOVE, end: from + all }
+    let update = tag + TAG_H + UPDATE_ABOVE;
+    Stack { side, seen, top: from, name, tag, update, console: update + UPDATE_H + CONSOLE_ABOVE, end: from + all }
 }
 
 /// Where everything on the page stands (2026-12-11): the hero's column in
@@ -501,8 +484,8 @@ fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session, recap: &[Str
     }
 }
 
-/// The launcher's name, as Home and the opening film have it.
-pub(super) const NAME: &str = "MUDSKIPPER";
+/// The launcher's name, as Home has it.
+const NAME: &str = "MUDSKIPPER";
 
 /// The hero, in the middle of the column from `x`, `w` wide: the logo over
 /// a soft glow, the name, and the engine the next run plays with the
@@ -547,28 +530,12 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // and the version on one line, as a group in the middle.
     let name = [x, s.name, w, NAME_H];
     c.heading(NAME, name, 30, INK, LINE | DT_CENTER);
-    // (The opening film's logo lands on these two, 2026-12-26.)
-    if super::film::on() {
-        super::film::lands(fish, c.heading_place(NAME, name, 30));
-    }
     let (tag_w, version_w) = (c.text_width(v.engine_tag, 13, 600), c.text_width(v.version, 13, 400));
     let from = cx - (tag_w + 22 + version_w) / 2;
     c.text(v.engine_tag, [from, s.tag, tag_w + 2, TAG_H], 13, 600, ROSE, LINE);
     c.text("\u{b7}", [from + tag_w, s.tag, 22, TAG_H], 13, 400, FAINT, LINE | DT_CENTER);
     c.text(v.version, [from + tag_w + 22, s.tag, version_w + 2, TAG_H], 13, 400, DIM, LINE);
 
-    // The opening theme's maker, quietly under them, while the theme is on
-    // (2026-12-12 late evening, the user: (words left out)
-    //; the same words and name as the Info page's credits,
-    // `page_info::THEME_BY`, so both engines' players see it where the theme
-    // plays). Still: it does not breathe with the glow.
-    if v.theme {
-        let (label, by) = (t("launcher.info.credits.theme_label"), super::page_info::THEME_BY.join(", "));
-        let (label_w, by_w) = (c.text_width(label, 12, 400), c.text_width(&by, 12, 600));
-        let from = cx - (label_w + 5 + by_w) / 2;
-        line(ui, label, [from, s.credit, label_w + 2, CREDIT_H], 12, 400, DIM, LINE);
-        line(ui, &by, [from + label_w + 5, s.credit, by_w + 2, CREDIT_H], 12, 600, SUBTEXT, LINE);
-    }
 }
 
 /// The launcher's updater, centred on `cx` from `y` (2026-12-18, the launcher
@@ -1055,8 +1022,7 @@ mod tests {
         assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
         // The lines follow each other, none over another.
         for s in [roomy.stack, layout(AREA, 80, 300).stack, stack(0, 400)] {
-            // (The opening theme's credit under the tag, 2026-12-12 late evening.)
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.credit && s.credit + CREDIT_H <= s.update && s.update + UPDATE_H < s.console && s.console + CONSOLE_H <= s.end, "{s:?}");
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.update && s.update + UPDATE_H < s.console && s.console + CONSOLE_H <= s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
         assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");

@@ -88,8 +88,6 @@ pub(super) fn kind_of(what: What) -> Kind {
         | What::SlowCores
         | What::Prepare
         | What::CompileFirst
-        | What::ThemeTune
-        | What::OpeningFilm
         // (The saves choice, 2026-12-12.)
         | What::FreshGame
         | What::ImportSave => Kind::Switch,
@@ -1386,7 +1384,8 @@ mod tests {
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!rows(Tab::Advanced, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {
-            assert_eq!(rows(Tab::Launcher, c), [What::OpeningFilm, What::ThemeTune]);
+            // (The opening's two switches went with it, 2026-12-28.)
+            assert!(rows(Tab::Launcher, c).is_empty());
         }
     }
 

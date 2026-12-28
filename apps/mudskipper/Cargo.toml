@@ -77,20 +77,14 @@ windows-sys = { workspace = true, features = [
 # 2026-12-12, the user: (words left out)): Windows' per-app audio
 # meters, the volume mixer's own, through COM. Already the workspace's (the
 # AMD engine's audio recorder used the same features until 2026-12-22).
-# (And the launcher's opening tune, 2026-12-12: Media Foundation decodes its
-# MP3, SHCreateMemStream holds it, PlaySound plays it.)
 windows = { workspace = true, features = [
     # The card the engine draws on (`launcher\pc.rs`, from the AMD engine, 2026-12-22).
-    # The opening film (`launcher\window\film`, 2026-12-26): Direct3D 11.
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     # The mods' pictures on the Marketplace (`launcher\market\pictures.rs`, 2026-12-28).
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
-    "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",

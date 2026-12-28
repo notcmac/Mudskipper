@@ -805,7 +805,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // (Add to Steam beside the desktop shortcut, 2026-12-22: where LARP More
     // Better's Tools page has its two.)
     // (Your colour and Interface size under the theme, 2026-12-22.)
-    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Row(What::OpeningFilm), Row(What::ThemeTune), Id::Mine(Mine::Shortcut), Id::Mine(Mine::Steam), Id::Mine(Mine::Setup)]);
+    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Id::Mine(Mine::Shortcut), Id::Mine(Mine::Steam), Id::Mine(Mine::Setup)]);
     // (An earlier version, last, 2026-12-22: where the launcher updates itself.)
     if launcher::update::LIVE {
         add(Group::Launcher, &[Id::Mine(Mine::Earlier)]);

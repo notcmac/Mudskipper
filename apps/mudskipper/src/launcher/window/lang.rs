@@ -70,9 +70,6 @@ fn stem(what: What) -> &'static str {
         What::Prepare => "launcher.prepare",
         // The compile-before-play question's "Always do this" (2026-12-06).
         What::CompileFirst => "launcher.compile_first",
-        // The opening tune (2026-12-12).
-        What::ThemeTune => "launcher.theme_tune",
-        What::OpeningFilm => "launcher.opening_film",
         // The saves choice for the next Play (2026-12-12).
         What::FreshGame => "launcher.fresh_game",
         What::ImportSave => "launcher.import_save",

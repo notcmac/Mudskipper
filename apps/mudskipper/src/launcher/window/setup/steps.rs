@@ -645,10 +645,10 @@ fn extras(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, h]: Rect) {
         Setting::new(Id::Mine(Mine::Minimise), "launcher.hub.minimise", "launcher.setup.extras.minimise_text"),
         Setting::new(Id::Mine(Mine::Remember), "launcher.setup.extras.remember", "launcher.setup.extras.remember_text"),
     ];
-    let own = [What::ThemeTune, What::ImportSave];
+    let (save, save_text) = (t("launcher.import_save.label"), t("launcher.import_save.short"));
     let once_h: i32 = once.iter().map(|(name, text, ..)| ui.row_h(rw, &Row::new(name).text(text).right(bw))).sum();
     let set_h: i32 = set.iter().map(|r| r.h(ui, c, rw)).sum();
-    let own_h: i32 = own.iter().map(|what| ui.row_h(rw, &Row::new("").text(what_text(*what)).right(SWITCH_W))).sum();
+    let own_h = ui.row_h(rw, &Row::new(save).text(save_text).right(SWITCH_W));
 
     ui.card([x, top, w, once_h + 8]);
     let mut at = top + 4;
@@ -671,24 +671,10 @@ fn extras(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, h]: Rect) {
     for r in &set {
         at += r.draw(ui, c, [x + PAD, at, rw], false);
     }
-    for (n, what) in own.into_iter().enumerate() {
-        let row = Row::new(what_name(what)).text(what_text(what)).right(SWITCH_W);
-        let placed = ui.row(x + PAD, at, rw, &if n == 1 { row.last() } else { row });
-        let is_on = switch_of(what, &mut c.clone()).is_some_and(|b| *b);
-        ui.switch(centred(placed.right, SWITCH_W, SWITCH_H), is_on, !busy(), Own::Toggle(what));
-        at += placed.h;
-    }
-    ui.scroll_end(at + 8 - top);
-}
-
-/// A switch of the launcher's own rows in the setup's language (`lang::label`
-/// and `short` have them for the window's).
-fn what_name(what: What) -> &'static str {
-    t(if what == What::ThemeTune { "launcher.theme_tune.label" } else { "launcher.import_save.label" })
-}
-
-fn what_text(what: What) -> &'static str {
-    t(if what == What::ThemeTune { "launcher.theme_tune.short" } else { "launcher.import_save.short" })
+    let placed = ui.row(x + PAD, at, rw, &Row::new(save).text(save_text).right(SWITCH_W).last());
+    let is_on = switch_of(What::ImportSave, &mut c.clone()).is_some_and(|b| *b);
+    ui.switch(centred(placed.right, SWITCH_W, SWITCH_H), is_on, !busy(), Own::Toggle(What::ImportSave));
+    ui.scroll_end(at + placed.h + 8 - top);
 }
 
 // ---- 8: the shaders ----------------------------------------------------------

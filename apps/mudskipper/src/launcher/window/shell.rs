@@ -17,7 +17,7 @@ use super::kit::{self, AMBER, Button, CHIP_H, DIM, FAINT, INK, INK_DARK, Icon, L
 use super::super::health::Summary;
 use super::super::runtimes::{self, Id, Level};
 use super::super::{BUSY, CacheHealth, PLAY_NOW_FITS, Progress};
-use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bottom_y, engine_tag, intro_key, lang, lh, lw, short_cpu, usable, version};
+use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bottom_y, engine_tag, lang, lh, lw, short_cpu, usable, version};
 
 /// The top bar's, the left panel's and the bottom bar's ground: a shade
 /// darker than the page.
@@ -140,8 +140,6 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         ui.icon(Icon::Left, at, 13, mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
     }
 
-    // The tabs come in one after the other when the window first shows.
-    let intro = ui.anim(intro_key(), 1.0, 420);
     let (checks, runtimes) = summaries(s);
     let mut x = SIDE_W + 16;
     // Every tab's name whole where they all fit before the window's buttons
@@ -156,7 +154,6 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     let whole: i32 = Page::TABS.into_iter().map(|page| if smaller.contains(&page) { SMALL_TAB_W } else { width_of(page) }).sum();
     let small = |page: Page| smaller.contains(&page);
     for (n, page) in Page::TABS.into_iter().enumerate() {
-        let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
         let (count, tone) = badge_of(page, checks, runtimes);
         let badge_w = if count > 0 { 30 } else { 0 };
@@ -165,7 +162,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         let name_w = ui.c.text_width(name, 14, 600).min(cap);
         let small = small(page);
         let tab_w = if small { SMALL_TAB_W - 6 } else { 38 + name_w + 14 + badge_w };
-        let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, tab_w, 36];
+        let at = [x, 8, tab_w, 36];
         let open = s.page == page || (s.page == Page::Runtimes && page == Page::Checks);
         let hover = ui.hit(at, Own::Nav(page));
         let ink = if open {
@@ -184,7 +181,6 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         // (On the open tab's accent the number stands dark, to be read.)
         let (fill, text) = if open { (INK_DARK, INK) } else { (tone.rgb(), INK_DARK) };
         ui.badge_in(kit::key("nav.badge", n as u64), at[0] + at[2] - 10, at[1] + at[3] / 2, count, fill, text);
-        ui.sheet([at[0] - 2, at[1] - 2, at[2] + 4, at[3] + 12], SIDE_RGB, 1.0 - came);
         x += at[2] + 6;
     }
     window_buttons(ui);

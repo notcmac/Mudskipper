@@ -84,12 +84,6 @@ const WORK_FROM: [&str; 11] =
     ["vodka", "LARP More Better", "Beer", "larp-amd", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive", "VISE", "VIrage"];
 // (Darner is named once, under the work we carry; 2026-12-10.)
 const THANKS: [&str; 5] = ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"];
-/// Who made the launcher's opening tune (`super::super::music`), credited on
-/// the Info page, which both engines' launcher shows (2026-12-12, the user:
-/// (words left out)
-///). (Home names them too since 2026-12-12 late evening, under the
-/// hero while the theme is on: `page_home::hero`.)
-pub(super) const THEME_BY: [&str; 1] = ["m3dw1g"];
 
 /// A text's size, weight and colour.
 #[derive(Clone, Copy)]
@@ -466,9 +460,6 @@ fn credits(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     at += para(ui, paint, t("launcher.info.credits.built"), [left, at, inner], MAIN) + 14;
     at += label(ui, "launcher.info.credits.work_label", at);
     at += pills(ui, paint, &WORK_FROM, t("launcher.info.credits.others"), [left, at + 2, inner]) + 2 + 14;
-    // The opening tune's maker, a group of its own (2026-12-12, [`THEME_BY`]).
-    at += label(ui, "launcher.info.credits.theme_label", at);
-    at += pills(ui, paint, &THEME_BY, "", [left, at + 2, inner]) + 2 + 14;
     at += label(ui, "launcher.info.credits.thanks_label", at);
     at += pills(ui, paint, &THANKS, "", [left, at + 2, inner]) + 2 + 10;
     at += para(ui, paint, t("launcher.info.credits.thanks"), [left, at, inner], NOTE);
@@ -752,7 +743,5 @@ mod tests {
         for name in ["larp-amd", "vodka", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive"] {
             assert!(WORK_FROM.contains(&name), "{name}");
         }
-        // The opening tune's maker (2026-12-12).
-        assert!(THEME_BY.contains(&"m3dw1g"));
     }
 }
