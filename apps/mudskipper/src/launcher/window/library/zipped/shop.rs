@@ -86,10 +86,16 @@ fn ends(path: &str, end: &str) -> bool {
     path.len() >= end.len() && path.is_char_boundary(path.len() - end.len()) && path[path.len() - end.len()..].eq_ignore_ascii_case(end)
 }
 
-/// Whether the DLL or ASI `bytes` is made for VISE: it names its runtime.
+/// What VISE calls in a plugin to start it. In the mods folder nobody does: the plugin is loaded
+/// there and stays silent.
+const VISE_START: &[u8] = b"vise_plugin_init";
+
+/// Whether the DLL or ASI `bytes` is made for VISE: it has the function VISE starts a plugin by,
+/// or names VISE's runtime. (2026-12-29: Open Carry has the first alone, and went to the mods
+/// folder.)
 fn for_vise(bytes: &[u8]) -> bool {
     let name = VISE_CORE.0.as_bytes();
-    bytes.windows(name.len()).any(|part| part.eq_ignore_ascii_case(name))
+    bytes.windows(VISE_START.len()).any(|part| part == VISE_START) || bytes.windows(name.len()).any(|part| part.eq_ignore_ascii_case(name))
 }
 
 /// What stands before the first folder of `path` that VISE knows.
@@ -256,13 +262,27 @@ fn swap(at: &At, place: Place, plan: &Plan, old: Option<&Zipped>, to: &Dirs) -> 
 /// Installs `files` as the mod `title`, in the place of the one `old` names
 /// where it is still there.
 pub(in crate::launcher) fn put(title: &str, files: Vec<(String, Vec<u8>)>, old: Option<(Place, &str)>) -> Result<Put> {
-    let vise = at(Place::Vise);
-    let to = vise.as_ref().map_or_else(|_| Dirs { scripts: "scripts".into(), plugins: "plugins".into() }, |v| dirs(&v.root));
-    let (place, plan) = sort(&name_for(title), files, &to)?;
+    let (place, plan) = look(title, files)?;
+    put_in(place, &plan, old)
+}
+
+fn vise_dirs() -> Dirs {
+    at(Place::Vise).map_or_else(|_| Dirs { scripts: "scripts".into(), plugins: "plugins".into() }, |v| dirs(&v.root))
+}
+
+/// Where `files` belong as the mod `title`, and what of them goes there: for the question before
+/// [`put_in`].
+pub(in crate::launcher::window::library) fn look(title: &str, files: Vec<(String, Vec<u8>)>) -> Result<(Place, Plan)> {
+    sort(&name_for(title), files, &vise_dirs())
+}
+
+/// Installs what [`look`] gave, as [`put`] does.
+pub(in crate::launcher::window::library) fn put_in(place: Place, plan: &Plan, old: Option<(Place, &str)>) -> Result<Put> {
+    let to = vise_dirs();
     let mut vise_on = false;
     if place == Place::Vise {
         vise_ready();
-        let vise = vise?;
+        let vise = at(Place::Vise)?;
         ensure!(vise.root.join(VISE_CORE.0).is_file(), "{}", t("launcher.market.no_vise"));
         let off = vise.root.join("disabled");
         if off.exists() {
@@ -272,7 +292,7 @@ pub(in crate::launcher) fn put(title: &str, files: Vec<(String, Vec<u8>)>, old: 
     }
     let here = at(place)?;
     let same = old.filter(|(was, _)| *was == place).and_then(|(_, name)| find(&here, name));
-    let name = swap(&here, place, &plan, same.as_ref(), &to)?;
+    let name = swap(&here, place, plan, same.as_ref(), &to)?;
     if place == Place::Vise {
         // (The version before may have brought VISE's own library along, and taken it with it.)
         vise_ready();
@@ -355,6 +375,11 @@ mod tests {
         assert_eq!(sorted(&loose), (Place::Vise, vec!["scripts/camp.luau".into(), "scripts/data/tents.json".into()]));
         // A plugin for VISE, loose and in the game's own folders.
         assert_eq!(sorted(&[("menu.asi", &vise_dll), ("menu.ini", b"i")]), (Place::Vise, vec!["plugins/menu.asi".into(), "plugins/menu.ini".into()]));
+        // One that does not name VISE's runtime, as Open Carry's ZIP is.
+        let started = dll(b"..vise_plugin_init..");
+        let carry: [(&str, &[u8]); 4] = [("plugins/open_carry.asi", &started), ("CHANGELOG.md", b"c"), ("NOTICES.txt", b"n"), ("README.md", b"r")];
+        assert_eq!(sorted(&carry), (Place::Vise, vec!["plugins/open_carry.asi".into()]));
+        assert_eq!(sorted(&[("open_carry.asi", &started)]), (Place::Vise, vec!["plugins/open_carry.asi".into()]));
         let whole: [(&str, &[u8]); 5] = [("Mod/Scripts/a.luau", b"a"), ("Mod/plugins/b.asi", &plain_dll), ("Mod/packages/c.luau", b"c"), ("Mod/notes.docx", b"n"), ("other/d.txt", b"d")];
         assert_eq!(sorted(&whole), (Place::Vise, vec!["scripts/a.luau".into(), "plugins/b.asi".into(), "packages/c.luau".into()]));
         // An installer's own script stays out, and so does VISE's library where a mod brings it along.

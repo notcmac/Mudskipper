@@ -1180,10 +1180,13 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             } else {
                 vec![(from.file_name().unwrap_or_default().to_string_lossy().into_owned(), fs::read(&from)?)]
             };
-            let plan = zipped::plan(&zipped::name_of(&from), files)?;
-            zipped::check_free(&plan, &mods)?;
+            // (VISE's plugins and scripts go to VISE's folders, as from the Marketplace, 2026-12-29.)
+            let (place, plan) = shop::look(&zipped::name_of(&from), files)?;
+            if place == shop::Place::Mods {
+                zipped::check_free(&plan, &mods)?;
+            }
             if ask::yes(window, zip_box(&plan)) {
-                zipped::install(&plan, &config, &mods)?;
+                shop::put_in(place, &plan, None)?;
                 ask::toast(window, Tone::Good, &tf("launcher.mods.zip.installed", &[&plan.name]));
             }
         }
