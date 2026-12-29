@@ -5555,15 +5555,22 @@ event_kinds! {
     /// The waste hunt's item 7 (2026-12-29, the cmac engine's `twinreaders`, AMD cards with
     /// `CMAC_TWIN_READERS` and `CMAC_AMD_W0_COUNTERS`), each window (about 5 s), one a watched
     /// render-size R32G32B32A32_UINT target with any use: `aux` the texture's number;
-    /// `pack_u16x4(clears, shader reads, of them after a clear with no write between, all ×10 a
-    /// frame; frames)`; `pack_u16x4(other writes, unordered access ×10 a frame, readers after a
-    /// clear, writers named)`; `pack_u16x4(width, height, host format, number)`; 0.
-    ClearReads = 911, "amd.w0.clear_reads", ["clears_reads_after_frames", "writes_unordered_named", "size_format_number", "zero"];
+    /// `pack_u16x4(clears, shader reads, reads after a clear on their own list with no write between,
+    /// all ×10 a frame; frames)`; `pack_u16x4(other writes, unordered access ×10 a frame, possible
+    /// readers of a clear named (by program and way), writers named)`; `pack_u16x4(width, height,
+    /// host format, number)`; `pack_u16x4(reads with the order unknown (their list's first use, the
+    /// clear on another list), writes after a clear on their list, writes with the order unknown,
+    /// writes after a write, all ×10 a frame)`. Every one of these ways counts as a possible reader
+    /// of the clear (a writer until its DXIL shows no load and, a render target, no blend or logic op
+    /// and full coverage).
+    ClearReads = 911, "amd.w0.clear_reads", ["clears_reads_after_frames", "writes_unordered_named", "size_format_number", "unknown_and_write_ways"];
     /// The waste hunt's item 7 (2026-12-29, with [`EventKind::ClearReads`]), one a program named
     /// for a watched R32G32B32A32_UINT target a window: `aux` 0x100 | the texture's number for a
-    /// shader reader after a clear with no write between, 0x200 | the number for a writer (the clear
-    /// itself left out; a render-target bind has no program, 0); the program; `pack_u16x4(phase (255
-    /// none named), 1 for compute, uses ×10 a frame, 0)`; frames; 0.
+    /// possible reader of a clear, 0x200 | the number for a writer (the clear itself left out; a
+    /// render-target bind or a copy has no program, 0); the program; `pack_u16x4(phase (255 none
+    /// named), 1 for compute, uses ×10 a frame, way)`, the way for a possible reader 0 a read after
+    /// a clear on its list, 1 a read with the order unknown, 2 a write after a clear, 3 a write with
+    /// the order unknown, 4 a write after a write (0 for a writer); frames; 0.
     ClearReader = 912, "amd.w0.clear_reader", ["program", "phase_compute_uses", "frames", "zero"];
 }
 

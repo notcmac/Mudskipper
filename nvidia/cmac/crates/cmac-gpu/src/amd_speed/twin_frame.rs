@@ -449,7 +449,7 @@ pub(crate) fn layer_now() -> u64 {
 pub(crate) fn layer_read(texture: usize, r: LayerReader) {
     if let Some(_named) = layer_reading(r) {
         const COPY_SOURCE: u32 = 0x800;
-        crate::twinreaders::used(texture, COPY_SOURCE);
+        crate::twinreaders::used(0, texture, COPY_SOURCE);
     }
 }
 

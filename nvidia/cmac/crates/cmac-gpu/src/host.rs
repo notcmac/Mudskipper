@@ -17969,6 +17969,11 @@ impl HostList {
         self.twin_marks.clear();
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
         crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
+        // (Waste hunt item 7, `CMAC_TWIN_READERS` on AMD, a measurement: a reopened list has used no
+        // watched target yet. Off: one byte load.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::at_open(self as *const Self as usize);
+        }
         // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: a reopened list has recorded no global.)
         self.close_globals.clear(crate::amd_speed::barrier_tally::close_fail::on());
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
@@ -17985,6 +17990,10 @@ impl HostList {
     pub(crate) fn release(&self) {
         self.close_left_open();
         self.clear();
+        // (Waste hunt item 7, as at `open`: a list given back keeps no use of a watched target.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::at_open(self as *const Self as usize);
+        }
         *self.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
     }
 
@@ -18181,7 +18190,7 @@ impl HostList {
         // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
         // twin was copied out into it. One byte load with the switch off.)
         if crate::twinreaders::on() {
-            crate::twinreaders::used(copy.texture.as_raw() as usize, wanted);
+            crate::twinreaders::used(self as *const Self as usize, copy.texture.as_raw() as usize, wanted);
         }
         // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures a
         // program dropped at a top level not built would have written, and their later uses; off,

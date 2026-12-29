@@ -358,8 +358,8 @@ pub(crate) fn note_clear_reads(aux: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::ClearReads, aux, bb::StrId::NONE, p);
 }
 
-/// With [`note_clear_reads`], one per reader after a clear and per writer named (`aux` 0x100 or
-/// 0x200 | the texture's number; `amd.w0.clear_reader`, 912).
+/// With [`note_clear_reads`], one per possible reader of a clear (by program and way) and per writer
+/// named (`aux` 0x100 or 0x200 | the texture's number; `amd.w0.clear_reader`, 912).
 pub(crate) fn note_clear_reader(aux: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::ClearReader, aux, bb::StrId::NONE, p);
 }
