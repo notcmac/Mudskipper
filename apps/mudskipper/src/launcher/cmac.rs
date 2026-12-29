@@ -373,6 +373,14 @@ pub(super) fn started(c: &Choices, home: &Path) -> (BTreeMap<String, String>, St
     (env, line)
 }
 
+/// [`started`] with F1's two files in the settings store `store` (never the user's own).
+#[cfg(test)]
+pub(super) fn started_in_store(c: &Choices, home: &Path, store: &mudskipper_menu::store::Store) {
+    let none = PathBuf::new();
+    let (mut env, _, menu) = cmac_env(c, &Cmac { exe: none.clone(), shaders: none.clone() }, home, &none);
+    hand_to(&home.join("cmac"), &menu, &mut env, Some(store.clone()));
+}
+
 // 2026-12-15: build every Rev 4 trial on the same Rev 3 mix. Hold the
 // presented-frame controls constant. Keep profilers out of the scored runs.
 fn rev4_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
@@ -1699,10 +1707,48 @@ const MENU_MARK: &str = "launcher-wrote-settings.txt";
 /// another profile was picked after it ([`preset_picked`]). A start takes it out.
 const PICKED: &str = "preset_picked";
 
-/// The rows of F1's files one of the launcher's presets sets beside the game's own levels
-/// ([`presets_rows`]), with what each rests at where a preset says nothing of it (empty: no line).
-/// Never one of the player's own ([`PLAYERS_ROWS`]).
-const PRESET_SETS: [(&str, MenuFile, &str); 11] = [
+/// The rows of F1's files that change the picture or the speed, beside the game's own levels and
+/// what the launcher hands over by itself ([`presets_rows`]), with what each rests at: the
+/// engine's own default (empty: no line). Never one of the player's own ([`PLAYERS_ROWS`]). A new
+/// row of F1's goes into one of the two lists (`every_row_of_f1_is_a_presets_or_the_players`).
+const PRESET_SETS: [(&str, MenuFile, &str); 45] = [
+    ("reflection_test", MenuFile::Settings, "default"),
+    ("vignette", MenuFile::Settings, "default"),
+    ("film_grain", MenuFile::Settings, "default"),
+    ("lens_flares", MenuFile::Settings, "default"),
+    // (Best picture sets it.)
+    ("rain_fix", MenuFile::Settings, "default"),
+    ("graphics_quality_preset", MenuFile::Settings, "default"),
+    ("sharpen_intensity", MenuFile::Settings, "default"),
+    ("neural_rendering_scale", MenuFile::Settings, "default"),
+    ("neural_rendering_passes", MenuFile::Settings, "default"),
+    ("neural_rendering_style", MenuFile::Settings, "default"),
+    ("neural_rendering_strength", MenuFile::Settings, "default"),
+    ("neural_rendering_detail", MenuFile::Settings, "default"),
+    ("neural_rendering_local_tone", MenuFile::Settings, "default"),
+    ("neural_rendering_skin_detail", MenuFile::Settings, "default"),
+    ("neural_rendering_auto_mask", MenuFile::Settings, "default"),
+    ("neural_rendering_preset", MenuFile::Settings, "default"),
+    ("rt_gi_ultra", MenuFile::Menu, ""),
+    ("rt_experimental", MenuFile::Menu, ""),
+    ("rt_q3_probes", MenuFile::Menu, ""),
+    ("rt_probe_atlas_32", MenuFile::Menu, ""),
+    ("rr_denoiser", MenuFile::Menu, ""),
+    ("rt_gi_ultra_hold", MenuFile::Menu, ""),
+    ("rr_raw", MenuFile::Menu, ""),
+    ("full_reflections", MenuFile::Menu, ""),
+    ("dlss_preset", MenuFile::Menu, ""),
+    ("dlss_int8", MenuFile::Menu, ""),
+    ("fsr_version", MenuFile::Menu, ""),
+    ("upscaler_sharpener", MenuFile::Menu, ""),
+    ("aniso16", MenuFile::Menu, ""),
+    ("texture_sharpness", MenuFile::Menu, ""),
+    ("hair_tile_shadows", MenuFile::Menu, ""),
+    ("yellow_cast", MenuFile::Menu, ""),
+    // (With `frame_generation`: another generator beside it.)
+    ("xess_fg", MenuFile::Menu, ""),
+    // (The console mode: each preset names its own on the command line, [`console_named`].)
+    ("console", MenuFile::Menu, ""),
     ("motion_blur", MenuFile::Settings, "default"),
     ("depth_of_field", MenuFile::Settings, "default"),
     ("texture_detail", MenuFile::Settings, "full"),
@@ -1716,46 +1762,72 @@ const PRESET_SETS: [(&str, MenuFile, &str); 11] = [
     ("rt_quality", MenuFile::Menu, ""),
 ];
 
-/// The rows a preset sets that the launcher hands over at every start.
-const PRESET_HANDS: [&str; 11] = [
-    "upscaler",
-    "upscaler_mode",
-    "upscaler_sharpening",
-    "neural_rendering",
-    "frame_generation",
-    "frame_generator",
-    "reflex",
-    "antilag2",
-    "graphics_preset",
-    "ray_reconstruction",
-    "ray_tracing",
+/// The rows a preset sets that the launcher hands over by itself, most of them at every start, with
+/// the same.
+const PRESET_HANDS: [(&str, MenuFile, &str); 11] = [
+    ("upscaler", MenuFile::Settings, "default"),
+    ("upscaler_mode", MenuFile::Settings, "default"),
+    ("upscaler_sharpening", MenuFile::Settings, "default"),
+    ("neural_rendering", MenuFile::Settings, "default"),
+    ("frame_generation", MenuFile::Settings, "default"),
+    ("frame_generator", MenuFile::Settings, "default"),
+    ("reflex", MenuFile::Settings, "default"),
+    ("antilag2", MenuFile::Settings, "default"),
+    ("graphics_preset", MenuFile::Settings, "default"),
+    ("ray_reconstruction", MenuFile::Settings, "default"),
+    ("ray_tracing", MenuFile::Menu, ""),
 ];
 
-/// The player's own rows, which no pick of a preset writes over (2026-12-29): the frame cap, VSync,
-/// the output, the window, the sync interval, the title's render scale, Frame Warp and the budgets.
-/// (A More Better preset has a row for four of them; at rest there, F1's value stays.)
-const PLAYERS_ROWS: [&str; 9] =
-    ["frame_rate", "vsync", "resolution", "display_mode", "sync_interval", "scaling_mode", "frame_warp", "stream_budget", "card_budget"];
+/// The player's own rows, which no pick of a preset writes over (2026-12-29). (A More Better preset
+/// has a row for four of them; at rest there, F1's value stays.)
+#[rustfmt::skip]
+pub(super) const PLAYERS_ROWS: &[&str] = &[
+    // The frame cap and how frames come to the screen; the output, the window and its shape.
+    "frame_rate", "background_fps", "desired_fps", "vsync", "sync_interval", "frame_pacing",
+    "resolution", "scaling_mode", "display_mode", "ultrawide", "no_letterbox", "stretch",
+    // The screen's own brightness.
+    "gamma", "exposure",
+    // How aiming feels (Reflex 2), and how frames are generated.
+    "frame_warp", "frame_warp_reach", "fg_backend", "fg_camera", "mfg_unlocker", "sl_hudless",
+    // The budgets.
+    "stream_budget", "card_budget",
+    // The engine's own workings: threads, memory, shaders, what it learns.
+    "nvapi_cvv", "driver_background", "cache_cleanup", "pipeline_wait", "shader_translator",
+    "thin_scheduler", "thin_threads", "thread_roles", "occlusion_avx512", "next_heap_ahead", "tls_direct",
+    "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
+    "library", "library_prefetch", "shader_tuning", "const_learn", "lds_auto_trim",
+    // The camera, and the weather the game plays.
+    "first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle",
+    "weather_fix", "varied_weather",
+    // The controls and the controller, its sound with it.
+    "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve",
+    "sensitivity", "invert_y", "wheel_invert", "vehicle_auto_center", "controls", "prompts",
+    "ds_triggers", "ds_trigger_strength", "ds_trigger_pull", "ds_trigger_rumble", "ds_lightbar",
+    "ds_haptics", "haptics_gain", "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio",
+    "ds_rumble_hum", "ds_bt_haptics",
+    // The language, the menu, the HUD, the counters and panels, the achievements' notes.
+    "language", "text", "see", "menu_side", "show_vars", "hud_placement", "hud_scale", "ultrawide_hud",
+    "fps_counter", "perf_overlay", "perf_alerts", "advisor", "rec_pictures",
+    "panel_shown", "panel_corner", "panel_beside", "panel_scale", "panel_opacity", "panel_color", "panel_small_detail",
+    "achievement_popup", "achievement_sound", "achievement_notes",
+];
 
-/// The levels of the game's own that none of the launcher's five presets sets: what F1 has there
-/// stays when one is picked.
-const NO_PRESETS_LEVELS: [&str; 4] = ["taa", "motion_blur_limit", "motion_blur_scale", "transfer_queues_enabled"];
-
-/// The rows of F1's files a picked preset may write over or take off ([`preset_picked`]), with what
-/// each rests at: those that one of the launcher's five presets sets, so that picking one gives the
-/// same picture every time, and no other.
+/// The rows of F1's files a picked preset writes over or takes off ([`preset_picked`]), with what
+/// each rests at: every one that changes the picture or the speed, also those no preset names, so
+/// that a preset's picture and speed never hang on an old choice of F1's. Not the player's own.
 fn presets_rows() -> impl Iterator<Item = (&'static str, MenuFile, &'static str)> {
     experimental::ALL
         .iter()
         .chain(experimental::PICTURE)
         .map(|f| (f.key, MenuFile::Settings, "default"))
         .chain(PRESET_SETS)
-        .filter(|(key, ..)| !PLAYERS_ROWS.contains(key) && !NO_PRESETS_LEVELS.contains(key))
+        .chain(PRESET_HANDS)
+        .filter(|(key, ..)| !PLAYERS_ROWS.contains(key))
 }
 
 /// Every row a picked preset writes whatever was written before.
 pub(super) fn picked_rows() -> impl Iterator<Item = &'static str> {
-    PRESET_HANDS.into_iter().chain(presets_rows().map(|(key, ..)| key))
+    presets_rows().map(|(key, ..)| key)
 }
 
 /// Whether `key` is one of [`picked_rows`].
@@ -1823,14 +1895,6 @@ const STORE_SWITCH: &str = "CMAC_SETTINGS_STORE";
 /// start is written whole, over F1's changes too ([`preset_picked`], 2026-12-29). With no title
 /// folder yet, they become switches for this run (`env`). What was done.
 fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>) -> Vec<String> {
-    let files: Vec<PathBuf> = std::fs::read_dir(own.join("data"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.path().join("settings.ini"))
-        .collect();
-    let mut said = Vec::new();
     // With the one settings store (CMAC_SETTINGS_STORE=1, which the launcher
     // passes on with MUD_SETTINGS_STORE=1; plan UI-2, 2026-12-07), cmac's
     // two files are the store's `[cmac]` and `[cmac-menu]` parts.
@@ -1839,6 +1903,19 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .map_or_else(|| mudskipper_menu::store::asked(STORE_SWITCH), |v| v.trim() == "1")
         .then(mudskipper_menu::store::Store::in_user_dir)
         .flatten();
+    hand_to(own, menu, env, store)
+}
+
+/// [`hand_to_menu`] into the settings store `store`, or into each title's two files.
+fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, store: Option<mudskipper_menu::store::Store>) -> Vec<String> {
+    let files: Vec<PathBuf> = std::fs::read_dir(own.join("data"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.path().join("settings.ini"))
+        .collect();
+    let mut said = Vec::new();
     let stored = store.as_ref().is_some_and(|s| !s.read_or_take(mudskipper_menu::store::CMAC, &files).is_empty());
     if files.is_empty() && !stored {
         // A setting of the game's own (ray tracing's levels, the shadow fix,
@@ -1929,8 +2006,8 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             }
         }
     }
-    // A preset picked: a row another preset sets and it says nothing of is the game's own in it,
-    // so what F1 has there goes back too (2026-12-29).
+    // A preset picked: a row of the picture or the speed that neither it nor the launcher gives a
+    // value is the engine's own in it, so what F1 has there goes back too (2026-12-29).
     if picked {
         let rests: Vec<_> = presets_rows().filter(|(key, ..)| menu.iter().all(|m| m.key != *key)).collect();
         for (key, _, rest) in &rests {

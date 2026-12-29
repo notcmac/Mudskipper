@@ -3508,14 +3508,48 @@ mod tests {
         assert!(writes_whole(Action::ResetAll) && !writes_whole(Action::Use(CUSTOM)) && !writes_whole(Action::Pick(CUSTOM + 1)) && !writes_whole(Action::Undo));
     }
 
-    /// 2026-12-29: what a picked preset writes over F1 is what the five presets set, on one card or
-    /// another, and nothing else: each such row is given a value of its own (not "default", none or
-    /// the full textures) by one of them, and no row the presets differ in is missing, so a pick
-    /// gives the same picture every time.
+    /// The keys of F1's rows: those of its `settings.ini`, then every other, read from the
+    /// engine's own two tables and the menu's layout. (Buttons, and three rows that stand for
+    /// another row or are kept outside F1's files, are left out.)
+    fn f1_keys() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+        const NO_ROW: [&str; 8] = ["recommend", "export", "import", "restart", "exit", "frame_cap_typed", "keyboard_driving", "heap"];
+        let table = |source: &str, from: &str, marks: &[&str]| {
+            let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
+            let body = &body[..body.find("\n];").expect("the table's end")];
+            let after = |mark: &str| body.split(mark).skip(1).filter_map(|s| s.trim_start().strip_prefix('"')?.split('"').next()).map(str::to_owned).collect::<Vec<_>>();
+            marks.iter().flat_map(|m| after(m)).collect::<std::collections::BTreeSet<_>>()
+        };
+        let settings = table(include_str!("../../../../../nvidia/cmac/crates/cmac-game/src/settings.rs"), "pub const SETTINGS: &[Setting] = &[", &["key: ", "untested(", "fov("]);
+        let mut menu = table(include_str!("../../../../../nvidia/cmac/crates/cmac-hle/src/settings/extra.rs"), "const STARTS: &[Start] = &[", &["key: "]);
+        assert!(settings.len() > 100 && menu.len() > 70, "{} {}", settings.len(), menu.len());
+        let placed = mudskipper_menu::rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter().flat_map(|(_, keys)| keys.iter()));
+        menu.extend(placed.map(|k| k.trim_start_matches(['+', '*']).to_owned()));
+        menu.extend(cmac::experimental::STARTS.map(|(k, _)| k.to_owned()));
+        menu.retain(|k| !NO_ROW.contains(&k.as_str()) && !settings.contains(k));
+        (settings, menu)
+    }
+
+    /// 2026-12-29: every row F1 has is either one a picked preset writes (the picture and the
+    /// speed) or the player's own, so that a new row fails here until it is sorted
+    /// (`cmac::PRESET_SETS`, `cmac::PLAYERS_ROWS`).
     #[test]
-    fn a_pick_writes_the_rows_the_five_presets_set_and_no_other() {
+    fn every_row_of_f1_is_a_presets_or_the_players() {
+        let (settings, menu) = f1_keys();
+        let picked: Vec<&str> = cmac::picked_rows().collect();
+        let sorted: Vec<&str> = picked.iter().chain(cmac::PLAYERS_ROWS).copied().collect();
+        for key in settings.iter().chain(&menu) {
+            assert_eq!(sorted.iter().filter(|k| *k == key).count(), 1, "{key}: in neither list, or twice");
+        }
+        for key in &sorted {
+            assert!(settings.contains(*key) || menu.contains(*key), "{key}: no row of F1's");
+        }
+    }
+
+    /// 2026-12-29: no row the five presets differ in, on one card or another, is missing from what
+    /// a pick writes over F1, so a pick gives the same picture every time.
+    #[test]
+    fn a_pick_writes_every_row_the_five_presets_differ_in() {
         let dir = tempfile::tempdir().unwrap();
-        let mut set = std::collections::BTreeSet::new();
         let mut differ = std::collections::BTreeSet::new();
         for (small, large) in [(false, false), (true, false), (false, true)] {
             SMALL_FOR_TEST.set(small);
@@ -3549,7 +3583,6 @@ mod tests {
                         }
                     }
                     rows.retain(|_, v| !["default", "", "full"].contains(&v.as_str()));
-                    set.extend(rows.keys().cloned());
                     if let Some(before) = &before {
                         differ.extend(rows.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.clone()));
                     }
@@ -3559,66 +3592,87 @@ mod tests {
         }
         SMALL_FOR_TEST.set(false);
         LARGE_FOR_TEST.set(false);
-        let never_set: Vec<&str> = cmac::picked_rows().filter(|k| !set.contains(*k)).collect();
-        assert!(never_set.is_empty(), "written over by a pick, set by no preset: {never_set:?}");
-        // (Rain fix is Best picture's alone, on by default in the engine; the last is what was there before it.)
-        let missing: Vec<&String> = differ.iter().filter(|k| !cmac::picked_rows().any(|r| r == k.as_str()) && !["rain_fix", "preset_before"].contains(&k.as_str())).collect();
+        // (The last is what was there before Best picture.)
+        let missing: Vec<&String> = differ.iter().filter(|k| !cmac::presets_row(k) && *k != "preset_before").collect();
         assert!(missing.is_empty(), "the presets differ in it, a pick does not write it: {missing:?}");
-        for own in ["frame_rate", "vsync", "resolution", "display_mode", "sync_interval", "scaling_mode", "frame_warp", "stream_budget", "card_budget"] {
-            assert!(!cmac::presets_row(own), "{own}: the player's own");
-        }
     }
 
-    /// 2026-12-29: the player's own rows and the levels no preset sets stay as F1 has them, whichever
-    /// preset is picked, from none, from itself or from another; a row a preset sets does not.
+    /// 2026-12-29: with every row of F1's at an old value, a pick of any preset (from none, from
+    /// itself or from another) leaves none of it in the picture and the speed: F1's files are those
+    /// of the same pick over clean ones, but for the player's own rows, which all stay. On an RTX,
+    /// a Radeon and another card, in F1's two files and in the settings store.
     #[test]
-    fn a_pick_leaves_the_players_own_rows_alone() {
-        const SETTINGS: [(&str, &str); 7] = [
-            ("sync_interval", "3"),
-            ("frame_warp", "on"),
-            ("scaling_mode", "3/4"),
-            ("taa", "1"),
-            ("motion_blur_limit", "8"),
-            ("motion_blur_scale", "0.5"),
-            ("transfer_queues_enabled", "off"),
-        ];
-        const MENU: [(&str, &str); 2] = [("stream_budget", "4000"), ("card_budget", "8192")];
+    fn a_pick_leaves_only_the_players_own_rows_of_f1() {
+        const OLD: &str = "f1s";
+        // (Before any start of the launcher's it writes what it hands over, as ever: of the player's
+        // rows, those it hands nothing for stay then.)
+        const NOT_HANDED: [&str; 5] = ["sync_interval", "frame_warp", "scaling_mode", "stream_budget", "card_budget"];
+        type Rows = std::collections::BTreeMap<String, String>;
+        let (settings, menu) = f1_keys();
         let dir = tempfile::tempdir().unwrap();
-        for card in CARDS {
-            for from in [None, Some(LOW), Some(MEDIUM), Some(ULTRA)] {
-                for n in 0..CUSTOM {
-                    let (home, title) = played_home("");
-                    let start = |n: usize| {
-                        let mut c = on(card, dir.path(), n);
-                        c.preset = IDS[n];
-                        // (No sync interval chosen in the launcher: one is handed over as chosen.)
-                        set(&mut c, "ini.sync_interval", "");
-                        cmac::started(&c, home.path());
-                    };
-                    if let Some(from) = from {
-                        start(from);
+        // F1's rows after the pick of `n`, with the old values there before it (`old`) or not.
+        let after = |card: Card, in_store: bool, from: Option<usize>, n: usize, old: bool| -> Rows {
+            use mudskipper_menu::store::{CMAC, CMAC_MENU, Store};
+            let (home, title) = played_home("");
+            let store = in_store.then(|| Store::at(home.path()));
+            let start = |n: usize| {
+                let mut c = on(card, dir.path(), n);
+                c.preset = IDS[n];
+                // (No sync interval chosen in the launcher: one is handed over as chosen.)
+                set(&mut c, "ini.sync_interval", "");
+                match &store {
+                    Some(store) => cmac::started_in_store(&c, home.path(), store),
+                    None => drop(cmac::started(&c, home.path())),
+                }
+            };
+            let read = |file: &str, part: &str| match &store {
+                Some(store) => store.read(part).unwrap_or_default(),
+                None => fs::read_to_string(title.join(file)).unwrap(),
+            };
+            let files = [("settings.ini", CMAC, &settings), ("menu_style.ini", CMAC_MENU, &menu)];
+            if let Some(from) = from {
+                start(from);
+            }
+            if old {
+                for (file, part, keys) in files {
+                    let mut lines: Vec<String> = read(file, part).lines().filter(|l| !keys.contains(l.split('=').next().unwrap().trim())).map(str::to_owned).collect();
+                    lines.extend(keys.iter().map(|k| format!("{k} = {OLD}")));
+                    let text = lines.join("\r\n") + "\r\n";
+                    match &store {
+                        Some(store) => store.write(part, &text).unwrap(),
+                        None => fs::write(title.join(file), text).unwrap(),
                     }
-                    for (file, rows) in [("settings.ini", SETTINGS.as_slice()), ("menu_style.ini", MENU.as_slice())] {
-                        let text = fs::read_to_string(title.join(file)).unwrap();
-                        let mut lines: Vec<String> = text.lines().filter(|l| !rows.iter().any(|(k, _)| l.split('=').next().unwrap().trim() == *k)).map(str::to_owned).collect();
-                        lines.extend(rows.iter().map(|(k, v)| format!("{k} = {v}")));
-                        if file == "settings.ini" {
-                            lines.retain(|l| !l.starts_with("tree_tessellation_enabled"));
-                            lines.push("tree_tessellation_enabled = on".to_owned());
+                }
+            }
+            cmac::preset_picked(home.path(), true);
+            start(n);
+            // (And at the plain start after it.)
+            start(n);
+            files
+                .iter()
+                .flat_map(|(file, part, _)| read(file, part).lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect::<Vec<_>>())
+                .collect()
+        };
+        // What the engine has of the picture and the speed: a row at rest is no row.
+        let picture = |rows: &Rows| -> Rows {
+            let mut rows = rows.clone();
+            rows.retain(|k, v| k != "preset_before" && !cmac::PLAYERS_ROWS.contains(&k.as_str()) && v != "default" && !(k == "texture_detail" && v == "full"));
+            rows
+        };
+        for card in [Card::Radeon, Card::Rtx4050WithDll, Card::Other] {
+            for n in 0..CUSTOM {
+                let clean = picture(&after(card, false, None, n, false));
+                for in_store in [false, true] {
+                    for from in [None, Some(LOW), Some(ULTRA)] {
+                        let what = format!("{card:?} store={in_store} {from:?} > {n}");
+                        let now = after(card, in_store, from, n, true);
+                        let left: Vec<&str> = cmac::picked_rows().filter(|k| now.get(*k).is_some_and(|v| v == OLD)).collect();
+                        assert!(left.is_empty(), "{what}: F1's old value left: {left:?}");
+                        assert_eq!(picture(&now), clean, "{what}");
+                        for key in cmac::PLAYERS_ROWS.iter().filter(|k| from.is_some() || NOT_HANDED.contains(k)) {
+                            assert_eq!(now.get(*key).map(String::as_str), Some(OLD), "{what}: {key}, the player's own");
                         }
-                        fs::write(title.join(file), lines.join("\r\n") + "\r\n").unwrap();
                     }
-                    cmac::preset_picked(home.path(), true);
-                    start(n);
-                    // (And at the plain start after it.)
-                    start(n);
-                    let now = rows_of(&title);
-                    for (file, rows) in [("settings.ini", SETTINGS.as_slice()), ("menu_style.ini", MENU.as_slice())] {
-                        for (key, value) in rows {
-                            assert_eq!(now.get(&format!("{file}:{key}")).map(String::as_str), Some(*value), "{card:?} {from:?} > {n}: {key}");
-                        }
-                    }
-                    assert_ne!(now["settings.ini:tree_tessellation_enabled"], "on", "{card:?} {from:?} > {n}");
                 }
             }
         }
