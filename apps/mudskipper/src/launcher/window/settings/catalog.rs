@@ -1092,7 +1092,13 @@ fn default_listed(id: Id, defaults: &Choices) -> usize {
                 let v = typed_default(&format!("{}{key}", experimental::PREFIX))?;
                 f.values.iter().position(|x| x.eq_ignore_ascii_case(v))
             })
-            .unwrap_or_else(|| ini_shown(key, defaults)),
+            .unwrap_or_else(|| {
+                // (Without the player's own choice, which the defaults carry: while a pick waits
+                // its start would hand that on, 2026-12-29.)
+                let mut own = defaults.clone();
+                profiles::set(&mut own, &format!("{}{key}", experimental::PREFIX), "");
+                ini_shown(key, &own)
+            }),
         // (What a group row that is off turns off too rests there: `test_build::rest`, 2026-12-22.)
         Id::Key(BEER) => usize::from(test_build::off(&defaults.extra, test_build::PICTURE)),
         Id::Key(key) if typed_default(key).is_some() => key_row(key)
