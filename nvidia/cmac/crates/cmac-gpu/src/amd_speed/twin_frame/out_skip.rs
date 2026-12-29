@@ -1,7 +1,7 @@
 //! p04-s3 of the AMD speed plan: the copy out of a depth texture's colour twin into the depth
 //! texture (`crate::host`'s `twin_out`) left out where nothing reads the depth texture,
 //! `CMAC_AMD_TWIN_OUT_SKIP` (an AMD default since 2026-12-28, the phase 3 bundle, `=0` off; on
-//! only on an AMD card, vendor 0x1002,
+//! another card only as a trial typed by hand,
 //! [`super::super::Switch`]). It replaces the plan row's proposed `CMAC_AMD_TWIN_REDIRECT`: C1 found
 //! no reads to redirect (`research/speed-plan/exec/r2-p04s3-design.md`).
 //!
@@ -64,7 +64,7 @@
 //!
 //! Counted ([`window`]): the line `twin copy out skipped N ...` (tag TWINOUT, with the switch alone,
 //! not W0-only) and the black box's [`EVENT`] every 5 s window with any count ([`worth_saying`]).
-//! Off (unset, or any other card, NVIDIA's included) no slot is ever made, [`LIVE`] stays 0, and
+//! Off (`=0`, or another card with no trial typed) no slot is ever made, [`LIVE`] stays 0, and
 //! every hook returns at one relaxed load with nothing: no lock, no allocation, no count, no log.
 //! The recorded commands are today's; no shader, translation or cache key is touched.
 

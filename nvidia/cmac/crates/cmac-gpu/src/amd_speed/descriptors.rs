@@ -139,7 +139,7 @@ pub(crate) fn released_sweep(asked: SweepAsked, nulled: u32, took: std::time::Du
 /// sc-barriers-11's black-box code: `amd.slot_batch`.
 pub const SLOT_BATCH_CODE: u16 = 843;
 
-/// sc-barriers-11 (2026-12-26): `CMAC_AMD_SLOT_BATCH` on an AMD card makes the give-back of freed
+/// sc-barriers-11 (2026-12-26): `CMAC_AMD_SLOT_BATCH` (an AMD default) makes the give-back of freed
 /// view slots to the title's pool (`crate::slotfree` `finish_send`) ask each slot's "keeps a host
 /// resource" by its bit, with no lock, and take the slot's lock only for a slot whose bit is set
 /// ([`returning_look`]). `crate::texevents::slot_returning` runs just before on the same thread
@@ -148,7 +148,7 @@ pub const SLOT_BATCH_CODE: u16 = 843;
 /// code]; what is left of it is this lock). The bit is written under the same lock the old look
 /// takes, so a slot is made null exactly where it was (unit test
 /// `the_bit_look_mirrors_the_slots_the_locked_look_mirrors`) and the picture does not change.
-/// Off by default and on every other card: every slot is asked under its lock, as before.
+/// Off (`=0`, or another card with no trial typed): every slot is asked under its lock, as before.
 pub static SLOT_BATCH: super::Switch = super::Switch::new("CMAC_AMD_SLOT_BATCH");
 
 /// What the give-back did with one slot's host slot.

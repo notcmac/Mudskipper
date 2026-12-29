@@ -1,5 +1,5 @@
 //! The AMD speed plan (2026-12-26, hook pass): what its lanes recorded in this run, from their
-//! named kinds (`schema::reserved_events::SPEED_PLAN`, every one AMD-only and recorded only with
+//! named kinds (`schema::reserved_events::SPEED_PLAN`, an AMD card's but for a part tried by hand on another, and recorded only with
 //! its lane's switch or `CMAC_AMD_W0_COUNTERS`). One info verdict lists the kinds by lane with
 //! their counts, so a flight's report shows which items were live; a warning comes with each sign
 //! the plan's Stage C judges treat as a stop:
@@ -19,7 +19,7 @@
 //!   2026-12-28): info with the arenas cut from card-mapped heaps, a warning once one fell back to
 //!   a committed arena.
 //!
-//! Nothing recorded (every switch off, any other card): no verdict.
+//! Nothing recorded (every switch off, or another card with no part tried): no verdict.
 
 use std::collections::BTreeMap;
 
@@ -60,7 +60,7 @@ pub fn speed_plan(view: &View<'_>) -> Vec<Verdict> {
         })
         .collect::<Vec<_>>()
         .join("; ");
-    v.cause = "the speed plan's switches or CMAC_AMD_W0_COUNTERS were on (AMD cards only)".into();
+    v.cause = "the speed plan's switches or CMAC_AMD_W0_COUNTERS were on (AMD cards, or a part tried by hand on another)".into();
     v.confidence = 1.0;
     v.frames = (u64::from(first.frame), u64::from(last.frame));
     v.us = (first.us, last.us);

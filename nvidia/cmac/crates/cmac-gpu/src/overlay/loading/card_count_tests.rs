@@ -319,7 +319,7 @@ fn the_switch_is_an_amd_default_off_on_any_other_card_and_check_is_a_mode() {
     assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
     assert!(!crate::amd_speed::AMD_DEFAULT_ON_RDNA3.contains(&SWITCH));
     assert_eq!(switch().name(), SWITCH);
-    crate::amd_speed::test_card(false, || assert!(!switch().on(), "NVIDIA: off, whatever is set"));
+    crate::amd_speed::test_card(false, || assert!(!switch().on(), "another card, no trial typed: off"));
     if std::env::var_os(SWITCH).is_none() {
         crate::amd_speed::test_card(true, || assert!(switch().on(), "AMD: on by the defaults table"));
     }

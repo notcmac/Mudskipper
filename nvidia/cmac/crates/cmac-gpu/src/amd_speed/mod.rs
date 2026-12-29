@@ -92,14 +92,14 @@ pub fn amd() -> bool {
     card_final().unwrap_or_else(crate::hwinfo::amd_card)
 }
 
-/// Whether a switch is on: asked for (set to an on word) and an AMD card. Pure.
+/// Whether a switch is on on an AMD card's own terms: asked for ([`asked_for`]) and an AMD card. Pure.
 pub const fn on_for(asked: bool, amd: bool) -> bool {
     asked && amd
 }
 
 /// The AMD defaults table (the speed plan's Stage C, 2026-12-27): switches whose C4 final check
 /// passed, asked for when the environment leaves them unset. Still on only on an AMD card
-/// ([`on_for`]): on any other card these stay off, so NVIDIA's path is as it was. Set to an off
+/// ([`on_for`]): on any other card these stay off (but a trial typed there, [`NVIDIA_TRIAL`]). Set to an off
 /// word (`CMAC_AMD_X=0`) any of them is off again. Results: `research/speed-plan/exec/c4-result.md`.
 pub const AMD_DEFAULT_ON: &[&str] = &[
     // The loader's thread-local plan made in parallel: start-up 1760 -> 347 ms (C2-L, C4).
@@ -158,7 +158,7 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
 /// The AMD defaults asked for only on an AMD RDNA 3 card (the translator's generation gate,
 /// `cmac_shader::emit::amd_speed::host_rdna3`, said with the vendor): forms checked on RDNA 3 alone,
 /// so every other generation keeps stock until it is tested there. Set to an off word, off; set to
-/// an on word, on on any AMD card.
+/// any other word, on on any AMD card.
 pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
     // Round 1 lane "scalar" P1's forced place entries (RGA gfx1100's gate): part of the phase 3
     // bundle, made the AMD default after the user's picture look (2026-12-28).
@@ -201,7 +201,7 @@ pub fn on_for_name(name: &str, set: bool, asked: bool, amd: bool) -> bool {
 
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] (or in [`AMD_DEFAULT_ON_RDNA3`]
 /// on an RDNA 3 card) is on unless set to an off word (`cmac_core::switch::on_unless_off`), any
-/// other is on only when set to an on word (`cmac_core::switch::on`).
+/// other is on only when set, and not to an off word or an empty value (`cmac_core::switch::on`).
 pub fn asked_for(name: &str) -> bool {
     if default_for(name, cmac_shader::emit::amd_speed::host_rdna3()) {
         cmac_core::switch::on_unless_off(name)
@@ -254,8 +254,8 @@ fn words(name: &str, set: bool, on: bool, amd: bool) -> &'static str {
     }
 }
 
-/// Reads `name` from the environment once: set to an on word (`cmac_core::switch::on`'s words;
-/// `CMAC_AMD_X=1`, `on`, `true`, `yes`), or unset and in [`AMD_DEFAULT_ON`]. Says so once in the
+/// Reads `name` from the environment once: set on (`cmac_core::switch::on`: `CMAC_AMD_X=1`, `on`,
+/// `true`, `yes`, an unknown word with a warning), or unset and in [`AMD_DEFAULT_ON`]. Says so once in the
 /// log and as the black box's meta `speed.<name>` when set or taken by default; any other unset
 /// switch says nothing, so the off path's log is as it was.
 fn read_asked(name: &str) -> Asked {
@@ -298,7 +298,7 @@ impl Switch {
         *self.asked.get_or_init(|| read_asked(self.name))
     }
 
-    /// Set to an on word, whatever the card (read once).
+    /// Asked for ([`asked_for`]), whatever the card (read once).
     pub fn asked(&self) -> bool {
         self.read().amd
     }
@@ -325,8 +325,8 @@ impl Switch {
 /// The switches [`switch`] has read: name and answers, read once each.
 static READ: Mutex<Vec<(&'static str, Asked)>> = Mutex::new(Vec::new());
 
-/// Whether the plan's switch `name` (`CMAC_AMD_...`) is on: set to an on word AND an AMD card
-/// (vendor 0x1002). Off by default, and off on another card but for [`on_for_name`]'s lists. The
+/// Whether the plan's switch `name` (`CMAC_AMD_...`) is on: asked for ([`asked_for`]) AND an AMD card
+/// (vendor 0x1002), and off on another card but for [`on_for_name`]'s lists. The
 /// environment is read once per name; each call takes a short lock, so a per-draw path keeps a
 /// [`Switch`] `static` instead.
 pub fn switch(name: &'static str) -> bool {

@@ -7,7 +7,7 @@
 //! against 0.08-0.115 ms outside them, its longest stretch 2.41-2.50 ms, and 26 of the 27 slowest
 //! 1% frames of a Benchmark flight fell in its first 6 s [measured, waste hunt list item 2].
 //!
-//! With `CMAC_AMD_LOADING_CARD_COUNT=1` (AMD cards only; on by default since 2026-12-29, in the
+//! With `CMAC_AMD_LOADING_CARD_COUNT=1` (typed on another card a trial; on an AMD card on by default since 2026-12-29, in the
 //! AMD defaults table after its hardware check flight showed 96 checked, 0 differed; `=0` off) the picture is copied into a buffer in the card's own memory (the same footprint), a
 //! dispatch tests the texels of the same rows with the same integer tests as [`super::lit_texel`]
 //! ([`COUNT`]), and only the two counts, lit and seen, come back: 8 bytes. The share is then
@@ -76,7 +76,7 @@ static SELF_LIT: AtomicBool = AtomicBool::new(false);
 /// How the look is taken on this run's card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// The copy is read by the processor, as before (every card but AMD's, or `=0`).
+    /// The copy is read by the processor, as before (`=0`, or another card than AMD's with no trial typed).
     Read,
     /// Counted on the card, 8 bytes read back.
     Card,
@@ -84,7 +84,7 @@ pub(crate) enum Mode {
     Check,
 }
 
-/// The mode for the switch's answer `on` (asked and an AMD card) and its value. Pure.
+/// The mode for the switch's answer `on` on this card and its value. Pure.
 pub(crate) fn mode_for(on: bool, value: Option<&str>) -> Mode {
     match (on, value.map(|v| v.trim().to_ascii_lowercase())) {
         (false, _) => Mode::Read,
@@ -395,7 +395,7 @@ pub(crate) fn counted(copy: &CardCopy, alone: bool) {
             width = f.Width,
             height = f.Height,
             format = f.Format.0,
-            "loading picture: the look counts its copy on the card and reads back 8 bytes, checked against the processor's count at a run's start (=check: every look) (AMD card; {SWITCH}=0: the copy is read back as before)"
+            "loading picture: the look counts its copy on the card and reads back 8 bytes, checked against the processor's count at a run's start (=check: every look) ({SWITCH}=0: the copy is read back as before)"
         );
         crate::amd_speed::meta("amd.loading_count_on_card", "on: the look counts on the card");
     }

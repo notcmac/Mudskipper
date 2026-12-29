@@ -861,7 +861,7 @@ pub const DETECTORS: &[Detector] = &[
     // (warm-bad.txt) and the draws and dispatches dropped for want of them (event 991).
     Detector { id: 991, name: "pipeline_guard", run: pipeline_guard::pipeline_guard },
     // The AMD speed plan (2026-12-26): its lanes' kinds recorded, by lane; overlap refusals, damaged cache entries,
-    // failed saves, the core meter (events 704-978, AMD cards only).
+    // failed saves, the core meter (events 704-978; AMD cards, and a part tried by hand on another).
     Detector { id: 970, name: "speed_plan", run: speed_plan::speed_plan },
 ];
 

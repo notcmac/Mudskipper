@@ -1,5 +1,5 @@
 //! sc-cpu-01 (PLAN.md F0140, corrected): the map-only tile sends first in a graphics submission's
-//! preparing (`CMAC_AMD_TILES_FIRST`, AMD cards only, off by default).
+//! preparing (`CMAC_AMD_TILES_FIRST`: an AMD default; on another card a trial typed by hand).
 //!
 //! With `CMAC_FOLD_SENDS` (`crate::foldsends`) the layer's lists for the graphics queue are held
 //! while a graphics submission is prepared and go as the first lists of its own call. A tile
@@ -32,7 +32,7 @@
 //! pack_u32x2(mappings moved, 0). The line:
 //! `tiles first: map-only sends moved N, unmaps left M, FLUSH_TILES splits S ...`.
 //! The counts are kept with the switch on or with the plan's counters (`CMAC_AMD_W0_COUNTERS` on an
-//! AMD card), so the off run of an A/B shows its splits too. Off (and on every other card): one or
+//! AMD card), so the off run of an A/B shows its splits too (there alone). With both off: one or
 //! two atomic loads a call, no clock read, no atomic write, no line and no event.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -45,7 +45,7 @@ pub const SWITCH: &str = "CMAC_AMD_TILES_FIRST";
 
 static ON: super::super::Switch = super::super::Switch::new(SWITCH);
 
-/// Whether the switch is on (set and an AMD card).
+/// Whether the switch is on on this card.
 #[inline]
 pub fn on() -> bool {
     ON.on()

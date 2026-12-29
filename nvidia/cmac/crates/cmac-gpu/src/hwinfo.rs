@@ -337,7 +337,8 @@ pub fn amd_card() -> bool {
 /// set in a run: a made host device answers first.
 ///
 /// 2026-12-27 (the next plan's scale-3): `cmac translate --host nvidia` sets the other form, so [`amd_card`] is
-/// false as on an NVIDIA card even on a PC with an AMD card, and every `CMAC_AMD_*` switch stays off. 0: no
+/// false as on an NVIDIA card even on a PC with an AMD card, and every `CMAC_AMD_*` switch stays off (but a trial
+/// typed by hand, `crate::amd_speed::NVIDIA_TRIAL`, none of which a translation reads). 0: no
 /// offline form, [`OFFLINE_FORM_AMD`] or [`OFFLINE_FORM_NVIDIA`].
 static OFFLINE_CARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 const OFFLINE_FORM_AMD: u8 = 1;
