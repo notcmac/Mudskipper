@@ -591,6 +591,12 @@ pub(super) fn scroll_to(key: &'static str, y: i32) {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((key, Ask::To(y)));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What each [`Ui::stepper`] drawn said, and where it stood.
+    pub(super) static STEPPED: std::cell::RefCell<Vec<(Rect, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The scroll view `key` shows its end at its next paint, and keeps to it as
 /// its content grows until the wheel moves it. From anywhere, any thread.
 // (For the pages: the Console's auto-scroll.)
@@ -1683,6 +1689,8 @@ impl<'a> Ui<'a> {
         }
         let ink = if enabled { INK } else { FAINT };
         self.c.text(value, [at[0] + side + 8, at[1] - 1, at[2] - 2 * side - 16, at[3]], 13, 600, ink, LINE | DT_CENTER);
+        #[cfg(test)]
+        STEPPED.with_borrow_mut(|all| all.push((at, value.to_owned())));
     }
 
     /// A progress bar in `at`: `ratio` of it filled (0.0 to 1.0), or a

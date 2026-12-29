@@ -502,7 +502,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     if !filtering && groups_of(tab).is_empty() {
         let view = [list_x - 12, area[1] + 4, list_w + 28, area[3] - 4];
         if tab == Tab::Start {
-            start(ui, s, [list_x, area[1] + QUICK_TOP, list_w, area[3] - QUICK_TOP], drop, &quick_was.lines, enabled);
+            start(ui, s, [list_x, area[1] + QUICK_TOP, list_w, area[3] - QUICK_TOP], drop, &quick_was, enabled);
         } else {
             let top = ui.scroll_begin(ROWS, view);
             let tall = profiles::page(ui, c, [list_x, top + TOP - 4 + drop, list_w], enabled);
@@ -720,7 +720,7 @@ pub(super) const QUICK: [Id; 12] = [
 ];
 /// How far under the page's top the Quick setup begins: as close as it looks right, so that its
 /// twelve rows fit the window at its own size.
-const QUICK_TOP: i32 = 8;
+const QUICK_TOP: i32 = 6;
 /// A quick setting's row; how wide the list is at the most; a choice between arrows, and the most
 /// that choices side by side take.
 pub(super) const QUICK_H: i32 = 40;
@@ -739,7 +739,7 @@ struct QuickLine {
 
 /// The quick settings as last drawn (none while another place is open), how far they were scrolled,
 /// how much of them showed and how high they are with what stands under them: the memory's bar, and
-/// its button where it has one.
+/// its button where it has one; and the buttons over them (`profiles::tools`).
 #[derive(Default)]
 struct QuickSeen {
     lines: Vec<QuickLine>,
@@ -747,6 +747,39 @@ struct QuickSeen {
     room: i32,
     tall: i32,
     trim: Option<Hit>,
+    tools: Vec<Hit>,
+}
+
+impl QuickSeen {
+    /// The rows of `among` that can be changed now, from the top. (One that can not has no parts.)
+    fn free(&self, among: std::ops::Range<usize>) -> impl DoubleEndedIterator<Item = usize> {
+        among.filter(|&n| !self.lines[n].hits.is_empty())
+    }
+
+    /// Where the keys stand as they come to the row `n`, which the list scrolls to.
+    fn to_row(&self, n: usize) -> Option<Hit> {
+        let top = n as i32 * QUICK_H;
+        if top < self.offset {
+            kit::scroll_to(ROWS, top);
+        } else if top + QUICK_H > self.offset + self.room {
+            kit::scroll_to(ROWS, top + QUICK_H - self.room);
+        }
+        let line = &self.lines[n];
+        line.chosen.or(line.hits.len().checked_sub(1)).map(|at| line.hits[at])
+    }
+
+    /// Where the keys go from `at`, a button of `was` that its press took away: from the memory's
+    /// to the last row, from one over the list to another there, else to the first row.
+    fn in_place_of(&self, at: Hit, was: &QuickSeen) -> Option<Hit> {
+        let rows = 0..self.lines.len();
+        if was.trim == Some(at) && self.trim != Some(at) {
+            self.free(rows).next_back().and_then(|n| self.to_row(n))
+        } else if was.tools.contains(&at) && !self.tools.contains(&at) {
+            self.tools.first().copied().or_else(|| self.free(rows).next().and_then(|n| self.to_row(n)))
+        } else {
+            None
+        }
+    }
 }
 
 thread_local! {
@@ -765,20 +798,10 @@ pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) ->
         if seen.lines.is_empty() {
             return None;
         }
-        let to_row = |n: usize| {
-            let top = n as i32 * QUICK_H;
-            if top < seen.offset {
-                kit::scroll_to(ROWS, top);
-            } else if top + QUICK_H > seen.offset + seen.room {
-                kit::scroll_to(ROWS, top + QUICK_H - seen.room);
-            }
-            let line = &seen.lines[n];
-            line.chosen.or(line.hits.len().checked_sub(1)).map(|at| line.hits[at])
-        };
-        // (A setting that can not be changed now has no parts.)
-        let free = |n: &usize| !seen.lines[*n].hits.is_empty();
+        let to_row = |n: usize| seen.to_row(n);
+        let rows = seen.lines.len();
         if Some(from) == seen.trim && key == VK_UP {
-            return (0..seen.lines.len()).rev().find(free).and_then(to_row);
+            return seen.free(0..rows).next_back().and_then(to_row);
         }
         let end = seen.tall - seen.room;
         let to_end = || {
@@ -800,12 +823,12 @@ pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) ->
                 return None;
             }
             let tools = regions.iter().filter(|r| !tool(from) && tool(r.hit)).min_by_key(|r| r.at[0]);
-            return tools.map(|r| r.hit).or_else(|| (0..seen.lines.len()).find(free).and_then(to_row));
+            return tools.map(|r| r.hit).or_else(|| seen.free(0..rows).next().and_then(to_row));
         };
         let line = &seen.lines[n];
         match key {
-            VK_UP => (0..n).rev().find(free).and_then(to_row),
-            VK_DOWN => (n + 1..seen.lines.len()).find(free).map_or_else(to_end, to_row),
+            VK_UP => seen.free(0..n).next_back().and_then(to_row),
+            VK_DOWN => seen.free(n + 1..rows).next().map_or_else(to_end, to_row),
             VK_RIGHT => line.hits.get(at + 1).copied().or(Some(from)),
             VK_LEFT if at > 0 => Some(line.hits[at - 1]),
             // (Out of the list on the left: the places.)
@@ -916,15 +939,18 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], mine: &[Id], was: &[QuickL
 /// changes kept, and Undo; at the list's end the video memory where the settings ask for more than
 /// there is. Where not all of it fits the list alone scrolls, by the wheel anywhere on the page, and
 /// opens with whole rows. `drop` is how far it has still to come up as it opens.
-fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &[QuickLine], enabled: bool) {
+fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &QuickSeen, enabled: bool) {
     let c = &s.choices;
-    let head = 6 + profiles::cards(ui, c, [x, y + drop, w], enabled);
+    // (How far the left panel has still to come in: what stands left of the list is the panel's
+    // part, the page's margin and the places.)
+    let to_come = (super::SIDE_W - (x - kit::PAGE_PAD - NAV_W - GAP)).max(0);
+    let head = 4 + profiles::cards(ui, c, [x, y + drop, w], w - to_come, enabled);
     let title = t("launcher.settings.quick");
     ui.c.text(title, [x, y + head + drop, w, profiles::TOOLS_H], 17, 700, INK, LINE);
     let title_w = ui.c.text_width(title, 17, 700) + 18;
-    profiles::tools(ui, c, [x + title_w, y + head + drop, w - title_w], enabled);
+    let tools = profiles::tools(ui, c, [x + title_w, y + head + drop, w - title_w], enabled);
 
-    let above = head + profiles::TOOLS_H + 4;
+    let above = head + profiles::TOOLS_H + 3;
     let there = entries_in(View::All, c);
     let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
     let mut room = h - above;
@@ -937,15 +963,23 @@ fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &[QuickLine
     let top = ui.scroll_begin(ROWS, view);
     let lw = w.min(QUICK_W);
     let lx = x + (w - lw) / 2;
-    let mut tall = quick(ui, s, [lx, top + drop, lw], &mine, was, enabled);
+    let mut tall = quick(ui, s, [lx, top + drop, lw], &mine, &was.lines, enabled);
     let mut trim = None;
     if let Some(card) = card_mb(s).filter(|&card| !super::super::memory::plan(c, card, 0).fits) {
         memory_bar(ui, s, [lx + 12, top + drop + tall + 14, lw - 24]);
         tall += 14 + MEMORY_H + 8;
         trim = super::super::memory::trim(c, card).map(|_| Hit::Own(own(Action::Trim)));
     }
-    QUICK_SEEN.with_borrow_mut(|seen| (seen.offset, seen.room, seen.tall, seen.trim) = (view[1] - top, room, tall, trim));
+    let to = QUICK_SEEN.with_borrow_mut(|seen| {
+        (seen.offset, seen.room, seen.tall, seen.trim, seen.tools) = (view[1] - top, room, tall, trim, tools);
+        controls::focused().and_then(|at| seen.in_place_of(at, was))
+    });
     ui.scroll_end(tall);
+    if let Some(to) = to {
+        controls::focus(to);
+        // (The place it stands on is there from the next paint on.)
+        ui.keep_moving();
+    }
 }
 
 /// A heading over the settings that belong together. On a group's first, at

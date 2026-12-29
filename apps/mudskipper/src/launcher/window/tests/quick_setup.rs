@@ -30,6 +30,7 @@ fn state(c: &Choices) -> State {
 fn page(name: &str, tables: &mut Tables, area: Rect, c: &Choices) -> i32 {
     let state = state(c);
     let mut scrolled = 0;
+    kit::STEPPED.with_borrow_mut(Vec::clear);
     picture(name, tables, |ui| {
         shell::backdrop(ui);
         settings::draw(ui, area, &state);
@@ -100,9 +101,17 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
         }
         let buttons: Vec<Rect> = [Action::Undo, Action::Use(profiles::MEDIUM), Action::Create].into_iter().filter_map(|a| tables.regions().iter().find(|r| r.hit == profile(a)).map(|r| r.at)).collect();
         assert_eq!(buttons.len(), 3, "{name}: Undo, Reset, New profile");
+        picture("quick-measure", &mut Tables::default(), |ui| {
+            settings::draw(ui, area, &state(&c));
+            for tool in [Action::Undo, Action::Use(profiles::MEDIUM), Action::Create] {
+                assert_eq!(ui.region(profile(tool)).map(|(at, r)| (at[3], r)), Some((34, 17)), "{name}: {tool:?} has round ends");
+            }
+        });
 
-        // Down the whole list, a third of a page at a time: each setting's place in it.
+        // Down the whole list, a third of a page at a time: each setting's place in it, and
+        // what one between two arrows says.
         let mut at: Vec<Option<Vec<Rect>>> = vec![None; settings::QUICK.len()];
+        let mut stepped = vec![None; settings::QUICK.len()];
         let mut scrolled = 0;
         loop {
             for (n, id) in settings::QUICK.into_iter().enumerate() {
@@ -110,6 +119,7 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
                 // (A part cut by the view's edge is lower than it is.)
                 let whole = !found.is_empty() && found.iter().all(|r| r[3] >= if is_switch(id, &c) { SWITCH_H } else { CHOICE_H - 6 });
                 if whole && at[n].is_none() {
+                    stepped[n] = kit::STEPPED.with_borrow(|all| all.iter().find(|(r, _)| [r[0] + 3, r[1] + 3] == found[0][..2]).map(|(_, said)| said.clone()));
                     at[n] = Some(found.into_iter().map(|r| [r[0], r[1] + scrolled, r[2], r[3]]).collect());
                 }
             }
@@ -126,7 +136,14 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
             controls_lie_clear(&tables, &name);
         }
         let mut middle = 0;
-        let mut right = None;
+        let list_w = (area[2] - 2 * kit::PAGE_PAD - 226).min(820);
+        let list_x = area[0] + kit::PAGE_PAD + 226 + (area[2] - 2 * kit::PAGE_PAD - 226 - list_w) / 2;
+        // Every control ends 16 before the list does.
+        let right = list_x + list_w - 16;
+        if a == 2 {
+            // (1920 wide: 820 in the middle of what is right of the places.)
+            assert_eq!((list_x, right), (663, 1467), "{name}");
+        }
         let mut names = Tables::default();
         for (n, id) in settings::QUICK.into_iter().enumerate() {
             let Some(at) = &at[n] else { panic!("{name}: {id:?} is not there") };
@@ -135,23 +152,28 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
             assert!(at.iter().all(|r| r[1] + r[3] / 2 == mid), "{name}: {id:?} on one line");
             // One under the other: never two on a line.
             if n > 0 {
-                assert_eq!(mid - middle, settings::QUICK_H, "{name}: {id:?} right under the one before");
+                assert_eq!(mid - middle, 40, "{name}: {id:?} right under the one before");
             }
             middle = mid;
             assert!(l >= area[0] && r <= area[0] + area[2], "{name}: {id:?} in the page");
             if is_switch(id, &c) {
                 assert_eq!((at.len(), at[0][2], at[0][3]), (1, SWITCH_W, SWITCH_H), "{name}: {id:?} is one small switch");
-                assert_eq!(*right.get_or_insert(r), r, "{name}: {id:?} at the right end");
+                assert_eq!(r, right, "{name}: {id:?} at the right end");
             }
             // Its name ends before its control begins, in its language. (The one chosen of a
             // few is no place to click: with what it takes.)
             picture("quick-measure", &mut names, |ui| {
-                let list_w = (area[2] - 2 * kit::PAGE_PAD - 226).min(settings::QUICK_W);
-                let list_x = area[0] + kit::PAGE_PAD + 226 + (area[2] - 2 * kit::PAGE_PAD - 226 - list_w) / 2;
                 let (all, chosen) = settings::catalog::options(id, &c);
                 let labels: Vec<&str> = all.iter().map(String::as_str).collect();
-                let stepper = at.len() == 3 && at[0][2] == CHOICE_H - 6;
-                let begins = if stepper || is_switch(id, &c) { l } else { list_x + list_w - 16 - ui.segmented_w(&labels) };
+                let stepper = stepped[n].is_some();
+                let begins = if stepper || is_switch(id, &c) { l } else { right - ui.segmented_w(&labels) };
+                // (Its parts stand 3 inside it. The chosen one is no place to click: where that is
+                // the last, by its first.)
+                if stepper || !is_switch(id, &c) && chosen + 1 < labels.len() {
+                    assert_eq!(r + 3, right, "{name}: {id:?} at the right end");
+                } else if !is_switch(id, &c) {
+                    assert_eq!(l - 3, begins, "{name}: {id:?} at the right end");
+                }
                 let ends = list_x + 16 + ui.c.text_width(settings::catalog::label(id), 14, 600);
                 if ends + 17 > begins {
                     wrong.push(format!("{name}: {id:?}: its name ends at {ends}, its control begins at {begins}"));
@@ -161,6 +183,7 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
                     let most = (list_w - 32 - ui.c.text_width(settings::catalog::label(id), 14, 600) - 16).clamp(settings::QUICK_STEP_W, settings::QUICK_SIDE_W);
                     let (said, _) = settings::quick_words(ui, &labels, most);
                     assert!(said == labels || said.iter().all(|v| !v.contains(['(', '\u{ff08}'])), "{name}: {id:?}: some with brackets, some without: {said:?}");
+                    assert_eq!(stepped[n].as_deref(), Some(said[chosen]), "{name}: {id:?}: what is drawn");
                     // (Whichever it has: every one of them has its room.)
                     for v in &said {
                         if ui.c.text_width(v, 13, 600) > room {
@@ -200,6 +223,43 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
     }
     profiles::use_for_test(None, None);
     profiles::forget_undo();
+}
+
+/// The window's own size at every scaling of Windows, in one language: the
+/// cards are as high with the left panel in, half way and out, and hold their
+/// texts; and in English all twelve rows stand under them, none cut.
+fn at_every_scaling(tag: &str) {
+    let c = choices(Maker::NvidiaRtx);
+    for percent in [100, 125, 150, 175, 200] {
+        DPI.store(96 * percent / 100, Ordering::Relaxed);
+        let high = [240, 120, 0].map(|side| {
+            let name = format!("quick-{tag}-{percent}-{side}");
+            let mut tables = Tables::default();
+            kit::scroll_to(settings::ROWS, 0);
+            let mut most = 0;
+            let state = state(&c);
+            let area = [side, TOP_H, 1260 - side, 628];
+            picture(&name, &mut tables, |ui| {
+                settings::draw(ui, area, &state);
+                most = ui.scrolled(settings::ROWS).1;
+                let card = ui.region(profile(Action::Pick(0))).unwrap().0;
+                for words in ["launcher.preset.potato.for", "launcher.preset.low.for", "launcher.preset.medium.for", "launcher.preset.high.for", "launcher.preset.ultra.for"].map(t) {
+                    // (60 down its card, and 5 left under it.)
+                    let tall = ui.c.text_height(words, card[2] - 24, 12, 400);
+                    assert!(60 + tall + 5 <= card[3], "{name}: {words:?} is {tall} high in {card:?}");
+                }
+            });
+            let rows = settings::QUICK.into_iter().filter(|&id| regions_of(&tables, id).iter().any(|r| r[3] >= SWITCH_H)).count();
+            let high = cards(&tables)[0][3];
+            println!("{name}: cards {high} high, {rows} rows, {most} to scroll");
+            if tag == "en" {
+                assert_eq!((rows, most), (12, 0), "{name}: cards {high} high");
+            }
+            high
+        });
+        assert!(high.iter().all(|&h| h == high[0]), "{tag}, {percent} %: the cards are {high:?} high");
+    }
+    DPI.store(96, Ordering::Relaxed);
 }
 
 /// The arrow keys: down from a preset through every setting in its order to
@@ -391,6 +451,12 @@ impl Boxes {
 
     /// The launcher as it is with `c` on `tab`, on a card of `vram` GB, drawn in `area`.
     fn open(&self, c: &Choices, tab: Tab, vram: &'static str, area: Rect) {
+        self.set(c, tab, vram);
+        self.paint(area);
+    }
+
+    /// [`Boxes::open`] before its first paint.
+    fn set(&self, c: &Choices, tab: Tab, vram: &'static str) {
         let state = timed_state(Page::Settings);
         let sample = state.sample.map(|s| Sample { vram, ..s });
         *STATE.lock().unwrap() = Some(State { choices: c.clone(), tab, sample, ..state });
@@ -399,7 +465,6 @@ impl Boxes {
         }
         controls::clear();
         kit::scroll_to(settings::ROWS, 0);
-        self.paint(area);
     }
 
     /// Returns how far the list is scrolled, and how far it can be.
@@ -453,16 +518,17 @@ fn middle([x, y, w, h]: Rect) -> (i32, i32) {
     (x + w / 2, y + h / 2)
 }
 
-/// Every one of the twelve settings by the mouse, part by part of its control:
-/// that setting changes, to the value pressed, no other does, and it is kept.
-fn clicks(launcher: &Boxes, area: Rect) {
+/// Every one of the twelve settings by the mouse, part by part of its control,
+/// and by Enter on its last part: that setting changes, to the value pressed,
+/// no other does, and it is kept.
+fn presses(launcher: &Boxes, maker: Maker, area: Rect) {
     for (n, id) in settings::QUICK.into_iter().enumerate() {
-        launcher.open(&choices(Maker::NvidiaRtx), Tab::Start, "16", area);
+        launcher.set(&choices(maker), Tab::Start, "16");
         let parts = launcher.row(n, area).len();
-        assert!(parts > 0, "{id:?} is there to press");
-        for part in 0..parts {
+        assert!(parts > 0, "{maker:?}: {id:?} is there to press");
+        for (part, enter) in (0..parts).map(|part| (part, false)).chain([(parts - 1, true)]) {
             // (From the start each time: what is pressed changes what there is to press.)
-            launcher.open(&choices(Maker::NvidiaRtx), Tab::Start, "16", area);
+            launcher.set(&choices(maker), Tab::Start, "16");
             let (x, y) = middle(launcher.row(n, area)[part]);
             let was = all_of(&now());
             let count = settings::catalog::options(id, &now()).0.len();
@@ -476,22 +542,27 @@ fn clicks(launcher: &Boxes, area: Rect) {
                 other => panic!("{id:?}: {other:?}"),
             };
             assert_ne!(wanted, was[n], "{id:?}: a press changes something");
-            clicked(launcher.0, hit, y, false);
+            if enter {
+                controls::focus(hit);
+                launcher.key(VK_RETURN, area);
+            } else {
+                clicked(launcher.0, hit, y, false);
+            }
             let mut right = was.clone();
             right[n] = wanted;
-            assert_eq!(all_of(&now()), right, "{id:?}, part {part}: this one alone, to {wanted}");
+            assert_eq!(all_of(&now()), right, "{maker:?}: {id:?}, part {part}, Enter {enter}: this one alone, to {wanted}");
             let home = crate::launcher::home().unwrap();
             let kept = Choices::read(&std::fs::read_to_string(home.join("launcher.txt")).unwrap(), &std::fs::read_to_string(home.join("overlay.txt")).unwrap());
             // (The card is looked for at every start, not kept.)
-            let kept = Choices { maker: Maker::NvidiaRtx, ..kept };
+            let kept = Choices { maker, ..kept };
             assert_eq!(settings::catalog::options(id, &kept).1, wanted, "{id:?} is kept");
         }
     }
 }
 
 /// Left, Right and Enter (a controller's A) on a row of each kind of control.
-fn enters(launcher: &Boxes, area: Rect) {
-    launcher.open(&choices(Maker::NvidiaRtx), Tab::Start, "16", area);
+fn enters(launcher: &Boxes, maker: Maker, area: Rect) {
+    launcher.open(&choices(maker), Tab::Start, "16", area);
     let place = |id: Id| settings::QUICK.iter().position(|&q| q == id).unwrap();
     // From the presets down to the row of `id`.
     let go = |id: Id| {
@@ -537,7 +608,7 @@ fn enters(launcher: &Boxes, area: Rect) {
 
     // Values side by side: the keys come in on the one it has.
     let textures = Id::Key("CMAC_TEXTURE_DETAIL");
-    launcher.open(&choices(Maker::NvidiaRtx), Tab::Start, "16", area);
+    launcher.open(&choices(maker), Tab::Start, "16", area);
     let was = value(textures);
     let count = settings::catalog::options(textures, &now()).0.len();
     go(textures);
@@ -626,10 +697,75 @@ fn wheel_and_memory(launcher: &Boxes, area: Rect) {
         if button {
             launcher.key(VK_UP, area);
             assert!(last(controls::focused().unwrap()), "{area:?}: back on the last row");
+            // Pressed, the bar goes, and the keys are on the last row: up from there is the row
+            // over it. (The press itself reads this PC's card: what it does is put here.)
+            launcher.key(VK_DOWN, area);
+            assert_eq!(controls::focused(), Some(trim));
+            let trimmed = crate::launcher::memory::trim(&now(), 8 * 1024).unwrap();
+            with(|s| s.choices = trimmed);
+            // (Shorter now, the list is on its way back to its new end for one paint.)
+            picture("quick-press", &mut kit_tables(), |ui| {
+                with(|s| settings::draw(ui, area, s));
+                ui.moment(5_000);
+            });
+            launcher.paint(area);
+            assert_eq!(shown_at(trim), None);
+            assert!(last(controls::focused().unwrap()), "{area:?}: on the last row once Trim is gone");
+            launcher.key(VK_UP, area);
+            let over = settings::QUICK[settings::QUICK.len() - 2];
+            let at = shown_at(controls::focused().unwrap()).unwrap();
+            assert!(regions_of(&kit_tables(), over).contains(&at), "{area:?}: {:?}", controls::focused());
         } else {
             assert!(!settings::keys(launcher.0, VK_DOWN as WPARAM), "{area:?}: on to what is under the page");
         }
     }
+}
+
+/// A button over the list that goes with its press: the keys go to another
+/// there, else to the first row, and on from it.
+fn tools_gone(launcher: &Boxes, area: Rect) {
+    let mut c = choices(Maker::NvidiaRtx);
+    profiles::preset(&mut c, profiles::MEDIUM);
+    let mut changed = c.clone();
+    let textures = Id::Key("CMAC_TEXTURE_DETAIL");
+    settings::catalog::set(textures, (settings::catalog::options(textures, &c).1 + 1) % 3, &mut changed);
+    let [undo, reset, create] = [Action::Undo, Action::Use(profiles::MEDIUM), Action::Create].map(profile);
+    let open = |on: Hit| {
+        profiles::use_for_test(Some(profiles::MEDIUM), None);
+        launcher.open(&changed, Tab::Start, "16", area);
+        controls::focus(on);
+        launcher.paint(area);
+        assert!(shown_at(on).is_some(), "{on:?}");
+    };
+    let on_first_row = |what: &str| {
+        launcher.paint(area);
+        let at = shown_at(controls::focused().unwrap());
+        assert!(at.is_some_and(|at| regions_of(&kit_tables(), settings::QUICK[0]).contains(&at)), "{area:?}: {what}: {:?}", controls::focused());
+        launcher.key(VK_DOWN, area);
+        let at = shown_at(controls::focused().unwrap()).unwrap();
+        assert!(regions_of(&kit_tables(), settings::QUICK[1]).contains(&at), "{area:?}: {what}, then down");
+    };
+    // Undo takes back what was changed: none of the three is left.
+    profiles::keep_for_undo(&c);
+    open(undo);
+    launcher.key(VK_RETURN, area);
+    assert!([undo, reset, create].into_iter().all(|hit| shown_at(hit).is_none()));
+    on_first_row("Undo");
+    // Reset leaves Undo.
+    profiles::forget_undo();
+    open(reset);
+    launcher.key(VK_RETURN, area);
+    assert!(shown_at(reset).is_none());
+    assert_eq!(controls::focused(), Some(undo), "{area:?}: Reset");
+    // New profile leaves none. (Its press asks for a name: as it is once that is given.)
+    profiles::forget_undo();
+    open(create);
+    profiles::use_for_test(None, Some((&changed, "One")));
+    launcher.paint(area);
+    assert!(shown_at(create).is_none());
+    on_first_row("New profile");
+    profiles::use_for_test(None, None);
+    profiles::forget_undo();
 }
 
 /// On every other place of the Settings the keys go the window's own way
@@ -680,13 +816,17 @@ fn quick_setup_pressed() {
     gdiplus();
     settings::look_as("", false, None);
     let launcher = Boxes::new();
-    for area in [AREAS[0], AREAS[1], AREAS[4]] {
-        clicks(&launcher, area);
-        enters(&launcher, area);
+    // (Every press once at the window's own size, and once where the list scrolls.)
+    for (maker, area) in [(Maker::NvidiaRtx, AREAS[4]), (Maker::Amd, AREAS[0])] {
+        presses(&launcher, maker, area);
+        enters(&launcher, maker, area);
+    }
+    for area in [AREAS[1], AREAS[4]] {
         passed_by(&launcher, area);
         wheel_and_memory(&launcher, area);
-        elsewhere(&launcher, area);
+        tools_gone(&launcher, area);
     }
+    elsewhere(&launcher, AREAS[0]);
 }
 
 #[test]
@@ -725,6 +865,7 @@ fn quick_setup_in_every_language() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
             check(tag, maker, &mut wrong);
         }
+        at_every_scaling(tag);
     }
     mudskipper_core::i18n::set_language("en");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
