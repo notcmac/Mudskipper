@@ -12,7 +12,8 @@
 //! - `mudvision_blocking` (1009): a warning on any `present_block` (921) without the Mud-Vision bit
 //!   while it was on (a submit-thread present), or a pacer present over 2 ms at the 99th percentile.
 //! - `mudvision_spacing` (1010): a warning when the shown steps are off their grid by more than 1 ms
-//!   or the content's time off its step by more than 0.5 ms, at the 99th percentile.
+//!   or the content's time off its step by more than 0.5 ms, at the 99th percentile; the pacer's windows (`aux` 0)
+//!   and the card's (`aux` 1, every picture where it flips), the worse of the two.
 //! - `mudvision_inputs_missing` (1012): a warning when a switch is on but its input was not found
 //!   (1008 copies that were not the upscaler's targets, 1012 no shadow maps, 1013 no reflection
 //!   layer, 1014 nothing filled, 1015 no turns).
@@ -249,13 +250,24 @@ pub fn blocking(view: &View<'_>) -> Vec<Verdict> {
     vec![cite(v, &cited, "blocking")]
 }
 
-/// `mudvision_spacing` (1010).
+/// 1010's windows of the pacer (`aux` 0) and of every picture on the card's timeline (`aux` 1: step error p99,
+/// content error p99, step p95, step p50, µs).
+fn spacing_of<'a>(view: &View<'a>) -> (Vec<&'a EventRec>, Vec<&'a EventRec>) {
+    of(view, EventKind::MudvisionSpacing).into_iter().partition(|e| e.aux != SPACING_CARD)
+}
+
+/// 1010's `aux` for the card's timeline (the GPU crate's `cardgrid`, 2026-12-29).
+pub const SPACING_CARD: u16 = 1;
+
+/// `mudvision_spacing` (1010): the pacer's windows, and where the card's are recorded (`aux` 1) those, which are
+/// what the screen saw, count too.
 pub fn spacing(view: &View<'_>) -> Vec<Verdict> {
-    let sp = of(view, EventKind::MudvisionSpacing);
-    if sp.is_empty() {
+    let (sp, card) = spacing_of(view);
+    if sp.is_empty() && card.is_empty() {
         return Vec::new();
     }
-    let (step, content) = (most(&sp, 0), most(&sp, 1));
+    let step = most(&sp, 0).max(most(&card, 0));
+    let content = most(&sp, 1).max(most(&card, 1));
     let slides = of(view, EventKind::MudvisionSlides);
     let mut what = format!(
         "steps off their grid {:.2} ms, content off its step {:.2} ms at the worst window's 99th percentile; longest hold {:.1} ms; {} frames",
@@ -273,6 +285,19 @@ pub fn spacing(view: &View<'_>) -> Vec<Verdict> {
             sum(&slides, 3)
         ));
     }
+    if !card.is_empty() {
+        let worst_p50 = most(&card, 3);
+        let best_p50 = card.iter().map(|e| e.p[3]).min().unwrap_or(0);
+        what.push_str(&format!(
+            "; on the card (where each picture flips): steps p50 {:.2}-{:.2} ms, p95 up to {:.2} ms, off their grid {:.2} ms, content {:.2} ms at the worst window's 99th percentile",
+            best_p50 as f64 / 1e3,
+            worst_p50 as f64 / 1e3,
+            most(&card, 2) as f64 / 1e3,
+            most(&card, 0) as f64 / 1e3,
+            most(&card, 1) as f64 / 1e3
+        ));
+    }
+    let cited: Vec<&EventRec> = sp.iter().chain(card.iter()).copied().collect();
     let mut v = if step > STEP_ERR_WARN_US || content > CONTENT_ERR_WARN_US {
         warning(
             format!(
@@ -280,14 +305,14 @@ pub fn spacing(view: &View<'_>) -> Vec<Verdict> {
                 step as f64 / 1e3,
                 content as f64 / 1e3
             ),
-            "slides made late against their due time (the card busy), or the real frames' times swinging",
-            "CMAC_AMD_MUDVISION_QUEUE to try another queue; the 1007 queue waits",
+            "slides made late against their due time (the card busy), the real frames' times swinging, or slides paced on the processor's clock while the card runs N a frame or more later (they flip right behind N)",
+            "1010 aux 1 (the card's steps); CMAC_AMD_MUDVISION_GRID=card; the 1007 queue waits",
         )
     } else {
         Verdict::new(Severity::Info, "Mud-Vision's spacing even")
     };
     v.what = what;
-    vec![cite(v, &sp, "spacing")]
+    vec![cite(v, &cited, "spacing")]
 }
 
 /// `mudvision_inputs_missing` (1012): one verdict naming every input not found.
@@ -421,7 +446,7 @@ pub fn anchor(view: &View<'_>) -> Vec<Verdict> {
     if a.is_empty() {
         return Vec::new();
     }
-    let frames = sum(&of(view, EventKind::MudvisionSpacing), 3);
+    let frames = sum(&spacing_of(view).0, 3);
     let (lag_p50, lag_p95, pending, warming) = (most(&a, 0), most(&a, 1), sum(&a, 2), sum(&a, 3));
     let what = format!(
         "card lag of N's picture p50 {lag_p50} us, p95 {lag_p95} us (worst windows); not run when N+1 came {pending} of {frames} frames; planned with no slide while the passes were built {warming}"
@@ -551,6 +576,28 @@ mod tests {
         let v = blocking(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].next[0].contains("CMAC_AMD_MUDVISION_BUFFERS"), "{:?}", v[0].next);
+    }
+
+    #[test]
+    fn spacing_reads_the_cards_timeline() {
+        // (The pacer's line even, the card's not: the card's is what the screen saw.)
+        let e = [
+            ev(1, EventKind::MudvisionSpacing, 0, [300, 200, 9_000, 300]),
+            ev(2, EventKind::MudvisionSpacing, SPACING_CARD, [17_000, 5_000, 18_800, 1_340]),
+        ];
+        let v = spacing(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].what.contains("steps p50 1.34-1.34 ms"), "{}", v[0].what);
+        assert!(v[0].what.contains("300 frames"), "aux 1 is not frames: {}", v[0].what);
+        let even = [ev(1, EventKind::MudvisionSpacing, SPACING_CARD, [900, 400, 6_100, 5_300])];
+        assert_eq!(spacing(&view(&even))[0].severity, Severity::Info);
+        // (The anchor's frames are aux 0's only.)
+        let a = [
+            ev(1, EventKind::MudvisionAnchor, 0, [30_000, 33_000, 200, 0]),
+            ev(2, EventKind::MudvisionSpacing, 0, [0, 0, 0, 250]),
+            ev(3, EventKind::MudvisionSpacing, SPACING_CARD, [0, 0, 0, 5_300]),
+        ];
+        assert!(anchor(&view(&a))[0].what.contains("200 of 250 frames"), "{}", anchor(&view(&a))[0].what);
     }
 
     #[test]

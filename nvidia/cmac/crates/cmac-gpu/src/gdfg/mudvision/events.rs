@@ -21,7 +21,9 @@ pub(crate) const QUEUE: u16 = 1007;
 pub(crate) const TARGET: u16 = 1008;
 /// p present_us_p99, blocked, buffers, latency_set.
 pub(crate) const PRESENT: u16 = 1009;
-/// p step_err_p99_us, content_err_p99_us, hold_max_us, frames.
+/// p step_err_p99_us, content_err_p99_us, hold_max_us, frames (on the card grid the first two are aux 1's). aux 1
+/// (`cardgrid`, either grid): every picture of ours on the card's timeline, where it flips: p card_step_err_p99_us,
+/// card_content_err_p99_us, card_step_p95_us, card_step_p50_us.
 pub(crate) const SPACING: u16 = 1010;
 /// aux source; p step_us_p50, step_us_p99, zero_steps, frames.
 pub(crate) const SIMSTEP: u16 = 1011;
@@ -39,13 +41,15 @@ pub(crate) const GATES: u16 = 1016;
 pub(crate) const ANTILAG: u16 = 1017;
 /// aux level; p bytes_made, free_room_mb, budget_mb, card_gb.
 pub(crate) const MEMORY: u16 = 1018;
-/// p frac_timeouts, waitable_timeouts, idle_drains_over_1s, lists_unsent.
+/// p frac_timeouts (with the card grid's gates let go by their hold, `cardgrid::hold_most`), waitable_timeouts,
+/// idle_drains_over_1s, lists_unsent.
 pub(crate) const GUARD: u16 = 1019;
 /// p frames_written, bytes, 0, 0.
 pub(crate) const CAPTURE: u16 = 1020;
 /// Slide 1 (`present`): p made_camera, made_gap, fell_back, not_made (also slides with N+1's motion not made).
 pub(crate) const SLIDE1: u16 = 1021;
-/// The pacer (`present`; aux 1 in FRAC=fence): p kept_held, anchor_moved, anchor_gave_up, frac_slides.
+/// The pacer (`present`; aux 1 in FRAC=fence, aux 2 on the card grid): p kept_held, anchor_moved, anchor_gave_up,
+/// frac_slides (card grid: the slides sent behind a gate).
 pub(crate) const PACE: u16 = 1022;
 /// N's own picture against the card (`present`): p card_lag_p50_us, card_lag_p95_us (its list seen run after its
 /// Present call, measured to the end even past N+1), pending_at_next (not run when N+1 came), warming (frames

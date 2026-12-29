@@ -36,6 +36,7 @@ pub(crate) const FILL: &str = "CMAC_AMD_MUDVISION_FILL";
 pub(crate) const INPUT_CAM: &str = "CMAC_AMD_MUDVISION_INPUT_CAM";
 pub(crate) const LOWMEM: &str = "CMAC_AMD_MUDVISION_LOWMEM";
 pub(crate) const CAPTURE: &str = "CMAC_AMD_MUDVISION_CAPTURE";
+pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -53,6 +54,15 @@ pub(crate) enum ProbeOn {
 pub(crate) enum Frac {
     Record,
     Fence,
+}
+/// Which clock the slides' grid is on (`CMAC_AMD_MUDVISION_GRID`, under the master; `cardgrid`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grid {
+    /// The processor's: each slide presented at its record point after N's Present call.
+    Cpu,
+    /// The card's (default under the master): N's slides are sent with N, each behind a GPU wait that the grid
+    /// thread lets go at N's run on the card plus the slide's step (`cardgrid`).
+    Card,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AntiLag {
@@ -95,6 +105,7 @@ pub(crate) struct Config {
     pub waitable: bool,
     pub cut: bool,
     pub frac: Frac,
+    pub grid: Grid,
     pub antilag: AntiLag,
     pub slides: Slides,
     pub slide1: Slide1,
@@ -125,6 +136,7 @@ const OFF: Config = Config {
     waitable: false,
     cut: false,
     frac: Frac::Record,
+    grid: Grid::Cpu,
     antilag: AntiLag::Plain,
     slides: Slides::Auto,
     slide1: Slide1::Gap,
@@ -141,10 +153,16 @@ const OFF: Config = Config {
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 23] = [
+const ALL: [&str; 24] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
-    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE,
+    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID,
 ];
+
+/// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
+/// wait on the card, so up to about 2.5 real frames of presents are queued (3 slides: ~10). With 6 buffers DXGI
+/// held the Present call once 4 were queued (2026-12-29 flights: N's Present 9 ms p50 with 4 queued).
+pub(crate) const CARD_BUFFERS: u32 = 12;
+pub(crate) const CARD_LATENCY: u32 = 16;
 
 /// The switch words (`cmac_core::switch`'s): on words first.
 const ON_WORDS: [&str; 4] = ["1", "on", "true", "yes"];
@@ -226,6 +244,13 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
             }
         },
     };
+    // (Under the master only: the card's grid is the default there; without it the processor's, as before.)
+    let grid = if master {
+        pick(GRID, get(GRID).as_deref(), &["card", "cpu"], &[Grid::Card, Grid::Cpu], Grid::Card)
+    } else {
+        Grid::Cpu
+    };
+    let card = grid == Grid::Card;
     Config {
         master,
         stamps: flag(STAMPS, get(STAMPS).as_deref(), false),
@@ -244,11 +269,12 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
             &[SlideQueue::Present, SlideQueue::Compute, SlideQueue::Graphics],
             SlideQueue::Present,
         ),
-        latency: number(LATENCY, get(LATENCY).as_deref(), OFF.latency, 1..=16),
-        buffers: number(BUFFERS, get(BUFFERS).as_deref(), OFF.buffers, 2..=16),
+        latency: number(LATENCY, get(LATENCY).as_deref(), if card { CARD_LATENCY } else { OFF.latency }, 1..=16),
+        buffers: number(BUFFERS, get(BUFFERS).as_deref(), if card { CARD_BUFFERS } else { OFF.buffers }, 2..=16),
         waitable: under(WAITABLE, true),
         cut: under(CUT, true),
         frac: pick(FRAC, get(FRAC).as_deref(), &["record", "fence"], &[Frac::Record, Frac::Fence], Frac::Record),
+        grid,
         antilag: pick(
             ANTILAG,
             get(ANTILAG).as_deref(),
@@ -558,7 +584,7 @@ mod tests {
         let c = cfg(&[(MASTER, "1")], true);
         assert!(c.master && c.waitable && c.cut && c.late);
         assert!(!c.stamps && !c.camlead && c.probe == ProbeOn::Off);
-        assert_eq!((c.queue, c.latency, c.buffers), (SlideQueue::Present, 8, 6));
+        assert_eq!((c.queue, c.latency, c.buffers, c.grid), (SlideQueue::Present, 16, 12, Grid::Card));
         assert_eq!((c.frac, c.antilag, c.slides, c.slide1, c.sim), (Frac::Record, AntiLag::Plain, Slides::Auto, Slide1::Gap, SimSource::Tick));
         assert_eq!(c.jump_m, 8.0);
         assert!(!c.shadow && !c.shadow_mask && !c.reflect && !c.fill && !c.input_cam);
@@ -581,6 +607,18 @@ mod tests {
         assert!(same(&cfg(&all, false), &OFF));
         assert_eq!(decide(&cfg(&all, false), true, false, false), Err(OffReason::NotAmd));
         assert_eq!(decide(&cfg(&[], false), false, false, false), Err(OffReason::None));
+    }
+
+    #[test]
+    fn grid_words_and_its_defaults() {
+        let cpu = cfg(&[(MASTER, "1"), (GRID, "cpu")], true);
+        assert_eq!((cpu.grid, cpu.latency, cpu.buffers), (Grid::Cpu, 8, 6));
+        let set = cfg(&[(MASTER, "1"), (GRID, "card"), (BUFFERS, "8"), (LATENCY, "10")], true);
+        assert_eq!((set.grid, set.latency, set.buffers), (Grid::Card, 10, 8));
+        assert_eq!(cfg(&[(MASTER, "1"), (GRID, "x")], true).grid, Grid::Card);
+        // (Without the master: the processor's grid and the plain defaults, whatever is set.)
+        let off = cfg(&[(GRID, "card")], true);
+        assert_eq!((off.grid, off.latency, off.buffers), (Grid::Cpu, 8, 6));
     }
 
     #[test]

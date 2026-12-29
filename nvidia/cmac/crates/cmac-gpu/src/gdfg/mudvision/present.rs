@@ -22,6 +22,12 @@
 //!   (a timeout is counted, black box 1019, and the present goes ahead: never a hang). That wait and the
 //!   last spin to a record point are made outside `dlssfg`'s presenting lock ([`wait_outside`]), so the
 //!   title's present is never held behind them.
+//! - `CMAC_AMD_MUDVISION_GRID=card` (the default under the master; `cpu`: the processor's grid above): N's slides are
+//!   sent at once after N, each behind a GPU wait on a gate that `cardgrid`'s thread lets go at N's run on the
+//!   card + the slide's planned distance − the measured run lead, so they reach the screen spread over N's interval
+//!   (2026-12-29: on the processor's grid the card ran N ~31 ms after its Present call and every slide flipped
+//!   within 4 ms after N). No stale skip, no late slide, no anchor move there; FRAC is not used. Only with our
+//!   present queue and enough back buffers (`cardgrid::buffers_enough`), else the processor's grid for that N.
 //! - `CMAC_AMD_MUDVISION_FRAC=fence` (off by default): a slide's list and its Present are sent
 //!   [`FENCE_AHEAD`] before its record point, behind a GPU wait on a CPU fence of ours; the pacer signals
 //!   that fence at the record point, so the card starts the slide on time whatever the CPU's record and
@@ -330,6 +336,8 @@ struct Window {
     anchor_gave_up: u64,
     /// Slides sent in fence mode.
     frac_slides: u64,
+    /// Slides sent on the card grid (behind their gates, `cardgrid`).
+    card_slides: u64,
     /// How long after its Present call each N's list was seen run on the card (µs), to the end even past N+1.
     card_lag_us: Vec<u32>,
     /// N's list not yet run on the card when N+1 came.
@@ -391,7 +399,7 @@ impl Window {
             present: [u64::from(present_p99), w.blocked, u64::from(cfg.buffers), u64::from(cfg.latency)],
             spacing: [u64::from(step_p99), u64::from(content_p99), u64::from(w.hold_max_us), w.frames],
             guard: [frac_timeouts, w.waitable_timeouts, 0, 0],
-            pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides],
+            pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides + w.card_slides],
             anchor: [u64::from(lag[1]), u64::from(lag[2]), w.pending_at_next, w.warming],
         })
     }
@@ -505,6 +513,30 @@ struct Frame {
     open: bool,
     /// Until N's list is seen run on the card.
     anchor: Option<Anchor>,
+    /// N's slides go on the card's grid (`cardgrid`, decided when they are planned).
+    card: bool,
+    /// Our fence's value once N's own list has run (the card grid's anchor), once N is shown.
+    kept_value: Option<u64>,
+}
+
+/// The card grid could not run (no gate fence, a wait refused, no thread): the processor's grid for the rest of
+/// the run.
+static CARD_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `cardgrid` could not start its thread.
+pub(crate) fn gate_broken() {
+    CARD_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    super::cardgrid::reset();
+}
+
+/// Whether N's slides go on the card's grid (pure; tested): asked for, a present queue of ours with the slides on
+/// it, enough back buffers for the presents queued ahead, and it has not broken.
+fn card_grid_for(cfg: &switches::Config, has_queue: bool, buffers: u32, made: u8, broken: bool) -> bool {
+    cfg.grid == switches::Grid::Card
+        && cfg.queue == switches::SlideQueue::Present
+        && has_queue
+        && !broken
+        && super::cardgrid::buffers_enough(buffers, made)
 }
 
 /// A fence-mode slide sent, its fence not signalled yet.
@@ -754,6 +786,7 @@ impl Drop for Side {
     fn drop(&mut self) {
         if self.live {
             let _ = frac_release(None);
+            super::cardgrid::reset();
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             set_current(None);
         }
@@ -801,6 +834,8 @@ impl Side {
                 made,
                 open: false,
                 anchor: None,
+                card: false,
+                kept_value: None,
             });
         });
     }
@@ -829,6 +864,7 @@ impl Side {
             return;
         }
         let _ = frac_release(None);
+        super::cardgrid::reset();
         state(|s| {
             if let Some(f) = s.frame.as_mut() {
                 s.window.dropped_early += u64::from(f.sched.drop_rest());
@@ -965,6 +1001,11 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
     let warm = !gated_open || passes_warm(host);
     let open = gated_open && warm;
     let plan = open.then(|| clock::plan(&times, &d, made));
+    let cfg = switches::config();
+    let buffers = super::memory::buffers_for(super::memory::current(), cfg.buffers);
+    let planned = plan.as_ref().map_or(0, |p| u8::try_from(p.targets.len()).unwrap_or(u8::MAX));
+    let broken = CARD_BROKEN.load(std::sync::atomic::Ordering::Relaxed);
+    let card = planned > 0 && card_grid_for(cfg, p.present_queue().is_some(), buffers, planned, broken);
     if let Some(f) = frame::ring().get_mut(n) {
         f.presented_at = Some(shown_n);
         f.shown_at = Some(shown_n);
@@ -973,6 +1014,7 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
         let Some(f) = s.frame.as_mut().filter(|f| f.n == n) else { return };
         f.times = Some(times);
         f.open = open;
+        f.card = card;
         match plan {
             Some(plan) => f.sched = Sched::from_plan(&plan),
             None if !warm => s.window.warming += 1,
@@ -1181,9 +1223,14 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
             // (Only with slides planned; its lag is measured for 1023 either way.)
             let (fence, value) = p.our_fence();
             let (fence, value) = (fence.clone(), value);
+            // (Watched on the card in either grid: the card grid's anchor, the black box's 1010 aux 1.)
+            let interval = state(|s| s.interval).unwrap_or(INTERVAL_MAX);
+            super::cardgrid::watch_kept(&fence, value, entered, interval);
             state(|s| {
                 let Some(f) = s.frame.as_mut() else { return };
-                if !f.sched.slides.is_empty() {
+                f.kept_value = Some(value);
+                // (The card grid anchors on the card itself: no grid to move.)
+                if !f.sched.slides.is_empty() && !f.card {
                     f.anchor = Some(Anchor { fence: fence.clone(), value, since: entered });
                 }
                 if s.lags.len() >= LAGS {
@@ -1199,7 +1246,10 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     // pending anchor only shortens the pacer's sleep, it never holds a slide (2026-12-29: `anchor_most`).
     let anchor_pending = anchor_turn(host, now, lead);
     let cfg = switches::config();
-    let fence = cfg.frac == switches::Frac::Fence
+    // Card grid (`cardgrid`): N's slides are sent at once behind their gates; no stale skip, no late slide.
+    let card = state(|s| s.frame.as_ref().is_some_and(|f| f.card && f.kept_value.is_some()));
+    let fence = !card
+        && cfg.frac == switches::Frac::Fence
         && p.present_queue().is_some()
         && !FRAC_BROKEN.load(std::sync::atomic::Ordering::Relaxed);
     // The next slide of N, if any is due.
@@ -1207,8 +1257,10 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         let last_let_go = s.last_slide.map(|(at, _)| at);
         let f = s.frame.as_mut()?;
         let times = f.times?;
-        s.window.dropped_early += u64::from(f.sched.skip_stale(now, lead));
-        if f.sched.upcoming().is_none() && cfg.late && f.sched.late < MOST_LATE {
+        if !card {
+            s.window.dropped_early += u64::from(f.sched.skip_stale(now, lead));
+        }
+        if !card && f.sched.upcoming().is_none() && cfg.late && f.sched.late < MOST_LATE {
             // (Only once N+1 is overdue, review 21; one minimum step after the last slide and past the lead.)
             let after_last = last_let_go.zip(clock::min_step(&d)).map(|(at, step)| at + step);
             let earliest = after_last.map_or(now + lead, |at| at.max(now + lead));
@@ -1232,7 +1284,9 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     };
     let record_at = slide.target.checked_sub(lead).unwrap_or(slide.target);
     let send_at = if fence { record_at.checked_sub(FENCE_AHEAD).unwrap_or(record_at) } else { record_at };
-    let until = match step_for(now, send_at) {
+    // (Card grid: sent now; its time is kept on the card by its gate.)
+    let step = if card { Step::ShowNow } else { step_for(now, send_at) };
+    let until = match step {
         Step::Sleep(w) => return Some(if anchor_pending { w.min(ANCHOR_POLL) } else { w }),
         Step::WaitThenShow(at) => Some(at),
         Step::ShowNow => None,
@@ -1241,10 +1295,12 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         return Some(Duration::ZERO);
     }
     // The fraction for when this slide now reaches the screen (later than planned if the pacer is late).
+    // (Card grid: the planned one, for its distance from N on the card.)
     let started = Instant::now();
     let let_go = if fence { record_at.max(started) } else { started };
     let display_at = (let_go + lead).max(slide.target);
-    let a = if display_at > slide.target { fraction(display_at, times.shown_n, times.sim_step) } else { slide.a };
+    let a = if !card && display_at > slide.target { fraction(display_at, times.shown_n, times.sim_step) } else { slide.a };
+    let offset = slide.target.saturating_duration_since(times.shown_n);
     let next = FrameId(n.0 + 1);
     // (N+1's motion only once its copy has finished on the card: no GPU wait behind a slide, review 23.)
     let uses_next = super::inputs::next_motion(next).is_some_and(|m| done_on_card(host, m.ready));
@@ -1267,6 +1323,29 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
             return Some(Duration::ZERO);
         }
         sent
+    } else {
+        None
+    };
+    // Card grid: the present queue waits for the slide's gate, let go by `cardgrid` at N's run + its offset.
+    let gate = if card {
+        let queued = super::cardgrid::next_gate(&host.device).and_then(|(f, v)| {
+            let ok = p.present_queue().is_some_and(|q| q.wait_other(&f, v).is_ok());
+            if !ok {
+                super::cardgrid::release_unsent(v);
+            }
+            ok.then_some(v)
+        });
+        if queued.is_none() {
+            // (No gate fence, or the wait refused: the processor's grid from the next frame on.)
+            CARD_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            state(|s| {
+                if let Some(f) = s.frame.as_mut() {
+                    s.window.dropped_early += u64::from(f.sched.drop_rest());
+                }
+            });
+            return Some(Duration::ZERO);
+        }
+        queued
     } else {
         None
     };
@@ -1293,11 +1372,36 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
             let _ = frac_release(Some(v));
         }
     }
+    // Watched on the card (either grid; the card grid's gate is let go from there), or the gate let go at once.
+    let kept_value = state(|s| s.frame.as_ref().filter(|f| f.n == n).and_then(|f| f.kept_value));
+    match (shown_now.is_some(), kept_value) {
+        (true, Some(anchor)) => {
+            let (fence, done) = p.our_fence();
+            super::cardgrid::watch_slide(fence, anchor, done, offset, gate, started, times.real_interval_ema);
+        }
+        _ => {
+            if let Some(v) = gate {
+                super::cardgrid::release_unsent(v);
+            }
+        }
+    }
     state(|s| {
         if let Some(f) = s.frame.as_mut().filter(|f| f.n == n) {
             f.sched.done_one(shown_now.is_some());
         }
         let Some((entered, _hr, took)) = shown_now else { return };
+        if gate.is_some() {
+            // (Card grid: its steps and content error are the card's, `cardgrid`, 1010.)
+            let hold = s.last_present.map(|l| entered.saturating_duration_since(l));
+            s.window.present(took, hold);
+            if made_it {
+                s.window.shown += 1;
+            }
+            s.window.card_slides += 1;
+            s.last_present = Some(entered);
+            s.last_slide = Some((entered, slide.target));
+            return;
+        }
         if let Some(v) = armed {
             // (Fence mode: the slide is let go at its fence signal, `frac_turn`; its stats are taken there.)
             s.window.present(took, None);
@@ -1461,22 +1565,41 @@ pub(crate) fn say() {
         s.window.take(switches::config(), frac_timeouts).map(|l| (l, slide1))
     });
     let Some((l, slide1)) = lines else { return };
+    let card = switches::config().grid == switches::Grid::Card;
+    // 1010 aux 1: every picture of ours on the card's timeline (`cardgrid`); on the card grid it is also aux 0's.
+    let (card_line, card_timeouts) = super::cardgrid::take_line();
+    let mut spacing = l.spacing;
+    if let Some(c) = card_line
+        && card
+        && spacing[0] == 0
+        && spacing[1] == 0
+    {
+        spacing[0] = c[0];
+        spacing[1] = c[1];
+    }
     events::emit(events::SLIDES, 0, l.slides);
     events::emit(events::PRESENT, 0, l.present);
-    events::emit(events::SPACING, 0, l.spacing);
+    events::emit(events::SPACING, 0, spacing);
+    if let Some(c) = card_line {
+        events::emit(events::SPACING, 1, c);
+    }
+    let mut guard = l.guard;
+    guard[0] += card_timeouts;
     // 1007: the slides' card time (`slide::cost_window`); aux 1 = the present queue (where every slide is
     // recorded; QUEUE=compute|graphics are not built), no queue wait measured here (0).
     if let Some([p50, p99]) = super::slide::cost_window() {
         events::emit(events::QUEUE, 1, [0, u64::from(p50), u64::from(p99), l.spacing[3]]);
     }
-    if l.guard.iter().any(|&v| v != 0) {
-        events::emit(events::GUARD, 0, l.guard);
+    if guard.iter().any(|&v| v != 0) {
+        events::emit(events::GUARD, 0, guard);
     }
     if let Some(p) = slide1 {
         events::emit(events::SLIDE1, 0, p);
     }
     if l.pace.iter().any(|&v| v != 0) {
-        events::emit(events::PACE, u16::from(switches::config().frac == switches::Frac::Fence), l.pace);
+        // (aux 1: fence mode; 2: the card grid.)
+        let aux = if card { 2 } else { u16::from(switches::config().frac == switches::Frac::Fence) };
+        events::emit(events::PACE, aux, l.pace);
     }
     if l.anchor.iter().any(|&v| v != 0) {
         events::emit(events::ANCHOR, 0, l.anchor);
@@ -1729,6 +1852,8 @@ mod tests {
             made: 3,
             open: true,
             anchor: None,
+            card: false,
+            kept_value: None,
         };
         close(&mut f);
         assert!(!f.kept_pending);
@@ -1776,6 +1901,26 @@ mod tests {
 
     /// The early-N+1 hold is counted once per frame.
     #[test]
+    fn the_card_grid_needs_its_queue_and_buffers() {
+        let on = switches::config_for(|n| (n == switches::MASTER).then(|| "1".to_owned()), true);
+        assert_eq!(on.grid, switches::Grid::Card);
+        assert!(card_grid_for(&on, true, 12, 3, false));
+        assert!(!card_grid_for(&on, false, 12, 3, false), "no present queue of ours");
+        assert!(!card_grid_for(&on, true, 6, 3, false), "too few back buffers");
+        assert!(card_grid_for(&on, true, 6, 1, false));
+        assert!(!card_grid_for(&on, true, 12, 3, true), "broken");
+        let cpu = switches::config_for(
+            |n| match n {
+                switches::MASTER => Some("1".to_owned()),
+                switches::GRID => Some("cpu".to_owned()),
+                _ => None,
+            },
+            true,
+        );
+        assert!(!card_grid_for(&cpu, true, 12, 3, false));
+    }
+
+    #[test]
     fn kept_hold_counted_once() {
         let mut s = State::default();
         s.frame = Some(Frame {
@@ -1788,6 +1933,8 @@ mod tests {
             made: 2,
             open: false,
             anchor: None,
+            card: false,
+            kept_value: None,
         });
         count_held(&mut s);
         count_held(&mut s);

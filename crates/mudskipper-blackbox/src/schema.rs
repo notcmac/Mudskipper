@@ -4923,6 +4923,10 @@ event_kinds! {
     MudvisionPresent = 1009, "mudvision_present", ["present_us_p99", "blocked", "buffers", "latency_set"];
     /// Speed plan mud-vision (`mudvision_spacing`): the shown steps off their grid at the 99th
     /// percentile, the content's time off its step at the 99th (µs), the longest hold (µs), the frames.
+    /// `aux` 1 (2026-12-29 late, the GPU crate's `cardgrid`): every picture of Mud-Vision's on the card's
+    /// timeline, when its list ran (where it flips with tearing): the steps off their planned grid at the 99th
+    /// percentile, each slide's distance from N off its planned one at the 99th, the step at the 95th and the
+    /// 50th (µs) — field names as `aux` 0, values as here.
     MudvisionSpacing = 1010, "mudvision_spacing", ["step_err_p99_us", "content_err_p99_us", "hold_max_us", "frames"];
     /// Speed plan mud-vision (`mudvision_simstep`): the title's sim step (`aux` the source) at the
     /// 50th and 99th percentile (µs), the zero steps, the frames.
@@ -4960,7 +4964,8 @@ event_kinds! {
     /// motion that were not made).
     MudvisionSlide1 = 1021, "mudvision_slide1", ["made_camera", "made_gap", "fell_back", "not_made"];
     /// Speed plan mud-vision (`mudvision_pace`): the pacer over the window (`aux` 1 with
-    /// `CMAC_AMD_MUDVISION_FRAC=fence`): N+1's picture held for a minimum step after the last slide,
+    /// `CMAC_AMD_MUDVISION_FRAC=fence`, `aux` 2 on the card grid `CMAC_AMD_MUDVISION_GRID=card`, where the last
+    /// field counts the slides sent behind a gate): N+1's picture held for a minimum step after the last slide,
     /// the grid anchor moved to the card's run of N, anchor moves given up, slides sent in fence mode.
     MudvisionPace = 1022, "mudvision_pace", ["kept_held", "anchor_moved", "anchor_gave_up", "frac_slides"];
     /// Speed plan mud-vision (`mudvision_anchor`): N's own picture against the card over the window:
