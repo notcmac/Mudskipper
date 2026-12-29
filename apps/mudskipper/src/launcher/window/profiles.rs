@@ -407,7 +407,7 @@ const PERFORMANCE_KEYS: [(&str, &str); 4] =
 /// `cmac::experimental::PLAYER`) that no profile carries, with an older launcher's sharpness. A
 /// preset takes them off with the rest ([`LAYERED`]), also what was changed in F1 and followed from
 /// there (2026-12-29); one of them set after it is a change of the preset ([`same_layers`]).
-const START_LAYERED: [&str; 19] = [
+const START_LAYERED: [&str; 17] = [
     "start.aniso16",
     "start.texture_sharpness",
     cmac::test_build::OLD_SHARPNESS,
@@ -425,9 +425,7 @@ const START_LAYERED: [&str; 19] = [
     "start.job_futex",
     "start.sysdep_queue_wake",
     "start.lock_shard",
-    "start.rt_nvapi_native",
     "start.inline_compute_v2",
-    "start.lds_auto_trim",
 ];
 
 /// Whether `a` and `b` hold the same of [`START_LAYERED`].
@@ -3626,7 +3624,7 @@ mod tests {
     /// 2026-12-29: the engine's rows by name, on the side each was decided to be on.
     #[test]
     fn the_engines_speed_rows_are_a_presets_and_its_shaders_the_players() {
-        const SPEED: [&str; 12] = [
+        const SPEED: [&str; 10] = [
             "thin_scheduler",
             "thin_threads",
             "thread_roles",
@@ -3636,11 +3634,11 @@ mod tests {
             "job_futex",
             "sysdep_queue_wake",
             "lock_shard",
-            "rt_nvapi_native",
             "inline_compute_v2",
-            "lds_auto_trim",
         ];
-        const KEPT: [&str; 22] = [
+        const KEPT: [&str; 24] = [
+            "rt_nvapi_native",
+            "lds_auto_trim",
             "shader_translator",
             "shader_tuning",
             "const_learn",
@@ -3673,6 +3671,15 @@ mod tests {
         for key in KEPT {
             assert!(!cmac::presets_row(key) && cmac::PLAYERS_ROWS.contains(&key), "{key}");
         }
+        // (These two are other shaders: a pick leaves the launcher's own copy too.)
+        for name in ["start.rt_nvapi_native", "start.lds_auto_trim"] {
+            let mut own = Choices { maker: Maker::Amd, ..Choices::default() };
+            preset(&mut own, MEDIUM);
+            set(&mut own, name, "0");
+            assert_eq!(look_word(&own), IDS[MEDIUM], "{name}: no change of the preset");
+            preset(&mut own, MEDIUM);
+            assert_eq!(extra(&own, name), Some("0"), "{name}");
+        }
         let before = c.clone();
         let undo = Undo::capture(&c);
         preset(&mut c, MEDIUM);
@@ -3681,7 +3688,7 @@ mod tests {
         }
         assert!(!c.extra.contains("CMAC_THIN_THREADS"), "{}", c.extra);
         undo.apply(&mut c);
-        for name in ["CMAC_THIN_THREADS", "start.thin_scheduler", "start.lds_auto_trim", "start.job_futex"] {
+        for name in ["CMAC_THIN_THREADS", "start.thin_scheduler", "start.inline_compute_v2", "start.job_futex"] {
             assert_eq!((extra(&c, name), extra(&before, name)), (Some("0"), Some("0")), "{name}");
         }
     }
