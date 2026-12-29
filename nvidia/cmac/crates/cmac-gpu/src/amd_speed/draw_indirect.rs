@@ -57,6 +57,8 @@ pub mod clamp_ahead;
 pub mod same_targets;
 // p02-s1: indirect dispatches take their program's forced sibling (its own doc).
 pub mod indirect_siblings;
+// Waste hunt #10: why a picture-sized program stays in parts (its own doc).
+pub mod whole_why;
 pub use gathers::{
     budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
 };

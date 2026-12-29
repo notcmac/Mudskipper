@@ -47,7 +47,7 @@ pub(crate) mod hoist;
 pub(crate) use adaptive::{TileList, adaptive_split_enabled, decal_groups, gather_groups};
 // List of the reflections' programs and the sizes that bound them (`CMAC_SPLIT_REFLECTIONS`, 2026-12-25).
 mod sized;
-pub(crate) use sized::{BySize, SCENE_DEPTH};
+pub(crate) use sized::{BySize, Refused, SCENE_DEPTH};
 // And its `PipelineFlags` (`CMAC_PIPELINE_FLAGS`, 2026-12-22).
 mod flags;
 pub(crate) use flags::PipelineFlags;

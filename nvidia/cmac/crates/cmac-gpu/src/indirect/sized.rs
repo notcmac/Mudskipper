@@ -185,6 +185,38 @@ impl BySize {
             .into_iter()
             .all(|size| size.is_some_and(|(w, h)| w != 0 && h != 0 && self.most((w, h)) <= u64::from(PART)))
     }
+
+    /// Waste hunt #10 (2026-12-29, `CMAC_AMD_WHOLE_WHY`'s log only; nothing decides by it): why
+    /// [`Self::whole`] is false, the first size of the same order that refuses, or `Ok` with the
+    /// most groups of the larger where it is true. `why(..).is_ok() == whole(..)` for every input
+    /// (the test below).
+    pub(crate) fn why(self, scene: Option<(u64, u32)>, image: Option<(u64, u32)>) -> Result<u64, Refused> {
+        let mut most = 0;
+        for (size, of_scene) in [(if self.traced { image } else { scene }, !self.traced), (image, false)] {
+            let Some((w, h)) = size else { return Err(Refused::Unknown { scene: of_scene }) };
+            if w == 0 || h == 0 {
+                return Err(Refused::Empty { scene: of_scene });
+            }
+            let groups = self.most((w, h));
+            if groups > u64::from(PART) {
+                return Err(Refused::Over { scene: of_scene, most: groups });
+            }
+            most = most.max(groups);
+        }
+        Ok(most)
+    }
+}
+
+/// Why [`BySize::whole`] keeps a dispatch in parts ([`BySize::why`]); `scene`: the scene depth's
+/// size refused, else the program's own image's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Refused {
+    /// That size is not known: no 2D texture view there, or its host copy not made.
+    Unknown { scene: bool },
+    /// A side of zero.
+    Empty { scene: bool },
+    /// A record for a picture of that size can have `most` groups, more than [`PART`].
+    Over { scene: bool, most: u64 },
 }
 
 #[cfg(test)]
@@ -255,5 +287,47 @@ mod tests {
         let bins = listed("f41afb810c1e29c6").unwrap();
         assert!(bins.whole(Some((3840, 2160)), known) && bins.whole(None, known));
         assert!(!bins.whole(known, Some((3840, 2160))) && !bins.whole(known, None));
+    }
+
+    /// Waste hunt #10: the log's reason never disagrees with the decision, for every program and
+    /// every size pair of a grid (none, zero sides, render sizes, outputs, the largest).
+    #[test]
+    fn why_agrees_with_whole_everywhere() {
+        let sides: [Option<(u64, u32)>; 12] = [
+            None,
+            Some((0, 1088)),
+            Some((1920, 0)),
+            Some((1280, 720)),
+            Some((1920, 1080)),
+            Some((1920, 1088)),
+            Some((2224, 1248)),
+            Some((2560, 1440)),
+            Some((3440, 1440)),
+            Some((3840, 2160)),
+            Some((7680, 4320)),
+            Some((u64::MAX, u32::MAX)),
+        ];
+        for &(hash, s) in SIZED {
+            for scene in sides {
+                for image in sides {
+                    assert_eq!(s.why(scene, image).is_ok(), s.whole(scene, image), "{hash} {scene:?} {image:?}");
+                }
+            }
+        }
+        // The transmission volumetrics (5dc3, 6f22): whole at the play render size, and refused for
+        // the size that decides at a 4K one.
+        for hash in ["5dc3b25986622949", "6f225b641c5b0708"] {
+            let s = listed(hash).unwrap();
+            let render = Some((1920, 1088));
+            assert_eq!(s.why(render, render), Ok(16 * 9 * 256), "{hash}");
+            assert_eq!(s.why(Some((3840, 2160)), render), Err(Refused::Over { scene: true, most: 31 * 17 * 256 }), "{hash}");
+            assert_eq!(s.why(render, Some((3840, 2160))), Err(Refused::Over { scene: false, most: 31 * 17 * 256 }), "{hash}");
+            assert_eq!(s.why(None, render), Err(Refused::Unknown { scene: true }), "{hash}");
+            assert_eq!(s.why(render, None), Err(Refused::Unknown { scene: false }), "{hash}");
+            assert_eq!(s.why(render, Some((0, 1088))), Err(Refused::Empty { scene: false }), "{hash}");
+        }
+        // A traced image decides alone: the scene's size is never the reason.
+        let bins = listed("f41afb810c1e29c6").unwrap();
+        assert_eq!(bins.why(None, None), Err(Refused::Unknown { scene: false }));
     }
 }
