@@ -266,6 +266,7 @@ pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::fma_fuse::SWITCH,
     translator_tune::forwarders::SWITCH,
     translator_tune::xr3_combine::SWITCH,
+    translator_tune::xr3_60aa::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
     root_views::SWITCH,
@@ -284,6 +285,7 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
     fma_fuse_key_case,
     forwarders_key_case,
     xr3_combine_key_case,
+    xr3_60aa_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
     root_views::key_case,
@@ -388,6 +390,20 @@ fn xr3_combine_key_case() -> key_test::Case {
         feed: xc::feed,
         with: |amd, asked, f| test_host(amd, || xc::test_asked(asked, || f())),
         source: include_str!("tt_xr3_combine.rs"),
+    }
+}
+
+/// Waste hunt #11's case (`CMAC_AMD_XR3_60AA`, 2026-12-29): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn xr3_60aa_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_xr3_60aa as x6;
+    key_test::Case {
+        switch: x6::SWITCH,
+        programs: &x6::KEY_TEST_PROGRAMS,
+        feed: x6::feed,
+        with: |amd, asked, f| test_host(amd, || x6::test_asked(asked, || f())),
+        source: include_str!("tt_xr3_60aa.rs"),
     }
 }
 

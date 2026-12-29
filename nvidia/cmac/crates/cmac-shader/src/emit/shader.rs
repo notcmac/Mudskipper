@@ -1621,6 +1621,10 @@ impl Shader {
         // several back edges, as dxc's own output may); nothing in a program the switch does not
         // take, `bitcode::opt::tt_forwarders`.)
         super::bitcode::opt::tt_forwarders::run_scoped(&mut self);
+        // (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: forwarding blocks that hold phis
+        // removed too, as LLVM's simplifycfg removes them; nothing in a program the switch does not
+        // take (off by default), `bitcode::opt::tt_xr3_60aa`.)
+        super::bitcode::opt::tt_xr3_60aa::run_scoped(&mut self);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         let bitcode = self.m.write();

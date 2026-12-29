@@ -16,4 +16,5 @@
 # (2026-12-28, translator phase 3 follow-up: tt_forwarders.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
 # (2026-12-28, translator phase 3 reopt: tt_xr3_combine.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
 # (2026-12-28, phase 3 bundle made the AMD default after the user's picture look, still 2.2.5)
-2.2.5 54e4b6c6ff423390abc54b6315070acb70b8919dd8258df646f82a52fc429738
+# (2026-12-29, waste hunt / round 2: t60aa, tt_xr3_60aa.rs joined the AMD speed sources the overhaul code reads, still 2.2.5)
+2.2.5 3a452d9c79f39265cca61ad0d34353526629c0a134a300ecbebb184b005bd150

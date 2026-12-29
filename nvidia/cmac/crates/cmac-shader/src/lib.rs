@@ -315,6 +315,7 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         include_str!("emit/amd_speed/tt_fma_fuse.rs"),
         include_str!("emit/amd_speed/tt_forwarders.rs"),
         include_str!("emit/amd_speed/tt_xr3_combine.rs"),
+        include_str!("emit/amd_speed/tt_xr3_60aa.rs"),
         // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
         // programs it arms with this file's code itself.)
         include_str!("emit/amd_speed/overhaul.rs"),

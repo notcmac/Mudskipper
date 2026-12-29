@@ -173,6 +173,11 @@ pub(in crate::emit) mod tt_forwarders;
 // clean-up, an AMD host only; a child here for `Module`'s own fields, as `tt_fma_fuse` is.)
 #[path = "../amd_speed/tt_xr3_combine.rs"]
 pub(in crate::emit) mod tt_xr3_combine;
+// (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: forwarding blocks that hold phis (the one-latch
+// form's latches) removed last as LLVM's simplifycfg removes them, an AMD host only, off by
+// default; a child here for `Module`'s own fields, as `tt_forwarders` is.)
+#[path = "../amd_speed/tt_xr3_60aa.rs"]
+pub(in crate::emit) mod tt_xr3_60aa;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin

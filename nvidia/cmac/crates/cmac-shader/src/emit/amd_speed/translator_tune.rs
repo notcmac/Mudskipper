@@ -98,6 +98,16 @@ pub mod xr3_combine {
         CombineCounts, CombineKind, CombineNote, Folds, SWITCH, Sel, armed, counts, parse, sel, set_note, takes, takes_for,
     };
 }
+/// Waste hunt #11 (2026-12-29, `research/wastehunt/list.md`): forwarding blocks that hold phis
+/// (the one-latch form's latches) removed as LLVM's simplifycfg removes them
+/// (`CMAC_AMD_XR3_60AA`; CFG only, exact by construction; off by default). The pass is
+/// `tt_xr3_60aa.rs`, a child of `bitcode::opt`.
+pub mod xr3_60aa {
+    pub use crate::emit::bitcode::opt::tt_xr3_60aa::{
+        SWITCH, X60Counts, X60Kind, X60Note, armed, counts, parse, sel, set_note, takes, takes_for,
+    };
+    pub use crate::emit::bitcode::opt::tt_forwarders::Sel;
+}
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 

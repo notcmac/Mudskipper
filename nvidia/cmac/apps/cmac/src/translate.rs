@@ -707,6 +707,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("xr3 combine  {} programs, {} i64 truncs narrowed, {} compare/select folds, {} runs (CMAC_AMD_XR3_COMBINE)", c.programs, c.narrowed, c.selects, c.runs);
         }
     }
+    // 2026-12-29 (waste hunt #11): the forwarders, phi-holding ones too, `CMAC_AMD_XR3_60AA`
+    // removed (and left), while armed.
+    {
+        use emit::amd_speed::translator_tune::xr3_60aa as x6;
+        if x6::armed() {
+            let c = x6::counts();
+            println!("xr3 60aa     {} programs, {} forwarders removed ({} phis), {} left, {} runs (CMAC_AMD_XR3_60AA)", c.programs, c.removed, c.phis, c.left, c.runs);
+        }
+    }
     // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
     // pixel helper selects folded.
     if emit::helper_own_armed() {
