@@ -45,6 +45,8 @@ pub(crate) const ARENA: u64 = 16 << 20;
 /// An upload of more than this gets a buffer of its own.
 const ARENA_PIECE_MOST: u64 = 4 << 20;
 const IDLE_MS: u64 = 5_000;
+/// The same while the PC's memory is not short ([`Staging::trim`]).
+const HELD_IDLE_MS: u64 = 60_000;
 
 /// Upload memory cut for one upload: the CPU writes the piece, and the
 /// copy of the submission that takes it reads it.
@@ -82,8 +84,8 @@ impl Usage {
         self.waiting == 0 && self.sent_in <= finished
     }
 
-    fn expired(&mut self, finished: u64, now: u64) -> bool {
-        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
+    fn expired(&mut self, finished: u64, now: u64, idle_ms: u64) -> bool {
+        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= idle_ms
     }
 }
 
@@ -247,10 +249,26 @@ impl Staging {
     /// Takes spare arenas no upload has used for a while. Keep the current
     /// arena ready for the next cut. The caller drops the returned buffers
     /// outside its lock.
+    ///
+    /// 2026-12-29: while the PC's memory is not short one spare stays and the others go after a
+    /// minute (`CMAC_KEEP_EMPTY_HEAPS`, as the heaps of placed buffers). The driver can hold every
+    /// thread up for 200 ms to destroy one, the uploads that waited meanwhile need it again, and
+    /// five seconds later it was idle once more.
     pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<ID3D12Resource> {
+        let holds = crate::heaps::keep_empties_on() && !crate::commit::pressed();
+        let (kept, idle_ms) = if holds { (1, HELD_IDLE_MS) } else { (0, IDLE_MS) };
+        self.trim_after(finished, now, kept, idle_ms)
+    }
+
+    /// [`Staging::trim`] of the spares idle for `idle_ms`, but for `kept` of them.
+    fn trim_after(&mut self, finished: u64, now: u64, mut kept: usize, idle_ms: u64) -> Vec<ID3D12Resource> {
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
-            if Some(i) != self.current && slot.as_mut().is_some_and(|a| a.usage.expired(finished, now)) {
+            if Some(i) != self.current && slot.as_mut().is_some_and(|a| a.usage.expired(finished, now, idle_ms)) {
+                if kept > 0 {
+                    kept -= 1;
+                    continue;
+                }
                 released.push(slot.take().unwrap().buffer);
             }
         }
@@ -488,15 +506,16 @@ mod tests {
     #[test]
     fn a_spare_waits_for_every_piece_and_its_last_submission() {
         let mut usage = Usage { waiting: 1, sent_in: 12, idle_since: None };
-        assert!(!usage.expired(12, 0));
-        assert!(!usage.expired(12, IDLE_MS));
+        assert!(!usage.expired(12, 0, IDLE_MS));
+        assert!(!usage.expired(12, IDLE_MS, IDLE_MS));
         usage.waiting = 0;
         usage.sent_in = 14;
-        assert!(!usage.expired(13, 2 * IDLE_MS));
+        assert!(!usage.expired(13, 2 * IDLE_MS, IDLE_MS));
         let idle_since = 3 * IDLE_MS;
-        assert!(!usage.expired(14, idle_since));
-        assert!(!usage.expired(14, idle_since + IDLE_MS - 1));
-        assert!(usage.expired(14, idle_since + IDLE_MS));
+        assert!(!usage.expired(14, idle_since, IDLE_MS));
+        assert!(!usage.expired(14, idle_since + IDLE_MS - 1, IDLE_MS));
+        assert!(usage.expired(14, idle_since + IDLE_MS, IDLE_MS));
+        assert!(!usage.expired(14, idle_since + IDLE_MS, HELD_IDLE_MS));
     }
 
     /// Rev 6, 2026-12-15: an exact tail from an active batch wins over
@@ -677,11 +696,12 @@ mod tests {
         assert_eq!(first.arena, Some(0));
         assert_eq!(active.arena, Some(1));
 
-        assert!(staging.trim(7, IDLE_MS).is_empty());
+        assert!(staging.trim_after(7, IDLE_MS, 0, IDLE_MS).is_empty());
         staging.taken(first.arena, 8);
-        assert!(staging.trim(7, IDLE_MS * 2).is_empty());
-        assert!(staging.trim(8, IDLE_MS * 3).is_empty());
-        let released = staging.trim(8, IDLE_MS * 4);
+        assert!(staging.trim_after(7, IDLE_MS * 2, 0, IDLE_MS).is_empty());
+        assert!(staging.trim_after(8, IDLE_MS * 3, 0, IDLE_MS).is_empty());
+        assert!(staging.trim_after(8, IDLE_MS * 4, 1, IDLE_MS).is_empty(), "one stays while memory has room");
+        let released = staging.trim_after(8, IDLE_MS * 4, 0, IDLE_MS);
         assert_eq!(released.as_slice(), &[first.buffer]);
         assert!(staging.arenas[0].is_none());
         staging.taken(active.arena, 9);

@@ -24,6 +24,7 @@
 //! `CMAC_LOADING_PICTURE=0` leaves it out.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -164,6 +165,7 @@ unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 /// A copy of the title's picture the card makes or has made.
+#[derive(Clone)]
 struct Copy {
     buffer: Buffer,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -215,6 +217,8 @@ struct Watch {
     copy: Option<Copy>,
     /// The copy has not been read yet.
     under_way: bool,
+    /// What the thread that reads it found ([`read_aside`]).
+    reading: Option<Receiver<Option<f32>>>,
     looked: Option<Instant>,
     drawn: u64,
     /// Since when the title's start is over.
@@ -228,11 +232,27 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
     under_way: false,
+    reading: None,
     looked: None,
     drawn: 0,
     started: None,
     came: None,
 });
+
+/// `copy`, which the card is done with, read on a thread of its own: 2026-12-29, the 2.8 million
+/// texels of a 4K picture took 6 to 7 ms of one present in ten, on the thread that presents, until
+/// the watch ended (in play up to a minute and more after a load). None where there is no thread.
+fn read_aside(copy: Copy) -> Option<Receiver<Option<f32>>> {
+    let (found, reading) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("cmac-loading-look".into())
+        .spawn(move || {
+            // (Nobody waits for it any more once the watch is over.)
+            let _ = found.send(copy.read());
+        })
+        .ok()
+        .map(|_| reading)
+}
 
 /// A present of the title's picture `back` (a copy's destination, with nothing of ours over it yet):
 /// reads the last look, takes the next, and says how solid ours is to be drawn. What the list reads
@@ -249,9 +269,20 @@ pub(super) fn look(
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
     if watch.under_way
-        && let Some(share) = watch.copy.as_ref().filter(|c| Arc::strong_count(&c.token) == 1).map(Copy::read)
+        && watch.reading.is_none()
+        && let Some(copy) = watch.copy.as_ref().filter(|c| Arc::strong_count(&c.token) == 1).cloned()
     {
-        watch.under_way = false;
+        watch.reading = read_aside(copy);
+        // (Without a thread this look saw nothing, and the next one is taken as ever.)
+        watch.under_way = watch.reading.is_some();
+    }
+    let found = match watch.reading.as_ref().map(Receiver::try_recv) {
+        None | Some(Err(TryRecvError::Empty)) => None,
+        Some(Ok(share)) => Some(share),
+        Some(Err(TryRecvError::Disconnected)) => Some(None),
+    };
+    if let Some(share) = found {
+        (watch.reading, watch.under_way) = (None, false);
         let Some(share) = share else {
             end(&mut watch, "the picture cannot be read");
             return (0.0, None);
@@ -319,7 +350,7 @@ pub(super) fn look(
 
 fn end(watch: &mut Watch, why: &'static str) {
     OVER.store(true, Relaxed);
-    (watch.copy, watch.under_way, watch.came) = (None, false, None);
+    (watch.copy, watch.reading, watch.under_way, watch.came) = (None, None, false, None);
     super::stage::loading_over();
     tracing::info!(why, "loading picture: the watch is over for this run");
 }

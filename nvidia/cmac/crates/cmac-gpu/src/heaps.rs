@@ -558,8 +558,8 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
         let pool = &mut pools[kind];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
         h.free.give_back(at, len);
-        // A card heap left empty: since when, for the idle spare's release.
-        if kind == Kind::Card as usize && h.empty() {
+        // Left empty: since when, for the release of those nothing takes again.
+        if h.empty() {
             h.empty_since = Some(crate::host::now_ms());
         }
         spare_to_release(&pool.heaps, heap, empties_kept(kind)).and_then(|i| pool.heaps[i].take())
@@ -598,9 +598,52 @@ const EMPTIES_WITH_ROOM: usize = 3;
 /// for figures under the table's lock. Without that worker it stays false: one spare, as before.
 static ROOM_TO_KEEP: [AtomicBool; KINDS] = [const { AtomicBool::new(false) }; KINDS];
 
+/// The empty heaps of a kind that stay for a moment without that room: its spare and one more,
+/// which goes once nothing took it for five seconds ([`room_to_keep`]).
+///
+/// 2026-12-29, from the end of a player's mission (16 GB card, 13.1 of 14.6 GB in use): a heap was
+/// let go the moment it was empty and made again at once, 323 times in four minutes, at 140 to
+/// 190 ms of the driver's lock each.
+const EMPTIES_LINGERING: usize = 2;
+
+/// By kind: the worker of `crate::nextheap` looks after its idle empty heaps.
+static LINGER: [AtomicBool; KINDS] = [const { AtomicBool::new(false) }; KINDS];
+
 /// How many empty heaps of a kind stay now.
 fn empties_kept(kind: usize) -> usize {
-    if ROOM_TO_KEEP[kind].load(Ordering::Relaxed) { EMPTIES_WITH_ROOM } else { 1 }
+    if ROOM_TO_KEEP[kind].load(Ordering::Relaxed) {
+        EMPTIES_WITH_ROOM
+    } else if LINGER[kind].load(Ordering::Relaxed) {
+        EMPTIES_LINGERING
+    } else {
+        1
+    }
+}
+
+/// Between two idle empty heaps of one kind released within the budget: each can hold a frame up
+/// for 200 ms.
+const IDLE_RELEASE_GAP_MS: u64 = 30_000;
+
+/// When the last one of each kind went ([`crate::host::now_ms`]; 0: none yet).
+static IDLE_RELEASED_AT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
+
+/// Whether another idle one may go at `now`, the last having gone at `last`.
+pub(crate) fn idle_gap_over(last: u64, now: u64) -> bool {
+    last == 0 || now.saturating_sub(last) >= IDLE_RELEASE_GAP_MS
+}
+
+fn idle_release_due(kind: Kind, now: u64) -> bool {
+    !keep_empties_on() || idle_gap_over(IDLE_RELEASED_AT[kind as usize].load(Ordering::Relaxed), now)
+}
+
+/// An idle empty heap taken out of its pool, released, and the moment noted; whether there was one.
+fn release_idle(kind: Kind, released: Option<Heap>, now: u64) -> bool {
+    let was = released.is_some();
+    if was {
+        IDLE_RELEASED_AT[kind as usize].store(now.max(1), Ordering::Relaxed);
+    }
+    release(kind as usize, released);
+    was
 }
 
 /// `CMAC_KEEP_EMPTY_HEAPS` (on; `0`: one empty heap of each kind stays, the others are released
@@ -618,30 +661,33 @@ fn keeps_empties(kind: Kind) -> bool {
 }
 
 /// Says whether there is `room` for more empty heaps of `kind` than its spare. Where there is
-/// none any more, one of those kept is released, and that is said: called again at each look, the
-/// rest goes one by one.
+/// none any more, one of those kept is released once it has been empty for five seconds, and that
+/// is said: called again at each look, the rest goes one by one, [`IDLE_RELEASE_GAP_MS`] apart.
 pub(crate) fn room_to_keep(kind: Kind, room: bool) -> bool {
     if !keeps_empties(kind) || !keep_empties_on() {
         return false;
     }
     ROOM_TO_KEEP[kind as usize].store(room, Ordering::Relaxed);
-    if room {
+    LINGER[kind as usize].store(true, Ordering::Relaxed);
+    let now = crate::host::now_ms();
+    if room || !idle_release_due(kind, now) {
         return false;
     }
     let released = {
         let mut pools = pools();
         let heaps = &mut pools[kind as usize].heaps;
-        extra_empty(heaps).and_then(|i| heaps[i].take())
+        extra_empty(heaps, now).and_then(|i| heaps[i].take())
     };
-    let was = released.is_some();
-    release(kind as usize, released);
-    was
+    release_idle(kind, released, now)
 }
 
-/// The largest empty heap where more than one is empty.
-fn extra_empty<T>(heaps: &[Option<Heap<T>>]) -> Option<usize> {
-    let empty = || heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().filter(|h| h.empty()).map(|h| (h.size, i)));
-    if empty().count() < 2 { None } else { empty().max().map(|(_, i)| i) }
+/// The largest empty heap nothing took for five seconds, where more than one is empty.
+fn extra_empty<T>(heaps: &[Option<Heap<T>>], now: u64) -> Option<usize> {
+    let empty = || heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().filter(|h| h.empty()).map(|h| (h, i)));
+    if empty().count() < 2 {
+        return None;
+    }
+    empty().filter(|(h, _)| spare_idle(h.empty_since, now)).map(|(h, i)| (h.size, i)).max().map(|(_, i)| i)
 }
 
 /// A heap taken out of its pool, released: dropped outside the lock (the host's release
@@ -699,16 +745,31 @@ pub(crate) fn trim_idle_card_spare() {
     {
         return;
     }
+    release_idle_empty(Kind::Card);
+}
+
+/// Every card heap that has stayed empty for five seconds released: the bytes. For the trimmer
+/// over the budget (`crate::cardmem::trim`), where [`crate::nextheap`]'s worker looks after the
+/// empty ones: one in use from frame to frame stays, as it would be made again at once.
+pub(crate) fn release_idle_empty_card_heaps() -> u64 {
     let now = crate::host::now_ms();
-    let released = {
+    let mut out = Vec::new();
+    {
         let mut pools = pools();
-        pools[Kind::Card as usize]
-            .heaps
-            .iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)))
-            .and_then(Option::take)
-    };
-    release(Kind::Card as usize, released);
+        for kind in [Kind::Card, Kind::CardTilesFixed] {
+            let idle = pools[kind as usize]
+                .heaps
+                .iter_mut()
+                .filter(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)));
+            out.extend(idle.filter_map(Option::take).map(|h| (kind, h)));
+        }
+    }
+    let mut bytes = 0;
+    for (kind, h) in out {
+        bytes += h.size;
+        release_idle(kind, Some(h), now);
+    }
+    bytes
 }
 
 /// Every empty card heap but `keep` of each kind released at once: the bytes. (`keep` of one or
@@ -1126,12 +1187,15 @@ pub(crate) fn make_next(device: &ID3D12Device, kind: Kind, size: u64) -> bool {
 /// ([`spare_idle`]: the buffers made and let go every frame take a spare
 /// again well within that, so one in use every frame never goes), for
 /// `crate::nextheap` while the card is at its target: [`trim_idle_card_spare`]
-/// without its limit to cards under 10 GiB. Only a card heap knows since when
-/// it is empty ([`put_back`]), so only [`Kind::Card`]'s goes. The pool's lock
+/// without its limit to cards under 10 GiB. The pool's lock
 /// covers the look and the taking out, so an ask at the same time either
-/// takes a piece of the heap first or looks for another. False with none.
+/// takes a piece of the heap first or looks for another. False with none, and
+/// within [`IDLE_RELEASE_GAP_MS`] of the last.
 pub(crate) fn release_idle_empty(kind: Kind) -> bool {
     let now = crate::host::now_ms();
+    if !idle_release_due(kind, now) {
+        return false;
+    }
     let released = {
         let mut pools = pools();
         pools[kind as usize]
@@ -1140,10 +1204,8 @@ pub(crate) fn release_idle_empty(kind: Kind) -> bool {
             .find(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)))
             .and_then(Option::take)
     };
-    let was = released.is_some();
     // RELEASES: through [`release`], as every heap goes.
-    release(kind as usize, released);
-    was
+    release_idle(kind, released, now)
 }
 
 #[cfg(test)]
@@ -1463,17 +1525,27 @@ mod tests {
         let heap = |size: u64, taken: u64| Some(Heap { heap: 0u8, size, free: Free::first_taken(size, taken), empty_since: None });
         let empty = |size: u64| {
             let mut h = heap(size, STEP);
-            h.as_mut().unwrap().free.give_back(0, STEP);
+            let h1 = h.as_mut().unwrap();
+            h1.free.give_back(0, STEP);
+            h1.empty_since = Some(1_000);
             h
         };
-        assert_eq!(extra_empty::<u8>(&[]), None);
-        assert_eq!(extra_empty(&[heap(HEAP, STEP), None, empty(HEAP)]), None, "the only empty one is the spare");
+        let now = 1_000 + SPARE_IDLE_MS;
+        assert_eq!(extra_empty::<u8>(&[], now), None);
+        assert_eq!(extra_empty(&[heap(HEAP, STEP), None, empty(HEAP)], now), None, "the only empty one is the spare");
         let mut heaps = [empty(MAPPED_HEAP), heap(HEAP, STEP), empty(HEAP), None, empty(MAPPED_HEAP)];
-        assert_eq!(extra_empty(&heaps), Some(2), "the largest first");
+        assert_eq!(extra_empty(&heaps, now - 1), None, "one that emptied a moment ago may be taken again");
+        assert_eq!(extra_empty(&heaps, now), Some(2), "the largest first");
+        // One in use from frame to frame does not keep an idle one from going.
+        heaps[2].as_mut().unwrap().empty_since = Some(now);
+        assert_eq!(extra_empty(&heaps, now), Some(4));
         heaps[2] = None;
-        let next = extra_empty(&heaps).expect("two are empty still");
+        let next = extra_empty(&heaps, now).expect("two are empty still");
         heaps[next] = None;
-        assert_eq!(extra_empty(&heaps), None);
+        assert_eq!(extra_empty(&heaps, now), None);
+        // And they go apart from each other.
+        assert!(idle_gap_over(0, 5) && !idle_gap_over(1_000, 1_000 + IDLE_RELEASE_GAP_MS - 1));
+        assert!(idle_gap_over(1_000, 1_000 + IDLE_RELEASE_GAP_MS));
         assert_eq!(heaps.iter().flatten().filter(|h| h.empty()).count(), 1);
         // The frame's kinds only.
         let kept: Vec<usize> = (0..KINDS).filter(|&i| keeps_empties(Kind::of_index(i))).collect();

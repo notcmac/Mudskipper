@@ -50,7 +50,11 @@
 //!   the fixed tiles' one spare stays under pressure, as before: none is made ahead then.
 //! - Since 2026-12-28 this worker also says where there is room for two more empty heaps of a
 //!   kind (`crate::heaps::room_to_keep`, `CMAC_KEEP_EMPTY_HEAPS`): the driver can take 200 ms to
-//!   destroy one, in the middle of play. Without room they are given back, one a look.
+//!   destroy one, in the middle of play. Without room they are given back, one at a time.
+//! - Since 2026-12-29 nothing is made ahead once the card's use is within the textures' reserve of
+//!   the target, where `crate::cardmem::trim` lets idle copies go, and that trimmer leaves the
+//!   empty heaps to this worker ([`watches`]). Before, the trimmer threw the spare away and this
+//!   made it again, several times a second, until the use went down.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -114,9 +118,16 @@ fn step(wanted: bool, empty: bool, room: bool, pressed: bool) -> Step {
 
 /// Whether a card heap of `size` bytes may be made ahead with the card's use
 /// at `used` and the layer's target at `target`: the use stays a whole heap
-/// under the target after it.
-fn card_room(used: u64, target: u64, size: u64) -> bool {
-    used.saturating_add(size.saturating_mul(2)) <= target
+/// under the target less `reserve` after it, so that making it never has the
+/// trimmer let anything go.
+fn card_room(used: u64, target: u64, reserve: u64, size: u64) -> bool {
+    used.saturating_add(reserve).saturating_add(size.saturating_mul(2)) <= target
+}
+
+/// Whether the worker looks after the empty heaps, so that nobody else needs to release them
+/// within the budget (`crate::cardmem::trim`).
+pub(crate) fn watches() -> bool {
+    STARTED.load(Relaxed) && crate::heaps::keep_empties_on()
 }
 
 /// Whether the card has room to keep empty heaps of `size` bytes beyond the spare
@@ -177,7 +188,8 @@ fn worker() {
         for (i, r) in rooms.iter().enumerate() {
             let (room, pressed) = if r.on_card {
                 // (No figures: nothing is made ahead in the card's memory, and nothing given back.)
-                (card.is_some_and(|f| card_room(f.used, f.target(), r.size)), card.is_some_and(|f| f.used >= f.target()))
+                let reserve = |f: &crate::cardmem::Figures| if crate::heaps::keep_empties_on() { f.reserve() } else { 0 };
+                (card.is_some_and(|f| card_room(f.used, f.target(), reserve(&f), r.size)), card.is_some_and(|f| f.used >= f.target()))
             } else {
                 (!commit_pressed, commit_pressed)
             };
@@ -333,11 +345,65 @@ mod tests {
     fn a_card_heap_is_made_ahead_only_with_two_heaps_of_room_under_the_target() {
         const HEAP: u64 = 128 << 20;
         let target = (16u64 << 30) - (16u64 << 30) / 32;
-        assert!(card_room(10 << 30, target, HEAP));
-        assert!(card_room(target - 2 * HEAP, target, HEAP));
-        assert!(!card_room(target - 2 * HEAP + 1, target, HEAP));
-        assert!(!card_room(target, target, HEAP));
-        assert!(!card_room(u64::MAX, target, HEAP), "no overflow");
+        assert!(card_room(10 << 30, target, 0, HEAP));
+        assert!(card_room(target - 2 * HEAP, target, 0, HEAP));
+        assert!(!card_room(target - 2 * HEAP + 1, target, 0, HEAP));
+        assert!(!card_room(target, target, 0, HEAP));
+        assert!(!card_room(u64::MAX, target, 1 << 30, HEAP), "no overflow");
+        // Not within the reserve either.
+        assert!(card_room(target - (1 << 30) - 2 * HEAP, target, 1 << 30, HEAP));
+        assert!(!card_room(target - (1 << 30) - 2 * HEAP + 1, target, 1 << 30, HEAP));
+    }
+
+    /// 2026-12-29: ten minutes on cards of 8, 12 and 16 GB with the use going up and down by four
+    /// heaps around each of the marks. As it was, the trimmer let the spare go and this made it
+    /// again hundreds of times; now a heap goes every half minute at the very most.
+    #[test]
+    fn a_card_near_its_line_does_not_make_and_release_over_and_over() {
+        const LOOKS: u64 = 12_000;
+        let look_ms = LOOK.as_millis() as u64;
+        for (budget, size) in [(7u64 << 30, 32u64 << 20), (10_900 << 20, 128 << 20), (14_350 << 20, 128 << 20)] {
+            let figures = crate::cardmem::Figures { budget, system: budget, used: 0 };
+            let (target, reserve) = (figures.base_target(), figures.reserve());
+            let line = target - reserve;
+            let run = |around: u64, before: bool| {
+                let (mut empty_since, mut gone_at) = (None::<u64>, 0u64);
+                let (mut made, mut released) = (0u64, 0u64);
+                for look in 1..=LOOKS {
+                    let now = look * look_ms;
+                    // Up and down again in eight seconds.
+                    let at = look % 160;
+                    let wave = if at < 80 { at } else { 160 - at } * size / 20;
+                    let used = around - 2 * size + wave + if empty_since.is_some() { size } else { 0 };
+                    let room = card_room(used, target, if before { 0 } else { reserve }, size);
+                    let pressed = used >= target;
+                    if before {
+                        // The trimmer, four times a second.
+                        if look % 5 == 0 && used + reserve > target && empty_since.take().is_some() {
+                            released += 1;
+                            continue;
+                        }
+                    }
+                    match step(true, empty_since.is_some(), room, pressed) {
+                        Step::Make => (empty_since, made) = (Some(now), made + 1),
+                        Step::GiveBack
+                            if empty_since.is_some_and(|since| now - since >= 5_000)
+                                && (before || crate::heaps::idle_gap_over(gone_at, now)) =>
+                        {
+                            (empty_since, gone_at, released) = (None, now, released + 1);
+                        }
+                        _ => {}
+                    }
+                }
+                (made, released)
+            };
+            for around in [line - 4 * size, line - size, line, line + size, target - size, target, budget] {
+                let (made, released) = run(around, false);
+                assert!(made <= 21 && released <= 21, "{budget} around {around}: {made} made, {released} released");
+            }
+            let (made, _) = run(line, true);
+            assert!(made > 300, "{budget}: as it was, {made}");
+        }
     }
 
     /// Empty heaps are kept from two heaps under the textures' reserve on, and given back once

@@ -349,7 +349,16 @@ impl Sources for Live {
         if tier < Tier::Warm && freed == 0 {
             return 0;
         }
-        let bytes = crate::heaps::release_empty_card_heaps(usize::from(tier < Tier::Warm));
+        // 2026-12-29: within the budget the empty heaps are the business of the worker that makes
+        // them (`crate::nextheap`). Thrown away here, they were made again a moment later, and the
+        // driver took up to 190 ms for each. For an allocation refused everything empty goes.
+        let bytes = if !self.own || !crate::nextheap::watches() {
+            crate::heaps::release_empty_card_heaps(usize::from(tier < Tier::Warm))
+        } else if tier == Tier::Over {
+            crate::heaps::release_idle_empty_card_heaps()
+        } else {
+            0
+        };
         crate::directslab::reclaim();
         crate::rt::trim_transients();
         bytes
