@@ -298,6 +298,8 @@ pub mod amd_lean_replace;
 pub mod pipeline_guard;
 // The AMD speed plan (2026-12-26, hook pass): its lanes' kinds by lane, and its Stage C stop signs (events 704-978).
 pub mod speed_plan;
+// Mud-Vision (2026-12-29): the CMAC engine's AMD-only frame generator (events 1002-1020, `CMAC_AMD_MUDVISION`).
+pub mod mudvision;
 
 use history::{History, Second};
 
@@ -863,6 +865,15 @@ pub const DETECTORS: &[Detector] = &[
     // The AMD speed plan (2026-12-26): its lanes' kinds recorded, by lane; overlap refusals, damaged cache entries,
     // failed saves, the core meter (events 704-978, AMD cards only).
     Detector { id: 970, name: "speed_plan", run: speed_plan::speed_plan },
+    // Mud-Vision (2026-12-29): the AMD-only frame generator's state, cost, presents, spacing, inputs, gates and
+    // hang guard (events 1002-1020, AMD cards only); the report groups them as "Mud-Vision".
+    Detector { id: 1002, name: "mudvision_state", run: mudvision::state },
+    Detector { id: 1007, name: "mudvision_cost", run: mudvision::cost },
+    Detector { id: 1009, name: "mudvision_blocking", run: mudvision::blocking },
+    Detector { id: 1010, name: "mudvision_spacing", run: mudvision::spacing },
+    Detector { id: 1012, name: "mudvision_inputs_missing", run: mudvision::inputs_missing },
+    Detector { id: 1016, name: "mudvision_gate_storm", run: mudvision::gate_storm },
+    Detector { id: 1019, name: "mudvision_guard", run: mudvision::guard },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
