@@ -527,6 +527,47 @@ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Optio
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
 }
 
+/// Waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD`, AMD only; `crate::amd_speed::draw_indirect::clamp_ahead`):
+/// [`bound_split`] of the record at `src`, and in the same breath the stock clamp of each record of
+/// `ahead`, each into a scratch place of its own, all before the one wait behind them (one wait per
+/// scratch buffer written). The same pass, constants and layout as [`bound_split`]'s, so each place
+/// holds what [`bound_split`] of that record would write. `None`, with nothing recorded, where
+/// [`bound_split`] gives none; a record of `ahead` that does not fit the clamp has no place (`None`).
+pub(crate) fn bound_split_ahead(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    ahead: &[(&ID3D12Resource, u64)],
+) -> Option<((ID3D12Resource, u64), Vec<Option<(ID3D12Resource, u64)>>)> {
+    use windows::core::Interface as _;
+    let spec = (2, 12, 1);
+    validate_layout(spec, src.1, None)?;
+    let (c, budget) = (clamp()?, list.budget()?);
+    let bytes = u64::from(SPLIT) * PART_BYTES;
+    let (dst, at) = list.indirect_slot(bytes)?;
+    if !record_clamp_at(c, &list.list, (&dst, at), budget, src, None, spec, IN_PARTS) {
+        return None;
+    }
+    let mut written = vec![dst.clone()];
+    let slots = ahead
+        .iter()
+        .map(|&record| {
+            validate_layout(spec, record.1, None)?;
+            let (place, place_at) = list.indirect_slot(bytes)?;
+            if !record_clamp_at(c, &list.list, (&place, place_at), budget, record, None, spec, IN_PARTS) {
+                return None;
+            }
+            if !written.iter().any(|w| w.as_raw() == place.as_raw()) {
+                written.push(place.clone());
+            }
+            Some((place, place_at))
+        })
+        .collect();
+    for buffer in &written {
+        crate::barriers::groups::clamp_after(list, buffer);
+    }
+    Some(((dst, at), slots))
+}
+
 /// Bits of the clamp's `has_count`.
 const IN_PARTS: u32 = 4;
 /// The check of a record executed as made ([`record_check`]).
@@ -1400,6 +1441,201 @@ mod tests {
             _ => 0,
         };
         std::array::from_fn(|part| x.saturating_sub(part as u32 * PART).min(PART))
+    }
+
+    /// Waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD`), the record compare: the records of a group clamped
+    /// back to back at its first clamp, before one wait (`super::bound_split_ahead`), are byte for
+    /// byte the records clamped each at its own time with a wait after each (`super::bound_split`
+    /// today), with the same budget words (spent, records changed, records counted); and a record
+    /// written on the card after the clamps ahead (with a barrier, which ends the group in the
+    /// engine) is not what was clamped ahead, which is why such a clamp is made again.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn records_clamped_ahead_match_records_clamped_at_their_own_time() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        use windows::core::Interface as _;
+
+        use super::{IN_PARTS, make_for, record_clamp_at};
+        const UNTOUCHED: u32 = 0xdead_beef;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12CreateDevice failed");
+        let device = device.expect("D3D12 device");
+        let clamp = make_for(&device).expect("compile clamp pipeline");
+        let make_shared = |bytes: u64, fill: u32| -> (ID3D12Resource, *mut u32) {
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let mut buf: Option<ID3D12Resource> = None;
+            let mut ptr = std::ptr::null_mut();
+            // SAFETY: plain creation and mapping of a CPU-accessible UAV buffer.
+            unsafe {
+                device
+                    .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buf)
+                    .expect("CreateCommittedResource failed");
+                let b = buf.unwrap();
+                b.Map(0, None, Some(&mut ptr)).expect("Map failed");
+                std::slice::from_raw_parts_mut(ptr.cast::<u32>(), bytes as usize / 4).fill(fill);
+                (b, ptr.cast::<u32>())
+            }
+        };
+        // Dispatch records as the title's writers leave them: under, at and over a part, the
+        // reflections' sizes, past what the parts hold, slots never filled, other y and z.
+        let records: [[u32; 3]; 14] = [
+            [0, 1, 1],
+            [1, 1, 1],
+            [2_304, 1, 1],
+            [65_535, 1, 1],
+            [65_536, 1, 1],
+            [115_200, 1, 1],
+            [129_600, 1, 1],
+            [259_200, 1, 1],
+            [262_140, 1, 1],
+            [262_141, 1, 1],
+            [u32::MAX, u32::MAX, u32::MAX],
+            [300, 2, 3],
+            [10, 65_535, 1],
+            [10, 65_536, 1],
+        ];
+        const STRIDE: u64 = 16;
+        let n = records.len() as u64;
+        let (src, src_p) = make_shared(STRIDE * (n + 1), 0);
+        // SAFETY: n records of 3 words, 16 bytes apart, inside the buffer.
+        unsafe {
+            for (k, r) in records.iter().enumerate() {
+                for (w, &v) in r.iter().enumerate() {
+                    *src_p.add(k * 4 + w) = v;
+                }
+            }
+            // A record the card writes after the clamps ahead (the negative control's source).
+            for (w, v) in [7_000u32, 1, 1].into_iter().enumerate() {
+                *src_p.add(n as usize * 4 + w) = v;
+            }
+        }
+        let place = u64::from(SPLIT) * PART_BYTES;
+        let (today, today_p) = make_shared(place * n, UNTOUCHED);
+        let (ahead, ahead_p) = make_shared(place * n, UNTOUCHED);
+        let (again, again_p) = make_shared(place, UNTOUCHED);
+        let (today_budget, today_budget_p) = make_shared(256, 0);
+        let (ahead_budget, ahead_budget_p) = make_shared(256, 0);
+        let (spare_budget, _) = make_shared(256, 0);
+        let uav = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+            },
+        };
+        let spec = (2, 12, 1);
+        // SAFETY: plain D3D12 command queue and list execution and fence sync; every buffer lives to the end.
+        unsafe {
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .expect("CreateCommandQueue");
+            let alloc: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("CreateCommandAllocator");
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).expect("CreateCommandList");
+            // Today: each record clamped at its own time, a wait after each.
+            for k in 0..n {
+                assert!(record_clamp_at(
+                    &clamp,
+                    &list,
+                    (&today, k * place),
+                    today_budget.GetGPUVirtualAddress(),
+                    (&src, k * STRIDE),
+                    None,
+                    spec,
+                    IN_PARTS,
+                ));
+                list.ResourceBarrier(std::slice::from_ref(&uav));
+            }
+            // Ahead: the first clamp and every later one back to back, one wait behind them.
+            for k in 0..n {
+                assert!(record_clamp_at(
+                    &clamp,
+                    &list,
+                    (&ahead, k * place),
+                    ahead_budget.GetGPUVirtualAddress(),
+                    (&src, k * STRIDE),
+                    None,
+                    spec,
+                    IN_PARTS,
+                ));
+            }
+            list.ResourceBarrier(std::slice::from_ref(&uav));
+            // The card writes record 5 after the clamps ahead (a pass of ours writing the record in
+            // place, with a barrier before its read), and it is clamped again.
+            assert!(record_clamp_at(
+                &clamp,
+                &list,
+                (&src, 5 * STRIDE),
+                spare_budget.GetGPUVirtualAddress(),
+                (&src, n * STRIDE),
+                None,
+                (2, 12, 1),
+                0,
+            ));
+            list.ResourceBarrier(std::slice::from_ref(&uav));
+            assert!(record_clamp_at(
+                &clamp,
+                &list,
+                (&again, 0),
+                spare_budget.GetGPUVirtualAddress(),
+                (&src, 5 * STRIDE),
+                None,
+                spec,
+                IN_PARTS,
+            ));
+            list.Close().expect("Close");
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("CreateFence");
+            let event = CreateEventW(None, false, false, None).expect("CreateEventW");
+            queue.Signal(&fence, 1).expect("Signal");
+            fence.SetEventOnCompletion(1, event).expect("SetEventOnCompletion");
+            WaitForSingleObject(event, INFINITE);
+            let _ = CloseHandle(event);
+
+            let words = (place * n / 4) as usize;
+            let today_w = std::slice::from_raw_parts(today_p, words);
+            let ahead_w = std::slice::from_raw_parts(ahead_p, words);
+            let mismatches = today_w.iter().zip(ahead_w).filter(|(a, b)| a != b).count();
+            assert_eq!(mismatches, 0, "records clamped ahead differ from those clamped at their own time");
+            assert!(!today_w.contains(&UNTOUCHED), "every part of every place written");
+            // Spot checks of what the parts hold.
+            let at = |k: usize, part: usize| &today_w[k * 12 + part * 3..k * 12 + part * 3 + 3];
+            assert_eq!(at(5, 0), [65_535, 1, 1]);
+            assert_eq!(at(5, 1), [49_665, 1, 1]);
+            for part in 0..SPLIT as usize {
+                assert_eq!(at(0, part)[0], 0, "an empty record runs empty");
+            }
+            // The same budget words: spent, records changed, records counted.
+            for word in [0, 5, 6] {
+                assert_eq!(*today_budget_p.add(word), *ahead_budget_p.add(word), "budget word {word}");
+            }
+            assert_eq!(*ahead_budget_p.add(6), n as u32);
+            // The negative control: what the card wrote after is not what was clamped ahead.
+            let again_w = std::slice::from_raw_parts(again_p, 12);
+            assert_eq!(&again_w[..3], [7_000, 1, 1]);
+            assert_ne!(&again_w[..], &ahead_w[5 * 12..6 * 12]);
+        }
     }
 
     #[test]

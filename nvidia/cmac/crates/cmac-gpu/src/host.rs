@@ -6600,6 +6600,10 @@ pub(crate) struct HostList {
     /// Moved wherever `Deferred::refreshed` is emptied while the list
     /// records: with [`HostList::id`], [`HostList::refresh_key`].
     refresh_epoch: std::sync::atomic::AtomicU64,
+    /// 2026-12-29, waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD` on an AMD card): the barriers and syncs
+    /// that end a title group, for `crate::amd_speed::draw_indirect::clamp_ahead`. Moved only with
+    /// the switch on.
+    pub(crate) clamp_ahead: crate::amd_speed::draw_indirect::clamp_ahead::Epochs,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The title's occlusion queries recorded into it (`crate::query`).
@@ -12528,6 +12532,7 @@ impl Host {
                 card_closed: Mutex::default(),
                 id: std::sync::atomic::AtomicU64::new(fresh_id()),
                 refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+                clamp_ahead: Default::default(),
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
@@ -18987,6 +18992,8 @@ impl HostList {
         self.has_barrier.store(true, Ordering::Relaxed);
         // (2026-12-18, `CMAC_STATIC_RANGES`: what the barrier orders may write buffer memory.)
         crate::draw::data_written(self);
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: it ends the group. Off: one load.)
+        crate::amd_speed::draw_indirect::clamp_ahead::noted(self);
     }
 
     /// Marks that a GPU work command was recorded straight onto the list by
@@ -29773,6 +29780,7 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            clamp_ahead: Default::default(),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),

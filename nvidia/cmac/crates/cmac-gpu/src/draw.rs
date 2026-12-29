@@ -683,6 +683,10 @@ pub(crate) struct State {
     /// host list was given by the last target set, for `crate::amd_speed::draw_indirect::same_targets`.
     /// Untouched while the switch is off.
     same_targets: crate::amd_speed::draw_indirect::same_targets::Same,
+    /// 2026-12-29, waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD` on an AMD card): the title group of the last
+    /// clamp and its clamps ahead, for `crate::amd_speed::draw_indirect::clamp_ahead`. Untouched while
+    /// the switch is off.
+    clamp_ahead: crate::amd_speed::draw_indirect::clamp_ahead::Ahead,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4856,6 +4860,7 @@ impl State {
             window_drawn,
             w0,
             same_targets,
+            clamp_ahead,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4956,6 +4961,7 @@ impl State {
         *window_drawn = None;
         *w0 = Default::default();
         same_targets.clear();
+        clamp_ahead.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -11467,6 +11473,18 @@ impl State {
                 // (A lane of the clamp before: nothing of ours was bound since.)
                 unclamped = !recorded;
                 Some((Some(buffer), at))
+            } else if parts.is_some() && !hoist && crate::amd_speed::draw_indirect::clamp_ahead::on() {
+                // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: a later clamp of a title group
+                // with no barrier in it may take its place among the clamps recorded at the group's
+                // first. Off, and on any other card: `bound_split` below, as before.)
+                use crate::amd_speed::draw_indirect::clamp_ahead;
+                let here = clamp_ahead::Here {
+                    program: p.stages.first().map_or(0, |s| clamp_ahead::program_of(s.shader.hash.as_str())),
+                    address: arguments,
+                    copy: &*args,
+                    offset,
+                };
+                clamp_ahead::bound(list, &mut self.clamp_ahead, here).map(|(buffer, at)| (Some(buffer), at))
             } else if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
             } else {

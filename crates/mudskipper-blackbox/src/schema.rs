@@ -4895,6 +4895,15 @@ event_kinds! {
     /// (`=1`: its first looks, a difference turns the card's count off); lit texels counted on the card; lit by the processor;
     /// `pack_u32x2(seen on the card, seen by the processor)`; the DXGI format.
     AmdLoadingCountCheck = 708, "amd.loading_count_check", ["card_lit", "cpu_lit", "seen_card_cpu", "format"];
+    /// Speed plan waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD`, codes 709-710 given 2026-12-29), once a window: `aux`
+    /// frames (at most 0x3FFF) | dry << 14. `pack_u32x2(clamps ahead, taken)`, `(not taken: by a
+    /// 0x418 cache sync, by another barrier or sync)`, `(at the list's end or never asked, other
+    /// clamps in groups with clamps ahead)`, `(groups with a clamp ahead, group starts learned)`.
+    AmdClampAhead = 709, "amd.clamp_ahead", ["ahead_taken", "by_cache_by_barrier", "by_list_other", "groups_learned"];
+    /// Speed plan waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD`), once for each of the first 32 pairs learned: `aux` its
+    /// number; the group's first program, its first later program, the later clamps, the first
+    /// record's title address.
+    AmdClampAheadPair = 710, "amd.clamp_ahead_pair", ["first_program", "later_program", "later", "address"];
     /// Speed plan registry sc-everything-06 (`CMAC_CARD_TIMES` + `CMAC_AMD_W0_COUNTERS`, spare
     /// 712): one row of the title sleep role tag's report, heaviest first. `aux` the role (0
     /// recording, 1 render, 2 jobs, 3 other, 4 unknown); `place` the offset in the title's image + 1
