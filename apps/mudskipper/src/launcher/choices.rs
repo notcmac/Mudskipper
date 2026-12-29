@@ -260,6 +260,27 @@ pub(super) const fn xess_fg_most_for(maker: Maker, intel: bool, files: bool) -> 
     }
 }
 
+/// Mud-Vision (2026-12-29), GDFG's mode on an AMD card: the engine's master switch, kept in the
+/// Extra settings by Settings' frame generator row ("" GDFG, "1" Mud-Vision) and handed to the
+/// engine only where GDFG generates on an AMD card (`cmac::cmac_env`). F1 shows it as GDFG's.
+pub(super) const MUD_VISION: &str = "CMAC_AMD_MUDVISION";
+
+/// Whether Mud-Vision is offered on a card of `maker`: AMD's only, never NVIDIA's or Intel's.
+pub(super) const fn mud_vision_offered(maker: Maker) -> bool {
+    matches!(maker, Maker::Amd)
+}
+
+/// Whether the Extra settings `extra` choose Mud-Vision: the last [`MUD_VISION`] there, any
+/// case, is "1".
+pub(super) fn mud_vision_typed(extra: &str) -> bool {
+    extra
+        .split([';', '\n'])
+        .rev()
+        .filter_map(|s| s.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(MUD_VISION))
+        .is_some_and(|(_, v)| v.trim() == "1")
+}
+
 /// Whether the card the game runs on is Intel's (PCI vendor 0x8086), which
 /// [`Maker::Other`] shares with an older NVIDIA card. Never in a test, which has its own.
 pub(super) fn intel_card() -> bool {
@@ -1429,6 +1450,18 @@ impl Choices {
         u8::try_from(self.xess_fg + 1).unwrap_or(u8::MAX).clamp(2, self.xess_fg_most().max(2))
     }
 
+    /// Whether Mud-Vision, GDFG's mode, is chosen (2026-12-29): the frame generator row of
+    /// Settings ([`MUD_VISION`] in the Extra settings, "1"), on an AMD card only.
+    pub(super) fn mud_vision_chosen(&self) -> bool {
+        mud_vision_offered(self.maker) && mud_vision_typed(&self.extra)
+    }
+
+    /// Whether Mud-Vision runs with these choices: chosen, and GDFG generating (frame generation
+    /// on, upscaling, Intel XeSS's frame generation not chosen: one generator at a time).
+    pub(super) fn mud_vision_main(&self) -> bool {
+        self.mud_vision_chosen() && self.framegen && self.fsr != 0 && !self.xess_fg_main()
+    }
+
     /// Whether DLSS is chosen and the card has it.
     pub(super) fn uses_dlss(&self) -> bool {
         self.dlss && self.maker == Maker::NvidiaRtx
@@ -1914,6 +1947,29 @@ mod tests {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
         assert_eq!((amd.xess_fg, amd.xess_fg_main(), amd.framegen), (0, false, false), "GDFG stays the default");
         assert!(!Choices { maker: Maker::NvidiaRtx, xess_fg: 2, ..Choices::default() }.xess_fg_main());
+    }
+
+    /// Mud-Vision (2026-12-29): GDFG's mode, offered on an AMD card only, off by default, and
+    /// running only where GDFG generates (never with XeSS's frame generation).
+    #[test]
+    fn mud_vision_is_amd_only_and_never_the_default() {
+        assert!(mud_vision_offered(Maker::Amd));
+        assert!(!mud_vision_offered(Maker::NvidiaRtx) && !mud_vision_offered(Maker::Other));
+        let on = format!("{MUD_VISION}=1");
+        assert!(mud_vision_typed(&on) && mud_vision_typed("A=1; cmac_amd_mudvision = 1 ;B=2"));
+        assert!(!mud_vision_typed("") && !mud_vision_typed(&format!("{MUD_VISION}=0")));
+        assert!(!mud_vision_typed(&format!("{MUD_VISION}=1;{MUD_VISION}=0")), "the last one counts");
+        let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, ..Choices::default() };
+        assert!(!amd.mud_vision_chosen() && !amd.mud_vision_main(), "GDFG stays the default");
+        let mv = Choices { extra: on.clone(), ..amd.clone() };
+        assert!(mv.mud_vision_chosen() && mv.mud_vision_main());
+        assert!(!Choices { framegen: false, ..mv.clone() }.mud_vision_main(), "frame generation off");
+        assert!(!Choices { fsr: 0, ..mv.clone() }.mud_vision_main(), "no upscaler");
+        assert!(!Choices { xess_fg: 1, ..mv.clone() }.mud_vision_main(), "XeSS chosen: one generator at a time");
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let other = Choices { maker, ..mv.clone() };
+            assert!(!other.mud_vision_chosen() && !other.mud_vision_main(), "{maker:?}");
+        }
     }
 
     #[test]

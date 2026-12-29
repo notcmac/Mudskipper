@@ -979,7 +979,16 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         //: GDFG wherever DLSS's cannot run, [`frame_generator`].)
         let (generator, why) = frame_generator(dlss_g, amd, rtx, has_dll);
         to_menu("frame_generator", generator, "CMAC_FRAME_GENERATOR", why);
+        // Mud-Vision (2026-12-29), GDFG's mode: chosen in Settings' frame generator row, on an
+        // AMD card with GDFG generating only; with GDFG or Off chosen the switch is not set.
+        if amd && generator == "gdfg" && c.mud_vision_main() {
+            set(super::choices::MUD_VISION, "1".to_owned(), "Mud-Vision chosen: GDFG's mode on an AMD card");
+        }
     }
+    // (Said after the last `set`, as the generator's line.)
+    let mud_vision_line = (c.mud_vision_chosen() && !c.mud_vision_main()).then(|| {
+        format!("{}: Mud-Vision chosen, but GDFG does not generate (frame generation off, no upscaler, or Intel XeSS chosen): off", super::choices::MUD_VISION)
+    });
     // Reflex as chosen on an RTX card (Off, On, On + Boost: a row of its own
     // since 2026-12-08; it was always On); off on any other.
     let reflex = REFLEX[c.reflex.min(REFLEX.len() - 1)].0;
@@ -1051,6 +1060,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             format!("Intel XeSS {}x ({xess_from}); GDFG off", c.xess_fg_times())
         } else if xess_main {
             "none: Intel XeSS chosen, but its files are not unpacked (GDFG off)".to_owned()
+        } else if generates && c.mud_vision_main() {
+            "GDFG in its Mud-Vision mode; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
         } else if generates {
             "GDFG; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
         } else {
@@ -1317,6 +1328,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         if rtx && k == super::more_better::BEER && matches!(v.trim(), "0" | "1") {
             continue;
         }
+        // (Mud-Vision's switch: the frame generator row's, handed above where GDFG generates on an
+        // AMD card, and never on another card, 2026-12-29.)
+        if k == super::choices::MUD_VISION {
+            continue;
+        }
         // (An older launcher's sharpness: said by today's row, `test_build`.)
         if test_build::replaced(&k, &v) {
             continue;
@@ -1359,6 +1375,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     menu.retain(|m| !env.contains_key(m.switch));
     // (The frame generator chosen, for the black box: after the last `set`, 2026-12-29.)
     said.extend(generator_line);
+    said.extend(mud_vision_line);
     // (The learning parts asked for, one line for the run's log and a tester's report.)
     said.push(learning::launch_line(&c.extra, c.maker));
     // (2026-12-28, AMD's Low and Medium ray-traced shadows: which way they went, for the run's
@@ -5633,6 +5650,48 @@ mod tests {
             assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("2x".into()));
             assert!(value(&menu, "frame_generator").is_some());
             assert!(!said.iter().any(|l| l.starts_with("frame generator:")));
+        }
+    }
+
+    /// 2026-12-29: Mud-Vision, GDFG's mode, chosen in the frame generator row: on an AMD card
+    /// with GDFG generating, the generator handed is still "gdfg" and `CMAC_AMD_MUDVISION=1` is
+    /// set; with GDFG or Off (or XeSS) chosen it is not set; never on an NVIDIA or Intel card,
+    /// whatever the Extra settings hold.
+    #[test]
+    fn mud_vision_is_gdfg_with_its_switch_on_amd_only() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let switch = crate::launcher::choices::MUD_VISION;
+        let value = |menu: &[ForMenu], k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
+        let mv = format!("{switch}=1");
+        let amd = Choices { maker: Maker::Amd, fsr: 2, framegen: true, framegen_times: 3, extra: mv.clone(), ..Choices::default() };
+        let (env, said, menu) = cmac_env(&amd, &cmac, &dir, &dir.join("fsr"));
+        assert_eq!(env.get(switch).map(String::as_str), Some("1"));
+        assert_eq!(value(&menu, "frame_generator"), Some("gdfg".into()), "GDFG generates, in its mode");
+        assert_eq!(value(&menu, "frame_generation"), Some("3x".into()), "the count is the slide cap");
+        assert!(said.iter().any(|l| l.contains("Mud-Vision mode")), "{said:?}");
+        // GDFG (nothing typed, or 0) chosen: no switch.
+        for extra in [String::new(), format!("{switch}=0")] {
+            let (env, _, menu) = cmac_env(&Choices { extra, ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
+            assert!(!env.contains_key(switch));
+            assert_eq!(value(&menu, "frame_generator"), Some("gdfg".into()));
+        }
+        // Chosen, but GDFG does not generate: off, and said.
+        for c in [
+            Choices { framegen: false, ..amd.clone() },
+            Choices { fsr: 0, ..amd.clone() },
+            Choices { xess_fg: 1, ..amd.clone() },
+        ] {
+            let (env, said, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            assert!(!env.contains_key(switch), "{c:?}");
+            assert!(said.iter().any(|l| l.starts_with(switch) && l.ends_with(": off")), "{said:?}");
+        }
+        // Never on another maker's card, even typed by hand.
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let (env, said, menu) = cmac_env(&Choices { maker, ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
+            assert!(!env.contains_key(switch), "{maker:?}");
+            assert!(!said.iter().any(|l| l.contains("Mud-Vision")), "{maker:?}: {said:?}");
+            assert_ne!(value(&menu, "frame_generator"), Some("mud-vision".into()));
         }
     }
 
