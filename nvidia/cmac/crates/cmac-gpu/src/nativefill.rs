@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use crate::tablefill::{CBV, CLASS_SHIFT, INDEX, SRV, UAV};
 use crate::tabletold::Telling;
 
-/// `CMAC_NATIVE`: the native path as a whole, off unless set (the launcher's "CMAC Windows
-/// (Native)"). Each part has a switch of its own that is asked first.
+/// `CMAC_NATIVE`: the native path as a whole, off unless set (the launcher's "CMAC
+/// Native"). Each part has a switch of its own that is asked first.
 pub(crate) fn native() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -39,7 +39,7 @@ pub(crate) fn native() -> bool {
 /// The engine that plays, by the name the launcher has for it (its `cmac::native::NAME`), the same
 /// in every language: the window's title, F5's panel and the F1 menu's foot say it.
 pub fn engine_name() -> &'static str {
-    if native() { "CMAC Windows (Native)" } else { "CMAC" }
+    if native() { "CMAC Native" } else { "CMAC" }
 }
 
 /// What a part's own switch asks for (`CMAC_NATIVE_TABLES`, `CMAC_NATIVE_FINDS`).

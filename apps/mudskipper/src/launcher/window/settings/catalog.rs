@@ -298,7 +298,7 @@ pub(in super::super) enum Mine {
     LibraryReset,
     /// The tuner's saved choices deleted (a button).
     TuneReset,
-    /// The engine that plays (2026-12-26, `cmac::native`): CMAC, or CMAC Windows (Native).
+    /// The engine that plays (2026-12-26, `cmac::native`): CMAC, or CMAC Native.
     Engine,
 }
 
@@ -2300,7 +2300,7 @@ mod tests {
             assert_eq!(game.contains(&engine), maker == Maker::NvidiaRtx, "{maker:?}");
         }
         let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        assert_eq!(options(engine, &c), (vec!["CMAC".to_owned(), "CMAC Windows (Native)".to_owned()], 0));
+        assert_eq!(options(engine, &c), (vec!["CMAC".to_owned(), "CMAC Native".to_owned()], 0));
         assert!(has_value(engine) && !label(engine).is_empty() && !help(engine).is_empty());
         let before = why(engine, &c);
         set(engine, 1, &mut c);

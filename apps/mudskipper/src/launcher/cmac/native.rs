@@ -1,4 +1,4 @@
-//! CMAC Windows (Native) (2026-12-28): the second of the two engines Settings offers on an NVIDIA RTX card.
+//! CMAC Native (2026-12-28): the second of the two engines Settings offers on an NVIDIA RTX card.
 //!
 //! It is CMAC itself, the same program with the same saves, settings, menus and prepared shaders, started with [`SWITCH`] on: the parts of the game's
 //! drawing CMAC has a native way for are then done by that way, and everything else as ever (`nvidia/cmac/docs/native-path.md`).
@@ -8,7 +8,7 @@
 use crate::launcher::choices::{Choices, Maker};
 
 /// The engine's name, the same everywhere and in every language.
-pub(in crate::launcher) const NAME: &str = "CMAC Windows (Native)";
+pub(in crate::launcher) const NAME: &str = "CMAC Native";
 
 /// CMAC's switch for it: every native part that has not been switched by itself.
 pub(super) const SWITCH: &str = "CMAC_NATIVE";
