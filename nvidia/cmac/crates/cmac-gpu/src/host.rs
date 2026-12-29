@@ -22197,6 +22197,9 @@ struct Presenter {
     /// Mud-Vision's swap chain flag as the swap chain was made ([`mudvision_chain_flags`]),
     /// named again at every resize; 0 off.
     mv_flags: DXGI_SWAP_CHAIN_FLAG,
+    /// Mud-Vision's back buffers as the swap chain holds them ([`mudvision_buffer_count`]); 0 off.
+    /// With [`Self::mv_flags`], the shape [`mudvision_chain_to_change`] compares with the run's.
+    mv_buffers: u32,
     /// Its frame-latency waitable object, closed with the presenter (Mud-Vision only; held
     /// for its drop, read through [`Host::frame_latency_waitable`]).
     _mv_waitable: Option<MudVisionWaitable>,
@@ -25960,6 +25963,31 @@ impl Host {
             crate::slfg::chain_let_go();
             *presenter = None;
         }
+        // Mud-Vision (AMD only) turned on or off since the swap chain was made (frame generation
+        // or the generator changed in F1, the menu's choice, an auto-off): the chain's shape (its
+        // frame-latency waitable object, its back buffers) is Mud-Vision's only while it runs.
+        // Made again as for Streamline's change above, once the change has held for
+        // [`MUDVISION_CHANGE_AFTER`] presents. Every switch off: the shapes are both plain.
+        if let Some(p) = presenter.as_ref()
+            && mudvision_chain_to_change(p.mv_flags, p.mv_buffers)
+        {
+            settle_now(WHY_SYNC);
+            crate::dlssfg::prepare_change(true)?;
+            if !present_queue_idle(p.present_queue.as_deref(), frame, None) {
+                return None;
+            }
+            crate::framewarp::before_resize();
+            let on = crate::gdfg::mudvision::on();
+            tracing::info!(
+                frame,
+                on,
+                buffers = p.mv_buffers,
+                "swap chain: made again, Mud-Vision turned {} (its waitable object and back buffers)",
+                if on { "on" } else { "off" }
+            );
+            crate::gdfg::mudvision::memory::chain_remade(on);
+            *presenter = None;
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -25996,6 +26024,10 @@ impl Host {
             match resized {
                 Ok(()) => {
                     (p.width, p.height, p.format) = (width, height, format);
+                    // (`buffers()` named Mud-Vision's count only while it runs.)
+                    if p.mv_buffers != 0 || p.mv_flags.0 != 0 {
+                        p.mv_buffers = mudvision_buffer_count(crate::gdfg::mudvision::on());
+                    }
                     p.filter.resize();
                     // 2026-12-15: verify the live swap chain after a mode change too.
                     if crate::rev7::selected() {
@@ -26608,7 +26640,13 @@ impl Host {
                 TEARING.store(can_tear, Ordering::Relaxed);
             }
             // Mud-Vision (AMD only, off by default): the frame-latency waitable object. Off: 0.
-            let mv_flags = mudvision_chain_flags(crate::gdfg::mudvision::on(), crate::gdfg::mudvision::config().waitable);
+            // What decides its shape (the memory level, the thin lists) is decided first, so the
+            // chain is made as Mud-Vision will run (review: Reduced's 4 buffers, no waitable chain
+            // for an Off decision). Every switch off: one load, nothing decided.
+            crate::gdfg::mudvision::switches::before_chain();
+            let mv_on = crate::gdfg::mudvision::on();
+            let mv_flags = mudvision_chain_flags(mv_on, crate::gdfg::mudvision::config().waitable);
+            let mv_buffers = mudvision_buffer_count(mv_on);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -26752,9 +26790,19 @@ impl Host {
                 trial_chain(&swap_chain);
             }
             let mv_waitable = mudvision_waitable(&swap_chain, mv_flags);
+            // Mud-Vision's auto-off (AMD only, under its master): it runs on the present queue and
+            // waits on the waitable object; a chain made without either turns it off for the run
+            // (said, and 1002 says the reason at the next title frame). The chain is then made
+            // again in the plain shape ([`mudvision_chain_to_change`]).
+            if mv_on
+                && let Some(reason) = mudvision_chain_missing(mv_flags, mv_waitable.is_some(), present_queue.is_some())
+            {
+                crate::gdfg::mudvision::switches::turn_off(reason);
+            }
             Ok(Presenter {
                 tearing: chain_tearing(&swap_chain),
                 mv_flags,
+                mv_buffers,
                 _mv_waitable: mv_waitable,
                 swap_chain,
                 present_queue,
@@ -26778,7 +26826,13 @@ impl Host {
 /// it costs a frame each time. True at once for a swap chain on the graphics queue.
 fn present_queue_idle(own: Option<&crate::present_queue::PresentQueue>, frame: u64, size: Option<(u32, u32)>) -> bool {
     let Some(own) = own else { return true };
+    // (Mud-Vision's hang guard, 1019: drains over 1 s and drains that ran out. Every switch off:
+    // one load, nothing timed.)
+    let timed = crate::gdfg::mudvision::config().master.then(std::time::Instant::now);
     let drain = own.idle();
+    if let Some(t0) = timed {
+        crate::gdfg::mudvision::memory::note_drain(t0.elapsed(), drain == crate::present_queue::DrainOutcome::Drained);
+    }
     if present_queue_change_goes_on(drain) {
         return true;
     }
@@ -30403,8 +30457,12 @@ impl Host {
 
     /// The swap chain's frame-latency waitable object, where the swap chain was made with
     /// the flag (Mud-Vision's `CMAC_AMD_MUDVISION_WAITABLE`, AMD only). It stays open until
-    /// that swap chain is let go (made again, or the window goes); `None` otherwise.
+    /// that swap chain is let go (made again, or the window goes); `None` otherwise. A handle
+    /// let go with its chain is closed only [`WAITABLE_GRACE`] later ([`MudVisionWaitable`]'s
+    /// drop), so one loaded here just before stays a live object for the reader's short wait
+    /// (review: a handle closed and recycled under the pacer's 2 ms wait).
     pub(crate) fn frame_latency_waitable(&self) -> Option<HANDLE> {
+        close_retired_waitables(std::time::Instant::now());
         let raw = MUDVISION_WAITABLE.load(Ordering::Acquire);
         (raw != 0).then_some(HANDLE(raw as *mut core::ffi::c_void))
     }
@@ -30502,11 +30560,115 @@ unsafe impl Sync for MudVisionWaitable {}
 impl Drop for MudVisionWaitable {
     fn drop(&mut self) {
         let _ = MUDVISION_WAITABLE.compare_exchange(self.0.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
-        // SAFETY: the handle `GetFrameLatencyWaitableObject` gave, closed once, here.
+        // (Not closed at once: a reader may have loaded it just before. Closed once it is
+        // [`WAITABLE_GRACE`] old, by the next reader or the next drop.)
+        let now = std::time::Instant::now();
+        RETIRED_WAITABLES.lock().unwrap_or_else(|e| e.into_inner()).push((self.0.0 as isize, now));
+        close_retired_waitables(now);
+    }
+}
+
+/// How long a let-go waitable object stays open ([`MudVisionWaitable`]'s drop): far longer
+/// than a reader holds it (the pacer's wait is 2 ms at most).
+const WAITABLE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Waitable objects let go with their swap chains, and when ([`close_retired_waitables`]).
+static RETIRED_WAITABLES: Mutex<Vec<(isize, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// The handles of `retired` at least [`WAITABLE_GRACE`] old at `now`, taken out (pure; tested).
+fn due_waitables(retired: &mut Vec<(isize, std::time::Instant)>, now: std::time::Instant) -> Vec<isize> {
+    let mut due = Vec::new();
+    retired.retain(|&(h, at)| {
+        let old = now.saturating_duration_since(at) >= WAITABLE_GRACE;
+        if old {
+            due.push(h);
+        }
+        !old
+    });
+    due
+}
+
+/// Closes the let-go waitable objects that are old enough. Nothing let go (every switch off): one
+/// lock of an empty list, only where Mud-Vision's chain existed.
+fn close_retired_waitables(now: std::time::Instant) {
+    let due = due_waitables(&mut RETIRED_WAITABLES.lock().unwrap_or_else(|e| e.into_inner()), now);
+    for h in due {
+        // SAFETY: a handle `GetFrameLatencyWaitableObject` gave, no longer handed out, closed once.
         unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            let _ = windows::Win32::Foundation::CloseHandle(HANDLE(h as *mut core::ffi::c_void));
         }
     }
+}
+
+/// Mud-Vision's back buffers of a swap chain made or resized now: [`buffers`]'s count while
+/// Mud-Vision runs (`on`) and the chain is ours, else 0 (pure but for the count).
+fn mudvision_buffer_count(on: bool) -> u32 {
+    if on && !crate::slfg::owns_chain() { buffers() } else { 0 }
+}
+
+/// What a chain made for Mud-Vision (`flags`) lacks, as its off reason (pure; tested): the
+/// waitable object asked for (`waitable`) or the present queue (`queue`).
+fn mudvision_chain_missing(
+    flags: DXGI_SWAP_CHAIN_FLAG,
+    waitable: bool,
+    queue: bool,
+) -> Option<crate::gdfg::mudvision::OffReason> {
+    use crate::gdfg::mudvision::OffReason;
+    if flags.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 != 0 && !waitable {
+        Some(OffReason::ChainRefused)
+    } else if !queue {
+        Some(OffReason::NoPresentQueue)
+    } else {
+        None
+    }
+}
+
+/// Presents in a row a swap chain's Mud-Vision shape must differ from the run's before it is made
+/// again (a change that comes and goes within a frame or two, a menu's pause, makes none).
+const MUDVISION_CHANGE_AFTER: u32 = 30;
+
+/// Presents in a row the shapes have differed ([`mudvision_chain_to_change`]).
+static MUDVISION_DIFFERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether the swap chain made with Mud-Vision's `flags` and `buffers` is to be made again:
+/// the run's shape now (Mud-Vision on or off, [`crate::gdfg::mudvision::on`]) differs, and has
+/// for [`MUDVISION_CHANGE_AFTER`] presents. Every switch off: both shapes plain, never.
+fn mudvision_chain_to_change(flags: DXGI_SWAP_CHAIN_FLAG, buffers: u32) -> bool {
+    let on = crate::gdfg::mudvision::on();
+    let want_flags = mudvision_chain_flags(on, crate::gdfg::mudvision::config().waitable);
+    let differs = (want_flags, if on { mudvision_buffer_count(true) } else { 0 }) != (flags, buffers);
+    held_for(&MUDVISION_DIFFERS, differs, MUDVISION_CHANGE_AFTER)
+}
+
+/// Counts `differs` in a row in `count` (set back to 0 by a match); true once it reached `need`,
+/// and the count starts again (pure but for the counter; tested).
+fn held_for(count: &std::sync::atomic::AtomicU32, differs: bool, need: u32) -> bool {
+    if !differs {
+        if count.load(Ordering::Relaxed) != 0 {
+            count.store(0, Ordering::Relaxed);
+        }
+        return false;
+    }
+    let n = count.fetch_add(1, Ordering::Relaxed) + 1;
+    if n >= need {
+        count.store(0, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+/// The menu's Mud-Vision choice, live (AMD only; `gdfg::mudvision::switches::ask`): `false`
+/// turns it off now (GDFG runs as without it; the swap chain is made again in the plain shape at
+/// a later present), `true` back on where it was asked for at the start. Turning it on where it
+/// was not stays for the next start: the render-phase detour and the switches are read once, at
+/// the start, before any frame. Before the switches are read it sets or clears the master.
+// (No caller yet: `cmac-hle` reaches it once `lib.rs` re-exports it, the integrator's patch.)
+#[allow(dead_code)]
+pub fn ask_mud_vision(on: bool) {
+    if !crate::amd_speed::amd() {
+        return;
+    }
+    crate::gdfg::mudvision::switches::ask(on);
 }
 
 /// Mud-Vision's swap chain flag (interfaces §1.8): the frame-latency waitable object, under
@@ -30569,6 +30731,57 @@ mod mudvision_host_tests {
         // Off (the skeleton's switches, any non-AMD card): the plain count is untouched.
         if !crate::gdfg::mudvision::on() {
             assert_eq!(swap_buffers_for(None, true), 3);
+        }
+    }
+
+    /// Review fix (30408): a let-go waitable object is closed only once it is old enough, so a
+    /// reader's load just before stays a live object for its 2 ms wait.
+    #[test]
+    fn a_let_go_waitable_is_closed_only_after_its_grace() {
+        let t0 = std::time::Instant::now();
+        let mut retired = vec![(11, t0), (22, t0 + std::time::Duration::from_millis(600))];
+        assert!(due_waitables(&mut retired, t0).is_empty(), "not at once");
+        assert!(due_waitables(&mut retired, t0 + std::time::Duration::from_millis(999)).is_empty());
+        assert_eq!(due_waitables(&mut retired, t0 + WAITABLE_GRACE), vec![11]);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(due_waitables(&mut retired, t0 + std::time::Duration::from_secs(5)), vec![22]);
+        assert!(retired.is_empty());
+    }
+
+    /// The auto-off of a chain made for Mud-Vision: the waitable object it asked for, then the
+    /// present queue.
+    #[test]
+    fn a_chain_without_its_waitable_or_queue_turns_mud_vision_off() {
+        use crate::gdfg::mudvision::OffReason;
+        let w = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        let none = DXGI_SWAP_CHAIN_FLAG(0);
+        assert_eq!(mudvision_chain_missing(w, true, true), None);
+        assert_eq!(mudvision_chain_missing(w, false, true), Some(OffReason::ChainRefused));
+        assert_eq!(mudvision_chain_missing(w, false, false), Some(OffReason::ChainRefused));
+        assert_eq!(mudvision_chain_missing(w, true, false), Some(OffReason::NoPresentQueue));
+        // WAITABLE=0: no object asked for, none missing.
+        assert_eq!(mudvision_chain_missing(none, false, true), None);
+        assert_eq!(mudvision_chain_missing(none, false, false), Some(OffReason::NoPresentQueue));
+    }
+
+    /// The chain is made again only once its shape has differed for the whole run of presents.
+    #[test]
+    fn the_chain_is_made_again_once_a_change_held() {
+        let n = std::sync::atomic::AtomicU32::new(0);
+        assert!(!held_for(&n, false, 3));
+        assert!(!held_for(&n, true, 3));
+        assert!(!held_for(&n, true, 3));
+        assert!(!held_for(&n, false, 3), "a change that went away");
+        assert!(!held_for(&n, true, 3));
+        assert!(!held_for(&n, true, 3));
+        assert!(held_for(&n, true, 3));
+        assert!(!held_for(&n, true, 3), "counted again after");
+        // Every switch off (this process's switches): the plain shape never changes.
+        if !crate::gdfg::mudvision::config().master {
+            for _ in 0..(MUDVISION_CHANGE_AFTER * 2) {
+                assert!(!mudvision_chain_to_change(DXGI_SWAP_CHAIN_FLAG(0), 0));
+            }
+            assert_eq!(mudvision_buffer_count(false), 0);
         }
     }
 

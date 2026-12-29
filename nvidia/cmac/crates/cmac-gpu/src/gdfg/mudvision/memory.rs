@@ -1,6 +1,7 @@
 //! LOWMEM auto, reduced mode, auto-off, memory counts (interfaces §1.14, L19; `PLAN.md` §6).
 //!
-//! At the first frame Mud-Vision asks the card's memory figures (`crate::cardmem::figures`) once and picks a
+//! Before the first swap chain is made (`switches::before_chain`; else at the first frame) Mud-Vision asks the
+//! card's memory figures (`crate::cardmem::figures`) once and picks a
 //! level: Full, Reduced (4 back buffers, at most 2 slides, no fill, shadows read in place or off) or Off (auto-off,
 //! `OffReason::Memory`). Every texture Mud-Vision makes is counted through [`made`]. New buffers are plain
 //! committed resources of ours; the memory system is not touched (no format, placement or residency change).
@@ -11,6 +12,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
@@ -167,6 +169,8 @@ pub(crate) fn decide_at_first_frame() {
         tracing::warn!("Mud-Vision turned off: too little card memory room (OffReason::Memory)");
     }
     emit_state(r.as_ref(), l, 0);
+    // (Said: the next title frame says 1002 again only at a change or after its window.)
+    SAID_STATE.store(state_key(switches::on(), switches::off_reason()), Relaxed);
 }
 
 /// False only once the first frame's decision was Off (auto-off); true before it, so `switches::on()` does not
@@ -271,9 +275,68 @@ fn emit_state(r: Option<&Room>, l: Level, frames: u64) {
     );
 }
 
-/// 1018 (bytes_made, free_room_mb, level, budget_mb) and 1002 mudvision_state at each change and every 5 s.
-/// Called once per title frame; decides the level first if it is not decided yet. Nothing unless the master was
-/// asked for on an AMD card.
+/// What 1002 said last (`state_key`); 0: nothing said yet.
+static SAID_STATE: AtomicU32 = AtomicU32::new(0);
+
+/// 1002's key for a change (pure): on, and the off reason; never 0.
+fn state_key(on: bool, reason: OffReason) -> u32 {
+    (1 << 31) | u32::from(on) | (u32::from(reason as u16) << 1)
+}
+
+/// Whether `key` differs from what was said last; it is kept as said.
+fn changed(said: &AtomicU32, key: u32) -> bool {
+    said.swap(key, Relaxed) != key
+}
+
+/// The hang guard's counts for 1019 (`mudvision_guard`) that the host's swap chain side has (the pacer's
+/// waitable timeouts are its own: `present::say`): idle drains of the present queue over 1 s, and drains that ran
+/// out with lists still on the queue (`lists_unsent`). FRAC=fence is not built, so `frac_timeouts` stays 0.
+static DRAINS_OVER_1S: AtomicU64 = AtomicU64::new(0);
+static DRAINS_UNSENT: AtomicU64 = AtomicU64::new(0);
+
+/// A drain over this long is counted (`idle_drains_over_1s`).
+const SLOW_DRAIN: Duration = Duration::from_secs(1);
+
+/// The host drained the present queue (`host::present_queue_idle`): `took` long, and whether it ran everything
+/// (`false`: it ran out or the device was removed, lists left on it). Counted only under the master.
+pub(crate) fn note_drain(took: Duration, drained: bool) {
+    if !switches::config().master {
+        return;
+    }
+    if took > SLOW_DRAIN {
+        DRAINS_OVER_1S.fetch_add(1, Relaxed);
+    }
+    if !drained {
+        DRAINS_UNSENT.fetch_add(1, Relaxed);
+    }
+}
+
+/// The swap chain was made again for Mud-Vision turned `on` or off (`Host::present`): 1002 at once,
+/// with a note, and the next title frame says only a later change. Nothing unless the master was asked.
+pub(crate) fn chain_remade(on: bool) {
+    if !switches::config().master {
+        return;
+    }
+    let cfg = switches::config();
+    let cap = switches::slide_cap(crate::dlssfg::asked());
+    let reason = switches::off_reason();
+    events::emit_note(
+        events::STATE,
+        reason as u16,
+        [mode_bits(on, cfg.queue, cap, current()), u64::from(cap), bytes_made() >> 20, 0],
+        if on { "swap chain made again: Mud-Vision on" } else { "swap chain made again: Mud-Vision off" },
+    );
+    SAID_STATE.store(state_key(on, reason), Relaxed);
+}
+
+/// 1019's `p` of the guard counts since the last window (pure: taken from the two counters).
+fn take_guard(over: &AtomicU64, unsent: &AtomicU64) -> [u64; 4] {
+    [0, 0, over.swap(0, Relaxed), unsent.swap(0, Relaxed)]
+}
+
+/// 1018 (bytes_made, free_room_mb, level, budget_mb) and 1002 mudvision_state at once at each change (on/off,
+/// the off reason) and every 5 s; 1019 with the host's guard counts when any. Called once per title frame;
+/// decides the level first if it is not decided yet. Nothing unless the master was asked for on an AMD card.
 pub(crate) fn say_state() {
     if !switches::config().master {
         return;
@@ -282,12 +345,14 @@ pub(crate) fn say_state() {
     let Some(l) = current() else {
         return;
     };
+    let key = state_key(switches::on(), switches::off_reason());
+    let now_changed = changed(&SAID_STATE, key);
     let frames = {
         let mut w = WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         w.frames += 1;
         let now = Instant::now();
         let began = *w.began.get_or_insert(now);
-        if now.duration_since(began) < EVERY {
+        if now.duration_since(began) < EVERY && !now_changed {
             return;
         }
         let frames = w.frames;
@@ -295,6 +360,10 @@ pub(crate) fn say_state() {
         frames
     };
     emit_state(room().as_ref(), l, frames);
+    let guard = take_guard(&DRAINS_OVER_1S, &DRAINS_UNSENT);
+    if guard.iter().any(|&v| v != 0) {
+        events::emit(events::GUARD, 0, guard);
+    }
 }
 
 #[cfg(test)]
@@ -403,6 +472,26 @@ mod tests {
         assert_eq!(mode_bits(false, SlideQueue::Present, 0, None), 3 << 6);
         assert_eq!(level_aux(Some(Level::Reduced)), 1);
         assert_eq!(level_aux(None), 3);
+    }
+
+    /// Review fix: 1002 is said at once at a change (on/off, the reason), not only every 5 s.
+    #[test]
+    fn a_change_is_said_at_once() {
+        let said = AtomicU32::new(0);
+        assert!(changed(&said, state_key(true, OffReason::None)), "the first is a change");
+        assert!(!changed(&said, state_key(true, OffReason::None)));
+        assert!(changed(&said, state_key(false, OffReason::NotGdfg)));
+        assert!(changed(&said, state_key(false, OffReason::PassesFailed)), "another reason is a change");
+        assert!(!changed(&said, state_key(false, OffReason::PassesFailed)));
+        assert_ne!(state_key(false, OffReason::None), 0);
+    }
+
+    /// The guard's counts (1019): taken once, then 0 again.
+    #[test]
+    fn guard_counts_are_taken() {
+        let (over, unsent) = (AtomicU64::new(2), AtomicU64::new(1));
+        assert_eq!(take_guard(&over, &unsent), [0, 0, 2, 1]);
+        assert_eq!(take_guard(&over, &unsent), [0; 4]);
     }
 
     #[test]
