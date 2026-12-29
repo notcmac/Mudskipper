@@ -270,15 +270,45 @@ pub(super) const fn mud_vision_offered(maker: Maker) -> bool {
     matches!(maker, Maker::Amd)
 }
 
-/// Whether the Extra settings `extra` choose Mud-Vision: the last [`MUD_VISION`] there, any
-/// case, is "1".
-pub(super) fn mud_vision_typed(extra: &str) -> bool {
+/// The last value typed for `key` (any case) in the Extra settings `extra`, trimmed.
+fn typed_last<'a>(extra: &'a str, key: &str) -> Option<&'a str> {
     extra
         .split([';', '\n'])
         .rev()
         .filter_map(|s| s.split_once('='))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(MUD_VISION))
-        .is_some_and(|(_, v)| v.trim() == "1")
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim().trim_matches('"').trim())
+}
+
+/// Whether a switch's value is on by the engine's rule (`cmac-gpu` `mudvision::switches::value_on`):
+/// anything but empty, 0, off, false or no.
+fn switch_value_on(v: &str) -> bool {
+    !v.is_empty() && !["0", "off", "false", "no"].iter().any(|o| o.eq_ignore_ascii_case(v))
+}
+
+/// Whether the Extra settings `extra` choose Mud-Vision: the last [`MUD_VISION`] there, any
+/// case, is on by the engine's own rule ("1", "on", "true", "yes", ...; review: "on" typed by hand
+/// was dropped without a word).
+pub(super) fn mud_vision_typed(extra: &str) -> bool {
+    typed_last(extra, MUD_VISION).is_some_and(switch_value_on)
+}
+
+/// Why GDFG will not generate although the rows say it does: an override typed in the Extra
+/// settings (a scene flight's `CMAC_FRAME_GENERATION=off`, another generator named, Intel XeSS's
+/// frame generation asked for). `None`: nothing typed against it. The last value of each counts.
+pub(super) fn gdfg_typed_off(extra: &str) -> Option<&'static str> {
+    if typed_last(extra, "CMAC_FRAME_GENERATION").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "0" | "off")) {
+        return Some("frame generation turned off in the Extra settings");
+    }
+    if typed_last(extra, "CMAC_FRAME_GENERATOR")
+        .is_some_and(|v| !v.is_empty() && !["gdfg", "5", "mud-vision"].iter().any(|g| g.eq_ignore_ascii_case(v)))
+    {
+        return Some("another frame generator named in the Extra settings");
+    }
+    if typed_last(extra, "CMAC_XESS_FG").is_some_and(switch_value_on) {
+        return Some("Intel XeSS frame generation asked for in the Extra settings");
+    }
+    None
 }
 
 /// Whether the card the game runs on is Intel's (PCI vendor 0x8086), which
@@ -1959,6 +1989,22 @@ mod tests {
         assert!(mud_vision_typed(&on) && mud_vision_typed("A=1; cmac_amd_mudvision = 1 ;B=2"));
         assert!(!mud_vision_typed("") && !mud_vision_typed(&format!("{MUD_VISION}=0")));
         assert!(!mud_vision_typed(&format!("{MUD_VISION}=1;{MUD_VISION}=0")), "the last one counts");
+        // Review fix: the engine's words.
+        for w in ["on", "TRUE", "yes", " 1 ", "\"1\""] {
+            assert!(mud_vision_typed(&format!("{MUD_VISION}={w}")), "{w}");
+        }
+        for w in ["", "off", "False", "no", "0"] {
+            assert!(!mud_vision_typed(&format!("{MUD_VISION}={w}")), "{w}");
+        }
+        // What typed overrides turn GDFG off (a scene flight's, by hand).
+        assert!(gdfg_typed_off("CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off").is_some());
+        assert!(gdfg_typed_off("cmac_frame_generation = 0").is_some());
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATION=off;CMAC_FRAME_GENERATION=3x").is_none(), "the last one counts");
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATOR=fsr").is_some());
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATOR=gdfg;CMAC_FRAME_GENERATOR=Mud-Vision").is_none());
+        assert!(gdfg_typed_off("CMAC_XESS_FG=1").is_some());
+        assert!(gdfg_typed_off("CMAC_XESS_FG=0").is_none());
+        assert!(gdfg_typed_off("").is_none() && gdfg_typed_off("MUD_KEYS=1;CMAC_AMD_MUDVISION=1").is_none());
         let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, ..Choices::default() };
         assert!(!amd.mud_vision_chosen() && !amd.mud_vision_main(), "GDFG stays the default");
         let mv = Choices { extra: on.clone(), ..amd.clone() };
