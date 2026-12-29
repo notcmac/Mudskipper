@@ -315,7 +315,14 @@ fn read(table: u64, viewport: [f32; 2]) -> Option<Camera> {
     if !crate::host::read_into(address as *const u8, &mut bytes) {
         return None;
     }
-    Camera::decode_bytes(&bytes, viewport)
+    let camera = Camera::decode_bytes(&bytes, viewport);
+    // Mud-Vision (AMD only, off by default): when the camera reached the processor.
+    if let Some(c) = &camera
+        && (crate::gdfg::mudvision::switches::measuring() || crate::gdfg::mudvision::on())
+    {
+        crate::gdfg::mudvision::camera::read_at(crate::gdfg::mudvision::camera::qpc_now(), c);
+    }
+    camera
 }
 
 /// The newest camera that matches an upscaling of `render` with `jitter`
