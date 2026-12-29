@@ -1,6 +1,23 @@
-//! The slide pass: pipelines, descriptors, record (interfaces §1.10, L12). Skeleton: no slide is made.
+//! The slide pass: pipelines, descriptors, record (interfaces §1.10, L12).
+//!
+//! One compute pass of our own (`slide` in [`SOURCE`]) on the caller's open list, into the caller's texture
+//! (`generated[k]`): N's HUD-less picture warped to time `a` along N+1's backward motion (mode 0), or along N's
+//! own motion from GDFG's stash (mode 1, slide 1 gap) with the camera override for the world (mode 2, slide 1
+//! camera). The maths are in `slide.hlsl`'s header; the bindings and constants in `common.hlsl`.
+//!
+//! Nothing here runs unless a caller asks for a slide (`mudvision::on()` decides that, never this file): the
+//! passes are built the first time [`record`] is called, so with Mud-Vision off nothing is compiled or made.
+//!
+//! Card time: each slide is bracketed by a pair of timestamps of our own ring (not GDFG's `costs` ring, whose
+//! window sums are GDFG's own part); pairs are read back sixteen slides on, when their lists have surely run,
+//! and [`cost_window`] gives the p50/p99 of the last [`KEEP`] slides (for 1007 and `clock::lead`).
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATES, ID3D12GraphicsCommandList, ID3D12Resource};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::{Interface, s};
 
 /// The slide shader: one fragment per lane, joined (there is no `#include` handler). Compiled with
 /// `crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))` the first time `on()` asks for a slide.
@@ -38,26 +55,976 @@ pub(crate) struct Extra<'a> {
     pub rot: Option<[f32; 2]>,
 }
 
-/// Records one slide. False: not made (passes not built, a format the card cannot store, sizes); the
-/// caller shows N again instead (counted).
-pub(crate) fn record(i: &SlideInputs) -> bool {
-    false
+/// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
+mod flag {
+    pub const SHADOW: u32 = 1;
+    // (2: SHADOW_MASK, set by no one yet.)
+    pub const REFLECT: u32 = 4;
+    pub const FILL: u32 = 8;
+    pub const INPUT_CAM: u32 = 16;
+    pub const INVERTED: u32 = 32;
+    pub const HUDLESS: u32 = 64;
+    pub const STASH: u32 = 128;
+    pub const STASH_LOG: u32 = 256;
+    pub const STASH_NEAR: u32 = 512;
 }
 
-/// Card time per slide (GDFG's `costs::ring_begin/ring_end` under "mud-vision: slide"), for 1007.
-/// p50, p99 µs.
+/// Modes (`MvConst.mode`).
+pub(crate) const MODE_NEXT: u32 = 0;
+pub(crate) const MODE_GAP: u32 = 1;
+pub(crate) const MODE_CAMERA: u32 = 2;
+
+/// GDFG's `UI_TOLERANCE` (private to `gdfg.rs`; the same value).
+const UI_TOL: f32 = 0.02;
+/// Every stencil class pulls toward N's own point (GDFG's stash keeps only the classes it was told).
+const STENCIL_ALL: u32 = 0xFF;
+/// Root constants (`common.hlsl`, see "L00 changes" 2).
+const CONSTANTS: usize = 62;
+/// Descriptors a set takes: 16 shader resources, then 2 unordered-access views.
+const SRVS: u32 = 16;
+const PER: u32 = SRVS + 2;
+/// Sets of descriptors in our heap, used in turn (lists recorded before may not have run yet).
+const SETS: u32 = 64;
+/// Timestamp pairs in the ring, how many slides on a pair is read, and the samples kept.
+const PAIRS: u32 = 64;
+const LAG: u32 = 16;
+const KEEP: usize = 240;
+const UNIT: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// A format a shader can read (or store) a texture of `format` as: typeless, sRGB and depth forms as their plain
+/// ones (the gap frames' rule, plus the depth formats N+1's copies may come in).
+fn readable(format: DXGI_FORMAT) -> DXGI_FORMAT {
+    match format {
+        DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_FLOAT,
+        DXGI_FORMAT_R32G32_TYPELESS => DXGI_FORMAT_R32G32_FLOAT,
+        DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT => DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_D16_UNORM => DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_D24_UNORM_S8_UINT => DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        f => f,
+    }
+}
+
+/// The stash's used share as two unorm16 in one word (x low, y high): `MvConst.pad`.
+fn pack_share(share: [f32; 2]) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+    q(share[0]) | (q(share[1]) << 16)
+}
+
+/// What `MvConst` holds, before packing.
+#[derive(Clone, Copy, Debug)]
+struct Consts {
+    cam_override: [[f32; 4]; 4],
+    shadow_n1: [[f32; 4]; 4],
+    shadow_n: [[f32; 4]; 4],
+    a: f32,
+    mode: u32,
+    flags: u32,
+    ui_tol: f32,
+    out_size: [f32; 2],
+    render_size: [f32; 2],
+    motion_scale: [f32; 2],
+    input_rot: [f32; 2],
+    stencil_mask: u32,
+    stash_share: [f32; 2],
+}
+
+impl Consts {
+    /// The 62 words in `common.hlsl`'s order (matrices as their rows; the shader reads them transposed, so
+    /// `mul(v, M)` there is M·v).
+    fn pack(&self) -> [u32; CONSTANTS] {
+        let mut w = [0u32; CONSTANTS];
+        let mut at = 0;
+        let mut put = |v: u32| {
+            w[at] = v;
+            at += 1;
+        };
+        for m in [&self.cam_override, &self.shadow_n1, &self.shadow_n] {
+            for row in m {
+                for v in row {
+                    put(v.to_bits());
+                }
+            }
+        }
+        put(self.a.to_bits());
+        put(self.mode);
+        put(self.flags);
+        put(self.ui_tol.to_bits());
+        for pair in [self.out_size, self.render_size, self.motion_scale, self.input_rot] {
+            put(pair[0].to_bits());
+            put(pair[1].to_bits());
+        }
+        put(self.stencil_mask);
+        put(pack_share(self.stash_share));
+        w
+    }
+}
+
+/// Why a slide is not made (pure checks before anything is recorded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    Sizes,
+    NotUav,
+    Mode,
+    NoNext,
+    NoStash,
+    NoCamera,
+    BadA,
+}
+
+/// The checks of [`record`] on plain values: the out, HUD-less and final pictures the same size (not 0), the
+/// out storable, the mode's inputs given, and `a` finite. Ok: `a` clamped to `0..=1 + MOST_AHEAD`.
+#[allow(clippy::too_many_arguments)]
+fn admit(out: [u32; 2], hudless: [u32; 2], fin: [u32; 2], out_uav: bool, mode: u32, next: bool, stash: bool, camera: bool, a: f32) -> Result<f32, Refused> {
+    if out.contains(&0) || hudless != out || fin != out {
+        return Err(Refused::Sizes);
+    }
+    if !out_uav {
+        return Err(Refused::NotUav);
+    }
+    match mode {
+        MODE_NEXT if !next => return Err(Refused::NoNext),
+        MODE_GAP | MODE_CAMERA if !stash => return Err(Refused::NoStash),
+        MODE_CAMERA if !camera => return Err(Refused::NoCamera),
+        MODE_NEXT | MODE_GAP | MODE_CAMERA => {}
+        _ => return Err(Refused::Mode),
+    }
+    if !a.is_finite() {
+        return Err(Refused::BadA);
+    }
+    Ok(a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD))
+}
+
+/// Card µs between two timestamps at `frequency` ticks a second; None for an unwritten or backward pair.
+fn ticks_us(begin: u64, end: u64, frequency: u64) -> Option<u32> {
+    if begin == 0 || end <= begin || frequency == 0 {
+        return None;
+    }
+    Some(((end - begin) as u128 * 1_000_000 / u128::from(frequency)).min(u128::from(u32::MAX)) as u32)
+}
+
+/// p50 and p99 of the kept samples; None without any.
+fn window_of(samples: &VecDeque<u32>) -> Option<[u32; 2]> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut v: Vec<u32> = samples.iter().copied().collect();
+    let p = super::events::percentiles(&mut v);
+    Some([p[1], p[3]])
+}
+
+/// The slides' timestamp ring.
+struct Timer {
+    heap: ID3D12QueryHeap,
+    back: ID3D12Resource,
+    /// Ticks a second of the graphics queue (see the L12 interface note: the queues of one card share it on AMD).
+    frequency: u64,
+    next: u32,
+    written: [bool; PAIRS as usize],
+    samples: VecDeque<u32>,
+}
+
+impl Timer {
+    fn new(device: &ID3D12Device) -> Option<Timer> {
+        let frequency = crate::host::host()?.graphics_timestamp_frequency()?;
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: u64::from(PAIRS) * 16,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut heap: Option<ID3D12QueryHeap> = None;
+        let mut back: Option<ID3D12Resource> = None;
+        // SAFETY: plain creations of a query heap and a read-back buffer of ours.
+        unsafe {
+            device
+                .CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2 * PAIRS, NodeMask: 0 }, &mut heap)
+                .ok()?;
+            device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut back,
+                )
+                .ok()?;
+        }
+        super::memory::made(u64::from(PAIRS) * 16);
+        Some(Timer { heap: heap?, back: back?, frequency, next: 0, written: [false; PAIRS as usize], samples: VecDeque::new() })
+    }
+
+    /// The pair `LAG` slides back is read (its list has surely run), then a timestamp ahead of this slide.
+    fn begin(&mut self, list: &ID3D12GraphicsCommandList) -> u32 {
+        let at = self.next;
+        self.next = (at + 1) % PAIRS;
+        let old = (at + PAIRS - LAG) % PAIRS;
+        if self.written[old as usize] {
+            self.read(old);
+        }
+        // SAFETY: an open list and our query heap.
+        unsafe { list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * at) };
+        at
+    }
+
+    /// The timestamp behind the slide, and both to the read-back buffer.
+    fn end(&mut self, list: &ID3D12GraphicsCommandList, at: u32) {
+        // SAFETY: an open list, our heap and read-back buffer (always a copy's destination), the pair's place.
+        unsafe {
+            list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * at + 1);
+            list.ResolveQueryData(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * at, 2, &self.back, u64::from(at) * 16);
+        }
+        self.written[at as usize] = true;
+    }
+
+    fn read(&mut self, at: u32) {
+        self.written[at as usize] = false;
+        let range = D3D12_RANGE { Begin: at as usize * 16, End: at as usize * 16 + 16 };
+        let mut data = std::ptr::null_mut();
+        // SAFETY: our read-back buffer, mapped for the pair; its words are cleared so a pair whose list never ran
+        // is not read twice.
+        let (b, e) = unsafe {
+            if self.back.Map(0, Some(&range), Some(&mut data)).is_err() {
+                return;
+            }
+            let words = data.cast::<u64>().add(at as usize * 2);
+            let pair = (words.read(), words.add(1).read());
+            words.write(0);
+            words.add(1).write(0);
+            self.back.Unmap(0, Some(&range));
+            pair
+        };
+        if let Some(us) = ticks_us(b, e, self.frequency) {
+            if self.samples.len() == KEEP {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(us);
+        }
+    }
+}
+
+struct Passes {
+    device: ID3D12Device,
+    root: ID3D12RootSignature,
+    pipe: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    step: u32,
+    next: u32,
+    /// Formats asked whether a shader can store to them.
+    stores: Vec<(i32, bool)>,
+    timer: Option<Timer>,
+}
+
+// SAFETY: D3D12 objects are free-threaded; used under `PASSES`' lock.
+unsafe impl Send for Passes {}
+
+static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
+
+impl Passes {
+    fn new(device: &ID3D12Device) -> windows::core::Result<Passes> {
+        let code = crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))?;
+        // SAFETY: the root signature is inside the shader; plain creations.
+        unsafe {
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
+            let pipe = device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })?;
+            let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: SETS * PER,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            Ok(Passes { device: device.clone(), root, pipe, heap, step, next: 0, stores: Vec::new(), timer: Timer::new(device) })
+        }
+    }
+
+    /// Whether a shader can store to a texture of `format`.
+    fn can_store(&mut self, format: DXGI_FORMAT) -> bool {
+        if let Some(&(_, fits)) = self.stores.iter().find(|(f, _)| *f == format.0) {
+            return fits;
+        }
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+        // SAFETY: the query writes the structure of its size.
+        let asked = unsafe {
+            self.device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
+        };
+        let fits = asked.is_ok() && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0;
+        self.stores.push((format.0, fits));
+        fits
+    }
+
+    /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and a null u1) in the next set; the table's first.
+    fn table(&mut self, srvs: &[Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize], out: (&ID3D12Resource, DXGI_FORMAT)) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        let at = self.next * PER;
+        self.next = (self.next + 1) % SETS;
+        // SAFETY: our heap; views of live resources (or null views).
+        unsafe {
+            let cpu = self.heap.GetCPUDescriptorHandleForHeapStart();
+            let gpu = self.heap.GetGPUDescriptorHandleForHeapStart();
+            let cpu_at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + ((at + k) * self.step) as usize };
+            for (k, srv) in srvs.iter().enumerate() {
+                let format = srv.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |(_, f)| readable(f));
+                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: format,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 },
+                    },
+                };
+                self.device.CreateShaderResourceView(srv.map(|(r, _)| r), Some(&desc), cpu_at(k as u32));
+            }
+            let uav = |format: DXGI_FORMAT| D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: format,
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+            };
+            self.device.CreateUnorderedAccessView(out.0, None, Some(&uav(readable(out.1))), cpu_at(SRVS));
+            self.device.CreateUnorderedAccessView(None, None, Some(&uav(DXGI_FORMAT_R8G8B8A8_UNORM)), cpu_at(SRVS + 1));
+            D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(at * self.step) }
+        }
+    }
+}
+
+/// A texture's size.
+fn size_of_tex(r: &ID3D12Resource) -> ([u32; 2], D3D12_RESOURCE_DESC) {
+    // SAFETY: a live resource's description.
+    let d = unsafe { r.GetDesc() };
+    ([d.Width as u32, d.Height], d)
+}
+
+/// Records one slide. False: not made (passes not built, a format the card cannot store, sizes); the
+/// caller shows N again instead (counted).
+///
+/// States: N's pictures and `out` are taken in the states given and left in them; N's stash is in a compute
+/// shader's read (`gdfg::with_stash`); N+1's motion and depth copies and the M3 inputs are taken as already in
+/// `NON_PIXEL_SHADER_RESOURCE` (their owners leave them so). The list's descriptor heaps are set to ours.
+pub(crate) fn record(i: &SlideInputs) -> bool {
+    let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let made = crate::host::host().ok_or(()).and_then(|h| {
+            Passes::new(&h.device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
+        });
+        *slot = Some(made);
+    }
+    let Some(Ok(p)) = slot.as_mut() else {
+        return false;
+    };
+    let (out_size, od) = size_of_tex(i.out.0);
+    let (hud_size, hd) = size_of_tex(i.n_hudless.0);
+    let (fin_size, fd) = size_of_tex(i.n_final.0);
+    let out_uav = od.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0;
+    let Ok(a) = admit(out_size, hud_size, fin_size, out_uav, i.mode, i.next.is_some(), i.n_stash.is_some(), i.cam_override.is_some(), i.a) else {
+        return false;
+    };
+    if !p.can_store(readable(od.Format)) {
+        return false;
+    }
+
+    let mut srvs: [Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize] = [None; SRVS as usize];
+    srvs[0] = Some((i.n_hudless.0, hd.Format));
+    srvs[1] = Some((i.n_final.0, fd.Format));
+    let mut flags = 0;
+    if i.n_hudless.0.as_raw() != i.n_final.0.as_raw() {
+        flags |= flag::HUDLESS;
+    }
+    let mut stash_share = [0.0; 2];
+    if let Some(st) = &i.n_stash {
+        srvs[2] = Some((&st.tex, DXGI_FORMAT_R16G16B16A16_FLOAT));
+        stash_share = st.share;
+        flags |= flag::STASH;
+        if st.log_depth {
+            flags |= flag::STASH_LOG;
+        }
+        if st.near_larger {
+            flags |= flag::STASH_NEAR;
+        }
+    }
+    let (mut render, mut scale) = ([1.0f32; 2], [0.0f32; 2]);
+    if let Some(n) = i.next.filter(|_| i.mode == MODE_NEXT) {
+        if n.render.contains(&0) {
+            return false;
+        }
+        srvs[3] = Some((&n.motion, size_of_tex(&n.motion).1.Format));
+        srvs[4] = Some((&n.depth, size_of_tex(&n.depth).1.Format));
+        render = [n.render[0] as f32, n.render[1] as f32];
+        scale = n.scale;
+        if n.inverted {
+            flags |= flag::INVERTED;
+        }
+    }
+    let (mut shadow_n1, mut shadow_n) = (UNIT, UNIT);
+    if let Some(m) = &i.extra.shadow {
+        for (k, r) in [m.n1[0], m.n1[1], m.n[0], m.n[1]].into_iter().enumerate() {
+            srvs[7 + k] = Some((r, size_of_tex(r).1.Format));
+        }
+        shadow_n1 = m.n1_matrix;
+        shadow_n = m.n_matrix;
+        // (Bit 2, SHADOW_MASK, needs a mask source; there is none yet: L23's note 5.)
+        flags |= flag::SHADOW;
+    }
+    if let Some([albedo, normal]) = i.extra.surfaces {
+        srvs[11] = Some((albedo, size_of_tex(albedo).1.Format));
+        srvs[12] = Some((normal, size_of_tex(normal).1.Format));
+        flags |= flag::FILL;
+    }
+    if let Some(r) = i.extra.reflect {
+        srvs[13] = Some((r, size_of_tex(r).1.Format));
+        flags |= flag::REFLECT;
+    }
+    if i.extra.rot.is_some() {
+        flags |= flag::INPUT_CAM;
+    }
+    let consts = Consts {
+        cam_override: i.cam_override.unwrap_or(UNIT),
+        shadow_n1,
+        shadow_n,
+        a,
+        mode: i.mode,
+        flags,
+        ui_tol: UI_TOL,
+        out_size: [out_size[0] as f32, out_size[1] as f32],
+        render_size: render,
+        motion_scale: scale,
+        input_rot: i.extra.rot.unwrap_or([0.0; 2]),
+        stencil_mask: STENCIL_ALL,
+        stash_share,
+    }
+    .pack();
+
+    const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    let tr = crate::host::transition;
+    // (N's pictures not readable by compute shaders are moved there and back, each once.)
+    let mut moved: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> = Vec::with_capacity(2);
+    for (r, state) in [i.n_hudless, i.n_final] {
+        if state.0 & READ.0 != READ.0 && !moved.iter().any(|(m, _)| m.as_raw() == r.as_raw()) {
+            moved.push((r, state));
+        }
+    }
+    let table = p.table(&srvs, (i.out.0, od.Format));
+    let list = i.list;
+    // SAFETY: an open list; our heap, root signature and pipeline; the inputs moved to a shader's read and put
+    // back, `out` to unordered access and back.
+    unsafe {
+        let mut before: Vec<_> = moved.iter().map(|(t, s)| tr(t, *s, READ)).collect();
+        if i.out.1 != UAV {
+            before.push(tr(i.out.0, i.out.1, UAV));
+        }
+        if !before.is_empty() {
+            list.ResourceBarrier(&before);
+        }
+        let stamp = p.timer.as_mut().map(|t| t.begin(list));
+        list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+        list.SetComputeRootSignature(&p.root);
+        list.SetPipelineState(&p.pipe);
+        list.SetComputeRoot32BitConstants(0, CONSTANTS as u32, consts.as_ptr().cast(), 0);
+        list.SetComputeRootDescriptorTable(1, table);
+        list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(SRVS * p.step) });
+        list.Dispatch(out_size[0].div_ceil(8), out_size[1].div_ceil(8), 1);
+        if let (Some(t), Some(at)) = (p.timer.as_mut(), stamp) {
+            t.end(list, at);
+        }
+        let mut after: Vec<_> = moved.iter().map(|(t, s)| tr(t, READ, *s)).collect();
+        if i.out.1 != UAV {
+            after.push(tr(i.out.0, UAV, i.out.1));
+        } else {
+            after.push(D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::transmute_copy(i.out.0) }),
+                },
+            });
+        }
+        list.ResourceBarrier(&after);
+    }
+    true
+}
+
+/// Card time per slide, for 1007 and `clock::lead`: p50, p99 µs of the last slides read back (our own timestamp
+/// ring, not GDFG's `costs` ring, whose sums are GDFG's part); None before any.
 pub(crate) fn cost_window() -> Option<[u32; 2]> {
-    None
+    let slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Ok(p)) = slot.as_ref() else {
+        return None;
+    };
+    window_of(&p.timer.as_ref()?.samples)
 }
 
 #[cfg(test)]
 mod tests {
-    use windows::core::s;
+    use super::*;
 
     /// The joined source compiles as it is (the skeleton's identity fragments, then each lane's).
     #[test]
     fn source_compiles() {
         let code = crate::host::compile(super::SOURCE, s!("slide"), s!("cs_5_1")).expect("slide shader");
         assert!(!code.is_empty());
+    }
+
+    /// The constants land where `common.hlsl`'s packing puts them: 3 matrices (48 words), then a, mode, flags,
+    /// ui_tol, the four pairs, stencil_mask and the stash share; 62 in all.
+    #[test]
+    fn constants_follow_the_cbuffer() {
+        let mut cam = UNIT;
+        cam[0][3] = 0.25;
+        let c = Consts {
+            cam_override: cam,
+            shadow_n1: UNIT,
+            shadow_n: UNIT,
+            a: 0.5,
+            mode: MODE_CAMERA,
+            flags: flag::HUDLESS | flag::STASH,
+            ui_tol: UI_TOL,
+            out_size: [2560.0, 1440.0],
+            render_size: [1707.0, 960.0],
+            motion_scale: [1.0, -1.0],
+            input_rot: [0.0, 0.0],
+            stencil_mask: STENCIL_ALL,
+            stash_share: [1.0, 0.5],
+        }
+        .pack();
+        assert_eq!(c.len(), 62);
+        assert_eq!(f32::from_bits(c[3]), 0.25, "row 0, column 3: the rows in order");
+        assert_eq!(f32::from_bits(c[48]), 0.5);
+        assert_eq!(c[49], MODE_CAMERA);
+        assert_eq!(c[50], 64 | 128);
+        assert_eq!(f32::from_bits(c[51]), 0.02);
+        assert_eq!([f32::from_bits(c[52]), f32::from_bits(c[53])], [2560.0, 1440.0]);
+        assert_eq!([f32::from_bits(c[54]), f32::from_bits(c[55])], [1707.0, 960.0]);
+        assert_eq!(f32::from_bits(c[57]), -1.0);
+        assert_eq!(c[60], 0xFF);
+        assert_eq!(c[61], 0xFFFF | (32768 << 16));
+        // (The root signature's count is the same.)
+        assert!(SOURCE.contains("num32BitConstants=62"));
+    }
+
+    #[test]
+    fn the_stash_share_packs_to_a_twentieth_of_a_pixel() {
+        for share in [[0.0, 1.0], [0.6667, 0.75], [2.0 / 3.0, 1707.0 / 2048.0]] {
+            let u = pack_share(share);
+            let back = [(u & 0xFFFF) as f32 / 65535.0, (u >> 16) as f32 / 65535.0];
+            for k in 0..2 {
+                // (At a 3840-pixel stash, under a twentieth of a pixel.)
+                assert!((back[k] - share[k]).abs() * 3840.0 < 0.05, "{share:?} -> {back:?}");
+            }
+        }
+        assert_eq!(pack_share([-1.0, 3.0]), 0xFFFF << 16);
+    }
+
+    #[test]
+    fn formats_read_as_their_plain_forms() {
+        assert_eq!(readable(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB), DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(readable(DXGI_FORMAT_R32_TYPELESS), DXGI_FORMAT_R32_FLOAT);
+        assert_eq!(readable(DXGI_FORMAT_D32_FLOAT), DXGI_FORMAT_R32_FLOAT);
+        assert_eq!(readable(DXGI_FORMAT_R16G16_TYPELESS), DXGI_FORMAT_R16G16_FLOAT);
+        assert_eq!(readable(DXGI_FORMAT_R24G8_TYPELESS), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+        assert_eq!(readable(DXGI_FORMAT_R11G11B10_FLOAT), DXGI_FORMAT_R11G11B10_FLOAT);
+    }
+
+    #[test]
+    fn a_slide_is_refused_without_its_inputs() {
+        let s = [2560, 1440];
+        let ok = |mode, next, stash, cam, a| admit(s, s, s, true, mode, next, stash, cam, a);
+        assert_eq!(ok(MODE_NEXT, true, false, false, 0.5), Ok(0.5));
+        assert_eq!(ok(MODE_NEXT, false, true, false, 0.5), Err(Refused::NoNext));
+        assert_eq!(ok(MODE_GAP, true, false, false, 0.5), Err(Refused::NoStash));
+        assert_eq!(ok(MODE_GAP, false, true, false, 0.5), Ok(0.5));
+        assert_eq!(ok(MODE_CAMERA, false, true, false, 0.5), Err(Refused::NoCamera));
+        assert_eq!(ok(MODE_CAMERA, false, true, true, 0.5), Ok(0.5));
+        assert_eq!(ok(3, true, true, true, 0.5), Err(Refused::Mode));
+        assert_eq!(ok(MODE_NEXT, true, false, false, f32::NAN), Err(Refused::BadA));
+        assert_eq!(ok(MODE_NEXT, true, false, false, 7.0), Ok(1.0 + crate::gdfg::gapframe::MOST_AHEAD));
+        assert_eq!(ok(MODE_NEXT, true, false, false, -1.0), Ok(0.0));
+        assert_eq!(admit(s, [1280, 720], s, true, MODE_NEXT, true, false, false, 0.5), Err(Refused::Sizes));
+        assert_eq!(admit([0, 0], [0, 0], [0, 0], true, MODE_NEXT, true, false, false, 0.5), Err(Refused::Sizes));
+        assert_eq!(admit(s, s, s, false, MODE_NEXT, true, false, false, 0.5), Err(Refused::NotUav));
+    }
+
+    #[test]
+    fn card_time_and_its_window() {
+        assert_eq!(ticks_us(1_000, 101_000, 100_000_000), Some(1_000));
+        assert_eq!(ticks_us(0, 5, 100), None, "an unwritten pair");
+        assert_eq!(ticks_us(9, 9, 100), None);
+        assert_eq!(ticks_us(1, 2, 0), None);
+        assert_eq!(window_of(&VecDeque::new()), None);
+        let w: VecDeque<u32> = (1..=100).collect();
+        assert_eq!(window_of(&w), Some([50, 99]));
+    }
+
+    // ---- A CPU twin of slide.hlsl's search (mode 0 and mode 1), on one row of pixels ----
+
+    /// `mv_find_next` on a row of `w` pixels (shares of it): m the N+1 backward motion, n1 its nearness, nn N's
+    /// nearness and motion from N-1 (the stash), all by pixel. Some(src) when it lands on a surface N saw; Err(src) otherwise.
+    fn find_next(x: f32, a: f32, w: f32, m: &dyn Fn(f32) -> f32, n1: &dyn Fn(f32) -> f32, nn: Option<(&dyn Fn(f32) -> f32, &dyn Fn(f32) -> f32)>) -> Result<f32, f32> {
+        let s = 1.0 - a;
+        let px = 1.0 / w;
+        let offs = [-8.0 * px, 8.0 * px];
+        let mut cand = vec![m(x), 0.0];
+        if let Some((_, vn)) = nn {
+            cand.push(-vn(x));
+        }
+        let (mut far, mut bg) = (f32::MAX, m(x));
+        for o in offs {
+            cand.push(m(x + o));
+            if n1(x + o) < far {
+                far = n1(x + o);
+                bg = m(x + o);
+            }
+        }
+        let mut best: Option<(f32, f32, f32)> = None;
+        for c in cand {
+            let mut q = x - s * c;
+            let mut mq = m(q);
+            for _ in 0..3 {
+                q = x - s * mq;
+                mq = m(q);
+            }
+            let e = ((q + s * mq - x) * w).abs();
+            let n = n1(q);
+            if (0.0..=1.0).contains(&q) && e < 1.0 + 0.05 * (s * mq * w).abs() && best.is_none_or(|b| n > b.0) {
+                best = Some((n, q, mq));
+            }
+        }
+        if let Some((bn, q, mq)) = best {
+            let src = q + mq;
+            let Some((nn, _)) = nn else { return Ok(src) };
+            if nn(src) <= bn * 1.1 + 1e-6 {
+                return Ok(src);
+            }
+            let mut r = 4.0;
+            while r <= 32.0 {
+                for d in [-px, px] {
+                    let t = src + d * r;
+                    if (0.0..=1.0).contains(&t) && nn(t) <= bn * 1.1 + 1e-6 {
+                        return Err(t);
+                    }
+                }
+                r *= 2.0;
+            }
+        }
+        Err((x + a * bg).clamp(0.0, 1.0))
+    }
+
+    /// A 256-pixel row: a square on x 100-131 in N moving 16 pixels right to 116-147 in N+1 over a still
+    /// background; depth (larger near) 0.9 on the square, 0.1 behind.
+    const W: f32 = 256.0;
+    fn at(x: f32) -> f32 {
+        (x * W).floor()
+    }
+    fn on_next(x: f32) -> bool {
+        (116.0..148.0).contains(&at(x))
+    }
+    fn on_n(x: f32) -> bool {
+        (100.0..132.0).contains(&at(x))
+    }
+
+    #[test]
+    fn the_twin_finds_where_each_point_was() {
+        let m = |x: f32| if on_next(x) { -16.0 / W } else { 0.0 };
+        let n1 = |x: f32| if on_next(x) { 0.9 } else { 0.1 };
+        let nn = |x: f32| if on_n(x) { 0.9 } else { 0.1 };
+        let vn = |x: f32| if on_n(x) { 16.0 / W } else { 0.0 };
+        let px = |x: f32| (x + 0.5) / W;
+        // Halfway, the square is on 108-139: ahead of it covered, from where it was in N.
+        let src = find_next(px(136.0), 0.5, W, &m, &n1, Some((&nn, &vn))).expect("lands");
+        assert!(on_n(src) && (at(src) - 128.0).abs() <= 1.0, "136 at a half came from 128: {}", src * W);
+        assert!(on_n(find_next(px(120.0), 0.5, W, &m, &n1, Some((&nn, &vn))).expect("lands")));
+        // Behind it, revealed: N's square was there, so the background beside it.
+        let r = find_next(px(104.0), 0.5, W, &m, &n1, Some((&nn, &vn))).expect_err("revealed");
+        assert!(!on_n(r), "revealed 104 takes background, not the square: {}", r * W);
+        // Without N's depth the revealed point cannot be told (the square smears there).
+        assert!(on_n(find_next(px(104.0), 0.5, W, &m, &n1, None).expect("no depth test")));
+        // The still background stays.
+        let src = find_next(px(40.0), 0.5, W, &m, &n1, Some((&nn, &vn))).expect("lands");
+        assert!((src * W - 40.5).abs() < 1e-3);
+        // At a = 1 the slide is N+1: the square's left edge at 116 came from 100.
+        let src = find_next(px(116.0), 1.0, W, &m, &n1, Some((&nn, &vn))).expect("lands");
+        assert!((src * W - 100.5).abs() < 1e-3, "{}", src * W);
+        // At a = 0 it is N.
+        let src = find_next(px(110.0), 0.0, W, &m, &n1, Some((&nn, &vn))).expect("lands");
+        assert!((src * W - 110.5).abs() < 1e-3, "{}", src * W);
+        // (The square's left edge at a = 0 is found only from N's own motion turned back.)
+        let src = find_next(px(100.0), 0.0, W, &m, &n1, Some((&nn, &vn))).expect("lands");
+        assert!((src * W - 100.5).abs() < 1e-3, "{}", src * W);
+    }
+
+    /// Late (a = 1.5): carried on past N+1 along N+1's motion, the square's left edge at 124.
+    #[test]
+    fn the_twin_carries_on_past_the_next_frame() {
+        let m = |x: f32| if on_next(x) { -16.0 / W } else { 0.0 };
+        let n1 = |x: f32| if on_next(x) { 0.9 } else { 0.1 };
+        let src = find_next((126.5) / W, 1.5, W, &m, &n1, None).expect("lands");
+        assert!(on_n(src) && (src * W - 102.5).abs() < 1e-3, "{}", src * W);
+    }
+
+    // ---- On the card ----
+
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+
+    /// Which slide the card test makes.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        /// Mode 0 with N+1's motion; `stash` gives N's depth test.
+        Next { stash: bool },
+        /// Mode 1, N's own motion.
+        Gap,
+    }
+
+    /// On the host GPU: N a bright square (x 100 to 131, y 56 to 87) that moved 16 pixels right from N-1, over a
+    /// still pattern, a red box of the HUD (x 200 to 219, y 10 to 19) in N's final picture and not its HUD-less
+    /// one; N+1 the square 16 further right (x 116 to 147). The slide at `a`, as RGBA8 bytes.
+    fn slide_on_card(kind: Kind, a: f32, game: u64) -> Option<Vec<u8>> {
+        // (GDFG's stash ring is shared: a slot by the frame's number mod 4. Ours are 0 mod 4, one test at a
+        // time; the gap frames' tests take 1 to 3. Another stash in our slot meanwhile: made again.)
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(game % 4, 0);
+        for attempt in 0..8u64 {
+            let bytes = slide_once(kind, a, game + 4 * 1000 * attempt)?;
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+        panic!("N's stash taken every time");
+    }
+
+    fn slide_once(kind: Kind, a: f32, game: u64) -> Option<Vec<u8>> {
+        let host = crate::host::host()?;
+        let device = &host.device;
+        let (w, h) = (256u32, 144u32);
+        let square = |x: u32, y: u32, from: u32| (from..from + 32).contains(&x) && (56..88).contains(&y);
+        let pattern = |x: u32, y: u32| ((x * 7 + y * 13) % 17) as u8 + 40;
+        let picture = |hud: bool| -> Vec<u8> {
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let red = hud && (200..220).contains(&x) && (10..20).contains(&y);
+                    px.extend(if red {
+                        [255, 0, 0, 255]
+                    } else if square(x, y, 100) {
+                        [230, 230, 230, 255]
+                    } else {
+                        let v = pattern(x, y);
+                        [v, v, v, 255]
+                    });
+                }
+            }
+            px
+        };
+        let floats = |f: &dyn Fn(u32, u32) -> Vec<f32>| -> Vec<u8> {
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
+        };
+        // (Where each pixel was, 16 to the left on the square, in shares of the picture: times the scale w, h
+        // in pixels.)
+        let motion_n = floats(&|x, y| if square(x, y, 100) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] });
+        let depth_n = floats(&|x, y| vec![if square(x, y, 100) { 0.9 } else { 0.1 }]);
+        let motion_n1 = floats(&|x, y| if square(x, y, 116) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] });
+        let depth_n1 = floats(&|x, y| vec![if square(x, y, 116) { 0.9 } else { 0.1 }]);
+        // SAFETY: plain creations; the list is waited for before reading.
+        unsafe {
+            let queue: ID3D12CommandQueue =
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
+            let resource = |desc: D3D12_RESOURCE_DESC, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let mut made: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)
+                    .ok()?;
+                made
+            };
+            let tex_desc = |format: DXGI_FORMAT, uav: bool| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+                ..Default::default()
+            };
+            let buf_desc = |bytes: u64| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let placed = |r: &ID3D12Resource, format: DXGI_FORMAT, texel: u32| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: w * texel },
+                    },
+                },
+            };
+            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let mut held = Vec::new();
+            let mut filled = |format: DXGI_FORMAT, texel: u32, bytes: &[u8], state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let t = resource(tex_desc(format, false), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &placed(&up, format, texel), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                held.push(up);
+                Some(t)
+            };
+            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let fin = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(true), common)?;
+            let hudless = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(false), common)?;
+            let mv_n = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &motion_n, read)?;
+            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &depth_n, read)?;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &motion_n1, read)?;
+            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &depth_n1, read)?;
+            let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
+            let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+            let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                list: &list,
+                frame: game,
+                motion: (&mv_n, read),
+                depth: (&dp_n, read),
+                render: [w, h],
+                grid: [w, h],
+                scale: [w as f32, h as f32],
+                inverted: true,
+                reactive: None,
+                transparency: None,
+                camera: None,
+            });
+            assert!(stashed, "stashed");
+            let next = crate::gdfg::mudvision::inputs::NextMotion {
+                depth: dp_n1.clone(),
+                motion: mv_n1.clone(),
+                render: [w, h],
+                scale: [1.0, 1.0], // (The texels are UV offsets already.)
+                inverted: true,
+                ready: crate::gdfg::mudvision::frame::Sent { queue: 0, value: 0 },
+            };
+            let made = crate::gdfg::with_stash(&list, game, |st| {
+                let copy = || crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
+                let (mode, n_stash, next) = match kind {
+                    Kind::Next { stash } => (MODE_NEXT, stash.then(copy), Some(&next)),
+                    Kind::Gap => (MODE_GAP, Some(copy()), None),
+                };
+                record(&SlideInputs {
+                    list: &list,
+                    n_hudless: (&hudless, common),
+                    n_final: (&fin, common),
+                    n_stash,
+                    next,
+                    out: (&out, common),
+                    a,
+                    mode,
+                    cam_override: None,
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None },
+                })
+            });
+            let Some(made) = made else {
+                // (N's stash taken by another test's since: an empty picture, made again.)
+                return Some(Vec::new());
+            };
+            assert!(made, "a slide recorded");
+            list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&placed(&back, DXGI_FORMAT_R8G8B8A8_UNORM, 4), 0, 0, 0, &at(&out), None);
+            list.Close().ok()?;
+            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().ok()?)]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            queue.Signal(&fence, 1).ok()?;
+            let event = CreateEventW(None, false, false, None).ok()?;
+            fence.SetEventOnCompletion(1, event).ok()?;
+            WaitForSingleObject(event, INFINITE);
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            let mut data = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut data)).ok()?;
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
+            back.Unmap(0, None);
+            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, out, held, next));
+            Some(bytes)
+        }
+    }
+
+    fn px(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * 256 + x) * 4) as usize;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+    fn bright(p: [u8; 4]) -> bool {
+        p[0] > 200 && p[1] > 200
+    }
+    fn bg(x: u32, y: u32) -> u8 {
+        ((x * 7 + y * 13) % 17) as u8 + 40
+    }
+
+    /// Halfway to N+1 the square is on 108-139: ahead of it covered, behind it (revealed, N's depth says so)
+    /// the background, never the square; the background and the HUD's box unmoved.
+    #[test]
+    fn a_slide_moves_the_scene_halfway_to_the_next_frame() {
+        let Some(out) = slide_on_card(Kind::Next { stash: true }, 0.5, 910_000) else {
+            return;
+        };
+        assert!(bright(px(&out, 136, 70)), "ahead of the square: covered {:?}", px(&out, 136, 70));
+        assert!(bright(px(&out, 120, 70)), "inside it {:?}", px(&out, 120, 70));
+        let p = px(&out, 103, 70);
+        assert!((30..=70).contains(&p[0]), "behind it: background, not the square {p:?}");
+        assert!(px(&out, 40, 30)[0].abs_diff(bg(40, 30)) <= 1, "the background unmoved {:?}", px(&out, 40, 30));
+        for (x, y) in [(200, 10), (210, 15), (219, 19)] {
+            assert_eq!(px(&out, x, y), [255, 0, 0, 255], "the HUD's box at {x},{y}");
+        }
+        // At a = 1, N+1: the square on 116-147.
+        let Some(one) = slide_on_card(Kind::Next { stash: true }, 1.0, 910_004) else { return };
+        assert!(bright(px(&one, 146, 70)) && bright(px(&one, 117, 70)) && !bright(px(&one, 112, 70)));
+        // At a = 0, N itself: the square on 100-131.
+        let Some(zero) = slide_on_card(Kind::Next { stash: true }, 0.0, 910_016) else { return };
+        assert!(bright(px(&zero, 100, 70)) && bright(px(&zero, 131, 70)) && !bright(px(&zero, 133, 70)));
+    }
+
+    /// Slide 1's gap mode: N carried on half a frame along its own motion (as a gap frame).
+    #[test]
+    fn a_gap_slide_carries_n_on() {
+        let Some(out) = slide_on_card(Kind::Gap, 0.5, 910_008) else {
+            return;
+        };
+        assert!(bright(px(&out, 136, 70)), "ahead of the square: covered {:?}", px(&out, 136, 70));
+        assert!(bright(px(&out, 120, 70)), "inside it {:?}", px(&out, 120, 70));
+        assert!(!bright(px(&out, 103, 70)), "behind it: what N hid, background {:?}", px(&out, 103, 70));
+        assert_eq!(px(&out, 210, 15), [255, 0, 0, 255]);
+    }
+
+    /// Without N's stash, mode 0 still makes a slide (no depth test, no masks).
+    #[test]
+    fn a_slide_without_the_stash() {
+        let Some(out) = slide_on_card(Kind::Next { stash: false }, 0.5, 910_012) else {
+            return;
+        };
+        assert!(bright(px(&out, 136, 70)));
+        assert!(px(&out, 40, 30)[0].abs_diff(bg(40, 30)) <= 1);
     }
 }
