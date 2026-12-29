@@ -438,7 +438,52 @@ static MV_MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// Ticks under Mud-Vision since the last window: all of them, and those begun with the driver on.
 static MV_TICKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The last two tick starts' QPC under Mud-Vision (0: none yet): the earlier, the later.
-static MV_TICK_QPC: [AtomicI64; 2] = [const { AtomicI64::new(0) }; 2];
+static MV_TICK_QPC: TickPair = TickPair::new();
+
+/// Two tick times written by one thread (the update thread) and read whole by another (the present side):
+/// a sequence lock. The writer makes the count odd, writes both, makes it even; a reader takes the pair only
+/// when the count was even and unchanged around its reads, so it never sees the later time of one tick with the
+/// earlier of another (review 4: a torn pair spans two tick intervals).
+struct TickPair {
+    seq: AtomicU64,
+    times: [AtomicI64; 2],
+}
+
+impl TickPair {
+    const fn new() -> Self {
+        Self { seq: AtomicU64::new(0), times: [AtomicI64::new(0), AtomicI64::new(0)] }
+    }
+
+    /// The one writer: `now` becomes the later time, the later one before it the earlier.
+    fn push(&self, now: i64) {
+        use std::sync::atomic::{Ordering::Release, fence};
+        let s = self.seq.load(Relaxed);
+        self.seq.store(s.wrapping_add(1), Relaxed);
+        fence(Release);
+        let before = self.times[1].load(Relaxed);
+        self.times[0].store(before, Relaxed);
+        self.times[1].store(now, Relaxed);
+        self.seq.store(s.wrapping_add(2), Release);
+    }
+
+    /// Both times of one write (earlier, later); None while a write is under way after a few tries.
+    fn read(&self) -> Option<(i64, i64)> {
+        use std::sync::atomic::{Ordering::Acquire, fence};
+        for _ in 0..8 {
+            let s1 = self.seq.load(Acquire);
+            if s1 % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let pair = (self.times[0].load(Relaxed), self.times[1].load(Relaxed));
+            fence(Acquire);
+            if self.seq.load(Relaxed) == s1 {
+                return Some(pair);
+            }
+        }
+        None
+    }
+}
 /// The last 1017 window's end, ms since [`since_start_ms`]'s start (0: none yet).
 static MV_WINDOW_AT: AtomicU64 = AtomicU64::new(0);
 
@@ -486,7 +531,8 @@ pub(crate) fn mudvision_frame_type(slide: bool) {
 /// The last two tick starts' QPC times (earlier, later) while Mud-Vision runs; `None` until two were seen.
 /// The sim step's tick source (`mudvision::simstep`). Nothing is stored while Mud-Vision is off.
 pub(crate) fn tick_times() -> Option<(i64, i64)> {
-    tick_pair(MV_TICK_QPC[0].load(Relaxed), MV_TICK_QPC[1].load(Relaxed))
+    let (earlier, later) = MV_TICK_QPC.read()?;
+    tick_pair(earlier, later)
 }
 
 /// Both stored and in order (pure).
@@ -504,8 +550,7 @@ fn qpc() -> i64 {
 /// A tick's start under Mud-Vision (the update thread): its QPC, the tick counts, the 1017 window when due.
 fn mudvision_tick() {
     let now = qpc();
-    let before = MV_TICK_QPC[1].swap(now, Relaxed);
-    MV_TICK_QPC[0].store(before, Relaxed);
+    MV_TICK_QPC.push(now);
     MV_TICKS[0].fetch_add(1, Relaxed);
     if GIVEN.load(Relaxed) == MODE_ON {
         MV_TICKS[1].fetch_add(1, Relaxed);
@@ -547,7 +592,7 @@ fn mudvision_window(variant: MvAntiLag, marks: [u64; 4], ticks: [u64; 2]) -> (u1
 #[cfg(test)]
 mod mudvision_tests {
     use super::MvAntiLag::{Marks, Plain};
-    use super::{fg_holds, mudvision_keeps_on_for, mudvision_marks_for, mudvision_window, should_run, tick_pair};
+    use super::{TickPair, fg_holds, mudvision_keeps_on_for, mudvision_marks_for, mudvision_window, should_run, tick_pair};
 
     /// `should_run(wanted, fg_holds(generating, gdfg_keeps || mv_keeps))` over every case.
     fn runs(wanted: bool, generating: bool, gdfg_keeps: bool, mv_on: bool, variant: super::MvAntiLag) -> bool {
@@ -595,6 +640,43 @@ mod mudvision_tests {
         assert_eq!(tick_pair(0, 100), None);
         assert_eq!(tick_pair(100, 90), None);
         assert_eq!(tick_pair(100, 250), Some((100, 250)));
+    }
+
+    /// Review 4: the pair is read whole, never the later time of one write with the earlier of another.
+    #[test]
+    fn tick_pair_is_never_torn() {
+        let pair = TickPair::new();
+        assert_eq!(pair.read(), Some((0, 0)));
+        pair.push(100);
+        pair.push(117);
+        assert_eq!(pair.read(), Some((100, 117)));
+        // A writer pushing evenly spaced ticks while a reader reads: every pair read is one step apart.
+        static SHARED: TickPair = TickPair::new();
+        SHARED.push(1_000);
+        SHARED.push(1_010);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut t = 1_010i64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    t += 10;
+                    SHARED.push(t);
+                }
+            })
+        };
+        let mut read = 0;
+        for _ in 0..200_000 {
+            if let Some((a, b)) = SHARED.read()
+                && a > 0
+            {
+                assert_eq!(b - a, 10, "a torn pair: ({a}, {b})");
+                read += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(read > 0);
     }
 
     #[test]
