@@ -2258,7 +2258,7 @@ fn set_ini(text: &str, key: &str, value: &str) -> String {
 
 /// The settings the presets differ in, for [`preset_line`]: F1's key, the switch that goes before
 /// F1's file, and the file.
-const SAID_OF_PRESET: [(&str, &str, MenuFile); 16] = [
+const SAID_OF_PRESET: [(&str, &str, MenuFile); 17] = [
     ("graphics_preset", "CMAC_GRAPHICS_PRESET", MenuFile::Settings),
     ("upscaler", "CMAC_UPSCALER", MenuFile::Settings),
     ("upscaler_mode", "CMAC_UPSCALER_SCALE", MenuFile::Settings),
@@ -2267,6 +2267,7 @@ const SAID_OF_PRESET: [(&str, &str, MenuFile); 16] = [
     ("rt_local_shadows", "", MenuFile::Settings),
     ("rt_dynamic_shadows", "", MenuFile::Settings),
     ("ray_reconstruction", "", MenuFile::Settings),
+    ("rr_raw", "CMAC_RR_RAW", MenuFile::Menu),
     ("rt_quality", "CMAC_RT_QUALITY", MenuFile::Menu),
     ("texture_detail", "CMAC_TEXTURE_DETAIL", MenuFile::Settings),
     ("directional_shadow_quality", "", MenuFile::Settings),
@@ -2314,7 +2315,7 @@ fn preset_line(c: &Choices, own: &Path, env: &BTreeMap<String, String>, look: &s
             .unwrap_or_else(|| "default".to_owned());
         format!("{key}={value}")
     });
-    format!("{} ({picked}{changed}): console={} {}", name(picked), console_named(c).unwrap_or("as F1 has it"), values.join(" "))
+    format!("{} ({picked}{changed}), values handed to the engine: console={} {}", name(picked), console_named(c).unwrap_or("as F1 has it"), values.join(" "))
 }
 
 /// Each title's `settings.ini` in cmac's data folder `own\data` (the files

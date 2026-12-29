@@ -3512,7 +3512,8 @@ mod tests {
             }
             assert_eq!(now["settings.ini:reflection_quality"], "default", "{card:?}: the game's own");
             assert_eq!(now["settings.ini:vsync"], "f1s", "{card:?}: the player's own");
-            assert!(line.starts_with("Performance (low): console=series-s "), "{card:?}: {line}");
+            assert!(line.starts_with("Performance (low), values handed to the engine: console=series-s ") && !line.contains('\n'), "{card:?}: {line}");
+            assert!(line.contains(" rr_raw=default "), "{card:?}: {line}");
             assert!(line.contains(" directional_shadow_quality=medium ") && line.contains(" texture_detail=1 "), "{card:?}: {line}");
 
             // Once only: F1's next change stays again. And taken back, as Undo does, nothing is forced.
