@@ -576,20 +576,26 @@ pub const XR2_LF: u8 = 1;
 pub const XR2_SB: u8 = 2;
 
 /// The programs an on word alone arms with [`XR2_SCALAR`] (2026-12-29, round 2 item 2's RGA gate,
-/// gfx1100, on the form each program runs: fewer instructions and no VGPR allocation step); each
-/// with its form. Not one of them is in [`DEFAULT_ARMED`]. Left out: 8bbc and 915e (fewer instructions, more
-/// VALU: name them by hand), fd46 / 6d7f / 488b / 7c64 (no change), and four pixel programs RGA cannot
-/// make a pipeline of (not counted).
+/// gfx1100): each with its form, and each a clean G5 pass, on every form of it a run makes (plain,
+/// quad, the forced tuned sibling): fewer instructions, and VGPRs, VGPR allocation, SGPRs and scratch
+/// not higher in any form. Not one of them is in [`DEFAULT_ARMED`]. 271a, 43e2, 48e7, 59b1 and a9a0
+/// take the list fold alone: with the shared bounds too their SGPRs rise (271a 86 -> 102, 43e2
+/// 90 -> 102, 48e7 tuned 92 -> 94, 59b1 46 -> 48, a9a0 tuned 90 -> 100; with the list fold alone
+/// none rises), so `lf+sb` for them is a G5 exception only the user can grant: name them by hand.
+/// 1cd9 (`lf+sb`): SGPR plain 100 -> 94, quad 100 -> 94, tuned 96 -> 96. 8cb2 (`lf`): SGPR plain
+/// 99 -> 99, tuned 103 -> 103. Left out: 8bbc and 915e (fewer instructions, more VALU: name them by
+/// hand), fd46 / 6d7f / 488b / 7c64 (no change), and four pixel programs RGA cannot make a pipeline
+/// of (not counted).
 pub const XR2_SCALAR_LIST: &str = "\
     1cd9bc634417a981=lf+sb,\
     17e736204a05a105=lf+sb,\
-    271a87c54ac648a5=lf+sb,\
+    271a87c54ac648a5=lf,\
     34fb51b8a0312e82=lf,\
     36f04a4ed0ad1d9b=lf+sb,\
-    43e24028d4a1faef=lf+sb,\
-    48e74d16cbfa45e3=lf+sb,\
+    43e24028d4a1faef=lf,\
+    48e74d16cbfa45e3=lf,\
     577248728544d74b=lf+sb,\
-    59b1ba494f18c894=lf+sb,\
+    59b1ba494f18c894=lf,\
     60aa3af524b8e3d4=lf+sb,\
     659fe9cae59dbd88=lf,\
     7115e46a79c78f98=lf,\
@@ -598,7 +604,7 @@ pub const XR2_SCALAR_LIST: &str = "\
     982f3cccd5c04294=lf,\
     9938c251a313fe28=lf,\
     a3d1a26ad0c8c2cd=lf,\
-    a9a0b814cd938ec0=lf+sb";
+    a9a0b814cd938ec0=lf";
 
 /// What [`XR2_SCALAR`] says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1263,6 +1269,12 @@ mod tests {
         if let Xr2Scalar::Programs(list) = &on {
             assert!(list.iter().all(|p| !DEFAULT_ARMED.contains(&p.0) && transforms_for(p.0).is_empty()), "{list:x?}");
         }
+        // G5 (2026-12-29): the shared bounds raise these five programs' SGPRs, so the on word
+        // gives them the list fold alone; `lf+sb` for them is the user's exception to grant.
+        for h in [0x271a_87c5_4ac6_48a5, 0x43e2_4028_d4a1_faef, 0x48e7_4d16_cbfa_45e3, 0x59b1_ba49_4f18_c894, 0xa9a0_b814_cd93_8ec0] {
+            assert_eq!(on.form(h), Some(XR2_LF), "{h:016x}");
+        }
+        assert_eq!(on.form(C1CD9), Some(XR2_LF | XR2_SB), "1cd9: SGPRs not higher in any form with both");
         assert_eq!(xr2_row(Some(XR2_LF | XR2_SB)), SB_LF);
         assert_eq!(xr2_row(Some(XR2_LF)), [LIST_FOLD]);
         assert_eq!(xr2_row(Some(XR2_SB)), [SHARED_BOUNDS]);

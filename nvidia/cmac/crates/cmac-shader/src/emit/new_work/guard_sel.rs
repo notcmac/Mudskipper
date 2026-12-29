@@ -413,13 +413,15 @@ pub fn parse_with_wide(value: Option<&str>, wide: bool) -> Switch {
 /// The round 2 guard switch.
 pub const XR2_SWITCH: &str = "CMAC_AMD_XR2_GUARD";
 
-/// 2026-12-29 (round 2 item 3's RGA gate, gfx1100, on the form each program runs): the programs and
-/// forms an on word alone adds; none of them is in [`AMD_DEFAULT`] or [`WIDE`].
+/// 2026-12-29 (round 2 item 3's RGA gate, gfx1100): the programs and forms an on word alone adds,
+/// each a clean G5 pass on every form of it a run makes (plain, quad, the forced tuned sibling):
+/// fewer instructions, and VGPRs, VGPR allocation, SGPRs and scratch not higher in any form; none
+/// of them is in [`AMD_DEFAULT`] or [`WIDE`]. Taken out as G5 exceptions only the user can grant
+/// (name them by hand): 17af (VGPRs plain 91 -> 92, tuned 59 -> 60; allocation unchanged) and 48e7
+/// (SGPRs plain 96 -> 100).
 pub const XR2_GUARD_LIST: &str = "\
-    17af15c4015cb4b6=gs,\
     1cd9bc634417a981=gs,\
     271a87c54ac648a5=gs,\
-    48e74d16cbfa45e3=gs,\
     4cde906781d9b043=gs,\
     60aa3af524b8e3d4=gs,\
     9938c251a313fe28=gs,\
@@ -1774,6 +1776,13 @@ mod tests {
         if let Xr2Guard::Programs(list) = parse_xr2_guard(Some(XR2_GUARD_LIST)) {
             let both = parse_with_wide(None, true);
             assert!(list.iter().all(|p| both.form(p.0).is_none()), "{list:x?}");
+            // G5 (2026-12-29): 17af (VGPRs up) and 48e7 (SGPRs up) are the user's exceptions to
+            // grant, never the on word's.
+            for h in [0x17af_15c4_015c_b4b6_u64, 0x48e7_4d16_cbfa_45e3] {
+                assert!(list.iter().all(|p| p.0 != h), "{h:016x}");
+            }
+        } else {
+            panic!("the gated list parses");
         }
         // Tests' processes: never armed by hand (their switch is `with_switch`'s).
         assert!(!xr2_all_armed());
