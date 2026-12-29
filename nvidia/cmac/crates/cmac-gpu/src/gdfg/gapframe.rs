@@ -220,6 +220,9 @@ struct Passes {
     tile_tex: Option<(ID3D12Resource, [u32; 2])>,
     /// Formats asked whether a shader can store to them.
     stores: Vec<(i32, bool)>,
+    /// Mud-Vision's edge passes only ([`edges_source`]): the stash-mending pass and its texture with its size.
+    mend: Option<ID3D12PipelineState>,
+    mend_tex: Option<(ID3D12Resource, [u32; 2])>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `PASSES`' lock.
@@ -254,7 +257,7 @@ impl Passes {
                 NodeMask: 0,
             })?;
             let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            Ok(Passes { device: device.clone(), root, tiles, ahead, heap, step, next: 0, tile_tex: None, stores: Vec::new() })
+            Ok(Passes { device: device.clone(), root, tiles, ahead, heap, step, next: 0, tile_tex: None, stores: Vec::new(), mend: None, mend_tex: None })
         }
     }
 
@@ -597,6 +600,10 @@ fn fill_outside(slot: &Mutex<Option<Result<Passes, ()>>>, make: impl FnOnce() ->
 /// passes with `camera`, on the caller's thread, off the pacer and its presenting lock (the first slide used to
 /// build them inside its present: a 1.7-2.4 s stall, 2026-12-29). True once all asked for are built.
 pub(crate) fn mudvision_warm(device: &ID3D12Device, camera: bool) -> bool {
+    let edges = super::mudvision::switches::config().edges.any();
+    if edges && !edges_warm(device, camera) {
+        return false;
+    }
     let gap = fill_outside(&PASSES, || {
         Passes::new(device).map_err(|e| tracing::warn!(error = %e, "gap frames: the passes did not build; none made"))
     });
@@ -695,6 +702,330 @@ pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -
     .is_some()
 }
 
+// Mud-Vision's slide edges (`super::mudvision::edges`; AMD only, behind `CMAC_AMD_MUDVISION` and
+// `CMAC_AMD_MUDVISION_EDGES`, all parts on by default under the master): the gap frame (or its camera mode) with
+// three changes for moving things' edges, made from `SOURCE` (or `camera_source`) by `EDGE_EDITS` and the
+// `mend` pass in `MEND_SOURCE`. `record`, `SOURCE` and the camera passes are untouched (a test holds the first
+// two byte for byte); with the switch off the slide records through `record_with_camera` as before.
+
+/// What the edge passes put in place of their source's text, each found exactly once there (in `SOURCE` and
+/// in `camera_source`'s): the depth helper after `maxc`, the ahead pass's bits (ext.w: 1 reveal), and what a
+/// point no surface lands on takes.
+const EDGE_EDITS: [(&str, &str); 3] = [
+    (
+        "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
+        r#"float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
+
+// Mud-Vision's edges: the stash's nearness (larger near) from its depth (ext.y 1: log2 of nearness; ext.z 1:
+// the device depth is larger near, else 1 - depth). The edge passes set ext.y and ext.z in every pass.
+#define MV_REVEAL_FARTHER 0.95
+#define MV_HOLE_MOTION 1.0
+#define MV_HOLE_DEPTH 0.1
+#define MV_DILATE_NEARER 0.02
+float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1.0 - z); }
+"#,
+    ),
+    (
+        "    float s = prm.w;\n",
+        "    float s = prm.w;\n    uint mv_bits = (uint)(ext.w + 0.5);\n",
+    ),
+    (
+        "    if (!found) bp = saturate(x - s * own.xy);\n",
+        r#"    if (!found) bp = saturate(x - s * own.xy);
+    // (Revealed and no background landed: of the starts' sources on the picture, the nearest to x whose
+    // surface is clearly farther than that fallback's. Where x was a mover's and its own motion stepped onto
+    // the mover again, the background behind the mover, never the mover pulled out over what it reveals.)
+    if (!found && (mv_bits & 1u) != 0u) {
+        float nb = mv_nearness(at_b(bp).z) * MV_REVEAL_FARTHER;
+        float2 pick = bp;
+        float pd = 3.4e38;
+        [unroll] for (int r0 = 0; r0 < 11; r0++) {
+            float2 q = x - s * cand[r0];
+            float dq = length((q - x) * rs);
+            if (all(q >= 0.0) && all(q <= 1.0) && dq < pd && mv_nearness(at_b(q).z) < nb) { pd = dq; pick = q; }
+        }
+        [unroll] for (int r1 = 0; r1 < 9; r1++) {
+            float2 q = x - s * back[r1];
+            float dq = length((q - x) * rs);
+            if (all(q >= 0.0) && all(q <= 1.0) && dq < pd && mv_nearness(at_b(q).z) < nb) { pd = dq; pick = q; }
+        }
+        bp = pick;
+    }
+"#,
+    ),
+];
+
+/// The mending pass, added after the edited source.
+const MEND_SOURCE: &str = r#"
+// Mud-Vision's mended stash (sz: the stash's used part; T0 the stash; ext.y, ext.z its depth's form). A texel
+// whose motion differs from that of the surfaces at its own depth on both sides of it (left and right, or above
+// and below; the first texel of another motion within 24 each way), those two agreeing, takes theirs: a part of
+// a moving thing drawn without its own motion (glass drawn after the motion pass: the camera's motion only)
+// moves with it. A texel whose first other-motion neighbour is not at its depth (a see-through hole, an edge)
+// keeps its own. Within a pixel of motion is the same motion (prm.w bit 1).
+// Then (prm.w bit 2) one texel more of dilation: the nearest of the 3 x 3 around, where it is nearer by more than
+// 2 % (the stash pass took the nearest of 3 x 3 already; a mover's soft visible edge is wider than that).
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void mend(uint3 di : SV_DispatchThreadID) {
+    BEGIN
+    int2 p = int2(id);
+    int2 m = int2(sz.xy) - 1;
+    uint bits = (uint)(prm.w + 0.5);
+    float4 c = T0.Load(int3(p, 0));
+    float nc = mv_nearness(c.z);
+    int2 dirs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    int radii[5] = { 2, 4, 8, 16, 24 };
+    float2 hit[4];
+    bool got[4];
+    [unroll] for (int d = 0; d < 4; d++) {
+        hit[d] = float2(0.0, 0.0);
+        got[d] = false;
+        bool stop = false;
+        [unroll] for (int k = 0; k < 5; k++) {
+            int2 q = p + dirs[d] * radii[k];
+            if (any(q < 0) || any(q > m)) stop = true;
+            if (!stop && !got[d] && (bits & 1u) != 0u) {
+                float4 t = T0.Load(int3(q, 0));
+                if (length((t.xy - c.xy) * sz.xy) > MV_HOLE_MOTION) {
+                    float nt = mv_nearness(t.z);
+                    if (abs(nt - nc) <= MV_HOLE_DEPTH * max(max(nt, nc), 1e-30)) {
+                        hit[d] = t.xy;
+                        got[d] = true;
+                    } else {
+                        stop = true;
+                    }
+                }
+            }
+        }
+    }
+    bool lr = got[0] && got[1] && length((hit[0] - hit[1]) * sz.xy) <= MV_HOLE_MOTION;
+    bool ud = got[2] && got[3] && length((hit[2] - hit[3]) * sz.xy) <= MV_HOLE_MOTION;
+    if (lr && ud) c.xy = 0.25 * (hit[0] + hit[1] + hit[2] + hit[3]);
+    else if (lr) c.xy = 0.5 * (hit[0] + hit[1]);
+    else if (ud) c.xy = 0.5 * (hit[2] + hit[3]);
+    if ((bits & 2u) != 0u) {
+        float4 best = c;
+        float nb = nc * (1.0 + MV_DILATE_NEARER);
+        [unroll] for (int j = -1; j <= 1; j++)
+            [unroll] for (int i = -1; i <= 1; i++) {
+                float4 t = T0.Load(int3(clamp(p + int2(i, j), int2(0, 0), m), 0));
+                float nt = mv_nearness(t.z);
+                if (nt > nb) { nb = nt; best = t; }
+            }
+        c = best;
+    }
+    O[id] = c;
+}
+"#;
+
+/// The edge passes' shader: `base` (`SOURCE`, or `camera_source`'s) with [`EDGE_EDITS`] and [`MEND_SOURCE`];
+/// None if any edit is not found exactly once.
+fn edges_source(base: &str) -> Option<String> {
+    let mut source = base.to_owned();
+    for (from, to) in EDGE_EDITS {
+        if source.matches(from).count() != 1 {
+            return None;
+        }
+        source = source.replacen(from, to, 1);
+    }
+    source.push_str(MEND_SOURCE);
+    Some(source)
+}
+
+impl Passes {
+    /// The edge passes of `source` ([`edges_source`]'s): the gap passes and the mending pass.
+    fn of_edges(device: &ID3D12Device, source: &str) -> windows::core::Result<Passes> {
+        let mut p = Self::of(device, source)?;
+        let code = crate::host::compile(source, s!("mend"), s!("cs_5_1"))?;
+        // SAFETY: a plain creation with the passes' own root signature (the same text's).
+        p.mend = Some(unsafe {
+            device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&p.root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })?
+        });
+        Ok(p)
+    }
+
+    /// The mended stash's texture for a stash texture of `size` (half floats, in the unordered-access state
+    /// between passes).
+    fn mend_for(&mut self, size: [u32; 2]) -> Option<ID3D12Resource> {
+        if let Some((t, s)) = &self.mend_tex
+            && *s == size
+        {
+            return Some(t.clone());
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(size[0]),
+            Height: size[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation of a texture of ours.
+        unsafe {
+            self.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                    &mut made,
+                )
+                .ok()?;
+        }
+        let made = made?;
+        self.mend_tex = Some((made.clone(), size));
+        Some(made)
+    }
+}
+
+/// The edge passes, without and with the camera: apart from [`PASSES`] and [`CAMERA_PASSES`].
+static EDGE_PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
+static EDGE_CAMERA_PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
+
+/// Builds the edge passes (with the camera: from the camera source) on `device`.
+fn build_edges(device: &ID3D12Device, camera: bool) -> Result<Passes, ()> {
+    let base = if camera {
+        camera_source().ok_or_else(|| tracing::warn!("mud-vision: the camera gap pass's source did not form; slide 1 not made"))?
+    } else {
+        SOURCE.to_owned()
+    };
+    let source = edges_source(&base).ok_or_else(|| tracing::warn!("mud-vision: the edge passes' source did not form; slide 1 not made"))?;
+    Passes::of_edges(device, &source).map_err(|e| tracing::warn!(error = %e, "mud-vision: the edge passes did not build; slide 1 not made"))
+}
+
+/// Mud-Vision's warm-up of the edge passes (`mudvision_warm` calls it when the edges are on).
+fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
+    let slot = if camera { &EDGE_CAMERA_PASSES } else { &EDGE_PASSES };
+    fill_outside(slot, || build_edges(device, camera))
+}
+
+/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal.
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges) -> f32 {
+    f32::from(u8::from(edges.reveal))
+}
+
+/// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate; 0: no mending pass.
+fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges) -> f32 {
+    f32::from(u8::from(edges.holes) + 2 * u8::from(edges.dilate))
+}
+
+/// Mud-Vision's slide 1 with the edge parts `edges` (at least one on): [`record_with_camera`]'s gap frame of
+/// `r` (with `camera`, the camera's share of the motion from it) by the edge passes, the stash mended first when
+/// `edges.holes` or `edges.dilate`. False: not made, as [`record`].
+pub(crate) fn record_edges(r: &Request, camera: Option<&CameraOverride>, edges: crate::gdfg::mudvision::switches::Edges) -> bool {
+    let slot = if camera.is_some() { &EDGE_CAMERA_PASSES } else { &EDGE_PASSES };
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let made = crate::host::host().ok_or(()).and_then(|h| build_edges(&h.device, camera.is_some()));
+        *slot = Some(made);
+    }
+    let Some(Ok(p)) = slot.as_mut() else {
+        return false;
+    };
+    // SAFETY: live resources' descriptions.
+    let (fd, hd, od) = unsafe { (r.frame.0.GetDesc(), r.hudless.0.GetDesc(), r.out.0.GetDesc()) };
+    let frame = [fd.Width as u32, fd.Height];
+    if frame.contains(&0)
+        || [hd.Width as u32, hd.Height] != frame
+        || [od.Width as u32, od.Height] != frame
+        || od.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
+        || !p.can_store(readable(od.Format))
+    {
+        return false;
+    }
+    let Some(tiles) = p.tiles_for(frame) else { return false };
+    let ahead = r.ahead.clamp(0.0, MOST_AHEAD);
+    let list = r.list;
+    const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let tr = crate::host::transition;
+    let words = camera.map(CameraOverride::words);
+    let bits = edge_ahead_bits(edges);
+    let mend_bits = edge_mend_bits(edges);
+    super::with_stash(list, r.game, |stash| {
+        let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
+        let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
+        // SAFETY: a live resource's description.
+        let sd = unsafe { stash.tex.GetDesc() };
+        let stash_size = [sd.Width as u32, sd.Height];
+        let used = [
+            ((stash.share[0] * stash_size[0] as f32).round() as u32).clamp(1, stash_size[0]),
+            ((stash.share[1] * stash_size[1] as f32).round() as u32).clamp(1, stash_size[1]),
+        ];
+        let mended = if mend_bits > 0.0 { p.mend_for(stash_size).zip(p.mend.clone()) } else { None };
+        if mend_bits > 0.0 && mended.is_none() {
+            return false;
+        }
+        let moved: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> =
+            [Some(r.frame), Some(r.hudless), r.ui].into_iter().flatten().filter(|(_, state)| state.0 & READ.0 != READ.0).collect();
+        // SAFETY: an open list; our heap; the inputs moved to a shader's read and put back; ours.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+            let mut before: Vec<_> = moved.iter().map(|(t, s)| tr(t, *s, READ)).collect();
+            if r.out.1 != UAV {
+                before.push(tr(r.out.0, r.out.1, UAV));
+            }
+            list.ResourceBarrier(&before);
+        }
+        let raw_in = Some((&stash.tex, F16X4));
+        let stash_in = if let Some((m, mend)) = &mended {
+            let table = p.table([raw_in, None, None, None, None], (m, F16X4));
+            p.dispatch_with(list, mend, table, used, [stash.share[0], stash.share[1], near, mend_bits], [0.0, depth[0], depth[1], 0.0], words.as_ref());
+            // SAFETY: an open list; the mended stash of ours, written then read.
+            unsafe { list.ResourceBarrier(&[tr(m, UAV, READ)]) };
+            Some((m, F16X4))
+        } else {
+            raw_in
+        };
+        let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
+        p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
+        // SAFETY: an open list; the tiles of ours, written then read.
+        unsafe { list.ResourceBarrier(&[tr(&tiles, UAV, READ)]) };
+        let ui = r.ui.map(|(u, _)| {
+            // SAFETY: a live resource's description.
+            (u, unsafe { u.GetDesc() }.Format)
+        });
+        let table = p.table(
+            [stash_in, Some((&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT)), Some((r.hudless.0, hd.Format)), Some((r.frame.0, fd.Format)), ui],
+            (r.out.0, od.Format),
+        );
+        p.dispatch_with(
+            list,
+            &p.ahead.clone(),
+            table,
+            frame,
+            [stash.share[0], stash.share[1], near, ahead],
+            [if ui.is_some() { 1.0 } else { 0.0 }, depth[0], depth[1], bits],
+            words.as_ref(),
+        );
+        // SAFETY: as above; everything back to its state between uses.
+        unsafe {
+            let mut after: Vec<_> = moved.iter().map(|(t, s)| tr(t, READ, *s)).collect();
+            if r.out.1 != UAV {
+                after.push(tr(r.out.0, UAV, r.out.1));
+            }
+            after.push(tr(&tiles, READ, UAV));
+            if let Some((m, _)) = &mended {
+                after.push(tr(m, READ, UAV));
+            }
+            list.ResourceBarrier(&after);
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,6 +1052,20 @@ mod tests {
 
     /// [`gap_frame`], by [`record_with_camera`] with `camera`.
     fn gap_frame_by(ui_layer: bool, ahead: f32, game: u64, camera: Option<CameraOverride>) -> Option<Vec<u8>> {
+        gap_frame_full(ui_layer, ahead, game, camera, None, false)
+    }
+
+    /// [`gap_frame_by`], through [`record_edges`] with `edges` when given; with `glass`, a dark band in the
+    /// square (x 104 to 127, y 64 to 71) at its depth with the still background's motion (glass drawn after the
+    /// motion pass).
+    fn gap_frame_full(
+        ui_layer: bool,
+        ahead: f32,
+        game: u64,
+        camera: Option<CameraOverride>,
+        edges: Option<crate::gdfg::mudvision::switches::Edges>,
+        glass: bool,
+    ) -> Option<Vec<u8>> {
         // (One at a time: the stashes are few and shared, and tests run side by side.)
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -728,6 +1073,7 @@ mod tests {
         let device = &host.device;
         let (w, h) = (256u32, 144u32);
         let square = |x: u32, y: u32| (100..132).contains(&x) && (56..88).contains(&y);
+        let band = |x: u32, y: u32| glass && (104..128).contains(&x) && (64..72).contains(&y);
         let pattern = |x: u32, y: u32| ((x * 7 + y * 13) % 17) as u8 + 40;
         let picture = |hud: bool| -> Vec<u8> {
             let mut px = Vec::with_capacity((w * h * 4) as usize);
@@ -736,6 +1082,8 @@ mod tests {
                     let red = hud && (200..220).contains(&x) && (10..20).contains(&y);
                     px.extend(if red {
                         [255, 0, 0, 255]
+                    } else if band(x, y) {
+                        [20, 20, 20, 255]
                     } else if square(x, y) {
                         [230, 230, 230, 255]
                     } else {
@@ -751,7 +1099,7 @@ mod tests {
         };
         // (Where each pixel was: 16 to the left on the square, in shares of
         // the picture with the render size as their scale.)
-        let motion = floats(&|x, y| if square(x, y) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] });
+        let motion = floats(&|x, y| if square(x, y) && !band(x, y) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] });
         let depth = floats(&|x, y| vec![if square(x, y) { 0.9 } else { 0.1 }]);
         let ui_bytes: Vec<u8> =
             (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| if (100..108).contains(&x) && (56..88).contains(&y) { [0, 0, 0, 255] } else { [0, 0, 0, 0] }).collect();
@@ -841,7 +1189,7 @@ mod tests {
                 camera: None,
             });
             assert!(stashed, "stashed");
-            let made = record_with_camera(&Request {
+            let request = Request {
                 list: &list,
                 game,
                 frame: (&frame, common),
@@ -849,7 +1197,11 @@ mod tests {
                 ui: ui.as_ref().map(|u| (u, common)),
                 out: (&out, common),
                 ahead,
-            }, camera.as_ref());
+            };
+            let made = match edges {
+                Some(e) => record_edges(&request, camera.as_ref(), e),
+                None => record_with_camera(&request, camera.as_ref()),
+            };
             assert!(made, "a gap frame recorded");
             list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
             list.CopyTextureRegion(&placed(&back, DXGI_FORMAT_R8G8B8A8_UNORM, 4), 0, 0, 0, &at(&out), None);
@@ -957,6 +1309,47 @@ mod tests {
         let o = CameraOverride { next: [[1.0, 2.0, 3.0, 4.0]; 4], last: [[5.0, 6.0, 7.0, 8.0]; 4] };
         let w = o.words();
         assert_eq!((w[0], w[15], w[16], w[31]), (1.0, 4.0, 5.0, 8.0));
+    }
+
+    /// The edge passes' source: every edit found once in `SOURCE` and in the camera source, the gap frame's
+    /// landing and fallback still there, and all three passes compile both ways.
+    #[test]
+    fn the_edge_source_is_the_gap_source_with_the_edges() {
+        for base in [SOURCE.to_owned(), camera_source().expect("the camera source")] {
+            let source = edges_source(&base).expect("every edit found once");
+            for (_, to) in EDGE_EDITS {
+                assert!(source.contains(to), "{to}");
+            }
+            assert!(source.contains("void mend("));
+            for entry in [s!("tiles"), s!("ahead"), s!("mend")] {
+                if let Err(e) = crate::host::compile(&source, entry, s!("cs_5_1")) {
+                    panic!("the edge passes compile: {e}");
+                }
+            }
+        }
+    }
+
+    /// On the card: with every edge part the square and its glass band move together (the band's motion is the
+    /// still background's, as the title's glass); plain, the band stays (and is stretched over the square's body). Every part
+    /// off is not asked of `record_edges` (the slide then records through `record_with_camera`); one part alone
+    /// (reveal) leaves the band as the plain gap frame does.
+    #[test]
+    fn the_edges_move_the_glass_with_its_mover_on_the_card() {
+        use crate::gdfg::mudvision::switches::Edges;
+        let Some(plain) = gap_frame_full(false, 0.5, 900_021, None, None, true) else { return };
+        let Some(edges) = gap_frame_full(false, 0.5, 900_022, None, Some(Edges::ALL), true) else { return };
+        let dark = |p: [u8; 4]| p[0] < 60;
+        // (Half a frame: 8 pixels right. The square at x 108 to 139 then, its band at 112 to 135: x 110 its body, 132 the band; plain, the
+        // band still at 104 to 127.)
+        assert!(dark(px(&plain, 106, 67)), "plain: the band still where it was {:?}", px(&plain, 106, 67));
+        assert!(!dark(px(&edges, 110, 67)) && dark(px(&edges, 132, 67)), "edges: the band moved {:?} {:?}", px(&edges, 110, 67), px(&edges, 132, 67));
+        // (The rest as the gap frame: the square covered ahead, the background behind, the HUD's box.)
+        let bright = |p: [u8; 4]| p[0] > 200 && p[1] > 200;
+        assert!(bright(px(&edges, 136, 60)) && bright(px(&edges, 120, 80)), "the square carried on");
+        assert!((36..=60).contains(&px(&edges, 103, 70)[0]), "behind it: background {:?}", px(&edges, 103, 70));
+        assert_eq!(px(&edges, 210, 15), [255, 0, 0, 255], "the HUD's box");
+        let Some(reveal) = gap_frame_full(false, 0.5, 900_023, None, Some(Edges { reveal: true, ..Edges::NONE }), true) else { return };
+        assert!(dark(px(&reveal, 110, 67)), "reveal alone: the band as plain {:?}", px(&reveal, 110, 67));
     }
 
     /// A camera at `x` looking down -z (16:9, reversed infinite depth, near 0.1: device depth 0.1 is 1 away).

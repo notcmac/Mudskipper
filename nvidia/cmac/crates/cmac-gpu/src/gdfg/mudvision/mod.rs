@@ -12,6 +12,7 @@ pub(crate) mod camera;
 pub(crate) mod capture;
 pub(crate) mod cardgrid;
 pub(crate) mod clock;
+pub(crate) mod edges;
 pub(crate) mod events;
 pub(crate) mod fill;
 pub(crate) mod frame;

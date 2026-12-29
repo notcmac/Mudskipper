@@ -8,6 +8,9 @@
 //!   of N's camera motion carried on. What remains of N's motion once N's own camera move (N−1 → N) is taken off
 //!   is the surface's own motion, carried on as before. Without N+1's, N's or N−1's camera (or a projection
 //!   that makes no matrix) it falls back to the gap frame.
+//! - **Edges** (`CMAC_AMD_MUDVISION_EDGES`, all parts on by default): either mode through the edge passes
+//!   (`gapframe::record_edges`, `super::edges`): glass and like parts move with their mover, a mover no longer
+//!   grows into what it reveals, and what it reveals comes from behind it.
 //!
 //! The matrices ([`reprojection`]) are made here on the CPU in f64 and handed to the shader as
 //! [`gapframe::CameraOverride`]; [`crate::fgcamera::by_cameras`] is their reference (a test holds them to it).
@@ -61,7 +64,13 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
     };
     let asked = super::switches::config().slide1 == Slide1::Camera;
     let camera = if asked { camera_override(n) } else { None };
-    let made = gapframe::record_with_camera(&request, camera.as_ref());
+    // (The edge parts, `super::edges`: on by default under the master; off, the gap passes as they are.)
+    let edges = super::switches::config().edges;
+    let made = if edges.any() {
+        gapframe::record_edges(&request, camera.as_ref(), edges)
+    } else {
+        gapframe::record_with_camera(&request, camera.as_ref())
+    };
     let counter = match (made, camera.is_some()) {
         (false, _) => &NOT_MADE,
         (true, true) => &MADE_CAMERA,
