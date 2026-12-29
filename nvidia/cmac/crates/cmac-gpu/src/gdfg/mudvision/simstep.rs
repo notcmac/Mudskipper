@@ -5,9 +5,11 @@
 //! - **tick** (default): the gap between the last two starts of the title's in-game tick, as Anti-Lag 2's tick
 //!   hook stores them while Mud-Vision runs (`crate::antilag::tick_times`). Each tick reads the pad and steps the
 //!   game once, so the gap between two tick starts is the game time between their two frames.
-//! - **hook**: a value handed in by a detour on the title's own game-timer step ([`hook_value`]). No such detour
-//!   is installed yet (no address for it is known), so `hook` falls back to the tick gap, and the black box's
-//!   1011 `aux` says which source was really used.
+//! - **hook**: the title's own game-timer step, read after each in-game tick by the cmac app's tick detour
+//!   (`apps/cmac` `hooks.rs` `game_step_read`, the record from `cmac_game::hooks::Hooks::game_timer`) and handed
+//!   in as seconds ([`cmac_mudvision_simstep_seconds`] -> [`hook_value`]). The detour reads only while
+//!   [`hook_wanted`]. A build without the record, or a hook value older than [`HOOK_FRESH_US`], falls back to the
+//!   tick gap; the black box's 1011 `aux` says which source was really used.
 //!
 //! A frame's step is read once, the first time it is asked for, and kept ([`step_of`] gives the same value for
 //! the same N to every slide of N). A step of 0 means paused: ticks stopped (none for [`STALE_US`]) or the hook
@@ -71,9 +73,14 @@ pub(crate) fn step_of(n: FrameId) -> Option<Duration> {
     us.map(|us| Duration::from_micros(u64::from(us)))
 }
 
-/// The game-timer step the title just took (µs), from a detour on its timer (none installed yet). 0 = paused;
+/// Whether the cmac app's tick detour should read the title's game-timer step: Mud-Vision on and
+/// `CMAC_AMD_MUDVISION_SIMSTEP=hook`. One atomic load while Mud-Vision is off.
+pub(crate) fn hook_wanted() -> bool {
+    super::on() && super::config().sim == SimSource::Hook
+}
+
+/// The game-timer step the title just took (µs), from the tick detour's read of its timer. 0 = paused;
 /// over [`MAX_STEP_US`] is refused. Nothing unless `super::on()`.
-#[allow(dead_code)] // (No sim-step detour this wave: L22 note 2.)
 pub(crate) fn hook_value(us: u32) {
     if !super::on() || us > MAX_STEP_US {
         return;
@@ -89,7 +96,33 @@ fn say() {
     }
 }
 
+// The cmac app's entry points (`apps/cmac` `hooks.rs` `mudvision_simstep`), reached by symbol because this module
+// is private to cmac-gpu (as `inputcam`'s taps).
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cmac_mudvision_simstep_wanted() -> bool {
+    hook_wanted()
+}
+
+/// The title's game-timer step in seconds, as its timer record holds it.
+#[unsafe(no_mangle)]
+pub extern "C" fn cmac_mudvision_simstep_seconds(step: f32) {
+    if let Some(us) = from_seconds(step) {
+        hook_value(us);
+    }
+}
+
 // ---- pure parts (tested) ----
+
+/// The timer's step (seconds) in µs, rounded; `None` for a step that is not a number, below 0 or over
+/// [`MAX_STEP_US`] (a load or a hitch, as the tick gap's limit).
+pub(crate) fn from_seconds(step: f32) -> Option<u32> {
+    if !step.is_finite() || step < 0.0 {
+        return None;
+    }
+    let us = (f64::from(step) * 1_000_000.0).round();
+    (us <= f64::from(MAX_STEP_US)).then_some(us as u32)
+}
 
 /// The tick gap in µs from the last two tick starts (QPC). `Some(0)` when ticks stopped for [`STALE_US`];
 /// `None` without two ordered ticks, a known frequency or a sane gap.
@@ -321,9 +354,25 @@ mod tests {
     }
 
     #[test]
+    fn timer_seconds_to_micros() {
+        assert_eq!(from_seconds(0.016_667), Some(16_667));
+        assert_eq!(from_seconds(1.0 / 30.0), Some(33_333));
+        assert_eq!(from_seconds(0.0), Some(0), "the paused timer's 0 is a pause");
+        assert_eq!(from_seconds(0.25), Some(MAX_STEP_US));
+        assert_eq!(from_seconds(0.250_01), None, "over the longest step");
+        assert_eq!(from_seconds(-0.001), None);
+        assert_eq!(from_seconds(f32::NAN), None);
+        assert_eq!(from_seconds(f32::INFINITY), None);
+    }
+
+    #[test]
     fn nothing_while_off() {
-        // The tests' card is never Mud-Vision's: no step, and the hook stores nothing.
+        // The tests' card is never Mud-Vision's: no step, the detour is not asked to read, and the hook
+        // stores nothing.
+        assert!(!hook_wanted());
+        assert!(!cmac_mudvision_simstep_wanted());
         hook_value(16_000);
+        cmac_mudvision_simstep_seconds(0.016);
         assert!(state().hook.is_none());
         assert_eq!(step_of(FrameId(1)), None);
     }
