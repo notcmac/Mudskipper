@@ -904,6 +904,8 @@ pub(super) struct Ui<'a> {
     t: &'a mut Tables,
     now: u64,
     regions: Vec<Region>,
+    /// Which of them have round ends ([`Ui::hit_round`]).
+    rounds: Vec<usize>,
     wheels: Vec<(Rect, &'static str)>,
     hovers: Vec<(Rect, u64)>,
     /// Regions are cut to this (the page's area, a scroll view).
@@ -920,7 +922,7 @@ pub(super) struct Ui<'a> {
 impl<'a> Ui<'a> {
     /// A pass at `now` (milliseconds, [`super::now_ms`]) over `tables`.
     pub(super) fn new(c: &'a Canvas, tables: &'a mut Tables, now: u64) -> Ui<'a> {
-        Ui { c, t: tables, now, regions: Vec::new(), wheels: Vec::new(), hovers: Vec::new(), bounds: Vec::new(), clips: Vec::new(), open: None, motion: Motion::Still, pulsed: false }
+        Ui { c, t: tables, now, regions: Vec::new(), rounds: Vec::new(), wheels: Vec::new(), hovers: Vec::new(), bounds: Vec::new(), clips: Vec::new(), open: None, motion: Motion::Still, pulsed: false }
     }
 
     /// The pass is over: its regions are the ones the mouse meets from now
@@ -1026,14 +1028,37 @@ impl<'a> Ui<'a> {
         self.anim(key_of("hover", hit), if over { 1.0 } else { 0.0 }, HOVER_MS)
     }
 
+    /// [`Ui::hit`] for a control with round ends: the keys' ring goes round
+    /// it as it is ([`Ui::region`]).
+    pub(super) fn hit_round(&mut self, at: Rect, hit: impl Into<Hit>) -> f32 {
+        let before = self.regions.len();
+        let hover = self.hit(at, hit);
+        if self.regions.len() > before {
+            self.rounds.push(before);
+        }
+        hover
+    }
+
     /// Whether the mouse is over a region of `hit`.
     pub(super) fn hot(&self, hit: impl Into<Hit>) -> bool {
         self.t.hot == Some(hit.into())
     }
 
-    /// 2026-12-17. Keep keyboard focus attached while a page animates.
-    pub(super) fn region(&self, hit: Hit) -> Option<Rect> {
-        self.regions.iter().find(|r| r.hit == hit).map(|r| r.at)
+    /// 2026-12-17. Keep keyboard focus attached while a page animates. With
+    /// the corners' radius: half the height of what has round ends
+    /// (2026-12-29), a button's elsewhere.
+    pub(super) fn region(&self, hit: Hit) -> Option<(Rect, i32)> {
+        let n = self.regions.iter().position(|r| r.hit == hit)?;
+        let at = self.regions[n].at;
+        Some((at, if self.rounds.contains(&n) { at[3] / 2 } else { BUTTON_RADIUS }))
+    }
+
+    /// The wheel over `at` moves the view `key` too, which stands in it (a
+    /// page whose top stays while its list scrolls). Before the view itself.
+    pub(super) fn wheel_too(&mut self, at: Rect, key: &'static str) {
+        if let Some(at) = self.cut(at) {
+            self.wheels.push((at, key));
+        }
     }
 
     /// A place that only lights up under the mouse (a row's ground): it is
@@ -1058,6 +1083,7 @@ impl<'a> Ui<'a> {
     /// next lies over it all (a question over the window).
     pub(super) fn cover(&mut self) {
         self.regions.clear();
+        self.rounds.clear();
         self.wheels.clear();
         self.hovers.clear();
     }
@@ -1483,7 +1509,11 @@ impl<'a> Ui<'a> {
         if !self.visible(at[1], at[3]) {
             return;
         }
-        let hover = if b.enabled { self.hit(at, hit) } else { 0.0 };
+        let hover = match (b.enabled, b.round) {
+            (false, _) => 0.0,
+            (true, false) => self.hit(at, hit),
+            (true, true) => self.hit_round(at, hit),
+        };
         let tone = b.tone.map(Tone::rgb);
         let ink = match (b.enabled, b.look) {
             (false, _) => FAINT,
@@ -1559,7 +1589,7 @@ impl<'a> Ui<'a> {
             return;
         }
         let hit = hit.into();
-        let hover = if enabled { self.hit(at, hit) } else { 0.0 };
+        let hover = if enabled { self.hit_round(at, hit) } else { 0.0 };
         let slide = self.anim(key_of("switch", hit), if on { 1.0 } else { 0.0 }, SWITCH_MS);
         let r = at[3] / 2;
         if enabled {
@@ -1620,7 +1650,7 @@ impl<'a> Ui<'a> {
             self.c.round_argb(pill, r - 3, 0x1cffffff);
         }
         for (n, (option, place)) in options.iter().zip(&places).enumerate() {
-            let hover = if enabled && n != chosen { self.hit(*place, hit_of(n)) } else { 0.0 };
+            let hover = if enabled && n != chosen { self.hit_round(*place, hit_of(n)) } else { 0.0 };
             let ink = match (enabled, n == chosen) {
                 (true, true) => INK_DARK,
                 (true, false) => mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff,
@@ -1646,7 +1676,7 @@ impl<'a> Ui<'a> {
         let side = at[3] - 6;
         let arrows = [([at[0] + 3, at[1] + 3, side, side], Icon::Left, back.into()), ([at[0] + at[2] - 3 - side, at[1] + 3, side, side], Icon::Right, forward.into())];
         for (place, icon, hit) in arrows {
-            let hover = if enabled { self.hit(place, hit) } else { 0.0 };
+            let hover = if enabled { self.hit_round(place, hit) } else { 0.0 };
             self.c.round_argb(place, side / 2, mix(0x14ffffff, 0x30ffffff, hover));
             let ink = if enabled { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff } else { FAINT };
             self.icon(icon, place, 11, ink);

@@ -1335,10 +1335,11 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
     let card_w = (w - (count - 1) * BETWEEN) / count;
     let text_w = card_w - 2 * IN;
     let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
-    // (Every card as high as the one with the most lines; low, so that the Quick setup's twelve
-    // rows fit under them.)
-    let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
-    let h = 8 + 22 + 2 + 16 + 2 + 16 + 4 + for_h + 8;
+    // (Every card as high as the one with the most lines, two at the least, so that they stay as
+    // they are when the left panel comes in; low, so that the Quick setup's twelve rows fit under
+    // them.)
+    let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(0).max(30);
+    let h = 5 + 20 + 1 + 15 + 15 + 4 + for_h + 5;
     if !ui.visible(y, h) {
         return h;
     }
@@ -1361,14 +1362,14 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
         let mark = lit && ui.c.text_width(name, 14, 700) <= text_w - 22;
         let name_w = if mark { text_w - 22 } else { text_w };
         let size = if ui.c.text_width(name, 16, 700) > name_w { 14 } else { 16 };
-        ui.c.text(name, [tx, y + 8, name_w, 22], size, 700, INK, kit::LINE);
+        ui.c.text(name, [tx, y + 5, name_w, 20], size, 700, INK, kit::LINE);
         if mark {
-            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 10, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
+            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 6, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
         }
         let (fast, good) = METERS[n];
-        meter(ui, [tx, y + 32, text_w], "FPS", fast, kit::TEAL);
-        meter(ui, [tx, y + 50, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
-        ui.c.text(t(ABOUT[n]), [tx, y + 70, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
+        meter(ui, [tx, y + 26, text_w], "FPS", fast, kit::TEAL);
+        meter(ui, [tx, y + 41, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
+        ui.c.text(t(ABOUT[n]), [tx, y + 60, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
     }
     h
 }

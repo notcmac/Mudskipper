@@ -153,8 +153,9 @@ pub(super) fn focus(hit: Hit) {
 }
 
 pub(super) fn ring(ui: &mut Ui) {
-    if let Some(at) = FOCUS.get().and_then(|hit| ui.region(hit)) {
-        ui.c.stroke_round_argb(at, 8, 2., 0xff87efff)
+    // (Round where the control is, 2026-12-29.)
+    if let Some((at, r)) = FOCUS.get().and_then(|hit| ui.region(hit)) {
+        ui.c.stroke_round_argb(at, r, 2., 0xff87efff)
     }
 }
 

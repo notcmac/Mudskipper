@@ -611,7 +611,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     ui.scroll_end(at - top + 20);
     ui.sheet(view, NIGHT, 1.0 - came);
 
-    let keyed = controls::focused().and_then(|hit| ui.region(hit)).and_then(|[kx, ky, kw, kh]| lines.iter().find(|(_, at)| kit::inside(*at, kx + kw / 2, ky + kh / 2)));
+    let keyed = controls::focused().and_then(|hit| ui.region(hit)).and_then(|([kx, ky, kw, kh], _)| lines.iter().find(|(_, at)| kit::inside(*at, kx + kw / 2, ky + kh / 2)));
     if let Some(&(id, _)) = keyed
         && now != Some(id)
     {
@@ -725,8 +725,8 @@ const QUICK_TOP: i32 = 8;
 /// that choices side by side take.
 pub(super) const QUICK_H: i32 = 40;
 pub(super) const QUICK_W: i32 = 820;
-const QUICK_STEP_W: i32 = 220;
-const QUICK_SIDE_W: i32 = 440;
+pub(super) const QUICK_STEP_W: i32 = 220;
+pub(super) const QUICK_SIDE_W: i32 = 440;
 
 /// A quick setting as last drawn, for the keys: what its control's parts are, from the left, and
 /// which of them is the value it has, where its values stand side by side.
@@ -737,13 +737,16 @@ struct QuickLine {
     chosen: Option<usize>,
 }
 
-/// The quick settings as last drawn (none while another place is open), how far they were scrolled
-/// and how much of them showed.
+/// The quick settings as last drawn (none while another place is open), how far they were scrolled,
+/// how much of them showed and how high they are with what stands under them: the memory's bar, and
+/// its button where it has one.
 #[derive(Default)]
 struct QuickSeen {
     lines: Vec<QuickLine>,
     offset: i32,
     room: i32,
+    tall: i32,
+    trim: Option<Hit>,
 }
 
 thread_local! {
@@ -753,10 +756,15 @@ thread_local! {
 /// Where the arrow `key` goes on the Quick setup from `from` (the keyboard, and a controller,
 /// whose buttons come as keys), `regions` being what is there to press: up and down from row to
 /// row, none left out, whatever stands nearest; left and right along a row's control. The list
-/// scrolls to the row. `None` where the window's own way does.
+/// scrolls to the row, and past the last one to the memory's bar where that is there. `None` where
+/// the window's own way does: on every other place, too.
 pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) -> Option<Hit> {
     let from = from?;
     QUICK_SEEN.with_borrow(|seen| {
+        // (My profiles has a `Pick` for each profile too.)
+        if seen.lines.is_empty() {
+            return None;
+        }
         let to_row = |n: usize| {
             let top = n as i32 * QUICK_H;
             if top < seen.offset {
@@ -769,6 +777,20 @@ pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) ->
         };
         // (A setting that can not be changed now has no parts.)
         let free = |n: &usize| !seen.lines[*n].hits.is_empty();
+        if Some(from) == seen.trim && key == VK_UP {
+            return (0..seen.lines.len()).rev().find(free).and_then(to_row);
+        }
+        let end = seen.tall - seen.room;
+        let to_end = || {
+            if seen.trim.is_none() && seen.offset >= end {
+                return None;
+            }
+            if seen.offset < end {
+                kit::scroll_to(ROWS, end);
+            }
+            // (No button, no place to stand on: the bar comes into sight, the keys stay.)
+            seen.trim.or(Some(from))
+        };
         let found = seen.lines.iter().enumerate().find_map(|(n, line)| line.hits.iter().position(|&hit| hit == from).map(|at| (n, at)));
         let Some((n, at)) = found else {
             // From the presets to what can be done with them, then to the first row.
@@ -783,7 +805,7 @@ pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) ->
         let line = &seen.lines[n];
         match key {
             VK_UP => (0..n).rev().find(free).and_then(to_row),
-            VK_DOWN => (n + 1..seen.lines.len()).find(free).and_then(to_row),
+            VK_DOWN => (n + 1..seen.lines.len()).find(free).map_or_else(to_end, to_row),
             VK_RIGHT => line.hits.get(at + 1).copied().or(Some(from)),
             VK_LEFT if at > 0 => Some(line.hits[at - 1]),
             // (Out of the list on the left: the places.)
@@ -793,16 +815,29 @@ pub(super) fn quick_key(from: Option<Hit>, key: u16, regions: &[kit::Region]) ->
     })
 }
 
+/// What a quick setting between two arrows says for each of its values `labels`, and how wide it is
+/// then. What stands in brackets after the names goes where the widest is wider than `most`: for
+/// all of them or for none, so that no two values of a row read differently.
+pub(super) fn quick_words<'v>(ui: &Ui, labels: &[&'v str], most: i32) -> (Vec<&'v str>, i32) {
+    // (The two arrows, and the room round the text: `Ui::stepper`.)
+    let wide = |all: &[&str]| all.iter().map(|v| ui.c.text_width(v, 13, 600)).max().unwrap_or(0) + 2 * (CHOICE_H - 6) + 18;
+    let whole = wide(labels);
+    if whole <= most {
+        return (labels.to_vec(), whole);
+    }
+    let short: Vec<&str> = labels.iter().map(|v| v.split(['(', '\u{ff08}']).next().unwrap_or(v).trim_end()).collect();
+    let w = wide(&short);
+    (short, w)
+}
+
 /// The quick settings (2026-12-28, the owner: (words left out)
 /// and (words left out)): one list from top to bottom, a row each, its name on the left and
 /// its control on the right: a switch, else its values side by side where they fit, else one
 /// between two arrows, each as wide as it needs. The same settings as on their own pages. `was`
-/// is the list as last drawn. Returns its height.
-fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], was: &[QuickLine], enabled: bool) -> i32 {
+/// is the list as last drawn, `mine` those of [`QUICK`] there are. Returns its height.
+fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], mine: &[Id], was: &[QuickLine], enabled: bool) -> i32 {
     const IN: i32 = 16;
     let c = &s.choices;
-    let there = entries_in(View::All, c);
-    let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
     let tall = mine.len() as i32 * QUICK_H;
     ui.c.round_argb([x, y, w, tall], kit::RADIUS, kit::CARD_ARGB);
     ui.c.stroke_round_argb([x, y, w, tall], kit::RADIUS, 1.0, kit::CARD_EDGE_ARGB);
@@ -838,7 +873,7 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], was: &[QuickLine], enabled
             ui.segmented(at, &labels, chosen, on && labels.len() > 1, pick);
             // (The value it has is no place to click, but one the keys can stand on.)
             if on && controls::focused() == Some(pick(chosen)) && ui.visible(at[1], at[3]) {
-                ui.hit(ui.segments(at, &labels)[chosen], pick(chosen));
+                ui.hit_round(ui.segments(at, &labels)[chosen], pick(chosen));
             }
         } else {
             let count = all.len().max(1);
@@ -846,19 +881,12 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], was: &[QuickLine], enabled
                 Id::Row(what) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),
                 _ => (pick((chosen + count - 1) % count), pick((chosen + 1) % count)),
             };
-            // (Two arrows, and the room round the text: `Ui::stepper`. What stands in brackets after
-            // a name goes where the whole does not fit; a longer name still gets its room.)
-            const ROUND: i32 = 2 * (CHOICE_H - 6) + 18;
-            let short = |whole: &str| {
-                let fits = ui.c.text_width(whole, 13, 600) <= QUICK_STEP_W - ROUND;
-                if fits { whole.to_owned() } else { whole.split(['(', '\u{ff08}']).next().unwrap_or(whole).trim_end().to_owned() }
-            };
-            let widest = all.iter().map(|v| ui.c.text_width(&short(v), 13, 600)).max().unwrap_or(0);
-            taken = (widest + ROUND).max(QUICK_STEP_W).min(room.max(QUICK_STEP_W));
+            let most = room.clamp(QUICK_STEP_W, QUICK_SIDE_W);
+            let (said, wide) = quick_words(ui, &labels, most);
+            taken = wide.clamp(QUICK_STEP_W, most);
             let at = place(taken, CHOICE_H);
-            let said = all.get(chosen).map(|v| short(v)).unwrap_or_default();
             line.hits = vec![back, fwd];
-            ui.stepper(at, &said, on, back, fwd);
+            ui.stepper(at, said.get(chosen).copied().unwrap_or_default(), on, back, fwd);
             if on && ui.visible(at[1], at[3]) {
                 ui.hit([at[0] + CHOICE_H, at[1], at[2] - 2 * CHOICE_H, at[3]], fwd);
             }
@@ -886,8 +914,8 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], was: &[QuickLine], enabled
 /// everyone uses in one list ([`quick`], 2026-12-28), in the page's middle. Every setting stands on
 /// its own page too. Between the two only what there is to do: a changed preset put back or its
 /// changes kept, and Undo; at the list's end the video memory where the settings ask for more than
-/// there is. Where not all of it fits the list alone scrolls. `drop` is how far it has still to come
-/// up as it opens.
+/// there is. Where not all of it fits the list alone scrolls, by the wheel anywhere on the page, and
+/// opens with whole rows. `drop` is how far it has still to come up as it opens.
 fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &[QuickLine], enabled: bool) {
     let c = &s.choices;
     let head = 6 + profiles::cards(ui, c, [x, y + drop, w], enabled);
@@ -897,16 +925,26 @@ fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &[QuickLine
     profiles::tools(ui, c, [x + title_w, y + head + drop, w - title_w], enabled);
 
     let above = head + profiles::TOOLS_H + 4;
-    let view = [x - 12, y + above, w + 28, h - above];
+    let there = entries_in(View::All, c);
+    let mine: Vec<Id> = QUICK.into_iter().filter(|id| there.iter().any(|e| e.id == *id)).collect();
+    let mut room = h - above;
+    if room < mine.len() as i32 * QUICK_H {
+        // (No row cut in two.)
+        room = (room / QUICK_H).max(1) * QUICK_H;
+    }
+    let view = [x - 12, y + above, w + 28, room];
+    ui.wheel_too([x - 12, y, w + 28, h], ROWS);
     let top = ui.scroll_begin(ROWS, view);
     let lw = w.min(QUICK_W);
     let lx = x + (w - lw) / 2;
-    let mut tall = quick(ui, s, [lx, top + drop, lw], was, enabled);
-    QUICK_SEEN.with_borrow_mut(|seen| (seen.offset, seen.room) = (view[1] - top, view[3]));
-    if card_mb(s).is_some_and(|card| !super::super::memory::plan(c, card, 0).fits) {
+    let mut tall = quick(ui, s, [lx, top + drop, lw], &mine, was, enabled);
+    let mut trim = None;
+    if let Some(card) = card_mb(s).filter(|&card| !super::super::memory::plan(c, card, 0).fits) {
         memory_bar(ui, s, [lx + 12, top + drop + tall + 14, lw - 24]);
         tall += 14 + MEMORY_H + 8;
+        trim = super::super::memory::trim(c, card).map(|_| Hit::Own(own(Action::Trim)));
     }
+    QUICK_SEEN.with_borrow_mut(|seen| (seen.offset, seen.room, seen.tall, seen.trim) = (view[1] - top, room, tall, trim));
     ui.scroll_end(tall);
 }
 
