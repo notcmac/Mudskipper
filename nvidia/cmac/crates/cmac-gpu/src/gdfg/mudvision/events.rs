@@ -47,9 +47,10 @@ pub(crate) const CAPTURE: u16 = 1020;
 pub(crate) const SLIDE1: u16 = 1021;
 /// The pacer (`present`; aux 1 in FRAC=fence): p kept_held, anchor_moved, anchor_gave_up, frac_slides.
 pub(crate) const PACE: u16 = 1022;
-/// Spare, reserved.
-#[allow(dead_code)] // (1023 reserved.)
-pub(crate) const SPARE: [u16; 1] = [1023];
+/// N's own picture against the card (`present`): p card_lag_p50_us, card_lag_p95_us (its list seen run after its
+/// Present call, measured to the end even past N+1), pending_at_next (not run when N+1 came), warming (frames
+/// planned with no slide while the slide passes were built off the pacer).
+pub(crate) const ANCHOR: u16 = 1023;
 
 /// A Mud-Vision event (`crate::amd_speed::event`); nothing when the black box is not running.
 pub(crate) fn emit(code: u16, aux: u16, p: [u64; 4]) {
@@ -107,10 +108,9 @@ mod tests {
     #[test]
     fn codes_in_range() {
         for c in [STATE, STAMPS, PROBE, CAMERA_AHEAD, SLIDES, QUEUE, TARGET, PRESENT, SPACING, SIMSTEP, SHADOW, REFLECT,
-            FILL, INPUTCAM, GATES, ANTILAG, MEMORY, GUARD, CAPTURE, SLIDE1, PACE]
+            FILL, INPUTCAM, GATES, ANTILAG, MEMORY, GUARD, CAPTURE, SLIDE1, PACE, ANCHOR]
         {
             assert!(RANGE.contains(&c));
         }
-        assert!(SPARE.iter().all(|c| RANGE.contains(c)));
     }
 }

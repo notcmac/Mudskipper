@@ -448,6 +448,21 @@ fn size_of_tex(r: &ID3D12Resource) -> ([u32; 2], D3D12_RESOURCE_DESC) {
     ([d.Width as u32, d.Height], d)
 }
 
+/// Builds the slide pass on the caller's thread (the present side's warm-up thread), the compile outside
+/// [`PASSES`]' lock so the pacer's `cost_window` and `record` are never held behind it; a slot already filled
+/// is kept. True once built. A build that fails turns Mud-Vision off, as in [`record`].
+pub(crate) fn warm(device: &ID3D12Device) -> bool {
+    if let Some(done) = PASSES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return done.is_ok();
+    }
+    let made = Passes::new(device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
+    let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() && made.is_err() {
+        super::switches::turn_off(super::OffReason::PassesFailed);
+    }
+    slot.get_or_insert(made).is_ok()
+}
+
 /// Records one slide. False: not made (passes not built, a format the card cannot store, sizes); the
 /// caller shows N again instead (counted).
 ///

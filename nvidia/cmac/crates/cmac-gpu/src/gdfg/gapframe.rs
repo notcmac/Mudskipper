@@ -583,6 +583,31 @@ fn camera_source() -> Option<String> {
     Some(source)
 }
 
+/// A passes slot filled once, the build made outside its lock (Mud-Vision's warm-up): a `record` meanwhile is not
+/// held behind the compile; what is already in the slot is kept. True when the slot holds built passes.
+fn fill_outside(slot: &Mutex<Option<Result<Passes, ()>>>, make: impl FnOnce() -> Result<Passes, ()>) -> bool {
+    if let Some(done) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return done.is_ok();
+    }
+    let made = make();
+    slot.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(made).is_ok()
+}
+
+/// Mud-Vision's warm-up (AMD only; nothing else calls it): builds the gap passes slide 1 uses, and the camera
+/// passes with `camera`, on the caller's thread, off the pacer and its presenting lock (the first slide used to
+/// build them inside its present: a 1.7-2.4 s stall, 2026-12-29). True once all asked for are built.
+pub(crate) fn mudvision_warm(device: &ID3D12Device, camera: bool) -> bool {
+    let gap = fill_outside(&PASSES, || {
+        Passes::new(device).map_err(|e| tracing::warn!(error = %e, "gap frames: the passes did not build; none made"))
+    });
+    let cam = !camera
+        || fill_outside(&CAMERA_PASSES, || {
+            let source = camera_source().ok_or_else(|| tracing::warn!("mud-vision: the camera gap pass's source did not form; slide 1 not made"))?;
+            Passes::of(device, &source).map_err(|e| tracing::warn!(error = %e, "mud-vision: the camera gap passes did not build; slide 1 not made"))
+        });
+    gap && cam
+}
+
 /// The camera passes, apart from [`PASSES`] (whose gap frames never see them).
 static CAMERA_PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
 

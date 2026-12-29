@@ -5,7 +5,9 @@
 //!   pacer shows it at once (`PresentingMv::show_kept`), held only by the early-N+1 rule below.
 //! - N's display time anchors the spacing clock's grid (`clock::plan`): first the CPU time of N's Present, then,
 //!   once our fence shows N's list has run on the card, that time (the grid moves onto it while no slide of N
-//!   was shown yet; the pacer looks every [`ANCHOR_POLL`] until then, at most one real interval).
+//!   was shown yet and only while that is before the first record point, `anchor_most`; the pacer looks every
+//!   [`ANCHOR_POLL`] until then; a pending anchor never holds a slide). N's list's run on the card is measured to the
+//!   end for 1023 `mudvision_anchor` (card lag, not run when N+1 came).
 //! - Each planned slide is recorded and shown at its record point (target − `clock::lead`), so it reaches the
 //!   screen near its target. Its fraction `a` is the one for its display time (recomputed when the pacer is
 //!   late), so uneven spacing only changes hold times, not where things are.
@@ -328,9 +330,15 @@ struct Window {
     anchor_gave_up: u64,
     /// Slides sent in fence mode.
     frac_slides: u64,
+    /// How long after its Present call each N's list was seen run on the card (µs), to the end even past N+1.
+    card_lag_us: Vec<u32>,
+    /// N's list not yet run on the card when N+1 came.
+    pending_at_next: u64,
+    /// Frames planned with no slide while the slide passes were still being built ([`passes_warm`]).
+    warming: u64,
 }
 
-/// The lines of one window: 1006, 1009, 1010, 1019's `p` and 1022 (`pace`).
+/// The lines of one window: 1006, 1009, 1010, 1019's `p`, 1022 (`pace`) and 1023 (`anchor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Lines {
     slides: [u64; 4],
@@ -338,6 +346,8 @@ struct Lines {
     spacing: [u64; 4],
     guard: [u64; 4],
     pace: [u64; 4],
+    /// 1023 (`anchor`): card lag p50, p95, pending at N+1, warming.
+    anchor: [u64; 4],
 }
 
 impl Window {
@@ -375,12 +385,14 @@ impl Window {
         let present_p99 = events::percentiles(&mut w.present_us)[3];
         let step_p99 = events::percentiles(&mut w.step_err_us)[3];
         let content_p99 = events::percentiles(&mut w.content_err_us)[3];
+        let lag = events::percentiles(&mut w.card_lag_us);
         Some(Lines {
             slides: [w.shown, w.dropped_early, w.added_late, w.skipped_gate],
             present: [u64::from(present_p99), w.blocked, u64::from(cfg.buffers), u64::from(cfg.latency)],
             spacing: [u64::from(step_p99), u64::from(content_p99), u64::from(w.hold_max_us), w.frames],
             guard: [frac_timeouts, w.waitable_timeouts, 0, 0],
             pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides],
+            anchor: [u64::from(lag[1]), u64::from(lag[2]), w.pending_at_next, w.warming],
         })
     }
 }
@@ -417,7 +429,7 @@ enum AnchorSays {
     Pending,
     /// Run: the grid moves to `now` when that is past the provisional anchor by more than [`ANCHOR_SLACK`].
     Ran(Option<Instant>),
-    /// Waited a whole real interval (or the device is gone): the provisional anchor stays.
+    /// Waited until the first record point ([`anchor_most`]; or the device is gone): the provisional anchor stays.
     GaveUp,
 }
 
@@ -429,6 +441,50 @@ fn anchor_says(completed: u64, value: u64, since: Instant, now: Instant, most: D
         return AnchorSays::Ran((now > since + ANCHOR_SLACK).then_some(now));
     }
     if now.saturating_duration_since(since) >= most { AnchorSays::GaveUp } else { AnchorSays::Pending }
+}
+
+/// How long the anchor may be waited for (pure; tested): until the provisional grid's first record point
+/// (`first_record_at`), and never past one real interval. Never longer: a pending anchor must not hold a due slide.
+///
+/// (2026-12-29 flights, wave 2: the pacer held every slide while N's list had not run, for up to a whole
+/// interval. On the GPU-bound title the card ran N's list after N+1 came in about 4 frames of 5, so those
+/// slides were all dropped at N+1 (1006 dropped_early 82 %), and only the frames where the anchor gave up
+/// showed one, stale. The provisional grid on N's Present call is kept unless the card runs N in time.)
+fn anchor_most(since: Instant, first_record_at: Option<Instant>, interval: Duration) -> Duration {
+    first_record_at.map_or(Duration::ZERO, |at| at.saturating_duration_since(since).min(interval))
+}
+
+/// N's list run on the card, measured for 1023 whether or not the anchor still waits for it.
+struct Lag {
+    n: FrameId,
+    fence: ID3D12Fence,
+    value: u64,
+    since: Instant,
+}
+
+/// The most lags looked at (the card is never this many frames behind).
+const LAGS: usize = 8;
+
+/// The lags whose lists have run by `completed(fence, value)` are taken out as their lag at `now` (pure in the
+/// fence read; tested through [`lag_done`]).
+fn lag_done(completed: u64, value: u64) -> bool {
+    completed == u64::MAX || completed >= value
+}
+
+/// The lags' turn: each list seen run is counted (its lag since its Present call), a removed device ends them.
+fn lag_turn(s: &mut State, now: Instant) {
+    let window = &mut s.window;
+    s.lags.retain(|l| {
+        // SAFETY: our live fence.
+        let completed = unsafe { l.fence.GetCompletedValue() };
+        if !lag_done(completed, l.value) {
+            return true;
+        }
+        if completed != u64::MAX {
+            window.card_lag_us.push(micros(now.saturating_duration_since(l.since)));
+        }
+        false
+    });
 }
 
 /// This N, as the pacer works through it.
@@ -476,6 +532,8 @@ struct State {
     window: Window,
     said: Option<Instant>,
     slide1_said: [u64; 4],
+    /// N's lists not yet seen run on the card, for 1023 (at most [`LAGS`]).
+    lags: Vec<Lag>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -718,9 +776,15 @@ impl Side {
         // (`dlssfg` made N's slide pictures with this cap just before: `picture_count`.)
         let made = switches::slide_cap(crate::dlssfg::asked());
         state(|s| {
+            lag_turn(s, now);
             if let Some(old) = s.frame.as_mut() {
                 // (`catch_up` let these go already; a present without it lets them go here.)
                 s.window.dropped_early += u64::from(old.sched.drop_rest());
+                // (1023: N's list still not run on the card now that N+1 is here.)
+                let old_n = old.n;
+                if s.lags.iter().any(|l| l.n == old_n) {
+                    s.window.pending_at_next += 1;
+                }
             }
             if let Some(last) = s.last_title {
                 s.interval = Some(ema(s.interval, now - last));
@@ -771,6 +835,7 @@ impl Side {
             }
             s.frame = None;
             s.armed = None;
+            s.lags.clear();
             s.last_slide = None;
             s.last_present = None;
         });
@@ -895,7 +960,10 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
     let times =
         FrameTimes { shown_n, sim_step, real_interval_ema: interval, motion_ready_at: motion_ready_at(host, n, shown_n) };
     let gate = gate_for(p, n, stash_game, interval, d.refresh_hz);
-    let open = gate == Gate::Open && made > 0;
+    let gated_open = gate == Gate::Open && made > 0;
+    // (The slide passes are built off the pacer first: no slide until they are, never a compile in a present.)
+    let warm = !gated_open || passes_warm(host);
+    let open = gated_open && warm;
     let plan = open.then(|| clock::plan(&times, &d, made));
     if let Some(f) = frame::ring().get_mut(n) {
         f.presented_at = Some(shown_n);
@@ -907,9 +975,51 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
         f.open = open;
         match plan {
             Some(plan) => f.sched = Sched::from_plan(&plan),
+            None if !warm => s.window.warming += 1,
             None => s.window.skipped_gate += u64::from(made.max(1)),
         }
     });
+}
+
+/// The slide passes' warm-up: not started, being built (on a thread of its own), built, failed.
+const WARM_NOT: u8 = 0;
+const WARM_BUILDING: u8 = 1;
+const WARM_DONE: u8 = 2;
+const WARM_FAILED: u8 = 3;
+static WARM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(WARM_NOT);
+
+/// What the warm-up does next from `state` (pure; tested): (start a build now, slides may be planned).
+fn warm_step(state: u8) -> (bool, bool) {
+    match state {
+        WARM_NOT => (true, false),
+        WARM_DONE => (false, true),
+        // (Failed: `record` builds and fails again in its own way, as before this warm-up; slides as before.)
+        WARM_FAILED => (false, true),
+        _ => (false, false),
+    }
+}
+
+/// True once the passes a slide records with (the gap passes of slide 1, the camera ones in camera mode, the
+/// slide pass) are built. The first call starts their build on a thread of its own: the first slide used to
+/// compile them inside its present, under `dlssfg`'s presenting lock (1.7-2.4 s at the first window of both
+/// 2026-12-29 flights, the title's own present held behind it: 1009 p99, 1010 hold, 1005's negative lead).
+fn passes_warm(host: &Host) -> bool {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+    let (start, ready) = warm_step(WARM.load(Acquire));
+    if start && WARM.compare_exchange(WARM_NOT, WARM_BUILDING, AcqRel, Acquire).is_ok() {
+        let device = host.device.clone();
+        let camera = switches::config().slide1 == switches::Slide1::Camera;
+        let spawned = std::thread::Builder::new().name("mud-vision warm".into()).spawn(move || {
+            let gap = crate::gdfg::gapframe::mudvision_warm(&device, camera);
+            let slide = super::slide::warm(&device);
+            WARM.store(if gap && slide { WARM_DONE } else { WARM_FAILED }, Release);
+        });
+        if spawned.is_err() {
+            // (No thread: built in the first slide's present, as before.)
+            WARM.store(WARM_FAILED, Release);
+        }
+    }
+    ready
 }
 
 /// N's list was seen run on the card at `ran`: the grid moves onto it while no slide of N was shown (review
@@ -937,18 +1047,21 @@ fn replan(host: &Host, ran: Instant) {
     });
 }
 
-/// The anchor's turn: true while N's list is not yet seen run (the pacer looks again in [`ANCHOR_POLL`]).
-fn anchor_turn(host: &Host, now: Instant) -> bool {
-    let Some((fence, value, since, interval)) = state(|s| {
+/// The anchor's turn: true while N's list is not yet seen run and the provisional grid's first record point has
+/// not come ([`anchor_most`]); the pacer then sleeps at most [`ANCHOR_POLL`]. It never holds a due slide.
+fn anchor_turn(host: &Host, now: Instant, lead: Duration) -> bool {
+    let Some((fence, value, since, most)) = state(|s| {
         let f = s.frame.as_ref()?;
         let a = f.anchor.as_ref()?;
-        Some((a.fence.clone(), a.value, a.since, f.times.map_or(INTERVAL_MAX, |t| t.real_interval_ema)))
+        let interval = f.times.map_or(INTERVAL_MAX, |t| t.real_interval_ema);
+        let first = f.sched.slides.first().map(|p| p.target.checked_sub(lead).unwrap_or(p.target));
+        Some((a.fence.clone(), a.value, a.since, anchor_most(a.since, first, interval)))
     }) else {
         return false;
     };
     // SAFETY: our live fence.
     let completed = unsafe { fence.GetCompletedValue() };
-    match anchor_says(completed, value, since, now, interval) {
+    match anchor_says(completed, value, since, now, most) {
         AnchorSays::Pending => true,
         AnchorSays::GaveUp => {
             state(|s| {
@@ -1030,6 +1143,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     // (A capture's frames whose lists have run are written: `CMAC_AMD_MUDVISION_CAPTURE`.)
     super::capture::poll();
     let now = Instant::now();
+    state(|s| lag_turn(s, now));
     // A fence-mode slide sent: its fence is signalled at its record point, before anything else.
     if let Some(wait) = frac_turn(now) {
         return Some(wait);
@@ -1064,20 +1178,26 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
             });
             plan_slides(p, host, entered);
             // N's list is behind our fence's last value: the grid moves onto its run on the card (review 24).
+            // (Only with slides planned; its lag is measured for 1023 either way.)
             let (fence, value) = p.our_fence();
-            let anchor = Anchor { fence: fence.clone(), value, since: entered };
+            let (fence, value) = (fence.clone(), value);
             state(|s| {
-                if let Some(f) = s.frame.as_mut() {
-                    f.anchor = Some(anchor);
+                let Some(f) = s.frame.as_mut() else { return };
+                if !f.sched.slides.is_empty() {
+                    f.anchor = Some(Anchor { fence: fence.clone(), value, since: entered });
                 }
+                if s.lags.len() >= LAGS {
+                    s.lags.remove(0);
+                }
+                s.lags.push(Lag { n: f.n, fence, value, since: entered });
             });
         }
         return Some(Duration::ZERO);
     }
-    if anchor_turn(host, now) {
-        return Some(ANCHOR_POLL);
-    }
     let lead = lead();
+    // N's list seen run or not: the grid moves onto it only while that is before the first record point; a
+    // pending anchor only shortens the pacer's sleep, it never holds a slide (2026-12-29: `anchor_most`).
+    let anchor_pending = anchor_turn(host, now, lead);
     let cfg = switches::config();
     let fence = cfg.frac == switches::Frac::Fence
         && p.present_queue().is_some()
@@ -1113,7 +1233,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     let record_at = slide.target.checked_sub(lead).unwrap_or(slide.target);
     let send_at = if fence { record_at.checked_sub(FENCE_AHEAD).unwrap_or(record_at) } else { record_at };
     let until = match step_for(now, send_at) {
-        Step::Sleep(w) => return Some(w),
+        Step::Sleep(w) => return Some(if anchor_pending { w.min(ANCHOR_POLL) } else { w }),
         Step::WaitThenShow(at) => Some(at),
         Step::ShowNow => None,
     };
@@ -1321,7 +1441,7 @@ fn input_turn(n: FrameId, a: f32, size: [u32; 2]) -> Option<[f32; 2]> {
 
 /// Every 5 s: 1006 mudvision_slides, 1009 mudvision_present, 1010 mudvision_spacing, 1019's fence and waitable
 /// timeouts, 1021 `mudvision_slide1` (slide 1's counts, not-made slides) and 1022 `mudvision_pace` (kept
-/// held, anchor moved, anchor gave up, fence-mode slides). Called on each pacer turn; says nothing between
+/// held, anchor moved, anchor gave up, fence-mode slides) and 1023 `mudvision_anchor`. Called on each pacer turn; says nothing between
 /// windows or when no title frame was seen.
 pub(crate) fn say() {
     if !switches::on() {
@@ -1357,6 +1477,9 @@ pub(crate) fn say() {
     }
     if l.pace.iter().any(|&v| v != 0) {
         events::emit(events::PACE, u16::from(switches::config().frac == switches::Frac::Fence), l.pace);
+    }
+    if l.anchor.iter().any(|&v| v != 0) {
+        events::emit(events::ANCHOR, 0, l.anchor);
     }
 }
 
@@ -1677,5 +1800,114 @@ mod tests {
         assert_eq!(step_error(None, t0, t0), None);
         let e = step_error(Some((t0, t0)), t0 + ms(5), t0 + ms(4)).unwrap();
         assert_eq!(e, ms(1));
+    }
+
+    /// The pacer between N's Present call (`t0`) and N+1's title present (`t0 + next`), as `tick` runs it, every
+    /// 0.25 ms: the anchor (N's list seen run on the card `card_lag` after `t0`), stale slides, record points. With
+    /// `wave2` a pending anchor holds every slide for up to one interval (the rule of 03f9345f); without, the
+    /// anchor is waited for at most until the first record point and never holds a slide (`anchor_most`).
+    /// Returns (planned, shown, dropped early).
+    fn fly_frame(slides: u8, interval: Duration, next: Duration, card_lag: Duration, wave2: bool) -> (u32, u32, u32) {
+        let t0 = Instant::now();
+        let d = Display { refresh_hz: 240.0, vrr: true, vsync: false, tearing: true };
+        let lead = Duration::from_micros(800);
+        let mut times = FrameTimes { shown_n: t0, sim_step: interval, real_interval_ema: interval, motion_ready_at: None };
+        let mut sched = Sched::from_plan(&clock::plan(&times, &d, slides));
+        let planned = sched.slides.len() as u32;
+        let first = sched.slides.first().map(|p| p.target - lead);
+        let most = if wave2 { interval } else { anchor_most(t0, first, interval) };
+        let mut anchored = planned > 0;
+        let mut dropped = 0;
+        let mut now = t0;
+        while now < t0 + next {
+            now += Duration::from_micros(250);
+            if anchored {
+                let completed = u64::from(now >= t0 + card_lag);
+                match anchor_says(completed, 1, t0, now, most) {
+                    AnchorSays::Pending if wave2 => continue,
+                    AnchorSays::Pending => {}
+                    AnchorSays::Ran(moved) => {
+                        anchored = false;
+                        if let Some(ran) = moved.filter(|_| sched.shown == 0) {
+                            times.shown_n = ran;
+                            sched = Sched::from_plan(&clock::plan(&times, &d, slides));
+                        }
+                    }
+                    AnchorSays::GaveUp => anchored = false,
+                }
+            }
+            dropped += sched.skip_stale(now, lead);
+            if let Some(up) = sched.upcoming()
+                && !matches!(step_for(now, up.target - lead), Step::Sleep(_))
+            {
+                sched.done_one(true);
+            }
+        }
+        dropped += sched.drop_rest();
+        (planned, sched.shown as u32, dropped)
+    }
+
+    /// ~50 fps on 240 Hz VRR (interval 20 ms), N+1 19-21 ms apart: (planned, shown, dropped early) over 100 frames.
+    fn fly(slides: u8, card_lag: Duration, wave2: bool) -> (u32, u32, u32) {
+        (0..100u64).fold((0, 0, 0), |(p, s, d), i| {
+            let next = Duration::from_micros(19_000 + 500 * (i % 5));
+            let (fp, fs, fd) = fly_frame(slides, ms(20), next, card_lag, wave2);
+            (p + fp, s + fs, d + fd)
+        })
+    }
+
+    /// Cause 1 of the 2026-12-29 drops: the card ran N's list more than a frame after its Present call, and the
+    /// wave-2 pacer held every slide until it ran (or one interval passed), so slides were dropped early at N+1
+    /// with 1 slide or 3 alike (1006 measured 82 %; 1022 anchor_gave_up = shown). The fix shows them all.
+    #[test]
+    fn a_card_a_frame_behind_drops_no_slide() {
+        let lag = ms(22);
+        for slides in [1u8, 3] {
+            let (planned, shown, dropped) = fly(slides, lag, true);
+            assert_eq!(planned, 100 * u32::from(slides));
+            // (Wave 2: a slide only where N+1 came later than a whole interval, 3 frames of 5 here, and then one
+            // stale slide at most; every slide of the frames where N+1 came in time dropped. Measured: 1006 shown =
+            // 1022 anchor_gave_up, 50 of ~250 frames a window, 82 % dropped.)
+            assert_eq!((shown, dropped), (60, planned - 60), "wave 2, {slides} slides");
+            let (planned, shown, dropped) = fly(slides, lag, false);
+            assert_eq!((shown, dropped), (planned, 0), "fixed, {slides} slides");
+        }
+    }
+
+    /// With the card close behind (2 ms), the anchor still moves the grid onto N's run (review 24) and every slide
+    /// still fits before N+1; with the card later than the first record point the provisional grid stands.
+    #[test]
+    fn the_anchor_moves_the_grid_only_in_time() {
+        for slides in [1u8, 3] {
+            let (planned, shown, dropped) = fly(slides, ms(2), false);
+            assert_eq!((shown, dropped), (planned, 0), "{slides} slides");
+        }
+        let t0 = Instant::now();
+        let iv = ms(20);
+        assert_eq!(anchor_most(t0, Some(t0 + ms(4)), iv), ms(4));
+        assert_eq!(anchor_most(t0, Some(t0 + ms(30)), iv), iv, "never past one interval");
+        assert_eq!(anchor_most(t0, None, iv), Duration::ZERO, "no slide: nothing to wait for");
+        assert_eq!(anchor_says(0, 1, t0, t0 + ms(4), anchor_most(t0, Some(t0 + ms(4)), iv)), AnchorSays::GaveUp);
+    }
+
+    /// Cause 2: the slide passes were compiled in the first slide's present. The warm-up plans no slide until
+    /// they are built on a thread of its own; a failed or impossible build leaves slides as before.
+    #[test]
+    fn slides_wait_for_the_warm_passes() {
+        assert_eq!(warm_step(WARM_NOT), (true, false));
+        assert_eq!(warm_step(WARM_BUILDING), (false, false));
+        assert_eq!(warm_step(WARM_DONE), (false, true));
+        assert_eq!(warm_step(WARM_FAILED), (false, true));
+    }
+
+    /// 1023: the card lag's p50/p95, frames not run at N+1, frames warming.
+    #[test]
+    fn window_anchor_line() {
+        let cfg = switches::config_for(|_| None, false);
+        let mut w = Window { frames: 4, pending_at_next: 3, warming: 2, ..Window::default() };
+        w.card_lag_us = vec![21_000, 19_000, 25_000, 22_000];
+        let l = w.take(&cfg, 0).expect("lines");
+        assert_eq!(l.anchor, [21_000, 25_000, 3, 2]);
+        assert!(lag_done(5, 5) && lag_done(u64::MAX, 5) && !lag_done(4, 5));
     }
 }

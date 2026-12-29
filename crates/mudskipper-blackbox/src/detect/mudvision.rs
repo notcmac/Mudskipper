@@ -1,5 +1,5 @@
 //! Mud-Vision (2026-12-29): the CMAC engine's AMD-only frame generator (`gdfg::mudvision`,
-//! `CMAC_AMD_MUDVISION`), from its events 1002-1022 (`schema::reserved_events::MUDVISION`). Every
+//! `CMAC_AMD_MUDVISION`), from its events 1002-1023 (`schema::reserved_events::MUDVISION`). Every
 //! event is recorded on an AMD card only; nothing recorded (every switch off, any other card): no
 //! verdict. Windows are about 5 s: counts are summed over them, `_p99` fields taken at their worst.
 //! The report shows these verdicts as their own "Mud-Vision" group (`report::md`).
@@ -19,6 +19,8 @@
 //! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
 //! - `mudvision_slides_made` (1021, with 1022): info with slide 1's counts and the pacer's; a warning when
 //!   more than [`NOT_MADE_WARN_PCT`] % of the slides asked for were not made.
+//! - `mudvision_anchor` (1023): info with the card lag of N's own picture; a warning when it had not run on
+//!   the card when N+1 came in more than [`ANCHOR_LATE_WARN_PCT`] % of the frames.
 //! - `mudvision_guard` (1019): an error on any fence or waitable timeout, or lists left unsent
 //!   after an idle drain (the hang guard); a warning on idle drains over 1 s alone.
 
@@ -58,6 +60,9 @@ pub const GATE_STORM_PCT: u64 = 30;
 
 /// The share of slides not made (1021) past which it warns, per cent.
 pub const NOT_MADE_WARN_PCT: u64 = 5;
+/// The share of frames whose own picture had not run on the card when N+1 came (1023) past which
+/// it warns, per cent.
+pub const ANCHOR_LATE_WARN_PCT: u64 = 50;
 
 /// The off reason's words.
 pub fn off_reason(aux: u16) -> &'static str {
@@ -410,6 +415,30 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     vec![cite(v, &cited, "slides_made")]
 }
 
+/// `mudvision_anchor` (1023 `mudvision_anchor`, with 1010's frames).
+pub fn anchor(view: &View<'_>) -> Vec<Verdict> {
+    let a = of(view, EventKind::MudvisionAnchor);
+    if a.is_empty() {
+        return Vec::new();
+    }
+    let frames = sum(&of(view, EventKind::MudvisionSpacing), 3);
+    let (lag_p50, lag_p95, pending, warming) = (most(&a, 0), most(&a, 1), sum(&a, 2), sum(&a, 3));
+    let what = format!(
+        "card lag of N's picture p50 {lag_p50} us, p95 {lag_p95} us (worst windows); not run when N+1 came {pending} of {frames} frames; planned with no slide while the passes were built {warming}"
+    );
+    let mut v = if frames > 0 && pending * 100 > frames * ANCHOR_LATE_WARN_PCT {
+        warning(
+            format!("N's picture ran on the card after N+1 came in {pending} of {frames} frames"),
+            "the card runs more than a frame behind the title's presents (GPU-bound with a deep queue): slides paced on the processor's clock reach the screen right behind N",
+            "1023's card lag; PresentMon's displayed spacing; a lower setting or a frame cap",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's anchor against the card")
+    };
+    v.what = what;
+    vec![cite(v, &a, "anchor")]
+}
+
 /// `mudvision_guard` (1019).
 pub fn guard(view: &View<'_>) -> Vec<Verdict> {
     let ev = of(view, EventKind::MudvisionGuard);
@@ -566,6 +595,24 @@ mod tests {
             ev(2, EventKind::MudvisionTarget, 1, [4, 0, 0, 900]),
         ];
         assert!(inputs_missing(&view(&skips)).is_empty());
+    }
+
+    #[test]
+    fn anchor_warns_when_the_card_runs_past_the_next_frame() {
+        assert!(anchor(&view(&[])).is_empty());
+        let e = [
+            ev(1, EventKind::MudvisionAnchor, 0, [21_000, 26_000, 200, 3]),
+            ev(2, EventKind::MudvisionSpacing, 0, [0, 0, 0, 250]),
+        ];
+        let v = anchor(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("200 of 250"), "{}", v[0].title);
+        assert!(v[0].what.contains("p50 21000 us") && v[0].what.contains("built 3"), "{}", v[0].what);
+        let e = [
+            ev(1, EventKind::MudvisionAnchor, 0, [3_000, 6_000, 10, 0]),
+            ev(2, EventKind::MudvisionSpacing, 0, [0, 0, 0, 250]),
+        ];
+        assert_eq!(anchor(&view(&e))[0].severity, Severity::Info);
     }
 
     #[test]

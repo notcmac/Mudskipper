@@ -807,7 +807,7 @@ pub mod reserved_events {
     /// texture-ahead step.
     pub const LIBRARY: Range<u16> = 897..910;
     /// Mud-Vision (the CMAC engine's AMD-only frame generator, `CMAC_AMD_MUDVISION`, 2026-12-29;
-    /// `cmac-gpu`'s `gdfg::mudvision::events`): 1002-1022 named in [`super::EventKind`], 1023
+    /// `cmac-gpu`'s `gdfg::mudvision::events`): 1002-1023 named in [`super::EventKind`], none
     /// spare. Also in [`SPEED_PLAN`] as `"speed plan: mud-vision"`, so `amd_speed::event` accepts
     /// its codes.
     pub const MUDVISION: Range<u16> = 1002..1024;
@@ -4963,6 +4963,12 @@ event_kinds! {
     /// `CMAC_AMD_MUDVISION_FRAC=fence`): N+1's picture held for a minimum step after the last slide,
     /// the grid anchor moved to the card's run of N, anchor moves given up, slides sent in fence mode.
     MudvisionPace = 1022, "mudvision_pace", ["kept_held", "anchor_moved", "anchor_gave_up", "frac_slides"];
+    /// Speed plan mud-vision (`mudvision_anchor`): N's own picture against the card over the window:
+    /// how long after its Present call our fence showed N's list run (p50, p95 µs, measured to the
+    /// end even past N+1: the card's lag behind the pacer), the frames whose list had not run when
+    /// N+1 came, and the frames planned with no slide while the slide passes were still being built
+    /// off the pacer (the first seconds only).
+    MudvisionAnchor = 1023, "mudvision_anchor", ["card_lag_p50_us", "card_lag_p95_us", "pending_at_next", "warming"];
     /// The next plan's c11 (the CMAC engine's compiler guard, `pipeline::guard` and `make`,
     /// 2026-12-27; every card, `CMAC_COMPILER_GUARD` on by default): a pipeline the driver's compiler
     /// hung or crashed on, or one left out for it (`warm-bad.txt`), and the draws and dispatches
@@ -5913,7 +5919,7 @@ mod tests {
     }
 
     /// Mud-Vision's range (2026-12-29): 1002-1023 is the speed plan's (so `amd_speed::event`
-    /// accepts every code), 1001 and 1024 are not; 1002-1022 are named in order, 1023 spare.
+    /// accepts every code), 1001 and 1024 are not; 1002-1023 are named in order, none spare.
     #[test]
     fn mudvision_range_is_in_the_speed_plan() {
         use reserved_events::{MUDVISION, lane_of, speed_plan_lane};
@@ -5946,15 +5952,14 @@ mod tests {
             "mudvision_capture",
             "mudvision_slide1",
             "mudvision_pace",
+            "mudvision_anchor",
         ];
         for (i, name) in names.iter().enumerate() {
             let k = EventKind::from_code(1002 + i as u16).unwrap_or_else(|| panic!("{} not named", 1002 + i));
             assert_eq!(k.name(), *name);
             assert!(k.help().starts_with(" Speed plan mud-vision "), "{k:?}");
         }
-        for code in 1023..1024 {
-            assert_eq!(EventKind::from_code(code), None, "{code} is spare");
-        }
+        assert_eq!(names.len(), MUDVISION.len(), "every code named");
     }
 
     /// The speed plan's kinds named at the hook pass (2026-12-26): each sits in a speed plan
