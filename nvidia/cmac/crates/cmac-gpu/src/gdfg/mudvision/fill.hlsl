@@ -63,8 +63,11 @@ bool mv_fill_core(int2 p, out float3 c) {
             if (wd <= 0.0) continue;
             float3 nn = mv_fill_normal(tq);
             float wn = (dot(nrm, nrm) > 0.0 && dot(nn, nn) > 0.0) ? pow(saturate(dot(nrm, nn)), 4.0) : 0.25;
-            // Where q's surface was in N (N+1's backward motion, as the warp reads it).
-            float2 src = quv + MvNextMotion.Load(int3(tq, 0)).xy * motion_scale / max(render_size, 1.0);
+            // Where q's surface was in N (N+1's backward motion, as the warp's mv_next_motion reads it: motion_scale
+            // already turns a motion value into shares of the picture, so it is not divided by the size again).
+            float2 mq = MvNextMotion.Load(int3(tq, 0)).xy * motion_scale;
+            if (any(isnan(mq)) || any(isinf(mq))) mq = 0.0;
+            float2 src = quv + clamp(mq, -0.5, 0.5);
             if (any(src < 0.0) || any(src > 1.0)) continue;
             float3 cn = max(MvN.SampleLevel(MvLin, src, 0).rgb, 0.0);
             float3 aq = saturate(MvAlbedo1.Load(int3(tq, 0)).rgb);
