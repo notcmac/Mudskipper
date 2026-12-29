@@ -465,6 +465,22 @@ mod tests {
         }
     }
 
+    /// 2026-12-29: an RTX card has no Medium rays: the advice says and sets High (3) there, and one
+    /// kept at Medium is at the advice already. A Radeon keeps Medium (2).
+    #[test]
+    fn medium_rays_are_high_on_an_rtx_card() {
+        for (maker, name, level) in [(Maker::NvidiaRtx, "NVIDIA GeForce RTX 5070 Ti", 3), (Maker::Amd, "AMD Radeon RX 9070", 2)] {
+            let mut c = Choices { maker, ray_tracing: false, rt_level: 0, ..Choices::default() };
+            let a = advice(&c, name, Some(16 * GB), Some(1440));
+            let rays: Vec<_> = a.lines.iter().filter(|l| matches!(l.set, Set::RayTracing(_))).collect();
+            assert_eq!((rays.len(), &rays[0].set, rays[0].wanted.as_str()), (1, &Set::RayTracing(level), RT_LEVELS[level].1), "{name}");
+            apply(&mut c, &a);
+            assert_eq!((c.ray_tracing, c.rt_level), (true, level), "{name}");
+            c.rt_level = 2;
+            assert!(advice(&c, name, Some(16 * GB), Some(1440)).lines.iter().all(|l| l.matches), "{name}: Medium kept by an older launcher");
+        }
+    }
+
     /// 2026-12-22. An AMD card plays cmac (one engine for both makers):
     /// textures and the rest are set, as on any card cmac plays. (Where
     /// Mudskipper's engine played, textures were told, not set.)

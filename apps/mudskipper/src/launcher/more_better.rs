@@ -487,6 +487,30 @@ mod tests {
         }
     }
 
+    /// 2026-12-29: an RTX card has no Medium rays: a preset, and an older file's Medium, are High (3)
+    /// there, and that is no change of the level; a Radeon keeps Medium (2).
+    #[test]
+    fn medium_rays_are_high_on_an_rtx_card() {
+        for (maker, level) in [(Maker::NvidiaRtx, 3), (Maker::Amd, 2)] {
+            // Turned on by the preset.
+            let mut c = Choices { maker, ray_tracing: false, rt_level: 0, ..rtx() };
+            choose(&mut c, at("ps5_pro"));
+            assert_eq!((c.ray_tracing, c.rt_level, rays_changed(&c)), (true, level, false), "{maker:?}");
+            // Kept as Medium by an older launcher, under the preset and before it.
+            let mut c = Choices { maker, ray_tracing: true, rt_level: 2, ..rtx() };
+            choose(&mut c, at("ps5_pro"));
+            assert_eq!(held(&c, "ray_tracing"), level.to_string(), "{maker:?}");
+            let rays = format!("ray_tracing:{level}");
+            assert!(c.before_preset.contains(&rays), "{maker:?}: {}", c.before_preset);
+            c.before_preset = c.before_preset.replace(&rays, "ray_tracing:2");
+            assert!(!rays_changed(&c), "{maker:?}");
+            c.rt_level = 1;
+            assert!(rays_changed(&c), "{maker:?}");
+            hold(&mut c, "ray_tracing", "2");
+            assert_eq!(c.rt_level, level, "{maker:?}");
+        }
+    }
+
     /// A preset left brings back what its rows held, whichever of the five was
     /// gone through; a row changed by hand since stays; the launcher's own four
     /// change nothing beside the graphics, as before.
