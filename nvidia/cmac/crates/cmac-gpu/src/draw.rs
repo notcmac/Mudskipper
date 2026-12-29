@@ -6575,6 +6575,7 @@ impl State {
             crate::same::binding(&stage.shader.hash);
             WRITES.set(known.writes);
             crate::same::bound(&stage.shader.hash, known.writes);
+            let _asks = crate::same::asking(stage.shader.stage, &stage.shader.hash, known.writes || plan.memory);
             if known.picks
                 && let Some(how) = stage.translated().picks_views.as_deref()
             {

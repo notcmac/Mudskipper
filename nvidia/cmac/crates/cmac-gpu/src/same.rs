@@ -318,11 +318,53 @@ thread_local! {
     /// Whether the program this thread binds stores, and is one of
     /// [`KEEP_OFF_THE_PROCESSORS`] ([`bound`]).
     static KEEPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The stage whose bind is under way on this thread ([`asking`]): its kind and its
+    /// program's hash.
+    static ASKING: std::cell::Cell<Option<(&'static str, *const str)>> = const { std::cell::Cell::new(None) };
+    /// Whether its tables are looked at now ([`bound`]).
+    static TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Program `hash` is bound on this thread (`""`: none any more).
 pub(crate) fn bound(hash: &str, stores: bool) {
     KEEPS.set(stores && (KEEP_OFF_THE_PROCESSORS.contains(&hash) || !hash.is_empty() && crate::host::same_check_trusts()));
+    TABLES.set(!hash.is_empty());
+}
+
+/// The bind of a stage, for as long as this lives ([`asking`]).
+pub(crate) struct Asking<'a>(Option<(&'static str, *const str)>, std::marker::PhantomData<&'a str>);
+
+/// The stage `stage` of program `hash` is bound on this thread as long as what this
+/// returns lives; `writes`: it may write what the card holds. For the lines about who
+/// had the heap marked (`crate::heapfeed`, its `lost`, 2026-12-29).
+pub(crate) fn asking<'a>(stage: &'static str, hash: &'a str, writes: bool) -> Asking<'a> {
+    if writes {
+        crate::heapfeed::writer_bound(hash);
+    }
+    Asking(ASKING.replace(Some((stage, std::ptr::from_ref(hash)))), std::marker::PhantomData)
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        ASKING.set(self.0);
+    }
+}
+
+/// The stage whose bind is under way on this thread ([`asker`]).
+pub(crate) struct Asker {
+    pub(crate) stage: &'static str,
+    pub(crate) hash: String,
+    /// Its tables are looked at; else what it is given is a root view's or by address.
+    pub(crate) tables: bool,
+}
+
+/// The stage whose bind is under way on this thread, if there is one ([`asking`]).
+pub(crate) fn asker() -> Option<Asker> {
+    let (stage, hash) = ASKING.get()?;
+    // SAFETY: an [`Asking`] that borrows the letters lives on this thread: its end takes them
+    // out of the cell again.
+    let hash = unsafe { &*hash }.to_owned();
+    Some(Asker { stage, hash, tables: TABLES.get() })
 }
 
 /// Whether the program this thread binds, given the whole heap to write (`by`:
@@ -1004,6 +1046,32 @@ mod tests {
         assert_eq!(blocks.written(), [(0, 8 * BLOCK)]);
         assert_eq!(blocks.note(200 * BLOCK, 201 * BLOCK, Shape::Raw), Some((200 * BLOCK, 201 * BLOCK)));
         assert_eq!(blocks.written(), [(0, 8 * BLOCK), (200 * BLOCK, 201 * BLOCK)]);
+    }
+
+    /// Who asks is known during a stage's bind on this thread, and at no other time.
+    #[test]
+    fn the_stage_that_is_bound_is_known_until_its_bind_is_over() {
+        let who = || asker().map(|asker| (asker.stage, asker.hash, asker.tables));
+        assert!(who().is_none());
+        {
+            let hash = String::from("17af15c4015cb4b6");
+            bound(&hash, true);
+            let _asks = asking("cs", &hash, true);
+            assert_eq!(who(), Some(("cs", hash.clone(), true)));
+            assert!(KEEPS.get());
+            // Its tables are done: root views and memory by address come.
+            bound("", false);
+            assert_eq!(who(), Some(("cs", hash.clone(), false)));
+            assert!(!KEEPS.get());
+            {
+                let _inner = asking("vs", "0123456789abcdef", false);
+                assert_eq!(who(), Some(("vs", "0123456789abcdef".to_owned(), false)));
+            }
+            assert_eq!(who(), Some(("cs", hash.clone(), false)));
+            let elsewhere = std::thread::spawn(|| asker().is_none());
+            assert!(elsewhere.join().unwrap());
+        }
+        assert!(who().is_none());
     }
 
     #[test]

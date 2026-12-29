@@ -68,6 +68,8 @@ pub(crate) use keep::keep as keep_upload;
 /// card memory the CPU maps.
 mod direct;
 mod kept;
+/// Who had a large part of the heap marked as the card's to write.
+mod lost;
 /// `CMAC_AMD_HEAP_SAME` (AMD only): unchanged blocks left out on the copy-queue way.
 mod amdsame;
 pub(crate) use amdsame::{card_look as amd_same_card_look, reads_back as amd_same_reads_back, waited as amd_same_waited};
@@ -126,16 +128,21 @@ pub(crate) fn reads_all(list: &ListNames, ranges: impl Iterator<Item = (u64, u64
 /// announces there goes over from now on whether it changed or not
 /// (`CMAC_HEAP_SAME`, [`direct`]). Before the list that writes is with the card.
 pub(crate) fn card_writes(address: u64, len: u64, by: &'static std::panic::Location<'static>) {
+    given(address, len, by, None);
+}
+
+/// [`card_writes`], the way it came known already or not ([`lost`]).
+fn given(address: u64, len: u64, by: &'static std::panic::Location<'static>, way: Option<lost::Way>) {
     let Some(at) = address.checked_sub(RANGE[0].load(Ordering::Acquire)).filter(|_| direct::in_use()) else { return };
     let (from, to) = (at as usize, at.saturating_add(len) as usize);
     // (A program whose bind names the whole heap and that writes nothing where the
     // title's processor alone does: `crate::same::KEEP_OFF_THE_PROCESSORS`.)
     let all = RANGE[1].load(Ordering::Acquire).saturating_sub(RANGE[0].load(Ordering::Acquire));
-    let new = if len > all / 2 && crate::same::keeps_off_the_processors(by) {
-        kept::card_writes(all as usize)
-    } else {
-        direct::card_writes(from, to)
-    };
+    let keeps = len > all / 2 && crate::same::keeps_off_the_processors(by);
+    let new = if keeps { kept::card_writes(all as usize) } else { direct::card_writes(from, to) };
+    if new >= lost::LEAST {
+        lost::given(if keeps { Some(lost::Way::Keeper) } else { way }, (from, to - from), new, all as usize, by);
+    }
     crate::same::say_given("the title's graphics heap", (from, to - from), new, by);
 }
 
@@ -159,7 +166,7 @@ pub(crate) fn view_to_write(address: u64, len: u64, shape: crate::same::Shape, b
     }
     let (from, to) = ((address - heap) as usize, (address.saturating_add(len).min(end) - heap) as usize);
     if let Some((from, to)) = VIEWS.note(from, to, shape) {
-        card_writes(heap + from as u64, (to - from) as u64, by);
+        given(heap + from as u64, (to - from) as u64, by, Some(lost::Way::View));
     }
 }
 
@@ -169,9 +176,17 @@ pub(crate) fn view_to_write(address: u64, len: u64, shape: crate::same::Shape, b
 pub(crate) fn picks_views(hash: &str, how: &crate::tune::check::sites::Picks) {
     if crate::same::picks(hash, how) {
         for (from, to) in VIEWS.written() {
-            card_writes(RANGE[0].load(Ordering::Acquire) + from as u64, (to - from) as u64, std::panic::Location::caller());
+            let at = RANGE[0].load(Ordering::Acquire) + from as u64;
+            given(at, (to - from) as u64, std::panic::Location::caller(), Some(lost::Way::Picked));
         }
     }
+}
+
+/// Program `hash`, that may write, is bound on this thread: counted if it had a large part
+/// of the heap marked ([`lost`]).
+#[inline]
+pub(crate) fn writer_bound(hash: &str) {
+    lost::bound(hash);
 }
 
 /// For `CMAC_SAME_CHECK`: what the card buffer is known to hold, a hash per block
@@ -3896,6 +3911,7 @@ pub(crate) fn report(frames: f64) {
 /// `copy_line`.)
 pub(crate) fn line(frames: f64) {
     direct::line(frames);
+    lost::second();
     amdsame::line();
     let mut c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
     for shard in shards() {
