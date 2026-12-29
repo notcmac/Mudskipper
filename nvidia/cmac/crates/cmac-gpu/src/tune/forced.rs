@@ -159,6 +159,35 @@ b58eb3ca6ee46427=0x400000
 /// The forced list's cap with [`XR1_PLACE`] on: [`MOST`] plus room for its entries.
 pub const XR1_MOST: usize = 40;
 
+/// 2026-12-29 (the translator plan's round 2, the RT programs' read). `CMAC_AMD_XR2_WORDS` (an AMD
+/// card only, off unless set to an on word): [`XR2_WORDS_ENTRIES`] added after every other entry
+/// (the switch's or the AMD default's, `CMAC_AMD_SERIAL_PLACE`'s and `CMAC_AMD_XR1_PLACE`'s), past
+/// [`XR1_MOST`] up to [`XR2_MOST`], for one flight pair.
+pub const XR2_WORDS: &str = "CMAC_AMD_XR2_WORDS";
+
+/// Round 2's entries: exact knob words (the place knob's one-dword form `0x400000`, the guard-side
+/// pass set `0x60000000`, wave-uniform reads `0x8000000`; no split joins, no hoist) for the
+/// ray-tracing compute programs and one older program no earlier list forces, each kept only
+/// where RGA gfx1100 counted fewer instructions on the current translation (the AMD RDNA 3
+/// defaults on) with no VGPR allocation step, SGPRs at most 100, no scratch and VALU up at most 13
+/// (round 1 P1's gate) [measured, 2026-12-29]: 36f0 3349 -> 3311, 3592 8367 -> 8234, 0873
+/// 1251 -> 1210, f607 886 -> 824 (VALU +9, SALU -68), cb6a 1209 -> 1186 (VALU -23), 9938
+/// 2328 -> 2303 (VGPRs 93 -> 91). The group memory (2,048 bytes, the driver's ray-query stack)
+/// is the same in every sibling. Left out: f22a and b58e (`CMAC_AMD_XR1_PLACE`'s already), a3d1
+/// (flown 2026-12-26, no change), 3811 and 17e7 (no exact word changed them but split joins per
+/// lane, the larp-amd form, which this list does not take).
+pub const XR2_WORDS_ENTRIES: &str = "
+36f04a4ed0ad1d9b=0x60400000
+3592426e3e9142d8=0x60400000
+0873f80dd84a3c5c=0x60400000
+f607780aa8e502d0=0x8000000
+cb6adcc6da2613ff=0x60000000
+9938c251a313fe28=0x60000000
+";
+
+/// The forced list's cap with [`XR2_WORDS`] on: [`XR1_MOST`] plus room for its entries.
+pub const XR2_MOST: usize = 48;
+
 /// `base` with `extra`'s entries after it: an entry for a program `base` already forces is left out
 /// (the first is kept), none past [`MOST`], each said in the refused list. Pure.
 pub fn with_extra(base: (Vec<Forced>, Vec<String>), extra: &str) -> (Vec<Forced>, Vec<String>) {
@@ -344,15 +373,34 @@ pub fn entries() -> &'static (Vec<Forced>, Vec<String>) {
         };
         // (2026-12-28, round 1 lane "scalar" P1: an AMD card with CMAC_AMD_XR1_PLACE adds its
         // entries, past MOST up to XR1_MOST.)
-        if !cfg!(test) && crate::amd_speed::switch(XR1_PLACE) {
+        let base = if !cfg!(test) && crate::amd_speed::switch(XR1_PLACE) {
             let base_len = base.0.len();
             let out = with_extra_upto(base, XR1_PLACE_ENTRIES, XR1_MOST);
             let _ = XR1_PLACE_ADDED.set(added_programs(base_len, &out.0));
             out
         } else {
             base
+        };
+        // (2026-12-29, round 2: an AMD card with CMAC_AMD_XR2_WORDS adds its entries last, past
+        // XR1_MOST up to XR2_MOST.)
+        if !cfg!(test) && crate::amd_speed::switch(XR2_WORDS) {
+            let base_len = base.0.len();
+            let out = with_extra_upto(base, XR2_WORDS_ENTRIES, XR2_MOST);
+            let _ = XR2_WORDS_ADDED.set(added_programs(base_len, &out.0));
+            out
+        } else {
+            base
         }
     })
+}
+
+/// The programs [`entries`] took from [`XR2_WORDS_ENTRIES`], set once with them.
+static XR2_WORDS_ADDED: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+/// Whether `program`'s forced entry came from `CMAC_AMD_XR2_WORDS` (round 2).
+pub fn from_xr2_words(program: u64) -> bool {
+    let _ = entries();
+    XR2_WORDS_ADDED.get().is_some_and(|a| a.contains(&program))
 }
 
 /// The programs [`entries`] took from [`XR1_PLACE_ENTRIES`], set once with them.
@@ -367,7 +415,9 @@ pub fn from_xr1_place(program: u64) -> bool {
 /// The switch a forced entry of `program` came from: [`XR1_PLACE`], [`SERIAL_PLACE`] or
 /// [`SWITCH`] (the AMD default's note aside, [`forced_by`]).
 pub fn switch_of(program: u64) -> &'static str {
-    if from_xr1_place(program) {
+    if from_xr2_words(program) {
+        XR2_WORDS
+    } else if from_xr1_place(program) {
         XR1_PLACE
     } else if from_serial_place(program) {
         SERIAL_PLACE
@@ -672,6 +722,52 @@ mod tests {
         crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(XR1_PLACE)));
         assert!(!from_xr1_place(extra[0].program), "unit tests add nothing");
         assert_eq!(switch_of(extra[0].program), SWITCH);
+    }
+
+    /// 2026-12-29 (round 2): its entries are exact knob words (place one dword, the guard-side
+    /// pass set, wave-uniform reads; never split joins, hoist or a chain) for programs no other
+    /// list forces, taken after all of them past [`XR1_MOST`] up to [`XR2_MOST`]; the switch is AMD
+    /// only and off by default, and the unit tests' entries hold none of them.
+    #[test]
+    fn xr2_words_add_exact_entries_after_every_other_list() {
+        use cmac_shader::emit::TunePlace;
+        let (extra, bad) = parse(XR2_WORDS_ENTRIES);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(extra.len(), 6);
+        let default = of_value_with_default(None).0;
+        let (xr1, _) = parse(XR1_PLACE_ENTRIES);
+        let (serial, _) = parse(SERIAL_PLACE_ENTRIES);
+        for e in &extra {
+            assert!([0x40_0000, 0x6040_0000, 0x6000_0000, 0x800_0000].contains(&e.knobs), "{:016x}={:#x}", e.program, e.knobs);
+            let k = AmdKnobs::from_word(e.knobs).unwrap();
+            assert!(k.split_joins.is_none(), "{:016x}: no split joins (the larp-amd form)", e.program);
+            assert!(k.passes.place.is_none() || k.passes.place == Some(TunePlace::OneDword), "{:016x}", e.program);
+            assert!(k.declared_wave.is_none() && k.lds_floor_dwords.is_none(), "{:016x}", e.program);
+            assert_eq!(e.chain, 0);
+            assert!(of(e.program, &default).is_none(), "{:016x} is not in the default", e.program);
+            assert!(of(e.program, &xr1).is_none() && of(e.program, &serial).is_none(), "{:016x}", e.program);
+        }
+        // a3d1 (flown, no change) and the split-joins programs are not in it.
+        for left_out in [0xa3d1_a26a_d0c8_c2cd_u64, 0x17e7_3620_4a05_a105, 0x3811_b073_4e38_9cd6, 0xf22a_76fc_b967_ee59, 0xb58e_b3ca_6ee4_6427] {
+            assert!(of(left_out, &extra).is_none(), "{left_out:016x}");
+        }
+        // After the default, gain5-1a's and round 1's: all taken.
+        let base = with_extra_upto(with_extra(of_value_with_default(None), SERIAL_PLACE_ENTRIES), XR1_PLACE_ENTRIES, XR1_MOST);
+        let n = base.0.len();
+        let (f, refused) = with_extra_upto(base, XR2_WORDS_ENTRIES, XR2_MOST);
+        assert_eq!(refused.len(), 2, "cabb and 6608 are the default's (gain5-1a's refusals): {refused:?}");
+        assert!(f.len() <= XR2_MOST);
+        assert!(extra.iter().all(|e| of(e.program, &f) == Some(*e)));
+        assert_eq!(added_programs(n, &f), extra.iter().map(|e| e.program).collect::<Vec<_>>());
+        assert!(XR2_MOST >= XR1_MOST + extra.len());
+        assert!(XR2_WORDS.starts_with(crate::amd_speed::PREFIX));
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&XR2_WORDS), "off by default");
+        assert!(!crate::amd_speed::AMD_DEFAULT_ON_RDNA3.contains(&XR2_WORDS), "off by default on RDNA 3 too");
+        crate::amd_speed::test_card(false, || assert!(!crate::amd_speed::switch(XR2_WORDS)));
+        assert!(!from_xr2_words(extra[0].program), "unit tests add nothing");
+        assert_eq!(switch_of(extra[0].program), SWITCH);
+        // Not an AMD card: nothing taken.
+        assert!(for_vendor(0x10de, &f).is_empty());
     }
 
     #[test]

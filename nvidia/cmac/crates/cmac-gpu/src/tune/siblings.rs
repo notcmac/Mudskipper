@@ -326,7 +326,9 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     // (2026-12-27, gain5-1a review: CMAC_AMD_SERIAL_PLACE's own entries apart, named by their
     // switch, so they are not folded into the AMD default's count.)
     // (2026-12-28, round 1 lane "scalar" P1: CMAC_AMD_XR1_PLACE's own entries apart too.)
-    let (xr1, taken_rest): (Vec<&super::forced::Forced>, Vec<&super::forced::Forced>) = taken.iter().partition(|f| super::forced::from_xr1_place(f.program));
+    // (2026-12-29, round 2: CMAC_AMD_XR2_WORDS's own entries apart as well.)
+    let (xr2, taken_rest): (Vec<&super::forced::Forced>, Vec<&super::forced::Forced>) = taken.iter().partition(|f| super::forced::from_xr2_words(f.program));
+    let (xr1, taken_rest): (Vec<&super::forced::Forced>, Vec<&super::forced::Forced>) = taken_rest.into_iter().partition(|f| super::forced::from_xr1_place(f.program));
     let (serial, base): (Vec<_>, Vec<_>) = taken_rest.into_iter().partition(|f| super::forced::from_serial_place(f.program));
     let names: Vec<String> = base.iter().map(|f| name(f)).collect();
     let line = if taken.is_empty() && !all.is_empty() {
@@ -344,8 +346,14 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
             let s: Vec<String> = xr1.iter().map(|f| name(f)).collect();
             format!("; {} forced by {}: {}", s.len(), super::forced::XR1_PLACE, s.join(" "))
         };
+        let xr2 = if xr2.is_empty() {
+            String::new()
+        } else {
+            let s: Vec<String> = xr2.iter().map(|f| name(f)).collect();
+            format!("; {} forced by {}: {}", s.len(), super::forced::XR2_WORDS, s.join(" "))
+        };
         format!(
-            "{} programs forced{}: {}{serial}{xr1}; {} entries refused",
+            "{} programs forced{}: {}{serial}{xr1}{xr2}; {} entries refused",
             base.len(),
             if default { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() },
             if names.is_empty() { "-".to_owned() } else { names.join(" ") },
@@ -387,6 +395,15 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
             bb::set_meta("amd.xr1_place", &line);
         }
     }
+    // (2026-12-29, round 2: which of CMAC_AMD_XR2_WORDS's entries this card took, its own line
+    // and meta, said once.)
+    if vendor == 0x1002 && crate::amd_speed::switch(super::forced::XR2_WORDS) {
+        let line = xr2_words_line(&super::forced::parse(super::forced::XR2_WORDS_ENTRIES).0, taken);
+        tracing::info!(switch = super::forced::XR2_WORDS, "self-tuning siblings: {line} (AMD only)");
+        if bb::running() {
+            bb::set_meta("amd.xr2_words", &line);
+        }
+    }
     taken
 }
 
@@ -403,6 +420,22 @@ fn xr1_place_line(extra: &[super::forced::Forced], taken: &[super::forced::Force
         "round 1 place word 0x400000 (xr1 scalar P1): {} (list only; made/used: the 862/863 notes forced by {})",
         if took.is_empty() { "no entry".to_owned() } else { took.join(", ") },
         super::forced::XR1_PLACE
+    )
+}
+
+/// Round 2's line (pure): each of its entries, its word, and whether the forced list holds it.
+fn xr2_words_line(extra: &[super::forced::Forced], taken: &[super::forced::Forced]) -> String {
+    let took: Vec<String> = extra
+        .iter()
+        .map(|e| {
+            let mine = super::forced::of(e.program, taken) == Some(*e);
+            format!("{:016x}={:#x} {}", e.program, e.knobs, if mine { "in the forced list" } else { "NOT in the forced list" })
+        })
+        .collect();
+    format!(
+        "round 2 exact words (xr2, ray-tracing programs): {} (list only; made/used: the 862/863 notes forced by {})",
+        if took.is_empty() { "no entry".to_owned() } else { took.join(", ") },
+        super::forced::XR2_WORDS
     )
 }
 
@@ -783,7 +816,7 @@ fn forced_chosen(program: u64, v: VariantId) {
         let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
         // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE, never the AMD default.)
-        let by = if super::forced::from_xr1_place(program) { super::forced::XR1_PLACE.to_owned() } else { super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default()) };
+        let by = if super::forced::from_xr2_words(program) { super::forced::XR2_WORDS.to_owned() } else if super::forced::from_xr1_place(program) { super::forced::XR1_PLACE.to_owned() } else { super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default()) };
         let note = format!("variant {:016x} forced by {by}", v.pack());
         bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
@@ -2261,6 +2294,18 @@ pub(crate) fn frame(interval: std::time::Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-29 (round 2): CMAC_AMD_XR2_WORDS's line names each entry with its word and whether
+    /// the forced list holds it.
+    #[test]
+    fn xr2_words_line_names_each_entry() {
+        let extra = super::super::forced::parse(super::super::forced::XR2_WORDS_ENTRIES).0;
+        let line = xr2_words_line(&extra, &extra[..1]);
+        assert!(line.starts_with("round 2 exact words (xr2, ray-tracing programs): 36f04a4ed0ad1d9b=0x60400000 in the forced list, "), "{line}");
+        assert!(line.contains("9938c251a313fe28=0x60000000 NOT in the forced list"), "{line}");
+        assert!(line.ends_with("forced by CMAC_AMD_XR2_WORDS)"), "{line}");
+        assert!(xr2_words_line(&[], &[]).contains(": no entry ("));
+    }
 
     /// 2026-12-28 (to-do item 9): "0 pixel programs" says why.
     #[test]
