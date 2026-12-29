@@ -14,6 +14,12 @@
 //!   with `crate::barriers::bracket` from and back to the layouts the submitted lists left them in.
 //! - [`copied`] (the list's group signal) marks the slot ready; [`next_motion`] hands it to the slides.
 //!
+//! Guards (review 1): the slots are remade only when motion, depth or the surfaces (size, format, samples) read the
+//! same on two frames in a row ([`plan`]), and nothing is copied into slots made for other descriptions; surfaces
+//! not at the depth's size are not taken ([`surfaces_fit`]); a slot already holding frame `id` is never written
+//! again ([`may_write`]); the slides' `render` is the size the vectors refer to, refused where depth's used part
+//! differs ([`used_size`]). Skips go to 1008 aux 1 (again, sizes, surfaces dropped, remake/wait).
+//!
 //! Nothing here runs unless `mudvision::on()` (AMD only, off by default): every entry point returns at once when
 //! off, and with the master off no hook calls in.
 
@@ -107,9 +113,14 @@ struct Details {
     /// Motion value → UV offset (the vectors' scale over their size; a scale of 0 is 1).
     scale: [f32; 2],
     inverted: bool,
+    /// The size the motion vectors refer to (the used part of the motion texture): the render size, or the
+    /// upscale size when the vectors are at the output.
+    vectors_size: [u32; 2],
+    /// The used part of the depth texture (always the render size).
+    depth_size: [u32; 2],
 }
 
-fn details_of(vectors_scale: [f32; 2], vectors_size: [u32; 2], inverted: bool) -> Details {
+fn details_of(vectors_scale: [f32; 2], vectors_size: [u32; 2], depth_size: [u32; 2], inverted: bool) -> Details {
     let one = |v: f32| if v == 0.0 { 1.0 } else { v };
     Details {
         scale: [
@@ -117,7 +128,20 @@ fn details_of(vectors_scale: [f32; 2], vectors_size: [u32; 2], inverted: bool) -
             one(vectors_scale[1]) / vectors_size[1].max(1) as f32,
         ],
         inverted,
+        vectors_size,
+        depth_size,
     }
+}
+
+/// The size the slide addresses N+1's motion and depth at (`render_size`): the part of the motion texture the
+/// vectors refer to, at most the texture. None where the depth's used part is another size (the shader reads both
+/// at one size: with the vectors at the output and depth at the render size, depth reads past its used part), or
+/// where a size is 0. `motion_tex`/`depth_tex`: our copies' (the title's) texture sizes.
+fn used_size(d: &Details, motion_tex: [u32; 2], depth_tex: [u32; 2]) -> Option<[u32; 2]> {
+    let min = |a: [u32; 2], b: [u32; 2]| [a[0].min(b[0]), a[1].min(b[1])];
+    let render = min(d.vectors_size, motion_tex);
+    let depth = min(d.depth_size, depth_tex);
+    (!render.contains(&0) && render == depth).then_some(render)
 }
 
 /// The ring slot of frame `id`.
@@ -125,11 +149,57 @@ fn slot_of(id: FrameId) -> usize {
     (id.0 % 2) as usize
 }
 
-/// What the copy is made for: the title textures' descriptions that matter to a copy of the whole resource.
-type Key = [(u64, u32, i32, u16, u16); 2];
+/// What matters of a title texture's description to a copy of the whole resource.
+type TexKey = (u64, u32, i32, u16, u16, u32);
 
-fn key_of(desc: &D3D12_RESOURCE_DESC) -> (u64, u32, i32, u16, u16) {
-    (desc.Width, desc.Height, desc.Format.0, desc.DepthOrArraySize, desc.MipLevels)
+fn key_of(desc: &D3D12_RESOURCE_DESC) -> TexKey {
+    (desc.Width, desc.Height, desc.Format.0, desc.DepthOrArraySize, desc.MipLevels, desc.SampleDesc.Count)
+}
+
+/// What a set of copies is made for: motion, depth and (with FILL) the surfaces, each a [`TexKey`].
+#[derive(Clone, Debug, PartialEq)]
+struct Key {
+    motion: TexKey,
+    depth: TexKey,
+    surfaces: Vec<TexKey>,
+}
+
+/// The surfaces a copy may take: two, single-sampled, at the depth's size (the G-buffer is drawn with that depth;
+/// another MRT set, or one remade at another size, is not taken). Else none (the fill then has nothing).
+fn surfaces_fit(depth: &TexKey, surfaces: &[TexKey]) -> bool {
+    surfaces.len() == 2 && surfaces.iter().all(|s| s.0 == depth.0 && s.1 == depth.1 && s.5 == 1)
+}
+
+/// What [`record_copy`] does with the copies made for `made_for` when the title's textures read `now`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    /// Copy; with the surfaces when `surfaces`.
+    Copy { surfaces: bool },
+    /// Motion or depth changed once: nothing copied; remade if the next frame reads the same.
+    Wait,
+    /// Seen on two frames in a row: remake for `now` (used from the next frame).
+    Remake,
+    /// A remake for `now` failed: not tried again until something changes.
+    Failed,
+}
+
+/// Pure: a change must hold for two frames before the slots are remade (a title switching between two MRT sets
+/// would otherwise make textures every frame). Surfaces alone changed: motion and depth are still copied.
+fn plan(made_for: Option<&Key>, pending: &mut Option<Key>, failed_for: Option<&Key>, now: &Key) -> Plan {
+    if made_for == Some(now) {
+        *pending = None;
+        return Plan::Copy { surfaces: !now.surfaces.is_empty() };
+    }
+    if failed_for == Some(now) {
+        return Plan::Failed;
+    }
+    let same_inputs = made_for.is_some_and(|m| m.motion == now.motion && m.depth == now.depth);
+    if pending.as_ref() == Some(now) {
+        *pending = None;
+        return Plan::Remake;
+    }
+    *pending = Some(now.clone());
+    if same_inputs { Plan::Copy { surfaces: false } } else { Plan::Wait }
 }
 
 /// What was learned, with the host copies the barriers need.
@@ -243,6 +313,7 @@ pub(crate) fn at_dispatch(depth: &ID3D12Resource, motion: &ID3D12Resource, rende
     };
     if let Some(p) = send {
         super::events::emit(super::events::TARGET, 0, p);
+        say_skips();
     }
 }
 
@@ -253,7 +324,7 @@ pub(crate) fn dispatch_details(d: &crate::dlssfg::Dispatched) {
         return;
     }
     let size = if d.vectors_at_output { d.upscale } else { d.render };
-    let details = details_of(d.vectors_scale, size, d.depth_inverted);
+    let details = details_of(d.vectors_scale, size, d.render, d.depth_inverted);
     let fsr_depth = crate::resource::host_copy(d.depth);
     let mut l = learned();
     l.details = Some(details);
@@ -271,6 +342,8 @@ struct Slot {
     /// The frame whose copy the slot holds (recorded; `ready` once its group signalled).
     frame: Option<FrameId>,
     ready: Option<Sent>,
+    /// `frame`'s copy took the surfaces too (not when only the surfaces changed and a remake is pending).
+    surfaces_copied: bool,
 }
 
 /// Our textures (ring of 2 slots × {depth, motion} made like the title's (same size and format, so a whole-resource
@@ -278,22 +351,25 @@ struct Slot {
 pub(crate) struct Copies {
     slots: [Slot; 2],
     made_for: Option<Key>,
-    /// The size the slots were made at.
-    render: [u32; 2],
+    /// A key seen once that differs from `made_for` ([`plan`]).
+    pending: Option<Key>,
+    /// The key a remake last failed for ([`plan`]).
+    failed_for: Option<Key>,
+    /// The texture sizes the slots were made at: motion, depth (whole textures; the used part is [`used_size`]).
+    sizes: [[u32; 2]; 2],
     /// Sets replaced by a remake, kept until no list can still name them.
     retired: Vec<[Slot; 2]>,
 }
 
+const SLOT_NONE: Slot =
+    Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false };
+
 static COPIES: Mutex<Copies> = Mutex::new(Copies {
-    slots: [Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None }, Slot {
-        depth: None,
-        motion: None,
-        surfaces: Vec::new(),
-        frame: None,
-        ready: None,
-    }],
+    slots: [SLOT_NONE, SLOT_NONE],
     made_for: None,
-    render: [0, 0],
+    pending: None,
+    failed_for: None,
+    sizes: [[0, 0]; 2],
     retired: Vec::new(),
 });
 
@@ -312,6 +388,17 @@ impl Copies {
     /// Remade for `key` (`descs`: motion, depth; `surfaces` with FILL): the old set retired. False if a texture
     /// could not be made (the slots are then empty).
     fn remake(&mut self, key: Key, descs: [&D3D12_RESOURCE_DESC; 2], surfaces: &[D3D12_RESOURCE_DESC]) -> bool {
+        let ok = self.remake_slots(&key, descs, surfaces);
+        if ok {
+            self.failed_for = None;
+            self.made_for = Some(key);
+        } else {
+            self.failed_for = Some(key);
+        }
+        ok
+    }
+
+    fn remake_slots(&mut self, key: &Key, descs: [&D3D12_RESOURCE_DESC; 2], surfaces: &[D3D12_RESOURCE_DESC]) -> bool {
         let old = std::mem::take(&mut self.slots);
         if old.iter().any(|s| s.motion.is_some()) {
             if self.retired.len() >= RETIRED {
@@ -327,28 +414,32 @@ impl Copies {
             d.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
             d
         };
+        // Every texture Mud-Vision makes is counted (memory.rs): what the device places for each.
+        let make = |desc: &D3D12_RESOURCE_DESC| {
+            let d = like(desc);
+            let t = crate::dlssfg::texture(&d, REST)?;
+            super::memory::made(placed_bytes(&d));
+            Some(t)
+        };
         for slot in &mut self.slots {
-            let (Some(motion), Some(depth)) =
-                (crate::dlssfg::texture(&like(descs[0]), REST), crate::dlssfg::texture(&like(descs[1]), REST))
-            else {
+            let (Some(motion), Some(depth)) = (make(descs[0]), make(descs[1])) else {
                 self.slots = Default::default();
                 return false;
             };
             let mut made = Vec::with_capacity(surfaces.len());
             for desc in surfaces {
-                let Some(t) = crate::dlssfg::texture(&like(desc), REST) else {
+                let Some(t) = make(desc) else {
                     self.slots = Default::default();
                     return false;
                 };
                 made.push(t);
             }
-            *slot = Slot { depth: Some(depth), motion: Some(motion), surfaces: made, frame: None, ready: None };
+            *slot = Slot { depth: Some(depth), motion: Some(motion), surfaces: made, ..SLOT_NONE };
         }
-        self.made_for = Some(key);
-        self.render = [descs[0].Width as u32, descs[0].Height];
+        self.sizes = [[descs[0].Width as u32, descs[0].Height], [descs[1].Width as u32, descs[1].Height]];
         tracing::info!(
-            motion = format_args!("{}x{} format {}", key[0].0, key[0].1, key[0].2),
-            depth = format_args!("{}x{} format {}", key[1].0, key[1].1, key[1].2),
+            motion = format_args!("{}x{} format {}", key.motion.0, key.motion.1, key.motion.2),
+            depth = format_args!("{}x{} format {}", key.depth.0, key.depth.1, key.depth.2),
             surfaces = surfaces.len(),
             "Mud-Vision: copies of the next frame's motion and depth made"
         );
@@ -356,12 +447,30 @@ impl Copies {
     }
 }
 
-/// Why a copy was not recorded (since the start; the report's lines and tests).
-static SKIPPED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// The bytes the device places for a texture of `desc` (0 without a host: tests).
+fn placed_bytes(desc: &D3D12_RESOURCE_DESC) -> u64 {
+    let Some(host) = crate::host::host() else { return 0 };
+    // SAFETY: a plain query on a live device.
+    unsafe { host.device.GetResourceAllocationInfo(0, &[*desc]).SizeInBytes }
+}
+
+/// Why a copy was not recorded (since the start; the report's lines, 1008 aux 1 and tests).
+static SKIPPED: [AtomicU64; SKIPS] = [const { AtomicU64::new(0) }; SKIPS];
+const SKIPS: usize = 7;
 const SKIP_UNKNOWN: usize = 0;
 const SKIP_UNPROVEN: usize = 1;
 const SKIP_REMADE: usize = 2;
 const SKIP_FAILED: usize = 3;
+/// The slot already holds this frame's copy (a second phase-82 end in one frame): a slide may be reading it.
+const SKIP_AGAIN: usize = 4;
+/// The depth's used part is not the vectors' size ([`used_size`]): the slide could not address both.
+const SKIP_SIZES: usize = 5;
+/// Motion or depth changed once ([`Plan::Wait`]).
+const SKIP_WAIT: usize = 6;
+/// Copies made without the surfaces (they changed, or do not fit: [`surfaces_fit`]); counted, not a skip.
+static SURFACES_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// The last window's [`SKIPPED`] and [`SURFACES_DROPPED`], for 1008 aux 1's differences.
+static SAID: Mutex<[u64; SKIPS + 1]> = Mutex::new([0; SKIPS + 1]);
 
 /// host.rs submit, graphics queue: our own list, recorded here and placed after list `gbuffer_end`
 /// (phase::gbuffer_end). Copies motion and depth (and surfaces) of frame `id` into slot `id % 2`,
@@ -381,7 +490,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     };
     // The title's textures (held here until the list is recorded; the copies' own Arcs keep them alive while
     // `Learned` names them, and a remake retires our textures rather than dropping them).
-    let (motion, depth, surfaces) = {
+    let (motion, depth, surfaces, details) = {
         let l = learned();
         let Some(motion) = l.motion.clone() else { return skip(SKIP_UNKNOWN) };
         let Some(depth) = l.depth.clone().or_else(|| l.fsr_depth.clone()) else { return skip(SKIP_UNKNOWN) };
@@ -389,29 +498,63 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
             return skip(SKIP_UNPROVEN);
         }
         let surfaces = if super::fill::wanted() { l.surfaces.clone() } else { Vec::new() };
-        (motion, depth, surfaces)
+        (motion, depth, surfaces, l.details)
     };
     // SAFETY: live resources.
     let (motion_desc, depth_desc) = unsafe { (motion.texture.GetDesc(), depth.texture.GetDesc()) };
-    let surface_descs: Vec<_> = surfaces.iter().map(|s| unsafe { s.texture.GetDesc() }).collect();
-    let key = [key_of(&motion_desc), key_of(&depth_desc)];
+    let tex_size = |d: &D3D12_RESOURCE_DESC| [d.Width as u32, d.Height];
+    if let Some(d) = details
+        && used_size(&d, tex_size(&motion_desc), tex_size(&depth_desc)).is_none()
+    {
+        return skip(SKIP_SIZES);
+    }
+    let mut surface_descs: Vec<_> = surfaces.iter().map(|s| unsafe { s.texture.GetDesc() }).collect();
+    let mut key = Key {
+        motion: key_of(&motion_desc),
+        depth: key_of(&depth_desc),
+        surfaces: surface_descs.iter().map(key_of).collect(),
+    };
+    if !key.surfaces.is_empty() && !surfaces_fit(&key.depth, &key.surfaces) {
+        SURFACES_DROPPED.fetch_add(1, Relaxed);
+        key.surfaces.clear();
+        surface_descs.clear();
+    }
     let mut copies = copies_lock();
-    let surfaces_fit = copies.slots[0].surfaces.len() == surfaces.len();
-    if copies.made_for != Some(key) || !surfaces_fit {
-        // Sizes changed (or the first frame): made now, used from the next frame.
-        return if copies.remake(key, [&motion_desc, &depth_desc], &surface_descs) {
-            skip(SKIP_REMADE)
-        } else {
-            skip(SKIP_FAILED)
-        };
+    let with_surfaces = {
+        let c = &mut *copies;
+        match plan(c.made_for.as_ref(), &mut c.pending, c.failed_for.as_ref(), &key) {
+            Plan::Copy { surfaces } => surfaces,
+            Plan::Wait => return skip(SKIP_WAIT),
+            Plan::Failed => return skip(SKIP_FAILED),
+            // Changed on two frames in a row (or the first frames): made now, used from the next frame.
+            Plan::Remake => {
+                return if c.remake(key, [&motion_desc, &depth_desc], &surface_descs) {
+                    skip(SKIP_REMADE)
+                } else {
+                    skip(SKIP_FAILED)
+                };
+            }
+        }
+    };
+    if !with_surfaces && !key.surfaces.is_empty() {
+        SURFACES_DROPPED.fetch_add(1, Relaxed);
     }
     let slot = &mut copies.slots[slot_of(id)];
+    // A second phase-82 end of the same frame: the first copy is kept (slides of N may be reading this slot on the
+    // present queue already; writing it again on the graphics queue would race them).
+    if !may_write(slot.frame, id) {
+        return skip(SKIP_AGAIN);
+    }
     let (Some(our_motion), Some(our_depth)) = (slot.motion.clone(), slot.depth.clone()) else {
         return skip(SKIP_FAILED);
     };
     slot.frame = Some(id);
     slot.ready = None;
-    let ours: Vec<ID3D12Resource> = [our_motion.clone(), our_depth.clone()].into_iter().chain(slot.surfaces.iter().cloned()).collect();
+    slot.surfaces_copied = with_surfaces && slot.surfaces.len() == surfaces.len();
+    let taken = if slot.surfaces_copied { slot.surfaces.len() } else { 0 };
+    let ours: Vec<ID3D12Resource> =
+        [our_motion.clone(), our_depth.clone()].into_iter().chain(slot.surfaces.iter().take(taken).cloned()).collect();
+    let surfaces: Vec<_> = surfaces.into_iter().take(taken).collect();
     drop(copies);
     // The title's textures from the layouts the submitted lists left them in to a copy's read, and back.
     let mut there = Vec::new();
@@ -483,21 +626,24 @@ pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
     if slot.frame != Some(id) {
         return None;
     }
+    let render = used_size(&details, copies.sizes[0], copies.sizes[1])?;
     Some(NextMotion {
         depth: slot.depth.clone()?,
         motion: slot.motion.clone()?,
-        render: copies.render,
+        render,
         scale: details.scale,
         inverted: details.inverted,
         ready: slot.ready?,
     })
 }
 
-/// M3 fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready.
+/// M3 fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready. `id` is the
+/// frame whose G-buffer they are (N+1 for the slides after N), as for [`next_motion`]; the same list copied them, so
+/// [`NextMotion::ready`] covers them.
 pub(crate) fn surfaces(id: FrameId) -> Option<[ID3D12Resource; 2]> {
     let copies = copies_lock();
     let slot = &copies.slots[slot_of(id)];
-    if slot.frame != Some(id) || slot.ready.is_none() {
+    if slot.frame != Some(id) || slot.ready.is_none() || !slot.surfaces_copied {
         return None;
     }
     match slot.surfaces.as_slice() {
@@ -522,12 +668,41 @@ pub(crate) fn reset() {
         c.retired.push(old);
     }
     c.made_for = None;
+    c.pending = None;
+    c.failed_for = None;
 }
 
-/// Copies not recorded since the start: [targets unknown, unproven or mismatched, remade, failed].
-#[allow(dead_code)] // (No event field carries it yet; for a later 1019/1008 field.)
-pub(crate) fn skipped() -> [u64; 4] {
+/// Whether frame `id`'s copy may be written into a slot holding `held`: not when it already holds `id` (a slide
+/// may be reading it).
+fn may_write(held: Option<FrameId>, id: FrameId) -> bool {
+    held != Some(id)
+}
+
+/// Copies not recorded since the start: [targets unknown, unproven or mismatched, remade, failed, again (slot
+/// already holds the frame), sizes (depth and vectors differ), wait (a change seen once)].
+pub(crate) fn skipped() -> [u64; SKIPS] {
     std::array::from_fn(|i| SKIPPED[i].load(Relaxed))
+}
+
+/// 1008 aux 1's fields from the counts since the start (`now`: [`SKIPPED`] then [`SURFACES_DROPPED`]) and the last
+/// window's: again, sizes, surfaces dropped, remade + failed + wait. Pure.
+fn skip_fields(now: &[u64; SKIPS + 1], said: &[u64; SKIPS + 1]) -> [u64; 4] {
+    let d = |i: usize| now[i].saturating_sub(said[i]);
+    [d(SKIP_AGAIN), d(SKIP_SIZES), d(SKIPS), d(SKIP_REMADE) + d(SKIP_FAILED) + d(SKIP_WAIT)]
+}
+
+/// Every 1008 window (beside aux 0's counts): aux 1, the copies refused for the review-1 guards, as differences.
+fn say_skips() {
+    let mut now = [0u64; SKIPS + 1];
+    now[..SKIPS].copy_from_slice(&skipped());
+    now[SKIPS] = SURFACES_DROPPED.load(Relaxed);
+    let p = {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        let p = skip_fields(&now, &said);
+        *said = now;
+        p
+    };
+    super::events::emit_note(super::events::TARGET, 1, p, "skips: again, sizes, surfaces_dropped, remake_wait");
 }
 
 #[cfg(test)]
@@ -622,13 +797,138 @@ mod tests {
 
     #[test]
     fn details_scale_over_size() {
-        let d = details_of([2.0, -4.0], [1000, 500], true);
+        let d = details_of([2.0, -4.0], [1000, 500], [1000, 500], true);
         assert_eq!(d.scale, [0.002, -0.008]);
         assert!(d.inverted);
         // A scale of 0 is 1; a size of 0 is 1.
-        let d = details_of([0.0, 0.0], [0, 4], false);
+        let d = details_of([0.0, 0.0], [0, 4], [0, 4], false);
         assert_eq!(d.scale, [1.0, 0.25]);
         assert!(!d.inverted);
+    }
+
+    #[test]
+    fn render_size_is_the_vectors_size_not_the_texture() {
+        // Dynamic resolution: the title draws 1707x960 into 2560x1440 textures.
+        let d = details_of([1.0, 1.0], [1707, 960], [1707, 960], false);
+        assert_eq!(used_size(&d, [2560, 1440], [2560, 1440]), Some([1707, 960]));
+        // Never past the texture.
+        let d = details_of([1.0, 1.0], [4000, 960], [4000, 960], false);
+        assert_eq!(used_size(&d, [2560, 1440], [2560, 1440]), Some([2560, 960]));
+        // Same size everywhere: the texture's.
+        let d = details_of([1.0, 1.0], [2560, 1440], [2560, 1440], false);
+        assert_eq!(used_size(&d, [2560, 1440], [2560, 1440]), Some([2560, 1440]));
+    }
+
+    #[test]
+    fn vectors_at_output_with_render_depth_are_refused() {
+        // Motion at the output (2560x1440), depth at the render size (1707x960): one render_size cannot address
+        // both, so the slide gets no N+1 motion (it falls back to slide 1's path).
+        let d = details_of([1.0, 1.0], [2560, 1440], [1707, 960], false);
+        assert_eq!(used_size(&d, [2560, 1440], [1707, 960]), None);
+        // A zero size is refused too.
+        let d = details_of([1.0, 1.0], [0, 0], [0, 0], false);
+        assert_eq!(used_size(&d, [8, 8], [8, 8]), None);
+    }
+
+    fn tex(w: u64, h: u32, format: i32) -> TexKey {
+        (w, h, format, 1, 1, 1)
+    }
+
+    fn key(surfaces: Vec<TexKey>) -> Key {
+        Key { motion: tex(100, 50, 34), depth: tex(100, 50, 40), surfaces }
+    }
+
+    #[test]
+    fn surfaces_must_be_two_at_the_depth_size_single_sampled() {
+        let depth = tex(100, 50, 40);
+        assert!(surfaces_fit(&depth, &[tex(100, 50, 28), tex(100, 50, 24)]), "formats may differ from depth");
+        assert!(!surfaces_fit(&depth, &[tex(100, 50, 28)]), "one surface");
+        assert!(!surfaces_fit(&depth, &[tex(200, 50, 28), tex(100, 50, 24)]), "another width");
+        assert!(!surfaces_fit(&depth, &[tex(100, 50, 28), tex(100, 25, 24)]), "another height");
+        let mut msaa = tex(100, 50, 28);
+        msaa.5 = 4;
+        assert!(!surfaces_fit(&depth, &[msaa, tex(100, 50, 24)]), "multisampled");
+    }
+
+    #[test]
+    fn key_covers_surface_format_and_samples() {
+        // A surface changing format (or sample count) at the same size and count is another key.
+        assert_ne!(key(vec![tex(100, 50, 28), tex(100, 50, 24)]), key(vec![tex(100, 50, 10), tex(100, 50, 24)]));
+        let mut a = tex(100, 50, 28);
+        a.5 = 2;
+        assert_ne!(key(vec![tex(100, 50, 28), tex(100, 50, 24)]), key(vec![a, tex(100, 50, 24)]));
+    }
+
+    #[test]
+    fn first_frames_wait_then_remake_then_copy() {
+        let k = key(vec![tex(100, 50, 28), tex(100, 50, 24)]);
+        let mut pending = None;
+        assert_eq!(plan(None, &mut pending, None, &k), Plan::Wait);
+        assert_eq!(plan(None, &mut pending, None, &k), Plan::Remake);
+        assert_eq!(plan(Some(&k), &mut pending, None, &k), Plan::Copy { surfaces: true });
+        assert!(pending.is_none());
+        let bare = key(Vec::new());
+        assert_eq!(plan(Some(&bare), &mut pending, None, &bare), Plan::Copy { surfaces: false });
+    }
+
+    #[test]
+    fn surfaces_changing_size_or_format_remake_after_two_frames() {
+        let a = key(vec![tex(100, 50, 28), tex(100, 50, 24)]);
+        let b = key(vec![tex(100, 50, 10), tex(100, 50, 24)]);
+        let mut pending = None;
+        // Motion and depth are still copied, without the surfaces, while the change is new.
+        assert_eq!(plan(Some(&a), &mut pending, None, &b), Plan::Copy { surfaces: false });
+        assert_eq!(plan(Some(&a), &mut pending, None, &b), Plan::Remake);
+    }
+
+    #[test]
+    fn alternating_mrt_sets_never_remake() {
+        let a = key(vec![tex(100, 50, 28), tex(100, 50, 24)]);
+        let b = key(vec![tex(100, 50, 10), tex(100, 50, 10)]);
+        let mut pending = None;
+        for _ in 0..10 {
+            assert_eq!(plan(Some(&a), &mut pending, None, &b), Plan::Copy { surfaces: false });
+            assert_eq!(plan(Some(&a), &mut pending, None, &a), Plan::Copy { surfaces: true });
+        }
+    }
+
+    #[test]
+    fn motion_change_waits_and_a_failed_remake_is_not_retried() {
+        let a = key(Vec::new());
+        let mut b = key(Vec::new());
+        b.motion = tex(200, 100, 34);
+        let mut pending = None;
+        assert_eq!(plan(Some(&a), &mut pending, None, &b), Plan::Wait, "nothing copied into slots of another size");
+        assert_eq!(plan(Some(&a), &mut pending, None, &b), Plan::Remake);
+        // The remake failed (made_for None, failed_for b): not tried again while b holds.
+        assert_eq!(plan(None, &mut pending, Some(&b), &b), Plan::Failed);
+        assert_eq!(plan(None, &mut pending, Some(&b), &b), Plan::Failed);
+        // Something changed: tried again after two frames.
+        assert_eq!(plan(None, &mut pending, Some(&b), &a), Plan::Wait);
+        assert_eq!(plan(None, &mut pending, Some(&b), &a), Plan::Remake);
+    }
+
+    #[test]
+    fn a_second_copy_of_the_same_frame_is_refused() {
+        assert!(may_write(None, FrameId(5)));
+        assert!(may_write(Some(FrameId(3)), FrameId(5)), "the slot's older frame is replaced");
+        assert!(!may_write(Some(FrameId(5)), FrameId(5)), "a slide may be reading frame 5's copy");
+    }
+
+    #[test]
+    fn skip_fields_are_window_differences() {
+        let mut now = [0u64; SKIPS + 1];
+        now[SKIP_AGAIN] = 3;
+        now[SKIP_SIZES] = 7;
+        now[SKIPS] = 2;
+        now[SKIP_REMADE] = 1;
+        now[SKIP_WAIT] = 1;
+        now[SKIP_FAILED] = 4;
+        assert_eq!(skip_fields(&now, &[0; SKIPS + 1]), [3, 7, 2, 6]);
+        assert_eq!(skip_fields(&now, &now), [0, 0, 0, 0]);
+        let mut later = now;
+        later[SKIP_AGAIN] += 1;
+        assert_eq!(skip_fields(&later, &now), [1, 0, 0, 0]);
     }
 
     #[test]

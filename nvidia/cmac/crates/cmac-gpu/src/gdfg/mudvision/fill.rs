@@ -1,8 +1,10 @@
 //! M3 revealed fill (interfaces §1.17, L25; `PLAN.md` M3 "Revealed fill"). Behind `CMAC_AMD_MUDVISION_FILL`
 //! (off by default) under the master; AMD only through [`super::switches`].
 //!
-//! - [`surfaces_for`]: N+1's G-buffer albedo and normal, copied at the phase-82 cut by `inputs::record_copy`
-//!   (L10), for the slide's t11/t12. None with FILL off, so the slide never sets its FILL flag.
+//! - [`surfaces_for`]: for the slides after shown frame N, frame N+1's G-buffer albedo and normal (copied at
+//!   N+1's phase-82 cut by `inputs::record_copy`, L10, in the same list as N+1's motion and depth, so
+//!   `inputs::NextMotion::ready` covers them), for the slide's t11/t12. None with FILL off, so the slide never sets
+//!   its FILL flag. [`surfaces_of_next`] takes N+1's id itself, as `inputs::next_motion` does.
 //! - `fill.hlsl` (`mv_fill`): the colour of a revealed point from those surfaces, lit by the light ratio of the
 //!   nearest N surfaces around it [estimate method].
 //! - Counting for event 1014 (`mudvision_fill`): the shader adds, for one point in 8 x 8, "revealed" and
@@ -33,12 +35,24 @@ pub(crate) fn wanted() -> bool {
     super::config().fill && super::on() && super::memory::fill_allowed(super::memory::current())
 }
 
-/// Copies made by inputs::record_copy: N+1's albedo and normal for frame `n`, once copied. None with FILL off.
+/// The frame whose surfaces the slides after shown frame `n` read: N+1 (the same frame as
+/// `inputs::next_motion(FrameId(n.0 + 1))`).
+pub(crate) fn next_of(n: FrameId) -> FrameId {
+    FrameId(n.0 + 1)
+}
+
+/// For the slides after shown frame `n` (N): N+1's albedo and normal, as copied by inputs::record_copy, once that
+/// copy's group signalled. None with FILL off, or where N+1's copy did not take the surfaces.
 pub(crate) fn surfaces_for(n: FrameId) -> Option<[ID3D12Resource; 2]> {
+    surfaces_of_next(next_of(n))
+}
+
+/// [`surfaces_for`] by N+1's own id (`next`), for a caller holding it (as for `inputs::next_motion`).
+pub(crate) fn surfaces_of_next(next: FrameId) -> Option<[ID3D12Resource; 2]> {
     if !wanted() {
         return None;
     }
-    copied(n)
+    copied(next)
 }
 
 /// L10's copies (`inputs::surfaces`), made by `inputs::record_copy` with FILL on.
@@ -275,6 +289,39 @@ mod tests {
         // No switch set in tests (and not an AMD card through the switches' gate): FILL reads off.
         assert!(!wanted());
         assert!(surfaces_for(FrameId(7)).is_none());
+    }
+
+    #[test]
+    fn the_slides_after_n_read_n_plus_1() {
+        assert_eq!(next_of(FrameId(7)), FrameId(8));
+        assert!(surfaces_of_next(FrameId(8)).is_none(), "off: nothing either way");
+    }
+
+    /// The tap's source position as `fill.hlsl` computes it (`src`): N+1's backward motion times `motion_scale`
+    /// (already shares of the picture), clamped as the warp's `mv_next_motion`.
+    fn tap_source(quv: [f32; 2], motion: [f32; 2], motion_scale: [f32; 2]) -> [f32; 2] {
+        let m = [motion[0] * motion_scale[0], motion[1] * motion_scale[1]].map(|v| if v.is_finite() { v } else { 0.0 });
+        [quv[0] + m[0].clamp(-0.5, 0.5), quv[1] + m[1].clamp(-0.5, 0.5)]
+    }
+
+    #[test]
+    fn the_tap_moves_by_the_motion_once() {
+        // 40 render pixels to the left at 2560 wide (scale 1 over 2560): 40/2560 of the picture, not that over
+        // 2560 again.
+        let scale = [1.0 / 2560.0, 1.0 / 1440.0];
+        let s = tap_source([0.5, 0.5], [-40.0, 0.0], scale);
+        assert!((s[0] - (0.5 - 40.0 / 2560.0)).abs() < 1e-6);
+        assert!((s[1] - 0.5).abs() < 1e-6);
+        let s = tap_source([0.5, 0.5], [f32::NAN, f32::INFINITY], scale);
+        assert_eq!(s, [0.5, 0.5]);
+    }
+
+    /// fill.hlsl's tap reads motion as the warp does: `* motion_scale`, never divided by `render_size`.
+    #[test]
+    fn fill_hlsl_does_not_scale_motion_twice() {
+        let src = include_str!("fill.hlsl");
+        assert!(src.contains("MvNextMotion.Load(int3(tq, 0)).xy * motion_scale;"));
+        assert!(!src.contains("motion_scale / max(render_size"));
     }
 
     #[test]
