@@ -206,6 +206,7 @@ pub fn start() {
     if let Some(line) = super::pictures::begin(&r.path, began) {
         let _ = writeln!(r.out, "{line}");
     }
+    let _ = crate::gdfg::mudvision::slidecap::begin(&r.path, began).map(|line| writeln!(r.out, "{line}"));
     let _ = writeln!(r.out);
     let _ = r.out.flush();
     tracing::info!(path = %r.path.display(), "recording: started (F2)");
@@ -265,6 +266,7 @@ pub fn stop() {
     if let Some(line) = super::pictures::end() {
         r.write(&line);
     }
+    crate::gdfg::mudvision::slidecap::end().inspect(|line| r.write(line));
     let _ = writeln!(r.out);
     for line in summary(&r.frames, &r.draws, &r.marks_at, &r.part_names, seconds, r.hitches, r.marks, &r.sums) {
         let _ = writeln!(r.out, "{line}");
@@ -272,6 +274,7 @@ pub fn stop() {
     let _ = r.out.flush();
     // (Its lines on disk: the flipbook takes those of the pictures' frames.)
     super::pictures::save();
+    crate::gdfg::mudvision::slidecap::save();
     tracing::info!(path = %r.path.display(), seconds, hitches = r.hitches, "recording: stopped (F2)");
     super::specs::refresh();
 }

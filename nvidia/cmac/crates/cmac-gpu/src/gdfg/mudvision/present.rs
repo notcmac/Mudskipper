@@ -1211,6 +1211,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         if !state(|s| s.frame.as_mut().is_some_and(|f| std::mem::take(&mut f.kept_pending))) {
             return Some(Duration::ZERO);
         }
+        super::slidecap::next(state(|s| s.frame.as_ref().map(|f| f.n)), None, Some(hold_to));
         if let Some((entered, _hr, took)) = timed_present(|| p.show_kept(host)) {
             state(|s| {
                 let hold = s.last_present.map(|l| entered.saturating_duration_since(l));
@@ -1356,6 +1357,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         record: Some(Box::new(move |list, src| record_slide(list, src, index))),
         after: None,
     });
+    super::slidecap::next(Some(n), Some(index), Some(slide.target));
     let shown_now = timed_present(|| p.show_slide(host, index));
     set_current(None);
     let made_it = MADE.with(Cell::take).unwrap_or(false) && shown_now.is_some();
