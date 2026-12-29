@@ -20,6 +20,8 @@ pub mod overhaul_pin;
 pub mod root_views;
 pub mod translator_pipeline;
 pub mod translator_tune;
+// (2026-12-29, translator round 2 items 5 and 6: two default lists extended by switch.)
+pub mod xr2_more;
 
 /// The prefix every switch of the plan takes.
 pub const PREFIX: &str = "CMAC_AMD_";
@@ -112,9 +114,61 @@ pub const AMD_DEFAULT_ON: &[&str] = &["CMAC_AMD_HALF_ALU_FMA"];
 /// The next plan's risk-1 (2026-12-27, `research/next-plan/PLAN.md` 4a and 4c rung 4): the area-2
 /// translator defaults (the overhaul's and the register-pressure rows'), on when unset only on an
 /// AMD RDNA 3 card ([`host_rdna3`]); every other generation keeps stock until it is compiled
-/// clean there. Set by hand to an on word, such a switch is on on any AMD card. Empty: no area-2
-/// default yet.
-pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[];
+/// clean there. Set by hand to an on word, such a switch is on on any AMD card.
+pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
+    // (2026-12-29, waste hunt defaults on for amd: round 2 items 6 and 6b, exact by construction,
+    // measured -0.011 and -0.008 ms a frame; RGA gfx1100's gate, so RDNA 3 alone.)
+    "CMAC_AMD_XR2_FWD_MORE",
+    "CMAC_AMD_XR2_LIST_FOLD",
+];
+
+/// The translator plan's phase 3 bundle (2026-12-28, made the AMD default after the user's picture
+/// look of its flights): the translator switches read with a value of their own (a program list,
+/// `all`, or an on word their own reader parses), each with the value it takes when unset on an
+/// AMD RDNA 3 card ([`default_value`]); every other generation and every other maker keeps stock.
+/// Any value set wins whole: an off word turns the switch off, a list replaces the default. Each
+/// switch's own reader asks [`default_value`] per call (the generation is said with the vendor,
+/// after a switch may first be read) and caches one parse per answer. The bundle's
+/// `CMAC_AMD_OVERHAUL`, `CMAC_AMD_SHARED_BOUNDS` and `CMAC_AMD_XR1_LIST_FOLD` are the overhaul's
+/// default list and rows instead (`overhaul::DEFAULT_ARMED`, `overhaul::TRANSFORMS`).
+pub const AMD_DEFAULT_VALUES_RDNA3: &[(&str, &str)] = &[
+    ("CMAC_AMD_HELPER_OWN", "60aa3af524b8e3d4,4cde906781d9b043,1cd9bc634417a981,48e74d16cbfa45e3,a9a0b814cd938ec0"),
+    ("CMAC_AMD_XR1_F16_VALUE", "all"),
+    ("CMAC_AMD_XR1_ZERO_SIGN", "1"),
+    ("CMAC_AMD_XR1_ZERO_FORM", "all"),
+    ("CMAC_AMD_XR1_GUARD_WIDE", "1"),
+    ("CMAC_AMD_XR1_MED3_TRIM", "1"),
+    ("CMAC_AMD_XR3_FORWARDERS", "982f3cccd5c04294,8cb27ccf2d50c606,a9a0b814cd938ec0,b58eb3ca6ee46427"),
+    ("CMAC_AMD_XR3_COMBINE", "982f3cccd5c04294,8bbcbda6008eaa37,915ed81ea580a276"),
+    // (2026-12-29, waste hunt defaults on for amd: #11's flight value, 60aa 242/252 -> 192 VGPRs on
+    // RGA gfx1100, CFG only, exact; and round 2 item 2's on word, its gated list of clean G5
+    // passes, exact, measured -0.011 ms a frame.)
+    ("CMAC_AMD_XR3_60AA", "60aa3af524b8e3d4"),
+    ("CMAC_AMD_XR2_SCALAR", "1"),
+];
+
+/// The value `name` takes when unset on a host that is AMD's (`amd`) and RDNA 3 (`rdna3`) or not
+/// (pure): its [`AMD_DEFAULT_VALUES_RDNA3`] value on an AMD RDNA 3 card, else none.
+pub fn default_value_for(name: &str, amd: bool, rdna3: bool) -> Option<&'static str> {
+    if !(amd && rdna3) {
+        return None;
+    }
+    AMD_DEFAULT_VALUES_RDNA3.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
+/// [`default_value_for`] on this host ([`host_amd`], [`host_rdna3`]: two atomic loads), with the
+/// round-2 extensions ([`xr2_more`], 2026-12-29: off unless their switch is set; on, an AMD host's
+/// helper-own or forwarders list takes the round-2 programs too).
+pub fn default_value(name: &str) -> Option<&'static str> {
+    let amd = host_amd();
+    xr2_more::default_for(name, amd, default_value_for(name, amd, host_rdna3()), xr2_more::asked)
+}
+
+/// `name`'s value in this process: the environment's where set, else `default` (a reader passes
+/// [`default_value`]'s answer, which also picks its cached parse).
+pub fn value_or(name: &str, default: Option<&'static str>) -> Option<String> {
+    std::env::var(name).ok().or_else(|| default.map(str::to_owned))
+}
 
 /// Whether `name` is asked for when unset, on a card that is RDNA 3 (`rdna3`) or not (pure):
 /// [`AMD_DEFAULT_ON`] on every AMD card, [`AMD_DEFAULT_ON_RDNA3`] on RDNA 3 alone.
@@ -223,6 +277,10 @@ pub fn switch(name: &'static str) -> bool {
 pub const KEYED_SWITCHES: &[&str] = &[
     translator_tune::HOIST_BOUND,
     translator_tune::half_fma::SWITCH,
+    translator_tune::fma_fuse::SWITCH,
+    translator_tune::forwarders::SWITCH,
+    translator_tune::xr3_combine::SWITCH,
+    translator_tune::xr3_60aa::SWITCH,
     translator_tune::wave_count::WAVE_COUNT,
     overhaul::SWITCH,
     root_views::SWITCH,
@@ -238,6 +296,10 @@ pub const UNKEYED_SWITCHES: &[&str] =
 const KEY_CASES: &[fn() -> key_test::Case] = &[
     translator_tune::key_case,
     half_fma_key_case,
+    fma_fuse_key_case,
+    forwarders_key_case,
+    xr3_combine_key_case,
+    xr3_60aa_key_case,
     super::bitcode::opt::tt_wave_count::key_case,
     overhaul::key_case,
     root_views::key_case,
@@ -250,14 +312,31 @@ const KEY_CASES: &[fn() -> key_test::Case] = &[
 pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_HALF_ALU", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_alu.rs)"),
     ("CMAC_AMD_HALF_VALUE", "new-work part HalfAlu (`new_work_code`, emit/new_work/half_value.rs)"),
+    ("CMAC_AMD_XR1_F16_VALUE", "new-work part HalfAlu (`new_work_code`, emit/new_work/f16_xr1.rs)"),
+    ("CMAC_AMD_XR1_F16_RTZ", "new-work part HalfAlu (`new_work_code`, emit/new_work/f16_xr1.rs)"),
     ("CMAC_AMD_GUARD_SELECTS", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs)"),
     ("CMAC_AMD_GATHER_HOIST", "new-work part Tune (`new_work_code`, emit/new_work/gather_hoist.rs)"),
     ("CMAC_AMD_ONE_EXIT", "new-work part Tune (`new_work_code`, emit/new_work/one_exit.rs)"),
+    ("CMAC_AMD_XR3B_WAVE", "new-work part Tune (`new_work_code`, emit/new_work/console_wave.rs)"),
     ("CMAC_AMD_SCALAR_READS", "new-work part Tune (`new_work_code`, emit/new_work/scalar_reads.rs)"),
     ("CMAC_AMD_DEAD_LDS", "new-work part Tune (`new_work_code`, emit/new_work/dead_lds.rs)"),
+    ("CMAC_AMD_HELPER_OWN", "new-work part Tune (`new_work_code`, emit/new_work/helper_own.rs)"),
+    ("CMAC_AMD_XR1_GUARD_WIDE", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
+    ("CMAC_AMD_XR1_MED3_TRIM", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, every program while armed)"),
+    ("CMAC_AMD_XR2_GUARD", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
+    (
+        "CMAC_AMD_XR2_HELPER_MORE",
+        "the programs it adds to `CMAC_AMD_HELPER_OWN`'s default list key through that pass's feed: new-work part Tune (`new_work_code`, emit/new_work/helper_own.rs); emit/amd_speed/xr2_more.rs",
+    ),
+    (
+        "CMAC_AMD_XR2_FWD_MORE",
+        "the programs it adds to `CMAC_AMD_XR3_FORWARDERS`'s default list key through that pass's own per-program feed (its tag, emit/amd_speed/tt_forwarders.rs); emit/amd_speed/xr2_more.rs",
+    ),
     ("CMAC_AMD_MESH_ONE_SITE", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_MESH_ONE_SITE_VGPRS", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),
+    ("CMAC_AMD_XR1_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`; widens `CMAC_AMD_ZERO_SIGN`'s list), emit/bitcode/opt/zero_sign.rs"),
+    ("CMAC_AMD_XR1_ZERO_FORM", "new-work part ZeroSign (`new_work_code`, its own tag in `feed`), emit/bitcode/opt/zero_sign.rs"),
     ("CMAC_AMD_PROMOTE_CBVS", "per program in its rules digest (`emit::lower::promote::amd_feed`, emit/lower/promote.rs)"),
     ("CMAC_AMD_SPLIT_JOINS", "in `SWITCHES` (every key takes its value), emit/lower.rs"),
     (
@@ -268,6 +347,19 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
         "CMAC_AMD_SHARED_BOUNDS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
     ),
+    (
+        "CMAC_AMD_XR1_LIST_FOLD",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
+    ),
+    (
+        "CMAC_AMD_XR2_SCALAR",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the programs it arms past the default list, `overhaul::xr2_scalar`), emit/amd_speed/overhaul.rs",
+    ),
+    (
+        "CMAC_AMD_XR2_LIST_FOLD",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; only beside the list fold, `overhaul::runnable`), emit/amd_speed/overhaul.rs",
+    ),
+    ("CMAC_AMD_XR2_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`; widens `CMAC_AMD_ZERO_SIGN`'s list past the top 40), emit/bitcode/opt/zero_sign.rs"),
     (
         "CMAC_AMD_LOOP_CAPS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
@@ -289,6 +381,61 @@ fn half_fma_key_case() -> key_test::Case {
             test_host(amd, || hf::test_asked(asked, || super::half_alu::with_switch(half, || f())))
         },
         source: include_str!("tt_half_fma.rs"),
+    }
+}
+
+/// Translator round 1's lane "fma" case (`CMAC_AMD_XR1_FMA_FUSE`): the switch takes any program;
+/// the test names two.
+#[cfg(test)]
+fn fma_fuse_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_fma_fuse as ff;
+    key_test::Case {
+        switch: ff::SWITCH,
+        programs: &ff::KEY_TEST_PROGRAMS,
+        feed: ff::feed,
+        with: |amd, asked, f| test_host(amd, || ff::test_asked(asked, || f())),
+        source: include_str!("tt_fma_fuse.rs"),
+    }
+}
+
+/// Translator phase 3 follow-up case (`CMAC_AMD_XR3_FORWARDERS`): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn forwarders_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_forwarders as fw;
+    key_test::Case {
+        switch: fw::SWITCH,
+        programs: &fw::KEY_TEST_PROGRAMS,
+        feed: fw::feed,
+        with: |amd, asked, f| test_host(amd, || fw::test_asked(asked, || f())),
+        source: include_str!("tt_forwarders.rs"),
+    }
+}
+/// Translator phase 3's reopt case (`CMAC_AMD_XR3_COMBINE`): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn xr3_combine_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_xr3_combine as xc;
+    key_test::Case {
+        switch: xc::SWITCH,
+        programs: &xc::KEY_TEST_PROGRAMS,
+        feed: xc::feed,
+        with: |amd, asked, f| test_host(amd, || xc::test_asked(asked, || f())),
+        source: include_str!("tt_xr3_combine.rs"),
+    }
+}
+
+/// Waste hunt #11's case (`CMAC_AMD_XR3_60AA`, 2026-12-29): the switch takes any program; the
+/// test names two.
+#[cfg(test)]
+fn xr3_60aa_key_case() -> key_test::Case {
+    use super::bitcode::opt::tt_xr3_60aa as x6;
+    key_test::Case {
+        switch: x6::SWITCH,
+        programs: &x6::KEY_TEST_PROGRAMS,
+        feed: x6::feed,
+        with: |amd, asked, f| test_host(amd, || x6::test_asked(asked, || f())),
+        source: include_str!("tt_xr3_60aa.rs"),
     }
 }
 
@@ -409,8 +556,16 @@ mod tests {
         assert!(default_in("CMAC_AMD_HALF_ALU_FMA", false, every, rdna3_only), "an every-card default stays");
         assert!(!default_in("CMAC_AMD_OTHER", true, every, rdna3_only));
         assert!(!on_for(default_in(X, true, every, rdna3_only), false), "never on another maker");
-        // The real tables: no area-2 default yet; the every-card one the same on both.
-        assert!(AMD_DEFAULT_ON_RDNA3.is_empty());
+        // The real tables: the every-card one the same on both. (2026-12-29, waste hunt defaults on
+        // for amd: the round 2 items' two RDNA 3 defaults; the rest of round 2 stays off.)
+        assert_eq!(AMD_DEFAULT_ON_RDNA3, ["CMAC_AMD_XR2_FWD_MORE", "CMAC_AMD_XR2_LIST_FOLD"]);
+        for name in AMD_DEFAULT_ON_RDNA3 {
+            assert!(default_asked(name, true) && !default_asked(name, false), "{name}: RDNA 3 alone");
+            assert!(!asked_value_for(name, Some("0"), true), "{name}: an off word wins");
+        }
+        for name in ["CMAC_AMD_XR2_HELPER_MORE", "CMAC_AMD_XR2_ZERO_SIGN", "CMAC_AMD_XR2_GUARD", "CMAC_AMD_XR2_WORDS"] {
+            assert!(!default_asked(name, true), "{name}: left off");
+        }
         for rdna3 in [false, true] {
             assert!(default_asked("CMAC_AMD_HALF_ALU_FMA", rdna3));
             assert!(asked_value_for("CMAC_AMD_SOMETHING_ELSE", Some("1"), rdna3), "by hand on any generation");
@@ -419,6 +574,53 @@ mod tests {
             test_rdna3(rdna3, || {
                 assert_eq!(host_rdna3(), rdna3);
                 assert_eq!(asked_value("CMAC_AMD_HALF_ALU_FMA", None), asked_value_for("CMAC_AMD_HALF_ALU_FMA", None, rdna3));
+            });
+        }
+    }
+
+    /// 2026-12-28 (phase 3 bundle): the valued defaults are an AMD RDNA 3 card's alone, each name
+    /// once, every one registered with the rule that keys it, and the values the bundle flew with.
+    #[test]
+    fn the_phase3_values_are_an_amd_rdna3_cards_alone() {
+        let names: Vec<&str> = AMD_DEFAULT_VALUES_RDNA3.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            [
+                "CMAC_AMD_HELPER_OWN",
+                "CMAC_AMD_XR1_F16_VALUE",
+                "CMAC_AMD_XR1_ZERO_SIGN",
+                "CMAC_AMD_XR1_ZERO_FORM",
+                "CMAC_AMD_XR1_GUARD_WIDE",
+                "CMAC_AMD_XR1_MED3_TRIM",
+                "CMAC_AMD_XR3_FORWARDERS",
+                "CMAC_AMD_XR3_COMBINE",
+                "CMAC_AMD_XR3_60AA",
+                "CMAC_AMD_XR2_SCALAR",
+            ]
+        );
+        for &(name, value) in AMD_DEFAULT_VALUES_RDNA3 {
+            assert!(
+                KEYED_SWITCHES.contains(&name) || KEYED_ELSEWHERE.iter().any(|e| e.0 == name),
+                "{name}: a keyed translator switch"
+            );
+            assert!(value_on(Some(value)), "{name}: an on value");
+            assert_eq!(default_value_for(name, true, true), Some(value));
+            for (amd, rdna3) in [(false, false), (false, true), (true, false)] {
+                assert_eq!(default_value_for(name, amd, rdna3), None, "{name}: amd {amd}, rdna3 {rdna3}");
+            }
+            assert!(!AMD_DEFAULT_ON.contains(&name) && !AMD_DEFAULT_ON_RDNA3.contains(&name), "{name}: one table");
+        }
+        // (2026-12-29, waste hunt defaults on for amd: XR2_SCALAR's default is its on word's gated list.)
+        let xr2 = overhaul::parse_xr2_scalar(default_value_for(overhaul::XR2_SCALAR, true, true));
+        assert_eq!(xr2, overhaul::parse_xr2_scalar(Some("1")));
+        assert!(matches!(xr2, overhaul::Xr2Scalar::Programs(_)));
+        assert_eq!(default_value_for("CMAC_AMD_XR3B_WAVE", true, true), None, "left out of the bundle");
+        assert_eq!(default_value_for("CMAC_AMD_XR1_F16_RTZ", true, true), None, "left out of the bundle");
+        for rdna3 in [false, true] {
+            test_rdna3(rdna3, || {
+                for amd in [false, true] {
+                    test_host(amd, || assert_eq!(default_value("CMAC_AMD_XR1_F16_VALUE").is_some(), amd && rdna3));
+                }
             });
         }
     }
@@ -442,7 +644,7 @@ mod tests {
                             assert_eq!(Switch::new(X).on(), amd && rdna3, "{at}: a new Switch");
                             assert_eq!(switch(X), amd && rdna3, "{at}: switch");
                         });
-                        // The real (empty) table: off everywhere.
+                        // The real table (X not in it): off everywhere.
                         assert!(!S.on() && !switch(X), "{at}: not in the real table");
                     })
                 });

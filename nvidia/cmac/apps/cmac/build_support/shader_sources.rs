@@ -184,3 +184,102 @@ pub(crate) const AMD_39F0_DIR: &str = "amd-39f0";
 
 /// The program built into [`AMD_39F0_DIR`].
 pub(crate) const AMD_39F0: &str = "39f0e9aeb156a61c.compute";
+
+/// The folder of the composite's AMD fused build (2026-12-28, the to-do list's X16:
+/// `CMAC_AMD_COMPOSITE_FMA`): [`AMD_FMA_7C64`]'s own two builds (both heaps), copied after dxc with
+/// dxc's precise mark taken off their FMads and off nothing else (`build_support/fmad_unmark.rs`),
+/// into `target/shader-replace/amd-fma-7c64/` and its `heap-2097152/`, never into the folder
+/// itself; read only on an AMD card with the switch on (`cmac-gpu` `shader_replace`).
+pub(crate) const AMD_FMA_7C64_DIR: &str = "amd-fma-7c64";
+
+/// The program built into [`AMD_FMA_7C64_DIR`]: the final picture's full-screen composite.
+pub(crate) const AMD_FMA_7C64: &str = "7c649c422f6208e4.pixel";
+
+/// The folder of the AMD-only hand programs (2026-12-28, translator plan phase 3: `CMAC_AMD_HAND`):
+/// sources `shaders/amd-hand/<16 hex>.<compute|pixel|vertex|mesh>.hlsl`, optional `.views` and
+/// `.interface` sidecars of the same name (the `shaders/replace` formats), `.hlsli` parts; built for
+/// both heaps into `target/shader-replace/amd-hand/` and its `heap-2097152/` with the sidecars beside
+/// each build, read only on an AMD card with the switch (`cmac-gpu` `shader_replace`).
+pub(crate) const AMD_HAND_DIR: &str = "amd-hand";
+
+/// What `shaders/amd-hand/` holds, for the build ([`hand_sources`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct HandSources {
+    /// Each program's stem (`<hash>.<stage>`) and dxc's profile, sorted.
+    pub(crate) programs: Vec<(String, &'static str)>,
+    /// The sidecars' names (`<hash>.<stage>.views` / `.interface`), each with its program, sorted.
+    pub(crate) sidecars: Vec<String>,
+    /// Every name the build writes in each output folder (the builds and the sidecars), sorted.
+    pub(crate) outputs: Vec<String>,
+    /// Files the build refuses: (name, why). Other files (`.hlsli`, `.h`, `README.md`, `.gitkeep`)
+    /// are left alone.
+    pub(crate) bad: Vec<(String, String)>,
+}
+
+/// dxc's profile of a hand program's stem `<16 lower-case hex>.<stage>`; `None` for any other.
+pub(crate) fn hand_profile(stem: &str) -> Option<&'static str> {
+    let (hash, stage) = stem.split_once('.')?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    [("compute", "cs_6_6"), ("pixel", "ps_6_6"), ("vertex", "vs_6_6"), ("mesh", "ms_6_6")]
+        .into_iter()
+        .find(|(s, _)| *s == stage)
+        .map(|(_, p)| p)
+}
+
+/// [`HandSources`] of the file names `names` (pure).
+pub(crate) fn hand_sources_of(names: &[String]) -> HandSources {
+    let mut out = HandSources::default();
+    for name in names {
+        let Some((stem, kind)) = name.rsplit_once('.') else { continue };
+        if !matches!(kind, "hlsl" | "views" | "interface") {
+            continue;
+        }
+        let Some(profile) = hand_profile(stem) else {
+            out.bad.push((name.clone(), format!("not named <16 lower-case hex digits>.<compute|pixel|vertex|mesh>.{kind}")));
+            continue;
+        };
+        if kind == "hlsl" {
+            out.programs.push((stem.to_owned(), profile));
+            out.outputs.push(format!("{stem}.dxil"));
+        } else if names.iter().any(|n| *n == format!("{stem}.hlsl")) {
+            out.sidecars.push(name.clone());
+            out.outputs.push(name.clone());
+        } else {
+            out.bad.push((name.clone(), format!("a sidecar with no {stem}.hlsl beside it")));
+        }
+    }
+    out.programs.sort();
+    out.sidecars.sort();
+    out.outputs.sort();
+    out
+}
+
+/// [`hand_sources_of`] of folder `dir`'s files (none for a folder that is missing).
+pub(crate) fn hand_sources(dir: &Path) -> HandSources {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    hand_sources_of(&names)
+}
+
+/// The files in output folder `dir` the build no longer writes (`outputs`): a build or a sidecar
+/// whose source is gone (and a `.dxil.part` left over). Never the `heap-2097152/` folder.
+pub(crate) fn hand_stale(dir: &Path, outputs: &[String]) -> Vec<String> {
+    let mut stale: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|n| !outputs.contains(n))
+        .collect();
+    stale.sort();
+    stale
+}

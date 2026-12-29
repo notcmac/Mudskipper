@@ -1566,6 +1566,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: any barrier call of the title's ends
+        // its group, whatever it records. Off: one load.)
+        if !barriers.is_empty() {
+            crate::amd_speed::draw_indirect::clamp_ahead::title_sync(list, false);
+        }
         // (Lane idle2-rtbar, 2026-12-23: the legacy calls counted, with their transitions and the
         // split first halves dropped.)
         // (Counted on AMD cards alone, where the line is said: no work added on another, review
@@ -2490,9 +2495,13 @@ extern "system" fn clear_rtv(
         rects.is_some(),
     );
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
+    // (Waste hunt item 7, `CMAC_TWIN_READERS` on AMD, a measurement: this use is a clear. Off: one
+    // byte load.)
+    let clearing = crate::twinreaders::on().then(crate::twinreaders::clearing);
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         uses(list, record.resource, RENDER_TARGET);
+        drop(clearing);
         list.list.ClearRenderTargetView(rtv, color, rects);
     }
 }
@@ -2744,6 +2753,13 @@ extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u6
     #[cfg(feature = "diagnostics")]
     if let Some(list) = host_list(this) {
         crate::barriers::sync_seen(list, true, flags, control, "nothing recorded");
+    }
+    // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: nothing is recorded, but the cache sync
+    // ends the title's group, and is counted as such. Off: one load.)
+    if crate::amd_speed::draw_indirect::clamp_ahead::on()
+        && let Some(list) = host_list(this)
+    {
+        crate::amd_speed::draw_indirect::clamp_ahead::title_sync(list, true);
     }
     let _ = (this, flags, control);
 }
@@ -3339,6 +3355,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         // the call records is counted by what a compute queue could not take
         // (`crate::computecheck`, 2026-12-10); nothing otherwise.
         let _counted = crate::computecheck::scope(list_type(this));
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: ends the title's group.)
+        crate::amd_speed::draw_indirect::clamp_ahead::title_sync(list, false);
         let _orders = crate::barriers::title_groups(list, count, groups, crate::barriers::held::Hold::Yes);
         #[cfg(feature = "diagnostics")]
         if _orders {

@@ -1157,6 +1157,15 @@ impl Shader {
         super::bitcode::opt::zero_sign::run_scoped(&mut self.m);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, order 66 row 7 "uniform-1": an AMD host's pixel helper selects over a value
+        // alike in every lane folded to it, before the clean-up takes the first-lane reads they
+        // leave unread; nothing in a program `CMAC_AMD_HELPER_OWN` does not take,
+        // `bitcode::opt::helper_own`.)
+        super::bitcode::opt::helper_own::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -1165,6 +1174,15 @@ impl Shader {
             // (2026-12-23, the learning plan's §6c: a rewrite scope's rule chain on the finished
             // module; nothing outside one, `bitcode::opt::rules::run_scoped`.)
             let _ = super::bitcode::opt::rules::run_scoped(&mut self.m);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin keys
+            // (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: 64-bit address math
+            // in 32 bits and integer compare / select folds, before the flags are read (a program
+            // with no 64-bit operation left loses `Int64Ops`); nothing in a program the switch
+            // does not take, `bitcode::opt::tt_xr3_combine`.)
+            super::bitcode::opt::tt_xr3_combine::run_scoped(&mut self.m);
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             let used = self.m.usage();
@@ -1239,6 +1257,14 @@ impl Shader {
         // (2026-12-27, the next plan's wave N2: the overhaul's transforms last, after every
         // clean-up; nothing in a translation whose key did not name one, `overhaul_xlate`.)
         super::bitcode::opt::overhaul_xlate::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-28, translator round 1, lane "fma", `CMAC_AMD_XR1_FMA_FUSE`: a position
+        // program's `FMad`s made `Fma`, which the driver cannot split, after everything that
+        // reads `FMad`; nothing in a program the switch does not take, `bitcode::opt::tt_fma_fuse`.)
+        super::bitcode::opt::tt_fma_fuse::run_scoped(&mut self);
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         #[cfg(test)]
@@ -1587,6 +1613,20 @@ impl Shader {
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
         self.m.single_latches();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin keys
+        // (2026-12-28, translator phase 3 follow-up, `CMAC_AMD_XR3_FORWARDERS`: empty forwarding
+        // blocks removed as LLVM's simplifycfg removes them, last, after every pass that reads the
+        // graph and after the one-latch form, whose latch blocks it removes too (a loop may then have
+        // several back edges, as dxc's own output may); nothing in a program the switch does not
+        // take, `bitcode::opt::tt_forwarders`.)
+        super::bitcode::opt::tt_forwarders::run_scoped(&mut self);
+        // (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: forwarding blocks that hold phis
+        // removed too, as LLVM's simplifycfg removes them; nothing in a program the switch does not
+        // take (off by default), `bitcode::opt::tt_xr3_60aa`.)
+        super::bitcode::opt::tt_xr3_60aa::run_scoped(&mut self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let bitcode = self.m.write();
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());

@@ -367,6 +367,9 @@ mod tests {
     /// speed plan's AMD defaults (`amd_speed::AMD_DEFAULT_ON`).
     const AMD_SWITCHES: &[(&str, &str)] = &[
         ("CMAC_AMD_39F0_HAND", "1"),
+        // (2026-12-28, translator plan phase 3: the hand programs and the replacements left out by name.)
+        ("CMAC_AMD_HAND", "all"),
+        ("CMAC_AMD_REPLACE_SKIP", "7c1419b5888b6d38"),
         ("CMAC_AMD_39F0_HOIST_BOUND", "1"),
         ("CMAC_AMD_39F0_NO_COPY", "1"),
         ("CMAC_AMD_6D7F_HEAP_MERGE", "1"),
@@ -376,11 +379,14 @@ mod tests {
         ("CMAC_AMD_HALF_ALU", "all"),
         ("CMAC_AMD_HALF_ALU_FMA", "1"),
         ("CMAC_AMD_HALF_VALUE", "all"),
+        ("CMAC_AMD_XR1_F16_VALUE", "all"),
+        ("CMAC_AMD_XR1_F16_RTZ", "all"),
         ("CMAC_AMD_INLINED", "1"),
         ("CMAC_AMD_LDS_TRIM", "1"),
         ("CMAC_AMD_LEAN_REPLACE", "1"),
         ("CMAC_AMD_MESH_ONE_SITE", "all"),
         ("CMAC_AMD_ONE_EXIT", "all"),
+        ("CMAC_AMD_XR3B_WAVE", "all"),
         ("CMAC_AMD_PROMOTE_CBVS", "all"),
         ("CMAC_AMD_ROOT_VIEWS", "auto"),
         ("CMAC_AMD_RAYBIN_SCAN", "1"),
@@ -390,11 +396,27 @@ mod tests {
         ("CMAC_AMD_RT_REPLACE", "1"),
         ("CMAC_AMD_RULES_MEMO", "1"),
         ("CMAC_AMD_SCALAR_READS", "all"),
+        // (2026-12-28, translator round 1 lane guard: the X7 widening, which stands aside while
+        // `CMAC_AMD_GUARD_SELECTS` is set as here, and the med3 NaN-select trim.)
+        ("CMAC_AMD_XR1_GUARD_WIDE", "1"),
+        ("CMAC_AMD_XR1_MED3_TRIM", "1"),
+        // (2026-12-29, translator round 2 items 2 and 3: every program past the default lists.)
+        ("CMAC_AMD_XR2_SCALAR", "all"),
+        ("CMAC_AMD_XR2_GUARD", "all"),
         // (Not `CMAC_AMD_SPLIT_JOINS`: by its own rule, larp-amd's, `1` turns the split joins on
         // for any host, NVIDIA's too (`cmac_shader::emit::amd_split_joins_enabled`); this test's
         // first corpus run found it changing 12 of 180 sampled compute programs in NVIDIA's form.
         // Kept out until that is decided, so the rest stay checked.)
         ("CMAC_AMD_ZERO_SIGN", "all"),
+        // (2026-12-28, translator plan round 1, lane szero)
+        ("CMAC_AMD_XR1_ZERO_SIGN", "all"),
+        ("CMAC_AMD_XR1_ZERO_FORM", "all"),
+        // (2026-12-29, translator plan round 2 items 4 and 6b)
+        ("CMAC_AMD_XR2_ZERO_SIGN", "all"),
+        ("CMAC_AMD_XR2_LIST_FOLD", "1"),
+        // (2026-12-29, waste hunt defaults on for amd: the two translator defaults this list lacked)
+        ("CMAC_AMD_XR3_60AA", "all"),
+        ("CMAC_AMD_XR2_FWD_MORE", "1"),
         ("CMAC_AMD_INDIRECT_SIBLINGS", "1"),
     ];
 
@@ -436,6 +458,12 @@ mod tests {
             }
             Arm::AmdDefaultsOff => {
                 for name in crate::amd_speed::AMD_DEFAULT_ON {
+                    c.env(name, "0");
+                }
+                // (2026-12-29, waste hunt defaults on for amd: the translator's tables too)
+                use cmac_shader::emit::amd_speed as tr;
+                let valued = tr::AMD_DEFAULT_VALUES_RDNA3.iter().map(|(n, _)| n);
+                for name in tr::AMD_DEFAULT_ON.iter().chain(tr::AMD_DEFAULT_ON_RDNA3).chain(valued) {
                     c.env(name, "0");
                 }
             }
@@ -494,15 +522,27 @@ mod tests {
             let armed = [
                 ("dead lds", emit::dead_lds_armed()),
                 ("zero sign", emit::zero_sign_armed()),
+                ("zero form", emit::zero_form_armed()),
                 ("scalar reads", emit::scalar_reads_armed()),
                 ("one exit", emit::one_exit_armed()),
+                ("helper own", emit::helper_own_armed()),
                 ("guard selects", emit::guard_sel_armed()),
+                ("xr1 guard wide", emit::xr1_guard_wide_armed()),
+                ("xr1 med3 trim", emit::xr1_med3_trim_armed()),
+                ("xr2 guard", emit::xr2_guard_armed()),
+                ("xr2 scalar", *emit::amd_speed::overhaul::xr2_scalar() != emit::amd_speed::overhaul::Xr2Scalar::Off),
                 ("gather hoist", emit::gather_hoist_armed()),
                 ("half value", emit::half_value_armed()),
+                ("xr1 f16 value", emit::f16_xr1_armed(emit::F16Xr1Form::Value)),
+                ("xr1 f16 rtz", emit::f16_xr1_armed(emit::F16Xr1Form::Rtz)),
                 ("half alu", matches!(emit::half_alu_state(), Ok(true))),
                 ("mesh one site", emit::mesh_one_site_armed()),
                 ("promote cbvs", emit::amd_promote_armed()),
                 ("root views", emit::amd_speed::root_views::armed()),
+                // (2026-12-29, waste hunt defaults on for amd)
+                ("xr3 60aa", emit::amd_speed::translator_tune::xr3_60aa::armed()),
+                ("xr2 fwd more", emit::amd_speed::xr2_more::on(emit::amd_speed::xr2_more::FWD_MORE)),
+                ("overhaul hand transforms", !emit::amd_speed::overhaul::hand_on().is_empty()),
             ];
             let armed: Vec<&str> = armed.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
             assert!(armed.is_empty(), "armed in NVIDIA's form: {armed:?}");

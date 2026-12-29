@@ -92,7 +92,15 @@ fn every_lane_code_is_the_plans() {
 /// it is still on only on an AMD card, so another card's path is as it was.
 #[test]
 fn the_amd_defaults_are_on_only_on_an_amd_card() {
-    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_RAYBIN_9D1D", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE"]);
+    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_RAYBIN_9D1D", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE", "CMAC_AMD_LOADING_READ_ASIDE", "CMAC_AMD_LOADING_FLIGHT_END", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT", "CMAC_AMD_RT_UNBUILT_VIEW_EMPTY", "CMAC_AMD_HEAP_SAME"]);
+    // (2026-12-29, waste hunt defaults on for amd: CMAC_AMD_LOADING_CARD_COUNT joined after its
+    // hardware check flight showed 96 checked, 0 differed; its own check at a run's start stays.)
+    // (2026-12-28, phase 3 bundle: the RDNA 3 table, asked unset on an RDNA 3 card alone)
+    assert_eq!(AMD_DEFAULT_ON_RDNA3, ["CMAC_AMD_XR1_PLACE"]);
+    for name in AMD_DEFAULT_ON_RDNA3 {
+        assert!(default_for(name, true) && !default_for(name, false), "{name}");
+        assert!(!AMD_DEFAULT_ON.contains(name), "{name}: in one table");
+    }
     for name in AMD_DEFAULT_ON {
         assert!(name.starts_with(PREFIX), "{name}");
         assert!(std::env::var_os(name).is_none(), "{name}: never set in tests");

@@ -169,12 +169,18 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("mvfg.rs", 6, Kind::OwnList),
     ("overlay.rs", 2, Kind::OwnList),
     ("overlay/stage.rs", 4, Kind::OwnList),
+    // The loading watch's count on the card, on the present's copy list before the overlay draws
+    // set their own (AMD cards, `CMAC_AMD_LOADING_CARD_COUNT`, 2026-12-29).
+    ("overlay/loading/card_count.rs", 2, Kind::OwnList),
     ("planes.rs", 3, Kind::OwnList),
     ("pipeline/prebind.rs", 1, Kind::OwnList),
     ("rt/native.rs", 3, Kind::OwnList),
     // The picture under the menu, on the layer's overlay list; its self test on a list of its own (in-dev-2.2.5).
     ("slfg/panel.rs", 3, Kind::OwnList),
+    ("amd_speed/shader_replace/d16_probe.rs", 3, Kind::Test),
     ("amd_speed/shader_replace/ei_micro.rs", 6, Kind::Test),
+    ("amd_speed/shader_replace/ei_micro/classes.rs", 4, Kind::Test),
+    ("amd_speed/shader_replace/narrow_probe.rs", 2, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),
     ("tune/check/draws.rs", 2, Kind::Comment),

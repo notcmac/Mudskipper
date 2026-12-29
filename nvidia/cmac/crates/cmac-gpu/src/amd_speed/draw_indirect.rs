@@ -51,10 +51,14 @@ pub mod empty;
 pub mod tune_pick;
 // p16-s1: the argument clamp's pipeline made on a worker at the render phases' fence (its own doc).
 pub mod clamp_early;
+// Waste hunt 4: the later clamps of a barrier-free group recorded at its first (its own doc).
+pub mod clamp_ahead;
 // p08-s4: a title target set the host list has already is left out (its own doc).
 pub mod same_targets;
 // p02-s1: indirect dispatches take their program's forced sibling (its own doc).
 pub mod indirect_siblings;
+// Waste hunt #10: why a picture-sized program stays in parts (its own doc).
+pub mod whole_why;
 pub use gathers::{
     budget_copy_bytes, check_how, check_slot, check_source, gather_report, more_area_phase, tag_zeros, take_tag_words,
 };

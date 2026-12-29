@@ -292,7 +292,10 @@ impl State {
         // console code the outputs are listed from: refused, as a replaced original is. p05-s3,
         // 2026-12-26: but the twin's admitted hand build, whose views are a subset of the plain
         // translation's, so every place it can write is in the original's list.)
-        if replacement_refused(ask.variant, || crate::amd_speed::shader_replace::p05s3_twin::admitted(ask.program, ask.variant)) {
+        if replacement_refused(ask.variant, || {
+            crate::amd_speed::shader_replace::p05s3_twin::admitted(ask.program, ask.variant)
+                || crate::amd_speed::shader_replace::hand_twin::admitted(ask.program, ask.variant)
+        }) {
             return refuse(Unchecked::Other);
         }
         let outs = match self.check_outputs(list, p) {

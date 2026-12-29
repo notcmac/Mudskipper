@@ -205,6 +205,23 @@ impl State {
         sized.whole(image_size(scene + crate::indirect::SCENE_DEPTH), image_size(own + sized.image))
     }
 
+    /// [`Self::whole_by_size`] refused `sized` for `p`'s first program: the same sizes read again
+    /// and told (`crate::amd_speed::draw_indirect::whole_why`). Log only, never a decision.
+    fn say_whole_refused(&self, p: &HostPipeline, sized: crate::indirect::BySize) {
+        let Some(stage) = p.stages.first() else { return };
+        let hash = stage.shader.hash.as_str();
+        let (scene, image, refused) = match self.roots_ref(true).as_slice() {
+            [Root::Table(scene), Root::Table(own), ..] => {
+                let scene = image_size(scene + crate::indirect::SCENE_DEPTH);
+                let image = image_size(own + sized.image);
+                let Err(refused) = sized.why(scene, image) else { return };
+                (scene, image, Some(refused))
+            }
+            _ => (None, None, None),
+        };
+        crate::amd_speed::draw_indirect::whole_why::note(hash, sized.image, scene, image, refused);
+    }
+
     /// The parts an indirect dispatch of `p` that is executed in parts (`in_parts`) runs
     /// in: all of them (`crate::indirect::SPLIT`) with the switch off, which reads
     /// nothing; with it on, as many as the program's tile list can hold
@@ -212,6 +229,13 @@ impl State {
     pub(super) fn split_parts(&self, p: &HostPipeline, flags: &crate::indirect::PipelineFlags, in_parts: bool) -> u32 {
         if in_parts && flags.sized.is_some_and(|s| self.whole_by_size(s)) {
             return 1;
+        }
+        // Waste hunt #10 (`CMAC_AMD_WHOLE_WHY`, AMD only, off by default): why it was refused, said.
+        if in_parts
+            && let Some(sized) = flags.sized
+            && crate::amd_speed::draw_indirect::whole_why::on()
+        {
+            self.say_whole_refused(p, sized);
         }
         parts_when(in_parts, crate::indirect::adaptive_split_enabled(), || {
             flags.active_parts(true, |layout| self.split_groups(p, layout))

@@ -607,7 +607,7 @@ impl Same {
     /// memory at `title`. No other send of them is under way.
     pub(crate) fn write(&self, title: usize, map: usize, runs: &[(usize, usize)]) {
         for &(from, to) in runs {
-            self.carry(title, (from, to), (map + from) as *mut u8, |entry, hash| entry.store(hash, Release));
+            self.carry(title, (from, to), (map + from) as *mut u8, |_, entry, hash, _| entry.store(hash, Release));
         }
     }
 
@@ -630,17 +630,64 @@ impl Same {
         for &(from, to) in runs {
             // SAFETY: the piece was cut for the bytes of all runs.
             let dst = unsafe { into.add(at) };
-            self.carry(title, (from, to), dst, |entry, hash| {
+            self.carry(title, (from, to), dst, |_, entry, hash, _| {
                 let _ = entry.compare_exchange(ticket, hash, AcqRel, Relaxed);
             });
             at += to - from;
         }
     }
 
+    /// [`Same::take`] that tells `kept` (its guard, the block, the block's bytes) of each
+    /// whole block whose hash went in, with `lock` (block) held over the ticket's compare
+    /// and the note: whoever takes the same lock sees the two as one step
+    /// (`CMAC_AMD_HEAP_SAME`'s shadow, `crate::heapfeed`'s `amdsame`, 2026-12-29).
+    pub(crate) fn take_noted<G>(
+        &self,
+        title: usize,
+        ticket: u64,
+        runs: &[(usize, usize)],
+        into: *mut u8,
+        lock: impl Fn(usize) -> G,
+        kept: impl Fn(&mut G, usize, &[u8]),
+    ) {
+        let mut at = 0;
+        for &(from, to) in runs {
+            // SAFETY: the piece was cut for the bytes of all runs.
+            let dst = unsafe { into.add(at) };
+            self.carry(title, (from, to), dst, |block, entry, hash, bytes| {
+                let mut held = lock(block);
+                if entry.compare_exchange(ticket, hash, AcqRel, Relaxed).is_ok() && hash != 0 {
+                    kept(&mut held, block, bytes);
+                }
+            });
+            at += to - from;
+        }
+    }
+
+    /// Whether `block`'s entry is the hash `hash` now (not a ticket, not 0).
+    pub(crate) fn holds(&self, block: usize, hash: u64) -> bool {
+        hash & TICKET == 0 && hash != 0 && self.held.get(block).is_some_and(|entry| entry.load(Acquire) == hash)
+    }
+
+    /// The blocks that lie whole in `[from, to)`, as [`Same::changed`] takes them.
+    pub(crate) fn whole_blocks(&self, from: usize, to: usize) -> std::ops::Range<usize> {
+        self.whole(from, to)
+    }
+
+    /// Title memory at `from` into `into`, by this one's reader (zeros where it faults).
+    pub(crate) fn read_into(&self, from: usize, into: &mut [u8]) {
+        (self.read)(from, into.as_mut_ptr(), into.len());
+    }
+
+    /// Whether the card may write `block` itself ([`Same::card_writes`], [`Same::lend`]).
+    pub(crate) fn may_write(&self, block: usize) -> bool {
+        self.may_be_written(block)
+    }
+
     /// Title memory of `[from, to)` into `dst`, by way of memory of ours; `keep`
     /// is given each block's entry and what the card is known to hold of it from
     /// now on (0 for a block that is carried in part).
-    fn carry(&self, title: usize, (from, to): (usize, usize), dst: *mut u8, keep: impl Fn(&AtomicU64, u64)) {
+    fn carry(&self, title: usize, (from, to): (usize, usize), dst: *mut u8, keep: impl Fn(usize, &AtomicU64, u64, &[u8])) {
         let mut chunk = Chunk::new();
         let mut at = from;
         while at < to {
@@ -653,7 +700,7 @@ impl Same {
                 let next = self.end_of(block).min(end);
                 let whole = at == block * BLOCK && next == self.end_of(block);
                 let these = &bytes[bytes.len() - (end - at)..][..next - at];
-                keep(&self.held[block], if whole { hash(these) } else { 0 });
+                keep(block, &self.held[block], if whole { hash(these) } else { 0 }, these);
                 at = next;
             }
         }

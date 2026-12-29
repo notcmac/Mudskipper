@@ -312,6 +312,10 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         include_str!("emit/amd_speed/tt_wave_count.rs"),
         include_str!("emit/amd_speed/tt_half_fma.rs"),
         include_str!("emit/amd_speed/tt_half_fma_lower.rs"),
+        include_str!("emit/amd_speed/tt_fma_fuse.rs"),
+        include_str!("emit/amd_speed/tt_forwarders.rs"),
+        include_str!("emit/amd_speed/tt_xr3_combine.rs"),
+        include_str!("emit/amd_speed/tt_xr3_60aa.rs"),
         // (2026-12-27, the next plan's scale-2: the overhaul's per-program key, which keys the
         // programs it arms with this file's code itself.)
         include_str!("emit/amd_speed/overhaul.rs"),
@@ -329,6 +333,9 @@ pub fn amd_speed_sources() -> &'static [&'static str] {
         // (2026-12-27, the next plan's dk-2: views in the root signature, which keys the programs it
         // takes with this file's code itself.)
         include_str!("emit/amd_speed/root_views.rs"),
+        // (2026-12-29, translator round 2 items 5 and 6: two pass lists extended by switch, in no
+        // key; the programs they add key through each pass's own feed.)
+        include_str!("emit/amd_speed/xr2_more.rs"),
     ]
 }
 
@@ -836,8 +843,12 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::Tune, include_str!("emit/new_work/gather_hoist.rs")),
     // (2026-12-25: the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`, under the tuning's part.)
     (NewWorkPart::Tune, include_str!("emit/new_work/one_exit.rs")),
+    // (2026-12-28: the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/console_wave.rs")),
     // (2026-12-25: the cut plan's P11-K6, `CMAC_AMD_SCALAR_READS`, under the tuning's part.)
     (NewWorkPart::Tune, include_str!("emit/new_work/scalar_reads.rs")),
+    // (2026-12-28: order 66 row 7, `CMAC_AMD_HELPER_OWN`, under the tuning's part.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/helper_own.rs")),
     // (2026-12-25: the cut plan's X15, `CMAC_AMD_DEAD_LDS`, under the tuning's part.)
     (NewWorkPart::Tune, include_str!("emit/new_work/dead_lds.rs")),
     (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
@@ -851,6 +862,8 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_alu.rs")),
     // (2026-12-25: the value form of a narrowing only widened again, `CMAC_AMD_HALF_VALUE`.)
     (NewWorkPart::HalfAlu, include_str!("emit/new_work/half_value.rs")),
+    // (2026-12-28: shorter f16 narrowings, `CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`.)
+    (NewWorkPart::HalfAlu, include_str!("emit/new_work/f16_xr1.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in

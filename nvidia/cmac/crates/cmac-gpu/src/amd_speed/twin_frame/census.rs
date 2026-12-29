@@ -258,7 +258,8 @@ pub(crate) fn made(texture: usize, format: u32, flags: u32, width: u64, height: 
     }
     let depth = flags & DEPTH_STENCIL != 0;
     with(|c| note_made(c, texture, depth, format, width, height, clear.copied(), how, casts));
-    if !depth && super::ten_bit(format) && super::big(width, height) && crate::twinreaders::on() {
+    // (Waste hunt item 7, 2026-12-29: a big R32G32B32A32_UINT target too, for the phase-81 clear.)
+    if !depth && (super::ten_bit(format) || super::wide_uint(format)) && super::big(width, height) && crate::twinreaders::on() {
         crate::twinreaders::watch(texture, width, height, format);
     }
 }

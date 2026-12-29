@@ -151,7 +151,7 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
         match field {
             OUTPUT => super::outputs::size(c.output_in_effect()).map_or_else(|| "3840 \u{d7} 2160".to_owned(), |(w, h)| format!("{w} \u{d7} {h}")),
             1 if c.fsr == 0 => t("launcher.value.off").to_owned(),
-            1 => (if c.xess_sr { "XeSS" } else if c.uses_dlss() { "DLSS" } else { "FSR" }).to_owned(),
+            1 => (if c.xess_sr && c.maker != super::choices::Maker::Amd { "XeSS" } else if c.uses_dlss() { "DLSS" } else { "FSR" }).to_owned(),
             2 => match c.fsr {
                 0 => "\u{2013}".to_owned(),
                 1 => t("menu.choice.quality").to_owned(),
@@ -161,6 +161,8 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
                 6 => t("menu.choice.ultra_performance").to_owned(),
                 _ => t("menu.choice.ultra_quality").to_owned(),
             },
+            // (Intel XeSS frame generation where it is the generator chosen, 2026-12-29.)
+            FRAME_GENERATION if c.xess_fg_main() && c.fsr != 0 => format!("XeSS {}x", c.xess_fg_times()),
             FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
             FRAME_GENERATION => t("launcher.value.off").to_owned(),
             4 | LEARNING => t("launcher.bench.as_set").to_owned(),

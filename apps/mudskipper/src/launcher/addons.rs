@@ -1295,6 +1295,19 @@ pub(super) mod samples {
 mod tests {
     use super::*;
 
+    /// The XeSS files packed in every release (`build.rs`'s `XESS_FILES`, 2026-12-29) are
+    /// Ready Check's `xess` package, file for file and digest for digest.
+    #[test]
+    fn the_packed_xess_files_are_ready_checks() {
+        let build = include_str!("../../build.rs");
+        let p = package("xess").unwrap();
+        assert_eq!(p.members.len(), 4);
+        for member in p.members {
+            let line = format!("(\"{}\", \"{}\")", member.name, member.sha256);
+            assert!(build.contains(&line), "build.rs packs {} by another digest", member.name);
+        }
+    }
+
     /// The components' own way to their files, with real ones: one sent on to
     /// another host, and one that is not there (2026-12-28). Run it by hand:
     /// `cargo test -p mudskipper over_the_net -- --ignored`.

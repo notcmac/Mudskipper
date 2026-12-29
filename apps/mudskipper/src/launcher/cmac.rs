@@ -919,8 +919,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // here renders below the output, which that mode needs). Mudskipper(1)
     // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
-    // Intel XeSS where it is chosen and Ready Check installed it.
-    let by_xess = upscales && c.xess_sr && super::addons::installed("xess").is_some();
+    // Intel XeSS where it is chosen and Ready Check installed it; never on an AMD card
+    // (2026-12-29, the user: an old saved XeSS upscaler there is FSR, `window::xess_sr_for`).
+    let by_xess = upscales && c.xess_sr && !amd && super::addons::installed("xess").is_some();
     let by_dlss = upscales && !by_xess && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
         set("CMAC_DLSS_PATH", dir.to_string_lossy().into_owned(), "NVIDIA's DLSS models");
@@ -956,7 +957,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the user's
     // rule: DLSS-G on NVIDIA; never FSR's, 2026-12-22).
-    let generates = c.framegen && upscales;
+    // Intel XeSS frame generation, the frame generation row's other generator on an AMD or
+    // Intel card (2026-12-29, the user): only one runs. Where it is chosen GDFG is off and
+    // `CMAC_XESS_FG` is handed ([`menu_component_choices`]); where GDFG or Off is, it is 0.
+    let xess_main = c.xess_fg_main() && upscales;
+    let generates = c.framegen && upscales && !xess_main;
     to_menu(
         "frame_generation",
         // (5x and 6x: as another port offers them, 2026-12-22. The engine generates what
@@ -1030,9 +1035,34 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // components audit): each one's folder named to CMAC where it is there,
     // and its choice handed to F1's start row in CMAC's menu file
     // ([`menu_component_choices`]), where F1 can change it for the next start.
-    let parts = component_folders(rtx);
+    let mut parts = component_folders(rtx);
+    // Intel's XeSS files packed in this program where Ready Check's are not installed
+    // (2026-12-29): Ready Check's copy first (the same files, by its pins), else the packed
+    // one, unpacked before Play ([`provide_xess`]). Only where the row chose XeSS on an AMD
+    // or Intel card: an NVIDIA card is handed what it was before.
+    let mut generator_line = None;
+    let xess_packed = xess_main && parts.xess.is_none();
+    if xess_packed {
+        parts.xess = pack::xess_folder_of(home);
+    }
+    let xess_from = if xess_packed { "Intel XeSS, the files packed in mudskipper.exe" } else { "Intel XeSS, installed in Ready Check" };
+    if c.xess_fg_most() >= 2 {
+        let generator = if xess_main && parts.xess.is_some() {
+            format!("Intel XeSS {}x ({xess_from}); GDFG off", c.xess_fg_times())
+        } else if xess_main {
+            "none: Intel XeSS chosen, but its files are not unpacked (GDFG off)".to_owned()
+        } else if generates {
+            "GDFG; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
+        } else {
+            "off; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
+        };
+        generator_line = Some(format!("frame generator: {generator} (one at a time, the frame generation row)"));
+        if !xess_main {
+            set("CMAC_XESS_FG", "0".to_owned(), "GDFG or Off chosen: Intel XeSS frame generation off");
+        }
+    }
     for (switch, dir, what) in [
-        ("CMAC_XESS_PATH", &parts.xess, "Intel XeSS, installed in Ready Check"),
+        ("CMAC_XESS_PATH", &parts.xess, xess_from),
         ("CMAC_STREAMLINE_DIR", &parts.streamline, "NVIDIA Streamline, installed in Ready Check"),
         ("CMAC_MFG_UNLOCKER_DIR", &parts.mfg, "the MFG Unlocker, installed in Ready Check"),
         ("CMAC_DLSS_INT8_DIR", &parts.int8, "DLSS INT8, installed in Ready Check"),
@@ -1092,6 +1122,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
                 Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "CMAC's fix for blocky shadows on NVIDIA: the console's own"),
                 Some(&(_, low)) if console_rays(c) => (low, "the console preset's own"),
+                Some(_) if amd_rays_follow_level(c) => (value, "the Ray tracing level chosen (AMD: Low and Medium follow it)"),
                 _ => (value, "the Ray tracing level chosen"),
             };
             menu.push(ForMenu {
@@ -1326,8 +1357,15 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
+    // (The frame generator chosen, for the black box: after the last `set`, 2026-12-29.)
+    said.extend(generator_line);
     // (The learning parts asked for, one line for the run's log and a tester's report.)
     said.push(learning::launch_line(&c.extra, c.maker));
+    // (2026-12-28, AMD's Low and Medium ray-traced shadows: which way they went, for the run's
+    // log and report.)
+    if let Some(line) = amd_rays_line(c) {
+        said.push(line);
+    }
     (env, said, menu)
 }
 
@@ -1367,6 +1405,22 @@ fn neural_folders(rtx: bool, root: &Path) -> Vec<(&'static str, PathBuf, &'stati
         .collect()
 }
 
+/// Intel's XeSS files packed in this program, unpacked under `home\xess-files` before a
+/// start that plays with XeSS frame generation as the frame generation row's generator on
+/// an AMD or Intel card, where Ready Check's are not installed (2026-12-29); `cmac_env`
+/// then names their folder (`pack::xess_folder_of`). Ready Check's copy, the same files
+/// by its pins, stays first where it is installed.
+fn provide_xess(c: &Choices, home: &Path) {
+    if !c.xess_fg_main() || c.fsr == 0 || super::addons::installed("xess").is_some() {
+        return;
+    }
+    match pack::xess_unpacked(home) {
+        Ok(Some(dir)) => tracing::info!(dir = %dir.display(), "Intel XeSS frame generation: the files packed in mudskipper.exe"),
+        Ok(None) => tracing::warn!("Intel XeSS frame generation chosen, but this launcher was built without Intel's XeSS files and Ready Check's are not installed"),
+        Err(e) => tracing::warn!("Intel XeSS frame generation: unpacking Intel's files failed: {e:#}"),
+    }
+}
+
 pub(super) fn component_folders(rtx: bool) -> Components {
     use super::addons::installed;
     Components {
@@ -1402,7 +1456,9 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
             file: MenuFile::Menu,
         });
     };
-    let xess = XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0;
+    // (As the frame generation row's other generator, 2026-12-29: within what the card is
+    // offered, 2x on AMD.)
+    let xess = if c.xess_fg_main() { XESS_FG[usize::from(c.xess_fg_times() - 1).min(XESS_FG.len() - 1)].0 } else { XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0 };
     if parts.xess.is_some() || c.xess_fg != 0 {
         let on = parts.xess.is_some() && upscales && xess != "0";
         hand("xess_fg", if on { xess } else { "0" }, "CMAC_XESS_FG", on, if on { "XeSS frame generation chosen" } else { "XeSS frame generation off, not installed, or not upscaling" });
@@ -1461,10 +1517,47 @@ const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"),
 /// Whether this start's preset is one of the two Xbox consoles (Low, Medium; 2026-12-24,
 /// `Choices::preset`): their ray-traced sun and local-light shadows are the console's own low
 /// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
-/// Ultra is the preset as it is. High is the PS5 Pro with Medium rays, its shadows the
-/// level's: the owner, 2026-12-24, (words left out).)
+/// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
+/// shadows the level's: the owner, 2026-12-24, (words left out).)
+///
+/// On an AMD card (2026-12-28, the owner's (words left out)): not, unless
+/// [`AMD_CONSOLE_RT_SHADOWS`] is typed in Extra. Low and Medium's sun and local-light shadows
+/// then follow the Ray tracing level chosen, as High's do. NVIDIA and other cards as before.
 fn console_rays(c: &Choices) -> bool {
+    console_preset_rays(c) && (c.maker != Maker::Amd || amd_console_rt_shadows(&c.extra))
+}
+
+/// Low or Medium, the two Xbox consoles' presets.
+fn console_preset_rays(c: &Choices) -> bool {
     matches!(c.preset, "low" | "medium")
+}
+
+/// The switch, typed in Extra (`=1`), that gives an AMD card Low and Medium's console low
+/// ray-traced sun and local-light shadows back: the behaviour before 2026-12-28.
+pub(super) const AMD_CONSOLE_RT_SHADOWS: &str = "MUD_AMD_CONSOLE_RT_SHADOWS";
+
+fn amd_console_rt_shadows(extra: &str) -> bool {
+    super::choices::extra(extra).get(AMD_CONSOLE_RT_SHADOWS).is_some_and(|v| bench_drain::word_on(v))
+}
+
+/// Whether this start's Low or Medium preset on an AMD card has its ray-traced sun and
+/// local-light shadows at the Ray tracing level's, not the console's low (2026-12-28).
+fn amd_rays_follow_level(c: &Choices) -> bool {
+    c.maker == Maker::Amd && c.ray_tracing && console_preset_rays(c) && !amd_console_rt_shadows(&c.extra)
+}
+
+/// The launch line for the run's log and report where it matters: an AMD card, Low or Medium,
+/// rays on. `None` elsewhere (NVIDIA and other cards say nothing new).
+fn amd_rays_line(c: &Choices) -> Option<String> {
+    if c.maker != Maker::Amd || !c.ray_tracing || !console_preset_rays(c) {
+        return None;
+    }
+    let level = RT_LEVELS.get(c.rt_level).map_or("?", |(k, _)| k);
+    Some(if amd_console_rt_shadows(&c.extra) {
+        format!("amd.rt_shadows: the {} preset keeps the console's low sun and local-light shadows ({AMD_CONSOLE_RT_SHADOWS})", c.preset)
+    } else {
+        format!("amd.rt_shadows: the {} preset's sun and local-light shadows follow the Ray tracing level ({level})", c.preset)
+    })
 }
 
 /// The console the command line names for `c`: the Series S where it is chosen; the Series X
@@ -2422,6 +2515,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     std::fs::create_dir_all(own.join("data"))?;
     let seeded = seed_saves(c, home, &own.join("data"));
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, said, menu) = cmac_env(c, cmac, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
@@ -2560,6 +2654,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 pub(super) fn play_command(cmac: &Cmac, c: &Choices, game: &Path, home: &Path) -> Result<Command> {
     let own = home.join("cmac");
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, _, menu) = cmac_env(c, cmac, home, &fsr);
     hand_to_menu(&own, &menu, &mut env);
     Ok(command(cmac, c, game, &own, &env))
@@ -3406,6 +3501,7 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, _, menu) = cmac_env(c, cmac, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
@@ -5208,20 +5304,69 @@ mod tests {
             assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
             assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
         }
-        // 2026-12-24: Low and Medium keep the console's own low on every card; High (Medium rays,
-        // the owner), Custom, Ultra and Potato go by the level as before.
+        // 2026-12-24: Low and Medium keep the console's own low on every card but AMD's (2026-12-28,
+        // the owner: (words left out)); High (Medium rays, the owner), Custom, Ultra and
+        // Potato go by the level as before.
         for maker in [Maker::Amd, Maker::Other, Maker::NvidiaRtx] {
             for (preset, low) in [("low", true), ("medium", true), ("high", false), ("ultra", false), ("potato", false), ("", false)] {
                 let mut c = Choices { maker, ray_tracing: true, rt_level: 3, preset, ..Choices::default() };
                 c.extra.clear();
                 let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
                 let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
-                let sun = if low || maker == Maker::NvidiaRtx { "low" } else { "high" };
+                let sun = if (low && maker != Maker::Amd) || maker == Maker::NvidiaRtx { "low" } else { "high" };
                 assert_eq!(value("rt_directional_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
                 assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
                 assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?} {preset}: the level's own");
             }
         }
+    }
+
+    /// 2026-12-28 (the owner: (words left out)): on an AMD card Low and Medium's ray-traced
+    /// sun and local-light shadows are each Ray tracing level's own, as High's are, and say so in
+    /// the launch lines; `MUD_AMD_CONSOLE_RT_SHADOWS=1` gives back the console's low. NVIDIA and
+    /// other cards keep exactly what they had.
+    #[test]
+    fn amd_low_and_medium_rt_shadows_follow_the_level() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let run = |maker: Maker, preset: &'static str, level: usize, extra: &str| {
+            let mut c = Choices { maker, ray_tracing: true, rt_level: level, preset, ..Choices::default() };
+            c.extra = extra.to_owned();
+            let (_, said, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
+            let line = said.iter().find(|l| l.starts_with("amd.rt_shadows:")).cloned();
+            (value("rt_directional_shadows"), value("rt_local_shadows"), value("rt_dynamic_shadows"), line)
+        };
+        for preset in ["low", "medium"] {
+            for level in 1..RT_LEVELS.len() {
+                let own = rt_settings(level);
+                let (sun, local, dynamic, line) = run(Maker::Amd, preset, level, "");
+                assert_eq!(sun.as_deref(), Some(own[0].1), "AMD {preset} level {level}: the sun the level's");
+                assert_eq!(local.as_deref(), Some(own[1].1), "AMD {preset} level {level}: the lamps the level's");
+                assert_eq!(dynamic.as_deref(), Some(own[3].1), "AMD {preset} level {level}");
+                let line = line.unwrap_or_else(|| panic!("AMD {preset} level {level}: no launch line"));
+                assert!(line.contains("follow") && line.contains(RT_LEVELS[level].0) && line.contains(preset), "{line}");
+                // The switch: the console's low back.
+                let (sun, local, _, line) = run(Maker::Amd, preset, level, "MUD_AMD_CONSOLE_RT_SHADOWS=1");
+                assert_eq!((sun.as_deref(), local.as_deref()), (Some("low"), Some("low")), "AMD {preset} level {level} switch");
+                assert!(line.is_some_and(|l| l.contains(AMD_CONSOLE_RT_SHADOWS)), "AMD {preset} level {level} switch");
+                // NVIDIA and other cards: the console's low, no new line, the switch or not.
+                for maker in [Maker::NvidiaRtx, Maker::Other] {
+                    for extra in ["", "MUD_AMD_CONSOLE_RT_SHADOWS=1"] {
+                        let (sun, local, _, line) = run(maker, preset, level, extra);
+                        assert_eq!((sun.as_deref(), local.as_deref()), (Some("low"), Some("low")), "{maker:?} {preset} {level} {extra:?}");
+                        assert_eq!(line, None, "{maker:?} {preset} {level}");
+                    }
+                }
+            }
+        }
+        // Not Low or Medium, or no rays: no line on AMD either.
+        for preset in ["high", "ultra", "potato", ""] {
+            assert_eq!(run(Maker::Amd, preset, 3, "").3, None, "{preset}");
+        }
+        let mut c = Choices { maker: Maker::Amd, ray_tracing: false, preset: "low", ..Choices::default() };
+        c.extra.clear();
+        assert_eq!(amd_rays_line(&c), None);
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]
@@ -5436,6 +5581,59 @@ mod tests {
         c.extra.clear();
         let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
+    }
+
+    /// 2026-12-29, the user: Intel XeSS frame generation as the frame generation row's other
+    /// generator on an AMD card, one generator at a time. XeSS chosen: GDFG off, `CMAC_XESS_FG`
+    /// at 2 (Intel's cap on another maker's card, whatever was kept) and the packed files'
+    /// folder named; GDFG or Off chosen: `CMAC_XESS_FG=0`. Never FSR's. An NVIDIA card's
+    /// switches are what they were, and an AMD card's saved XeSS upscaler is FSR.
+    #[test]
+    fn an_amd_card_runs_one_frame_generator_xess_or_gdfg() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let run = |c: &Choices| {
+            let mut c = c.clone();
+            c.extra.clear();
+            cmac_env(&c, &cmac, &dir, &dir.join("fsr"))
+        };
+        let value = |menu: &[ForMenu], k: &str| menu.iter().find(|m| m.key == k).map(|m| (m.value.clone(), m.switch));
+        // XeSS chosen (a 4x kept from F1 plays 2x on AMD).
+        for xess_fg in [1, 3] {
+            let c = Choices { maker: Maker::Amd, fsr: 2, framegen: true, framegen_times: 4, xess_fg, xess_sr: true, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert_eq!(value(&menu, "frame_generation"), Some(("off".into(), "CMAC_FRAME_GENERATION")), "GDFG off");
+            assert_eq!(value(&menu, "frame_generator"), None);
+            assert_eq!(value(&menu, "xess_fg"), Some(("2".into(), "CMAC_XESS_FG")));
+            assert!(!env.contains_key("CMAC_XESS_FG"), "handed by the menu's start row only");
+            assert_eq!(env.get("CMAC_XESS_PATH").map(PathBuf::from), Some(dir.join("xess-files").join("packed")));
+            assert_eq!(value(&menu, "upscaler").map(|v| v.0), Some("fsr".into()), "no XeSS upscaler on AMD");
+            assert!(said.iter().any(|l| l.starts_with("frame generator: Intel XeSS 2x")), "{said:?}");
+        }
+        // GDFG chosen, and Off.
+        for framegen in [true, false] {
+            let c = Choices { maker: Maker::Amd, fsr: 2, framegen, framegen_times: 3, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert_eq!(env.get("CMAC_XESS_FG").map(String::as_str), Some("0"));
+            assert!(!env.contains_key("CMAC_XESS_PATH"));
+            assert_eq!(value(&menu, "xess_fg"), None);
+            assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some(if framegen { "3x" } else { "off" }.into()));
+            assert_eq!(value(&menu, "frame_generator").map(|v| v.0), framegen.then(|| "gdfg".into()));
+            assert!(said.iter().any(|l| l.starts_with(if framegen { "frame generator: GDFG" } else { "frame generator: off" })), "{said:?}");
+        }
+        // Not upscaling: neither.
+        let c = Choices { maker: Maker::Amd, fsr: 0, xess_fg: 1, ..Choices::default() };
+        let (env, _, menu) = run(&c);
+        assert_eq!((env.get("CMAC_XESS_FG").map(String::as_str), value(&menu, "frame_generation").map(|v| v.0)), (Some("0"), Some("off".into())));
+        // NVIDIA: GDFG or DLSS's as before, no `CMAC_XESS_FG` of ours, no packed folder, no line.
+        for xess_fg in [0, 2] {
+            let c = Choices { maker: Maker::NvidiaRtx, fsr: 2, framegen: true, xess_fg, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert!(!env.contains_key("CMAC_XESS_FG") && !env.contains_key("CMAC_XESS_PATH"));
+            assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("2x".into()));
+            assert!(value(&menu, "frame_generator").is_some());
+            assert!(!said.iter().any(|l| l.starts_with("frame generator:")));
+        }
     }
 
     /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's

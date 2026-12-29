@@ -310,6 +310,8 @@ struct Marks {
     /// The CPU maps none of it: every write is queued as a copy, and this is here
     /// for `same` alone ([`start_queued`]).
     queues: bool,
+    /// `CMAC_AMD_HEAP_SAME` ([`super::amdsame`]): the AMD way of `queues`, with its check.
+    amd: bool,
 }
 
 /// The widest gap between two queued writes that a copy may bridge with
@@ -343,6 +345,7 @@ impl Marks {
             title: 0,
             same: None,
             queues: false,
+            amd: false,
         }
     }
 
@@ -559,7 +562,15 @@ impl Marks {
         // (As in [`Marks::put`], from here on.)
         let mut order: smallvec::SmallVec<[MutexGuard<'_, Small>; 4]> =
             stripes.iter().map(|stripe| stripe.order.lock().unwrap_or_else(|e| e.into_inner())).collect();
-        let runs = same.changed(from, to, hashes);
+        let runs = if self.amd {
+            // (`CMAC_AMD_HEAP_SAME`: its compare timed, and with its check all goes over.)
+            let at = std::time::Instant::now();
+            let runs = same.changed(from, to, hashes);
+            let ns = at.elapsed().as_nanos() as u64 + LOOK_NS.with(|ns| ns.take());
+            super::amdsame::decide(same, self.title, (from, to), hashes, runs, ns)
+        } else {
+            same.changed(from, to, hashes)
+        };
         if runs.is_empty() {
             return nothing;
         }
@@ -714,7 +725,20 @@ pub(super) fn start_queued(title: usize, len: usize) {
     if wanted() && rebar::on() && rebar::same() {
         let same = Same::new(len.next_multiple_of(SPAN), rebar::same_join(), super::take, &SAME_COUNTS);
         let _ = MARKS.set(Marks::new(len, 0, mark_bytes()).queueing(title, same));
+    } else if !wanted() && super::amdsame::start(len.next_multiple_of(SPAN), super::sharded()) {
+        // `CMAC_AMD_HEAP_SAME` (AMD only, 2026-12-29): the same queued way, with the heap
+        // where it is (`wanted()` stays false: no memory the CPU maps, no writes in place,
+        // no cut). (`MARKS` is set once: `fill` makes one heap for the run.)
+        let same = Same::new(len.next_multiple_of(SPAN), rebar::same_join(), super::take, &SAME_COUNTS);
+        let mut marks = Marks::new(len, 0, mark_bytes()).queueing(title, same);
+        marks.amd = true;
+        let _ = MARKS.set(marks);
     }
+}
+
+thread_local! {
+    /// `CMAC_AMD_HEAP_SAME`: what this thread's newest [`look`] took, for its compare's count.
+    static LOOK_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether any of it is written in place ([`start`]).
@@ -731,6 +755,9 @@ pub(super) fn place<R>(
     wrote: impl FnOnce(&R) -> bool,
 ) -> R {
     let marks = MARKS.get().expect("the heap is written in place");
+    if marks.amd {
+        super::amdsame::small(range.1 - range.0);
+    }
     marks.put(rebar::lane(shard), &CLOCK, crate::host::finished, range, write, queue, wrote)
 }
 
@@ -738,6 +765,16 @@ pub(super) fn place<R>(
 /// `None` where it goes over whole (`CMAC_HEAP_SAME` off, or too short).
 pub(super) fn look((from, to): (usize, usize)) -> Option<Looked> {
     let marks = MARKS.get().filter(|_| to - from >= crate::same::LEAST)?;
+    if marks.amd {
+        // (Off for the run: nothing is compared any more; the forget way sends it whole.)
+        if super::amdsame::off() {
+            return None;
+        }
+        let at = std::time::Instant::now();
+        let looked = Looked::at(marks.same.as_ref()?, marks.title, (from, to));
+        LOOK_NS.with(|ns| ns.set(at.elapsed().as_nanos() as u64));
+        return Some(looked);
+    }
     Some(Looked::at(marks.same.as_ref()?, marks.title, (from, to)))
 }
 
@@ -766,8 +803,17 @@ pub(super) fn forget(from: usize, to: usize) {
 
 /// The bytes of a queued announcement's `runs`, now ([`Same::take`]).
 pub(super) fn take_changed(ticket: u64, runs: &Runs, into: *mut u8) {
-    let marks = MARKS.get().expect("the heap is written in place");
-    marks.same.as_ref().expect("the range was looked at").take(marks.title, ticket, runs, into);
+    take_changed_in(MARKS.get().expect("the heap is written in place"), ticket, runs, into);
+}
+
+/// [`take_changed`] of `marks`.
+fn take_changed_in(marks: &Marks, ticket: u64, runs: &Runs, into: *mut u8) {
+    let same = marks.same.as_ref().expect("the range was looked at");
+    if marks.amd {
+        // (`CMAC_AMD_HEAP_SAME`: its check's shadow is kept in the same step as the hash.)
+        return super::amdsame::take(same, marks.title, ticket, runs, into);
+    }
+    same.take(marks.title, ticket, runs, into);
 }
 
 /// The card may write heap offsets `[from, to)` from now on ([`Same::card_writes`]):
@@ -876,22 +922,25 @@ pub(super) fn line(frames: f64) {
         }
     }
     let all = c[0] + c[2] + c[4] + c[6];
-    tracing::info!(
-        "the fed graphics heap written in place ({}) per frame: {:.0} ranges ({:.2} MB); \
-         queued instead, a copy into the stripe still pending {:.1} ({:.3} MB), \
-         the stripe seen by a submission in flight {:.1} ({:.3} MB), \
-         read by a list on the card {:.1} ({:.3} MB); {:.2} % in place",
-        if marks.named.is_some() { "CMAC_REBAR_FED_HEAP" } else { "CMAC_HEAP_DIRECT" },
-        c[0] as f64 / frames,
-        c[1] as f64 / 1e6 / frames,
-        c[2] as f64 / frames,
-        c[3] as f64 / 1e6 / frames,
-        c[4] as f64 / frames,
-        c[5] as f64 / 1e6 / frames,
-        c[6] as f64 / frames,
-        c[7] as f64 / 1e6 / frames,
-        if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
-    );
+    // (`CMAC_AMD_HEAP_SAME` writes nothing in place: its own line says what went, `amdsame`.)
+    if !marks.amd {
+        tracing::info!(
+            "the fed graphics heap written in place ({}) per frame: {:.0} ranges ({:.2} MB); \
+             queued instead, a copy into the stripe still pending {:.1} ({:.3} MB), \
+             the stripe seen by a submission in flight {:.1} ({:.3} MB), \
+             read by a list on the card {:.1} ({:.3} MB); {:.2} % in place",
+            if marks.named.is_some() { "CMAC_REBAR_FED_HEAP" } else { "CMAC_HEAP_DIRECT" },
+            c[0] as f64 / frames,
+            c[1] as f64 / 1e6 / frames,
+            c[2] as f64 / frames,
+            c[3] as f64 / 1e6 / frames,
+            c[4] as f64 / frames,
+            c[5] as f64 / 1e6 / frames,
+            c[6] as f64 / frames,
+            c[7] as f64 / 1e6 / frames,
+            if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
+        );
+    }
     if let Some(same) = &marks.same
         && let Some(words) = SAME_COUNTS.words(frames)
     {
@@ -1158,6 +1207,186 @@ mod sharded_tests {
         card[8..12].copy_from_slice(&title[8..12]);
         assert_eq!(announce((0, SPAN), &mut card), [(0, BLOCK)]);
         assert!(card == title);
+    }
+
+    /// `CMAC_AMD_HEAP_SAME`'s way (2026-12-29), the order that goes wrong without
+    /// `Marks::put`'s forget: a large copy is queued, a small write of its block is snapshotted
+    /// (a later number), the title writes the byte again, and only then are the large copy's
+    /// bytes taken (the newest). The card ends with the small write's older byte, so the large
+    /// copy's hash must not go in; the next announcement of the newest byte has to go over.
+    #[test]
+    fn a_small_write_behind_a_queued_copy_keeps_its_block_unknown() {
+        use crate::same::{Counts, LEAST, Looked, Same};
+        fn read(from: usize, into: *mut u8, len: usize) {
+            // SAFETY: the test's own bytes, both of `len`.
+            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, into, len) }
+        }
+        static COUNTS: Counts = Counts::new();
+        let len = 2 * SPAN;
+        let mut title = vec![1u8; len];
+        let at = title.as_mut_ptr() as usize;
+        // SAFETY: the title bytes above, written while no reference to them is held.
+        let poke = |i: usize, v: u8| unsafe { *(at as *mut u8).add(i) = v };
+        let mut marks = Marks::new(len, 0, SPAN).queueing(at, Same::new(len, 0, read, &COUNTS));
+        marks.amd = true;
+        let (cut, executed) = (AtomicU64::new(0), AtomicU64::new(0));
+        let clock = Clock { cut: &cut, executed: &executed };
+        let same = marks.same.as_ref().unwrap();
+        // (Number, card offset, bytes) of the copies, and the large ones' bytes still to take.
+        let copies = std::cell::RefCell::new(Vec::<(usize, usize, Vec<u8>)>::new());
+        let queue = |range: (usize, usize)| {
+            let looked = Looked::at(same, at, range);
+            marks.put_changed(same, 0, &clock, || 0, range, looked.hashes(), None, |_, _, _| panic!("in place"), |same, runs, mark| {
+                mark(0);
+                Some((same.queued(runs), runs.clone()))
+            })
+        };
+        let take = |n: usize, (ticket, runs): (u64, crate::same::Runs)| {
+            for &(a, b) in &runs {
+                let mut piece = vec![0u8; b - a];
+                same.take(at, ticket, &[(a, b)], piece.as_mut_ptr());
+                copies.borrow_mut().push((n, a, piece));
+            }
+        };
+        let range = (0, LEAST);
+        take(0, queue((0, len)).unwrap());
+        assert!(queue((0, len)).is_none(), "all known");
+        // The large copy, number 1; its bytes not taken yet.
+        poke(3, 2);
+        let large = queue(range).unwrap();
+        // The small write, number 2, snapshotted at once.
+        poke(5, 3);
+        marks.place(0, &clock, || 0, (5, 6), |_| panic!("in place"), |_| copies.borrow_mut().push((2, 5, vec![3])));
+        // The title writes the byte again; the large copy's bytes are taken now.
+        poke(5, 4);
+        take(1, large);
+        // Its announcement: the card would hold 3 there, so the block goes over (number 3).
+        match queue(range) {
+            Some(queued) => take(3, queued),
+            None => panic!("the block was taken for one the card holds"),
+        }
+        let mut card = vec![0u8; len];
+        let mut copies = copies.into_inner();
+        copies.sort_by_key(|c| c.0);
+        for (_, a, bytes) in &copies {
+            card[*a..*a + bytes.len()].copy_from_slice(bytes);
+        }
+        assert_eq!((card[3], card[5]), (2, 4));
+        assert!(card == title);
+    }
+
+    /// `CMAC_AMD_HEAP_SAME`'s way (2026-12-29): title threads write and announce overlapping
+    /// ranges at once, large ones looked at and small ones snapshotted, each numbered under the
+    /// stripes' locks and its bytes taken after them, as the shards do; the card runs the copies
+    /// in number order. One last announcement of all of it, of which the unchanged blocks are
+    /// left out, then leaves the card holding title memory byte for byte.
+    #[test]
+    fn concurrent_announcements_on_the_amd_way_leave_out_only_what_the_card_holds() {
+        use crate::same::{BLOCK, Counts, LEAST, Looked, Runs, Same};
+        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+        use super::take_changed_in;
+        fn read(from: usize, into: *mut u8, len: usize) {
+            // SAFETY: the test's title bytes (atomics of one byte, written one by one).
+            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, into, len) }
+        }
+        static COUNTS: Counts = Counts::new();
+        const LEN: usize = 4 * SPAN;
+        for round in 0..3u64 {
+            let title: Box<[AtomicU8]> = (0..LEN).map(|_| AtomicU8::new(0)).collect();
+            let at = title.as_ptr() as usize;
+            let mut marks = Marks::new(LEN, 0, SPAN).queueing(at, Same::new(LEN, 0, read, &COUNTS));
+            marks.amd = true;
+            let (cut, executed) = (AtomicU64::new(0), AtomicU64::new(0));
+            let clock = Clock { cut: &cut, executed: &executed };
+            let seq = AtomicU64::new(0);
+            // (number, card offset, bytes) of every copy.
+            let copies: Mutex<Vec<(u64, usize, Vec<u8>)>> = Mutex::new(Vec::new());
+            let announce = |from: usize, to: usize| {
+                if to - from >= LEAST {
+                    let looked = Looked::at(marks.same.as_ref().unwrap(), at, (from, to));
+                    let queued: Option<(u64, u64, Runs)> = marks.put_changed(
+                        marks.same.as_ref().unwrap(),
+                        0,
+                        &clock,
+                        || 0,
+                        (from, to),
+                        looked.hashes(),
+                        None,
+                        |_, _, _| panic!("written in place"),
+                        |same, runs, mark| {
+                            mark(0);
+                            Some((seq.fetch_add(1, SeqCst), same.queued(runs), runs.clone()))
+                        },
+                    );
+                    // The bytes taken with no lock held, as `PendingRuns::take` does.
+                    if let Some((n, ticket, runs)) = queued {
+                        // (A window for the others, as a thread held off its core would leave.)
+                        std::thread::yield_now();
+                        let mut piece = vec![0u8; runs.iter().map(|&(a, b)| b - a).sum()];
+                        take_changed_in(&marks, ticket, &runs, piece.as_mut_ptr());
+                        let mut off = 0;
+                        let mut copies = copies.lock().unwrap();
+                        for &(a, b) in &runs {
+                            copies.push((n, a, piece[off..off + b - a].to_vec()));
+                            off += b - a;
+                        }
+                    }
+                } else {
+                    marks.place(0, &clock, || 0, (from, to), |_| panic!("written in place"), |_| {
+                        // A shard's snapshot: numbered, and its bytes read, under the locks.
+                        let mut bytes = vec![0u8; to - from];
+                        read(at + from, bytes.as_mut_ptr(), to - from);
+                        copies.lock().unwrap().push((seq.fetch_add(1, SeqCst), from, bytes));
+                    });
+                }
+            };
+            std::thread::scope(|s| {
+                for thread in 0..8u64 {
+                    let (title, announce) = (&title, &announce);
+                    s.spawn(move || {
+                        let mut x = 0x9e37_79b9_7f4a_7c15 ^ (thread + 1) * 0x1234_5678 ^ round;
+                        let mut next = move || {
+                            x ^= x << 13;
+                            x ^= x >> 7;
+                            x ^= x << 17;
+                            x
+                        };
+                        for _ in 0..3000 {
+                            // A small part of the heap, so that ranges meet often.
+                            let from = next() as usize % (SPAN + SPAN / 2);
+                            let len = if next() % 3 == 0 { 1 + next() as usize % 64 } else { LEAST + next() as usize % (3 * SPAN / 4) };
+                            let to = (from + len).min(LEN);
+                            // Few values, so blocks often get their old bytes back.
+                            let value = (next() % 3) as u8;
+                            let (a, b) = (from + next() as usize % (to - from), to.min(from + 1 + next() as usize % 300));
+                            for byte in &title[a.min(b)..b] {
+                                byte.store(value, SeqCst);
+                            }
+                            announce(from, to);
+                        }
+                    });
+                }
+            });
+            // Every title write was announced; the last announcement leaves out what is unchanged.
+            let before = copies.lock().unwrap().len();
+            announce(0, LEN);
+            // Once more, nothing changed: all of it is known and nothing goes.
+            let once = copies.lock().unwrap().len();
+            announce(0, LEN);
+            let mut card = vec![0u8; LEN];
+            let mut copies = copies.into_inner().unwrap();
+            let sent_last: usize = copies[before..].iter().map(|c| c.2.len()).sum();
+            assert_eq!(copies.len(), once, "round {round}: an unchanged heap went over again");
+            copies.sort_by_key(|c| c.0);
+            for (_, a, bytes) in &copies {
+                card[*a..*a + bytes.len()].copy_from_slice(bytes);
+            }
+            let title: Vec<u8> = title.iter().map(|b| b.load(SeqCst)).collect();
+            let wrong = card.iter().zip(&title).position(|(c, t)| c != t);
+            assert_eq!(wrong, None, "round {round}: the card differs at byte {wrong:?} (block {:?})", wrong.map(|w| w / BLOCK));
+            // (Some of the first one was known already, as the threads' last sends left it.)
+            assert!(sent_last < LEN, "the last announcement sent {sent_last} of {LEN} bytes");
+        }
     }
 
     #[test]

@@ -449,13 +449,20 @@ pub(crate) fn layer_now() -> u64 {
 pub(crate) fn layer_read(texture: usize, r: LayerReader) {
     if let Some(_named) = layer_reading(r) {
         const COPY_SOURCE: u32 = 0x800;
-        crate::twinreaders::used(texture, COPY_SOURCE);
+        crate::twinreaders::used(0, texture, COPY_SOURCE);
     }
 }
 
 /// Whether a format is one of the 10-bit colour formats (R10G10B10A2 typeless, unorm, uint).
 pub(crate) const fn ten_bit(format: u32) -> bool {
     matches!(format, 23..=25)
+}
+
+/// Whether a format is R32G32B32A32_UINT (3): the waste hunt's item 7 (2026-12-29), the render-size
+/// target the title clears whole before phase 81, watched for who writes it and who reads what the
+/// clear left (`crate::twinreaders`'s clear counts).
+pub(crate) const fn wide_uint(format: u32) -> bool {
+    format == 3
 }
 
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with

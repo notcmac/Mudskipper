@@ -17,10 +17,30 @@ pub mod rgp_marks;
 /// its translation on live inputs (B3's shadow check reused; diagnostic only, off by default).
 pub mod p05s3_twin;
 
+/// Translator plan phase 3 (2026-12-28): `CMAC_AMD_HAND`, the generic AMD-only hand programs
+/// (`shaders/amd-hand/`), off by default.
+pub mod hand;
+
+/// Translator plan phase 3 (2026-12-28): `CMAC_AMD_HAND_TWIN`, the p05-s3 twin made general for a
+/// compute hand program of `shaders/amd-hand/` (diagnostic only, off by default).
+pub mod hand_twin;
+
 /// p08-a1: the multi-record mesh `ExecuteIndirect` micro-test (test code only, never in the exe;
 /// `#[ignore]`, run by hand on an AMD card). It gates p08-s7 (`CMAC_AMD_EI_MERGE`).
 #[cfg(test)]
 mod ei_micro;
+
+/// o66 C4 (T03-P1): the d16 probe for 59b1, native half texture returns against today's f32
+/// sample + narrowing, bit by bit (test code only, never in the exe; `#[ignore]`, by hand on an
+/// AMD card). It gates the native d16 form.
+#[cfg(test)]
+mod d16_probe;
+
+/// Translator plan phase 3 N1: the native narrowing probe, the card's f32 -> f16 conversions
+/// against the translator's exact narrowing over every f32 (test code only, never in the exe;
+/// `#[ignore]`, by hand on an AMD card). It gates `CMAC_AMD_XR3_NATIVE_NARROW`.
+#[cfg(test)]
+mod narrow_probe;
 
 // ---------------------------------------------------------------------------------------------
 // sc-gpu-06 (F0114): `CMAC_AMD_RT_REPLACE_ONLY`, a per-hash allow list next to
@@ -1299,5 +1319,169 @@ mod hand_39f0_tests {
         for banned in ["[RootSignature", "[noinline]", "f32tof16("] {
             assert!(!text.contains(banned), "{banned}");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// X16 (2026-12-28, the to-do list's item 12; Desktop tomorrow list 6b; the cut plan's PO-P1):
+// `CMAC_AMD_COMPOSITE_FMA`. The final picture's full-screen composite (pixel 7c649c422f6208e4,
+// phase 15, about 0.357 ms at 3840x2160) runs our hand replacement on AMD. Its source writes
+// `precise` on 15 of its 127 mads, and dxc carries the mark back onto 170 of its 177 FMads, which
+// AMD's compiler then lowers as a multiply and an add (two roundings); the translation and the
+// console fuse them (one rounding). `apps/cmac/build.rs` copies the replacement's own two builds
+// with that mark taken off their FMads (and off nothing else) into `amd-fma-7c64/` and its
+// `heap-2097152/`; `crate::shader_replace::take_amd_composite_fma` takes them only on an AMD card
+// with this switch. NOT bit-identical to today's AMD picture (about 170 operations round once,
+// toward the console): picture-changing, so off by default until the user has seen pictures.
+// Never read on another card; NVIDIA keeps its own `user-zero/` build.
+// ---------------------------------------------------------------------------------------------
+
+/// The switch (an on word: `1`, `on`, `true`, `yes`). Not in [`super::AMD_DEFAULT_ON`].
+pub const COMPOSITE_FMA: &str = "CMAC_AMD_COMPOSITE_FMA";
+
+/// The program whose replacement it swaps (lower-case hash, as the replacements' folder names it).
+pub const COMPOSITE_FMA_PROGRAM: &str = "7c649c422f6208e4";
+
+/// RGA gfx1100 (2.15.1, with vertex 7affbd5bbaa830f3, R10G10B10A2_UNORM target), both heaps the
+/// same: (static VALU, fused v_fma/v_fmac) of the replacement's own build and of the fused one
+/// (2026-12-28: 1,230 / 7 -> 1,060 / 172; v_mul_f32 276 -> 107, v_add/sub_f32 284 -> 118).
+pub const COMPOSITE_FMA_RGA: [(u32, u32); 2] = [(1230, 7), (1060, 172)];
+
+/// The FMads of the replacement's builds: (all, with dxc's precise mark) before the step; after
+/// it none is marked, and the 142 other marks stay (2026-12-28, `fmad_unmark` counts).
+pub const COMPOSITE_FMA_FMADS: (u32, u32) = (177, 170);
+
+/// Black-box code: the switch read on an AMD card with it set (once, when the replacement folder
+/// is read). aux = [`CompositeFma::code`]; p0 = the program's hash; p1 = taken (0/1); p2 = its
+/// wide heap's build taken too (0/1); p3 = `pack_u32x2(VALU before, VALU after)` from
+/// [`COMPOSITE_FMA_RGA`].
+pub const EV_COMPOSITE_FMA: u16 = 779;
+
+/// What became of the fused build (event 779's aux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositeFma {
+    /// The fused build (and its wide heap's, where the program has one) is the program's file now.
+    Taken,
+    /// No fused build in `amd-fma-7c64/` (or none in its `heap-2097152/` where the program has a
+    /// wide build: a wide heap would then run the unfused one, so nothing is taken).
+    NoBuild,
+    /// The fused build does not load, or its bindings or 16-bit use differ from the program's own
+    /// build (the log says why).
+    Refused,
+    /// The folder has no replacement for the program: nothing to swap.
+    NoReplacement,
+}
+
+impl CompositeFma {
+    pub const fn code(self) -> u16 {
+        match self {
+            Self::Taken => 1,
+            Self::NoBuild => 2,
+            Self::Refused => 3,
+            Self::NoReplacement => 4,
+        }
+    }
+}
+
+/// Whether the fused build is wanted, the card and the switch given; the switch is read only on an
+/// AMD card (pure, for the tests).
+pub fn composite_fma_for(amd: bool, asked: impl FnOnce() -> bool) -> bool {
+    amd && asked()
+}
+
+/// Whether this run takes the composite's fused build: `CMAC_AMD_COMPOSITE_FMA` on an AMD card.
+/// Off by default; on any other card the variable is not read. Read once, so the folder's identity
+/// and the files agree.
+pub fn composite_fma() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| composite_fma_for(super::amd(), || super::switch(COMPOSITE_FMA)))
+}
+
+/// The log line and the meta `amd.replacement.7c64`.
+pub fn composite_fma_line(why: CompositeFma, wide: bool) -> String {
+    let [(v0, f0), (v1, f1)] = COMPOSITE_FMA_RGA;
+    match why {
+        CompositeFma::Taken => format!(
+            "7c64 composite: fused build on, VALU {v0} -> {v1}, fused {f0} -> {f1} (RGA gfx1100; amd-fma-7c64{})",
+            if wide { ", both heaps" } else { "" }
+        ),
+        why => format!("7c64 composite: fused build asked, not used ({why:?}); its own build runs"),
+    }
+}
+
+/// Says what became of the build: once in the log, as the black box's meta `amd.replacement.7c64`
+/// and as event 779. Called by `crate::shader_replace` only when [`composite_fma`] is on.
+pub fn note_composite_fma(why: CompositeFma, wide: bool) {
+    let line = composite_fma_line(why, wide);
+    if why == CompositeFma::Taken {
+        tracing::info!(program = COMPOSITE_FMA_PROGRAM, wide, "{line} ({COMPOSITE_FMA}, AMD only; not bit-identical: single rounding)");
+    } else {
+        tracing::warn!(program = COMPOSITE_FMA_PROGRAM, ?why, "{line} ({COMPOSITE_FMA}, AMD only)");
+    }
+    mudskipper_blackbox::set_meta("amd.replacement.7c64", &line);
+    let [(v0, _), (v1, _)] = COMPOSITE_FMA_RGA;
+    super::event(
+        EV_COMPOSITE_FMA,
+        why.code(),
+        [
+            hash_word(COMPOSITE_FMA_PROGRAM),
+            u64::from(why == CompositeFma::Taken),
+            u64::from(wide),
+            mudskipper_blackbox::payload::pack_u32x2(u64::from(v0), u64::from(v1)),
+        ],
+    );
+}
+
+#[cfg(test)]
+mod composite_fma_tests {
+    use super::*;
+
+    #[test]
+    fn composite_fma_is_amd_only_and_off_by_default() {
+        assert!(!composite_fma_for(false, || panic!("not read off AMD")));
+        assert!(!composite_fma_for(true, || false));
+        assert!(composite_fma_for(true, || true));
+        super::super::test_card(false, || assert!(!super::super::switch(COMPOSITE_FMA)));
+        // Not an AMD default: unset, it is off on every card.
+        assert!(!super::super::AMD_DEFAULT_ON.contains(&COMPOSITE_FMA));
+        if std::env::var_os(COMPOSITE_FMA).is_none() {
+            assert!(!composite_fma());
+        }
+        assert!(COMPOSITE_FMA.starts_with(super::super::PREFIX));
+        assert!(super::super::plan_code(EV_COMPOSITE_FMA) && (772..=779).contains(&EV_COMPOSITE_FMA));
+        assert!(
+            ![EV_RT_REPLACE_ONLY, EV_RT_REPLACE_TAKEN, EV_HEAP_MERGE_6D7F, 775, 776, EV_RAYBIN_SCAN, EV_HAND_39F0]
+                .contains(&EV_COMPOSITE_FMA)
+        );
+        let codes = [CompositeFma::Taken, CompositeFma::NoBuild, CompositeFma::Refused, CompositeFma::NoReplacement]
+            .map(CompositeFma::code);
+        assert_eq!(codes, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn composite_fma_line_says_the_rga_numbers() {
+        assert_eq!(
+            composite_fma_line(CompositeFma::Taken, true),
+            "7c64 composite: fused build on, VALU 1230 -> 1060, fused 7 -> 172 (RGA gfx1100; amd-fma-7c64, both heaps)"
+        );
+        assert!(composite_fma_line(CompositeFma::NoBuild, false).ends_with("(NoBuild); its own build runs"));
+        let [(v0, f0), (v1, f1)] = COMPOSITE_FMA_RGA;
+        assert!(v1 < v0 && f1 > f0);
+        let (all, marked) = COMPOSITE_FMA_FMADS;
+        assert!(marked <= all && f1 <= all);
+    }
+
+    // The composite's source still has precise mads (the reason for the step) and keeps the
+    // colour table's guard; it is still a replacement the folder holds (so the swap has a file).
+    #[test]
+    fn composite_source_is_the_one_the_step_is_for() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../shaders/replace")
+            .join(format!("{COMPOSITE_FMA_PROGRAM}.pixel.hlsl"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(text.contains("precise float"));
+        assert!(text.contains("mad("));
+        assert!(text.contains("lut_finite") && text.contains("lut_log2"));
+        assert!(!text.contains("[noinline]"), "a [noinline] source goes to amd-inlined/ instead");
     }
 }

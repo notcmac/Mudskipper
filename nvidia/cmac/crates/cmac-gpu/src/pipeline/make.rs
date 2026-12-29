@@ -437,6 +437,9 @@ impl Pending {
                 // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: 39f0's hand build made beside its
                 // translation for the twin check, never bound for play; one load without it, on every card.)
                 crate::amd_speed::shader_replace::p05s3_twin::made(p);
+                // (Translator plan phase 3, 2026-12-28, `CMAC_AMD_HAND_TWIN` on an AMD card: the named compute
+                // hand program made beside its translation, likewise; one load without it.)
+                crate::amd_speed::shader_replace::hand_twin::made(p);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -6199,11 +6202,9 @@ fn tuned_pixel(
         return Err(Refused::NotStock("not a pixel stage"));
     }
     let own = stock.translated().ok_or(Refused::NotStock("no translation"))?;
-    if own.replaced {
-        return Err(Refused::NotStock("a replacement"));
-    }
-    if own.vodka.is_some() || own.lmb.is_some() {
-        return Err(Refused::NotStock("another translator"));
+    // (A replacement, a hand program among them, or another translator's code: no sibling.)
+    if let Some(why) = super::abi::tuned_refusal(own.replaced, own.vodka.is_some() || own.lmb.is_some()) {
+        return Err(why);
     }
     if stock.container_len() == 0 {
         return Err(Refused::NotStock("a sibling"));

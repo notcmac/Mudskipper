@@ -317,7 +317,20 @@ fn rest_on(extra: &str, row: &Row, card: Option<Maker>) -> usize {
     };
     // ("Adaptive Engine" turned off by hand holds every learning row, on every card, as the
     // engine's `CMAC_ADAPTIVE=0` does; its default off on another card is that card's list.)
-    let held = held || (LEARNING.contains(&row.key) && adaptive_off_by_hand(extra));
+    let by_hand = LEARNING.contains(&row.key) && adaptive_off_by_hand(extra);
+    // 2026-12-28 (to-do item 10): the tuning held by an AMD card's list runs as `saved` where the
+    // AMD default says so (the engine's `new_work` rule, `mudskipper_menu::amd_defaults`).
+    if held
+        && !by_hand
+        && card == Some(Maker::Amd)
+        && row.key == "shader_tuning"
+        && row.group.is_none_or(|(group, _)| !off(extra, group))
+        && mudskipper_menu::amd_defaults::tune_saved_in_play(kept(extra, mudskipper_menu::amd_defaults::TUNE_SAVED_SWITCH))
+        && let Some(at) = row.values.iter().position(|v| v.0 == "saved")
+    {
+        return at;
+    }
+    let held = held || by_hand;
     row.group
         .filter(|(group, _)| held || off(extra, group))
         .and_then(|(_, value)| row.values.iter().position(|v| v.0 == value))
@@ -390,6 +403,24 @@ pub(crate) fn adopt(extra: &str, row: &Row, v: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// 2026-12-28 (to-do item 10): the tuning row at rest shows what the engine runs: `saved` on a
+    /// Radeon card where the AMD default (or `CMAC_AMD_TUNE_SAVED=1`) says so; another card, the
+    /// speed group off or "Adaptive Engine" off by hand: as before.
+    #[test]
+    fn the_tuning_row_at_rest_follows_the_amd_saved_default() {
+        use mudskipper_menu::amd_defaults::{TUNE_SAVED_IN_PLAY, TUNE_SAVED_SWITCH};
+        let r = row("shader_tuning").expect("row");
+        let word = |extra: &str, maker| r.values[rest_for(extra, r, maker)].0;
+        let on = format!("{TUNE_SAVED_SWITCH}=1");
+        assert_eq!(word(&on, Maker::Amd), "saved");
+        assert_eq!(word(&format!("{TUNE_SAVED_SWITCH}=0"), Maker::Amd), "0");
+        assert_eq!(word("", Maker::Amd), if TUNE_SAVED_IN_PLAY { "saved" } else { "0" }, "the one default line");
+        assert_eq!(word(&on, Maker::NvidiaRtx), word("", Maker::NvidiaRtx), "another card: as before");
+        assert_eq!(word(&format!("{on};{SPEED}=0"), Maker::Amd), "0");
+        assert_eq!(word(&format!("{on};{ADAPTIVE}=0"), Maker::Amd), "0");
+        assert_eq!(word(&format!("{on};{AMD_ALL}=1"), Maker::Amd), "1");
+    }
+
     /// Each row once, with its words in the catalog, and the value its group gives it.
     #[test]
     fn every_row_has_words_and_a_group_it_can_follow() {
@@ -434,7 +465,9 @@ mod tests {
         for key in NOT_YET_ON_AMD {
             let r = row(key).unwrap_or_else(|| panic!("{key} is no row"));
             assert_eq!(rest_on("", r, None), 0, "{key}");
-            assert_eq!(Some(r.values[rest_on("", r, amd)].0), r.group.map(|g| g.1), "{key}");
+            // (The AMD saved-tuning default said off, so this holds whichever way its line is set.)
+            let saved_off = format!("{}=0", mudskipper_menu::amd_defaults::TUNE_SAVED_SWITCH);
+            assert_eq!(Some(r.values[rest_on(&saved_off, r, amd)].0), r.group.map(|g| g.1), "{key}");
             assert_eq!(rest_on("CMAC_AMD_NEW_WORK=1", r, amd), 0, "{key}");
             assert_eq!(rest_on("CMAC_ADAPTIVE=1", r, amd), rest_on("", r, amd), "{key}: the toggle on is no all switch on AMD");
         }

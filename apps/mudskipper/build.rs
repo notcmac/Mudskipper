@@ -38,6 +38,9 @@ fn main() {
         // 2026-12-14, went with that engine on 2026-12-22: cmac carries its own.)
         // VISE's stock kit joins them (2026-12-18): the mod menu ready to use.
         s.spawn(vise_pack);
+        // Intel's XeSS files (2026-12-29): XeSS frame generation on AMD and Intel cards
+        // without Ready Check's download.
+        s.spawn(xess_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -440,6 +443,67 @@ fn vise_pack() {
     }
     write_pack(&out, &files);
 }
+
+/// Intel's XeSS 3.0.2 files packed into `OUT_DIR/xess-pack.bin` (2026-12-29): XeSS frame
+/// generation on an AMD or Intel card without Ready Check's download. Read from the folder
+/// `MUD_XESS_PACK_DIR` names, else `xess` at the repository's root (kept out of git like
+/// `dlss`: `.gitignore`): Intel's unmodified `libxess.dll`, `libxess_fg.dll`, `libxell.dll`
+/// and its `LICENSE.txt` (the Intel Simplified Software License, which ships with them).
+/// Each is compared with the digest Ready Check pins (`src/launcher/addons.rs`, the `xess`
+/// package): another file stops a release build, as a missing one does (`stop_a_release`).
+/// In another profile, or with `MUD_XESS_PACK=0`, the pack stays empty and the launcher
+/// uses Ready Check's copy only (`launcher::cmac::xess_folder`).
+fn xess_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_XESS_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_XESS_PACK_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("xess-pack.bin");
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let dir = std::env::var_os("MUD_XESS_PACK_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| here.join("..").join("..").join("xess"));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if std::env::var("MUD_XESS_PACK").is_ok_and(|v| v.trim() == "0") {
+        write_pack(&out, &[]);
+        return;
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut problem = None;
+    for (name, sha256) in XESS_FILES {
+        let path = dir.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if !path.is_file() {
+            problem.get_or_insert(format!("{name} is missing"));
+        } else {
+            match file_sha256(&path) {
+                Ok(got) if got == sha256 => {}
+                Ok(_) => {
+                    problem.get_or_insert(format!("{name} is not XeSS 3.0.2's (its SHA-256 is not Ready Check's pin)"));
+                }
+                Err(e) => {
+                    problem.get_or_insert(format!("{name} could not be checked ({e})"));
+                }
+            }
+        }
+        files.push((name.to_owned(), path));
+    }
+    if let Some(problem) = problem {
+        stop_a_release("Intel's XeSS files", &dir, &problem, "MUD_XESS_PACK");
+        println!("cargo:warning=Intel's XeSS files in {}: {problem}: mudskipper.exe is built without them (Ready Check's XeSS still works)", dir.display());
+        files.clear();
+    }
+    write_pack(&out, &files);
+}
+
+/// What the `xess` folder of a release holds, each with its SHA-256: the same files and
+/// digests as Ready Check's `xess` package (`src/launcher/addons.rs`; a launcher test keeps
+/// the two the same, `the_packed_xess_files_are_ready_checks`).
+const XESS_FILES: [(&str, &str); 4] = [
+    ("libxess.dll", "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"),
+    ("libxess_fg.dll", "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"),
+    ("libxell.dll", "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"),
+    ("LICENSE.txt", "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"),
+];
 
 /// AMD's FidelityFX files (MIT licence, `bin/fidelityfx-2.4.0`) packed into
 /// `OUT_DIR/fsr-pack.bin` (2026-12-08). They were four `include_bytes!` in

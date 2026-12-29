@@ -102,6 +102,9 @@ Thumbs.db
 # VISE's stock kit (VISE c7dbaae, MIT: its DLL, plugins, profiles and licence
 # notices), packed into the launcher by apps/mudskipper/build.rs (2026-12-18).
 /VISE/
+# Intel's XeSS 3.0.2 files (libxess.dll, libxess_fg.dll, libxell.dll and Intel's
+# LICENSE.txt), packed into the launcher by apps/mudskipper/build.rs (2026-12-29).
+/xess/
 
 # (/amd/larp-amd/, cmac's official Windows AMD package for CMAC for AMD, went with CMAC for AMD on 2026-12-11:
 # AMD cards play Mudskipper's own engine alone, and nothing is unpacked there any more.)

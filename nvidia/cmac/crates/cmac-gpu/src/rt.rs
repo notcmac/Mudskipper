@@ -359,6 +359,11 @@ fn drops_unbuilt(title: Option<u64>, drops: bool) -> bool {
 static UNBUILT_DROPPED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 fn note_unbuilt_drop(hash: &str) {
+    // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures this
+    // bind would have written are armed, and later reads of them counted; off, one load.)
+    if crate::amd_speed::rt_drop_reads::on() {
+        crate::amd_speed::rt_drop_reads::dropped(hash);
+    }
     let mut d = UNBUILT_DROPPED.lock().unwrap_or_else(|e| e.into_inner());
     let n = match d.iter_mut().find(|e| e.0 == hash) {
         Some(e) => {
@@ -2168,7 +2173,10 @@ pub(crate) fn released(at: usize, len: usize) {
 /// Beside it, from the same look-up, the address of that top level's instance array
 /// ([`SLOT_INSTANCES`]): for the empty top level, or one with no instances, the pool's start
 /// (a top level with no instances has no hit, so it is not read).
-pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u32) -> Option<(u64, u64)> {
+///
+/// `table`: the title address of the table the view lies in, when the caller has it (only
+/// `CMAC_AMD_RT_UNBUILT_WHERE`'s measure reads it).
+pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u32, table: Option<u64>) -> Option<(u64, u64)> {
     #[cfg(feature = "diagnostics")]
     if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(cmac_shader::emit::sites::program)) {
         with(&BOUND_TOPS, |m| m.insert((k, view), t));
@@ -2215,12 +2223,32 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
             None => pool,
         };
         count(hash, P_BOUND_HOST);
+        // (The RT drop bug, 2026-12-29, `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY` on an AMD card: a built
+        // top level has been bound this session, so world entry is past.)
+        if crate::amd_speed::rt_unbuilt_view::on() {
+            crate::amd_speed::rt_unbuilt_view::host_bound();
+        }
         return Some((s.gpu, array));
     }
     // Ray tracing on, the title's top level not built yet (world entry): dropped rather than
     // traced over the empty top level on native Windows AMD ([`unbuilt_drops`], 2026-12-22).
     if drops_unbuilt(title, unbuilt_drops()) {
+        // (The RT drop bug's measure, `CMAC_AMD_RT_UNBUILT_WHERE` on an AMD card, log only: once a
+        // program, where the title's address lies.)
+        crate::amd_speed::rt_unbuilt_view::where_unbuilt(hash, title, table, unbuilt_where);
+        // (The RT drop bug, 2026-12-29, `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY` on an AMD card: a
+        // leak-plug program's never-built view, past world entry, is bound to the empty top level
+        // as NVIDIA binds it, so the program's other views are traced.)
+        if crate::amd_speed::rt_unbuilt_view::takes(hash) {
+            crate::amd_speed::rt_unbuilt_view::bound_empty(hash, title, view);
+            list.keep(&ready.empty);
+            count(hash, P_BOUND_EMPTY);
+            return Some((ready.empty_gpu, pool));
+        }
         count(hash, P_DROPPED);
+        // (o66-measure, follow-up 3: once a program, the title's address and what the map holds
+        // there; CMAC_AMD_O66_MEASURE on an AMD card only.)
+        crate::amd_speed::o66_measure::unbuilt_drop(hash, title, || held_at(title));
         note_unbuilt_drop(hash);
         return None;
     }
@@ -2412,6 +2440,73 @@ fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
     let own = s.by_id.values().filter(|b| b.own).count();
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
+}
+
+// ---- o66-measure (CMAC_AMD_O66_MEASURE, AMD only; read only, nothing reset) ----
+
+/// The counts of `crate::amd_speed::o66_measure::RT_COUNTS`' order, since the start (a
+/// diagnostics report resets them; the reader takes that).
+pub(crate) fn o66_counts() -> [u64; 8] {
+    [C_CALL_BUILDS, C_CALL_REHYDRATES, C_CALL_COPIES, C_BUILDS, C_REHYDRATES, C_REHYDRATE_OVER, C_UPDATE_WITHOUT, C_UPDATE_RESIZED]
+        .map(|i| C[i].load(Ordering::Relaxed))
+}
+
+/// Ray tracing's memory now: structures alive, their bytes, top levels, the scratch's most a
+/// call, the prebuilt structures' buffers' bytes and count.
+pub(crate) fn o66_memory() -> [u64; 6] {
+    let (alive, bytes, tops) = map_read().as_ref().map_or((0, 0, 0), |m| {
+        (m.len() as u64, m.values().map(|s| s.size).sum::<u64>(), m.values().filter(|s| s.top).count() as u64)
+    });
+    let (slabs, slab_bytes) = {
+        let s = slabs();
+        (s.by_id.len() as u64, s.by_id.values().map(|b| b.len).sum::<u64>())
+    };
+    [alive, bytes, tops, SCRATCH_MOST.load(Ordering::Relaxed), slab_bytes, slabs]
+}
+
+/// Where the title's address `title` lies, and the console views at `table` +0x60 and +0xA0
+/// (`CMAC_AMD_RT_UNBUILT_WHERE`, the RT drop bug's measure): reads only, makes nothing.
+fn unbuilt_where(title: u64, table: Option<u64>) -> crate::amd_speed::rt_unbuilt_view::Where {
+    let (block, title_block) = {
+        let b = blocks();
+        let block = b
+            .by_gpu
+            .range(..=title)
+            .next_back()
+            .filter(|(at, k)| title < at.saturating_add(k.len))
+            .map(|(&at, k)| (at, k.len));
+        (block, b.title.range(..=title).next_back().copied())
+    };
+    let bytes = |at: u64, out: &mut [u8]| at != 0 && crate::host::read_into(at as *const u8, out);
+    let mut first = [0u8; 64];
+    let first = bytes(title, &mut first).then_some(first);
+    let view = |off: u64| {
+        let mut v = [0u8; 16];
+        table.is_some_and(|t| bytes(t + off, &mut v)).then_some(v)
+    };
+    crate::amd_speed::rt_unbuilt_view::Where {
+        block,
+        title_block,
+        shadowed: crate::shadow::extent(title),
+        first,
+        view_p: view(0x60),
+        view_c: view(0xA0),
+    }
+}
+
+/// What the map holds at the title's address `title` (follow-up 3's line).
+fn held_at(title: Option<u64>) -> crate::amd_speed::o66_measure::HeldAt {
+    use crate::amd_speed::o66_measure::HeldAt;
+    let Some(t) = title else { return HeldAt::NoAddress };
+    let m = map_read();
+    let Some(m) = m.as_ref() else { return HeldAt::Nothing };
+    if let Some(s) = m.get(&t) {
+        return HeldAt::Structure { top: s.top, size: s.size };
+    }
+    match m.range(..t).next_back() {
+        Some((&at, s)) if t < at.saturating_add(s.size) => HeldAt::Inside { top: s.top, below: t - at, size: s.size },
+        _ => HeldAt::Nothing,
+    }
 }
 
 // ---- the title's structure memory ----

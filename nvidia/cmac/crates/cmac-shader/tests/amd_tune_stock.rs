@@ -87,11 +87,13 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
         // (lower.rs: 4 before, and P11-K6's field, `alike`, construction, `smem` hook and survey)
-        ("emit/lower.rs", 9),
+        // (2026-12-28, round 1 lane guard: `CMAC_AMD_XR1_MED3_TRIM`, its hook in `med3`; its field,
+        // construction and survey lie in the scalar reads regions)
+        ("emit/lower.rs", 10),
         // (mod.rs: 3, then the cut plan P11-K9 `CMAC_AMD_ONE_EXIT`: its module and exports, and its
         // hook in `emit_forms`; P11-K6's module line; X15's exports, `CMAC_AMD_DEAD_LDS`; their feeds
         // lie in `rules_for`'s region, 2026-12-25)
-        ("emit/mod.rs", 7),
+        ("emit/mod.rs", 8),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25; PO-K1 step 3
@@ -100,8 +102,12 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // loop hook lie in the X7 module region and the hoist budget's.)
         // (X15, `CMAC_AMD_DEAD_LDS`: its module line in opt.rs and its hook in shader.rs, 2026-12-25)
         // (PO-K8, the atomic merge across lanes: its module line in opt.rs, 2026-12-25)
-        ("emit/bitcode/opt.rs", 13),
-        ("emit/shader.rs", 3),
+        // (2026-12-28 uniform-1, `CMAC_AMD_HELPER_OWN`: its module line in opt.rs and its hook in shader.rs;
+        // its exports in mod.rs)
+        // (2026-12-28 xr1 helper gate: `CMAC_AMD_HELPER_OWN`'s joins that meet again, four hooks in
+        // `wave_uniform_set`, read only while its fold asks)
+        ("emit/bitcode/opt.rs", 18),
+        ("emit/shader.rs", 4),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();

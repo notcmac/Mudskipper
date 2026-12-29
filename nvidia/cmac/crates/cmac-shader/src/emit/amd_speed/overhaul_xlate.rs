@@ -173,6 +173,107 @@ fn take_shared(hash: u64) -> (u32, u32) {
     })
 }
 
+// # Round 1 lane "scalar" P2: the list word's address folded (`CMAC_AMD_XR1_LIST_FOLD`)
+//
+// A view table's descriptor at console byte `u + K` (`u` the table's user-data word, `K` the load's
+// constant offset) is the slot in dword `(u + K) / 32` of the stage's lists (`t252`), read today at
+// byte `((u + K) >> 5) << 2` (`lower.rs` `heap_slot`): an add, two shifts per read. Folded, the
+// byte is `((u >> 5) << 2) + ((K >> 5) << 2)`: the table's part `(u >> 5) << 2` is the same value
+// for every read of the table (made once), and each read adds a constant, which the driver takes
+// as the load's immediate offset.
+//
+// Exact by the host's word (`cmac-gpu` `draw.rs`, `table_lists`: the list's byte offset times 8,
+// the offset 4-byte aligned in a scratch chunk of at most 4 MiB): `u` is a multiple of 32 below
+// 2^26. Then `u + K` does not wrap for `K < 2^31`, and `(u + K) >> 5 = u / 32 + (K >> 5)` (the low
+// five bits of `u` are 0), times 4 below 2^29: the same dword for every such pair
+// (`list_fold_is_today_for_every_host_word` checks every `u` against `K`'s residues and edges).
+// The fold is taken only where `K < 2^31` and `(K >> 5) << 2 < 0x10_0000` (the place pass's
+// `fixed_table_offset` takes the folded add only below that, so the forced siblings keep their
+// matches), and only where the load's base register is the table's user-data word itself (no
+// offset register). A word the host writes that is not such a multiple is counted by `cmac-gpu`
+// while the switch is on (`amd.xr1_list_fold_host`): the proof's one outside fact.
+
+/// The largest constant term the fold makes (`opt.rs` `fixed_table_offset`'s bound, exclusive).
+pub const LIST_FOLD_MAX_TERM: u32 = 0x10_0000;
+
+/// Whether the fold takes a list read at constant offset `k` (pure).
+pub fn list_fold_applies(k: u32) -> bool {
+    k < 0x8000_0000 && ((k >> 5) << 2) < LIST_FOLD_MAX_TERM
+}
+
+/// The byte of the lists today's form reads for table word `u` and offset `k` (pure).
+#[cfg(test)]
+pub fn list_byte_today(u: u32, k: u32) -> u32 {
+    (u.wrapping_add(k) >> 5) << 2
+}
+
+/// The byte of the lists the folded form reads (pure).
+#[cfg(test)]
+pub fn list_byte_folded(u: u32, k: u32) -> u32 {
+    ((u >> 5) << 2).wrapping_add((k >> 5) << 2)
+}
+
+/// Whether `u` is a table word the host may write (a multiple of 32 below 2^26; pure).
+#[cfg(test)]
+pub fn list_word_holds(u: u32) -> bool {
+    u.is_multiple_of(32) && u < (1 << 26)
+}
+
+thread_local! {
+    /// The list reads the fold took and left in the translation being made on this thread.
+    static FOLDED: std::cell::Cell<(u64, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Counts one fixed-offset list read the fold met (the lowering calls it).
+pub(in crate::emit) fn count_folded(folded: bool) {
+    let hash = crate::emit::by_hash::current_hash();
+    FOLDED.with(|c| {
+        let (h, f, l) = c.get();
+        let (f, l) = if h == hash { (f, l) } else { (0, 0) };
+        c.set(if folded { (hash, f + 1, l) } else { (hash, f, l + 1) });
+    });
+}
+
+fn take_folded(hash: u64) -> (u32, u32) {
+    FOLDED.with(|c| {
+        let (h, f, l) = c.replace((0, 0, 0));
+        if h == hash { (f, l) } else { (0, 0) }
+    })
+}
+
+// # Translator round 2 item 6b: the fold through a copy of the table's word (`CMAC_AMD_XR2_LIST_FOLD`)
+//
+// The console code often reads a second table through a register pair it makes first,
+// `s_mov_b32 sN, s<word>` and `s_mov_b32 sN+1, 0`, and loads at `s[N:N+1] + K`: the round-1 fold
+// left those reads (their base is not the table's own entry register). The lowering reads the same
+// low dword either way (`listed_index` takes `i32_of(base)` and adds `K`), and a move copies the 32
+// bits as they are, so the base holds the host's table word `u` itself: the same multiple of 32
+// below 2^26 the round-1 proof rests on (`cmac-gpu` checks every table's dword-0 word a draw binds,
+// this table's too), and the same dword of `t252` for every `K` the fold takes. Taken only where
+// the list fold is (`overhaul::runnable` keeps it out of a key without the fold).
+
+thread_local! {
+    /// The list reads through a copy of the table's word the fold took and left, this translation.
+    static COPIED: std::cell::Cell<(u64, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Counts one list read through a copy of the table's word (the lowering calls it).
+pub(in crate::emit) fn count_copied(folded: bool) {
+    let hash = crate::emit::by_hash::current_hash();
+    COPIED.with(|c| {
+        let (h, f, l) = c.get();
+        let (f, l) = if h == hash { (f, l) } else { (0, 0) };
+        c.set(if folded { (hash, f + 1, l) } else { (hash, f, l + 1) });
+    });
+}
+
+fn take_copied(hash: u64) -> (u32, u32) {
+    COPIED.with(|c| {
+        let (h, f, l) = c.replace((0, 0, 0));
+        if h == hash { (f, l) } else { (0, 0) }
+    })
+}
+
 /// The transforms at the end of `Shader::finish` (after the clean-up and the other late passes):
 /// each one the current translation's key named (`overhaul::takes`); nothing in any other.
 pub(in crate::emit) fn run_scoped(m: &mut Module) {
@@ -183,6 +284,20 @@ pub(in crate::emit) fn run_scoped(m: &mut Module) {
         let program = crate::emit::by_hash::current_hash();
         let (sites, left) = take_shared(program);
         oh::told(&oh::TransformNote { program, transform: oh::SHARED_BOUNDS, sites, left });
+    }
+    // (Round 1 lane "scalar" P2: the fold runs in the lowering, `lower.rs` `list_fold`; its note
+    // here, once a translation.)
+    if oh::takes(oh::LIST_FOLD) {
+        let program = crate::emit::by_hash::current_hash();
+        let (sites, left) = take_folded(program);
+        oh::told(&oh::TransformNote { program, transform: oh::LIST_FOLD, sites, left });
+    }
+    // (Round 2 item 6b: the reads through a copy of the table's word, counted apart, once a
+    // translation.)
+    if oh::takes(oh::LIST_COPY) {
+        let program = crate::emit::by_hash::current_hash();
+        let (sites, left) = take_copied(program);
+        oh::told(&oh::TransformNote { program, transform: oh::LIST_COPY, sites, left });
     }
     if oh::takes(oh::SCALAR_WRAP) {
         let c = m.scalar_wrap();
@@ -372,5 +487,59 @@ mod tests {
             let changed = format!("{:?}", op(&m, wrapped)) != format!("{before:?}");
             assert_eq!(u32::from(changed), want, "keyed {keyed:016x}, {transforms:?}");
         }
+    }
+
+    /// Round 1 lane "scalar" P2: the folded list byte is today's for every table word the host
+    /// may write (all 2^21 multiples of 32 below 2^26) against every residue of the offset mod 32,
+    /// the small offsets and the top of the range the fold takes; and for every offset the fold
+    /// takes (all `k < 0x80_0000`) against the edge words. Both stay below the raw cap.
+    #[test]
+    fn list_fold_is_today_for_every_host_word() {
+        let top = (LIST_FOLD_MAX_TERM >> 2) << 5; // the first offset the fold leaves
+        assert_eq!(top, 0x80_0000);
+        assert!(list_fold_applies(0) && list_fold_applies(top - 1));
+        assert!(!list_fold_applies(top) && !list_fold_applies(0x8000_0000) && !list_fold_applies(u32::MAX));
+        let ks: Vec<u32> = (0..256).chain(top - 256..top).collect();
+        for u in (0..1u32 << 26).step_by(32) {
+            assert!(list_word_holds(u));
+            for &k in &ks {
+                let (a, b) = (list_byte_today(u, k), list_byte_folded(u, k));
+                if a != b {
+                    panic!("u {u:#x} k {k:#x}: {a:#x} vs {b:#x}");
+                }
+                assert!(b < RAW_CAP);
+            }
+        }
+        let edges = [0u32, 32, 64, 0x1000, 0x3f_ffe0, 0x40_0000, (1 << 26) - 64, (1 << 26) - 32];
+        for k in 0..top {
+            for &u in &edges {
+                if list_byte_today(u, k) != list_byte_folded(u, k) {
+                    panic!("u {u:#x} k {k:#x}");
+                }
+            }
+        }
+        // The one outside fact: a word that is no multiple of 32 (or that wraps) reads another dword,
+        // which is why the host counts its words while the switch is on.
+        assert!(!list_word_holds(16) && !list_word_holds(1 << 26));
+        assert_ne!(list_byte_today(16, 16), list_byte_folded(16, 16));
+        assert_ne!(list_byte_today(u32::MAX - 31, 64), list_byte_folded(u32::MAX - 31, 64));
+    }
+
+    /// The fold's note: counted per translation, started again for another program.
+    #[test]
+    fn list_fold_counts_per_program() {
+        {
+            let _h = crate::emit::by_hash::enter_hash(0x1111);
+            count_folded(true);
+            count_folded(true);
+            count_folded(false);
+        }
+        assert_eq!(take_folded(0x1111), (2, 1));
+        assert_eq!(take_folded(0x1111), (0, 0));
+        {
+            let _h = crate::emit::by_hash::enter_hash(0x2222);
+            count_folded(true);
+        }
+        assert_eq!(take_folded(0x1111), (0, 0));
     }
 }

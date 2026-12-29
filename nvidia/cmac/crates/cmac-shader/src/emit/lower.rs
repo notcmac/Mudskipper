@@ -1243,6 +1243,9 @@ struct Lower<'a> {
     /// the switch takes the program.
     scalar_alike: Option<super::alike::Alike>,
     scalar_reads: Option<super::scalar_reads::ScalarReadCounts>,
+    /// 2026-12-28 (`CMAC_AMD_XR1_MED3_TRIM`, an AMD host only, round 1 lane guard): the
+    /// lowering's non-IEEE med3 sites and NaN selects dropped; `Some` while the trim is armed.
+    med3_trim: Option<super::bitcode::opt::guard_sel::Med3Counts>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
     /// The program tests float classes (`v_cmp_class_*`, `v_cmpx_class_*`): `FAST_MUL_LEGACY`
@@ -1409,6 +1412,9 @@ struct Lower<'a> {
     /// also makes its widen's f32 ([`super::bitcode::opt::half_value`]); false unless it takes
     /// the program.
     half_value: bool,
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`, an AMD host only): the
+    /// shorter narrowings ([`super::f16_xr1`]) and their sites; `None` unless one takes the program.
+    xr1_f16: Option<super::f16_xr1::Sites>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
 }
@@ -6425,6 +6431,18 @@ impl<'a> Lower<'a> {
             }
             // cmac-key:sibling-begin
             // cmac-key:new-work-begin tune
+            // (2026-12-28, the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`: the console's
+            // wave of 32 declared for an undeclared compute program the switch takes, before the
+            // body is lowered, so the group's shape and thread ids follow it; `console_wave`.)
+            if super::console_wave::takes(super::by_hash::current_hash()) {
+                let compute = !s.pixel && s.mesh.is_none();
+                let outcome =
+                    super::console_wave::decide(compute, x.native.wave64, s.wave_size, cs.threads, host_max_wave());
+                if let Ok(w) = outcome {
+                    s.wave_size = Some(w);
+                }
+                super::console_wave::survey(super::by_hash::current_hash(), outcome);
+            }
             // (2026-12-23, the learning plan's B1: a tuned program's group-memory floor, after the
             // wave decision so a program without group memory keeps its declaration, and after
             // every slot the lowering hands out, so no address moves; `emit::tune`.)
@@ -6711,6 +6729,7 @@ impl<'a> Lower<'a> {
             // cmac-key:new-work-begin tune
             scalar_alike,
             scalar_reads,
+            med3_trim: super::bitcode::opt::guard_sel::med3_counts(),
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             has_class_check,
@@ -6798,6 +6817,7 @@ impl<'a> Lower<'a> {
             // cmac-key:new-work-begin half-alu
             half_alu: super::half_alu::takes(super::by_hash::current_hash()).then(Default::default),
             half_value: super::bitcode::opt::half_value::takes(super::by_hash::current_hash()),
+            xr1_f16: super::f16_xr1::Sites::for_program(super::by_hash::current_hash()),
             // cmac-key:new-work-end
             // cmac-key:sibling-end
         }
@@ -7697,6 +7717,11 @@ impl<'a> Lower<'a> {
         if let Some(counts) = self.scalar_reads {
             super::scalar_reads::survey(super::by_hash::current_hash(), counts);
         }
+        // (2026-12-28, `CMAC_AMD_XR1_MED3_TRIM`: the program's med3 sites and trims, told by its
+        // latest lowering; `emit/new_work/guard_sel.rs`.)
+        if let Some(counts) = self.med3_trim {
+            super::bitcode::opt::guard_sel::med3_survey(super::by_hash::current_hash(), counts);
+        }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         // cmac-key:sibling-begin
@@ -7742,6 +7767,10 @@ impl<'a> Lower<'a> {
         // its latest lowering, for the host's note and the black box)
         if let Some(sites) = self.half_alu.take() {
             super::half_alu::survey(super::by_hash::current_hash(), sites);
+        }
+        // (2026-12-28, `CMAC_AMD_XR1_F16_VALUE` / `_RTZ`: the program's shorter narrowings, told)
+        if let Some(s) = self.xr1_f16.take() {
+            super::f16_xr1::survey(super::by_hash::current_hash(), s.counts);
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
@@ -9289,6 +9318,15 @@ impl<'a> Lower<'a> {
         }
         let before = self.s.m.inst_count();
         let live = mode == F16Native::Live;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-28, `CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`: a shorter narrowing in
+        // a program one takes, `f16_xr1`; elsewhere, and at exact sites, today's below.)
+        if live && let Some(r) = self.xr1_f16_bits(f, rtz, kind, exact, before) {
+            return r;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let r = if live {
             self.f16_short(f, rtz, exact)
         } else {
@@ -9343,6 +9381,82 @@ impl<'a> Lower<'a> {
         let sign = self.s.m.bin(c, Bin::And, x, m);
         let r = self.s.m.bin(c, Bin::Or, r, sign);
         self.as_float(r)
+    }
+
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`, [`super::f16_xr1`]). `f`
+    /// narrowed by the shorter form a program's switch takes for a site toward zero (`rtz`) or to
+    /// nearest even, not `exact`; counted as [`Self::f16_bits`] counts (`before`: the module's
+    /// size before the narrowing). `None`: today's form.
+    fn xr1_f16_bits(&mut self, f: V, rtz: bool, kind: &str, exact: bool, before: usize) -> Option<V> {
+        if !self.xr1_f16.is_some_and(|s| s.takes_site(rtz, exact)) {
+            return None;
+        }
+        let r = if rtz {
+            // P3: the card's own conversion toward zero
+            self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f])
+        } else {
+            self.xr1_value_form(f)
+        };
+        let ops = (self.s.m.inst_count() - before) as u64;
+        self.f16_sites.add(kind, exact, rtz, true, ops);
+        let counts = &mut self.xr1_f16.as_mut().expect("taken").counts;
+        if rtz {
+            counts.rtz += 1;
+        } else {
+            counts.value += 1;
+        }
+        // (`CMAC_AMD_HALF_VALUE` with it: the f32 a widen reads, beside it, as for today's form)
+        if self.half_value && !rtz {
+            let value = self.half_value_of(f);
+            self.s.m.half_values.push((r, value, false));
+        }
+        Some(r)
+    }
+
+    /// 2026-12-28 (P2, `CMAC_AMD_XR1_F16_VALUE`). `f` narrowed to nearest even (the bits of
+    /// [`Self::f16_short`]): `|f|` rounded onto the f16 grid in f32 (`(|f| + c) - c`, `c =
+    /// 2^(e + 13)`, `e` its exponent held to -14..15; past the largest half an infinity), then one
+    /// `legacyF32ToF16` of that half; a NaN today's bits (the top of its payload, quieted); the
+    /// sign put back on the bits. Model: `f16_xr1::value_model`.
+    fn xr1_value_form(&mut self, f: V) -> V {
+        use super::bitcode::opt::half_value::{HIGH_EXP, LOW_EXP, MAX_HALF, SHIFT_EXP};
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        let m = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, x, m);
+        let lo = k(self, LOW_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[e, lo]);
+        let hi = k(self, HIGH_EXP);
+        let e = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[e, hi]);
+        let shift = k(self, SHIFT_EXP);
+        let e = self.s.m.bin(c, Bin::Add, e, shift);
+        let step = self.as_float(e);
+        let af = self.as_float(a);
+        let up = self.s.m.bin(c, Bin::Add, af, step);
+        let r = self.s.m.bin(c, Bin::Sub, up, step);
+        let max = self.s.m.f32(MAX_HALF.to_bits());
+        let over = self.s.m.cmp(c, pred::OGT, r, max);
+        let inf = self.s.m.f32(0x7F80_0000);
+        let r = self.s.m.select(c, over, inf, r);
+        let h = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[r]);
+        // NaN: the top of its payload, quieted, as `f16_short` (whatever the conversion gives)
+        let infinity = k(self, 0x7F80_0000);
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let k13 = k(self, 13);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let h = self.s.m.select(c, is_nan, nan, h);
+        let k16 = k(self, 16);
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        self.s.m.bin(c, Bin::Or, h, sign)
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end
@@ -9655,6 +9769,25 @@ impl<'a> Lower<'a> {
         }
         let lo = self.binary(36, a, b);
         let median = self.median_with_pair_min(a, b, third, lo);
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, `CMAC_AMD_XR1_MED3_TRIM`, an AMD host only, round 1 lane guard: with
+        // `x` and a smaller constant in the first two operands and the larger constant third, the
+        // NaN select below is the identity, so the median alone is the same bits in every lane;
+        // the proof and its tests are in `emit/new_work/guard_sel.rs`.)
+        if self.med3_trim.is_some() {
+            let k = [a, b, third].map(|x| self.s.m.float_k(x));
+            let trim = super::bitcode::opt::guard_sel::med3_nan_select_identity(k);
+            if let Some(n) = self.med3_trim.as_mut() {
+                n.sites += 1;
+                n.trimmed += u32::from(trim);
+            }
+            if trim {
+                return median;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let least = self.binary(36, lo, third);
         let nan_a = self.is_nan_f32(a);
         let nan_b = self.is_nan_f32(b);
@@ -15682,6 +15815,90 @@ impl<'a> Lower<'a> {
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin overhaul
+    /// 2026-12-28 (the translator-efficiency plan's round 1 lane "scalar" P2,
+    /// `CMAC_AMD_XR1_LIST_FOLD`, an armed program's translation alone): the heap slot of a view
+    /// table's descriptor at console byte `u + k`, where `base` (the load's base register) is the
+    /// table's own user-data word `u` (root parameter `param`, dword 0) and no offset register is
+    /// added (`no_soffset`): the list word at byte `((u >> 5) << 2) + ((k >> 5) << 2)` of `t252`,
+    /// the dword [`Self::heap_slot`] reads at `((u + k) >> 5) << 2` for every word the host writes
+    /// (`overhaul_xlate`'s proof). `None` where the transform is not taken or the read is not of
+    /// that shape (counted as left).
+    fn list_fold(&mut self, base: Value, param: usize, k: u32, no_soffset: bool) -> Option<V> {
+        use super::amd_speed::overhaul as oh;
+        use super::bitcode::opt::overhaul_xlate as xl;
+        if !oh::takes(oh::LIST_FOLD) {
+            return None;
+        }
+        let table = self.x.native.layout.get(param).is_some_and(|p| p.root == RootType::Table);
+        let own_word = self.params.get(&base) == Some(&(param, 0)) && table;
+        // (2026-12-29, translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`: the base a scalar copy
+        // of the table's own word, `s_mov_b32 sN, s<word>` as the console code makes for a table's
+        // 64-bit address pair; the same bits, so the same fold and the same proof.)
+        let copied = !own_word && table && oh::takes(oh::LIST_COPY) && self.list_word_copy(base, param);
+        let u = if no_soffset && (own_word || copied) && xl::list_fold_applies(k) { self.i32_of(base).ok() } else { None };
+        let Some(u) = u else {
+            xl::count_folded(false);
+            if copied {
+                xl::count_copied(false);
+            }
+            return None;
+        };
+        xl::count_folded(true);
+        if copied {
+            xl::count_copied(true);
+        }
+        let c = self.cur;
+        let five = self.s.m.i32(5);
+        let two = self.s.m.i32(2);
+        let index = self.s.m.bin(c, Bin::LShr, u, five);
+        let part = self.s.m.bin(c, Bin::Shl, index, two);
+        let term = (k >> 5) << 2;
+        let byte = if term == 0 {
+            part
+        } else {
+            let t = self.s.m.i32(term);
+            self.s.m.bin(c, Bin::Add, part, t)
+        };
+        let h = self.s.root_srv_handle(super::shader::SLOT_TABLES);
+        // `part <= 0x1fff_fffc` and `term < 0x10_0000`, so `byte < 0x7fff_ffc0` for every `u`.
+        let r = self.s.raw_buffer_load_i32(c, h, byte, 1, 4, true);
+        Some(self.s.m.extract(c, r, 0))
+    }
+
+    /// 2026-12-29 (translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`): whether `v` is a copy of
+    /// root parameter `param`'s dword 0 as the program has it on entry: an `s_mov_b32` of one
+    /// scalar register (up to four in a chain) whose source is that entry value. A move copies the
+    /// 32 bits as they are, so `v` holds the host's table word itself. Anything else (a phi, a
+    /// constant, a 64-bit move, any other instruction) is no copy.
+    fn list_word_copy(&self, mut v: Value, param: usize) -> bool {
+        for _ in 0..4 {
+            if self.phi_at.contains_key(&v) {
+                return false;
+            }
+            let Some(&b) = self.def_block.get(&v) else { return false };
+            let Some(inst) = self.x.p.blocks[b].insts.iter().find(|i| i.writes.iter().any(|w| w.1 == v)) else {
+                return false;
+            };
+            let Fields::Sop { src, .. } = &inst.fields else { return false };
+            if inst.name() != "s_mov_b32" || src.len() != 1 || inst.writes.len() != 1 {
+                return false;
+            }
+            let Operand::Scalar { code, .. } = src[0] else { return false };
+            if code == NULL {
+                return false;
+            }
+            let Some(from) = inst.read(Reg::S(code)) else { return false };
+            if self.params.get(&from) == Some(&(param, 0)) {
+                return true;
+            }
+            v = from;
+        }
+        false
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The byte offset `off` through a raw view that begins `shift` bytes
     /// early (bounded by `shift_max`), in the current block: `off + shift`, or
     /// `off` itself where the sum passes 2^32.
@@ -15909,6 +16126,24 @@ impl<'a> Lower<'a> {
         };
         let c = self.cur;
         let base = li.read(Reg::S(code)).ok_or("a descriptor load")?;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin overhaul
+        // (2026-12-28, the translator-efficiency plan's round 1 lane "scalar" P2,
+        // `CMAC_AMD_XR1_LIST_FOLD`, an armed program's translation alone: a view table's list word
+        // at a fixed offset from the table's own user-data word, its address folded.)
+        if root == RootType::Table
+            && !sampler
+            && let Some(slot) = self.list_fold(
+                base,
+                a.param,
+                (*offset as u32).wrapping_add(4 * u32::from(first)),
+                matches!(soffset, Operand::Scalar { code: NULL, .. }),
+            )
+        {
+            return Ok(slot);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let mut addr = self.i32_of(base)?;
         let k = self
             .s
@@ -22632,6 +22867,50 @@ mod int_image_load_tests {
         if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
             let mut copy = value.clone();
             v.validate(&mut copy).expect("the value form validates");
+        }
+    }
+
+    /// 2026-12-28 (`CMAC_AMD_XR1_F16_VALUE` / `CMAC_AMD_XR1_F16_RTZ`): each switch takes only its
+    /// own rounding's sites; off, set for another program, or with the other rounding's sites
+    /// only, the DXIL is byte for byte today's. The validator, where the SDK has it, takes both.
+    #[test]
+    fn xr1_f16_forms_take_only_their_own_sites() {
+        use super::super::f16_xr1::{self, Form};
+        use super::super::f16native::{F16Native, with_mode};
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0 (three narrowings)
+        let body = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2)];
+        let run = |value: Switch, rtz: Switch, prelude: &[u32]| {
+            let _ = f16_xr1::take_last();
+            let dxil = with_mode(F16Native::Live, || {
+                f16_xr1::with_switch(Form::Value, value, || {
+                    f16_xr1::with_switch(Form::Rtz, rtz, || lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), &body).dxil)
+                })
+            });
+            (dxil, f16_xr1::take_last())
+        };
+        let rtz_mode = [0xBFA4_000C, 0xBF80_0007];
+        for prelude in [&[][..], &rtz_mode[..]] {
+            let toward_zero = !prelude.is_empty();
+            let (stock, none) = run(Switch::Off, Switch::Off, prelude);
+            assert_eq!(none, None, "off: nothing done");
+            let other = Switch::Programs(vec![0x59b1_ba49_4f18_c894]);
+            let (dxil, none) = run(other.clone(), other, prelude);
+            assert!(none.is_none() && dxil == stock, "another program's list");
+            let (mine, theirs) = if toward_zero { (Switch::Off, Switch::All) } else { (Switch::All, Switch::Off) };
+            let (taken, counts) = run(mine.clone(), theirs.clone(), prelude);
+            let counts = counts.expect("taken");
+            assert_eq!((counts.value, counts.rtz), if toward_zero { (0, 3) } else { (3, 0) }, "{counts:?}");
+            assert_ne!(taken, stock);
+            // (the other rounding's switch alone: surveyed, nothing taken, today's DXIL)
+            let (kept, counts) = run(theirs, mine, prelude);
+            assert_eq!(counts.map(|c| (c.value, c.rtz)), Some((0, 0)));
+            assert_eq!(kept, stock, "the other rounding's switch: today's DXIL");
+            if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+                let mut copy = taken.clone();
+                v.validate(&mut copy).expect("the shorter form validates");
+            }
         }
     }
     // cmac-key:new-work-end

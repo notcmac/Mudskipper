@@ -1341,7 +1341,7 @@ pub(crate) fn run() -> Result<()> {
     }
     choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
-    // Which packs ride in this exe (2026-12-14): cmac, dlss, fsr, vise.
+    // Which packs ride in this exe (2026-12-14): cmac, dlss, fsr, vise, xess (2026-12-29).
     let inside = cmac::pack::inside();
     if inside.contains(&"cmac") {
         tracing::info!(packs = %inside.join(", "), "files packed in mudskipper.exe");
@@ -1354,7 +1354,7 @@ pub(crate) fn run() -> Result<()> {
 
 /// `mudskipper.exe packs` (2026-12-14): each pack this program carries, its
 /// files and their size, one line each; an error where a pack named in
-/// `require` (`cmac`, `dlss`, `fsr`, `vise`) holds nothing, so a release
+/// `require` (`cmac`, `dlss`, `fsr`, `vise`, `xess`) holds nothing, so a release
 /// check can refuse an exe built without, say, the CMAC Engine.
 pub(crate) fn packs(require: &[String]) -> Result<()> {
     let listed = cmac::pack::listing()?;
@@ -1371,7 +1371,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
         match listed.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
             Some(l) if l.files > 0 => {}
             Some(_) => missing.push(name.to_owned()),
-            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, vise)"),
+            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, vise, xess)"),
         }
     }
     anyhow::ensure!(missing.is_empty(), "mudskipper.exe was built without these packs: {}", missing.join(", "));
@@ -1414,6 +1414,20 @@ fn provide_dlss() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `packs --require` knows Intel's XeSS files (2026-12-29): a release check of
+    /// `cmac,dlss,fsr,vise,xess` refuses an exe only for a pack it lacks, never for the name.
+    #[test]
+    fn packs_requires_xess_by_name() {
+        let carried = cmac::pack::carries_xess();
+        let got = packs(&["xess".to_owned()]);
+        assert_eq!(got.is_ok(), carried, "{got:?}");
+        if let Err(e) = got {
+            assert!(e.to_string().contains("built without these packs: xess"), "{e}");
+        }
+        let unknown = packs(&["xes".to_owned()]).unwrap_err().to_string();
+        assert!(unknown.contains("no pack is called xes") && unknown.contains("xess"), "{unknown}");
+    }
 
     #[test]
     fn the_dlss_files_are_copied_beside_the_program() {

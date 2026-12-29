@@ -659,7 +659,11 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             add(Group::Upscaling, &[Row(What::Int8), Row(What::FgBackend), Row(What::MfgUnlocker)]);
             add(Group::Upscaling, &[Key("CMAC_FG_CAMERA"), Id::Start("sl_hudless")]);
         }
-        add(Group::Upscaling, &[Row(What::XessFg)]);
+        // (Not where the frame generation row offers Intel XeSS itself, an AMD or Intel
+        // card, 2026-12-29: `Choices::xess_fg_most`.)
+        if c.xess_fg_most() < 2 {
+            add(Group::Upscaling, &[Row(What::XessFg)]);
+        }
         add(Group::Upscaling, &[Key("CMAC_SHARPENER")]);
     } else {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Framegen), Row(What::FramegenTimes), Row(What::FramegenTarget), Row(What::Cap)]);
@@ -1233,6 +1237,11 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 }
             }
         }
+        // Intel XeSS frame generation chosen in the row (2026-12-29, an AMD or Intel card).
+        Id::Row(What::FramegenLevel) if c.xess_fg_main() && c.fsr != 0 => {
+            let n = c.xess_fg_times() - 1;
+            format!("Intel XeSS frame generation: {n} generated frame{} for each drawn one, in place of GDFG; adds a little delay.", if n == 1 { "" } else { "s" })
+        }
         Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) => {
             if !(c.framegen && c.fsr != 0) {
                 "Every frame shown is drawn by the game.".to_owned()
@@ -1314,7 +1323,9 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Why FSR 4 is not among the choices of an AMD card not made for it (2026-12-26).
-        Id::Row(What::FsrVersion) if c.maker == Maker::Amd && !c.fsr4_offered() && !c.xess_sr => t("launcher.fsr_version.older").to_owned(),
+        Id::Row(What::FsrVersion) if c.maker == Maker::Amd && !c.fsr4_offered() => t("launcher.fsr_version.older").to_owned(),
+        // (No XeSS upscaler on an AMD card, 2026-12-29: `window::xess_sr_for`.)
+        Id::Row(What::FsrVersion) if c.maker == Maker::Amd => return None,
         // Intel XeSS as the upscaler: offered with Ready Check's XeSS, else where to get
         // it.
         Id::Row(What::FsrVersion) => {

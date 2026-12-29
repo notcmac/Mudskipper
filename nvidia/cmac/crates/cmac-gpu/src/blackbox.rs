@@ -352,6 +352,18 @@ pub(crate) fn note_twin_readers(aux: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::TwinReaders, aux, bb::StrId::NONE, p);
 }
 
+/// `crate::twinreaders`'s window, one per watched R32G32B32A32_UINT target (the waste hunt's item
+/// 7, `CMAC_TWIN_READERS` with `CMAC_AMD_W0_COUNTERS`; `amd.w0.clear_reads`, 911).
+pub(crate) fn note_clear_reads(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::ClearReads, aux, bb::StrId::NONE, p);
+}
+
+/// With [`note_clear_reads`], one per possible reader of a clear (by program and way) and per writer
+/// named (`aux` 0x100 or 0x200 | the texture's number; `amd.w0.clear_reader`, 912).
+pub(crate) fn note_clear_reader(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::ClearReader, aux, bb::StrId::NONE, p);
+}
+
 /// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
 /// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
 pub(crate) fn note_barrier_cut(p: [u64; 4]) {
@@ -649,7 +661,58 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
     let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
-    bb::set_meta("shader.zero_sign.list", &list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default()));
+    // 2026-12-28 (translator plan round 1, lane szero P1): the list widened by
+    // `CMAC_AMD_XR1_ZERO_SIGN` (while `CMAC_AMD_ZERO_SIGN` is unset) is said once, as such.
+    let widened = cmac_shader::emit::zero_sign_widened();
+    let list = if widened {
+        let v = std::env::var(cmac_shader::emit::ZERO_SIGN_XR1_SWITCH).unwrap_or_default();
+        widen_words(&v, &cmac_shader::emit::zero_sign_widen_switch())
+    } else {
+        list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default())
+    };
+    if widened {
+        tracing::info!(switch = cmac_shader::emit::ZERO_SIGN_XR1_SWITCH, "translator: signed-zero drop list {list}");
+        bb::set_meta("shader.amd_xr1_zero_sign", &list);
+    }
+    bb::set_meta("shader.zero_sign.list", &list);
+    // 2026-12-29 (translator plan round 2 item 4): the list widened past the top 40 by
+    // `CMAC_AMD_XR2_ZERO_SIGN`, said once when set: a line, the meta `shader.amd_xr2_zero_sign` and
+    // `speed.CMAC_AMD_XR2_ZERO_SIGN`.
+    if let Ok(v) = std::env::var(cmac_shader::emit::ZERO_SIGN_XR2_SWITCH) {
+        let words = xr2_words(&v, &cmac_shader::emit::zero_sign_xr2_switch(), std::env::var_os(cmac_shader::emit::ZERO_SIGN_SWITCH).is_some());
+        tracing::info!(switch = cmac_shader::emit::ZERO_SIGN_XR2_SWITCH, "translator: signed-zero drop list past the top 40: {words}");
+        bb::set_meta("shader.amd_xr2_zero_sign", &words);
+        note_speed_switch(cmac_shader::emit::ZERO_SIGN_XR2_SWITCH, armed && cmac_shader::emit::zero_sign_xr2_switch() != cmac_shader::emit::ZeroSignSwitch::Off);
+    }
+    // (lane szero P2: the tight fix-up form, said once when armed)
+    if cmac_shader::emit::zero_form_armed() {
+        let form = zero_sign_switch_text(&cmac_shader::emit::zero_form_switch());
+        tracing::info!(
+            switch = cmac_shader::emit::ZERO_FORM_SWITCH,
+            "translator: signed-zero fix-ups kept get the tight test ((a|b) == 0x80000000, one op fewer, exact): {form}"
+        );
+        bb::set_meta("shader.amd_xr1_zero_form", &form);
+    }
+}
+
+/// 2026-12-29 (round 2 item 4). `CMAC_AMD_XR2_ZERO_SIGN`'s words: what it adds, and that a
+/// `CMAC_AMD_ZERO_SIGN` value set (`base_set`) wins over it.
+fn xr2_words(value: &str, xr2: &cmac_shader::emit::ZeroSignSwitch, base_set: bool) -> String {
+    let added = match xr2 {
+        cmac_shader::emit::ZeroSignSwitch::Programs(l) => format!("{} programs added", l.len()),
+        other => zero_sign_switch_text(other),
+    };
+    let wins = if base_set { "; not taken: CMAC_AMD_ZERO_SIGN is set and wins" } else { "" };
+    format!("widened: CMAC_AMD_XR2_ZERO_SIGN={} ({added} past the top 40){wins}", value.trim())
+}
+
+/// 2026-12-28 (lane szero P1). The list meta's words where `CMAC_AMD_XR1_ZERO_SIGN` made it.
+fn widen_words(value: &str, widen: &cmac_shader::emit::ZeroSignSwitch) -> String {
+    let added = match widen {
+        cmac_shader::emit::ZeroSignSwitch::Programs(l) => format!("{} programs added", l.len()),
+        other => zero_sign_switch_text(other),
+    };
+    format!("widened: CMAC_AMD_XR1_ZERO_SIGN={} ({added} to the AMD default)", value.trim())
 }
 
 /// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
@@ -698,14 +761,22 @@ fn zero_sign(n: &cmac_shader::emit::ZeroSignNote) {
         "program {program}: {} signed-zero fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 operand), {} kept",
         c.sites, c.dead, c.signs, c.kept
     );
-    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, "translator zero sign: {message}");
+    // (2026-12-28, lane szero P2: the kept ones made tight, said only while the tight form is armed)
+    let form = cmac_shader::emit::zero_form_armed();
+    let message = if form { format!("{message}, {} made tight", c.tight) } else { message };
+    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, tight = c.tight, "translator zero sign: {message}");
     if bb::running() {
         let shape = bb::payload::fnv64(&[b"zero_sign", &[u8::from(c.kept > 0)]]);
         bb::log_event(3, "cmac_shader::zero_sign", shape, &message);
-        bb::set_meta(
-            "shader.zero_sign.counts",
-            &format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept),
-        );
+        if form && c.tight > 0 {
+            let shape = bb::payload::fnv64(&[b"zero_form", &[1]]);
+            bb::log_event(3, "cmac_shader::zero_form", shape, &message);
+        }
+        let mut counts = format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept);
+        if form {
+            counts.push_str(&format!(", made tight {}", t.tight));
+        }
+        bb::set_meta("shader.zero_sign.counts", &counts);
     }
 }
 
@@ -728,6 +799,24 @@ fn the_zero_sign_meta_names_its_programs() {
     assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
     assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", true, None), "the AMD default");
     assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", false, Some("off")), "explicit: CMAC_AMD_ZERO_SIGN=off");
+    // (2026-12-28, lane szero P1)
+    assert_eq!(
+        widen_words(" 1 ", &cmac_shader::emit::parse_zero_sign_widen(Some("1"))),
+        format!("widened: CMAC_AMD_XR1_ZERO_SIGN=1 ({} programs added to the AMD default)", cmac_shader::emit::ZERO_SIGN_XR1_TOP.len())
+    );
+    assert_eq!(
+        widen_words("all", &cmac_shader::emit::parse_zero_sign_widen(Some("all"))),
+        "widened: CMAC_AMD_XR1_ZERO_SIGN=all (on (every program) to the AMD default)"
+    );
+    // (2026-12-29, round 2 item 4)
+    assert_eq!(
+        xr2_words(" 1", &cmac_shader::emit::parse_zero_sign_xr2(Some("1")), false),
+        format!("widened: CMAC_AMD_XR2_ZERO_SIGN=1 ({} programs added past the top 40)", cmac_shader::emit::ZERO_SIGN_XR2_MORE.len())
+    );
+    assert_eq!(
+        xr2_words("0", &cmac_shader::emit::parse_zero_sign_xr2(Some("0")), true),
+        "widened: CMAC_AMD_XR2_ZERO_SIGN=0 (off past the top 40); not taken: CMAC_AMD_ZERO_SIGN is set and wins"
+    );
     assert_eq!(
         list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),
         "explicit: CMAC_AMD_HALF_ALU=59b1ba494f18c894,71883e40620a567a"
@@ -1077,6 +1166,76 @@ fn the_half_value_words_name_programs() {
     assert_eq!(half_value_text(&n), "program 17e736204a05a105: 140 value forms made, 120 widens read one");
 }
 
+// ---- the translator's shorter f16 narrowings (AMD, 2026-12-28, round 1 lane f16) ----
+
+/// The host is made: on an AMD card the translator's shorter f16 narrowings (P2
+/// `CMAC_AMD_XR1_F16_VALUE`, P3 `CMAC_AMD_XR1_F16_RTZ`, `cmac_shader::emit`) may be armed; said
+/// once in the log when either is, and each program they take is logged and recorded
+/// ([`f16_xr1`]). The meta `shader.amd_xr1_f16` says each switch's state (on an AMD card only;
+/// never armed on another).
+pub(crate) fn f16_xr1_start(is_amd: bool) {
+    cmac_shader::emit::set_f16_xr1_note(f16_xr1);
+    if !is_amd {
+        return;
+    }
+    use cmac_shader::emit::F16Xr1Form as F;
+    let (value, rtz) = (cmac_shader::emit::f16_xr1_armed(F::Value), cmac_shader::emit::f16_xr1_armed(F::Rtz));
+    let what = f16_xr1_switch_text(
+        &half_alu_text(&cmac_shader::emit::f16_xr1_switch(F::Value), Ok(value)),
+        &half_alu_text(&cmac_shader::emit::f16_xr1_switch(F::Rtz), Ok(rtz)),
+    );
+    if value || rtz {
+        tracing::info!(value, rtz, "translator: shorter f16 narrowings (round 1 P2/P3): {what}");
+    }
+    bb::set_meta("shader.amd_xr1_f16", &what);
+}
+
+fn f16_xr1_switch_text(value: &str, rtz: &str) -> String {
+    format!(
+        "{}: {value}; {}: {rtz}",
+        cmac_shader::emit::XR1_F16_VALUE_SWITCH,
+        cmac_shader::emit::XR1_F16_RTZ_SWITCH
+    )
+}
+
+/// One program the shorter narrowings took (`cmac_shader::emit::F16Xr1Note`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::f16_xr1`; its shape says which forms made a site)
+/// and the meta `shader.amd_xr1_f16.counts` updated.
+fn f16_xr1(n: &cmac_shader::emit::F16Xr1Note) {
+    let (c, t) = (n.counts, n.totals);
+    let message = f16_xr1_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), value = c.value, rtz = c.rtz, "translator xr1 f16: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"f16_xr1", &[u8::from(c.value > 0) | u8::from(c.rtz > 0) << 1]]);
+        bb::log_event(3, "cmac_shader::f16_xr1", shape, &message);
+        bb::set_meta("shader.amd_xr1_f16.counts", &format!("programs {}, to nearest even {}, toward zero {}", t.programs, t.value, t.rtz));
+    }
+}
+
+fn f16_xr1_text(n: &cmac_shader::emit::F16Xr1Note) -> String {
+    format!(
+        "program {:016x}: {} narrowings to nearest even by the value form and one conversion, {} toward zero by one conversion",
+        n.program, n.counts.value, n.counts.rtz
+    )
+}
+
+/// 2026-12-28. The shorter narrowings' words name programs and switches the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_f16_xr1_words_name_programs() {
+    use cmac_shader::emit::{F16Xr1Counts, F16Xr1Note, F16Xr1Totals};
+    let n = F16Xr1Note {
+        program: 0x59b1_ba49_4f18_c894,
+        counts: F16Xr1Counts { value: 94, rtz: 0 },
+        totals: F16Xr1Totals { programs: 1, value: 94, rtz: 0 },
+    };
+    assert_eq!(
+        f16_xr1_text(&n),
+        "program 59b1ba494f18c894: 94 narrowings to nearest even by the value form and one conversion, 0 toward zero by one conversion"
+    );
+    assert_eq!(f16_xr1_switch_text("off", "on"), "CMAC_AMD_XR1_F16_VALUE: off; CMAC_AMD_XR1_F16_RTZ: on");
+}
+
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half
@@ -1240,6 +1399,127 @@ fn the_guard_selects_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's round 1, lane guard (AMD, 2026-12-28) ----
+
+/// The host is made: on an AMD card the X7 widening (`CMAC_AMD_XR1_GUARD_WIDE`, the programs it
+/// adds to the guarded-write selects' default; each is then logged by [`guard_sel`], event 982)
+/// and the med3 NaN-select trim (`CMAC_AMD_XR1_MED3_TRIM`, each program it lowers logged and
+/// recorded, [`xr1_med3`]) may be armed. Said once when either is asked; the metas
+/// `shader.amd_xr1_guard_wide` and `shader.amd_xr1_med3_trim` say what each does (on an AMD card
+/// only).
+pub(crate) fn xr1_guard_start(is_amd: bool) {
+    use cmac_shader::emit;
+    emit::set_xr1_med3_note(xr1_med3);
+    if !is_amd {
+        return;
+    }
+    let wide = xr1_wide_text(emit::xr1_guard_wide_asked(), emit::xr1_guard_wide_armed());
+    let med3 = if emit::xr1_med3_trim_armed() { "on (every program's non-IEEE med3 clamp layouts)" } else { "off" };
+    if emit::xr1_guard_wide_asked() {
+        tracing::info!(switch = emit::XR1_GUARD_WIDE_SWITCH, "translator: X7 widening: {wide}");
+    }
+    if emit::xr1_med3_trim_armed() {
+        tracing::info!(switch = emit::XR1_MED3_TRIM_SWITCH, "translator: med3 NaN-select trim: {med3}");
+    }
+    bb::set_meta("shader.amd_xr1_guard_wide", &wide);
+    bb::set_meta("shader.amd_xr1_med3_trim", med3);
+    // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD`'s line, meta, switch note and event 916,
+    // when it is set.)
+    let xr2 = emit::xr2_guard();
+    if *xr2 != emit::Xr2Guard::Off {
+        let default = emit::guard_sel_switch();
+        let (text, p) = xr2_guard_text(xr2, emit::guard_sel_from_default(), default);
+        tracing::info!(switch = emit::XR2_GUARD_SWITCH, "translator round 2 guard: {text}");
+        bb::set_meta("shader.amd_xr2_guard", &text);
+        note_speed_switch(emit::XR2_GUARD_SWITCH, emit::xr2_guard_armed());
+        if bb::running() {
+            bb::event_note(bb::EventKind::AmdXr2Guard, bb::StrId::NONE, p, &text);
+        }
+    }
+}
+
+/// 2026-12-29 (round 2 item 3): `CMAC_AMD_XR2_GUARD`'s words and event 916's numbers (pure): what it
+/// adds to the guarded-write selects' list `list` (this process's, with it), or that it stands aside
+/// while `CMAC_AMD_GUARD_SELECTS` is set (`from_default` false).
+fn xr2_guard_text(
+    xr2: &cmac_shader::emit::Xr2Guard,
+    from_default: bool,
+    list: &cmac_shader::emit::GuardSelSwitch,
+) -> (String, [u64; 4]) {
+    use cmac_shader::emit::{GuardSelSwitch as S, Xr2Guard as X, guard_sel_form_text};
+    let named = match list {
+        S::Off => 0,
+        S::Programs(l) => l.len() as u64,
+    };
+    if !from_default {
+        let text = format!("asked, no effect: {} is set and wins", cmac_shader::emit::GUARD_SELECTS_SWITCH);
+        return (text, [0, 0, 1, named]);
+    }
+    match xr2 {
+        X::Off => ("off".to_owned(), [0; 4]),
+        X::All => (
+            format!("on (every program the list of {named} leaves out takes the gs form)"),
+            [0, 0, 0, named],
+        ),
+        X::Programs(extra) => {
+            let added: Vec<String> = extra.iter().map(|&(h, f)| format!("{h:016x}={}", guard_sel_form_text(f))).collect();
+            let with_if = extra.iter().filter(|p| p.1 & 8 != 0).count() as u64;
+            let before = named.saturating_sub(extra.iter().filter(|&&(h, _)| list.form(h).is_some()).count() as u64);
+            (format!("on (adds {}: {})", added.len(), added.join(", ")), [extra.len() as u64, with_if, 0, before])
+        }
+    }
+}
+
+/// 2026-12-29. `CMAC_AMD_XR2_GUARD`'s meta says what it adds, or that it stands aside.
+#[cfg(test)]
+#[test]
+fn the_xr2_guard_meta_says_what_it_adds() {
+    use cmac_shader::emit::{GuardSelSwitch as S, Xr2Guard as X, parse_guard_sel};
+    let extra = X::Programs(vec![(0x1cd9_bc63_4417_a981, 7), (0xb58e_b3ca_6ee4_6427, 15)]);
+    let list = parse_guard_sel(Some("a53a7977fe762268=gs,1cd9bc634417a981=gs,b58eb3ca6ee46427=gs+if"));
+    let (text, p) = xr2_guard_text(&extra, true, &list);
+    assert_eq!(text, "on (adds 2: 1cd9bc634417a981=g+s+i, b58eb3ca6ee46427=g+s+i+if)");
+    assert_eq!(p, [2, 1, 0, 1]);
+    assert_eq!(xr2_guard_text(&extra, false, &list).1, [0, 0, 1, 3], "a value set wins");
+    assert_eq!(xr2_guard_text(&X::All, true, &list).1, [0, 0, 0, 3]);
+    assert_eq!(xr2_guard_text(&X::Off, true, &S::Off).0, "off");
+}
+
+/// The widening's meta words: `off`, `on (adds: <hash>=<form>, ...)` or asked but standing aside.
+fn xr1_wide_text(asked: bool, armed: bool) -> String {
+    match (asked, armed) {
+        (false, _) => "off".to_owned(),
+        (true, true) => format!("on (adds: {})", cmac_shader::emit::XR1_GUARD_WIDE),
+        (true, false) => format!("asked, no effect: {} is set and wins", cmac_shader::emit::GUARD_SELECTS_SWITCH),
+    }
+}
+
+/// One program the med3 trim lowered (`cmac_shader::emit::Xr1Med3Note`): a log line, event 954
+/// `amd_xr1_med3_trim` with a note, and the meta `shader.amd_xr1_med3_trim.counts` updated.
+fn xr1_med3(n: &cmac_shader::emit::Xr1Med3Note) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!("program {program}: {} non-IEEE med3 sites, {} NaN selects dropped", c.sites, c.trimmed);
+    tracing::info!(program, sites = c.sites, trimmed = c.trimmed, "translator med3 trim: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.trimmed), t.programs];
+        bb::event_note(bb::EventKind::AmdXr1Med3Trim, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_xr1_med3_trim.counts",
+            &format!("programs {}, med3 sites {}, NaN selects dropped {}", t.programs, t.sites, t.trimmed),
+        );
+    }
+}
+
+/// 2026-12-28. The widening's meta says whether it adds its programs.
+#[cfg(test)]
+#[test]
+fn the_xr1_wide_meta_says_what_it_adds() {
+    assert_eq!(xr1_wide_text(false, false), "off");
+    assert!(xr1_wide_text(true, true).starts_with("on (adds: 46539424133f9b74=gs"));
+    assert_eq!(xr1_wide_text(true, false), "asked, no effect: CMAC_AMD_GUARD_SELECTS is set and wins");
+}
+
 // ---- the translator's loop-invariant arithmetic by program (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card the translator's narrowed loop hoist by program
@@ -1360,6 +1640,77 @@ fn the_gather_hoist_meta_names_its_programs() {
     );
 }
 
+// ---- the translator's console wave by program (AMD, 2026-12-28, phase 3b) ----
+
+/// The host is made: on an AMD card the translator's console wave of 32 for undeclared compute
+/// programs (`CMAC_AMD_XR3B_WAVE`, `cmac_shader::emit`) may be armed; said once in the log when
+/// it is, and each program it takes is logged and recorded ([`console_wave`]). The meta
+/// `shader.amd_xr3b_wave` says the switch's state (on an AMD card only; never armed on another).
+pub(crate) fn console_wave_start(is_amd: bool) {
+    cmac_shader::emit::set_console_wave_note(console_wave);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::console_wave_armed();
+    let what = console_wave_switch_text(cmac_shader::emit::console_wave_switch());
+    if armed {
+        tracing::info!(armed, switch = cmac_shader::emit::XR3B_WAVE_SWITCH, "translator: console wave by program (phase 3b): {what}");
+    }
+    bb::set_meta("shader.amd_xr3b_wave", &what);
+}
+
+fn console_wave_switch_text(s: &cmac_shader::emit::ConsoleWaveSwitch) -> String {
+    use cmac_shader::emit::ConsoleWaveSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (all programs)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch takes (`cmac_shader::emit::ConsoleWaveNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::console_wave`; its shape says declared or the
+/// reason kept) and the meta `shader.amd_xr3b_wave.counts` updated.
+fn console_wave(n: &cmac_shader::emit::ConsoleWaveNote) {
+    let message = console_wave_text(n);
+    let program = format!("{:016x}", n.program);
+    tracing::info!(program, declared = n.outcome.is_ok(), "translator xr3b wave: {message}");
+    if bb::running() {
+        let code = match n.outcome {
+            Ok(_) => 0u8,
+            Err(k) => k.code() as u8,
+        };
+        let shape = bb::payload::fnv64(&[b"console_wave", &[code]]);
+        bb::log_event(3, "cmac_shader::console_wave", shape, &message);
+        let c = n.counts;
+        bb::set_meta("shader.amd_xr3b_wave.counts", &format!("declared {}, kept {}", c.declared, c.kept));
+    }
+}
+
+fn console_wave_text(n: &cmac_shader::emit::ConsoleWaveNote) -> String {
+    match n.outcome {
+        Ok(w) => format!("program {:016x}: the console's wave declared ({w} lanes)", n.program),
+        Err(k) => format!("program {:016x}: wave kept as the lowering made it ({})", n.program, k.words()),
+    }
+}
+
+/// 2026-12-28. The console-wave words name programs and the switch the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_console_wave_words_name_programs() {
+    use cmac_shader::emit::{ConsoleWaveCounts, ConsoleWaveKept, ConsoleWaveNote, parse_console_wave};
+    let c = ConsoleWaveCounts { declared: 1, kept: 0 };
+    let n = ConsoleWaveNote { program: 0x982f_3ccc_d5c0_4294, outcome: Ok(32), counts: c };
+    assert_eq!(console_wave_text(&n), "program 982f3cccd5c04294: the console's wave declared (32 lanes)");
+    let n = ConsoleWaveNote { program: 0x982f_3ccc_d5c0_4294, outcome: Err(ConsoleWaveKept::Declared), counts: c };
+    assert_eq!(console_wave_text(&n), "program 982f3cccd5c04294: wave kept as the lowering made it (a wave size declared already)");
+    assert_eq!(console_wave_switch_text(&parse_console_wave(Some("982f3cccd5c04294"))), "on (1 programs: 982f3cccd5c04294)");
+    assert_eq!(console_wave_switch_text(&parse_console_wave(None)), "off");
+}
+
 // ---- the translator's one-exit loops (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card the translator's one-exit loops by program
@@ -1475,6 +1826,70 @@ fn the_one_exit_meta_names_its_programs_and_forms() {
     assert_eq!(
         one_exit_switch_text(&cmac_shader::emit::parse_one_exit(Some("d9978c76c746d809,982f3cccd5c04294=all"))),
         "on (2 programs: 982f3cccd5c04294=all, d9978c76c746d809=loop)"
+    );
+}
+
+// ---- the translator's pixel helper-select fold (AMD, 2026-12-28) ----
+
+/// The host is made: on an AMD card the translator's pixel helper-select fold by program
+/// (`CMAC_AMD_HELPER_OWN`, `cmac_shader::emit`, order 66 row 7 "uniform-1") may be armed; each
+/// program it takes is logged and recorded as it is translated ([`helper_own`]). The meta
+/// `shader.amd_helper_own` says whether it is armed and for which programs (on an AMD card only;
+/// another card reads the switch and takes nothing).
+pub(crate) fn helper_own_start(is_amd: bool) {
+    cmac_shader::emit::set_helper_own_note(helper_own);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::helper_own_armed();
+    let what = helper_own_switch_text(&cmac_shader::emit::helper_own_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::HELPER_OWN_SWITCH, "translator: pixel helper-select fold by program: {what}");
+    bb::set_meta("shader.amd_helper_own", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: <hash>, ...)`.
+fn helper_own_switch_text(s: &cmac_shader::emit::HelperOwnSwitch) -> String {
+    use cmac_shader::emit::HelperOwnSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch takes, as translated (`cmac_shader::emit::HelperOwnNote`): a log line,
+/// event 997 `amd_helper_own` with a note, and the meta `shader.amd_helper_own.counts` updated.
+fn helper_own(n: &cmac_shader::emit::HelperOwnNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} pixel helper selects, {} folded to their own value, {} kept (not proved alike in every lane), {} kept (another shape)",
+        c.sites, c.folded, c.not_uniform, c.other
+    );
+    tracing::info!(program, sites = c.sites, folded = c.folded, not_uniform = c.not_uniform, other = c.other, "translator helper own: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.folded) << 32 | u64::from(c.not_uniform), u64::from(c.other)];
+        bb::event_note(bb::EventKind::AmdHelperOwn, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_helper_own.counts",
+            &format!("programs {}, sites {}, folded {}, not uniform {}, other {}", t.programs, t.sites, t.folded, t.not_uniform, t.other),
+        );
+    }
+}
+
+/// 2026-12-28. The helper-select fold's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_helper_own_meta_names_its_programs() {
+    use cmac_shader::emit::HelperOwnSwitch as S;
+    assert_eq!(helper_own_switch_text(&S::Off), "off");
+    assert_eq!(helper_own_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        helper_own_switch_text(&cmac_shader::emit::parse_helper_own(Some("1cd9000000000001"))),
+        "on (1 programs: 1cd9000000000001)"
     );
 }
 

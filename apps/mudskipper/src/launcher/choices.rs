@@ -245,6 +245,33 @@ pub(super) const NEURAL_ROWS: [NeuralRow; 8] = [
 /// component from Ready Check. F1's `xess_fg` start row by the same words.
 pub(super) const XESS_FG: [(&str, &str); 4] = [("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")];
 
+/// The most frames Intel XeSS frame generation makes for each drawn one as the frame
+/// generation row's other generator (2026-12-29), on a card of `maker` (`intel`: Intel's
+/// own, a [`Maker::Other`]) with its files here (`files`: packed in this program or from
+/// Ready Check); 0 where it is not offered. Intel caps other makers' cards at 2x
+/// (`cmac-gpu` `xefg.rs`, `capped`), so an AMD card is offered 2x and an Intel card 2x
+/// to 4x. Not on NVIDIA (DLSS's and GDFG there, as before) or another card.
+pub(super) const fn xess_fg_most_for(maker: Maker, intel: bool, files: bool) -> u8 {
+    match maker {
+        _ if !files => 0,
+        Maker::Amd => 2,
+        Maker::Other if intel => 4,
+        _ => 0,
+    }
+}
+
+/// Whether the card the game runs on is Intel's (PCI vendor 0x8086), which
+/// [`Maker::Other`] shares with an older NVIDIA card. Never in a test, which has its own.
+pub(super) fn intel_card() -> bool {
+    !cfg!(test) && crate::launcher::pc::pc().card.as_ref().is_some_and(|(vendor, ..)| *vendor == 0x8086)
+}
+
+/// Whether Intel's XeSS files are here: packed in this program (`build.rs` `xess_pack`,
+/// 2026-12-29) or installed by Ready Check.
+pub(super) fn xess_files_here() -> bool {
+    super::cmac::pack::carries_xess() || super::addons::installed("xess").is_some()
+}
+
 /// Who presents DLSS frame generation's frames on an RTX card
 /// (`nv_fg_backend`; 2026-12-19): CMAC's own pacer, or NVIDIA Streamline
 /// with the Streamline component from Ready Check. F1's `fg_backend` start
@@ -1381,6 +1408,27 @@ impl Choices {
         if self.maker == Maker::NvidiaRtx { 6 } else { 4 }
     }
 
+    /// The most frames for each drawn one Intel XeSS frame generation makes as the frame
+    /// generation row's other generator (2026-12-29, the user: XeSS frame generation as a
+    /// choice on AMD and Intel cards, GDFG staying the default); 0 where it is not offered
+    /// ([`xess_fg_most_for`]).
+    pub(super) fn xess_fg_most(&self) -> u8 {
+        xess_fg_most_for(self.maker, intel_card(), cfg!(test) || xess_files_here())
+    }
+
+    /// Whether Intel XeSS frame generation is the generator chosen in the frame generation
+    /// row (`xess_fg` above Off where [`Choices::xess_fg_most`] offers it). It and GDFG never
+    /// run together: where it is chosen GDFG is off (`cmac::cmac_env`).
+    pub(super) fn xess_fg_main(&self) -> bool {
+        self.xess_fg != 0 && self.xess_fg_most() >= 2
+    }
+
+    /// The XeSS multiplier handed where [`Choices::xess_fg_main`]: the one chosen, within what
+    /// the card is offered (2x on AMD).
+    pub(super) fn xess_fg_times(&self) -> u8 {
+        u8::try_from(self.xess_fg + 1).unwrap_or(u8::MAX).clamp(2, self.xess_fg_most().max(2))
+    }
+
     /// Whether DLSS is chosen and the card has it.
     pub(super) fn uses_dlss(&self) -> bool {
         self.dlss && self.maker == Maker::NvidiaRtx
@@ -1848,6 +1896,24 @@ mod tests {
             assert!(!Choices { maker: Maker::NvidiaRtx, ..c }.fsr4_offered(), "{card}: another maker's");
         }
         CARD_NAME.set(String::new());
+    }
+
+    /// Intel XeSS frame generation in the frame generation row (2026-12-29): 2x on an AMD
+    /// card (Intel's cap on other makers'), 2x to 4x on Intel's, never on NVIDIA's or
+    /// another card, nor without Intel's files.
+    #[test]
+    fn xess_frame_generation_is_offered_on_amd_and_intel_cards_only() {
+        assert_eq!(xess_fg_most_for(Maker::Amd, false, true), 2);
+        assert_eq!(xess_fg_most_for(Maker::Other, true, true), 4);
+        assert_eq!(xess_fg_most_for(Maker::Other, false, true), 0, "an older NVIDIA card");
+        assert_eq!(xess_fg_most_for(Maker::NvidiaRtx, false, true), 0);
+        assert_eq!(xess_fg_most_for(Maker::NvidiaRtx, true, true), 0);
+        for (maker, intel) in [(Maker::Amd, false), (Maker::Other, true)] {
+            assert_eq!(xess_fg_most_for(maker, intel, false), 0, "{maker:?} without the files");
+        }
+        let amd = Choices { maker: Maker::Amd, ..Choices::default() };
+        assert_eq!((amd.xess_fg, amd.xess_fg_main(), amd.framegen), (0, false, false), "GDFG stays the default");
+        assert!(!Choices { maker: Maker::NvidiaRtx, xess_fg: 2, ..Choices::default() }.xess_fg_main());
     }
 
     #[test]

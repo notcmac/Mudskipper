@@ -124,9 +124,13 @@ const RUNTIME_ONLY: [&str; 63] = [
     "CMAC_PLAY_COMPILE",
     "CMAC_PIPELINE_WAIT_MOST_S",
     "CMAC_DSTORAGE_ORDER",
-    // None reaches a pipeline's description, so setting one for play and not for a preload
-    // pass keeps the manifest. (`CMAC_AMD_SPLIT_JOINS`, `CMAC_HEAP_NONUNIFORM` and
-    // `CMAC_AMD_LEAVE_OUT` do change what is made, and stay in the identity.)
+    // The run-time switches of the larp-amd ports (2026-12-10): queue order, a budget's
+    // reservation, how lists are grouped into calls, read limits, XeSS frame generation and the
+    // swap chain's buffers; and the compiler fault frame (`CMAC_COMPILER_SEH`, our own since
+    // 2026-12-28). None reaches a pipeline's description, so setting one for play and not for a
+    // preload pass keeps the manifest.
+    // (`CMAC_AMD_SPLIT_JOINS`, `CMAC_HEAP_NONUNIFORM` and `CMAC_AMD_LEAVE_OUT` do change what
+    // is made, and stay in the identity.)
     "CMAC_TILES_AFTER_COPIES",
     "CMAC_PLACE_RESERVE",
     "CMAC_COMPARE_OWN_CALL",
@@ -172,11 +176,15 @@ const RUNTIME_ONLY: [&str; 63] = [
     "CMAC_KEYBOARD_DRIVING",
     "CMAC_VEHICLE_AUTO_CENTER",
 ];
-/// Ours: the turn-rate patch, Reflex beside XeSS frame generation, the compile RAM guard, the alias-overlap
-/// limit (where heaps are placed, not what a pipeline is), the composed borderless window, the streaming
-/// workers' priority and the slab for oversized ray tracing bottom levels. None reaches a pipeline's
-/// description, so setting one for play and not for a preload pass keeps the manifest.
-const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
+/// Nor do these, the run-time switches of the vodka v0.5.3 to v0.5.5 ports (2026-12-11; skuza-oss/vodka,
+/// GPL-3.0-or-later, 79a6612, 901ec6c and 8c65543), kept apart from [`RUNTIME_ONLY`] so that list merges as
+/// it is. From vodka's own list (8c65543's `manifest.rs`): the present's sync interval, the weather fix, the
+/// kept mips' budget, the game's language, the banner and the raw mouse thread. Ours: the turn-rate patch,
+/// Reflex beside XeSS frame generation, the compile RAM guard, the alias-overlap limit (where heaps are
+/// placed, not what a pipeline is), the composed borderless window, the streaming workers' priority and the
+/// slab for oversized ray tracing bottom levels. None
+/// reaches a pipeline's description, so setting one for play and not for a preload pass keeps the manifest.
+const RUNTIME_ONLY_VODKA_ROUND3: [&str; 16] = [
     "CMAC_VSYNC",
     "CMAC_WEATHER_FIX",
     "CMAC_KEPT_MIPS_MB",
@@ -184,6 +192,9 @@ const RUNTIME_ONLY_VODKA_ROUND3: [&str; 14] = [
     "CMAC_HIDE_PIPELINE_BANNER",
     // (Ours, 2026-12-26: the picture over the black screen before the world.)
     "CMAC_LOADING_PICTURE",
+    // (Ours, 2026-12-28: an AMD scene-tool flight, for the loading picture's watch, and its switch.)
+    "CMAC_AMD_SCENE_FLIGHT",
+    "CMAC_AMD_LOADING_FLIGHT_END",
     "CMAC_MOUSE_RAW_THREAD",
     "CMAC_TURN_LIMIT",
     "CMAC_REFLEX_WITH_XEFG",

@@ -510,6 +510,8 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         return None;
     };
     crate::made::at("heap of placed buffers", size);
+    // (Counted only: order 66 C3's arena pool line, 2026-12-28.)
+    MADE_BY_KIND[kind as usize].fetch_add(1, Ordering::Relaxed);
     crate::hostmem::heap_of_pieces(kind.place(), size);
     crate::residency::set_heap(
         device,
@@ -551,8 +553,11 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
 
 /// A piece free again: joined with the free pieces beside it. A heap it
 /// leaves empty is released unless it is its kind's spare (module comment,
-/// "Heaps go back").
+/// "Heaps go back"). (The card-mapped kind keeps more than one with the AMD
+/// arena pool on, `CMAC_AMD_TEXEV_ARENA_POOL`, order 66 C3, 2026-12-28: asked
+/// before the lock; one, as before, off and on every other card.)
 fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
+    let keep = crate::amd_speed::texture_upload::empty_heaps_kept(kind == Kind::CardMapped as usize);
     let released = {
         let mut pools = pools();
         let pool = &mut pools[kind];
@@ -562,14 +567,37 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
         if h.empty() {
             h.empty_since = Some(crate::host::now_ms());
         }
-        spare_to_release(&pool.heaps, heap, empties_kept(kind)).and_then(|i| pool.heaps[i].take())
+        spare_to_release(&pool.heaps, heap, keep.max(empties_kept(kind))).and_then(|i| pool.heaps[i].take())
     };
     release(kind, released);
 }
 
+/// Whether a buffer of `size` bytes can be a piece of a heap of `kind` (not
+/// larger than the largest piece, nor than the kind's heap): else
+/// [`buffer`] gives `None` at once and the caller commits one. For the AMD
+/// arena pool's test that its 32 MiB arenas are placeable (order 66 C3).
+#[cfg(test)]
+pub(crate) fn fits_a_piece(kind: Kind, size: u64) -> bool {
+    piece_len(size).is_some_and(|len| placement_size(kind, len, false).is_some())
+}
+
+/// Heaps made by kind since the start (`crate::amd_speed::texture_upload`'s
+/// arena pool line: how many 32 MiB card-mapped heaps were made, each a
+/// zeroed allocation; order 66 C3, 2026-12-28). Counted only, nothing reads
+/// it to decide.
+static MADE_BY_KIND: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
+
+/// [`MADE_BY_KIND`] of `kind`.
+pub(crate) fn made_of(kind: Kind) -> u64 {
+    MADE_BY_KIND[kind as usize].load(Ordering::Relaxed)
+}
+
 /// The heap to release after a piece of heap `heap` came back: none while that one has
 /// pieces or while at most `kept` are empty (one: the kind's spare), else it, or the
-/// largest other empty one where that is larger.
+/// largest other empty one where that is larger (the streamed geometry's heaps are of
+/// two sizes: the small spare stays; 2026-12-25, after Darner 2985d174's
+/// `sweep_pick_bytes`). (The card-mapped kind keeps two with the AMD arena pool on,
+/// order 66 C3, 2026-12-28: [`put_back`] passes the larger of that and [`empties_kept`].)
 fn spare_to_release<T>(heaps: &[Option<Heap<T>>], heap: usize, kept: usize) -> Option<usize> {
     let size = heaps[heap].as_ref().filter(|h| h.empty())?.size;
     if heaps.iter().flatten().filter(|h| h.empty()).count() <= kept {
@@ -649,9 +677,19 @@ fn release_idle(kind: Kind, released: Option<Heap>, now: u64) -> bool {
 /// `CMAC_KEEP_EMPTY_HEAPS` (on; `0`: one empty heap of each kind stays, the others are released
 /// at once, as before; and the fed heap's idle upload buffers go after three seconds,
 /// `crate::heapfeed::keep`).
+///
+/// On an AMD card off unless typed (2026-12-28, the in-dev-2.2.5 merge: the AMD memory system
+/// stays as it was, [`crate::hwinfo::on_unless_amd`]): one empty heap of each kind (two
+/// card-mapped ones with the AMD arena pool), `crate::nextheap` and `crate::heapfeed::keep` as
+/// before. Said in the black box as `speed.CMAC_KEEP_EMPTY_HEAPS`. NVIDIA and other cards as
+/// upstream.
 pub(crate) fn keep_empties_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::perf_flags::env_bool(&ON, "CMAC_KEEP_EMPTY_HEAPS", "empty heaps of placed buffers stay while memory has room")
+    *ON.get_or_init(|| {
+        let on = crate::hwinfo::on_unless_amd("CMAC_KEEP_EMPTY_HEAPS");
+        crate::blackbox::note_speed_switch("CMAC_KEEP_EMPTY_HEAPS", on);
+        on
+    })
 }
 
 /// Whether `kind`'s further empty heaps are worth keeping: those of the buffers a frame makes and
@@ -1550,6 +1588,46 @@ mod tests {
         // The frame's kinds only.
         let kept: Vec<usize> = (0..KINDS).filter(|&i| keeps_empties(Kind::of_index(i))).collect();
         assert_eq!(kept, [0, 1, 2, 3, 6]);
+    }
+
+    /// Order 66 C3 (2026-12-28): with the AMD arena pool on, the card-mapped
+    /// kind keeps two empty 32 MiB heaps for the next arenas; the third empty
+    /// one goes. A heap with an arena in it (its piece not back: a copy that
+    /// reads it has not finished) never goes, and is never cut again.
+    #[test]
+    fn the_card_mapped_kind_keeps_two_empty_heaps_with_the_arena_pool() {
+        let heap = |free: &[(u64, u64)]| {
+            Some(Heap {
+                heap: 0u8,
+                size: MAPPED_HEAP,
+                free: Free { pieces: free.iter().copied().collect(), bytes: free.iter().map(|e| e.1).sum() },
+                empty_since: None,
+            })
+        };
+        let empty = || heap(&[(0, MAPPED_HEAP)]);
+        let full = || heap(&[]);
+        // An arena retiring (full), one just back (empty), one empty spare.
+        let heaps = [full(), empty(), empty()];
+        assert_eq!(spare_to_release(&heaps, 1, 2), None, "two empty: both stay");
+        assert_eq!(spare_to_release(&heaps, 0, 2), None, "in use: stays");
+        assert_eq!(spare_to_release(&heaps, 1, 1), Some(1), "one kept: as before");
+        let three = [full(), empty(), empty(), empty()];
+        assert_eq!(spare_to_release(&three, 3, 2), Some(3), "the third empty one goes");
+        // The next arena is cut from an empty heap, never from the one still in use.
+        assert_eq!(fullest_fit(&heaps, MAPPED_HEAP).map(|f| f.0), Some(1));
+        assert_eq!(fullest_fit(&[full(), full()], MAPPED_HEAP), None, "none empty: a heap is made");
+    }
+
+    /// The texture events' 32 MiB arenas are placeable in a card-mapped heap
+    /// (one arena a heap), so the pool does not fall back for their size.
+    #[test]
+    fn a_texture_arena_fills_one_card_mapped_heap() {
+        assert!(fits_a_piece(Kind::CardMapped, 32 << 20));
+        assert!(!fits_a_piece(Kind::CardMapped, (32 << 20) + 1));
+        let mut free = Free::first_taken(MAPPED_HEAP, 32 << 20);
+        assert_eq!(free.fit(STEP), None, "nothing else fits while the arena is out");
+        free.give_back(0, 32 << 20);
+        assert_eq!(free.fit(32 << 20).map(|f| f.0), Some(0), "the same piece, once back");
     }
 
     #[test]

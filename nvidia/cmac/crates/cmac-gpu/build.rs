@@ -12,8 +12,8 @@ fn main() {
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.cpp");
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.h");
     println!("cargo:rerun-if-changed=d3d12ma/shim.cpp");
-    println!("cargo:rerun-if-changed=d3d12ma/seh_guard.c");
-    // The tests' virtual heaps.
+    println!("cargo:rerun-if-changed=src/pipeline/seh_frame.c");
+    // The tests' virtual heaps (LarpCity #3700, 2026-12-12, round 8).
     println!("cargo:rerun-if-changed=d3d12ma/test_shim.cpp");
     println!("cargo:rerun-if-changed=../cmac-hle/src/weather/varied/guard.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -31,9 +31,9 @@ fn main() {
         // `shim.cpp` catches what its counts of the pieces may throw (2026-12-25).
         .flag_if_supported("/EHsc")
         .compile("cmac_d3d12ma");
-    // The guard around the driver's compiler (`src/pipeline/seh.rs`, `CMAC_COMPILER_SEH`): plain
-    // C, for MSVC's `__try`/`__except`.
-    cc::Build::new().file("d3d12ma/seh_guard.c").warnings(false).compile("cmac_seh_guard");
+    // The frame around the driver's compiler (`src/pipeline/seh.rs`, `CMAC_COMPILER_SEH`): plain
+    // C, for MSVC's `__try`/`__except` (written for this tree, 2026-12-28).
+    cc::Build::new().file("src/pipeline/seh_frame.c").warnings(false).compile("cmac_seh_frame");
     // 2026-12-22. The varied weather's guarded calls into the title (`cmac-hle`'s `weather::varied`). Compiled here
     // because this crate under it compiles C already: a build step of its own would change `Cargo.lock`.
     cc::Build::new().file("../cmac-hle/src/weather/varied/guard.c").warnings(false).compile("cmac_weather_guard");

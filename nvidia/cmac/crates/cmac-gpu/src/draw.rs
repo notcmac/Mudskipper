@@ -683,6 +683,10 @@ pub(crate) struct State {
     /// host list was given by the last target set, for `crate::amd_speed::draw_indirect::same_targets`.
     /// Untouched while the switch is off.
     same_targets: crate::amd_speed::draw_indirect::same_targets::Same,
+    /// 2026-12-29, waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD` on an AMD card): the title group of the last
+    /// clamp and its clamps ahead, for `crate::amd_speed::draw_indirect::clamp_ahead`. Untouched while
+    /// the switch is off.
+    clamp_ahead: crate::amd_speed::draw_indirect::clamp_ahead::Ahead,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4856,6 +4860,7 @@ impl State {
             window_drawn,
             w0,
             same_targets,
+            clamp_ahead,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4956,6 +4961,7 @@ impl State {
         *window_drawn = None;
         *w0 = Default::default();
         same_targets.clear();
+        clamp_ahead.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -5542,6 +5548,9 @@ impl State {
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
         self.clamp_run = None;
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD`: work of ours may write buffers, as a title bind
+        // that stores. Off: one load.)
+        self.clamp_ahead.ours();
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
     }
@@ -5611,6 +5620,9 @@ impl State {
     /// `injected`'s tests run the same code.)
     fn forget_binds(&mut self) {
         self.clamp_run = None;
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD`: work not of the title's may write buffers, as a
+        // title bind that stores. Off: one load.)
+        self.clamp_ahead.ours();
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
@@ -6361,6 +6373,16 @@ impl State {
             };
             crate::amd_speed::readback::binding(program)
         });
+        // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` (AMD), a measurement: the program binding, and
+        // the textures it takes as unordered access, for the not-built drops' readers; off, one load.)
+        let _drop_reads = crate::amd_speed::rt_drop_reads::on().then(|| {
+            let program = if compute {
+                p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+            } else {
+                check::pixel_program(p)
+            };
+            crate::amd_speed::rt_drop_reads::binding(program)
+        });
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out
@@ -6375,6 +6397,21 @@ impl State {
         // (2026-12-28, `CMAC_NATIVE_BINDS`: what the stages say together is with the pipeline.)
         let facts = crate::nativebind::facts(p);
         self.promoted_kept.bind(compute || facts.map_or_else(|| p.stages.iter().any(|s| s.translated().stores), |f| f.stores));
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: a program that may write buffers drops
+        // the group's clamps ahead and holds the next group's until a barrier; the same "may write"
+        // as `data_written` below. Off: one load.)
+        if crate::amd_speed::draw_indirect::clamp_ahead::on() {
+            let writes = facts.map_or_else(
+                || {
+                    p.stages.iter().any(|s| {
+                        let t = s.translated();
+                        t.stores || t.replaced
+                    })
+                },
+                |f| f.writes,
+            );
+            crate::amd_speed::draw_indirect::clamp_ahead::bind(list, &mut self.clamp_ahead, writes);
+        }
         // (2026-12-18, `CMAC_PROMOTE_TIMES`: one bind in some hundreds is timed.)
         let _timed = promoted::times::whole();
         // (2026-12-18, `CMAC_DISPATCH_TIMES`: the parts of a call being timed end at marks.)
@@ -6775,6 +6812,17 @@ impl State {
                 if let Some(plan) = &stage.inline.plan {
                     self.inline_words(compute, plan, &mut values);
                 }
+                // (2026-12-28, round 1 lane "scalar" P2, `CMAC_AMD_XR1_LIST_FOLD` on an AMD card: the
+                // table words its fold's proof rests on, checked as the stage's user data holds them:
+                // the lists' words and the ones a table not listed reads, `user_value`'s.)
+                if crate::amd_speed::translator_tune::list_fold_on() {
+                    crate::amd_speed::translator_tune::list_fold_words(
+                        stage.translated().host.user_data
+                            .iter()
+                            .filter(|u| u.root == RootType::Table && u.dword == 0)
+                            .filter_map(|u| Some((u.slot, *values.get(u.index as usize)?))),
+                    );
+                }
                 // (2026-12-26, p08-s2, `CMAC_AMD_W0_COUNTERS` on an AMD card: which words changed, by source.)
                 if crate::amd_speed::w0::on() {
                     let old = self.sent.previous(compute, param);
@@ -6805,7 +6853,17 @@ impl State {
                         let k = u32::from(slot - cmac_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));
-                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
+                        // (The view's table, for `CMAC_AMD_RT_UNBUILT_WHERE`'s measure on an AMD
+                        // card only; else not looked up.)
+                        let table = if crate::amd_speed::rt_unbuilt_view::where_on() {
+                            plan.structure_user[k as usize].and_then(|(slot, _)| match self.roots_ref(compute).get(usize::from(slot)) {
+                                Some(&Root::Table(table)) => Some(table),
+                                _ => None,
+                            })
+                        } else {
+                            None
+                        };
+                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k, table) else {
                             return false;
                         };
                         // (its instance array, from the same look-up, for `u<SLOT_INSTANCES + k>`)
@@ -11446,6 +11504,18 @@ impl State {
                 // (A lane of the clamp before: nothing of ours was bound since.)
                 unclamped = !recorded;
                 Some((Some(buffer), at))
+            } else if parts.is_some() && !hoist && crate::amd_speed::draw_indirect::clamp_ahead::on() {
+                // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: a later clamp of a title group
+                // with no barrier in it may take its place among the clamps recorded at the group's
+                // first. Off, and on any other card: `bound_split` below, as before.)
+                use crate::amd_speed::draw_indirect::clamp_ahead;
+                let here = clamp_ahead::Here {
+                    program: p.stages.first().map_or(0, |s| clamp_ahead::program_of(s.shader.hash.as_str())),
+                    address: arguments,
+                    copy: &*args,
+                    offset,
+                };
+                clamp_ahead::bound(list, &mut self.clamp_ahead, here).map(|(buffer, at)| (Some(buffer), at))
             } else if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
             } else {

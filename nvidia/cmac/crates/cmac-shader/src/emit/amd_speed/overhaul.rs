@@ -52,8 +52,11 @@ pub const SWITCH: &str = "CMAC_AMD_OVERHAUL";
 /// The AMD default list (the rollout's rung 4, `PLAN.md` 4c): armed when [`SWITCH`] is unset on an
 /// RDNA 3 card, or set to an on word on any AMD card (sorted). Since 2026-12-27 (C11): the programs
 /// whose [`TRANSFORMS`] rows won their flights; 1cd9 is not one (dk-1 failed its RGA gate, SGPR
-/// 100 -> 102), nor 982f (loop caps neutral).
-pub const DEFAULT_ARMED: &[u64] = &[P_15C3, P_17AF, P_4CDE];
+/// 100 -> 102), nor 982f (loop caps neutral). Since 2026-12-28 (the translator plan's phase 3
+/// bundle, made the AMD default after the user's picture look of its flights): the bundle's eleven
+/// programs, the three of C11 among them.
+pub const DEFAULT_ARMED: &[u64] =
+    &[P_15C3, P_17AF, P_2DC3, P_4653, P_4CDE, P_64EA, P_940C, P_B58E, P_CCB2, P_F0C9, P_F22A];
 
 /// 15c3, a pixel program: dk-1 flat (exact), loop caps -0.001 to -0.005 ms (C11 s2, s3, virage).
 const P_15C3: u64 = 0x15c3_4c90_6ac8_b908;
@@ -62,12 +65,39 @@ const P_15C3: u64 = 0x15c3_4c90_6ac8_b908;
 const P_17AF: u64 = 0x17af_15c4_015c_b4b6;
 /// 4cde, a pixel program: dk-1 -0.005 / -0.018 ms (C11 s2, s3).
 const P_4CDE: u64 = 0x4cde_9067_81d9_b043;
+/// The phase 3 bundle's other programs (2026-12-28): shared bounds and the list fold, as its
+/// flights ran them (`CMAC_AMD_SHARED_BOUNDS=1`, `CMAC_AMD_XR1_LIST_FOLD=1`).
+const P_2DC3: u64 = 0x2dc3_64df_5d32_78b8;
+const P_4653: u64 = 0x4653_9424_133f_9b74;
+const P_64EA: u64 = 0x64ea_0f34_28db_6a24;
+const P_940C: u64 = 0x940c_2635_dc13_12f4;
+const P_B58E: u64 = 0xb58e_b3ca_6ee4_6427;
+const P_CCB2: u64 = 0xccb2_ef0f_6122_3a15;
+const P_F0C9: u64 = 0xf0c9_1b4d_2578_f5bf;
+const P_F22A: u64 = 0xf22a_76fc_b967_ee59;
+
+/// The phase 3 bundle's row (2026-12-28): what its two hand switches added to every armed program.
+const SB_LF: &[&str] = &[SHARED_BOUNDS, LIST_FOLD];
 
 /// Each program's transforms, by name (its key names them in this order): the defaults an armed
 /// program takes with no hand switch set (C11, 2026-12-27). 15c3 carries both; the two were not
-/// flown together (both exact by design; `research/next-plan/c11/result.md` section 3).
-pub const TRANSFORMS: &[(u64, &[&str])] =
-    &[(P_15C3, &[SHARED_BOUNDS, LOOP_CAPS]), (P_17AF, &[SHARED_BOUNDS]), (P_4CDE, &[SHARED_BOUNDS])];
+/// flown together (both exact by design; `research/next-plan/c11/result.md` section 3). Since
+/// 2026-12-28 (phase 3 bundle): every row also holds the list fold, in the order the bundle's hand
+/// switches gave its keys (the row, then [`HAND`]'s order), so the default keys and translations
+/// are the bundle's; `CMAC_AMD_SHARED_BOUNDS=0` or `CMAC_AMD_XR1_LIST_FOLD=0` takes one out.
+pub const TRANSFORMS: &[(u64, &[&str])] = &[
+    (P_15C3, &[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]),
+    (P_17AF, SB_LF),
+    (P_2DC3, SB_LF),
+    (P_4653, SB_LF),
+    (P_4CDE, SB_LF),
+    (P_64EA, SB_LF),
+    (P_940C, SB_LF),
+    (P_B58E, SB_LF),
+    (P_CCB2, SB_LF),
+    (P_F0C9, SB_LF),
+    (P_F22A, SB_LF),
+];
 
 /// The next plan's emul-2 (a) (wave N2, 2026-12-27): the view-shift wrap test as a compare,
 /// `off >u ~shift` in place of `(off + shift) <u shift` (`overhaul_xlate`). The same truth for
@@ -78,7 +108,33 @@ pub const SCALAR_WRAP: &str = "scalar_wrap";
 /// The transforms a flight switches on by hand (wave N2, 2026-12-27), each with its own switch,
 /// off unless set: one taken only in an armed program ([`armed`]), whose key names it
 /// ([`transforms_now`]), so a program not armed keeps its key and its translation.
-pub const HAND: &[(&str, &str)] = &[(SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"), (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"), (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS")];
+pub const HAND: &[(&str, &str)] = &[
+    (SCALAR_WRAP, "CMAC_AMD_SCALAR_WRAP"),
+    (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"),
+    (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS"),
+    (LIST_FOLD, "CMAC_AMD_XR1_LIST_FOLD"),
+    (LIST_COPY, "CMAC_AMD_XR2_LIST_FOLD"),
+];
+
+/// The translator-efficiency plan's round 1, lane "scalar" P2 (2026-12-28,
+/// `CMAC_AMD_XR1_LIST_FOLD`): a view table's list word at a fixed offset is read at
+/// `((u >> 5) << 2) + ((K >> 5) << 2)` in place of `((u + K) >> 5) << 2` (`u` the table's
+/// user-data word, `K` the console's constant offset), so the table's part is made once and each
+/// list read takes an immediate offset. The same dword of `t252` for every `u` the host writes (a
+/// multiple of 32 below 2^26; `cmac-gpu` checks each word while the switch is on) and every `K` the
+/// lowering takes (`overhaul_xlate::list_fold_applies`). A hand transform: in armed programs
+/// alone; since 2026-12-28 (phase 3 bundle) in every [`TRANSFORMS`] row, `=0` takes it out.
+pub const LIST_FOLD: &str = "list_fold";
+
+/// The translator plan's round 2 item 6b (2026-12-29, `CMAC_AMD_XR2_LIST_FOLD`): [`LIST_FOLD`]
+/// also where the load's base is a scalar copy of the table's user-data word (`s_mov_b32 sN,
+/// s<word>`, the console code's 64-bit address pair of a second table: cbuffer row 1 `.y` in
+/// 34fb, 28 reads, ~85 SALU [estimate, research/translator/phase3/h34fb.md]). The same bits as the
+/// word, so the same dword of `t252` for every word the host writes, by the round-1 proof
+/// (`overhaul_xlate`). A hand transform, unset on an AMD RDNA 3 card on since 2026-12-29 (waste
+/// hunt defaults on for amd, `super::AMD_DEFAULT_ON_RDNA3`; `=0` off); it runs only beside [`LIST_FOLD`]
+/// ([`runnable`] keeps it out of a key whose transforms lack the fold), in armed programs alone.
+pub const LIST_COPY: &str = "list_fold_copy";
 
 /// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
 /// view. A read through a raw view that begins `shift` bytes early, at an offset that may pass
@@ -104,8 +160,13 @@ pub const SHARED_BOUNDS: &str = "shared_bounds";
 pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 3] =
-    [super::Switch::new(HAND[0].1), super::Switch::new(HAND[1].1), super::Switch::new(HAND[2].1)];
+static HAND_SWITCHES: [super::Switch; 5] = [
+    super::Switch::new(HAND[0].1),
+    super::Switch::new(HAND[1].1),
+    super::Switch::new(HAND[2].1),
+    super::Switch::new(HAND[3].1),
+    super::Switch::new(HAND[4].1),
+];
 
 #[cfg(test)]
 thread_local! {
@@ -190,16 +251,27 @@ pub fn transforms_with(table: &[&'static str], hand: &[&'static str]) -> Vec<&'s
 /// ([`hand_off`]), then the hand transforms switched on, but those the run cannot take
 /// ([`runnable`]). They take effect only in an armed program.
 pub fn transforms_now(hash: u64) -> Vec<&'static str> {
-    let table = table_without(transforms_for(hash), &hand_off());
+    // (2026-12-28, to-do 11 K3: inside a tuned scope with the overhaul knob, its set alone, in
+    // place of the row and the hand switches; AMD only, `tune::overhaul_here`)
+    if let Some(tuned) = crate::emit::tune::overhaul_here(hash) {
+        return runnable(tuned, super::super::loop_report());
+    }
+    // (2026-12-29, round 2 item 2: a program `CMAC_AMD_XR2_SCALAR` takes and no row names gets its
+    // row from it, [`row_now`].)
+    let table = table_without(row_now(hash), &hand_off());
     runnable(transforms_with(&table, &hand_on()), super::super::loop_report())
 }
 
 /// `all` without the transforms a run with the loop report on (`CMAC_LOOP_REPORT`, a diagnostics
 /// build's) does not take: [`LOOP_CAPS`] (the report's own cap block stands at the back edge), so
-/// a key never names a transform its translation lacks (pure).
+/// a key never names a transform its translation lacks (pure). (2026-12-29, round 2 item 6b: nor
+/// [`LIST_COPY`] without [`LIST_FOLD`], which it extends: alone it rewrites nothing.)
 pub fn runnable(mut all: Vec<&'static str>, loop_report: bool) -> Vec<&'static str> {
     if loop_report {
         all.retain(|&t| t != LOOP_CAPS);
+    }
+    if !all.contains(&LIST_FOLD) {
+        all.retain(|&t| t != LIST_COPY);
     }
     all
 }
@@ -212,6 +284,11 @@ pub fn takes(name: &str) -> bool {
     let hash = crate::emit::by_hash::current_hash();
     if hash == 0 {
         return false;
+    }
+    // (2026-12-28, to-do 11 K3: a tuned scope's knob first; its key never touches [`KEYED_HERE`],
+    // so a stock translation after it takes the stock set)
+    if crate::emit::tune::overhaul_here(hash).is_some() {
+        return transforms_now(hash).contains(&name);
     }
     KEYED_HERE.with_borrow(|(h, t)| if *h == hash { t.contains(&name) } else { armed(hash) && transforms_now(hash).contains(&name) })
 }
@@ -461,8 +538,15 @@ pub fn setting() -> &'static (Setting, Vec<String>) {
 }
 
 /// Whether the setting names `hash` in this process (the setting, the host's maker and
-/// generation), whether or not it fell back since ([`fall_back`]).
+/// generation), or [`XR2_SCALAR`] takes it (2026-12-29), whether or not it fell back since
+/// ([`fall_back`]).
 pub fn listed(hash: u64) -> bool {
+    set_listed(hash) || xr2_scalar().form(hash).is_some()
+}
+
+/// Whether [`SWITCH`]'s setting alone names `hash` in this process (the host's maker and
+/// generation; [`XR2_SCALAR`] aside).
+fn set_listed(hash: u64) -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_SETTING.with_borrow(|s| s.as_ref().map(|s| armed_for(s, super::host_amd(), super::host_rdna3(), hash))) {
         return on;
@@ -475,9 +559,204 @@ pub fn armed(hash: u64) -> bool {
     listed(hash) && !fell_back(hash)
 }
 
-/// The programs armed in this process (for the host's log line).
+/// The programs armed in this process (for the host's log line): the setting's, then those
+/// [`XR2_SCALAR`] names past them (its `all` names none here: every program, said apart).
 pub fn armed_now() -> Vec<u64> {
-    armed_list(&setting().0, super::host_amd(), super::host_rdna3()).to_vec()
+    let mut armed = armed_list(&setting().0, super::host_amd(), super::host_rdna3()).to_vec();
+    if let Xr2Scalar::Programs(list) = xr2_scalar() {
+        armed.extend(list.iter().map(|p| p.0).filter(|h| !armed.contains(h)).collect::<Vec<_>>());
+    }
+    armed
+}
+
+// ---- the translator plan's round 2, item 2 (2026-12-29): P2 and P3 past the default list ----
+//
+// `CMAC_AMD_XR2_SCALAR` arms the list fold ([`LIST_FOLD`], P2) and the shared bounds
+// ([`SHARED_BOUNDS`], P3) in programs past [`DEFAULT_ARMED`]: the programs it names (or every
+// program, `all`) are armed as by [`SWITCH`] and take [`SB_LF`] (or the form named) where
+// [`TRANSFORMS`] has no row for them; a program with a row keeps its row. AMD only; unset, the on
+// word on an AMD RDNA 3 card since 2026-12-29 (waste hunt defaults on for amd), else off
+// ([`parse_xr2_scalar`]); whatever [`SWITCH`] says, the programs it names are armed besides (a
+// switch of its own, set by hand). Exact by the two transforms' own proofs, which hold for every
+// program (`overhaul_xlate`: the fold for every table word the host writes, checked by `cmac-gpu`
+// while it runs; the shared bound for every offset of a view whose shift the lowering bounds to
+// `0x7fff_ffc0`, a read it cannot bound left as it was). Keyed as every armed program is (its
+// transforms named in [`key_of`]); a program it does not take keeps its key. `CMAC_AMD_XR1_LIST_FOLD=0`
+// or `CMAC_AMD_SHARED_BOUNDS=0` still takes its transform out ([`hand_off`]).
+
+/// The round 2 widening switch.
+pub const XR2_SCALAR: &str = "CMAC_AMD_XR2_SCALAR";
+
+/// Form bit: the list fold ([`LIST_FOLD`]).
+pub const XR2_LF: u8 = 1;
+/// Form bit: the shared bounds ([`SHARED_BOUNDS`]).
+pub const XR2_SB: u8 = 2;
+
+/// The programs an on word alone arms with [`XR2_SCALAR`] (2026-12-29, round 2 item 2's RGA gate,
+/// gfx1100): each with its form, and each a clean G5 pass, on every form of it a run makes (plain,
+/// quad, the forced tuned sibling): fewer instructions, and VGPRs, VGPR allocation, SGPRs and scratch
+/// not higher in any form. Not one of them is in [`DEFAULT_ARMED`]. 271a, 43e2, 48e7, 59b1 and a9a0
+/// take the list fold alone: with the shared bounds too their SGPRs rise (271a 86 -> 102, 43e2
+/// 90 -> 102, 48e7 tuned 92 -> 94, 59b1 46 -> 48, a9a0 tuned 90 -> 100; with the list fold alone
+/// none rises), so `lf+sb` for them is a G5 exception only the user can grant: name them by hand.
+/// 1cd9 (`lf+sb`): SGPR plain 100 -> 94, quad 100 -> 94, tuned 96 -> 96. 8cb2 (`lf`): SGPR plain
+/// 99 -> 99, tuned 103 -> 103. Left out: 8bbc and 915e (fewer instructions, more VALU: name them by
+/// hand), fd46 / 6d7f / 488b / 7c64 (no change), and four pixel programs RGA cannot make a pipeline
+/// of (not counted).
+pub const XR2_SCALAR_LIST: &str = "\
+    1cd9bc634417a981=lf+sb,\
+    17e736204a05a105=lf+sb,\
+    271a87c54ac648a5=lf,\
+    34fb51b8a0312e82=lf,\
+    36f04a4ed0ad1d9b=lf+sb,\
+    43e24028d4a1faef=lf,\
+    48e74d16cbfa45e3=lf,\
+    577248728544d74b=lf+sb,\
+    59b1ba494f18c894=lf,\
+    60aa3af524b8e3d4=lf+sb,\
+    659fe9cae59dbd88=lf,\
+    7115e46a79c78f98=lf,\
+    89069e131eabee03=lf,\
+    8cb27ccf2d50c606=lf,\
+    982f3cccd5c04294=lf,\
+    9938c251a313fe28=lf,\
+    a3d1a26ad0c8c2cd=lf,\
+    a9a0b814cd938ec0=lf";
+
+/// What [`XR2_SCALAR`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Xr2Scalar {
+    /// Unset, an off word, a word it cannot read, or another maker's card.
+    Off,
+    /// `all`: every program, both transforms.
+    All,
+    /// These programs, each with its form bits (sorted, no repeats).
+    Programs(Vec<(u64, u8)>),
+}
+
+impl Xr2Scalar {
+    /// The form bits for `hash` (none: not taken).
+    pub fn form(&self, hash: u64) -> Option<u8> {
+        match self {
+            Self::Off => None,
+            _ if hash == 0 => None,
+            Self::All => Some(XR2_LF | XR2_SB),
+            Self::Programs(list) => list.binary_search_by_key(&hash, |p| p.0).ok().map(|i| list[i].1),
+        }
+    }
+
+    /// Whether any program takes the list fold (the host then checks its table words).
+    pub fn any_list_fold(&self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Programs(list) => list.iter().any(|p| p.1 & XR2_LF != 0),
+        }
+    }
+}
+
+/// A form's words: `lf`, `sb`, `lf+sb` (both when left out), pure.
+fn xr2_form_of(word: &str) -> Option<u8> {
+    let mut form = 0;
+    for w in word.split('+') {
+        form |= match w.trim().to_ascii_lowercase().as_str() {
+            "lf" => XR2_LF,
+            "sb" => XR2_SB,
+            _ => return None,
+        };
+    }
+    (form != 0).then_some(form)
+}
+
+/// [`XR2_SCALAR`]'s value (`None`: unset) as an [`Xr2Scalar`] (pure): an off word or unset,
+/// [`Xr2Scalar::Off`]; `all`, every program; an on word alone, [`XR2_SCALAR_LIST`]; else program
+/// hashes (16 hex digits, `0x` allowed) apart by commas, semicolons or spaces, each with
+/// `=lf`, `=sb` or `=lf+sb` (both when left out). Any word it cannot read turns it off.
+pub fn parse_xr2_scalar(value: Option<&str>) -> Xr2Scalar {
+    let Some(v) = value.map(str::trim) else { return Xr2Scalar::Off };
+    if !super::value_on(Some(v)) {
+        return Xr2Scalar::Off;
+    }
+    if v.eq_ignore_ascii_case("all") {
+        return Xr2Scalar::All;
+    }
+    if ON_WORDS.contains(&v.to_ascii_lowercase().as_str()) {
+        return if XR2_SCALAR_LIST.is_empty() { Xr2Scalar::Off } else { parse_xr2_scalar(Some(XR2_SCALAR_LIST)) };
+    }
+    let mut list: Vec<(u64, u8)> = Vec::new();
+    for word in v.split([',', ';', ' ', '\t', '\r', '\n']).filter(|w| !w.is_empty()) {
+        let (hash, form) = match word.split_once('=') {
+            Some((h, f)) => (h, xr2_form_of(f)),
+            None => (word, Some(XR2_LF | XR2_SB)),
+        };
+        match (hash_of(hash), form) {
+            (Some(h), Some(f)) if h != 0 => {
+                if !list.iter().any(|p| p.0 == h) {
+                    list.push((h, f));
+                }
+            }
+            _ => return Xr2Scalar::Off,
+        }
+    }
+    list.sort_unstable_by_key(|p| p.0);
+    if list.is_empty() { Xr2Scalar::Off } else { Xr2Scalar::Programs(list) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's [`XR2_SCALAR`] on this thread (else off).
+    static TEST_XR2: std::cell::RefCell<Option<Xr2Scalar>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests: runs `f` with [`XR2_SCALAR`] as `x`, on this thread (the host still decides).
+#[cfg(test)]
+pub(crate) fn test_xr2<R>(x: Xr2Scalar, f: impl FnOnce() -> R) -> R {
+    let was = TEST_XR2.replace(Some(x));
+    let r = f();
+    TEST_XR2.replace(was);
+    r
+}
+
+/// [`XR2_SCALAR`] as this process has it: the environment's (read once), on an AMD host alone
+/// ([`super::host_amd`], asked each call); [`Xr2Scalar::Off`] on any other card. Unset on an AMD
+/// RDNA 3 card, the on word ([`XR2_SCALAR_LIST`]: `super::AMD_DEFAULT_VALUES_RDNA3`, 2026-12-29,
+/// waste hunt defaults on for amd), one parse per answer as the phase 3 switches read theirs.
+pub fn xr2_scalar() -> &'static Xr2Scalar {
+    static OFF: Xr2Scalar = Xr2Scalar::Off;
+    if !super::host_amd() {
+        return &OFF;
+    }
+    #[cfg(test)]
+    {
+        TEST_XR2.with_borrow(|t| t.clone()).map_or(&OFF, |x| Box::leak(Box::new(x)))
+    }
+    #[cfg(not(test))]
+    {
+        static READ: [OnceLock<Xr2Scalar>; 2] = [const { OnceLock::new() }; 2];
+        let default = super::default_value(XR2_SCALAR);
+        READ[usize::from(default.is_some())].get_or_init(|| parse_xr2_scalar(super::value_or(XR2_SCALAR, default).as_deref()))
+    }
+}
+
+/// The row [`XR2_SCALAR`] gives a program of form `form` (pure): [`SB_LF`]'s order.
+pub fn xr2_row(form: Option<u8>) -> &'static [&'static str] {
+    match form.map(|f| f & (XR2_LF | XR2_SB)) {
+        Some(f) if f == XR2_LF | XR2_SB => SB_LF,
+        Some(XR2_LF) => &[LIST_FOLD],
+        Some(XR2_SB) => &[SHARED_BOUNDS],
+        _ => &[],
+    }
+}
+
+/// The row of `hash` in this process: its [`TRANSFORMS`] row where [`SWITCH`]'s setting arms it,
+/// else the one [`XR2_SCALAR`] gives it where it takes it, else its [`TRANSFORMS`] row (so a
+/// default row never runs on a card whose setting leaves it out, `all` too).
+fn row_now(hash: u64) -> &'static [&'static str] {
+    let row = transforms_for(hash);
+    match xr2_scalar().form(hash) {
+        Some(form) if row.is_empty() || !set_listed(hash) => xr2_row(Some(form)),
+        _ => row,
+    }
 }
 
 /// The rung this process stands at (scale-8: the host's start line, meta and event 938).
@@ -521,12 +800,21 @@ pub fn fallen_back() -> Vec<u64> {
 
 /// The overhaul's part of `hash`'s key in this process: `Some` only for an armed program.
 pub fn overhaul_key_for(hash: u64) -> Option<[u8; 32]> {
-    key_for(armed(hash), hash)
+    // (2026-12-28, to-do 11 K3: a tuned scope's knob keys the program as armed with its set)
+    key_for(armed(hash) || crate::emit::tune::overhaul_here(hash).is_some(), hash)
 }
 
 /// The rules digest of `hash` (`by_hash::rules_for`): the tag and [`overhaul_key_for`] for an
 /// armed program; nothing (the digest as it was) for every other.
 pub(in crate::emit) fn feed(hash: u64, f: &mut crate::emit::by_hash::Feed) -> bool {
+    // (2026-12-28, to-do 11 K3: a tuned key names the knob's set in its key and leaves
+    // [`KEYED_HERE`] as it was; [`takes`] reads the knob itself inside the scope)
+    if crate::emit::tune::overhaul_here(hash).is_some() {
+        let Some(key) = overhaul_key_for(hash) else { return false };
+        f.u64(TAG);
+        f.bytes(&key);
+        return true;
+    }
     let Some(key) = overhaul_key_for(hash) else {
         KEYED_HERE.replace((hash, Vec::new()));
         return false;
@@ -834,19 +1122,87 @@ mod tests {
         assert_eq!(runnable(vec![], true), Vec::<&str>::new());
     }
 
-    /// C11 (2026-12-27): the default rows are exactly the programs that won their flights (dk-1 on
-    /// 17af, 15c3 and 4cde, never 1cd9; loop caps on 15c3 alone, never 17af, 1cd9 or 982f).
+    /// Round 2 item 6b (2026-12-29): the copy fold has its own hand switch, off unless set, and a
+    /// key names it only beside the list fold it extends (alone it would re-key for nothing).
     #[test]
-    fn the_default_rows_are_the_c11_winners_alone() {
+    fn the_copy_fold_runs_beside_the_list_fold_alone() {
+        assert!(HAND.iter().any(|(n, s)| *n == LIST_COPY && *s == "CMAC_AMD_XR2_LIST_FOLD"));
+        assert!(TRANSFORMS.iter().all(|(_, t)| !t.contains(&LIST_COPY)), "in no default row");
+        assert_eq!(runnable(vec![LIST_COPY], false), Vec::<&str>::new());
+        assert_eq!(runnable(vec![SHARED_BOUNDS, LIST_COPY], true), vec![SHARED_BOUNDS]);
+        assert_eq!(runnable(vec![LIST_FOLD, LIST_COPY], false), vec![LIST_FOLD, LIST_COPY]);
+        super::super::test_host(true, || {
+            assert!(test_hand(&[], hand_on).is_empty(), "off unless set");
+            test_setting(Setting::Programs(vec![P_17AF, A]), || {
+                // 17af's row holds the fold: the copy fold joins it; A has no row: nothing.
+                assert_eq!(test_hand(&[LIST_COPY], || transforms_now(P_17AF)), [SHARED_BOUNDS, LIST_FOLD, LIST_COPY]);
+                assert_eq!(test_hand(&[LIST_COPY], || transforms_now(A)), Vec::<&str>::new());
+                assert_ne!(test_hand(&[LIST_COPY], || overhaul_key_for(P_17AF)), test_hand(&[], || overhaul_key_for(P_17AF)));
+                assert_eq!(test_hand(&[LIST_COPY], || overhaul_key_for(A)), test_hand(&[], || overhaul_key_for(A)));
+                assert_eq!(test_hand(&[LIST_FOLD, LIST_COPY], || transforms_now(A)), [LIST_FOLD, LIST_COPY]);
+            });
+        });
+        super::super::test_host(false, || assert!(test_hand(&[LIST_COPY], hand_on).is_empty(), "never off AMD"));
+    }
+
+    /// C11 (2026-12-27): the default rows are exactly the programs that won their flights (dk-1 on
+    /// 17af, 15c3 and 4cde, never 1cd9; loop caps on 15c3 alone, never 17af, 1cd9 or 982f). Since
+    /// 2026-12-28 the phase 3 bundle's eleven programs, each with shared bounds and the list fold
+    /// (the bundle's two hand switches), 15c3 its loop caps too; still never 1cd9 or 982f.
+    #[test]
+    fn the_default_rows_are_the_c11_winners_and_the_phase3_bundle() {
         const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
         const C982F: u64 = 0x982f_3ccc_d5c0_4294;
-        assert_eq!(DEFAULT_ARMED, &[0x15c3_4c90_6ac8_b908, 0x17af_15c4_015c_b4b6, 0x4cde_9067_81d9_b043]);
-        assert_eq!(transforms_for(P_15C3), &[SHARED_BOUNDS, LOOP_CAPS]);
-        assert_eq!(transforms_for(P_17AF), &[SHARED_BOUNDS]);
-        assert_eq!(transforms_for(P_4CDE), &[SHARED_BOUNDS]);
+        let bundle: Vec<u64> = "15c34c906ac8b908,17af15c4015cb4b6,4cde906781d9b043,940c2635dc1312f4,46539424133f9b74,ccb2ef0f61223a15,2dc364df5d3278b8,f0c91b4d2578f5bf,64ea0f3428db6a24,b58eb3ca6ee46427,f22a76fcb967ee59"
+            .split(',')
+            .map(|h| u64::from_str_radix(h, 16).unwrap())
+            .collect();
+        let (Setting::Programs(parsed), _) = parse(Some(&bundle.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(","))) else {
+            panic!("the bundle's list")
+        };
+        let mut sorted = parsed.clone();
+        sorted.sort_unstable();
+        assert_eq!(DEFAULT_ARMED, &sorted[..], "the bundle's CMAC_AMD_OVERHAUL list");
+        assert_eq!(DEFAULT_ARMED.len(), 11);
+        assert_eq!(transforms_for(P_15C3), &[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]);
+        for &p in DEFAULT_ARMED.iter().filter(|&&p| p != P_15C3) {
+            assert_eq!(transforms_for(p), &[SHARED_BOUNDS, LIST_FOLD], "{p:016x}");
+        }
+        // Each row is what the bundle's hand switches gave its key: the C11 row, then HAND's order.
+        for &p in DEFAULT_ARMED {
+            let c11: &[&str] = if p == P_15C3 {
+                &[SHARED_BOUNDS, LOOP_CAPS]
+            } else if [P_17AF, P_4CDE].contains(&p) {
+                &[SHARED_BOUNDS]
+            } else {
+                &[]
+            };
+            assert_eq!(transforms_with(c11, &[SHARED_BOUNDS, LIST_FOLD]), transforms_for(p), "{p:016x}");
+        }
         for p in [C1CD9, C982F, A, B] {
             assert!(transforms_for(p).is_empty() && !DEFAULT_ARMED.contains(&p), "{p:016x}");
         }
+    }
+
+    /// 2026-12-28 (phase 3 bundle): unset on an RDNA 3 card, each default program's transforms and
+    /// key are those the bundle's explicit settings make (`CMAC_AMD_OVERHAUL` naming the eleven,
+    /// `CMAC_AMD_SHARED_BOUNDS=1`, `CMAC_AMD_XR1_LIST_FOLD=1`).
+    #[test]
+    fn unset_on_rdna3_the_keys_are_the_explicit_bundles() {
+        super::super::test_host(true, || {
+            super::super::test_rdna3(true, || {
+                test_hand_off(&[], || {
+                    for &p in DEFAULT_ARMED {
+                        let unset = test_setting(Setting::Unset, || test_hand(&[], || (transforms_now(p), overhaul_key_for(p))));
+                        let explicit = test_setting(Setting::Programs(DEFAULT_ARMED.to_vec()), || {
+                            test_hand(&[SHARED_BOUNDS, LIST_FOLD], || (transforms_now(p), overhaul_key_for(p)))
+                        });
+                        assert!(unset.1.is_some(), "{p:016x}: armed");
+                        assert_eq!(unset, explicit, "{p:016x}");
+                    }
+                })
+            })
+        });
     }
 
     /// The default rows on each host, unset: on an AMD RDNA 3 card the three programs are keyed
@@ -893,15 +1249,24 @@ mod tests {
                 test_hand(&[], || {
                     test_setting(Setting::Unset, || {
                         let now = |off: &[&'static str], p| test_hand_off(off, || transforms_now(p));
-                        assert_eq!(now(&[], P_15C3), [SHARED_BOUNDS, LOOP_CAPS]);
-                        assert_eq!(now(&[SHARED_BOUNDS], P_15C3), [LOOP_CAPS]);
-                        assert_eq!(now(&[LOOP_CAPS], P_15C3), [SHARED_BOUNDS]);
-                        assert_eq!(now(&[SHARED_BOUNDS, LOOP_CAPS], P_15C3), Vec::<&str>::new());
-                        assert_eq!(now(&[SHARED_BOUNDS], P_17AF), Vec::<&str>::new());
-                        assert_eq!(now(&[LOOP_CAPS], P_17AF), [SHARED_BOUNDS]);
+                        // (2026-12-28: the phase 3 bundle's list fold in every row, last)
+                        assert_eq!(now(&[], P_15C3), [SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]);
+                        assert_eq!(now(&[SHARED_BOUNDS], P_15C3), [LOOP_CAPS, LIST_FOLD]);
+                        assert_eq!(now(&[LOOP_CAPS], P_15C3), [SHARED_BOUNDS, LIST_FOLD]);
+                        assert_eq!(now(&[LIST_FOLD], P_15C3), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(now(&[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD], P_15C3), Vec::<&str>::new());
+                        assert_eq!(now(&[SHARED_BOUNDS], P_17AF), [LIST_FOLD]);
+                        assert_eq!(now(&[LOOP_CAPS], P_17AF), [SHARED_BOUNDS, LIST_FOLD]);
+                        assert_eq!(now(&[SHARED_BOUNDS, LIST_FOLD], P_17AF), Vec::<&str>::new());
                         // Each off word is its own key (an off flight compiles its own form).
                         let key = |off: &[&'static str]| test_hand_off(off, || overhaul_key_for(P_15C3)).unwrap();
-                        let all = [key(&[]), key(&[SHARED_BOUNDS]), key(&[LOOP_CAPS]), key(&[SHARED_BOUNDS, LOOP_CAPS])];
+                        let all = [
+                            key(&[]),
+                            key(&[SHARED_BOUNDS]),
+                            key(&[LOOP_CAPS]),
+                            key(&[LIST_FOLD]),
+                            key(&[SHARED_BOUNDS, LOOP_CAPS, LIST_FOLD]),
+                        ];
                         for i in 0..all.len() {
                             for j in i + 1..all.len() {
                                 assert_ne!(all[i], all[j], "{i} {j}");
@@ -912,11 +1277,114 @@ mod tests {
                 // An on word: the hand rule, in every armed program (17af and 1cd9 too).
                 test_hand_off(&[], || {
                     test_setting(Setting::Programs(vec![P_17AF, C1CD9]), || {
-                        assert_eq!(test_hand(&[LOOP_CAPS], || transforms_now(P_17AF)), [SHARED_BOUNDS, LOOP_CAPS]);
+                        assert_eq!(test_hand(&[LOOP_CAPS], || transforms_now(P_17AF)), [SHARED_BOUNDS, LIST_FOLD, LOOP_CAPS]);
                         assert_eq!(test_hand(&[SHARED_BOUNDS], || transforms_now(C1CD9)), [SHARED_BOUNDS]);
                         assert_eq!(test_hand(&[], || transforms_now(C1CD9)), Vec::<&str>::new(), "1cd9: no row");
                     })
                 });
+            })
+        });
+    }
+
+    // ---- round 2 item 2 (2026-12-29): `CMAC_AMD_XR2_SCALAR` ----
+
+    const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
+
+    /// The value: off words, `all`, an on word (the gated list), a list with forms; a word it
+    /// cannot read turns it off whole.
+    #[test]
+    fn the_xr2_scalar_value_reads_all_a_list_and_forms() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("no")] {
+            assert_eq!(parse_xr2_scalar(off), Xr2Scalar::Off, "{off:?}");
+        }
+        assert_eq!(parse_xr2_scalar(Some("ALL")), Xr2Scalar::All);
+        assert_eq!(
+            parse_xr2_scalar(Some("59b1ba494f18c894=sb, 0x39F0E9AEB156A61C;1cd9bc634417a981=lf")),
+            Xr2Scalar::Programs(vec![(C1CD9, XR2_LF), (A, XR2_LF | XR2_SB), (B, XR2_SB)])
+        );
+        assert_eq!(parse_xr2_scalar(Some("39f0e9aeb156a61c=sb+lf,39f0e9aeb156a61c=lf")), Xr2Scalar::Programs(vec![(A, 3)]), "first stands");
+        for bad in ["39f0", "39f0e9aeb156a61c=gs", "39f0e9aeb156a61c,nope", "0000000000000000"] {
+            assert_eq!(parse_xr2_scalar(Some(bad)), Xr2Scalar::Off, "{bad}");
+        }
+        // An on word alone: the gated list, every one of them past the default list.
+        let on = parse_xr2_scalar(Some("1"));
+        assert_eq!(on, parse_xr2_scalar(Some(XR2_SCALAR_LIST)));
+        if let Xr2Scalar::Programs(list) = &on {
+            assert!(list.iter().all(|p| !DEFAULT_ARMED.contains(&p.0) && transforms_for(p.0).is_empty()), "{list:x?}");
+        }
+        // G5 (2026-12-29): the shared bounds raise these five programs' SGPRs, so the on word
+        // gives them the list fold alone; `lf+sb` for them is the user's exception to grant.
+        for h in [0x271a_87c5_4ac6_48a5, 0x43e2_4028_d4a1_faef, 0x48e7_4d16_cbfa_45e3, 0x59b1_ba49_4f18_c894, 0xa9a0_b814_cd93_8ec0] {
+            assert_eq!(on.form(h), Some(XR2_LF), "{h:016x}");
+        }
+        assert_eq!(on.form(C1CD9), Some(XR2_LF | XR2_SB), "1cd9: SGPRs not higher in any form with both");
+        assert_eq!(xr2_row(Some(XR2_LF | XR2_SB)), SB_LF);
+        assert_eq!(xr2_row(Some(XR2_LF)), [LIST_FOLD]);
+        assert_eq!(xr2_row(Some(XR2_SB)), [SHARED_BOUNDS]);
+        assert!(xr2_row(None).is_empty());
+        assert_eq!(Xr2Scalar::All.form(0), None, "outside a translation");
+        assert!(Xr2Scalar::All.any_list_fold() && !Xr2Scalar::Off.any_list_fold());
+        assert!(!Xr2Scalar::Programs(vec![(A, XR2_SB)]).any_list_fold());
+    }
+
+    /// The programs it names are armed and keyed with their row on an AMD host alone; a program
+    /// with a default row keeps it where the setting arms it; off, nothing moves; never on NVIDIA.
+    #[test]
+    fn xr2_scalar_arms_its_programs_on_an_amd_host_alone() {
+        let x = Xr2Scalar::Programs(vec![(P_17AF, XR2_LF), (C1CD9, XR2_LF), (A, XR2_LF | XR2_SB)]); // sorted, as parsed
+        test_hand(&[], || {
+            test_hand_off(&[], || {
+                for (amd, rdna3) in [(false, false), (false, true), (true, false), (true, true)] {
+                    super::super::test_host(amd, || {
+                        super::super::test_rdna3(rdna3, || {
+                            test_setting(Setting::Unset, || {
+                                let off = (overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF), overhaul_key_for(B));
+                                test_xr2(x.clone(), || {
+                                    assert_eq!(listed(C1CD9), amd, "amd {amd}");
+                                    assert_eq!(overhaul_key_for(B), off.3, "not named: as before");
+                                    if !amd {
+                                        assert_eq!((overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF)), (None, None, None));
+                                        assert!(armed_now().is_empty());
+                                        return;
+                                    }
+                                    assert_eq!(transforms_now(C1CD9), [LIST_FOLD]);
+                                    assert_eq!(transforms_now(A), SB_LF);
+                                    assert_eq!(overhaul_key_for(A), key_of(A, crate::overhaul_code(), SB_LF));
+                                    assert_eq!(off.0, None, "1cd9 was not armed before");
+                                    // 17af: its default row where the setting arms it (RDNA 3), the
+                                    // named form where it does not.
+                                    let want: &[&str] = if rdna3 { transforms_for(P_17AF) } else { &[LIST_FOLD] };
+                                    assert_eq!(transforms_now(P_17AF), want, "rdna3 {rdna3}");
+                                    if rdna3 {
+                                        assert_eq!(overhaul_key_for(P_17AF), off.2, "the default row's key, unmoved");
+                                    }
+                                    let armed = armed_now();
+                                    assert!([C1CD9, A, P_17AF].iter().all(|p| armed.contains(p)));
+                                    assert_eq!(armed.len(), if rdna3 { DEFAULT_ARMED.len() + 2 } else { 3 }, "no repeats");
+                                    // The off words still take a transform out.
+                                    assert_eq!(test_hand_off(&[LIST_FOLD], || transforms_now(A)), [SHARED_BOUNDS]);
+                                    // The translation takes what its key named.
+                                    let _h = crate::emit::by_hash::enter_hash(C1CD9);
+                                    feed(C1CD9, &mut crate::emit::by_hash::Feed::for_tests());
+                                    assert!(takes(LIST_FOLD) && !takes(SHARED_BOUNDS));
+                                });
+                                // `all`: every program, both transforms, a row kept where armed by the setting.
+                                test_xr2(Xr2Scalar::All, || {
+                                    assert_eq!(overhaul_key_for(B).is_some(), amd);
+                                    if amd {
+                                        assert_eq!(transforms_now(B), SB_LF);
+                                        let p15: &[&str] = if rdna3 { transforms_for(P_15C3) } else { SB_LF };
+                                        assert_eq!(transforms_now(P_15C3), p15, "15c3's loop caps only where its row runs");
+                                    }
+                                });
+                                // Off: every key as it was.
+                                test_xr2(Xr2Scalar::Off, || {
+                                    assert_eq!((overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF), overhaul_key_for(B)), off);
+                                });
+                            })
+                        })
+                    });
+                }
             })
         });
     }

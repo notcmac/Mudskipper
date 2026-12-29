@@ -547,7 +547,8 @@ fn say_form(f: &Form) -> Result<()> {
     // as a run's start line says them, and a line per armed program keyed (its note).
     let start = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now();
     println!("host form    {}", start.text());
-    if !start.armed.is_empty() {
+    // (2026-12-29, round 2 item 2: `CMAC_AMD_XR2_SCALAR=all` arms every program and names none.)
+    if !start.armed.is_empty() || start.xr2 != emit::amd_speed::overhaul::Xr2Scalar::Off {
         emit::amd_speed::overhaul::set_note(say_overhaul_keyed);
         // (Review of the next plan's dk-1, finding 5: the hand transforms' per-program lines, as
         // a run logs them, so an offline gate shows dk-1's "bounds shared" counts too.)
@@ -605,15 +606,25 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
     }
     // 2026-12-25 (the cut plan's X3): the signed-zero fix-ups found and dropped, while armed, a
     // line per program too (`CMAC_AMD_ZERO_SIGN`).
-    if emit::zero_sign_armed() {
+    // (2026-12-28, translator plan round 1, lane szero: `CMAC_AMD_XR1_ZERO_FORM`'s tight test,
+    // counted on the same lines while armed.)
+    let form = emit::zero_form_armed();
+    if emit::zero_sign_armed() || form {
         let t = emit::zero_sign_totals();
+        let tight = |n: u64| if form { format!(", {n} made tight (CMAC_AMD_XR1_ZERO_FORM)") } else { String::new() };
         println!(
             "zero sign    {} programs looked at, {} fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 \
-             operand), {} kept (CMAC_AMD_ZERO_SIGN)",
-            t.programs, t.sites, t.dead, t.signs, t.kept
+             operand), {} kept (CMAC_AMD_ZERO_SIGN){}",
+            t.programs,
+            t.sites,
+            t.dead,
+            t.signs,
+            t.kept,
+            tight(t.tight)
         );
         for (h, c) in emit::zero_sign_programs() {
-            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept", c.sites, c.dead, c.signs, c.kept);
+            let tight = if form { format!(", {} tight", c.tight) } else { String::new() };
+            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept{tight}", c.sites, c.dead, c.signs, c.kept);
         }
     }
     // 2026-12-25 (the cut plan's X7): the programs `CMAC_AMD_GUARD_SELECTS` named, while armed,
@@ -626,6 +637,18 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
         );
         for (h, c) in emit::guard_sel_programs() {
             println!("guard sel    {h:016x}: {} if-regions, {} selects, {} moved", c.regions, c.selects, c.sunk);
+        }
+    }
+    // 2026-12-28 (translator round 1, lane guard): the programs `CMAC_AMD_XR1_MED3_TRIM` lowered,
+    // while armed, and their non-IEEE med3 sites and NaN selects dropped.
+    if emit::xr1_med3_trim_armed() {
+        let t = emit::xr1_med3_totals();
+        println!(
+            "med3 trim    {} programs, {} non-IEEE med3 sites, {} NaN selects dropped (CMAC_AMD_XR1_MED3_TRIM)",
+            t.programs, t.sites, t.trimmed
+        );
+        for (h, c) in emit::xr1_med3_programs() {
+            println!("med3 trim    {h:016x}: {} sites, {} dropped", c.sites, c.trimmed);
         }
     }
     // 2026-12-25 (the cut plan's P11-K1): the programs `CMAC_AMD_GATHER_HOIST` named, while armed,
@@ -646,6 +669,64 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
                 emit::OneExitOutcome::Taken { wide } => println!("one exit     {h:016x}: taken, {wide} branches wave-wide"),
                 emit::OneExitOutcome::Kept { wide } => println!("one exit     {h:016x}: kept ({wide} branches found)"),
             }
+        }
+    }
+    // 2026-12-28 (the translator plan's phase 3b): the programs `CMAC_AMD_XR3B_WAVE` took, while armed.
+    if emit::console_wave_armed() {
+        let c = emit::console_wave_counts();
+        println!("xr3b wave    {} declared 32, {} kept (CMAC_AMD_XR3B_WAVE)", c.declared, c.kept);
+        for (h, o) in emit::console_wave_programs() {
+            match o {
+                Ok(w) => println!("xr3b wave    {h:016x}: declared {w}"),
+                Err(k) => println!("xr3b wave    {h:016x}: kept ({})", k.words()),
+            }
+        }
+    }
+    // 2026-12-28 (translator round 1, lane "fma"): the position programs
+    // `CMAC_AMD_XR1_FMA_FUSE` fused (every FMad made Fma), while armed.
+    {
+        use emit::amd_speed::translator_tune::fma_fuse as ff;
+        if ff::armed() {
+            let c = ff::counts();
+            println!("fma fuse     {} programs, {} FMad made Fma, {} runs (CMAC_AMD_XR1_FMA_FUSE)", c.programs, c.fused, c.runs);
+        }
+    }
+    // 2026-12-28 (translator phase 3 follow-up): the empty forwarding blocks
+    // `CMAC_AMD_XR3_FORWARDERS` removed (and left), while armed.
+    {
+        use emit::amd_speed::translator_tune::forwarders as fw;
+        if fw::armed() {
+            let c = fw::counts();
+            println!("forwarders   {} programs, {} removed, {} left, {} runs (CMAC_AMD_XR3_FORWARDERS)", c.programs, c.removed, c.left, c.runs);
+        }
+    }
+    // 2026-12-28 (translator phase 3 reopt): the programs `CMAC_AMD_XR3_COMBINE` folded, while armed.
+    {
+        use emit::amd_speed::translator_tune::xr3_combine as xc;
+        if xc::armed() {
+            let c = xc::counts();
+            println!("xr3 combine  {} programs, {} i64 truncs narrowed, {} compare/select folds, {} runs (CMAC_AMD_XR3_COMBINE)", c.programs, c.narrowed, c.selects, c.runs);
+        }
+    }
+    // 2026-12-29 (waste hunt #11): the forwarders, phi-holding ones too, `CMAC_AMD_XR3_60AA`
+    // removed (and left), while armed.
+    {
+        use emit::amd_speed::translator_tune::xr3_60aa as x6;
+        if x6::armed() {
+            let c = x6::counts();
+            println!("xr3 60aa     {} programs, {} forwarders removed ({} phis), {} left, {} runs (CMAC_AMD_XR3_60AA)", c.programs, c.removed, c.phis, c.left, c.runs);
+        }
+    }
+    // 2026-12-28 (order 66 row 7): the programs `CMAC_AMD_HELPER_OWN` took, while armed, and their
+    // pixel helper selects folded.
+    if emit::helper_own_armed() {
+        let t = emit::helper_own_totals();
+        println!(
+            "helper own   {} programs, {} helper selects, {} folded, {} not uniform, {} other shape (CMAC_AMD_HELPER_OWN)",
+            t.programs, t.sites, t.folded, t.not_uniform, t.other
+        );
+        for (h, c) in emit::helper_own_programs() {
+            println!("helper own   {h:016x}: {} sites, {} folded, {} not uniform, {} other", c.sites, c.folded, c.not_uniform, c.other);
         }
     }
     // 2026-12-25 (the cut plan's P11-K6): the programs `CMAC_AMD_SCALAR_READS` named, while
@@ -685,6 +766,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
         println!("half value   {} programs, {} value forms made, {} widens read one (CMAC_AMD_HALF_VALUE)", t.programs, t.made, t.widens);
         for (h, c) in emit::half_value_programs() {
             println!("half value   {h:016x}: {} made, {} widens", c.made, c.widens);
+        }
+    }
+    // 2026-12-28 (the translator plan's round 1, lane f16): the shorter narrowings, a line per
+    // program too (`CMAC_AMD_XR1_F16_VALUE`, `CMAC_AMD_XR1_F16_RTZ`).
+    if emit::f16_xr1_armed(emit::F16Xr1Form::Value) || emit::f16_xr1_armed(emit::F16Xr1Form::Rtz) {
+        let t = emit::f16_xr1_totals();
+        println!("xr1 f16      {} programs, {} to nearest even, {} toward zero (CMAC_AMD_XR1_F16_VALUE / _RTZ)", t.programs, t.value, t.rtz);
+        for (h, c) in emit::f16_xr1_programs() {
+            println!("xr1 f16      {h:016x}: {} to nearest even, {} toward zero", c.value, c.rtz);
         }
     }
     if let Some(summary) = emit::f16_native_summary() {

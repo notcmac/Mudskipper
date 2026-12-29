@@ -60,6 +60,53 @@ const WITHOUT: Duration = Duration::from_secs(300);
 /// The watch is over for this run.
 static OVER: AtomicBool = AtomicBool::new(false);
 
+/// AMD cards (2026-12-28, the to-do chain): the look's read of the copied picture runs on a thread of
+/// its own, not on the present. Benchmark s2 at 1440p -> 4K: the read of a 3840x2160 copy every
+/// 200 ms (about 2.8 million texels) made one present in ten 6-7 ms longer on the processor, 1% low
+/// 43.6 -> 36.8 fps against the build before the merge. The same copy is read the same way and
+/// decides the same: only one look later. `CMAC_AMD_LOADING_READ_ASIDE=0` reads on the present again.
+static READ_ASIDE: crate::amd_speed::Switch = crate::amd_speed::Switch::new("CMAC_AMD_LOADING_READ_ASIDE");
+
+/// Whether the look's copy is read on a thread of its own: on every card but an AMD one always
+/// (2026-12-29: 6 to 7 ms of one present in ten there too, until the watch ended), on an AMD card
+/// as [`READ_ASIDE`] says.
+fn reads_aside() -> bool {
+    !crate::amd_speed::amd() || READ_ASIDE.on()
+}
+
+/// AMD cards (2026-12-28): on a launcher scene-tool flight (`CMAC_AMD_SCENE_FLIGHT`, set by the launcher
+/// for AMD flights only) the world comes with no title menu and no load gap, so the watch never ended
+/// and copied the 4K picture 5 times a second all flight: one frame in ten about 1.5 ms longer on the
+/// card even with [`READ_ASIDE`]. There the start counts as a load: the watch ends once the world has
+/// been lit for [`STAYS`]. `CMAC_AMD_LOADING_FLIGHT_END=0` leaves it as it was.
+static FLIGHT_END: crate::amd_speed::Switch = crate::amd_speed::Switch::new("CMAC_AMD_LOADING_FLIGHT_END");
+
+/// A launcher scene-tool flight on an AMD card, with [`FLIGHT_END`] on.
+fn scene_flight() -> bool {
+    static FLIGHT: OnceLock<bool> = OnceLock::new();
+    *FLIGHT.get_or_init(|| std::env::var("CMAC_AMD_SCENE_FLIGHT").is_ok_and(|v| asked(Some(&v)) && !v.trim().is_empty()))
+        && FLIGHT_END.on()
+}
+
+/// Reads taken aside, for the black box.
+static ASIDE_READS: AtomicU32 = AtomicU32::new(0);
+
+/// AMD cards (2026-12-29, waste hunt item 2): the look counts on the card and reads back 8 bytes
+/// (`CMAC_AMD_LOADING_CARD_COUNT`, [`card_count`]).
+mod card_count;
+
+/// The present's copy layer's rows around a look (`crate::cardzones::layer_mark`, with the AMD
+/// counters on, `CMAC_AMD_W0_COUNTERS` and `CMAC_CARD_TIMES`; waste hunt item 2's split): the turn
+/// of the back buffer into a copy's source, the copy (over the bus into read-back memory, or into
+/// the card's own with the count on the card), the count on the card, the turn back, and what
+/// follows the look (the picture of ours, the panels). A look's rows together are what the
+/// present's copy row (or the bars' row after the clear) held of it before.
+const TURN_ROW: &str = "layer: the present's copy: the loading watch: to a copy's source";
+const COPY_ROW: &str = "layer: the present's copy: the loading watch: the copy";
+const COUNT_ROW: &str = "layer: the present's copy: the loading watch: the count on the card";
+const BACK_ROW: &str = "layer: the present's copy: the loading watch: back to a copy's destination";
+const AFTER_ROW: &str = "layer: the present's copy: after the loading watch's look";
+
 fn asked(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "off" | "false" | "no"))
 }
@@ -145,7 +192,14 @@ fn lit_texel(format: DXGI_FORMAT) -> Option<(usize, fn(&[u8]) -> bool)> {
 }
 
 /// The share of a picture that is lit: `rows` as the card copied them, `pitch` bytes apart.
-fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -> Option<f32> {
+fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, size: (usize, usize)) -> Option<f32> {
+    let (bright, seen) = counts(format, rows, pitch, size)?;
+    share(bright, seen)
+}
+
+/// The texels of a picture that are lit, and those looked at: `rows` as the card copied them,
+/// `pitch` bytes apart, every [`ROWS`]th.
+fn counts(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -> Option<(usize, usize)> {
     let (bytes, is_lit) = lit_texel(format)?;
     let (mut seen, mut bright) = (0usize, 0usize);
     for y in (0..h).step_by(ROWS) {
@@ -153,6 +207,12 @@ fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -
         bright += row.chunks_exact(bytes).filter(|p| is_lit(p)).count();
         seen += w;
     }
+    Some((bright, seen))
+}
+
+/// The share lit of `seen` texels `bright` of which are lit: the processor's count and the card's
+/// ([`card_count`]) both give it, so equal counts decide the same.
+fn share(bright: usize, seen: usize) -> Option<f32> {
     (seen > 0).then(|| bright as f32 / seen as f32)
 }
 
@@ -165,7 +225,6 @@ unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 /// A copy of the title's picture the card makes or has made.
-#[derive(Clone)]
 struct Copy {
     buffer: Buffer,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -176,7 +235,21 @@ struct Copy {
 impl Copy {
     /// The share of the copied picture that is lit, once the card is done with it.
     fn read(&self) -> Option<f32> {
-        let f = self.footprint.Footprint;
+        read_buffer(&self.buffer, &self.footprint)
+    }
+}
+
+/// The share of the picture in `buffer` (laid out as `footprint`) that is lit; on the present, or on
+/// a thread of its own ([`reads_aside`]).
+fn read_buffer(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Option<f32> {
+    let (bright, seen) = read_counts(buffer, footprint)?;
+    share(bright, seen)
+}
+
+/// [`counts`] of the picture in `buffer` (laid out as `footprint`).
+fn read_counts(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Option<(usize, usize)> {
+    {
+        let f = footprint.Footprint;
         let (pitch, w, h) = (f.RowPitch as usize, f.Width as usize, f.Height as usize);
         let bytes = lit_texel(f.Format)?.0;
         let len = pitch * h.checked_sub(1)? + w * bytes;
@@ -184,12 +257,15 @@ impl Copy {
         // SAFETY: a buffer in read-back memory that no list writes any more (`token`), as large as its
         // footprint says; read before it is unmapped.
         unsafe {
-            self.buffer.0.Map(0, None, Some(&mut data)).ok()?;
-            let share = lit(f.Format, std::slice::from_raw_parts(data.cast::<u8>(), len), pitch, (w, h));
-            self.buffer.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-            share
+            buffer.0.Map(0, None, Some(&mut data)).ok()?;
+            let counted = counts(f.Format, std::slice::from_raw_parts(data.cast::<u8>(), len), pitch, (w, h));
+            buffer.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+            counted
         }
     }
+}
+
+impl Copy {
 
     /// Copies `back` (a copy's source now) once more.
     fn again(&mut self, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource) {
@@ -215,10 +291,12 @@ struct Watch {
     cover: Cover,
     ends: Ends,
     copy: Option<Copy>,
+    /// The copy in the card's memory and its counts ([`card_count`], AMD cards).
+    card: Option<card_count::CardCopy>,
     /// The copy has not been read yet.
     under_way: bool,
-    /// What the thread that reads it found ([`read_aside`]).
-    reading: Option<Receiver<Option<f32>>>,
+    /// The read under way on a thread of its own ([`reads_aside`]): its counts (lit, seen) when done.
+    aside: Option<Receiver<Option<(usize, usize)>>>,
     looked: Option<Instant>,
     drawn: u64,
     /// Since when the title's start is over.
@@ -231,28 +309,14 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     cover: Cover { black_since: None, shown: 0.0, last: None },
     ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
+    card: None,
     under_way: false,
-    reading: None,
+    aside: None,
     looked: None,
     drawn: 0,
     started: None,
     came: None,
 });
-
-/// `copy`, which the card is done with, read on a thread of its own: 2026-12-29, the 2.8 million
-/// texels of a 4K picture took 6 to 7 ms of one present in ten, on the thread that presents, until
-/// the watch ended (in play up to a minute and more after a load). None where there is no thread.
-fn read_aside(copy: Copy) -> Option<Receiver<Option<f32>>> {
-    let (found, reading) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("cmac-loading-look".into())
-        .spawn(move || {
-            // (Nobody waits for it any more once the watch is over.)
-            let _ = found.send(copy.read());
-        })
-        .ok()
-        .map(|_| reading)
-}
 
 /// A present of the title's picture `back` (a copy's destination, with nothing of ours over it yet):
 /// reads the last look, takes the next, and says how solid ours is to be drawn. What the list reads
@@ -268,21 +332,20 @@ pub(super) fn look(
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
-    if watch.under_way
-        && watch.reading.is_none()
-        && let Some(copy) = watch.copy.as_ref().filter(|c| Arc::strong_count(&c.token) == 1).cloned()
-    {
-        watch.reading = read_aside(copy);
-        // (Without a thread this look saw nothing, and the next one is taken as ever.)
-        watch.under_way = watch.reading.is_some();
-    }
-    let found = match watch.reading.as_ref().map(Receiver::try_recv) {
-        None | Some(Err(TryRecvError::Empty)) => None,
-        Some(Ok(share)) => Some(share),
-        Some(Err(TryRecvError::Disconnected)) => Some(None),
+    // (With the count on the card the look may hold both copies, `=check` or the count's own check:
+    // both lists have run.)
+    let ready = watch.under_way
+        && (watch.copy.is_some() || watch.card.is_some())
+        && watch.copy.as_ref().is_none_or(|c| Arc::strong_count(&c.token) == 1)
+        && watch.card.as_ref().is_none_or(|c| Arc::strong_count(&c.token) == 1);
+    let share = match ready {
+        false => None,
+        true if watch.card.is_some() => card_share(&mut watch),
+        true if reads_aside() => read_aside(&mut watch),
+        true => watch.copy.as_ref().map(Copy::read),
     };
-    if let Some(share) = found {
-        (watch.reading, watch.under_way) = (None, false);
+    if let Some(share) = share {
+        watch.under_way = false;
         let Some(share) = share else {
             end(&mut watch, "the picture cannot be read");
             return (0.0, None);
@@ -291,6 +354,11 @@ pub(super) fn look(
         // The world: a lit picture of thousands of draws, the title's start over.
         let world = share > LIT_AT_MOST && draws >= WORLD_DRAWS && watch.started.is_some();
         let black = watch.cover.black_since;
+        if world && !watch.ends.loaded && scene_flight() {
+            watch.ends.loaded = true;
+            tracing::info!("loading picture: a scene-tool flight, its start counts as a load (the watch ends 20 s into the world; CMAC_AMD_LOADING_FLIGHT_END=0: as before)");
+            crate::amd_speed::meta("amd.loading_flight_end", "on: the start counts as a load");
+        }
         if watch.ends.saw(black, world, now) && watch.cover.shown <= 0.0 {
             end(&mut watch, "the world shows");
             return (0.0, None);
@@ -329,28 +397,159 @@ pub(super) fn look(
         return (0.0, None);
     }
     watch.looked = Some(now);
-    // SAFETY: an open list; the back buffer is a copy's destination here and is one again after.
-    unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]) };
-    let fits = watch.copy.as_ref().is_some_and(|c| {
-        let f = c.footprint.Footprint;
-        (f.Width, f.Height, f.Format) == (size.0, size.1, format)
-    });
-    if let Some(copy) = watch.copy.as_mut().filter(|_| fits) {
-        copy.again(list, back);
-    } else {
-        watch.copy = crate::capture::read_back(&host.device, list, back).map(|(buffer, footprint)| Copy { buffer: Buffer(buffer), footprint, token: Arc::new(()) });
+    // (The AMD counters' rows: none on any other card, nor without them.)
+    let split = crate::amd_speed::present_bars::split_on();
+    if split {
+        crate::cardzones::layer_mark(list, TURN_ROW);
     }
-    // SAFETY: as above.
-    unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]) };
-    watch.under_way = watch.copy.is_some();
+    // AMD cards: counted on the card ([`card_count`]). The copy is read back as before where it is
+    // not (every other card, `=0`, or where the count cannot be made), and beside it with `=check`
+    // and in the count's own check at a run's start (`=1`, [`card_count::SELF_CHECKS`]).
+    let mode = card_count::mode();
+    let by_card = mode != card_count::Mode::Read && card_look(host, list, back, &mut watch, size, format, split);
+    if by_card && mode == card_count::Mode::Card {
+        // (Counted on the card alone: the read-back copy is let go of; a list that holds it keeps it.)
+        watch.copy = None;
+    } else {
+        // SAFETY: an open list; the back buffer is a copy's destination here and is one again after.
+        unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]) };
+        if split {
+            crate::cardzones::layer_mark(list, COPY_ROW);
+        }
+        let fits = watch.copy.as_ref().is_some_and(|c| {
+            let f = c.footprint.Footprint;
+            (f.Width, f.Height, f.Format) == (size.0, size.1, format)
+        });
+        if let Some(copy) = watch.copy.as_mut().filter(|_| fits) {
+            copy.again(list, back);
+        } else {
+            watch.copy = crate::capture::read_back(&host.device, list, back).map(|(buffer, footprint)| Copy { buffer: Buffer(buffer), footprint, token: Arc::new(()) });
+        }
+        if split {
+            crate::cardzones::layer_mark(list, BACK_ROW);
+        }
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]) };
+    }
+    if split {
+        crate::cardzones::layer_mark(list, AFTER_ROW);
+    }
+    watch.under_way = watch.copy.is_some() || watch.card.is_some();
     // (The list keeps the buffer too: the watch may end while it runs.)
     let kept = watch.copy.as_ref().map(|c| Arc::new((Arc::clone(&c.token), c.buffer.clone())) as Kept);
+    let kept = match (kept, watch.card.as_ref().map(card_count::CardCopy::kept)) {
+        (Some(read), Some(card)) => Some(Arc::new((read, card)) as Kept),
+        (read, card) => read.or(card),
+    };
     (shown, kept)
+}
+
+/// The look counted on the card ([`card_count`]): recorded into `list`, `back` a copy's
+/// destination before and after. False where it cannot be: the card's count is then off for the
+/// run, and the copy is read back as before.
+fn card_look(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    watch: &mut Watch,
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    split: bool,
+) -> bool {
+    let Some(pass) = card_count::pass(&host.device) else {
+        card_count::off("its pass could not be made");
+        watch.card = None;
+        return false;
+    };
+    if !watch.card.as_ref().is_some_and(|c| c.fits(size, format)) {
+        watch.card = card_count::CardCopy::new(&host.device, back);
+    }
+    let Some(card) = watch.card.as_mut() else {
+        card_count::off("its buffers could not be made");
+        return false;
+    };
+    // SAFETY: an open list; the back buffer is a copy's destination and of the copy's size and
+    // format (`fits`); the copy's buffers are as each record leaves them.
+    unsafe { card.record(pass, list, back, split.then_some((COPY_ROW, COUNT_ROW))) };
+    // (A checked look reads the copy back too: no bytes saved.)
+    card_count::counted(card, card_count::mode() == card_count::Mode::Card);
+    true
+}
+
+/// The share of a look counted on the card, once its list has run: as [`Copy::read`] gives it
+/// (the same counts, [`share`]). With `=check`, and at a run's start with `=1` (the count's own
+/// check, [`card_count::SELF_CHECKS`]), the processor's count of the copy taken beside it decides
+/// (read on a thread of its own with [`READ_ASIDE`], as the copy alone is), and the two are
+/// compared: where its own check finds them differ the card's count is off for the run. None where
+/// the card's counts do not add up: the card's count is then off for the run, and the next look is
+/// read back as before. None too while the processor's read runs aside.
+fn card_share(watch: &mut Watch) -> Option<Option<f32>> {
+    let format = watch.card.as_ref()?.footprint.Footprint.Format;
+    if watch.copy.is_some() {
+        let cpu = if reads_aside() { read_aside_counts(watch)? } else { watch.copy.as_ref().and_then(|c| read_counts(&c.buffer, &c.footprint)) };
+        let card = watch.card.as_ref().and_then(card_count::CardCopy::counts);
+        if !card_count::compared(card, cpu, format) {
+            // (Its own check found the counts differ: from the next look the copy is read as before.)
+            watch.card = None;
+        }
+        return Some(cpu.and_then(|(bright, seen)| share(bright, seen)));
+    }
+    let card = watch.card.as_ref()?;
+    match card.checked() {
+        Some((bright, seen)) => Some(share(bright, seen)),
+        None => {
+            card_count::off("its counts did not add up");
+            (watch.card, watch.under_way) = (None, false);
+            None
+        }
+    }
+}
+
+/// The copy's read on a thread of its own: starts it, or takes its share once it is done (none
+/// while it runs). A read that ended without a share reads as one that could not be read.
+fn read_aside(watch: &mut Watch) -> Option<Option<f32>> {
+    // (The thread sends the two counts, and the share is [`share`] of them: as [`read_buffer`].)
+    read_aside_counts(watch).map(|counts| counts.and_then(|(bright, seen)| share(bright, seen)))
+}
+
+/// [`read_aside`]'s counts (lit, seen), [`read_counts`] of the copy on a thread of its own: also the
+/// processor's side of a checked look counted on the card.
+fn read_aside_counts(watch: &mut Watch) -> Option<Option<(usize, usize)>> {
+    if let Some(rx) = watch.aside.as_ref() {
+        let got = match rx.try_recv() {
+            Ok(counts) => Some(counts),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        };
+        watch.aside = None;
+        return got;
+    }
+    let copy = watch.copy.as_ref()?;
+    let (buffer, footprint) = (copy.buffer.clone(), copy.footprint);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("cmac-loading-look".into()).spawn(move || {
+        let _ = tx.send(read_counts(&buffer, &footprint));
+    });
+    if started.is_err() {
+        // (No thread: read here, as before.)
+        return Some(watch.copy.as_ref().and_then(|c| read_counts(&c.buffer, &c.footprint)));
+    }
+    if ASIDE_READS.fetch_add(1, Relaxed) == 0 && READ_ASIDE.on() {
+        tracing::info!("loading picture: the look reads its copy on a thread of its own (AMD card; CMAC_AMD_LOADING_READ_ASIDE=0: on the present)");
+        crate::amd_speed::meta("amd.loading_read_aside", "on: the look's read runs off the present");
+    }
+    watch.aside = Some(rx);
+    None
 }
 
 fn end(watch: &mut Watch, why: &'static str) {
     OVER.store(true, Relaxed);
-    (watch.copy, watch.reading, watch.under_way, watch.came) = (None, None, false, None);
+    if READ_ASIDE.on() {
+        let reads = ASIDE_READS.load(Relaxed);
+        crate::amd_speed::meta("amd.loading_read_aside", &format!("on: {reads} reads off the present, the watch over: {why}"));
+    }
+    card_count::say(0, why);
+    (watch.copy, watch.card, watch.under_way, watch.came, watch.aside) = (None, None, false, None, None);
     super::stage::loading_over();
     tracing::info!(why, "loading picture: the watch is over for this run");
 }
@@ -558,6 +757,15 @@ mod tests {
         }
         assert_eq!(lit(DXGI_FORMAT_R32_FLOAT, &[], 0, (1, 1)), None);
         assert_eq!(lit(DXGI_FORMAT_R8G8B8A8_UNORM, &[0; 8], 256, (64, 30)), None, "a copy that is too short");
+    }
+
+    #[test]
+    fn the_read_aside_is_an_amd_default_and_reads_as_the_present_did() {
+        assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&READ_ASIDE.name()));
+        assert_eq!(READ_ASIDE.name(), "CMAC_AMD_LOADING_READ_ASIDE");
+        // The thread reads with the same function the present does.
+        let rows = vec![0u8; 16 * 4 * 3];
+        assert_eq!(lit(DXGI_FORMAT_R8G8B8A8_UNORM, &rows, 64, (16, 3)), Some(0.0));
     }
 
     #[test]

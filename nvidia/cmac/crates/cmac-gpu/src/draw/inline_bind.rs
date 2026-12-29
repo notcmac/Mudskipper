@@ -51,6 +51,15 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
     {
         return Picked { p: today, hooks: today, ticket: None, check: Some(check) };
     }
+    // (Translator plan phase 3, 2026-12-28, `CMAC_AMD_HAND_TWIN` on an AMD card: the hand twin's check, likewise.
+    // One load more without it.)
+    if !beer
+        && crate::amd_speed::shader_replace::hand_twin::ready()
+        && std::ptr::eq(today, p)
+        && let Some(check) = crate::amd_speed::shader_replace::hand_twin::pick(p)
+    {
+        return Picked { p: today, hooks: today, ticket: None, check: Some(check) };
+    }
     Picked { p: today, hooks: today, ticket: None, check: None }
 }
 

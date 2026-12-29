@@ -248,6 +248,9 @@ struct Decided {
     /// `CMAC_ADAPTIVE=1` given (on another card than AMD's it acts as [`NVIDIA_ALL`]: the
     /// black box tells the toggle from `CMAC_NVIDIA_NEW_WORK` by it).
     adaptive_on: bool,
+    /// 2026-12-28 (to-do item 10): the tuning on as `saved` by the AMD default
+    /// (`mudskipper_menu::amd_defaults`), nothing typed for it.
+    saved_default: bool,
 }
 
 impl Decided {
@@ -269,7 +272,7 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
     // that card's "all" switch.
     let adaptive = cmac_core::switch::word_in(ADAPTIVE, env(ADAPTIVE).as_deref(), SWITCH_WORDS).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
     let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL }) || (!amd && adaptive == Some(true));
-    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false), search_off: false, adaptive_on: adaptive == Some(true) };
+    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false), search_off: false, adaptive_on: adaptive == Some(true), saved_default: false };
     let set = |d: &mut Decided, part: Part, (on, why): (bool, Why)| {
         d.on |= if on { part.bit() } else { 0 };
         d.why |= (why as u32) << (WHY_WIDTH * part as u32);
@@ -295,8 +298,24 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
         _ => library,
     };
     set(&mut d, Part::LibraryPrefetch, prefetch);
+    // 2026-12-28 (to-do item 10): on an AMD card with the tuning only held by the card's list
+    // (nothing typed, its group's row not off), play uses the saved "Tune my PC" winners
+    // (`saved`) where `mudskipper_menu::amd_defaults` says so (its one default line, off for now;
+    // `CMAC_AMD_TUNE_SAVED` 0/1 wins). Any other card, or anything typed: as before.
+    let saved_default = amd
+        && d.why(Part::Tune) == Why::AwaitingGate
+        && mudskipper_menu::amd_defaults::tune_saved_in_play(
+            env(mudskipper_menu::amd_defaults::TUNE_SAVED_SWITCH).as_deref().and_then(|v| v.to_str()),
+        );
+    if saved_default {
+        let at = WHY_WIDTH * Part::Tune as u32;
+        d.on |= Part::Tune.bit();
+        d.why = d.why & !(WHY_BITS << at) | (Why::Default as u32) << at;
+        d.saved_default = true;
+    }
     if d.on & Part::Tune.bit() != 0 {
         d.tune_mode = match said(Part::Tune) {
+            _ if saved_default => 1,
             Some(w) if w.eq_ignore_ascii_case("saved") => 1,
             Some(w) if w.eq_ignore_ascii_case("session") => 3,
             _ => 2,
@@ -340,10 +359,12 @@ const AMD_AT: u32 = NVIDIA_ALL_AT + 1;
 const ADAPTIVE_OFF_AT: u32 = AMD_AT + 1;
 const SEARCH_OFF_AT: u32 = ADAPTIVE_OFF_AT + 1;
 const ADAPTIVE_ON_AT: u32 = SEARCH_OFF_AT + 1;
+/// 2026-12-28 (to-do item 10): the tuning on as `saved` by the AMD default (bit 31).
+const SAVED_DEFAULT_AT: u32 = ADAPTIVE_ON_AT + 1;
 
 fn store(d: Decided, amd: bool) {
     let word = d.why | u32::from(d.tune_mode & 3) << MODE_AT | u32::from(d.nvidia_all) << NVIDIA_ALL_AT | u32::from(amd) << AMD_AT | u32::from(d.adaptive_off) << ADAPTIVE_OFF_AT
-        | u32::from(d.search_off) << SEARCH_OFF_AT | u32::from(d.adaptive_on) << ADAPTIVE_ON_AT;
+        | u32::from(d.search_off) << SEARCH_OFF_AT | u32::from(d.adaptive_on) << ADAPTIVE_ON_AT | u32::from(d.saved_default) << SAVED_DEFAULT_AT;
     WHY.store(word, Relaxed);
     ON.store(d.on | RESOLVED, Relaxed);
 }
@@ -364,6 +385,26 @@ pub fn resolve_at_host(amd: bool) {
         .collect();
     let adaptive = adaptive_words(d);
     tracing::info!(card = if amd { "amd" } else { "other" }, adaptive, "learning parts: {}", parts.join(" "));
+    if amd {
+        tracing::info!("learning parts: saved tuning in play (AMD default, {}): {}", mudskipper_menu::amd_defaults::TUNE_SAVED_SWITCH, saved_default_words(d));
+    }
+}
+
+/// The AMD saved-tuning default's word for the log and the meta `amd.tune_saved` (to-do item 10).
+fn saved_default_words(d: Decided) -> &'static str {
+    if d.saved_default {
+        "on: CMAC_TUNE=saved by default"
+    } else if d.why(Part::Tune) == Why::AwaitingGate {
+        "off (the default or CMAC_AMD_TUNE_SAVED=0)"
+    } else {
+        "not used: CMAC_TUNE decided otherwise (typed, its group, Adaptive Engine or CMAC_AMD_NEW_WORK)"
+    }
+}
+
+/// 2026-12-28 (to-do item 10): whether this run's tuning is `saved` by the AMD default (false
+/// until resolved, and on every other card).
+pub fn tune_saved_default() -> bool {
+    ON.load(Relaxed) & RESOLVED != 0 && WHY.load(Relaxed) >> SAVED_DEFAULT_AT & 1 != 0
 }
 
 /// `CMAC_ADAPTIVE` as given, for the log: `off`, `on`, or `unset` (no value, or a word it does
@@ -541,8 +582,11 @@ mod tests {
     /// The tests that touch this file's statics, one at a time.
     static ONE: Mutex<()> = Mutex::new(());
 
+    /// (2026-12-28: `CMAC_AMD_TUNE_SAVED` reads `0` unless given, so these tests hold whichever
+    /// way the AMD saved-tuning default line is set; its own test gives it.)
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let map: HashMap<String, OsString> = pairs.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect();
+        let mut map: HashMap<String, OsString> = pairs.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect();
+        map.entry(mudskipper_menu::amd_defaults::TUNE_SAVED_SWITCH.to_owned()).or_insert_with(|| OsString::from("0"));
         move |name| map.get(name).cloned()
     }
 
@@ -551,6 +595,33 @@ mod tests {
 
     fn lists() -> u32 {
         lists_word(AMD_LIST, NV_LIST, |_| false)
+    }
+
+    /// 2026-12-28 (to-do item 10): saved "Tune my PC" winners in play on an AMD card by its own
+    /// default (`mudskipper_menu::amd_defaults`), only where the card's list alone holds the tuning.
+    #[test]
+    fn saved_tuning_in_play_is_amds_default_only() {
+        use mudskipper_menu::amd_defaults::{TUNE_SAVED_IN_PLAY, TUNE_SAVED_SWITCH};
+        let on = &[(TUNE_SAVED_SWITCH, "1")][..];
+        let d = decide(true, lists(), &env_of(on));
+        assert_eq!((d.on & Part::Tune.bit() != 0, d.why(Part::Tune), d.tune_mode, d.saved_default), (true, Why::Default, 1, true));
+        assert_eq!(d.on & Part::TuneDraws.bit(), 0, "never the pixel tuning");
+        assert_eq!(d.why(Part::TuneDraws), Why::AwaitingGate);
+        let off = decide(true, lists(), &env_of(&[(TUNE_SAVED_SWITCH, "0")]));
+        assert_eq!((off.on & Part::Tune.bit(), off.why(Part::Tune), off.tune_mode, off.saved_default), (0, Why::AwaitingGate, 0, false));
+        let unset = decide(true, lists(), &|_: &str| None);
+        assert_eq!(unset.saved_default, TUNE_SAVED_IN_PLAY, "the one default line");
+        // Another card: as before, whatever the switch says.
+        assert_eq!(decide(false, lists(), &env_of(on)), decide(false, lists(), &env_of(&[])));
+        // Anything typed or decided for the tuning wins.
+        let typed = |pairs: &[(&str, &str)]| decide(true, lists(), &env_of(&[pairs, on].concat()));
+        assert_eq!((typed(&[("CMAC_TUNE", "0")]).on & Part::Tune.bit(), typed(&[("CMAC_TUNE", "0")]).saved_default), (0, false));
+        assert_eq!((typed(&[("CMAC_TUNE", "session")]).tune_mode, typed(&[("CMAC_TUNE", "session")]).saved_default), (3, false));
+        assert_eq!((typed(&[("CMAC_TUNE", "1")]).tune_mode, typed(&[(AMD_ALL, "1")]).tune_mode), (2, 2));
+        assert_eq!(typed(&[(ADAPTIVE, "0")]).on, 0);
+        let group_off = decide(true, lists_word(AMD_LIST, NV_LIST, |s| s == "CMAC_TUNE"), &env_of(on));
+        assert_eq!((group_off.on & Part::Tune.bit(), group_off.saved_default), (0, false));
+        assert!(!saved_default_words(d).is_empty() && saved_default_words(off) != saved_default_words(d));
     }
 
     /// T7: the rule's table.

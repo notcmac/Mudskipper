@@ -262,6 +262,12 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         if let Some(done) = cmac::bb_report::before_start(&c.extra, vendor) {
             tool.env(cmac::bb_report::DONE, done.mark());
         }
+        // 2026-12-28 (AMD only): a scene-tool flight has no title menu and no load gap, so the loading
+        // picture's watch ran through the whole flight (a 4K copy on the card 5 times a second). Told
+        // so, the engine ends that watch 20 s after the world shows (`overlay::loading`).
+        if vendor == Some(0x1002) {
+            tool.env("CMAC_AMD_SCENE_FLIGHT", "1");
+        }
         tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
         // (A folder with no settings in it is refused by the tool.)
         if own_settings.is_some() {
@@ -290,7 +296,20 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
             // to be so with the program's name (the warm-up's tells nothing).
             Some(f) if disturbed || (report.status == Status::Complete && code == 0) => {
                 entry.runs.push(Figures { run, ..f });
-                if let Err(e) = cmac::learning::ended_by_tool(&own.join("cache")) {
+                // 2026-12-28 (to-do item 8, AMD only): the note where the engine writes it, in the
+                // flight's own cache folder's `tuning` folder (the old call looked in `own\cache`
+                // and found none, so every flight was a bad end); its end said in the runner's log.
+                if vendor == Some(0x1002) {
+                    let said = match cmac::learning::flight_end_note(&cache) {
+                        Ok(end) => end.words(),
+                        Err(e) => format!("not changed: {e:#}"),
+                    };
+                    let line = format!("tuner's end note: {said}");
+                    tracing::info!("{line}");
+                    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(runs.join("runner.log")) {
+                        let _ = std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes());
+                    }
+                } else if let Err(e) = cmac::learning::ended_by_tool(&own.join("cache")) {
                     tracing::warn!("the tuner's note of the flight was not changed: {e:#}");
                 }
                 if disturbed && run > 0 {

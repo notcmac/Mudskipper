@@ -1,6 +1,7 @@
 //! p04-s3 of the AMD speed plan: the copy out of a depth texture's colour twin into the depth
 //! texture (`crate::host`'s `twin_out`) left out where nothing reads the depth texture,
-//! `CMAC_AMD_TWIN_OUT_SKIP` (off by default; on only on an AMD card, vendor 0x1002,
+//! `CMAC_AMD_TWIN_OUT_SKIP` (an AMD default since 2026-12-28, the phase 3 bundle, `=0` off; on
+//! only on an AMD card, vendor 0x1002,
 //! [`super::super::Switch`]). It replaces the plan row's proposed `CMAC_AMD_TWIN_REDIRECT`: C1 found
 //! no reads to redirect (`research/speed-plan/exec/r2-p04s3-design.md`).
 //!
@@ -38,6 +39,19 @@
 //! - a copy into the twin while it is owed ([`at_in`]): left out, the twin holds those bytes
 //!   already (the copy would move the stale depth texture into it); a copy in that trips the slot
 //!   (a range, another twin) gets the owed copy out recorded ahead of it.
+//!
+//! A discard (2026-12-28, order 66 roadmap row C1, T05-P2 as corrected by follow-up 2): a title
+//! entry from or into UNDEFINED that is not the window's own opening (`Ev::Other { discard: true }`,
+//! also the exit UAV -> UNDEFINED inside a window, which records no copy out today) keeps the
+//! slot's mode (learning keeps its count, armed stays armed), closes the window and clears the owed
+//! copy: the title dropped the contents, so nothing owed is kept. Before, a learning slot was
+//! rejected and an armed one tripped on it, and the 3840x2160 slot never armed (C6: `rejected (a
+//! discard)`). Counted for the flights ([`DiscardCounts`], [`DISCARD_EVENT`]): each discard's
+//! title layout pair and whether a window was open, the cause of the next reject or trip after one,
+//! and "use after a cleared discard" ([`use_after_cleared`]): any use but unordered access, or any
+//! entry but one from UNDEFINED into unordered access, after a discard cleared an owed copy and
+//! before the next copy out. It must read 0: else the title reads contents it declared undefined,
+//! where with the switch off the host texture would still hold the copied bytes (a picture risk).
 //!
 //! A title entry behind a late copy that waits for nothing is made to wait for all, so its layout
 //! change follows the copy ("widened"); no late copy is recorded from UNDEFINED (dropped contents,
@@ -137,12 +151,16 @@ pub(crate) struct State {
     pub(crate) written: bool,
     /// This window opened with a discard.
     pub(crate) discarded: bool,
+    /// A discard (`Ev::Other { discard: true }`) cleared an owed copy out, and no copy out came
+    /// since: the host depth texture is older than it would be with the switch off
+    /// ([`use_after_cleared`]).
+    pub(crate) cleared: bool,
 }
 
 impl State {
     /// A slot made at a copy out (copied as today).
     pub(crate) const fn made() -> Self {
-        State { mode: Mode::Learning(0), window: false, owed: false, written: false, discarded: false }
+        State { mode: Mode::Learning(0), window: false, owed: false, written: false, discarded: false, cleared: false }
     }
 }
 
@@ -186,7 +204,33 @@ pub(crate) enum Act {
 }
 
 /// A slot's next state for `ev`, what to do, and whether the result is not exact. Pure.
+///
+/// A discard that is not the window's own opening (`Ev::Other { discard: true }`) keeps a learning
+/// or armed slot's mode, closes the window and clears the owed copy (2026-12-28, roadmap row C1):
+/// the title dropped the contents. A copy out (`Out`, `OutUnseen`) ends [`State::cleared`].
 pub(crate) fn step(s: State, ev: Ev) -> (State, Act, bool) {
+    let (mut next, act, inexact) = step_mode(s, ev);
+    if matches!(ev, Ev::Out | Ev::OutUnseen) {
+        next.cleared = false;
+    }
+    (next, act, inexact)
+}
+
+/// Whether `ev` on a slot in state `s` is a use after a cleared discard: [`State::cleared`], and a
+/// use that is not unordered access, a copy in, or an entry other than from UNDEFINED into
+/// unordered access (a keep inside a window is the window's own). Must never be true in a flight.
+/// Pure.
+pub(crate) fn use_after_cleared(s: State, ev: Ev) -> bool {
+    s.cleared
+        && match ev {
+            Ev::Out | Ev::OutUnseen | Ev::OutElsewhere => false,
+            Ev::Open { discard: true } | Ev::Use { uav: true } => false,
+            Ev::Keep => !s.window,
+            Ev::Open { discard: false } | Ev::Other { .. } | Ev::Orphan | Ev::Use { uav: false } | Ev::In => true,
+        }
+}
+
+fn step_mode(s: State, ev: Ev) -> (State, Act, bool) {
     let closed = State { window: false, written: false, discarded: false, ..s };
     match s.mode {
         Mode::Tripped | Mode::Rejected => {
@@ -209,6 +253,9 @@ pub(crate) fn step(s: State, ev: Ev) -> (State, Act, bool) {
                 Ev::Keep if s.window => (s, Act::None, false),
                 Ev::Use { uav: true } if s.window => (State { written: true, ..s }, Act::None, false),
                 Ev::In => (s, Act::None, false),
+                // (The title drops the contents: the count is kept, the window closes; a learning
+                // slot copies as today, so nothing is owed.)
+                Ev::Other { discard: true } => (State { owed: false, ..closed }, Act::None, false),
                 _ => reject(Act::None),
             }
         }
@@ -227,8 +274,11 @@ pub(crate) fn step(s: State, ev: Ev) -> (State, Act, bool) {
                 let act = if s.window && s.owed && !s.written { Act::LeaveIn } else { Act::None };
                 (s, act, false)
             }
-            // (The title drops the contents: nothing owed to give.)
-            Ev::Other { discard: true } => (State { mode: Mode::Tripped, owed: false, ..s }, Act::None, false),
+            // (The title drops the contents: nothing owed to give. Stays armed, the window closes;
+            // a use before the next copy out is counted, `use_after_cleared`.)
+            Ev::Other { discard: true } => {
+                (State { owed: false, cleared: s.owed || s.cleared, ..closed }, Act::None, false)
+            }
             _ => trip(s),
         },
     }
@@ -270,7 +320,8 @@ pub(crate) enum Why {
     Entry,
     /// A copy out's own entry with no copy out behind it.
     Orphan,
-    /// An entry from or into UNDEFINED (the title drops the contents).
+    /// An entry from or into UNDEFINED (the title drops the contents). Not given since
+    /// 2026-12-28: a discard keeps the slot's mode ([`step`]); kept for the counts' order.
     Discard,
 }
 
@@ -476,6 +527,9 @@ struct Slot {
     since: u64,
     /// Why it was rejected or tripped.
     why: Option<Why>,
+    /// A discard was kept since the slot's last reject or trip: the next one is counted in
+    /// [`AFTER_REJECTS`] / [`AFTER_TRIPS`].
+    after_discard: bool,
 }
 
 impl Slot {
@@ -527,6 +581,40 @@ static TRIPS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 static LET_GO: AtomicU64 = AtomicU64::new(0);
 static GIVEN: AtomicU64 = AtomicU64::new(0);
 static DONE_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Discards kept ([`step`], 2026-12-28): with no window open, inside one; of them, the ones that
+/// cleared an owed copy out.
+static KEPT_OUTSIDE: AtomicU64 = AtomicU64::new(0);
+static KEPT_INSIDE: AtomicU64 = AtomicU64::new(0);
+static KEPT_CLEARED: AtomicU64 = AtomicU64::new(0);
+/// Uses after a cleared discard ([`use_after_cleared`]): must read 0.
+static USE_AFTER: AtomicU64 = AtomicU64::new(0);
+/// The cause of the first reject or trip after a kept discard, by [`Why`].
+static AFTER_REJECTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static AFTER_TRIPS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+/// Distinct discard layout pairs kept a window at most; more are counted in
+/// [`DiscardCounts::pairs_other`].
+pub(crate) const PAIRS_MOST: usize = 6;
+
+/// A discard's title layouts (from, to), whether a window was open, and its count (0: empty).
+pub(crate) type Pair = (u32, u32, bool, u64);
+
+/// The window's discard layout pairs and the ones past [`PAIRS_MOST`] (only reached with a slot
+/// active, at a discard: rare).
+static PAIRS: Mutex<([Pair; PAIRS_MOST], u64)> = Mutex::new(([(0, 0, false, 0); PAIRS_MOST], 0));
+
+/// Counts one discard of title layouts `layout`, `inside` a window or not, in `pairs` (past
+/// [`PAIRS_MOST`] distinct ones, in `other`). Pure.
+pub(crate) fn add_pair(pairs: &mut [Pair; PAIRS_MOST], other: &mut u64, layout: [u32; 2], inside: bool) {
+    let [from, to] = layout;
+    if let Some(p) = pairs.iter_mut().find(|p| p.3 != 0 && (p.0, p.1, p.2) == (from, to, inside)) {
+        p.3 += 1;
+    } else if let Some(p) = pairs.iter_mut().find(|p| p.3 == 0) {
+        *p = (from, to, inside, 1);
+    } else {
+        *other += 1;
+    }
+}
 
 fn slots() -> std::sync::MutexGuard<'static, Vec<Slot>> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -604,8 +692,15 @@ pub(crate) fn widened() {
 fn stepped(slot: &mut Slot, list: usize, ev: Ev) -> Act {
     let was = slot.state.mode;
     let before = slot.state;
+    USE_AFTER.fetch_add(u64::from(use_after_cleared(before, ev)), Relaxed);
     let (state, act, inexact) = step(slot.state, ev);
     slot.state = state;
+    if matches!(ev, Ev::Other { discard: true }) && matches!(state.mode, Mode::Learning(_) | Mode::Armed) {
+        slot.after_discard = true;
+        let at = if before.window { &KEPT_INSIDE } else { &KEPT_OUTSIDE };
+        at.fetch_add(1, Relaxed);
+        KEPT_CLEARED.fetch_add(u64::from(before.owed), Relaxed);
+    }
     if since_moves(was, state.mode) {
         slot.since = FRAME_NO.load(Relaxed);
     }
@@ -614,11 +709,17 @@ fn stepped(slot: &mut Slot, list: usize, ev: Ev) -> Act {
             let cause = why(before, ev);
             slot.why = Some(cause);
             REJECTS[cause as usize].fetch_add(1, Relaxed);
+            if std::mem::take(&mut slot.after_discard) {
+                AFTER_REJECTS[cause as usize].fetch_add(1, Relaxed);
+            }
         }
         (Mode::Armed, Mode::Tripped) => {
             let cause = why(before, ev);
             slot.why = Some(cause);
             TRIPS[cause as usize].fetch_add(1, Relaxed);
+            if std::mem::take(&mut slot.after_discard) {
+                AFTER_TRIPS[cause as usize].fetch_add(1, Relaxed);
+            }
         }
         _ => {}
     }
@@ -722,6 +823,7 @@ fn out_slow(list: usize, depth: &Arc<HostTexture>, twin: &Arc<Twin>, sub: [u32; 
         size,
         since: FRAME_NO.load(Relaxed),
         why: None,
+        after_discard: false,
     });
     mirror(&slots);
     false
@@ -790,6 +892,11 @@ pub(crate) fn entry(list: usize, depth: &Arc<HostTexture>, layout: [u32; 2], bef
         Some(ev) => {
             // (A copy out's entry with no `twin_out` behind it: the slot does not know the bytes.)
             let ev = if slot.pending.take().is_some() { Ev::Orphan } else { ev };
+            if ev == (Ev::Other { discard: true }) {
+                let mut pairs = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
+                let (pairs, other) = &mut *pairs;
+                add_pair(pairs, other, layout, slot.state.window);
+            }
             let act = stepped(slot, list, ev);
             late_of(slot, act, depth, before)
         }
@@ -909,6 +1016,90 @@ pub(crate) struct Counts {
     /// Of the learning slots now: the most pure copies out in a row, the most frames idle.
     pub learnt_most: u64,
     pub idle_most: u64,
+    /// The window's discards kept, their layout pairs, what came after (2026-12-28).
+    pub discard: DiscardCounts,
+}
+
+/// The window's kept discards ([`step`], 2026-12-28; roadmap row C1's counters).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DiscardCounts {
+    /// Discards kept inside a window (the exit UAV -> UNDEFINED), outside one.
+    pub inside: u64,
+    pub outside: u64,
+    /// Of them, the ones that cleared an owed copy out (armed slots).
+    pub cleared: u64,
+    /// Uses after a cleared discard ([`use_after_cleared`]): must read 0.
+    pub use_after: u64,
+    /// The cause of the first reject or trip after a kept discard ([`Why::ALL`]'s order).
+    pub after_rejects: [u64; 10],
+    pub after_trips: [u64; 10],
+    /// Each discard's title layouts, window open, count ([`add_pair`]), and the ones past them.
+    pub pairs: [Pair; PAIRS_MOST],
+    pub pairs_other: u64,
+}
+
+/// [`DiscardCounts`]'s black-box event `amd.twin_out_discards` (928, the twin-frame lane's
+/// overflow), one a 5 s window with a kept discard or a use after a cleared one.
+pub(crate) const DISCARD_EVENT: u16 = 928;
+
+/// A title layout for the line: the four the slot tells apart by name, else its number.
+fn layout_name(l: u32) -> String {
+    use crate::barriers::{LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE, LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS};
+    match l {
+        LAYOUT_UNDEFINED => "UNDEFINED".into(),
+        LAYOUT_UNORDERED_ACCESS => "UAV".into(),
+        LAYOUT_COMMON => "COMMON".into(),
+        LAYOUT_SHADER_RESOURCE => "SHADER_RESOURCE".into(),
+        n => format!("layout {n}"),
+    }
+}
+
+/// The discard part of the line.
+fn discard_line(d: &DiscardCounts) -> String {
+    let pairs: Vec<String> = d
+        .pairs
+        .iter()
+        .filter(|p| p.3 != 0)
+        .map(|&(from, to, inside, n)| {
+            format!("{}->{} {} {n}", layout_name(from), layout_name(to), if inside { "inside" } else { "outside" })
+        })
+        .collect();
+    format!(
+        "discards kept: inside a window {}, outside {}, clearing an owed copy {}; discard pairs: {}{}; next after a \
+         discard: rejects {}, trips {}; use after a cleared discard {} (should be 0)",
+        d.inside,
+        d.outside,
+        d.cleared,
+        if pairs.is_empty() { "none".into() } else { pairs.join(", ") },
+        if d.pairs_other != 0 { format!(", other {}", d.pairs_other) } else { String::new() },
+        by_cause(&d.after_rejects),
+        by_cause(&d.after_trips),
+        d.use_after,
+    )
+}
+
+/// The causes with any count as bits in [`Why::ALL`]'s order.
+fn cause_bits(n: &[u64; 10]) -> u64 {
+    n.iter().enumerate().filter(|&(_, &n)| n != 0).fold(0, |b, (i, _)| b | (1 << i))
+}
+
+/// [`DISCARD_EVENT`]'s words: pack32(kept inside, kept outside); pack32(clearing an owed copy, pairs
+/// past [`PAIRS_MOST`]); pack32(the most counted pair's from, to); pack16(its count, 1 when inside
+/// a window, the next rejects' causes as bits, the next trips' causes as bits).
+pub(crate) fn discard_words(d: &DiscardCounts) -> [u64; 4] {
+    use crate::cutdiag::{pack16, pack32};
+    let top = d.pairs.iter().copied().filter(|p| p.3 != 0).max_by_key(|p| p.3).unwrap_or((0, 0, false, 0));
+    [
+        pack32(d.inside, d.outside),
+        pack32(d.cleared, d.pairs_other),
+        pack32(u64::from(top.0), u64::from(top.1)),
+        pack16([top.3, u64::from(top.2), cause_bits(&d.after_rejects), cause_bits(&d.after_trips)]),
+    ]
+}
+
+/// [`DISCARD_EVENT`]'s `aux`: the uses after a cleared discard, at most 0x7FFF.
+pub(crate) fn discard_aux(d: &DiscardCounts) -> u16 {
+    d.use_after.min(0x7FFF) as u16
 }
 
 /// One slot as the line says it: its size, mode, cause and frames since its last pure copy out.
@@ -943,7 +1134,7 @@ pub(crate) fn line(c: &Counts, slots: &[Said]) -> String {
     let each: Vec<String> = slots.iter().map(said).collect();
     format!(
         "{}; rejects by cause: {}; trips by cause: {}; learning let go idle {}, given to a bigger texture {}; done \
-         slots {}, dropped {}; per slot: {}",
+         slots {}, dropped {}; {}; per slot: {}",
         counts_line(c),
         by_cause(&c.rejects),
         by_cause(&c.trips),
@@ -951,6 +1142,7 @@ pub(crate) fn line(c: &Counts, slots: &[Said]) -> String {
         c.given,
         c.done,
         c.done_dropped,
+        discard_line(&c.discard),
         if each.is_empty() { "none".into() } else { each.join(", ") },
     )
 }
@@ -1089,6 +1281,19 @@ pub(crate) fn window() {
         done: states[2] + states[3],
         learnt_most,
         idle_most,
+        discard: {
+            let (pairs, pairs_other) = std::mem::take(&mut *PAIRS.lock().unwrap_or_else(|e| e.into_inner()));
+            DiscardCounts {
+                inside: KEPT_INSIDE.swap(0, Relaxed),
+                outside: KEPT_OUTSIDE.swap(0, Relaxed),
+                cleared: KEPT_CLEARED.swap(0, Relaxed),
+                use_after: USE_AFTER.swap(0, Relaxed),
+                after_rejects: AFTER_REJECTS.each_ref().map(|n| n.swap(0, Relaxed)),
+                after_trips: AFTER_TRIPS.each_ref().map(|n| n.swap(0, Relaxed)),
+                pairs,
+                pairs_other,
+            }
+        },
     };
     if !worth_saying(&c) {
         return;
@@ -1097,6 +1302,9 @@ pub(crate) fn window() {
     if mudskipper_blackbox::running() {
         super::super::event(EVENT, aux(&c), words(&c));
         super::super::event(SLOTS_EVENT, slot_aux(&c), slot_words(&c));
+        if c.discard != DiscardCounts::default() {
+            super::super::event(DISCARD_EVENT, discard_aux(&c.discard), discard_words(&c.discard));
+        }
     }
 }
 
@@ -1128,8 +1336,12 @@ mod tests {
 
     #[test]
     fn off_or_another_card_no_slot_is_made_and_every_hook_returns_at_once() {
-        // (CMAC_AMD_TWIN_OUT_SKIP is never set in the tests: off on either card.)
-        for amd in [false, true] {
+        // (CMAC_AMD_TWIN_OUT_SKIP is never set in the tests. Since 2026-12-28 it is an AMD default
+        // (the phase 3 bundle): unset, on on an AMD card, off on any other.)
+        crate::amd_speed::test_card(true, || assert!(on(), "unset: the AMD defaults table's"));
+        assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
+        {
+            let amd = false;
             crate::amd_speed::test_card(amd, || {
                 assert!(!on());
                 assert!(!live());
@@ -1169,15 +1381,12 @@ mod tests {
     #[test]
     fn learning_rejects_any_reader_or_entry_it_does_not_know() {
         let half = run(State::made(), &FRAME).0;
-        for ev in [
-            Ev::Use { uav: false },
-            Ev::Other { discard: false },
-            Ev::Other { discard: true },
-            Ev::OutUnseen,
-        ] {
+        for ev in [Ev::Use { uav: false }, Ev::Other { discard: false }, Ev::OutUnseen] {
             let (s, _) = run(half, &[ev]);
             assert_eq!(s.mode, Mode::Rejected, "{ev:?}");
         }
+        // A discard keeps learning (2026-12-28, roadmap row C1).
+        assert_eq!(run(half, &[Ev::Other { discard: true }]).0.mode, Mode::Learning(1));
         // Unordered access outside a window, a copy out with no window, a window opened twice.
         assert_eq!(run(half, &[Ev::Use { uav: true }]).0.mode, Mode::Rejected);
         assert_eq!(run(half, &[Ev::Out]).0.mode, Mode::Rejected);
@@ -1206,9 +1415,10 @@ mod tests {
             assert_eq!(acts[2], (Act::Copy, false));
             assert_eq!(s.mode, Mode::Tripped);
         }
-        // A discard of the whole texture: nothing owed to give.
+        // A discard of the whole texture: nothing owed to give; stays armed (2026-12-28).
         let (s, acts) = run(owed, &[Ev::Other { discard: true }]);
-        assert_eq!((s.mode, acts[0]), (Mode::Tripped, (Act::None, false)));
+        assert_eq!((s.mode, acts[0]), (Mode::Armed, (Act::None, false)));
+        assert!(!s.owed && s.cleared);
         // An unexpected copy out: today's copy, exact.
         let (s, acts) = run(owed, &[Ev::OutUnseen]);
         assert_eq!((s.mode, acts[0]), (Mode::Tripped, (Act::Copy, false)));
@@ -1259,13 +1469,148 @@ mod tests {
         assert_eq!(classify([U, UAV], false), Some(Ev::Other { discard: false }), "a range");
         assert_eq!(classify([UAV, SR], false), Some(Ev::Other { discard: false }), "a range");
         // Out of unordered access into UNDEFINED inside a written window: a discard, not inexact,
-        // and no late copy before it (nothing owed is kept).
+        // and no late copy before it (nothing owed is kept); the slot stays armed, the window
+        // closes (2026-12-28, roadmap row C1).
         let owed = run(armed(), &FRAME).0;
         let ev = classify([UAV, U], true).unwrap();
         let (s, acts) = run(owed, &[Ev::Open { discard: false }, Ev::Use { uav: true }, ev]);
-        assert_eq!((s.mode, acts[2]), (Mode::Tripped, (Act::None, false)));
+        assert_eq!((s.mode, acts[2]), (Mode::Armed, (Act::None, false)));
+        assert!(!s.window && !s.owed && s.cleared);
         let (s, acts) = run(owed, &[Ev::Open { discard: false }, ev]);
-        assert_eq!((s.mode, acts[1]), (Mode::Tripped, (Act::None, false)));
+        assert_eq!((s.mode, acts[1]), (Mode::Armed, (Act::None, false)));
+    }
+
+    /// Roadmap row C1 (T05-P2 as corrected by follow-up 2's gates): a discard keeps the mode,
+    /// closes the window and clears owed, inside a window or outside one.
+    #[test]
+    fn a_discard_keeps_the_mode_closes_the_window_and_clears_owed() {
+        let discard_out = classify([UAV, U], true).unwrap();
+        let discard_in = classify([C, U], true).unwrap();
+        // A discard outside a window while learning, then the measured pattern: armed after LEARN.
+        let mut s = run(State::made(), &FRAME).0;
+        s = run(s, &[discard_in]).0;
+        assert_eq!(s.mode, Mode::Learning(1), "the count is kept");
+        for _ in 1..LEARN {
+            s = run(s, &FRAME).0;
+        }
+        assert_eq!(s.mode, Mode::Armed);
+        assert!(!s.cleared, "learning owes nothing, so nothing is cleared");
+        // The exit UAV -> UNDEFINED inside a written window while learning: still learning, window closed.
+        let half = run(State::made(), &FRAME).0;
+        let (s, acts) = run(half, &[Ev::Open { discard: true }, Ev::Use { uav: true }, discard_out]);
+        assert_eq!(s.mode, Mode::Learning(1));
+        assert!(!s.window && !s.written && !s.discarded && !s.owed);
+        assert_eq!(acts[2], (Act::None, false));
+        // Then the next frame counts on.
+        assert_eq!(run(s, &FRAME).0.mode, Mode::Learning(2));
+        // The same while armed and owed: still armed, owed cleared, no Late, not inexact.
+        let owed = run(armed(), &FRAME).0;
+        assert!(owed.owed);
+        let (s, acts) = run(owed, &[Ev::Open { discard: true }, Ev::Use { uav: true }, discard_out]);
+        assert_eq!(s.mode, Mode::Armed);
+        assert!(!s.owed && !s.window && s.cleared);
+        assert!(acts.iter().all(|a| *a == (Act::None, false)), "{acts:?}");
+        // And the next frame skips again; the copy out ends `cleared`.
+        let (s2, acts) = run(s, &FRAME);
+        assert_eq!(acts[2], (Act::Skip, false));
+        assert!(s2.owed && !s2.cleared && s2.mode == Mode::Armed);
+        // A read before the discard while owed: still trips with a Late.
+        let (s, acts) = run(owed, &[Ev::Use { uav: false }, discard_in]);
+        assert_eq!((s.mode, acts[0]), (Mode::Tripped, (Act::Late, false)));
+        // A read after the discard: no Late (nothing owed is kept), and it is a use after a cleared
+        // discard (the counter that must read 0).
+        let cleared = run(owed, &[discard_in]).0;
+        assert!(use_after_cleared(cleared, Ev::Use { uav: false }));
+        let (s, act, inexact) = step(cleared, Ev::Use { uav: false });
+        assert_eq!((s.mode, act, inexact), (Mode::Tripped, Act::None, false));
+        // Every other unknown event still rejects or trips.
+        assert_eq!(run(half, &[Ev::Other { discard: false }]).0.mode, Mode::Rejected);
+        assert_eq!(run(owed, &[Ev::Other { discard: false }]).0.mode, Mode::Tripped);
+    }
+
+    /// "Use after a cleared discard": any use but unordered access, or any entry but one from
+    /// UNDEFINED into unordered access, between a discard that cleared owed and the next copy out.
+    #[test]
+    fn a_use_after_a_cleared_discard_is_counted_until_the_next_copy_out() {
+        let owed = run(armed(), &FRAME).0;
+        let cleared = run(owed, &[classify([UAV, U], true).unwrap()]).0;
+        assert!(cleared.cleared);
+        // The measured pattern is never counted.
+        let mut s = cleared;
+        for ev in FRAME {
+            assert!(!use_after_cleared(s, ev), "{ev:?}");
+            s = step(s, ev).0;
+        }
+        assert!(!s.cleared, "the copy out ends it");
+        // Inside a window opened from UNDEFINED, a keep is the window's own.
+        let open = run(cleared, &[Ev::Open { discard: true }]).0;
+        assert!(open.cleared && !use_after_cleared(open, Ev::Keep));
+        assert!(use_after_cleared(cleared, Ev::Keep), "a keep with no window");
+        for ev in [
+            Ev::Use { uav: false },
+            Ev::In,
+            Ev::Open { discard: false },
+            Ev::Other { discard: false },
+            Ev::Other { discard: true },
+            Ev::Orphan,
+        ] {
+            assert!(use_after_cleared(cleared, ev), "{ev:?}");
+            assert!(!use_after_cleared(owed, ev), "{ev:?}: not after a cleared discard");
+        }
+        // A slot not owed at its discard (learning, or armed after a today's copy) is not cleared.
+        assert!(!run(armed(), &[Ev::Other { discard: true }]).0.cleared);
+        // A trip after the clear keeps counting until the next copy out.
+        let tripped = run(cleared, &[Ev::Use { uav: false }]).0;
+        assert!(tripped.mode == Mode::Tripped && tripped.cleared);
+        assert!(use_after_cleared(tripped, Ev::Use { uav: false }));
+        let (t2, act, _) = step(tripped, Ev::Out);
+        assert_eq!(act, Act::Copy);
+        assert!(!t2.cleared);
+        // OutElsewhere is not a use, and moves no bytes into the depth texture: not counted, and
+        // the clear stays.
+        assert!(!use_after_cleared(cleared, Ev::OutElsewhere));
+        let open = run(cleared, &[Ev::Open { discard: false }]).0;
+        assert!(step(open, Ev::OutElsewhere).0.cleared);
+    }
+
+    #[test]
+    fn discard_pairs_and_their_words() {
+        let mut pairs = [(0, 0, false, 0); PAIRS_MOST];
+        let mut other = 0;
+        add_pair(&mut pairs, &mut other, [UAV, U], true);
+        add_pair(&mut pairs, &mut other, [UAV, U], true);
+        add_pair(&mut pairs, &mut other, [UAV, U], false);
+        add_pair(&mut pairs, &mut other, [C, U], false);
+        assert_eq!(pairs[0], (UAV, U, true, 2));
+        assert_eq!(pairs[1], (UAV, U, false, 1));
+        assert_eq!(pairs[2], (C, U, false, 1));
+        for n in 0..10 {
+            add_pair(&mut pairs, &mut other, [100 + n, U], false);
+        }
+        assert_eq!(other, 10 - (PAIRS_MOST as u64 - 3));
+        let mut after_rejects = [0u64; 10];
+        after_rejects[Why::Read as usize] = 1;
+        let mut after_trips = [0u64; 10];
+        after_trips[Why::Entry as usize] = 2;
+        let d = DiscardCounts { inside: 2, outside: 2, cleared: 1, use_after: 0, after_rejects, after_trips, pairs, pairs_other: other };
+        let w = discard_words(&d);
+        assert_eq!(w[0], crate::cutdiag::pack32(2, 2));
+        assert_eq!(w[1], crate::cutdiag::pack32(1, other));
+        assert_eq!(w[2], crate::cutdiag::pack32(u64::from(UAV), u64::from(U)));
+        assert_eq!(w[3], crate::cutdiag::pack16([2, 1, 1 << Why::Read as usize, 1 << Why::Entry as usize]));
+        assert_eq!(discard_aux(&d), 0);
+        assert_eq!(discard_aux(&DiscardCounts { use_after: 1 << 20, ..d }), 0x7FFF);
+        assert!(super::super::super::plan_code(DISCARD_EVENT));
+        assert!(![EVENT, SLOTS_EVENT].contains(&DISCARD_EVENT));
+        let c = Counts { discard: d, ..Counts::default() };
+        assert!(worth_saying(&c));
+        let l = line(&c, &[]);
+        assert!(l.contains("discards kept: inside a window 2, outside 2, clearing an owed copy 1"), "{l}");
+        assert!(l.contains("UAV->UNDEFINED inside 2, UAV->UNDEFINED outside 1, COMMON->UNDEFINED outside 1"), "{l}");
+        assert!(l.contains("next after a discard: rejects a read 1, trips an entry 2"), "{l}");
+        assert!(l.contains("use after a cleared discard 0 (should be 0)"), "{l}");
+        let l = line(&Counts::default(), &[]);
+        assert!(l.contains("discard pairs: none; next after a discard: rejects none, trips none"), "{l}");
     }
 
     #[test]
@@ -1347,7 +1692,7 @@ mod tests {
     fn every_reject_and_trip_has_its_cause() {
         let half = run(State::made(), &FRAME).0;
         let open = run(half, &[Ev::Open { discard: false }]).0;
-        let cases: [(State, Ev, Why); 10] = [
+        let cases: [(State, Ev, Why); 9] = [
             (half, Ev::Out, Why::OutNoWindow),
             (half, Ev::OutUnseen, Why::OutUnseen),
             (open, Ev::OutUnseen, Why::OutUnseen),
@@ -1357,13 +1702,15 @@ mod tests {
             (half, Ev::Use { uav: true }, Why::UavNoWindow),
             (open, Ev::Use { uav: false }, Why::Read),
             (open, Ev::Orphan, Why::Orphan),
-            (half, Ev::Other { discard: true }, Why::Discard),
         ];
         for (s, ev, cause) in cases {
             let (next, _, _) = step(s, ev);
             assert_eq!(next.mode, Mode::Rejected, "{ev:?}");
             assert_eq!(why(s, ev), cause, "{ev:?}");
         }
+        // A discard no longer rejects (2026-12-28); its cause keeps its name and place.
+        assert_eq!(step(half, Ev::Other { discard: true }).0.mode, Mode::Learning(1));
+        assert_eq!(why(half, Ev::Other { discard: true }), Why::Discard);
         assert_eq!(why(half, Ev::Other { discard: false }), Why::Entry);
         // Orphan is Other { discard: false } in every mode.
         let owed = run(armed(), &FRAME).0;

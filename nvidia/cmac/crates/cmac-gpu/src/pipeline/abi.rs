@@ -214,6 +214,21 @@ fn dxil_hash(bytes: &[u8]) -> [u8; 16] {
     out
 }
 
+/// Why a stock translation takes no tuned or forced sibling (compute here, pixel in
+/// `make::tuned_pixel`): a replacement (`replaced`: a folder's file, `CMAC_AMD_39F0_HAND`, or a hand
+/// program `CMAC_AMD_HAND` takes, 2026-12-28) or another translator's code. So a program run by its
+/// replacement (a hand program) has no sibling on any path: its direct and indirect dispatches and
+/// draws all bind the stock pipeline, which is made from the replacement. Pure.
+pub(crate) fn tuned_refusal(replaced: bool, other_translator: bool) -> Option<Refused> {
+    if replaced {
+        return Some(Refused::NotStock("a replacement"));
+    }
+    if other_translator {
+        return Some(Refused::NotStock("another translator"));
+    }
+    None
+}
+
 /// The self-tuning's sibling of compute program `stock` (the stage of stock pipeline `shape`) with B1's `knobs`:
 /// translated by `cmac_shader::emit::translate_amd_tuned` (never the stock code under another name), its bindings
 /// checked against the stock translation's, made as a whole pipeline of its own under the compiler guard, and
@@ -229,12 +244,9 @@ pub(crate) fn tuned_sibling(
     label: &str,
 ) -> Result<Made, Refused> {
     let own = stock.translated().ok_or(Refused::NotStock("no translation"))?;
-    if own.replaced {
-        // (A knob varies the title's program; a replacement is another algorithm. Folder recipes are not in v1.)
-        return Err(Refused::NotStock("a replacement"));
-    }
-    if own.vodka.is_some() || own.lmb.is_some() {
-        return Err(Refused::NotStock("another translator"));
+    // (A knob varies the title's program; a replacement is another algorithm. Folder recipes are not in v1.)
+    if let Some(why) = tuned_refusal(own.replaced, own.vodka.is_some() || own.lmb.is_some()) {
+        return Err(why);
     }
     if stock.container_len() == 0 {
         return Err(Refused::NotStock("a sibling"));
@@ -438,6 +450,17 @@ mod abi_tests {
 #[cfg(test)]
 mod shape_tests {
     use super::*;
+
+    // 2026-12-28 (translator plan phase 3): a program run by its replacement (a hand program taken by
+    // `CMAC_AMD_HAND` sets `replaced` as a folder's file does) gets no tuned or forced sibling, so the
+    // hand form is what its direct and indirect dispatches and draws bind; the plain translation does.
+    #[test]
+    fn a_replaced_program_takes_no_tuned_or_forced_sibling() {
+        assert_eq!(tuned_refusal(true, false), Some(Refused::NotStock("a replacement")));
+        assert_eq!(tuned_refusal(true, true), Some(Refused::NotStock("a replacement")));
+        assert_eq!(tuned_refusal(false, true), Some(Refused::NotStock("another translator")));
+        assert_eq!(tuned_refusal(false, false), None);
+    }
 
     fn stage() -> StageShape {
         StageShape {

@@ -113,10 +113,37 @@ struct Check {
 
 static CHECK: Mutex<Option<Check>> = Mutex::new(None);
 
+/// The read back ran for `CMAC_AMD_HEAP_SAME`'s check alone and its state is still held.
+static AMD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `CMAC_AMD_HEAP_SAME`'s check is over: the read back's state (its 174 MB read-back buffer
+/// among it) is let go once the card is past any copy into it.
+fn amd_let_go() {
+    let mut check = CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = check.as_ref()
+        && let Step::Copied(_, _, value) = &c.step
+        // SAFETY: a live fence.
+        && unsafe { c.fence.GetCompletedValue() } < *value
+    {
+        return;
+    }
+    *check = None;
+    AMD_USED.store(false, Ordering::Relaxed);
+}
+
 /// A graphics submission is with its queue, whose lock the caller holds.
 pub(super) fn after(host: &Host) {
+    // (`CMAC_AMD_HEAP_SAME`, AMD only: while its check runs the heap alone is read back with no
+    // switch set, for its self-check proves what the card holds. Nothing is watched beside it:
+    // `watches` asks `on()` alone.)
     if !on() {
-        return;
+        if !crate::heapfeed::amd_same_reads_back() {
+            if AMD_USED.load(Ordering::Relaxed) {
+                amd_let_go();
+            }
+            return;
+        }
+        AMD_USED.store(true, Ordering::Relaxed);
     }
     let mut check = CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if check.is_none() {
@@ -238,6 +265,8 @@ impl Check {
                     if wrong.is_empty() { String::new() } else { format!(": KiB {:x?}", &wrong[..wrong.len().min(24)]) },
                 );
                 again += twice.len();
+                // (`CMAC_AMD_HEAP_SAME`: what the card holds decides its self-check; nothing with it off.)
+                crate::heapfeed::amd_same_card_look(looked, wrong.len(), twice.len());
                 self.before = wrong;
                 continue;
             };

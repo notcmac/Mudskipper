@@ -368,7 +368,7 @@ pub fn title_wc_heap(allocator: usize) {
 /// The title's write-combined heap as its allocator counts it: bytes
 /// handed out, the heap's size, and the largest allocation made so far.
 /// Zeros before the title made the heap.
-fn title_wc_heap_use() -> Option<[u64; 3]> {
+pub(crate) fn title_wc_heap_use() -> Option<[u64; 3]> {
     let allocator = TITLE_WC_HEAP.load(Ordering::Relaxed) as usize;
     if allocator == 0 {
         return None;
@@ -457,7 +457,9 @@ pub(crate) fn second() {
     } else {
         OVER.store(over, Ordering::Relaxed);
     }
-    if !wanted(over, debug, now, WRITTEN.load(Ordering::Relaxed)) {
+    // (o66-measure L3: also with CMAC_AMD_O66_MEASURE on an AMD card, at INFO, `line`.)
+    let o66 = crate::amd_speed::o66_measure::account_line_info();
+    if !wanted(over, debug || o66, now, WRITTEN.load(Ordering::Relaxed)) {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
@@ -641,7 +643,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, over: bool, passed: bool) {
         },
         crate::cardmem::line(&a, kept)
     ));
-    if over {
+    if over || crate::amd_speed::o66_measure::account_line_info() {
         tracing::info!("{text}");
     } else {
         tracing::debug!("{text}");

@@ -2238,6 +2238,40 @@ pub(super) mod gpu {
             }
         }
 
+        /// 2026-12-28 (translator plan round 1, lane szero P2, `CMAC_AMD_XR1_ZERO_FORM`). Lowered
+        /// through the translator and run on the card and on WARP: a max, a min and a max3 stored
+        /// as they are (every fix-up kept) with the tight test give the same bits as the old test
+        /// on every pair of edge values (exact compare, NaNs too), and the DXIL changes.
+        #[test]
+        fn zero_form_tight_test_runs_bit_for_bit() {
+            use crate::emit::bitcode::opt::zero_sign::{Switch, with_form};
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            let form = |on: bool| if on { Switch::All } else { Switch::Off };
+            let dxil = |on: bool, body: &[u32]| with_form(form(on), || with_float_bits(0, || build_valu_cs(body).dxil));
+            let run = |on: bool, body: &[u32]| with_form(form(on), || eval_shader(0, body, &cases));
+            // v_max3_f32 (GFX10 VOP3 0x154) v0 = max3(v1, v2, v1): two nested fix-ups
+            let max3 = [(0x35 << 26) | (0x154 << 16), (vgpr(1) as u32) << 18 | (vgpr(2) as u32) << 9 | vgpr(1) as u32];
+            for (name, body) in [
+                ("max", vec![vop2(0x10, 0, 2, vgpr(1))]),
+                ("min", vec![vop2(0x0F, 0, 2, vgpr(1))]),
+                ("max3", max3.to_vec()),
+            ] {
+                let off = dxil(false, &body);
+                assert_ne!(off, dxil(true, &body), "{name}: the tight test is made");
+                let (old, new) = (run(false, &body), run(true, &body));
+                for ((label, o), (_, n)) in old.iter().zip(new.iter()) {
+                    for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(o.iter().zip(n.iter())) {
+                        assert_eq!(g1, g0, "{label} {name} ({a:#010x}, {b:#010x}): tight {g1:#010x}, old {g0:#010x}");
+                    }
+                }
+            }
+        }
+
         #[test]
         fn legacy_mul_bit1_matches_baseline_across_edge_cases_and_constants() {
             let mut pair_cases = Vec::new();
@@ -4798,16 +4832,23 @@ pub(super) mod gpu {
     /// descriptor in `s[8:11]` (user data 0), a table's UAV one in `s[12:15]` (user data 2) and a
     /// root constant in `s4` (user data 4), lowered: the result, the operations made, the listing.
     fn dk1_lower(body: &[u32]) -> (lower::Lowered, Vec<String>, String) {
-        let mut words: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
-        words.extend_from_slice(&s_load_dwordx4(8, 0));
-        words.extend_from_slice(&s_load_dwordx4(12, 2));
+        let mut head: Vec<u32> = vec![s_mov_b32(1, 0x80), s_mov_b32(3, 0x80)];
+        head.extend_from_slice(&s_load_dwordx4(8, 0));
+        head.extend_from_slice(&s_load_dwordx4(12, 2));
+        dk1_lower_after(&head, body, 0)
+    }
+
+    /// [`dk1_lower`] with `head` (the descriptor loads) in place of its own and the UAV at dword
+    /// `uav_dwords` of its table (round 2 item 6b, 2026-12-29: a table read through a copy of its word).
+    fn dk1_lower_after(head: &[u32], body: &[u32], uav_dwords: u32) -> (lower::Lowered, Vec<String>, String) {
+        let mut words: Vec<u32> = head.to_vec();
         words.extend_from_slice(body);
         words.push(S_ENDPGM);
         let table = |user_data, slot| RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data, slot };
-        let used = |kind, user_data, slot| UsedResource {
+        let used = |kind, user_data, slot, table_offset_dwords| UsedResource {
             kind,
             root: RootType::Table,
-            table_offset_dwords: 0,
+            table_offset_dwords,
             lower_bound: 0,
             stride: 0,
             dwords: 4,
@@ -4823,7 +4864,7 @@ pub(super) mod gpu {
                 table(2, 1),
                 RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 2 },
             ],
-            used: vec![used(ResourceType::Srv, 0, 0), used(ResourceType::Uav, 2, 1)],
+            used: vec![used(ResourceType::Srv, 0, 0, 0), used(ResourceType::Uav, 2, 1, uav_dwords)],
             io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -4912,7 +4953,8 @@ pub(super) mod gpu {
         use super::super::amd_speed::overhaul as oh;
         const P15C3: u64 = 0x15c3_4c90_6ac8_b908;
         let row = oh::transforms_for(P15C3);
-        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS]);
+        // (2026-12-28: the phase 3 bundle added the list fold, which finds no list read here)
+        assert_eq!(row, &[oh::SHARED_BOUNDS, oh::LOOP_CAPS, oh::LIST_FOLD]);
         let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
         let mut body: Vec<u32> = vec![vop1(0x001, 1, sgpr(4))]; // 0: v_mov v1, s4
         body.extend_from_slice(&offen(mubuf(0x0C, 0, 1, 8, false, 0))); // 1-2: buffer_load_dword v0, v1, s[8:11] offen
@@ -4946,6 +4988,54 @@ pub(super) mod gpu {
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = both.clone();
             v.validate(&mut copy).expect("15c3's row (both transforms) validates");
+        }
+    }
+
+    /// 2026-12-29 (translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`): a table's descriptor read
+    /// through a copy of its word (`s_mov_b32 s20, s2`, `s_mov_b32 s21, 0`, then `s_load_dwordx4
+    /// s[12:15], s[20:21]`, the console code's form): the list fold alone leaves that read (counted
+    /// as left) and takes the other table's; with the copy fold both are folded, with the same list
+    /// reads. The copy fold without the list fold changes nothing; the result validates.
+    #[test]
+    fn the_copy_fold_takes_a_table_read_through_a_copy_of_its_word() {
+        use super::super::amd_speed::overhaul as oh;
+        const P: u64 = 0xd1c1_0000_0000_0006;
+        let mut head: Vec<u32> = vec![s_mov_b32(20, 2), s_mov_b32(21, 0x80), s_mov_b32(1, 0x80)];
+        head.extend_from_slice(&s_load_dwordx4(8, 0));
+        let at = |w: [u32; 2], byte: u32| [w[0], w[1] | byte];
+        head.extend_from_slice(&at(s_load_dwordx4(12, 20), 64)); // s[12:15] from s[20:21] + 64 (entry 2)
+        let offen = |w: [u32; 2]| [w[0] | 1 << 12, w[1]];
+        let mut body: Vec<u32> = vec![vop1(0x001, 1, sgpr(4))]; // v_mov v1, s4
+        body.extend_from_slice(&offen(mubuf(0x0C, 0, 1, 8, false, 0))); // buffer_load_dword v0, v1, s[8:11] offen
+        body.extend_from_slice(&buffer_store_dword(0, 12, 0));
+        let _limit = VIEW_LIMIT_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let keyed = |transforms: &[&'static str]| {
+            oh::test_take_told();
+            let (lowered, ops, text) =
+                oh::test_setting(oh::Setting::Off, || oh::test_keyed(P, transforms, || dk1_lower_after(&head, &body, 16)));
+            (lowered.dxil, ops, text, oh::test_take_told())
+        };
+        let note = |told: &[oh::TransformNote], t: &str| told.iter().find(|n| n.transform == t && n.program == P).copied();
+        let count_ops = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        let (stock, stock_ops, _, _) = keyed(&[]);
+        let (fold, fold_ops, fold_text, fold_told) = keyed(&[oh::LIST_FOLD]);
+        let (copy, copy_ops, copy_text, copy_told) = keyed(&[oh::LIST_FOLD, oh::LIST_COPY]);
+        let f = note(&fold_told, oh::LIST_FOLD).expect("the fold's note");
+        assert!(f.sites >= 1 && f.left >= 1, "the fold takes s[0:1]'s read and leaves the copy's: {f:?}\n{fold_text}");
+        assert!(note(&fold_told, oh::LIST_COPY).is_none(), "not keyed: no note");
+        let c = note(&copy_told, oh::LIST_COPY).expect("the copy fold's note");
+        assert!(c.sites >= 1 && c.left == 0, "the copy's read folded: {c:?}\n{copy_text}");
+        let both = note(&copy_told, oh::LIST_FOLD).expect("the fold's note");
+        assert_eq!((both.sites, both.left), (f.sites + f.left, 0), "every list read folded\n{copy_text}");
+        assert_ne!(copy, fold, "the copy's read at ((u >> 5) << 2) + 8");
+        for ops in [&fold_ops, &copy_ops] {
+            assert_eq!(count_ops(ops, "rawBufferLoad.i32"), count_ops(&stock_ops, "rawBufferLoad.i32"), "the same list reads");
+        }
+        let (alone, _, _, _) = keyed(&[oh::LIST_COPY]);
+        assert_eq!(alone, stock, "the copy fold without the list fold: stock to the byte");
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut dxil = copy.clone();
+            v.validate(&mut dxil).expect("the copy fold's translation validates");
         }
     }
 

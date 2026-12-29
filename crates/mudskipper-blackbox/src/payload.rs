@@ -380,8 +380,11 @@ pub mod learning {
         pub const OPT_SET: u8 = 12;
         /// inline_v2's graphics form for one program (optional, plan §5b).
         pub const INLINE_FORM: u8 = 13;
+        /// 2026-12-28 (to-do 11). A translator part's form for one program (half forms, guard
+        /// selects, overhaul transforms, one exit, uniform reads): the engine's `KIND_PART`.
+        pub const PART: u8 = 14;
         /// Their names, by code.
-        pub const NAMES: [&str; 14] = [
+        pub const NAMES: [&str; 15] = [
             "original",
             "split joins",
             "wave",
@@ -396,6 +399,7 @@ pub mod learning {
             "translator pass",
             "pass set",
             "inline form",
+            "translator part form",
         ];
     }
 
@@ -909,7 +913,8 @@ pub mod learning {
     pub struct TuningSafety {
         /// [`SAFETY_WHAT`] (bits 0-3).
         pub what: u8,
-        /// How the last run ended (bits 4-5): 0 not known (a first run), 1 clean, 2 unclean.
+        /// How the last run ended (bits 4-5): 0 not known (a first run), 1 clean, 2 unclean,
+        /// 3 ended by the scene tool (a complete Benchmark flight; 2026-12-28, AMD's flights only).
         pub last_end: u8,
         /// Unclean ends in a row (bits 6-9, at most 15).
         pub unclean_in_row: u8,

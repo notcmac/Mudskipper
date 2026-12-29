@@ -24,8 +24,9 @@
 //! `-Qstrip_debug` defensively ensures no debug container section is emitted
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
 //! outputs byte-for-byte identical). The AMD 39f0 hand program's outputs then
-//! have dxc's precise mark taken off their FMads, and only theirs
-//! (`build_support/fmad_unmark.rs`).
+//! have dxc's precise mark taken off their FMads in place
+//! (`build_support/fmad_unmark.rs`); the composite 7c649c422f6208e4's are
+//! copied the same way into `amd-fma-7c64/`, for AMD cards that ask for it.
 //!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
@@ -965,11 +966,47 @@ fn replacements() {
             }
         }
     }
-    // 2026-12-22. The native ray tracing triangles: the six replacements that read a hit's triangle,
-    // each compiled once more from its source with the driver's answer in place of our copy
-    // (`build_support/ native_triangles.rs`), and the program of the card's self test. In a folder
-    // of their own; the outputs beside the others are what they were. A source it cannot rewrite is
-    // said and left out, and the layer then copies the positions as before.
+    // 2026-12-28 (translator plan phase 3). The AMD-only hand programs (`shaders/amd-hand`,
+    // `<hash>.<stage>.hlsl` with optional `.views` / `.interface` beside them and `.hlsli` parts,
+    // which `shader_inputs` counts as includes): each compiled as 39f0's, for both heaps, no define,
+    // into `amd-hand/` and its `heap-2097152/`, with its sidecars copied beside both builds; never
+    // into the folder itself, which only an AMD card with `CMAC_AMD_HAND` reads (`cmac-gpu`
+    // `shader_replace`). An output whose source is gone is removed, so no old build is taken. An
+    // empty folder (or none) builds nothing.
+    let hand_out = out.join(shader_sources::AMD_HAND_DIR);
+    let hand_dirs = [(hand_out.clone(), 1_000_000), (hand_out.join("heap-2097152"), 2_097_152)];
+    let hand_sources = shader_sources::hand_sources(&shaders.join(shader_sources::AMD_HAND_DIR));
+    for (name, why) in &hand_sources.bad {
+        failed.push(format!("{}: {why}", shaders.join(shader_sources::AMD_HAND_DIR).join(name).display()));
+    }
+    for (dir, size) in &hand_dirs {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for stale in shader_sources::hand_stale(dir, &hand_sources.outputs) {
+            let _ = std::fs::remove_file(dir.join(stale));
+        }
+        for (stem, profile) in &hand_sources.programs {
+            let src = shaders.join(shader_sources::AMD_HAND_DIR).join(format!("{stem}.hlsl"));
+            let from = modified(&src);
+            let to = dir.join(format!("{stem}.dxil"));
+            if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((src, to, *profile, Some(*size), "-O3", None));
+            }
+        }
+        for sidecar in &hand_sources.sidecars {
+            let (src, to) = (shaders.join(shader_sources::AMD_HAND_DIR).join(sidecar), dir.join(sidecar));
+            if std::fs::read(&src).ok() != std::fs::read(&to).ok()
+                && let Err(e) = std::fs::copy(&src, &to)
+            {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+        }
+    }
+    // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
+    // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
+    // more from its source with the driver's answer in place of our copy (`build_support/
+    // native_triangles.rs`), and the program of the card's self test. In a folder of their own; the
+    // outputs beside the others are what they were. A source it cannot rewrite is said and left out,
+    // and the layer then copies the positions as before.
     println!("cargo:rerun-if-changed=build_support/native_triangles.rs");
     let native_out = out.join("native-triangles");
     let native_wide = native_out.join("heap-2097152");
@@ -1054,5 +1091,58 @@ fn replacements() {
             }
         }
     }
+    // 2026-12-28 (translator plan phase 3). The hand programs' builds likewise (an output with no marked
+    // FMad is not written): their FMads fuse as the translation's do.
+    for (dir, _) in &hand_dirs {
+        for (stem, _) in &hand_sources.programs {
+            let to = dir.join(format!("{stem}.dxil"));
+            if to.is_file()
+                && let Err(e) = fmad_unmark::unmark_file(&to)
+            {
+                failed.push(e);
+            }
+        }
+    }
+    // 2026-12-28 (the to-do list's X16). The composite's own two builds once more, with dxc's
+    // precise mark taken off their FMads and off nothing else (the same step), into `amd-fma-7c64/`
+    // and its `heap-2097152/`, never into the folder itself: only an AMD card with
+    // `CMAC_AMD_COMPOSITE_FMA` reads them (`cmac-gpu` `shader_replace`), so every other output and
+    // NVIDIA's `user-zero/` build stay what they were. Its source writes `precise` on 15 of its mads,
+    // and dxc carries the mark back onto 170 of its 177 FMads; RGA gfx1100: 1,230 -> 1,060 VALU.
+    if failed.is_empty() {
+        let name = format!("{}.dxil", shader_sources::AMD_FMA_7C64);
+        let fused = out.join(shader_sources::AMD_FMA_7C64_DIR);
+        for (from, to) in [(out.clone(), fused.clone()), (out.join("heap-2097152"), fused.join("heap-2097152"))] {
+            if let Err(e) = fused_copy(&from.join(&name), &to.join(&name)) {
+                failed.push(e);
+            }
+        }
+    }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+}
+
+/// 2026-12-28 (X16). `to` = `from` with its FMads unmarked (`fmad_unmark`), written only when its
+/// bytes differ from what is there (so the watched folder settles); with no `from`, any old `to` is
+/// removed, so an AMD card never takes a build of a source that is gone. A rewrite that leaves a
+/// marked FMad, or changes the count of FMads or of other marks, is an error.
+fn fused_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let Ok(data) = std::fs::read(from) else {
+        return match std::fs::remove_file(to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", to.display())),
+            _ => Ok(()),
+        };
+    };
+    let (out, counts) = fmad_unmark::unmark_fmad(&data, true).map_err(|e| format!("{}: {e}", from.display()))?;
+    let after = fmad_unmark::count(&out).map_err(|e| format!("{} (after): {e}", to.display()))?;
+    if after.fmad_precise != 0 || after.fmad != counts.fmad || after.precise + counts.unmarked != counts.precise {
+        return Err(format!("{}: the rewrite left {after:?} from {counts:?}", to.display()));
+    }
+    if std::fs::read(to).is_ok_and(|have| have == out) {
+        return Ok(());
+    }
+    let dir = to.parent().expect("a file in a folder");
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let part = to.with_extension("dxil.part");
+    std::fs::write(&part, &out).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }

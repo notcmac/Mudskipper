@@ -93,6 +93,10 @@ pub fn armed_for(amd: bool, switch: &Switch) -> bool {
 
 /// Whether the value form runs in the program `hash`.
 pub fn takes(hash: u64) -> bool {
+    // (2026-12-28, to-do 11: a tuned scope's half-forms knob for this program, AMD only)
+    if let Some(on) = crate::emit::tune::half_value_here(hash) {
+        return on;
+    }
     armed() && switch().takes(hash)
 }
 

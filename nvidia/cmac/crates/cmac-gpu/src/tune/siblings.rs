@@ -260,7 +260,7 @@ fn entry(program: u64) -> Option<&'static Entry> {
 /// refused by B1 and marked refused by B5, so its slot goes to the next candidate in the next
 /// run. "Tune my PC" plans the first three still open (2026-12-24: one wave size is the stock
 /// one's on a program that declares it, so the other knobs follow it early).
-fn default_candidates(_program: u64) -> Vec<VariantId> {
+fn default_candidates(program: u64) -> Vec<VariantId> {
     use cmac_shader::emit::{AmdKnobs, DeclaredWave, PassKnobs, SplitJoins, TuneHoist, TuneOptSet};
     let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
     let set = |s: TuneOptSet| knob(AmdKnobs { opt_set: Some(s), ..AmdKnobs::default() });
@@ -275,6 +275,10 @@ fn default_candidates(_program: u64) -> Vec<VariantId> {
         pass(PassKnobs { hoist: Some(TuneHoist::All), ..PassKnobs::NONE }),
         pass(PassKnobs { dom_loads: true, ..PassKnobs::NONE }),
     ]
+    .into_iter()
+    // (2026-12-28, to-do 11: then the part knobs, "Tune my PC" on an AMD card alone, `super::part_candidates`)
+    .chain(super::part_candidates(program))
+    .collect()
 }
 
 /// B2's dispatch count of a program this run (for the scheduler's parking).
@@ -321,7 +325,11 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     };
     // (2026-12-27, gain5-1a review: CMAC_AMD_SERIAL_PLACE's own entries apart, named by their
     // switch, so they are not folded into the AMD default's count.)
-    let (serial, base): (Vec<_>, Vec<_>) = taken.iter().partition(|f| super::forced::from_serial_place(f.program));
+    // (2026-12-28, round 1 lane "scalar" P1: CMAC_AMD_XR1_PLACE's own entries apart too.)
+    // (2026-12-29, round 2: CMAC_AMD_XR2_WORDS's own entries apart as well.)
+    let (xr2, taken_rest): (Vec<&super::forced::Forced>, Vec<&super::forced::Forced>) = taken.iter().partition(|f| super::forced::from_xr2_words(f.program));
+    let (xr1, taken_rest): (Vec<&super::forced::Forced>, Vec<&super::forced::Forced>) = taken_rest.into_iter().partition(|f| super::forced::from_xr1_place(f.program));
+    let (serial, base): (Vec<_>, Vec<_>) = taken_rest.into_iter().partition(|f| super::forced::from_serial_place(f.program));
     let names: Vec<String> = base.iter().map(|f| name(f)).collect();
     let line = if taken.is_empty() && !all.is_empty() {
         format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
@@ -332,8 +340,20 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
             let s: Vec<String> = serial.iter().map(|f| name(f)).collect();
             format!("; {} forced by {}: {}", s.len(), super::forced::SERIAL_PLACE, s.join(" "))
         };
+        let xr1 = if xr1.is_empty() {
+            String::new()
+        } else {
+            let s: Vec<String> = xr1.iter().map(|f| name(f)).collect();
+            format!("; {} forced by {}: {}", s.len(), super::forced::XR1_PLACE, s.join(" "))
+        };
+        let xr2 = if xr2.is_empty() {
+            String::new()
+        } else {
+            let s: Vec<String> = xr2.iter().map(|f| name(f)).collect();
+            format!("; {} forced by {}: {}", s.len(), super::forced::XR2_WORDS, s.join(" "))
+        };
         format!(
-            "{} programs forced{}: {}{serial}; {} entries refused",
+            "{} programs forced{}: {}{serial}{xr1}{xr2}; {} entries refused",
             base.len(),
             if default { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() },
             if names.is_empty() { "-".to_owned() } else { names.join(" ") },
@@ -366,7 +386,57 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
             bb::set_meta("amd.serial_place", &line);
         }
     }
+    // (2026-12-28, round 1 lane "scalar" P1: which of CMAC_AMD_XR1_PLACE's entries this card took,
+    // its own line and meta, said once.)
+    if vendor == 0x1002 && crate::amd_speed::switch(super::forced::XR1_PLACE) {
+        let line = xr1_place_line(&super::forced::parse(super::forced::XR1_PLACE_ENTRIES).0, taken);
+        tracing::info!(switch = super::forced::XR1_PLACE, "self-tuning siblings: {line} (AMD only)");
+        if bb::running() {
+            bb::set_meta("amd.xr1_place", &line);
+        }
+    }
+    // (2026-12-29, round 2: which of CMAC_AMD_XR2_WORDS's entries this card took, its own line
+    // and meta, said once.)
+    if vendor == 0x1002 && crate::amd_speed::switch(super::forced::XR2_WORDS) {
+        let line = xr2_words_line(&super::forced::parse(super::forced::XR2_WORDS_ENTRIES).0, taken);
+        tracing::info!(switch = super::forced::XR2_WORDS, "self-tuning siblings: {line} (AMD only)");
+        if bb::running() {
+            bb::set_meta("amd.xr2_words", &line);
+        }
+    }
     taken
+}
+
+/// Round 1 P1's line (pure): each of its entries and whether the forced list holds it.
+fn xr1_place_line(extra: &[super::forced::Forced], taken: &[super::forced::Forced]) -> String {
+    let took: Vec<String> = extra
+        .iter()
+        .map(|e| {
+            let mine = super::forced::of(e.program, taken) == Some(*e);
+            format!("{:016x} {}", e.program, if mine { "in the forced list" } else { "NOT in the forced list" })
+        })
+        .collect();
+    format!(
+        "round 1 place word 0x400000 (xr1 scalar P1): {} (list only; made/used: the 862/863 notes forced by {})",
+        if took.is_empty() { "no entry".to_owned() } else { took.join(", ") },
+        super::forced::XR1_PLACE
+    )
+}
+
+/// Round 2's line (pure): each of its entries, its word, and whether the forced list holds it.
+fn xr2_words_line(extra: &[super::forced::Forced], taken: &[super::forced::Forced]) -> String {
+    let took: Vec<String> = extra
+        .iter()
+        .map(|e| {
+            let mine = super::forced::of(e.program, taken) == Some(*e);
+            format!("{:016x}={:#x} {}", e.program, e.knobs, if mine { "in the forced list" } else { "NOT in the forced list" })
+        })
+        .collect();
+    format!(
+        "round 2 words (xr2, ray-tracing programs; exact passes, vector not yet checked): {} (list only; made/used: the 862/863 notes forced by {})",
+        if took.is_empty() { "no entry".to_owned() } else { took.join(", ") },
+        super::forced::XR2_WORDS
+    )
 }
 
 /// Whether the host is an AMD card (false before the host device).
@@ -494,6 +564,8 @@ pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], 
     let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok() else { return };
     let Some(e) = entry(program) else { return };
     e.stock_pso.store(p.pso.as_raw() as usize, Relaxed);
+    // (o66-measure T11-P2 step 1: the program's distinct stock pipelines; CMAC_AMD_O66_MEASURE on an AMD card only.)
+    crate::amd_speed::o66_measure::forced_stock_pso(program, e.forced, p.pso.as_raw() as usize);
     if e.queued.swap(true, Relaxed) {
         return;
     }
@@ -724,7 +796,7 @@ fn forced_not_made(program: u64, v: VariantId, why: &str) {
         let e = ev::TuningReject { knob: ev::knob::SEVERAL, reason: ev::reject::TRANSLATION, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
         // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE.)
-        let by = if super::forced::from_serial_place(program) { super::forced::SERIAL_PLACE } else { super::forced::SWITCH };
+        let by = super::forced::switch_of(program);
         let note = format!("variant {:016x} forced by {by}: not made ({why})", v.pack());
         bb::event_raw(ev::TuningReject::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
@@ -744,7 +816,7 @@ fn forced_chosen(program: u64, v: VariantId) {
         let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
         // (2026-12-27: gain5-1a's own entries name CMAC_AMD_SERIAL_PLACE, never the AMD default.)
-        let by = super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default());
+        let by = if super::forced::from_xr2_words(program) { super::forced::XR2_WORDS.to_owned() } else if super::forced::from_xr1_place(program) { super::forced::XR1_PLACE.to_owned() } else { super::forced::forced_by(super::forced::from_serial_place(program), super::forced::from_default()) };
         let note = format!("variant {:016x} forced by {by}", v.pack());
         bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
@@ -800,6 +872,8 @@ fn forced_chosen(program: u64, v: VariantId) {
 /// here on; the adopted siblings become their programs' slots; event 876. Waits for nothing.
 pub(crate) fn close_preparation() {
     if !PLANNED.load(Acquire) {
+        // (2026-12-28, to-do item 9: why the pixel tuning has nothing, AMD only.)
+        draws_why_said(DrawsSeen::default());
         return;
     }
     let dropped = crate::pipeline::side_close();
@@ -822,6 +896,8 @@ pub(crate) fn close_preparation() {
     let unready: Vec<(u64, VariantId)> =
         TABLE.get().into_iter().flatten().flat_map(|e| e.sibs.iter().filter(|s| s.made.get().is_none()).map(|s| (e.program, s.variant))).collect();
     super::fence(&unready);
+    // (2026-12-28, to-do item 9: what the plan's programs showed before the fence, for the why line.)
+    let seen = DrawsSeen::of(TABLE.get().map_or(&[][..], Vec::as_slice));
     let draws = freeze_draws();
     let mut current = 0;
     let mut draw_programs: Vec<&'static Entry> = Vec::new();
@@ -869,6 +945,7 @@ pub(crate) fn close_preparation() {
     if let Some(d) = &draw_line {
         tracing::info!("self-tuning pixel siblings at the fence: {d}");
     }
+    draws_why_said(DrawsSeen { frozen_programs: draw_programs.len(), ..seen });
     if bb::running() {
         bb::set_meta("shader.tune.siblings", &line);
         if let Some(d) = &draw_line {
@@ -1638,6 +1715,78 @@ fn draws_line(pipelines: usize, programs: usize) -> Option<String> {
     ))
 }
 
+/// What the plan's programs showed by the fence (2026-12-28, to-do item 9: "0 pixel programs"
+/// with the pixel tuning on said nothing of why). The tuning's own programs only, not forced ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DrawsSeen {
+    /// Programs in the plan.
+    planned: usize,
+    /// Of them, seen as a compute program (a compute pipeline of theirs reached the hook).
+    compute: usize,
+    /// Seen as a pixel program (a graphics pipeline of theirs reached the hook).
+    pixel: usize,
+    /// Pixel programs with a sibling frozen for the world.
+    frozen_programs: usize,
+}
+
+impl DrawsSeen {
+    fn of(table: &[&'static Entry]) -> DrawsSeen {
+        let own = || table.iter().filter(|e| !e.forced);
+        DrawsSeen {
+            planned: own().count(),
+            compute: own().filter(|e| !e.draw.load(Relaxed) && e.stock_pso.load(Relaxed) != 0).count(),
+            pixel: own().filter(|e| e.draw.load(Relaxed)).count(),
+            frozen_programs: 0,
+        }
+    }
+}
+
+/// Why no pixel program has a sibling for the world, pure (to-do item 9); `None` when one has.
+/// `refused`: the graphics pipelines not taken ([`draw_refusals`]); `made`: graphics siblings made.
+fn draws_why(s: DrawsSeen, refused: u64, made: u32) -> Option<String> {
+    if s.frozen_programs > 0 {
+        return None;
+    }
+    let unseen = s.planned.saturating_sub(s.compute + s.pixel);
+    Some(if s.planned == 0 {
+        "nothing planned: the saved hot list names no program yet (pixel programs are timed only while the pixel \
+         tuning lists, after the fence; a run that lists them plans them at the next start)"
+            .to_owned()
+    } else if s.pixel == 0 && unseen == 0 {
+        format!(
+            "all {} planned programs are compute programs: the saved hot list held no pixel program among the heaviest \
+             (pixel programs enter it only from a run with the pixel tuning on; the next run with it plans them)",
+            s.planned
+        )
+    } else if s.pixel == 0 {
+        format!(
+            "{unseen} of {} planned programs reached the hook as neither compute nor pixel before the fence (not made at \
+             the preparation, or their pipelines left out); {} were compute",
+            s.planned, s.compute
+        )
+    } else if made == 0 && refused > 0 {
+        format!("{} planned pixel programs, every graphics pipeline of theirs refused ({refused}; see refused)", s.pixel)
+    } else if made == 0 {
+        format!("{} planned pixel programs, no sibling made before the fence (late or refused by the translator)", s.pixel)
+    } else {
+        format!("{} planned pixel programs, {made} siblings made, none frozen (none usable at the fence)", s.pixel)
+    })
+}
+
+/// The why line and meta `shader.tune.draws_why` (to-do item 9): with the pixel tuning on, on an
+/// AMD card only, when no pixel program has a sibling for the world.
+fn draws_why_said(s: DrawsSeen) {
+    if !crate::new_work::tune_draws() || !amd() {
+        return;
+    }
+    let refused: u64 = draw_refusals().iter().map(|(_, n)| n).sum();
+    let Some(why) = draws_why(s, refused, DRAWS_MADE.load(Relaxed)) else { return };
+    tracing::info!("self-tuning pixel siblings: none for the world: {why}");
+    if bb::running() {
+        bb::set_meta("shader.tune.draws_why", &why);
+    }
+}
+
 /// Whether any graphics sibling was made in this run: one `Acquire` load (false with
 /// `CMAC_TUNE_DRAWS` off, on every card until Gate B-px).
 #[inline(always)]
@@ -2146,6 +2295,31 @@ pub(crate) fn frame(interval: std::time::Duration) {
 mod tests {
     use super::*;
 
+    /// 2026-12-29 (round 2): CMAC_AMD_XR2_WORDS's line names each entry with its word and whether
+    /// the forced list holds it.
+    #[test]
+    fn xr2_words_line_names_each_entry() {
+        let extra = super::super::forced::parse(super::super::forced::XR2_WORDS_ENTRIES).0;
+        let line = xr2_words_line(&extra, &extra[..1]);
+        assert!(line.starts_with("round 2 words (xr2, ray-tracing programs; exact passes, vector not yet checked): 36f04a4ed0ad1d9b=0x60400000 in the forced list, "), "{line}");
+        assert!(line.contains("9938c251a313fe28=0x60000000 NOT in the forced list"), "{line}");
+        assert!(line.ends_with("forced by CMAC_AMD_XR2_WORDS)"), "{line}");
+        assert!(xr2_words_line(&[], &[]).contains(": no entry ("));
+    }
+
+    /// 2026-12-28 (to-do item 9): "0 pixel programs" says why.
+    #[test]
+    fn no_pixel_program_at_the_fence_says_why() {
+        let s = |planned, compute, pixel| DrawsSeen { planned, compute, pixel, frozen_programs: 0 };
+        assert_eq!(draws_why(DrawsSeen { frozen_programs: 1, ..s(3, 2, 1) }, 0, 2), None);
+        assert!(draws_why(s(0, 0, 0), 0, 0).unwrap().starts_with("nothing planned"));
+        assert!(draws_why(s(10, 10, 0), 0, 0).unwrap().starts_with("all 10 planned programs are compute"));
+        assert!(draws_why(s(10, 7, 0), 0, 0).unwrap().starts_with("3 of 10 planned programs"));
+        assert!(draws_why(s(10, 8, 2), 4, 0).unwrap().contains("every graphics pipeline of theirs refused (4"));
+        assert!(draws_why(s(10, 8, 2), 0, 0).unwrap().contains("no sibling made"));
+        assert!(draws_why(s(10, 8, 2), 0, 3).unwrap().contains("3 siblings made, none frozen"));
+    }
+
     fn v(k: u32) -> VariantId {
         VariantId { knobs: k, ..VariantId::ORIGINAL }
     }
@@ -2275,7 +2449,8 @@ mod tests {
     #[test]
     fn the_default_candidates_are_b1_words_that_round_trip() {
         let c = default_candidates(1);
-        assert_eq!(c.len(), 8);
+        // (2026-12-28, to-do 11: B1's eight, then the 13 part knobs)
+        assert_eq!(c.len(), 8 + 13);
         for x in &c {
             let k = cmac_shader::emit::AmdKnobs::from_word(x.knobs);
             assert!(k.is_ok_and(|k| !k.is_empty() && k.knobs().count() == 1), "one knob each: {:08x}", x.knobs);
@@ -2595,8 +2770,8 @@ mod tests {
             assert_eq!(r.mode, if session { super::super::Mode::Session } else { super::super::Mode::Play });
             r.defaults = default_candidates;
             if session {
-                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight, B1's order");
-                assert_eq!(r.candidates(p).len(), 8);
+                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight and the part knobs, B1's order");
+                assert_eq!(r.candidates(p).len(), 8 + 13);
             } else {
                 assert_eq!(r.candidates(p), old, "quiet tuning: the old three, the old order");
                 r.hot(&[(p, 2_500)]);

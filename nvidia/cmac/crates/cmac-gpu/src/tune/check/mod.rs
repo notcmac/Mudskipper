@@ -185,7 +185,9 @@ pub(crate) const fn may_arm_twin(twin_on: bool, tuning_on: bool, pso: usize) -> 
 /// pipeline `pso` one dispatch every `every` frames. Refused, and nothing changes, unless
 /// [`may_arm_twin`]. Off (every card without the switch) it is never called.
 pub(crate) fn arm_twin(pso: usize, every: u64) -> bool {
-    if !may_arm_twin(crate::amd_speed::shader_replace::p05s3_twin::on(), crate::tune::on(), pso) {
+    // (Translator plan phase 3: or the hand twin, `CMAC_AMD_HAND_TWIN`, which stands aside for the p05-s3 one.)
+    let twin_on = crate::amd_speed::shader_replace::p05s3_twin::on() || crate::amd_speed::shader_replace::hand_twin::on();
+    if !may_arm_twin(twin_on, crate::tune::on(), pso) {
         return false;
     }
     *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every);
@@ -468,10 +470,11 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
 pub(crate) fn close() {
     disarm();
     // (2026-12-27, C10 RB4: a session shorter than the tuning's minute printed no read-back tally, and
-    // a Benchmark flight never reaches the black box's stop; say it once here too. Off: nothing.)
-    crate::amd_speed::readback::say();
+    // a Benchmark flight never reaches the black box's stop; say it once here too. Off: nothing.
+    // A release right now says it itself (RB5), so it is said here only when the release waits.)
     CLOSING.store(true, Relaxed);
     if !release_if_done() {
+        crate::amd_speed::readback::say();
         // (Event 878 now too, as before the wait: the release may come after the run's last poll.)
         cost_event();
     }
@@ -508,6 +511,8 @@ fn release_if_done() -> bool {
     CLOSING.store(false, Relaxed);
     drop(s);
     cost_event();
+    // (RB5: checks still in flight at the close land after its tally line; say the final one. Off: nothing.)
+    crate::amd_speed::readback::say();
     true
 }
 
@@ -625,6 +630,13 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
                 && p.program == crate::amd_speed::shader_replace::p05s3_twin::PROGRAM
             {
                 crate::amd_speed::shader_replace::p05s3_twin::results(p.twin, results);
+            }
+            // (Translator plan phase 3: the hand twin's program likewise; one load without it.)
+            if let Some(results) = &got
+                && crate::amd_speed::shader_replace::hand_twin::ready()
+                && crate::amd_speed::shader_replace::hand_twin::program() == Some(p.program)
+            {
+                crate::amd_speed::shader_replace::hand_twin::results(p.twin, results);
             }
             if got.is_none()
                 && !landed
@@ -904,7 +916,7 @@ mod tests {
         assert!(!may_arm_twin(true, false, 0));
         assert!(may_arm(true, 0x1234) && !may_arm(false, 0x1234));
         // Off (the default, and every card that is not AMD's) the twin's arm refuses.
-        if !crate::amd_speed::shader_replace::p05s3_twin::on() {
+        if !crate::amd_speed::shader_replace::p05s3_twin::on() && !crate::amd_speed::shader_replace::hand_twin::on() {
             assert!(!arm_twin(0x1234, 10));
             assert_ne!(ARMED.load(Relaxed), 0x1234);
         }

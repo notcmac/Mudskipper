@@ -794,11 +794,12 @@ pub(crate) fn pipeline(
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    // NVIDIA: a static sampler not primed in this run; made without a blob and none kept
-    // (`super::static_samplers`). Made again after the driver ran out of memory, on a small
-    // card with `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made. A fault of the
-    // driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is on (an AMD
-    // card): the creation then fails as a refusal does.
+    // NVIDIA: a static sampler not primed in this run; made without a blob
+    // and none kept (`super::static_samplers`).
+    // Made again after the driver ran out of memory, on a small card with
+    // `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
+    // A crash of the driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is
+    // on (an AMD card): the creation then fails as a refusal does (`super::seh`).
     let create = |cached: Option<&[u8]>| {
         crate::smallcard::retried(|| {
             let mode = if cached.is_some() { "load" } else { "make" };

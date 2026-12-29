@@ -3296,6 +3296,8 @@ pub(crate) fn log_removal_context() {
     crate::tdr::note_removal();
     // (2026-12-27, the next plan's scale-7: the overhaul's armed programs, named when any are.)
     crate::amd_speed::overhaul_fallback::note_removal();
+    // (2026-12-28, to-do item 15: with `CMAC_LDS_AUTO_TRIM` on, every program it laid out again.)
+    crate::blackbox::tune::lds_auto_trim_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -4088,6 +4090,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
+    // (`CMAC_AMD_HEAP_SAME`: the fed heap's part of those waits, for its line; nothing with it off.)
+    crate::heapfeed::amd_same_waited(h_us[HITCH_HEAPFEED]);
     // (The frame's streaming, the learning plan's Phase 0, AMD only: taken here, before the
     // black box's record, which reads the noted copy; nothing on another card. 2026-12-23.)
     let stream = crate::blackbox::storage::take_frame(now);
@@ -5675,15 +5679,26 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25. An AMD card: the translator's guarded-write selects by program
         // (`CMAC_AMD_GUARD_SELECTS`, off unless the switch names programs), logged per program.
         crate::blackbox::guard_sel_start(is_amd);
+        // 2026-12-28 (translator round 1, lane guard): an AMD card's X7 widening
+        // (`CMAC_AMD_XR1_GUARD_WIDE`) and med3 NaN-select trim (`CMAC_AMD_XR1_MED3_TRIM`), both off
+        // unless set; logged once, the trim per program too (event 954).
+        crate::blackbox::xr1_guard_start(is_amd);
         // 2026-12-25 (the cut plan's P11-K1): an AMD card's loop-invariant arithmetic out of loops
         // by program (`CMAC_AMD_GATHER_HOIST`, off unless the switch names programs), logged per program.
         crate::blackbox::gather_hoist_start(is_amd);
         // 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD card's divergent loops
         // with one exit by program, logged and put in the black box per program.
         crate::blackbox::one_exit_start(is_amd);
+        // 2026-12-28 (the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`, off unless set): the
+        // console's wave of 32 for undeclared compute programs, logged once when on and per program.
+        crate::blackbox::console_wave_start(is_amd);
         // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
         // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
         crate::blackbox::scalar_reads_start(is_amd);
+        // 2026-12-28 (order 66 row 7 "uniform-1"): an AMD card's pixel helper selects over a value
+        // alike in every lane folded, by program (`CMAC_AMD_HELPER_OWN`, off unless set), logged
+        // and put in the black box per program (event 997).
+        crate::blackbox::helper_own_start(is_amd);
         // 2026-12-26 (the AMD speed plan's p02-g2, `CMAC_AMD_39F0_HOIST_BOUND`): 39f0's loop bound
         // read through the first lane, logged and put in the black box (event 721).
         crate::amd_speed::translator_tune::start(is_amd);
@@ -5705,6 +5720,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`, off unless the
         // switch names programs): logged and put in the black box per program.
         crate::blackbox::half_value_start(is_amd);
+        // 2026-12-28 (the translator plan's round 1, lane f16: `CMAC_AMD_XR1_F16_VALUE` and
+        // `CMAC_AMD_XR1_F16_RTZ`, off unless set): logged once when on, and per program.
+        crate::blackbox::f16_xr1_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
@@ -6584,6 +6602,10 @@ pub(crate) struct HostList {
     /// Moved wherever `Deferred::refreshed` is emptied while the list
     /// records: with [`HostList::id`], [`HostList::refresh_key`].
     refresh_epoch: std::sync::atomic::AtomicU64,
+    /// 2026-12-29, waste hunt 4 (`CMAC_AMD_CLAMP_AHEAD` on an AMD card): the barriers and syncs
+    /// that end a title group, for `crate::amd_speed::draw_indirect::clamp_ahead`. Moved only with
+    /// the switch on.
+    pub(crate) clamp_ahead: crate::amd_speed::draw_indirect::clamp_ahead::Epochs,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The title's occlusion queries recorded into it (`crate::query`).
@@ -6865,7 +6887,25 @@ fn plane_pass() -> Option<&'static PlanePass> {
 
 /// Compiles function `entry` of `source` for `target` with the system's
 /// compiler, as the indirect-argument clamp is (`crate::indirect`).
+/// (o66-measure, T02-P3: timed and said with `CMAC_AMD_O66_MEASURE` on an AMD card only.)
 pub(crate) fn compile(
+    source: &str,
+    entry: windows::core::PCSTR,
+    target: windows::core::PCSTR,
+) -> windows::core::Result<Vec<u8>> {
+    if !crate::amd_speed::o66_measure::on() {
+        return compile_untimed(source, entry, target);
+    }
+    let began = std::time::Instant::now();
+    let made = compile_untimed(source, entry, target);
+    let took = began.elapsed();
+    // SAFETY: the callers' names are NUL-terminated literals (`s!`).
+    let (e, t) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
+    crate::amd_speed::o66_measure::compiled(&e, &t, took, made.is_ok());
+    made
+}
+
+fn compile_untimed(
     source: &str,
     entry: windows::core::PCSTR,
     target: windows::core::PCSTR,
@@ -12494,6 +12534,7 @@ impl Host {
                 card_closed: Mutex::default(),
                 id: std::sync::atomic::AtomicU64::new(fresh_id()),
                 refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+                clamp_ahead: Default::default(),
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
@@ -17930,6 +17971,11 @@ impl HostList {
         self.twin_marks.clear();
         // p04-a1 (`CMAC_AMD_TWIN_IN_SKIP`, AMD): a reopened list holds nothing.
         crate::amd_speed::twin_frame::twin_skip::at_open(self as *const Self as usize);
+        // (Waste hunt item 7, `CMAC_TWIN_READERS` on AMD, a measurement: a reopened list has used no
+        // watched target yet. Off: one byte load.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::at_open(self as *const Self as usize);
+        }
         // (np-narrow, `CMAC_AMD_TWIN_GLOBAL_NARROW` on AMD: a reopened list has recorded no global.)
         self.close_globals.clear(crate::amd_speed::barrier_tally::close_fail::on());
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
@@ -17946,6 +17992,10 @@ impl HostList {
     pub(crate) fn release(&self) {
         self.close_left_open();
         self.clear();
+        // (Waste hunt item 7, as at `open`: a list given back keeps no use of a watched target.)
+        if crate::twinreaders::on() {
+            crate::twinreaders::at_open(self as *const Self as usize);
+        }
         *self.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
     }
 
@@ -18142,7 +18192,13 @@ impl HostList {
         // (2026-12-25, `CMAC_TWIN_READERS`, a measurement for PO-M1: a use of a depth texture whose
         // twin was copied out into it. One byte load with the switch off.)
         if crate::twinreaders::on() {
-            crate::twinreaders::used(copy.texture.as_raw() as usize, wanted);
+            crate::twinreaders::used(self as *const Self as usize, copy.texture.as_raw() as usize, wanted);
+        }
+        // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures a
+        // program dropped at a top level not built would have written, and their later uses; off,
+        // one load.)
+        if crate::amd_speed::rt_drop_reads::on() {
+            crate::amd_speed::rt_drop_reads::used(copy.texture.as_raw() as usize, wanted, wanted & WRITE_STATES != 0);
         }
         // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: a use that writes the texture makes a stencil twin of
         // it dirty; ahead of the short way out below. One load with no twin marked.)
@@ -18947,6 +19003,8 @@ impl HostList {
         self.has_barrier.store(true, Ordering::Relaxed);
         // (2026-12-18, `CMAC_STATIC_RANGES`: what the barrier orders may write buffer memory.)
         crate::draw::data_written(self);
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: it ends the group. Off: one load.)
+        crate::amd_speed::draw_indirect::clamp_ahead::noted(self);
     }
 
     /// Marks that a GPU work command was recorded straight onto the list by
@@ -22292,6 +22350,8 @@ impl Meter {
         // (p05-s3, 2026-12-26, `CMAC_AMD_P05S3_TWIN` on an AMD card: the twin's checks read back, its window line.
         // One load without it, on every card.)
         crate::amd_speed::shader_replace::p05s3_twin::frame();
+        // (Translator plan phase 3, `CMAC_AMD_HAND_TWIN`: likewise for the hand twin; one load without it.)
+        crate::amd_speed::shader_replace::hand_twin::frame();
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinreaders::frame();
@@ -22668,6 +22728,8 @@ impl Meter {
             crate::queryreport::report();
             crate::twinfast::report();
             crate::twinreaders::report();
+            // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS`: the not-built drops' 5 s line; off, one load.)
+            crate::amd_speed::rt_drop_reads::window();
             crate::amd_speed::twin_frame::rt_post_window();
             crate::barriercut::report();
             crate::foldsends::report();
@@ -23815,6 +23877,32 @@ mod execute_own_retirement_tests {
         assert!(panicked.is_err());
         assert_eq!(SUBMIT_WINDOW.lock().unwrap().active.len(), 0);
         assert!(unwound.load(Ordering::SeqCst));
+    }
+
+    /// Order 66 C3 (`CMAC_AMD_TEXEV_ARENA_POOL`, 2026-12-28): a texture-events arena cut from a
+    /// card-mapped heap gives its piece back (for the next arena to be cut there) only when its
+    /// buffer is destroyed. The queue lets the full arena go while a submission whose copies read it
+    /// is in flight (`object_send` retired its cut's clone): the buffer, and with it the piece, stays
+    /// until that submission has finished, never before.
+    #[test]
+    fn a_pooled_arena_comes_back_only_after_the_copies_that_read_it_finish() {
+        let _state = StateGuard::enter(30, 30);
+        let back = Arc::new(AtomicBool::new(false));
+        // The arena's buffer: the queue's reference, and a cut's clone a copy reads.
+        let arena = Arc::new(FlagOnDrop(back.clone()));
+        let cut = arena.clone();
+        let guard = enter_submit_guard();
+        // `object_send`: the copy recorded, its source retired with the submission.
+        retire(cut);
+        assert_eq!(guard.advance_started(), 31);
+        // The arena is full: the queue lets it go (`arenas_gone`).
+        drop(arena);
+        assert!(!back.load(Ordering::SeqCst), "the copy is in flight: the piece stays out");
+        bury(30);
+        assert!(!back.load(Ordering::SeqCst), "an earlier submission finishing changes nothing");
+        FINISHED.store(31, Ordering::SeqCst);
+        bury(31);
+        assert!(back.load(Ordering::SeqCst), "the copy finished: the piece is back");
     }
 
     #[test]
@@ -27196,6 +27284,11 @@ impl Host {
                 last[2] >> 20
             );
             self.log_video_memory("right after that change");
+            // (o66-measure L2: at INFO with the reservations, `CMAC_AMD_O66_MEASURE` on an AMD card only.)
+            let group = |g: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
+                [g.Budget, g.CurrentUsage, g.AvailableForReservation, g.CurrentReservation]
+            };
+            crate::amd_speed::o66_measure::budget_changed(last[0], own.Budget, group(&own), group(&shared));
         }
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
@@ -29698,6 +29791,7 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            clamp_ahead: Default::default(),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),

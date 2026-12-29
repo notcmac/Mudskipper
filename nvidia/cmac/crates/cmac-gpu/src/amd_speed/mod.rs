@@ -22,10 +22,14 @@ pub mod draw_indirect;
 pub mod loader_title;
 pub mod memory_shadow;
 pub mod mips;
+pub mod o66_measure;
 pub mod overhaul_fallback;
 pub mod pieces_host;
+pub mod present_bars;
 pub mod readback;
 pub mod registry;
+pub mod rt_drop_reads;
+pub mod rt_unbuilt_view;
 pub mod shader_replace;
 pub mod soak;
 pub mod validate;
@@ -123,13 +127,57 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // The kept-mip cap follows the room live: the old ceiling under 1 GiB free, the default's again at
     // 5 GiB (C7: flipped down under an 8 GB fill and back on its release, no hitch).
     "CMAC_AMD_KEPT_MIPS_LIVE",
+    // The loading picture's look (in-dev-2.2.5) reads its 4K copy off the present: one present in ten
+    // was 6-7 ms longer on the processor while the watch ran (all of a Benchmark flight), 1% low 43.6
+    // -> 36.8 fps on s2 against the build before the merge (the to-do chain, 2026-12-28). Same reads,
+    // same decisions, one look later.
+    "CMAC_AMD_LOADING_READ_ASIDE",
+    // On a launcher scene-tool flight (no title menu, no load gap) the watch ends 20 s into the world
+    // instead of running all flight (the same chain, 2026-12-28).
+    "CMAC_AMD_LOADING_FLIGHT_END",
+    // The twin copy out left out where nothing reads the depth texture (p04-s3; exact, no shader or
+    // key touched): part of the translator plan's phase 3 bundle, flown as P3TOS3 on s3 and as the
+    // PICP3 picture flight, made the AMD default after the user's picture look (2026-12-28).
+    "CMAC_AMD_TWIN_OUT_SKIP",
+    // The loading watch's look counted on the card, 8 bytes read back instead of the 4K copy (waste
+    // hunt item 2): its hardware check flight showed 96 checked, 0 differed, and its own check at a
+    // run's start (kept with the default) passed with a lit picture (2026-12-29).
+    "CMAC_AMD_LOADING_CARD_COUNT",
+    // The leak-plug programs' not-built view bound to the empty top level after world entry (the RT
+    // drop bug): DROP1 showed the drops stop after world entry, 2.00 bound empty a frame and no hang
+    // in ~9 min; the user approved its pictures (2026-12-29).
+    "CMAC_AMD_RT_UNBUILT_VIEW_EMPTY",
+    // The fed graphics heap's unchanged 1 KiB blocks left out of the copy queue (waste hunt item 1,
+    // the user's OK for this memory-system item): HS1 showed the card's read backs Clean twice, 0
+    // differed, 32 -> 12 MB a frame and 51.3 -> 53.0 fps; its own check at a run's start (card read
+    // backs) is kept with the default; the user made it the default (2026-12-29).
+    "CMAC_AMD_HEAP_SAME",
 ];
 
-/// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] is on unless set to an off word
-/// (`cmac_core::switch::on_unless_off`), any other is on only when set to an on word
-/// (`cmac_core::switch::on`).
+/// The AMD defaults asked for only on an AMD RDNA 3 card (the translator's generation gate,
+/// `cmac_shader::emit::amd_speed::host_rdna3`, said with the vendor): forms checked on RDNA 3 alone,
+/// so every other generation keeps stock until it is tested there. Set to an off word, off; set to
+/// an on word, on on any AMD card.
+pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
+    // Round 1 lane "scalar" P1's forced place entries (RGA gfx1100's gate): part of the phase 3
+    // bundle, made the AMD default after the user's picture look (2026-12-28).
+    "CMAC_AMD_XR1_PLACE",
+];
+
+/// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] (or in [`AMD_DEFAULT_ON_RDNA3`]
+/// on an RDNA 3 card) is on unless set to an off word (`cmac_core::switch::on_unless_off`), any
+/// other is on only when set to an on word (`cmac_core::switch::on`).
 pub fn asked_for(name: &str) -> bool {
-    if AMD_DEFAULT_ON.contains(&name) { cmac_core::switch::on_unless_off(name) } else { cmac_core::switch::on(name) }
+    if default_for(name, cmac_shader::emit::amd_speed::host_rdna3()) {
+        cmac_core::switch::on_unless_off(name)
+    } else {
+        cmac_core::switch::on(name)
+    }
+}
+
+/// Whether `name` is an AMD default on a card that is RDNA 3 (`rdna3`) or not (pure).
+pub fn default_for(name: &str, rdna3: bool) -> bool {
+    AMD_DEFAULT_ON.contains(&name) || (rdna3 && AMD_DEFAULT_ON_RDNA3.contains(&name))
 }
 
 /// Reads `name` from the environment once: set to an on word (`cmac_core::switch::on`'s words;

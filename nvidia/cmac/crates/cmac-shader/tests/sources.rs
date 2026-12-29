@@ -87,7 +87,7 @@ const SIBLINGS: &[&str] = &[
 const AMD: &[&str] = &["emit/wave32_retry.rs"];
 // 2026-12-26. The AMD speed plan's translator lanes (`cmac_shader::amd_speed_sources`): in no key while
 // they change no translation.
-const AMD_SPEED: &[&str] = &["emit/amd_speed/mod.rs", "emit/amd_speed/translator_pipeline.rs", "emit/amd_speed/translator_tune.rs", "emit/amd_speed/tt_wave_count.rs", "emit/amd_speed/tt_half_fma.rs", "emit/amd_speed/tt_half_fma_lower.rs", "emit/amd_speed/overhaul.rs", "emit/amd_speed/overhaul_xlate.rs", "emit/amd_speed/overhaul_pin.rs", "emit/amd_speed/overhaul_caps.rs", "emit/amd_speed/lower_diag.rs", "emit/amd_speed/root_views.rs"];
+const AMD_SPEED: &[&str] = &["emit/amd_speed/mod.rs", "emit/amd_speed/translator_pipeline.rs", "emit/amd_speed/translator_tune.rs", "emit/amd_speed/tt_wave_count.rs", "emit/amd_speed/tt_half_fma.rs", "emit/amd_speed/tt_half_fma_lower.rs", "emit/amd_speed/tt_fma_fuse.rs", "emit/amd_speed/tt_forwarders.rs", "emit/amd_speed/tt_xr3_combine.rs", "emit/amd_speed/tt_xr3_60aa.rs", "emit/amd_speed/overhaul.rs", "emit/amd_speed/overhaul_xlate.rs", "emit/amd_speed/overhaul_pin.rs", "emit/amd_speed/overhaul_caps.rs", "emit/amd_speed/lower_diag.rs", "emit/amd_speed/root_views.rs", "emit/amd_speed/xr2_more.rs"];
 // 2026-12-23 (plan §2.1). The learning-and-tuning work's own files (`cmac_shader::new_work_sources`): in
 // the parts' digests only (`cmac_shader::new_work_code`). Empty until the parts' lanes add
 // `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
@@ -108,10 +108,14 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/gather_hoist.rs",
     // (2026-12-25: divergent loops with one exit by program, `CMAC_AMD_ONE_EXIT`, the tuning's part.)
     "emit/new_work/one_exit.rs",
+    // (2026-12-28: the console's wave by program, `CMAC_AMD_XR3B_WAVE`, the tuning's part.)
+    "emit/new_work/console_wave.rs",
     // (2026-12-25: first-lane scalar reads by program, `CMAC_AMD_SCALAR_READS`, the tuning's part.)
     "emit/new_work/scalar_reads.rs",
     // (2026-12-25: group memory nothing reads by program, `CMAC_AMD_DEAD_LDS`, the tuning's part.)
     "emit/new_work/dead_lds.rs",
+    // (2026-12-28: the pixel helper-select fold by program, `CMAC_AMD_HELPER_OWN`, the tuning's part.)
+    "emit/new_work/helper_own.rs",
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
     "emit/new_work/vote_fold.rs",
     // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`, an AMD host's own switch.)
@@ -122,6 +126,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/half_alu.rs",
     // (2026-12-25: its value form, `CMAC_AMD_HALF_VALUE`, an AMD host's own switch.)
     "emit/new_work/half_value.rs",
+    // (2026-12-28: shorter f16 narrowings, `CMAC_AMD_XR1_F16_VALUE` / `_RTZ`, an AMD host's own switches.)
+    "emit/new_work/f16_xr1.rs",
 ];
 
 #[test]

@@ -937,12 +937,18 @@ fn rules_digest_with_scoped(
     // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its form and the
     // tuning part's code in its own digest alone, `one_exit::feed`.)
     any |= super::one_exit::feed(h, &mut f);
+    // (2026-12-28, phase 3b: a program `CMAC_AMD_XR3B_WAVE` takes on an AMD host, its tag and the
+    // tuning part's code in its own digest alone, `console_wave::feed`.)
+    any |= super::console_wave::feed(h, &mut f);
     // (2026-12-25, P11-K6: a program `CMAC_AMD_SCALAR_READS` names on an AMD host, the tuning
     // part's code and `alike.rs` in its own digest alone, `scalar_reads::feed`.)
     any |= super::scalar_reads::feed(h, &mut f);
     // (2026-12-25, X15: a program `CMAC_AMD_DEAD_LDS` names on an AMD host, its tag and the tuning
     // part's code in its own digest alone, `bitcode::opt::dead_lds::feed`.)
     any |= super::bitcode::opt::dead_lds::feed(h, &mut f);
+    // (2026-12-28, order 66 row 7: a program `CMAC_AMD_HELPER_OWN` names on an AMD host, its tag
+    // and the tuning part's code in its own digest alone, `bitcode::opt::helper_own::feed`.)
+    any |= super::bitcode::opt::helper_own::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin mesh-one-site
     // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own
@@ -980,6 +986,22 @@ fn rules_digest_with_scoped(
     // the switch set and the native half form taking it has its tag and the form's code in its
     // own digest alone; nothing for any other program, `translator_tune::half_fma::feed`.)
     any |= super::amd_speed::translator_tune::half_fma::feed(h, &mut f);
+    // (2026-12-28, translator round 1 "fma", `CMAC_AMD_XR1_FMA_FUSE`: a program the switch takes on
+    // an AMD host has its tag and the form's code in its own digest alone; nothing for any other
+    // program, `bitcode::opt::tt_fma_fuse::feed`.)
+    any |= super::bitcode::opt::tt_fma_fuse::feed(h, &mut f);
+    // (2026-12-28, translator phase 3 follow-up, `CMAC_AMD_XR3_FORWARDERS`: a program the switch
+    // takes on an AMD host has its tag and the form's code in its own digest alone; nothing for
+    // any other program, `bitcode::opt::tt_forwarders::feed`.)
+    any |= super::bitcode::opt::tt_forwarders::feed(h, &mut f);
+    // (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: a program the switch takes on
+    // an AMD host has its tag and the form's code in its own digest alone; nothing for any other
+    // program, `bitcode::opt::tt_xr3_combine::feed`.)
+    any |= super::bitcode::opt::tt_xr3_combine::feed(h, &mut f);
+    // (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: a program the switch takes on an AMD host
+    // has its tag and the form's code in its own digest alone; nothing for any other program,
+    // `bitcode::opt::tt_xr3_60aa::feed`.)
+    any |= super::bitcode::opt::tt_xr3_60aa::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:new-work-begin overhaul
     // (2026-12-27, the next plan's scale-2, `CMAC_AMD_OVERHAUL`: a program on the armed list, on an

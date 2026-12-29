@@ -496,12 +496,72 @@ fn potato(c: &mut Choices) {
     c.framegen_times = POTATO_FRAMES;
     c.graphics = 0;
     c.draw = 0;
-    for (key, value) in POTATO_KEYS {
+    let amd = c.maker == Maker::Amd;
+    for (key, value) in potato_keys(amd) {
         set(c, key, value);
     }
-    for (key, value) in POTATO_LEVELS {
+    for (key, value) in potato_levels(amd) {
         set(c, &pro_key(key), value);
     }
+    // (An AMD card: the upscaled picture sharpened at 0.5, `CMAC_SHARPENING=0.5`; [`AMD_POTATO_LEFT`].)
+    if amd {
+        c.sharpen = AMD_POTATO_SHARPEN;
+    }
+}
+
+/// Potato on an AMD card (2026-12-29, the user: improve Potato's look without costing fps;
+/// flights research/potato/flights-2026-12-28.md, each measured free on the card): the
+/// textures at the Series S console's own (the full texture detail, `CMAC_TEXTURE_DETAIL`
+/// not set, and the texture levels of [`AMD_POTATO_LEFT`] left to the game), variable-rate
+/// shading off, the water's reflections at the game's own size (512x256), and the upscaled
+/// picture sharpened at 0.5. Every other card's Potato is as before.
+const AMD_POTATO_LEFT: [&str; 24] = [
+    "texture_level_bias",
+    "decoration_texture_shift",
+    "texture_distance_all",
+    "texture_distance_high_mat",
+    "texture_distance_medium_mat",
+    "texture_distance_low_mat",
+    "texture_distance_buildings",
+    "texture_distance_objects",
+    "texture_distance_hd_models",
+    "texture_distance_lone_hd",
+    "texture_distance_distant",
+    "texture_distance_far_1",
+    "texture_distance_far_2",
+    "texture_distance_far_3",
+    "texture_distance_far_4",
+    "texture_streaming_quality",
+    "people_texture_limit",
+    "people_props_texture_limit",
+    "vehicle_texture_limit",
+    "weapon_texture_limit",
+    "water_reflection_res_x",
+    "water_reflection_res_y",
+    // (Set as [`potato_levels`] has it on AMD: off, the flights' own value, not left to the game.)
+    "vrs_enabled",
+    // (Not set at all on AMD: the full texture detail is the row's unset value.)
+    "CMAC_TEXTURE_DETAIL",
+];
+
+/// Potato's sharpening on an AMD card (2026-12-29): 0.5, the place of `choices::SHARPEN`
+/// that hands `CMAC_SHARPENING=0.5`.
+const AMD_POTATO_SHARPEN: usize = 5;
+
+/// Potato's Extra settings on the card ([`POTATO_KEYS`]; on AMD without the texture detail,
+/// [`AMD_POTATO_LEFT`]).
+fn potato_keys(amd: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    POTATO_KEYS.into_iter().filter(move |(k, _)| !(amd && AMD_POTATO_LEFT.contains(k)))
+}
+
+/// Potato's levels on the card ([`POTATO_LEVELS`]; on AMD without the texture and water
+/// reflection sizes of [`AMD_POTATO_LEFT`], and variable-rate shading off).
+fn potato_levels(amd: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    POTATO_LEVELS.into_iter().filter_map(move |(k, v)| match (amd, k) {
+        (true, "vrs_enabled") => Some((k, "off")),
+        (true, _) if AMD_POTATO_LEFT.contains(&k) => None,
+        _ => Some((k, v)),
+    })
 }
 
 /// Ray Reconstruction with raw reflections (Beer RR, on by itself with it) where the card is quick
@@ -544,7 +604,8 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             fine_reflections(c, true);
             // Ray tracing at Medium (2026-12-24, the owner: (words left out)
             //), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
-            // holds Low and Medium only; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
+            // holds Low and Medium only, and not on an AMD card since 2026-12-28, where they follow
+            // the level too; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
             if c.ray_tracing {
                 c.rt_level = HIGH_RT;
             }
@@ -2111,7 +2172,9 @@ mod tests {
                 assert_eq!(Picture::capture(&c), Picture::capture(&plain), "{maker:?} {n}");
                 assert_eq!((extra(&c, "SECRET"), extra(&c, "CMAC_VSYNC")), (Some("1"), Some("1")), "{maker:?} {n}: the player's own stay");
                 assert_eq!(extra(&c, "ini.sync_interval"), (n != ULTRA).then_some("1"), "{maker:?} {n}");
-                assert_eq!((c.dlss, c.fsr4, c.xess_sr, c.sharpen, c.neural), (rtx, maker == Maker::Amd, false, 0, 0), "{maker:?} {n}");
+                // (Potato on an AMD card sharpened at 0.5, 2026-12-29.)
+                let sharpen = if maker == Maker::Amd && n == POTATO { AMD_POTATO_SHARPEN } else { 0 };
+                assert_eq!((c.dlss, c.fsr4, c.xess_sr, c.sharpen, c.neural), (rtx, maker == Maker::Amd, false, sharpen, 0), "{maker:?} {n}");
                 assert_eq!((selected(&list, &c), look_word(&c)), (n, IDS[n]), "{maker:?} {n}");
                 // (The frame cap is the player's: kept, and no part of what makes the preset.)
                 assert_eq!(c.cap, "16.667", "{maker:?} {n}");
@@ -2216,12 +2279,35 @@ mod tests {
             assert!(cmac::experimental::field(key).is_some(), "{key}");
         }
         // And on the engine's side: each level handed over as it is set.
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let mut c = layered(maker);
+            preset(&mut c, POTATO);
+            let chosen = cmac::experimental::chosen(&c.extra);
+            for (key, value) in POTATO_LEVELS {
+                assert!(chosen.iter().any(|(k, v)| *k == key && v == value), "{maker:?} {key}={value}");
+            }
+            assert_eq!((extra(&c, "CMAC_TEXTURE_DETAIL"), c.sharpen), (Some("2"), 0), "{maker:?}: as before");
+        }
+        // 2026-12-29, the user: improve Potato's look without costing fps (flights
+        // research/potato/flights-2026-12-28.md). On an AMD card the textures are the Series S
+        // console's (full detail, the texture levels the game's own), variable-rate shading
+        // off, the water's reflections at the game's size, and sharpening at 0.5.
         let mut c = layered(Maker::Amd);
         preset(&mut c, POTATO);
         let chosen = cmac::experimental::chosen(&c.extra);
-        for (key, value) in POTATO_LEVELS {
-            assert!(chosen.iter().any(|(k, v)| *k == key && v == value), "{key}={value}");
+        for (key, value) in potato_levels(true) {
+            assert!(chosen.iter().any(|(k, v)| *k == key && v == value), "AMD {key}={value}");
         }
+        for key in AMD_POTATO_LEFT.iter().filter(|k| !k.starts_with("CMAC_") && **k != "vrs_enabled") {
+            assert!(!chosen.iter().any(|(k, _)| k == key), "AMD {key}: the game's own");
+            assert!(POTATO_LEVELS.iter().any(|(k, _)| k == key), "{key}: one of Potato's");
+        }
+        assert!(chosen.iter().any(|(k, v)| *k == "vrs_enabled" && v == "off"));
+        assert_eq!(extra(&c, "CMAC_TEXTURE_DETAIL"), None, "the full texture detail");
+        assert_eq!(super::super::super::choices::SHARPEN[c.sharpen].0, "0.5");
+        assert_eq!(potato_levels(true).count(), POTATO_LEVELS.len() - 22);
+        assert_eq!(potato_keys(true).count(), POTATO_KEYS.len() - 1);
+        assert!(c.framegen && c.framegen_times == POTATO_FRAMES && c.series_s && !c.ray_tracing && c.fsr == ULTRA_PERFORMANCE);
     }
 
     /// 2026-12-26: the sun's shadow maps at Ultra in Quality and Best picture on a card of 16 GB
@@ -2784,12 +2870,26 @@ mod tests {
             assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(format!("{fastest:.3}").as_str()), "{card:?}");
             assert_eq!(cmac::upscaler_mode(c.fsr), "ultra performance");
             assert_eq!(row(&h, &["CMAC_UPSCALER", "upscaler"]), Some(if card.rtx() { "dlss" } else { "fsr" }), "{card:?}");
-            for (key, value) in POTATO_KEYS {
+            // (On an AMD card without the texture levels and the water's reflection sizes,
+            // variable-rate shading off and the picture sharpened at 0.5: 2026-12-29.)
+            let amd = card.maker() == Maker::Amd;
+            for (key, value) in potato_keys(amd) {
                 let want = if key == "CMAC_MOTION_BLUR" { "off" } else { value };
                 assert_eq!(row(&h, &[key]), Some(want), "{card:?}: {key}");
             }
-            for (key, value) in POTATO_LEVELS {
+            for (key, value) in potato_levels(amd) {
                 assert_eq!(row(&h, &[key]), Some(value), "{card:?}: {key}");
+            }
+            if amd {
+                // (As the Series S console has them: Low, the Series S and nothing else.)
+                let low = handed(&on(card, dir.path(), LOW));
+                for key in AMD_POTATO_LEFT.iter().filter(|k| **k != "vrs_enabled") {
+                    assert_eq!(row(&h, &[key]), row(&low, &[key]), "{card:?}: {key} as the Series S has it");
+                }
+                assert_eq!(row(&h, &["vrs_enabled"]), Some("off"), "{card:?}");
+                assert_eq!(row(&h, &["CMAC_SHARPENING", "upscaler_sharpening"]), Some("0.5"), "{card:?}");
+            } else {
+                assert_eq!(row(&h, &["CMAC_SHARPENING", "upscaler_sharpening"]), Some("off"), "{card:?}: as before");
             }
             // (The lowest vehicle detail is the last of its row, 1: the checked research.)
             let lod = row(&h, &["vehicle_lod_bias"]);
@@ -2966,7 +3066,12 @@ mod tests {
                         failures.push(format!("{card:?} {a} then {b}: the settings differ"));
                     }
                     if a == POTATO && b != POTATO {
-                        for (key, value) in POTATO_KEYS.iter().copied().chain(POTATO_LEVELS.iter().copied()) {
+                        // (An AMD card's Potato its own, 2026-12-29: `potato_keys`, `potato_levels`.)
+                        let amd = card.maker() == Maker::Amd;
+                        if amd && after.sharpen == AMD_POTATO_SHARPEN && alone.sharpen != AMD_POTATO_SHARPEN {
+                            failures.push(format!("{card:?} Potato then {b}: its sharpening left"));
+                        }
+                        for (key, value) in potato_keys(amd).chain(potato_levels(amd)) {
                             let key = if key.starts_with("CMAC_") { key.to_owned() } else { pro_key(key) };
                             if extra(&after, &key) == Some(value) && extra(&alone, &key) != Some(value) {
                                 failures.push(format!("{card:?} Potato then {b}: {key}={value} left"));

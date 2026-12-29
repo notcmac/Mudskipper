@@ -187,6 +187,11 @@ pub use tune::{
     FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
     HOIST_VIEWS_BIT as TUNE_HOIST_VIEWS_BIT, ViewReadNote as TuneViewReadNote, view_read_note as tune_view_read_note,
     AtomicMergeNote as TuneAtomicMergeNote, MERGE_ATOMICS_BIT as TUNE_MERGE_ATOMICS_BIT, atomic_merge_note as tune_atomic_merge_note,
+    // (2026-12-28, to-do 11: the part knobs)
+    ExitForm as TuneExitForm, GuardForm as TuneGuardForm, HalfForm as TuneHalfForm, KIND_PART as TUNE_KIND_PART,
+    OVERHAUL_LOOP_CAPS as TUNE_OVERHAUL_LOOP_CAPS, OVERHAUL_SCALAR_WRAP as TUNE_OVERHAUL_SCALAR_WRAP,
+    OVERHAUL_SHARED_BOUNDS as TUNE_OVERHAUL_SHARED_BOUNDS, PART_FLAG_BIT as TUNE_PART_FLAG_BIT, PartKnobs as TunePartKnobs,
+    UniformReads as TuneUniformReads,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
@@ -248,6 +253,15 @@ pub use bitcode::opt::guard_sel::{
     armed as guard_sel_armed, form_text as guard_sel_form_text, from_default as guard_sel_from_default,
     parse as parse_guard_sel, programs as guard_sel_programs,
     set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
+    // (2026-12-28, round 1 lane guard: `CMAC_AMD_XR1_GUARD_WIDE` and `CMAC_AMD_XR1_MED3_TRIM`.)
+    MED3_SWITCH as XR1_MED3_TRIM_SWITCH, Med3Counts as Xr1Med3Counts, Med3Note as Xr1Med3Note,
+    Med3Totals as Xr1Med3Totals, WIDE as XR1_GUARD_WIDE, WIDE_SWITCH as XR1_GUARD_WIDE_SWITCH,
+    med3_programs as xr1_med3_programs, med3_totals as xr1_med3_totals, med3_trim_armed as xr1_med3_trim_armed,
+    med3_trim_asked as xr1_med3_trim_asked, set_med3_note as set_xr1_med3_note, wide_armed as xr1_guard_wide_armed,
+    wide_asked as xr1_guard_wide_asked,
+    // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD`.)
+    XR2_GUARD_LIST, XR2_SWITCH as XR2_GUARD_SWITCH, Xr2Guard, parse_xr2_guard, xr2_added as xr2_guard_added,
+    xr2_guard, xr2_guard_armed,
 };
 // (2026-12-25, the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`): an AMD host's loop-invariant
 // arithmetic out of loops by program (`emit/new_work/gather_hoist.rs`).
@@ -271,6 +285,15 @@ pub use one_exit::{
     programs as one_exit_programs, set_note as set_one_exit_note, switch as one_exit_switch,
     from_default as one_exit_from_default, AMD_DEFAULT as ONE_EXIT_AMD_DEFAULT,
 };
+// 2026-12-28 (the translator plan's phase 3b, `CMAC_AMD_XR3B_WAVE`): an AMD host's console wave
+// of 32 declared for an undeclared compute program, by program (`emit/new_work/console_wave.rs`).
+#[path = "new_work/console_wave.rs"]
+pub(crate) mod console_wave;
+pub use console_wave::{
+    ConsoleWaveCounts, ConsoleWaveNote, Kept as ConsoleWaveKept, SWITCH as XR3B_WAVE_SWITCH, Switch as ConsoleWaveSwitch,
+    armed as console_wave_armed, counts as console_wave_counts, parse as parse_console_wave,
+    programs as console_wave_programs, set_note as set_console_wave_note, switch as console_wave_switch,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
@@ -285,6 +308,17 @@ pub use bitcode::opt::dead_lds::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-28 (order 66 row 7 "uniform-1", `CMAC_AMD_HELPER_OWN`): an AMD host's pixel helper
+// selects over a value alike in every lane folded, by program (`emit/new_work/helper_own.rs`).
+pub use bitcode::opt::helper_own::{
+    HelperOwnCounts, HelperOwnNote, HelperOwnTotals, SWITCH as HELPER_OWN_SWITCH, Switch as HelperOwnSwitch,
+    armed as helper_own_armed, parse as parse_helper_own, programs as helper_own_programs, set_note as set_helper_own_note,
+    switch as helper_own_switch, totals as helper_own_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin zero-sign
 // 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
 // sign reaches no output, or whose operands cannot be -0, dropped by program
@@ -294,6 +328,13 @@ pub use bitcode::opt::zero_sign::{
     armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
     switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
     parse_with_default as parse_zero_sign_with_default,
+    // (2026-12-28, translator plan round 1, lane szero: the widened list and the tight form)
+    FORM_SWITCH as ZERO_FORM_SWITCH, XR1_SWITCH as ZERO_SIGN_XR1_SWITCH, XR1_TOP as ZERO_SIGN_XR1_TOP,
+    form_armed as zero_form_armed, form_switch as zero_form_switch, parse_form as parse_zero_form,
+    parse_widen as parse_zero_sign_widen, widen_switch as zero_sign_widen_switch, widened as zero_sign_widened,
+    // (2026-12-29, translator plan round 2 item 4: the list past the top 40)
+    XR2_SWITCH as ZERO_SIGN_XR2_SWITCH, XR2_MORE as ZERO_SIGN_XR2_MORE, parse_xr2 as parse_zero_sign_xr2,
+    xr2_switch as zero_sign_xr2_switch,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -317,6 +358,16 @@ pub use bitcode::opt::half_value::{
     HalfValueCounts, HalfValueNote, HalfValueTotals, SWITCH as HALF_VALUE_SWITCH, armed as half_value_armed,
     programs as half_value_programs, set_note as set_half_value_note, switch as half_value_switch,
     totals as half_value_totals,
+};
+// 2026-12-28 (the translator plan's round 1, lane f16, P2 and P3: `CMAC_AMD_XR1_F16_VALUE`,
+// `CMAC_AMD_XR1_F16_RTZ`): shorter f16 narrowings, a part of the half-alu work
+// (`emit/new_work/f16_xr1.rs`).
+#[path = "new_work/f16_xr1.rs"]
+pub(crate) mod f16_xr1;
+pub use f16_xr1::{
+    F16Xr1Counts, F16Xr1Note, F16Xr1Totals, Form as F16Xr1Form, RTZ_SWITCH as XR1_F16_RTZ_SWITCH,
+    VALUE_SWITCH as XR1_F16_VALUE_SWITCH, armed as f16_xr1_armed, programs as f16_xr1_programs,
+    set_note as set_f16_xr1_note, switch as f16_xr1_switch, totals as f16_xr1_totals,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

@@ -36,6 +36,30 @@
 //! number for its counts, `aux` [`AUX_READER`] | number for each reader listed; and the metas
 //! `gpu.twin_readers` (the switch) and `gpu.twin_readers.last` (the last window's readers of the
 //! busiest texture).
+//!
+//! The waste hunt's item 7 (2026-12-29): with `CMAC_AMD_W0_COUNTERS` as well, a big
+//! R32G32B32A32_UINT render target is watched too (`crate::amd_speed::twin_frame::census::made`),
+//! for the one slow whole clear a frame before phase 81. Its title clears are told from its other
+//! writes ([`clearing`], `crate::list`'s `clear_rtv`), its writers are named (the stage's program
+//! for unordered access, no program for a render-target bind or a copy), and every use that may
+//! read what a clear left is named, by program and [`Way`]: whether any program reads the cleared
+//! value decides whether the clear could ever be left out. Its line `twin readers (waste hunt 7,
+//! ...) uint target`, the black box's `amd.w0.clear_reads` (911) and `amd.w0.clear_reader` (912),
+//! and the meta `gpu.twin_readers.clear_reads`.
+//!
+//! What may read a clear (review of 2026-12-29: no count reads "none" as safe while one stands).
+//! The order is kept per list ([`Since`], by the `crate::host::HostList`'s pointer, started again
+//! when the list is opened or given back, [`at_open`]), never across lists: lists recorded on other
+//! threads run on the card in an order the recording does not show. So: a read (shader read, copy
+//! source, any other use that is no write) after a clear on its own list, with no write between, is
+//! a reader of the clear; a read that is its list's first use of the target, once any clear was
+//! noted, is a reader with the order unknown (the clear on another list). And every write is a
+//! possible reader too: after a clear on its list, its list's first use, or after another write
+//! (whose cover is not known): a write can read the target (an unordered-access load then store, a
+//! render target's blend or logic op) or cover only part of it, leaving cleared texels for the
+//! reads behind it. A writer stops counting only when its DXIL shows no load of the target and, a
+//! render target, no blend or logic op and full coverage of the level; a read behind a write on its
+//! own list is left to that writer's proof.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -163,6 +187,74 @@ struct Depth {
     after: [u64; KINDS],
     /// Shader reads by reader: all, after an out.
     readers: HashMap<Reader, [u64; 2]>,
+    /// Waste hunt item 7 (2026-12-29), a watched target: its clears (`ClearRenderTargetView`,
+    /// [`clearing`]); whether one was ever noted and each list's last write ([`Since`], both kept
+    /// across windows, as `after_out`); the uses that may read what a clear left by [`Way`], and by
+    /// program and way; the writes other than the clears by writer (program 0: no stage, a
+    /// render-target bind or a copy).
+    clears: u64,
+    ever_cleared: bool,
+    lists: HashMap<usize, Since>,
+    ways: [u64; WAYS],
+    possible: HashMap<(Reader, Way), u64>,
+    writers: HashMap<Reader, u64>,
+}
+
+/// A watched target on one list (waste hunt item 7): what its list did to it last.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Since {
+    /// Nothing yet since the list was opened.
+    #[default]
+    Nothing,
+    /// A title clear, no write after it.
+    Clear,
+    /// A write other than a clear.
+    Written,
+}
+
+/// How a use may read what a clear left (waste hunt item 7; the module's "What may read a clear").
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub(crate) enum Way {
+    /// A read after a clear on its own list, no write between.
+    ReadAfterClear = 0,
+    /// A read that is its list's first use of the target, a clear noted before (on another list:
+    /// the order on the card is not known).
+    ReadUnknown = 1,
+    /// A write after a clear on its own list, no write between (it may load, blend or cover part).
+    WriteAfterClear = 2,
+    /// A write that is its list's first use of the target, a clear noted before (order unknown).
+    WriteUnknown = 3,
+    /// A write after another write on its list, a clear noted before (the one before may not cover).
+    WriteAfterWrite = 4,
+}
+
+const WAYS: usize = 5;
+
+impl Way {
+    fn name(self) -> &'static str {
+        match self {
+            Way::ReadAfterClear => "read after a clear",
+            Way::ReadUnknown => "read, order unknown",
+            Way::WriteAfterClear => "write after a clear",
+            Way::WriteUnknown => "write, order unknown",
+            Way::WriteAfterWrite => "write after a write",
+        }
+    }
+
+    /// The way of a use of a watched target on a list that last did `since` to it: a write
+    /// (`write`, not a clear) or a read; `ever` a clear was noted before. None: not a possible
+    /// reader (a read behind a write on its list, left to that writer's proof; anything before any
+    /// clear).
+    fn of(since: Since, write: bool, ever: bool) -> Option<Way> {
+        match (since, write) {
+            (Since::Clear, false) => Some(Way::ReadAfterClear),
+            (Since::Clear, true) => Some(Way::WriteAfterClear),
+            (Since::Nothing, false) => ever.then_some(Way::ReadUnknown),
+            (Since::Nothing, true) => ever.then_some(Way::WriteUnknown),
+            (Since::Written, false) => None,
+            (Since::Written, true) => ever.then_some(Way::WriteAfterWrite),
+        }
+    }
 }
 
 static DEPTHS: Mutex<Option<HashMap<usize, Depth>>> = Mutex::new(None);
@@ -179,6 +271,23 @@ thread_local! {
     /// The draw or dispatch stage whose tables this thread builds: its pipeline, its translation
     /// (pointers, for the program's hash), compute; zero outside.
     static STAGE: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
+    /// A title colour clear is being noted on this thread ([`clearing`]).
+    static CLEARING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While the guard lives, a write noted on this thread is a title colour clear (waste hunt item 7,
+/// `crate::list`'s `clear_rtv`, the switch on).
+pub(crate) struct Clearing(bool);
+
+impl Drop for Clearing {
+    fn drop(&mut self) {
+        CLEARING.set(self.0);
+    }
+}
+
+/// `crate::list`'s `clear_rtv`, around its use of the cleared texture (the switch on).
+pub(crate) fn clearing() -> Clearing {
+    Clearing(CLEARING.replace(true))
 }
 
 /// While the guard lives, shader reads noted on this thread are the stage's (`crate::draw`'s
@@ -293,10 +402,29 @@ pub(crate) fn watch(texture: usize, width: u64, height: u32, format: u32) {
     }
 }
 
-/// `crate::host::HostList::uses` (the switch on): host texture `texture` (its pointer) is used on a
-/// list as `wanted` asks.
+/// `crate::host::HostList::open` and `release` (the switch on): list `list` (its pointer) starts
+/// again, so it has used no watched target yet (waste hunt item 7). Nothing watched: one load.
+pub(crate) fn at_open(list: usize) {
+    if KNOWN.load(Relaxed) == 0 {
+        return;
+    }
+    let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(depths) = guard.as_mut() {
+        forget_list(depths, list);
+    }
+}
+
+/// [`at_open`]'s work: no watched target keeps what list `list` did to it.
+fn forget_list(depths: &mut HashMap<usize, Depth>, list: usize) {
+    for d in depths.values_mut().filter(|d| !d.lists.is_empty()) {
+        d.lists.remove(&list);
+    }
+}
+
+/// `crate::host::HostList::uses` (the switch on): host texture `texture` (its pointer) is used on
+/// list `list` (its pointer; 0 a layer copy on no list) as `wanted` asks.
 #[inline]
-pub(crate) fn used(texture: usize, wanted: u32) {
+pub(crate) fn used(list: usize, texture: usize, wanted: u32) {
     use crate::amd_speed::twin_frame as cap;
     if cap::raised() && !cap::filter_may(texture) {
         return;
@@ -305,11 +433,11 @@ pub(crate) fn used(texture: usize, wanted: u32) {
     if !KEYS[..known].iter().any(|k| k.load(Relaxed) == texture) {
         return;
     }
-    noted(texture, wanted);
+    noted(list, texture, wanted);
 }
 
 #[cold]
-fn noted(texture: usize, wanted: u32) {
+fn noted(list: usize, texture: usize, wanted: u32) {
     let kind = kind(wanted);
     let (pipeline, t, compute) = STAGE.get();
     let phase = crate::cutdiag::phase();
@@ -317,12 +445,54 @@ fn noted(texture: usize, wanted: u32) {
     // (p09-a0, `CMAC_AMD_W0_COUNTERS`: a copy of the layer's own named as its reader; 0 while off.)
     let layer = crate::amd_speed::twin_frame::layer_now();
     let reader = reader.or_else(|| (layer != 0 && kind == Kind::CopySource).then(|| (layer, phase.unwrap_or(255), false)));
+    // (Waste hunt item 7: a write is a clear while `clearing` stands; else its writer, the stage's
+    // program when a draw or dispatch builds its tables (unordered access), 0 otherwise.)
+    let clear = kind.writes() && CLEARING.get();
+    let writer = (kind.writes() && !clear)
+        .then(|| (if pipeline != 0 { program(pipeline, t) } else { 0 }, phase.unwrap_or(255), compute));
+    // (A use that names no program: no stage, its phase and queue kept.)
+    let who = reader.or(writer).unwrap_or((0, phase.unwrap_or(255), compute));
     let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(d) = guard.as_mut().and_then(|m| m.get_mut(&texture)) else { return };
-    count(d, kind, reader);
+    count_as(d, Use { list, kind, reader, writer, who, clear });
 }
 
+/// A use to count: its list (pointer), kind, shader reader, writer (a write's, not a clear's), the
+/// program it is put to as a possible reader of a clear, whether it is a title clear.
+struct Use {
+    list: usize,
+    kind: Kind,
+    reader: Option<Reader>,
+    writer: Option<Reader>,
+    who: Reader,
+    clear: bool,
+}
+
+#[cfg(test)]
 fn count(d: &mut Depth, kind: Kind, reader: Option<Reader>) {
+    count_as(d, Use { list: 1, kind, reader, writer: None, who: reader.unwrap_or((0, 255, false)), clear: false });
+}
+
+/// A use counted.
+fn count_as(d: &mut Depth, u: Use) {
+    let Use { list, kind, reader, writer, who, clear } = u;
+    if d.watched {
+        // (Waste hunt item 7: who may read what a clear left, by the order on the use's own list.)
+        let since = d.lists.get(&list).copied().unwrap_or_default();
+        if !clear && let Some(way) = Way::of(since, kind.writes(), d.ever_cleared) {
+            d.ways[way as usize] += 1;
+            *d.possible.entry((who, way)).or_default() += 1;
+        }
+        if kind.writes() {
+            if clear {
+                d.clears += 1;
+                d.ever_cleared = true;
+            } else if let Some(w) = writer {
+                *d.writers.entry(w).or_default() += 1;
+            }
+            d.lists.insert(list, if clear { Since::Clear } else { Since::Written });
+        }
+    }
     let after = d.after_out && !kind.writes();
     d.uses[kind as usize] += 1;
     d.after[kind as usize] += u64::from(after);
@@ -378,6 +548,9 @@ fn readers_text(r: &[(Reader, [u64; 2])], frames: u64) -> String {
 }
 
 fn line(d: &Depth, frames: u64) -> String {
+    if d.watched && crate::amd_speed::twin_frame::wide_uint(d.format) {
+        return clear_line(d, frames);
+    }
     if d.watched {
         return watched_line(d, frames);
     }
@@ -429,6 +602,137 @@ fn watched_line(d: &Depth, frames: u64) -> String {
     )
 }
 
+/// Programs by uses, most first (then by program), at most [`MOST_READERS`].
+fn named(m: &HashMap<Reader, u64>) -> Vec<(Reader, u64)> {
+    let mut r: Vec<_> = m.iter().map(|(&k, &v)| (k, v)).collect();
+    r.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    r.truncate(MOST_READERS);
+    r
+}
+
+fn named_text(r: &[(Reader, u64)], frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    let mut s = String::new();
+    for ((program, phase, compute), n) in r {
+        let _ = write!(
+            s,
+            " {} phase {} {} {:.2};",
+            if *program == 0 { "(no stage)".to_owned() } else { format!("{program:016x}") },
+            if *phase == 255 { "none".to_owned() } else { phase.to_string() },
+            if *compute { "compute" } else { "graphics" },
+            *n as f64 / f,
+        );
+    }
+    if s.is_empty() { " none".to_owned() } else { s }
+}
+
+/// The possible readers of a clear by program and way, most first (then by program and way), at
+/// most [`MOST_READERS`].
+fn named_ways(m: &HashMap<(Reader, Way), u64>) -> Vec<((Reader, Way), u64)> {
+    let mut r: Vec<_> = m.iter().map(|(&k, &v)| (k, v)).collect();
+    r.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    r.truncate(MOST_READERS);
+    r
+}
+
+fn ways_text(r: &[((Reader, Way), u64)], frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    let mut s = String::new();
+    for (((program, phase, compute), way), n) in r {
+        let _ = write!(
+            s,
+            " {} {} phase {} {} {:.2};",
+            if *program == 0 { "(no stage)".to_owned() } else { format!("{program:016x}") },
+            way.name(),
+            if *phase == 255 { "none".to_owned() } else { phase.to_string() },
+            if *compute { "compute" } else { "graphics" },
+            *n as f64 / f,
+        );
+    }
+    if s.is_empty() { " none".to_owned() } else { s }
+}
+
+/// The uses that may read what a clear left, all ways.
+fn possible_readers(d: &Depth) -> u64 {
+    d.ways.iter().sum()
+}
+
+/// What the window says of the clear: never "safe", at most that nothing was seen to touch the
+/// target after a clear (a lower bound: uses noted).
+fn clear_verdict(d: &Depth) -> &'static str {
+    if !d.ever_cleared {
+        "no clear noted"
+    } else if possible_readers(d) == 0 {
+        "none seen (uses noted, a lower bound)"
+    } else {
+        "the clear is read or may be (each possible reader counts until shown otherwise)"
+    }
+}
+
+/// A watched R32G32B32A32_UINT target's line (waste hunt item 7, 2026-12-29): its clears, its other
+/// writes by writer, its shader reads, and every use that may read what a clear left by way (the
+/// module's "What may read a clear") and by program.
+fn clear_line(d: &Depth, frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    let w = |way: Way| d.ways[way as usize] as f64 / f;
+    format!(
+        "twin readers (waste hunt 7, CMAC_AMD_W0_COUNTERS) uint target #{} {}x{} format {} over {frames} frames, a \
+         frame: clears {:.2}, other writes {:.2} (render target, copy or resolve destination), unordered access {:.2}; \
+         shader reads {:.2}; possible readers of what a clear left {:.2}: {}; by way: read after a clear {:.2}, read \
+         with the order unknown {:.2}, write after a clear {:.2}, write with the order unknown {:.2}, write after a \
+         write {:.2} (the order is each list's own, a clear on another list is order unknown; a writer counts until \
+         its DXIL shows no load of the target and, a render target, no blend or logic op and full coverage); possible \
+         readers by program, way, phase, queue, a frame:{}; writers (the clears left out):{}; all readers:{}",
+        d.number,
+        d.width,
+        d.height,
+        d.format,
+        d.clears as f64 / f,
+        d.uses[Kind::Write as usize].saturating_sub(d.clears) as f64 / f,
+        d.uses[Kind::Unordered as usize] as f64 / f,
+        d.uses[Kind::Read as usize] as f64 / f,
+        possible_readers(d) as f64 / f,
+        clear_verdict(d),
+        w(Way::ReadAfterClear),
+        w(Way::ReadUnknown),
+        w(Way::WriteAfterClear),
+        w(Way::WriteUnknown),
+        w(Way::WriteAfterWrite),
+        ways_text(&named_ways(&d.possible), frames),
+        named_text(&named(&d.writers), frames),
+        readers_text(&listed(d), frames),
+    )
+}
+
+/// The black box's `amd.w0.clear_reads` (911) for a watched R32G32B32A32_UINT target.
+fn clear_event(d: &Depth, frames: u64) -> [u64; 4] {
+    use crate::cutdiag::{pack16, x10};
+    let w = |way: Way| x10(d.ways[way as usize], frames);
+    [
+        pack16([x10(d.clears, frames), x10(d.uses[Kind::Read as usize], frames), w(Way::ReadAfterClear), frames]),
+        pack16([
+            x10(d.uses[Kind::Write as usize].saturating_sub(d.clears), frames),
+            x10(d.uses[Kind::Unordered as usize], frames),
+            d.possible.len() as u64,
+            d.writers.len() as u64,
+        ]),
+        pack16([d.width, u64::from(d.height), u64::from(d.format), u64::from(d.number)]),
+        pack16([w(Way::ReadUnknown), w(Way::WriteAfterClear), w(Way::WriteUnknown), w(Way::WriteAfterWrite)]),
+    ]
+}
+
+/// The black box's `amd.w0.clear_reader` (912) for a program named (`aux` says possible reader or
+/// writer; `way` a possible reader's [`Way`], 0 for a writer).
+fn clear_reader_event(r: &(Reader, u64), way: u64, frames: u64) -> [u64; 4] {
+    use crate::cutdiag::{pack16, x10};
+    let ((program, phase, compute), n) = *r;
+    [program, pack16([u64::from(phase), u64::from(compute), x10(n, frames), way]), frames, 0]
+}
+
+/// `amd.w0.clear_reader`'s `aux` bits: a possible reader of a clear, a writer (the number below).
+pub(crate) const AUX_CLEAR_READER: u16 = 0x100;
+pub(crate) const AUX_CLEAR_WRITER: u16 = 0x200;
+
 /// The black box's `twin_readers` (998) for one texture: copies out, shader reads, of them after an
 /// out ×10 a frame, the frames; copy sources, of them after an out, read-only depth binds, other
 /// uses ×10 a frame; unordered access, other writes ×10 a frame, the readers seen, bit 0 a stencil
@@ -473,6 +777,8 @@ pub(crate) fn report() {
     }
     let bb = mudskipper_blackbox::running();
     let mut out: Vec<(u32, String, [u64; 4], Vec<(Reader, [u64; 2])>, u64)> = Vec::new();
+    #[allow(clippy::type_complexity)] // (one window's rows, read once below)
+    let mut cleared: Vec<(u32, [u64; 4], Vec<((Reader, Way), u64)>, Vec<(Reader, u64)>, String)> = Vec::new();
     {
         let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(depths) = guard.as_mut() else { return };
@@ -485,6 +791,16 @@ pub(crate) fn report() {
             let all: u64 = d.uses.iter().sum::<u64>() + d.outs;
             if all > 0 {
                 out.push((d.number, line(d, frames), event(d, frames), listed(d), all));
+                // (Waste hunt item 7: a watched R32G32B32A32_UINT target's clear counts too.)
+                if d.watched && crate::amd_speed::twin_frame::wide_uint(d.format) {
+                    cleared.push((
+                        d.number,
+                        clear_event(d, frames),
+                        named_ways(&d.possible),
+                        named(&d.writers),
+                        format!("{:.2} a frame, {}", possible_readers(d) as f64 / frames as f64, clear_verdict(d)),
+                    ));
+                }
             }
             // (The window's counts start again; whether an out stands stays.)
             *d = Depth {
@@ -495,6 +811,8 @@ pub(crate) fn report() {
                 stencil: d.stencil,
                 watched: d.watched,
                 after_out: d.after_out,
+                ever_cleared: d.ever_cleared,
+                lists: std::mem::take(&mut d.lists),
                 ..Depth::default()
             };
         }
@@ -508,6 +826,29 @@ pub(crate) fn report() {
             for r in readers {
                 crate::blackbox::note_twin_readers(AUX_READER | n, reader_event(r, frames));
             }
+        }
+    }
+    if bb {
+        cleared.sort_by_key(|c| c.0);
+        for (number, event, readers, writers, _) in &cleared {
+            let n = (*number).min(0xFF) as u16;
+            crate::blackbox::note_clear_reads(n, *event);
+            for &((who, way), uses) in readers {
+                crate::blackbox::note_clear_reader(AUX_CLEAR_READER | n, clear_reader_event(&(who, uses), way as u64, frames));
+            }
+            for w in writers {
+                crate::blackbox::note_clear_reader(AUX_CLEAR_WRITER | n, clear_reader_event(w, 0, frames));
+            }
+        }
+        if let Some((number, _, readers, writers, verdict)) = cleared.first() {
+            mudskipper_blackbox::set_meta(
+                "gpu.twin_readers.clear_reads",
+                &format!(
+                    "uint target #{number} over {frames} frames: possible readers of a clear {verdict}:{}; writers:{}",
+                    ways_text(readers, frames),
+                    named_text(writers, frames)
+                ),
+            );
         }
     }
     if bb && let Some((number, _, _, readers, _)) = out.iter().max_by_key(|o| o.4) {
@@ -618,6 +959,130 @@ mod tests {
         assert_eq!(event(&d, 1)[2] & 0xFFFF, 2);
     }
 
+    /// A use of a watched target on list `list` (`who` the reader's or writer's program, else none).
+    fn go(d: &mut Depth, list: usize, kind: Kind, who: Option<Reader>, clear: bool) {
+        let reader = (!kind.writes()).then_some(who).flatten();
+        let writer = (kind.writes() && !clear).then_some(who).flatten();
+        let who = who.unwrap_or((0, 255, false));
+        count_as(d, Use { list, kind, reader, writer, who, clear });
+    }
+
+    fn uint_target() -> Depth {
+        Depth { watched: true, width: 2560, height: 1440, format: 3, ..Depth::default() }
+    }
+
+    #[test]
+    fn a_watched_uint_target_names_who_reads_what_its_clear_left() {
+        let classify = (0x0e90_505e_u64, 81_u8, true);
+        let writer = (0x00c0_ffee_u64, 74_u8, true);
+        let rt = (0, 82_u8, false);
+        let mut d = uint_target();
+        // (One list: a write before any clear, the clear, a read of what it left, a write, a read
+        // of that write.)
+        go(&mut d, 1, Kind::Unordered, Some(writer), false);
+        assert_eq!(possible_readers(&d), 0, "nothing before any clear reads one");
+        go(&mut d, 1, Kind::Write, None, true);
+        go(&mut d, 1, Kind::Read, Some(classify), false);
+        go(&mut d, 1, Kind::Write, Some(rt), false);
+        go(&mut d, 1, Kind::Read, Some((0xbb, 82, true)), false);
+        assert_eq!(d.clears, 1);
+        assert_eq!(d.ways, [1, 0, 1, 0, 0]);
+        assert_eq!(d.possible[&(classify, Way::ReadAfterClear)], 1);
+        assert_eq!(d.possible[&(rt, Way::WriteAfterClear)], 1);
+        assert_eq!(d.possible.len(), 2, "the read behind the write is left to that writer's proof");
+        assert_eq!(d.writers[&writer], 1);
+        assert_eq!(d.writers.len(), 2, "the clear is no writer");
+        let l = line(&d, 1);
+        assert!(l.starts_with("twin readers (waste hunt 7, CMAC_AMD_W0_COUNTERS) uint target #0 2560x1440 format 3"), "{l}");
+        assert!(l.contains("clears 1.00, other writes 1.00"), "{l}");
+        assert!(l.contains("possible readers of what a clear left 2.00: the clear is read or may be"), "{l}");
+        assert!(l.contains(" 000000000e90505e read after a clear phase 81 compute 1.00;"), "{l}");
+        assert!(l.contains(" (no stage) write after a clear phase 82 graphics 1.00;"), "{l}");
+        let e = clear_event(&d, 1);
+        assert_eq!(e[0], pack(&[10, 20, 10, 1]));
+        assert_eq!(e[1], pack(&[10, 10, 2, 2]));
+        assert_eq!(e[2], pack(&[2560, 1440, 3, 0]));
+        assert_eq!(e[3], pack(&[0, 10, 0, 0]));
+        // (Same uses: by program, then way; the render-target write (no program) first.)
+        let ways = named_ways(&d.possible);
+        assert_eq!(ways[0].0, (rt, Way::WriteAfterClear));
+        let ((who, way), n) = ways[1];
+        let r = clear_reader_event(&(who, n), way as u64, 1);
+        assert_eq!(r[0], 0x0e90_505e);
+        assert_eq!(r[1], pack(&[81, 1, 10, Way::ReadAfterClear as u64]));
+        // (A 10-bit target's line and the clear counts' absence from it are as before.)
+        let mut t = Depth { watched: true, width: 3840, height: 2160, format: 24, ..Depth::default() };
+        go(&mut t, 1, Kind::Write, None, true);
+        assert!(line(&t, 1).starts_with("twin readers (p09-a0, CMAC_AMD_W0_COUNTERS) 10-bit target #0"));
+        // (Not watched, a depth texture keeps no clear counts.)
+        let mut z = Depth::default();
+        go(&mut z, 1, Kind::Write, None, true);
+        go(&mut z, 1, Kind::Read, Some(classify), false);
+        assert_eq!((z.clears, possible_readers(&z), z.writers.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_write_after_a_clear_is_a_possible_reader_of_it() {
+        // (Review 2026-12-29: an unordered-access load then store, or a blend, reads the cleared
+        // texel; the census can not tell it from a covering overwrite, so it counts.)
+        let rmw = (0x000d_eca1_u64, 80_u8, true);
+        let mut d = uint_target();
+        go(&mut d, 1, Kind::Write, None, true);
+        go(&mut d, 1, Kind::Unordered, Some(rmw), false);
+        go(&mut d, 1, Kind::Read, Some((0xcc, 81, true)), false);
+        go(&mut d, 1, Kind::Unordered, Some((0xdd, 81, true)), false);
+        assert_eq!(d.ways, [0, 0, 1, 0, 1]);
+        assert_eq!(d.possible[&(rmw, Way::WriteAfterClear)], 1);
+        assert_eq!(possible_readers(&d), 2);
+        assert_ne!(clear_verdict(&d), clear_verdict(&uint_target()));
+        assert!(!clear_verdict(&d).starts_with("none"));
+    }
+
+    #[test]
+    fn the_order_is_each_lists_own_and_a_clear_on_another_list_is_order_unknown() {
+        // (Review 2026-12-29: lists recorded on other threads run in an order the recording does
+        // not show.)
+        let classify = (0x0e90_505e_u64, 81_u8, true);
+        let mut d = uint_target();
+        // (Before any clear, a list's first read reads none.)
+        go(&mut d, 4, Kind::Read, Some(classify), false);
+        assert_eq!(possible_readers(&d), 0);
+        assert_eq!(clear_verdict(&d), "no clear noted");
+        // (List 1 clears; list 2's first use is a read, list 3's a write: order unknown.)
+        go(&mut d, 1, Kind::Write, None, true);
+        go(&mut d, 2, Kind::Read, Some(classify), false);
+        go(&mut d, 3, Kind::Unordered, Some((0xee, 80, true)), false);
+        // (List 3's write does not end list 1's clear: list 1's read still reads it.)
+        go(&mut d, 1, Kind::Read, Some((0xaa, 81, false)), false);
+        // (A copy out of it reads it too.)
+        go(&mut d, 1, Kind::CopySource, None, false);
+        assert_eq!(d.ways, [2, 1, 0, 1, 0]);
+        assert_eq!(d.possible[&(classify, Way::ReadUnknown)], 1);
+        assert_eq!(d.possible[&((0xee, 80, true), Way::WriteUnknown)], 1);
+        assert_eq!(d.possible[&((0xaa, 81, false), Way::ReadAfterClear)], 1);
+        // (A window's report keeps each list's order.)
+        let l = line(&d, 1);
+        assert!(l.contains("read with the order unknown 1.00"), "{l}");
+        // (List 1 reopened: its next read is its first use again, order unknown; list 2 keeps its.)
+        let mut m = HashMap::from([(7_usize, d)]);
+        forget_list(&mut m, 1);
+        let d = m.get_mut(&7).unwrap();
+        assert!(!d.lists.contains_key(&1));
+        go(d, 1, Kind::Read, Some((0xaa, 81, false)), false);
+        assert_eq!(d.ways[Way::ReadUnknown as usize], 2);
+        assert_eq!(d.lists.get(&3), Some(&Since::Written));
+    }
+
+    #[test]
+    fn the_clearing_guard_stands_for_its_scope() {
+        assert!(!CLEARING.get());
+        {
+            let _g = clearing();
+            assert!(CLEARING.get());
+        }
+        assert!(!CLEARING.get());
+    }
+
     #[test]
     fn off_a_copy_source_is_no_reader_and_a_depth_write_ends_after_out() {
         let mut d = Depth { after_out: true, ..Depth::default() };
@@ -634,7 +1099,7 @@ mod tests {
     #[test]
     fn a_use_of_a_texture_not_counted_is_left_at_the_quick_look() {
         // (No texture counted in this test's process at this key.)
-        used(0xDEAD_0000, 0x40);
+        used(1, 0xDEAD_0000, 0x40);
         let guard = DEPTHS.lock().unwrap();
         assert!(guard.as_ref().is_none_or(|m| !m.contains_key(&0xDEAD_0000)));
     }

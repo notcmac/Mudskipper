@@ -98,6 +98,14 @@ fn clamp_barrier(dst: *mut core::ffi::c_void) -> Buffer {
 /// the card can go on beside it, or with `CMAC_CLAMP_SCOPED=0` for everything
 /// ([`Wait::ClampAfter`], as it was before).
 pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
+    // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: a clamp's own wait does not end the
+    // title's group. Off: `None`, nothing read or kept.)
+    let ahead = crate::amd_speed::draw_indirect::clamp_ahead::ours_begin(list);
+    clamp_after_wait(list, dst);
+    crate::amd_speed::draw_indirect::clamp_ahead::ours_end(list, ahead);
+}
+
+fn clamp_after_wait(list: &HostList, dst: &ID3D12Resource) {
     if !clamp_scoped() {
         return wait(list, Wait::ClampAfter);
     }

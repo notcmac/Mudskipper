@@ -135,12 +135,49 @@ pub(in crate::emit) mod dead_lds;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-28, order 66 row 7 "uniform-1": `CMAC_AMD_HELPER_OWN`, the pixel helper-select fold,
+// an AMD host by program, under the tuning's part; a child here for `Module`'s own fields and its
+// `wave_uniform_set`, as `dead_lds` is.)
+#[path = "../new_work/helper_own.rs"]
+pub(in crate::emit) mod helper_own;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin keys
 // (2026-12-26, the AMD speed plan's sc-gpu-07 counter, `CMAC_AMD_WAVE_SKIP_COUNT`: a53a's
 // whole-wave `m == 0` at its big legacy-product selects, an AMD host only; a child here for
 // `Module`'s own fields, as `guard_sel` is; keyed in a53a's own digest while on.)
 #[path = "../amd_speed/tt_wave_count.rs"]
 pub(in crate::emit) mod tt_wave_count;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-28, translator round 1, lane "fma", `CMAC_AMD_XR1_FMA_FUSE`: a position program's
+// `FMad`s made `Fma` last, an AMD host only; a child here for `Module`'s own fields, as
+// `tt_wave_count` is; keyed in the programs it takes alone while on.)
+#[path = "../amd_speed/tt_fma_fuse.rs"]
+pub(in crate::emit) mod tt_fma_fuse;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// (2026-12-28, translator phase 3 follow-up, `CMAC_AMD_XR3_FORWARDERS`: empty forwarding blocks
+// removed last as LLVM's simplifycfg removes them, an AMD host only; a child here for `Module`'s
+// own fields, as `tt_fma_fuse` is; keyed in the programs it takes alone while on.)
+#[path = "../amd_speed/tt_forwarders.rs"]
+pub(in crate::emit) mod tt_forwarders;
+// (2026-12-28, translator phase 3 reopt, `CMAC_AMD_XR3_COMBINE`: the exact integer folds of
+// LLVM's instcombine (64-bit address math in 32 bits, integer compare / select folds) after the
+// clean-up, an AMD host only; a child here for `Module`'s own fields, as `tt_fma_fuse` is.)
+#[path = "../amd_speed/tt_xr3_combine.rs"]
+pub(in crate::emit) mod tt_xr3_combine;
+// (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: forwarding blocks that hold phis (the one-latch
+// form's latches) removed last as LLVM's simplifycfg removes them, an AMD host only, off by
+// default; a child here for `Module`'s own fields, as `tt_forwarders` is.)
+#[path = "../amd_speed/tt_xr3_60aa.rs"]
+pub(in crate::emit) mod tt_xr3_60aa;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
@@ -8344,6 +8381,14 @@ impl Module {
         }
         // (ours, 2026-12-10: the loops and what they make that is read outside them)
         let loops = tree.as_ref().map(|t| self.set_b_loop_escapes(t)).unwrap_or_default();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-28, xr1 helper gate: while `CMAC_AMD_HELPER_OWN`'s fold asks, a lane branch whose
+        // arms meet again at its post-dominator inside a join's region, before any way out of
+        // it, does not make the join a lane value; nothing for any other caller, `helper_own::rejoins`.)
+        let rejoin = helper_own::rejoin_tree(self);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let op_uniform = |id: u32, uni: &[bool]| -> bool {
             let is_u = |v: V| match v {
                 V::Const(_) | V::Global(_) | V::Func(_) => true,
@@ -8433,6 +8478,18 @@ impl Module {
                                 continue;
                             }
                             if x == pred || x == stop {
+                                // cmac-key:sibling-begin
+                                // cmac-key:new-work-begin tune
+                                // (a loop's own header only: the branch at a join's dominator
+                                // or at the way in stays a lane choice of the way in)
+                                if x != pred
+                                    && stop == b
+                                    && helper_own::rejoins(self, rejoin.as_deref(), &visited, x, [t, f], [stop, pred, b])
+                                {
+                                    continue;
+                                }
+                                // cmac-key:new-work-end
+                                // cmac-key:sibling-end
                                 return false;
                             }
                             if !visited[t]
@@ -8441,6 +8498,13 @@ impl Module {
                                 || can_escape[t]
                                 || can_escape[f]
                             {
+                                // cmac-key:sibling-begin
+                                // cmac-key:new-work-begin tune
+                                if helper_own::rejoins(self, rejoin.as_deref(), &visited, x, [t, f], [stop, pred, b]) {
+                                    continue;
+                                }
+                                // cmac-key:new-work-end
+                                // cmac-key:sibling-end
                                 return false;
                             }
                         }
@@ -8490,6 +8554,15 @@ impl Module {
                     {
                         args.iter().skip(1).all(|&a| is_u(a))
                     } else {
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin tune
+                        // (2026-12-28, xr1 helper gate: the legacy half conversions are a value of
+                        // their operand alone, for `CMAC_AMD_HELPER_OWN`'s fold only)
+                        if rejoin.is_some() && helper_own::pure_call(short) {
+                            return args.iter().skip(1).all(|&a| is_u(a));
+                        }
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         false
                     }
                 }

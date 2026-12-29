@@ -1002,6 +1002,21 @@ fn config_shows_the_pipeline_folder_run_uses() {
     assert_eq!((dir, from.as_str()), (cache.join("pipelines"), "the cache's pipelines folder, the default"));
 }
 
+/// 2026-12-28 (to-do item 10): `cmac tune pack --generation rdna3 <tuning.bin>` is taken as
+/// written in the learning plan (the pack itself: `cmac_gpu::tune::pack_command`'s test).
+#[cfg(test)]
+#[test]
+fn tune_pack_takes_a_generation_and_files() {
+    let parsed = Cli::try_parse_from(["cmac", "tune", "pack", "--generation", "rdna3", "a\\tuning.bin", "b\\tuning.bin"]).expect("parsed");
+    match parsed.command {
+        Command::Tune { action: TuneAction::Pack { generation, files } } => {
+            assert_eq!((generation.as_str(), files.len()), ("rdna3", 2));
+        }
+        _ => panic!("not tune pack"),
+    }
+    assert!(Cli::try_parse_from(["cmac", "tune", "pack", "a\\tuning.bin"]).is_err(), "the generation is required");
+}
+
 #[cfg(test)]
 #[test]
 fn translate_requires_a_positive_worker_count() {
