@@ -1855,8 +1855,6 @@
     "look.start.fps_counter.label": "FPS sayacı (sol üst)",
     "look.start.dlss_preset.about": "Başlangıçta istenen DLSS modeli. Otomatik, kartınıza ve DLSS moduna uyanı alır. NGX ile sürücü seçer.",
     "look.start.dlss_preset.label": "DLSS ön ayarı",
-    "look.start.frame_pacing.about": "Kareler arasındaki süre oynadığında onu eşitler. Kare üretimi çalışırken bekler.",
-    "look.start.frame_pacing.label": "Düzenli kare aralığı",
     "look.start.full_reflections.about": "Su ve camdaki yansımalar daha keskin olur. Biraz FPS götürür. Beer RR açıkken etkisi yoktur.",
     "look.start.full_reflections.label": "Tam ayrıntılı yansımalar",
     "look.start.inline_compute_v2.about": "Işık ve efekt programlarına dokularını daha az adımda verir. Bir ışık ya da efekt yanlış görünürse Kapalı'yı deneyin.",

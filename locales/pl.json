@@ -1855,8 +1855,6 @@
     "look.start.fps_counter.label": "Licznik FPS (lewy górny róg)",
     "look.start.dlss_preset.about": "Model DLSS wybierany przy uruchamianiu. Auto bierze pasujący do karty i trybu DLSS. NGX pozwala wybrać sterownikowi.",
     "look.start.dlss_preset.label": "Model DLSS",
-    "look.start.frame_pacing.about": "Wyrównuje czas między klatkami, gdy się waha. Wstrzymane, gdy działa generowanie klatek.",
-    "look.start.frame_pacing.label": "Równe odstępy klatek",
     "look.start.full_reflections.about": "Odbicia w wodzie i szkle są ostrzejsze. Kosztuje trochę FPS. Nie działa, gdy włączone jest Beer RR.",
     "look.start.full_reflections.label": "Odbicia w pełnej szczegółowości",
     "look.start.inline_compute_v2.about": "Podaje programom światła i efektów ich tekstury w mniejszej liczbie kroków. Gdy światło lub efekt wygląda źle, spróbuj Wył.",

@@ -88,7 +88,6 @@ pub(crate) const ROWS: &[Row] = &[
         &[("", "look.start.sl_hudless.standard"), ("title", "look.start.sl_hudless.clean")],
         None
     ),
-    row!("frame_pacing", "CMAC_FRAME_PACING", ON_OFF, Some((SPEED, "0"))),
     // The controller.
     row!(
         "ds_ps5_feel",
@@ -262,8 +261,10 @@ pub(crate) fn off(extra: &str, group: &str) -> bool {
 
 /// `extra` without what an older version kept for the groups' own rows (until 2026-12-23):
 /// a group turned off there comes back on, as there is no row to do it with any more.
+/// (Smooth frame pacing's row the same, until 2026-12-29: it is always on. A typed
+/// `CMAC_FRAME_PACING` stays, for measuring.)
 pub(crate) fn without_groups(extra: &str) -> String {
-    ["new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work"].iter().fold(extra.to_owned(), |extra, key| {
+    ["new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work", "frame_pacing"].iter().fold(extra.to_owned(), |extra, key| {
         let name = format!("{START_PREFIX}{key}");
         if extra.to_ascii_lowercase().contains(&name) { crate::launcher::recommend::with_typed(&extra, &name, None) } else { extra }
     })
@@ -662,6 +663,28 @@ mod tests {
         let old = "CMAC_VSYNC=1; start.new_picture_work=0; start.aniso16=0; start.newest_speed_work=0";
         assert_eq!(without_groups(old), "CMAC_VSYNC=1; start.aniso16=0");
         assert_eq!(without_groups("a\n b=1;"), "a\n b=1;", "the player's own text is left as it is");
+    }
+
+    /// Smooth frame pacing's old row (until 2026-12-29): its choice is gone once the settings are
+    /// read and reaches the engine in no way; the typed switch and the other rows stay.
+    #[test]
+    fn an_old_frame_pacing_choice_is_dropped_and_the_typed_switch_stays() {
+        use crate::launcher::choices::Choices;
+        use std::path::{Path, PathBuf};
+        let home = tempfile::tempdir().unwrap();
+        let cmac = super::super::Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        for old in ["0", "1"] {
+            for typed in [None, Some("0")] {
+                let switch = typed.map(|v| format!("; CMAC_FRAME_PACING={v}")).unwrap_or_default();
+                let c = Choices::read(&format!("extra=start.frame_pacing={old}; start.aniso16=0{switch}\n"), "");
+                assert!(!c.extra.contains("start.frame_pacing"), "{}", c.extra);
+                assert_eq!((kept(&c.extra, "start.aniso16"), kept(&c.extra, "CMAC_FRAME_PACING")), (Some("0"), typed), "{}", c.extra);
+                let (env, _, menu) = super::super::cmac_env(&c, &cmac, home.path(), Path::new(""));
+                assert_eq!(env.get("CMAC_FRAME_PACING").map(String::as_str), typed);
+                assert!(menu.iter().all(|m| m.key != "frame_pacing" && m.switch != "CMAC_FRAME_PACING"));
+                assert!(menu.iter().any(|m| m.key == "aniso16" && m.value == "0"));
+            }
+        }
     }
 
     /// The older row's numbers: read as the nearest word, not handed on, and gone once

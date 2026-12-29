@@ -79,7 +79,6 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("", "look.start.sl_hudless.standard"), ("title", "look.start.sl_hudless.clean")],
         first: Some("CMAC_SL_HUDLESS"),
     },
-    Start { key: "frame_pacing", store: Store::Menu, values: ON_OFF, first: Some("CMAC_FRAME_PACING") },
     Start {
         key: "yellow_cast",
         store: Store::Menu,
@@ -1629,7 +1628,7 @@ mod tests {
     fn the_third_test_builds_rows_have_a_place_and_words() {
         for key in [
             "texture_sharpness", "full_reflections",
-            "driver_background", "cache_cleanup", "sl_hudless", "frame_pacing", "yellow_cast", "thin_scheduler", "occlusion_avx512",
+            "driver_background", "cache_cleanup", "sl_hudless", "yellow_cast", "thin_scheduler", "occlusion_avx512",
             "next_heap_ahead", "tls_direct", "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
             "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics",
         ] {
