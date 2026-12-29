@@ -5,17 +5,20 @@
 //! - the constants (`MvConst`, 62 words, matrices first, as their rows) and the flag bits;
 //! - the helpers: point loads, a clamped bilinear `SampleLevel`, the Catmull-Rom `mv_cubic` from 9 bilinear taps,
 //!   the stash's used share (`pad` as two unorm16), nearness of either depth, class and reactive level;
-//! - `mv_find_next` (mode 0): x = q + (1 - a) m(q) by three fixed-point steps from six starts (x's own motion,
-//!   none, the motion 8 pixels to each side); of the starts that land (within a pixel and a twentieth of the
-//!   step), the nearest N+1 surface; the colour from N at q + m(q); with N's stash, a landing that N had covered
-//!   is revealed (N around at 4..32 pixels, else the background carried on);
+//! - `mv_find_next` (mode 0): x = q + (1 - a) m(q) by three fixed-point steps from seven starts (x's own motion,
+//!   none, the motion 8 pixels to each side, and with the stash N's own motion at x turned back); of the starts
+//!   that land (within a pixel and a twentieth of the step), the nearest N+1 surface; the colour from N at
+//!   q + m(q); with N's stash, a landing that N had covered is revealed (N around at 4..32 pixels, else the
+//!   background carried on). N+1's motion in shares is its texel times `motion_scale` (L12 note 2);
 //! - `mv_find_own` (modes 1 and 2): x = q + a v(q), v N's stash motion or the camera override's for unclassed
 //!   points;
 //! - the per-pixel `slide`: the HUD rule (3 x 3 difference of N's final against its HUD-less picture past
-//!   `ui_tol`), fill, the classed-not-landed rule, the reactive pull, then the HUD laid back.
+//!   `ui_tol`), the input camera's uv offset (`mv_input_rotate`), fill, the classed-not-landed rule, the reactive
+//!   pull, shadow, reflections (`mv_reflect`, mirrored here), then the HUD laid back.
 //!
-//! The fragments (shadow, reflect, fill, input camera) are the skeleton's: identity, with fill a caller-given
-//! closure so L25 can test its rule here. Hardware bilinear weights carry 8 bits of sub-texel precision; the twin's
+//! Fill and shadow are caller-given closures (their lanes test their own maths; with none given they are what an
+//! unbound fragment gives: no fill, colour unchanged). The card comparison (`tests::the_twin_matches_the_card`)
+//! runs the real joined shader and this twin on the same inputs. Hardware bilinear weights carry 8 bits of sub-texel precision; the twin's
 //! are exact, so compare card output with a small tolerance (or at texel centres, where both are exact).
 //!
 //! Conventions: uv in shares of the picture, (0, 0) the top left corner; motion textures hold the title's
@@ -37,6 +40,9 @@ pub(crate) mod flag {
     pub const STASH_LOG: u32 = 256;
     pub const STASH_NEAR: u32 = 512;
 }
+
+/// The shader's "far" and "none yet" bounds (`3.4e38` in `mv_find_next`/`mv_find_own`).
+const BIG: f32 = 3.4e38;
 
 /// `slide.hlsl`'s `MV_DEPTH_TOL`: how much nearer N's surface may be before a landing counts as covered in N.
 pub(crate) const DEPTH_TOL: f32 = 0.1;
@@ -133,7 +139,7 @@ pub(crate) struct Consts {
 }
 
 impl Consts {
-    /// Mode 0 at `a`, picture and render grid both `size`, motion in pixels, no extras.
+    /// Mode 0 at `a`, picture and render grid both `size`, motion texels in pixels (scale 1/size), no extras.
     pub fn plain(size: [u32; 2], a: f32, mode: u32, flags: u32) -> Consts {
         let s = [size[0] as f32, size[1] as f32];
         Consts {
@@ -146,7 +152,7 @@ impl Consts {
             ui_tol: 0.02,
             out_size: s,
             render_size: s,
-            motion_scale: [1.0, 1.0],
+            motion_scale: [1.0 / s[0], 1.0 / s[1]],
             input_rot: [0.0, 0.0],
             stencil_mask: 0xFF,
             stash_share: [1.0, 1.0],
@@ -249,9 +255,14 @@ pub(crate) struct Inputs<'a> {
     pub next_motion: Option<&'a Img>,
     /// t4: N+1's raw depth (r), render size.
     pub next_depth: Option<&'a Img>,
+    /// t13: N+1's reflection layer (`mv_reflect`), read when REFLECT is set; none reads 0 (no change).
+    pub reflect: Option<&'a Img>,
     pub c: Consts,
-    /// The fill fragment (`mv_fill`), asked when FILL is set and the point did not land; the skeleton's is None.
+    /// The fill fragment (`mv_fill`), asked when FILL is set and the point did not land; None: not filled.
     pub fill: Option<&'a dyn Fn([i32; 2]) -> Option<[f32; 3]>>,
+    /// The shadow fragment (`mv_shadow_adjust(c, p, N+1's raw depth at the landing)`), when SHADOW is set; None:
+    /// the colour unchanged.
+    pub shadow: Option<&'a dyn Fn([f32; 3], [i32; 2], f32) -> [f32; 3]>,
 }
 
 /// Where one point's colour came from (for tests to check the path, not only the colour).
@@ -306,11 +317,11 @@ impl Inputs<'_> {
         [((u[0] * r[0]).floor() as i32).clamp(0, r[0] as i32 - 1), ((u[1] * r[1]).floor() as i32).clamp(0, r[1] as i32 - 1)]
     }
 
-    /// `mv_next_motion`: N+1's backward motion at uv, in shares.
+    /// `mv_next_motion`: N+1's backward motion at uv, in shares (texel x `motion_scale`).
     pub fn next_motion(&self, uv: [f32; 2]) -> [f32; 2] {
         let l = self.next_motion.map_or([0.0; 4], |t| t.load(self.next_px(uv)));
-        let (s, r) = (self.c.motion_scale, self.c.render_size);
-        clamp_half(finite_or_zero([l[0] * s[0] / r[0], l[1] * s[1] / r[1]]))
+        let s = self.c.motion_scale;
+        clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]))
     }
 
     /// `mv_near_next`: N+1's nearness at uv.
@@ -379,9 +390,14 @@ impl Inputs<'_> {
     pub fn find_next(&self, x: [f32; 2]) -> (bool, [f32; 2], f32) {
         let s = 1.0 - self.c.a;
         let off = self.offsets();
-        let mut cand = [[0.0f32; 2]; 6];
+        let mut cand = [[0.0f32; 2]; 7];
         cand[0] = self.next_motion(x);
-        let mut far = f32::MAX;
+        // (N's own motion turned back: where a fast surface came from, beyond the starts around.)
+        if self.c.has(flag::STASH) {
+            let st = self.stash_at(x);
+            cand[6] = [-st[0], -st[1]];
+        }
+        let mut far = BIG;
         let mut bg = cand[0];
         for k in 0..4 {
             let at = [x[0] + off[k][0], x[1] + off[k][1]];
@@ -392,7 +408,7 @@ impl Inputs<'_> {
                 bg = cand[k + 2];
             }
         }
-        let (mut found, mut bn, mut bq, mut bm) = (false, -f32::MAX, x, [0.0f32; 2]);
+        let (mut found, mut bn, mut bq, mut bm) = (false, -BIG, x, [0.0f32; 2]);
         for c in cand {
             let mut q = [x[0] - s * c[0], x[1] - s * c[1]];
             let mut m = self.next_motion(q);
@@ -414,8 +430,11 @@ impl Inputs<'_> {
             if !self.c.has(flag::STASH) {
                 return (true, src, n1);
             }
-            let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= bn * (1.0 + DEPTH_TOL) + 1e-6;
-            if seen(src) {
+            // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
+            let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
+            let covered = self.near_stash(self.stash_at(src)[2]) > limit;
+            let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
+            if !covered {
                 return (true, src, n1);
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
@@ -444,7 +463,7 @@ impl Inputs<'_> {
         for k in 0..4 {
             cand[k + 2] = self.own_motion([x[0] + off[k][0], x[1] + off[k][1]]);
         }
-        let (mut found, mut bn, mut bq) = (false, -f32::MAX, x);
+        let (mut found, mut bn, mut bq) = (false, -BIG, x);
         for c in cand {
             let mut q = [x[0] - a * c[0], x[1] - a * c[1]];
             let mut v = self.own_motion(q);
@@ -482,13 +501,14 @@ impl Inputs<'_> {
         if hud > 0.999 {
             return Point { rgb: fin, src: x, found: true, hud };
         }
-        // (INPUT_CAM: the skeleton's `mv_input_rotate` is the identity.)
-        let xs = x;
-        let (found, src) = if self.c.mode == 0 {
-            let (f, s, _) = self.find_next(xs);
-            (f, s)
+        // (`mv_input_rotate`: the input camera's uv offset.)
+        let r = self.c.input_rot;
+        let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
+        let (found, src, n1) = if self.c.mode == 0 {
+            self.find_next(xs)
         } else {
-            self.find_own(xs)
+            let (f, s) = self.find_own(xs);
+            (f, s, 0.0)
         };
         let filled = if !found && self.c.has(flag::FILL) { self.fill.and_then(|f| f(p)) } else { None };
         let mut c = filled.unwrap_or_else(|| self.cubic(src));
@@ -500,8 +520,36 @@ impl Inputs<'_> {
             }
             c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));
         }
-        // (SHADOW, REFLECT: the skeleton's fragments are the identity.)
+        if self.c.has(flag::SHADOW)
+            && let Some(f) = self.shadow
+        {
+            c = f(c, p, if self.c.has(flag::INVERTED) { n1 } else { 1.0 - n1 });
+        }
+        if self.c.has(flag::REFLECT) {
+            c = self.reflect_at(c, p, src);
+        }
         Point { rgb: lerp3(c, fin, hud), src, found, hud }
+    }
+
+    /// `mv_reflect`: the change of N+1's reflection layer between where the surface was (src, shares) and where
+    /// it is now (p), weighted by `a` and by how much reflection is at p; never below 0.
+    pub fn reflect_at(&self, c: [f32; 3], p: [i32; 2], src: [f32; 2]) -> [f32; 3] {
+        if !self.c.has(flag::REFLECT) {
+            return c;
+        }
+        let o = self.c.out_size;
+        let uv_p = [(p[0] as f32 + 0.5) / o[0], (p[1] as f32 + 0.5) / o[1]];
+        if src.iter().any(|v| !(0.0..=1.0).contains(v)) {
+            return c;
+        }
+        let read = |uv: [f32; 2]| self.reflect.map_or([0.0; 3], |t| {
+            let v = t.sample(uv);
+            [v[0], v[1], v[2]]
+        });
+        let (rp, rs) = (read(uv_p), read(src));
+        let w = (maxc(rp) * 4.0).clamp(0.0, 1.0);
+        let k = self.c.a.clamp(0.0, 1.0) * w;
+        [(c[0] + k * (rp[0] - rs[0])).max(0.0), (c[1] + k * (rp[1] - rs[1])).max(0.0), (c[2] + k * (rp[2] - rs[2])).max(0.0)]
     }
 
     /// The whole slide (alpha 1).
@@ -518,7 +566,17 @@ impl Default for Inputs<'_> {
     fn default() -> Self {
         // (Only for struct update syntax in tests; the pictures are a leaked 1 x 1 black.)
         let z: &'static Img = Box::leak(Box::new(Inputs::zero()));
-        Inputs { n: z, fin: z, stash: None, next_motion: None, next_depth: None, c: Consts::plain([1, 1], 0.5, 0, 0), fill: None }
+        Inputs {
+            n: z,
+            fin: z,
+            stash: None,
+            next_motion: None,
+            next_depth: None,
+            reflect: None,
+            c: Consts::plain([1, 1], 0.5, 0, 0),
+            fill: None,
+            shadow: None,
+        }
     }
 }
 
@@ -723,7 +781,7 @@ mod tests {
         let s = square();
         let fill = |_: [i32; 2]| Some([0.0, 1.0, 0.0]);
         let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | flag::FILL);
-        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, fill: Some(&fill) };
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, fill: Some(&fill), ..Default::default() };
         assert_eq!(i.point([9, 16]).rgb, [0.0, 1.0, 0.0]);
         assert!(close(i.point([14, 16]).rgb, [1.0, 1.0, 1.0]), "landed points are not filled");
     }
@@ -828,6 +886,7 @@ mod tests {
         let mo = Img::fill(S / 2, S / 2, [-2.0, 0.0, 0.0, 0.0]);
         let mut c = Consts::plain([S, S], 1.0, 0, 0);
         c.render_size = [16.0, 16.0];
+        c.motion_scale = [1.0 / 16.0, 1.0 / 16.0];
         let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c, ..Default::default() };
         assert!(close(i.point([20, 3]).rgb, rgb(n.at(16, 3))));
     }
@@ -842,5 +901,474 @@ mod tests {
         i.c.flags = flag::STASH_LOG;
         assert_eq!(i.near_stash(-1.0), 0.5);
         assert_eq!(i.raw_stash(-1.0), 0.5);
+    }
+
+    /// A square 16 px wide (rows 8..24) that moved 16 px right from N-1 to N (N at x 16..32) and moves 16 more to
+    /// N+1 (x 32..48), on a 64-wide picture: at a = 0 the target x = 16 is the square's left edge, whose N+1
+    /// partner (x 32) is 16 px off, beyond the starts 8 px around. Only the seventh start (N's own motion turned
+    /// back) finds it.
+    #[test]
+    fn the_seventh_start_finds_a_fast_surface_at_small_a() {
+        const W: u32 = 64;
+        let on = |x: u32, y: u32, from: u32| (from..from + 16).contains(&x) && (8..24).contains(&y);
+        let n = Img::new(W, W, |x, y| if on(x, y, 16) { [1.0, 1.0, 1.0, 1.0] } else { [0.1, 0.2, 0.3, 1.0] });
+        let motion = Img::new(W, W, |x, y| if on(x, y, 32) { [-16.0, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let depth = Img::new(W, W, |x, y| if on(x, y, 32) { [0.9, 0.0, 0.0, 0.0] } else { [0.1, 0.0, 0.0, 0.0] });
+        let stash = Img::new(W, W, |x, y| if on(x, y, 16) { [16.0 / W as f32, 0.0, 0.9, 0.0] } else { [0.0, 0.0, 0.1, 0.0] });
+        let x = [16.5 / W as f32, 16.5 / W as f32];
+        let with = Inputs {
+            n: &n,
+            fin: &n,
+            next_motion: Some(&motion),
+            next_depth: Some(&depth),
+            stash: Some(&stash),
+            c: Consts::plain([W, W], 0.0, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR),
+            ..Default::default()
+        };
+        let (found, src, n1) = with.find_next(x);
+        assert!(found, "the square's edge lands");
+        assert_eq!(n1, 0.9, "on the square, not the floor");
+        assert!((src[0] * W as f32 - 16.5).abs() < 1e-4, "{src:?}");
+        // Without the stash there is no seventh start: the floor at x lands (and nothing says it was covered).
+        let without = Inputs { stash: None, c: Consts::plain([W, W], 0.0, 0, flag::INVERTED), ..with };
+        let (found, _, n1) = without.find_next(x);
+        assert!(found);
+        assert_eq!(n1, 0.1, "the floor");
+        // The joined shader has the same seven starts and texel x scale motion (the card test checks the pixels).
+        let hlsl = include_str!("slide.hlsl");
+        assert!(hlsl.contains("float2 cand[7];") && hlsl.contains("cand[6] = mv_has(MV_FLAG_STASH) ? -mv_stash_at(x).xy"));
+        assert!(hlsl.contains("MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;"), "texel x scale");
+    }
+
+    #[test]
+    fn reflections_add_the_layers_change_in_shares() {
+        // A layer bright on the right half only: a point now at the right (p) whose surface came from the left
+        // (src) gets a of the difference; with no change (both on the right) nothing; off, nothing.
+        let layer = Img::new(S, S, |x, _| if x >= 16 { [0.5, 0.25, 0.0, 1.0] } else { [0.0; 4] });
+        let mut i = Inputs { reflect: Some(&layer), c: Consts::plain([S, S], 0.5, 0, flag::REFLECT), ..Default::default() };
+        let c = [0.2, 0.2, 0.2];
+        let left = [4.5 / 32.0, 0.5];
+        let right = [24.5 / 32.0, 0.5];
+        let got = i.reflect_at(c, [24, 16], left);
+        assert!(close(got, [0.2 + 0.25, 0.2 + 0.125, 0.2]), "{got:?}");
+        assert!(close(i.reflect_at(c, [24, 16], right), c), "the same reflection: no change");
+        assert!(close(i.reflect_at(c, [4, 16], right), c), "no reflection at p: weight 0");
+        // src is in shares: a pixel-valued src (the reviewed bug) is outside the picture and changes nothing.
+        assert!(close(i.reflect_at(c, [24, 16], [4.5, 16.5]), c));
+        // Never below 0.
+        let dark = Img::new(S, S, |x, _| if x < 16 { [1.0, 1.0, 1.0, 1.0] } else { [0.3, 0.3, 0.3, 1.0] });
+        i.reflect = Some(&dark);
+        assert_eq!(i.reflect_at([0.1, 0.1, 0.1], [24, 16], left), [0.0, 0.0, 0.0]);
+        i.c.flags = 0;
+        assert_eq!(i.reflect_at(c, [24, 16], left), c, "off: unchanged");
+        // The fragment reads src as shares (review fix) and the slide hands it src from the search.
+        assert!(include_str!("reflect.hlsl").contains("float2 uv_s = src;"));
+        assert!(include_str!("slide.hlsl").contains("c = mv_reflect(c, p, src);"));
+    }
+
+    #[test]
+    fn input_camera_and_shadow_fragments_take_their_inputs() {
+        let n = ramp();
+        let mo = uniform_next([0.0, 0.0]);
+        let mut c = Consts::plain([S, S], 0.5, 0, flag::INPUT_CAM);
+        c.input_rot = [4.0 / 32.0, 0.0];
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c, ..Default::default() };
+        assert!(close(i.point([10, 5]).rgb, rgb(n.at(14, 5))), "the turn moves the read 4 px");
+        // Shadow: handed the colour, the pixel and N+1's raw depth at the landing (1 - nearness, not inverted).
+        let depth = Img::fill(S, S, [0.25, 0.0, 0.0, 0.0]);
+        let seen = std::cell::Cell::new(None);
+        let shadow = |c: [f32; 3], p: [i32; 2], d: f32| {
+            seen.set(Some((p, d)));
+            [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5]
+        };
+        let i = Inputs {
+            n: &n,
+            fin: &n,
+            next_motion: Some(&mo),
+            next_depth: Some(&depth),
+            c: Consts::plain([S, S], 0.5, 0, flag::SHADOW),
+            shadow: Some(&shadow),
+            ..Default::default()
+        };
+        let own = rgb(n.at(7, 9));
+        assert!(close(i.point([7, 9]).rgb, [own[0] * 0.5, own[1] * 0.5, own[2] * 0.5]));
+        assert_eq!(seen.get(), Some(([7, 9], 0.25)));
+    }
+
+    // ---- The twin against the card: the real joined shader (`slide::SOURCE`, through `slide::record`) and the
+    // twin on the same inputs, every pixel compared ----
+
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows::core::Interface;
+
+    const CW: u32 = 128;
+    const CH: u32 = 64;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Case {
+        mode: u32,
+        stash: bool,
+        a: f32,
+        reflect: bool,
+    }
+
+    /// The stash as read back, with what `with_stash` said of it.
+    struct StashBack {
+        img: Img,
+        share: [f32; 2],
+        near_larger: bool,
+        log_depth: bool,
+    }
+
+    fn half(h: u16) -> f32 {
+        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let e = i32::from((h >> 10) & 0x1F);
+        let m = f32::from(h & 0x3FF);
+        match e {
+            0 => sign * m * 2f32.powi(-24),
+            31 if m == 0.0 => sign * f32::INFINITY,
+            31 => f32::NAN,
+            _ => sign * (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+        }
+    }
+
+    #[test]
+    fn halves_decode() {
+        assert_eq!(half(0x3C00), 1.0);
+        assert_eq!(half(0xC000), -2.0);
+        assert_eq!(half(0x3800), 0.5);
+        assert_eq!(half(0x0001), 2f32.powi(-24));
+        assert!(half(0x7C01).is_nan());
+    }
+
+    // The scene (by pixel): a square of N at x 40..56, rows 20..44, that moved 16 px right from N-1 and moves 16
+    // more to N+1 (x 56..72), over a smooth floor; a HUD box at x 100..110, rows 4..10 in N's final picture only.
+    fn on_sq(x: u32, y: u32, from: u32) -> bool {
+        (from..from + 16).contains(&x) && (20..44).contains(&y)
+    }
+    fn scene_rgba(hud: bool) -> Vec<u8> {
+        let mut v = Vec::with_capacity((CW * CH * 4) as usize);
+        for y in 0..CH {
+            for x in 0..CW {
+                let px = if hud && (100..110).contains(&x) && (4..10).contains(&y) {
+                    [255, 0, 0, 255]
+                } else if on_sq(x, y, 40) {
+                    [230, 220, 210, 255]
+                } else {
+                    let f = 0.45 + 0.2 * (x as f32 * 0.21).sin() + 0.15 * (y as f32 * 0.17).cos();
+                    let g = (f * 255.0).round() as u8;
+                    [g, g / 2 + 20, 255 - g, 255]
+                };
+                v.extend(px);
+            }
+        }
+        v
+    }
+    fn layer_rgba() -> Vec<u8> {
+        let mut v = Vec::with_capacity((CW * CH * 4) as usize);
+        for y in 0..CH {
+            for x in 0..CW {
+                let r = if x >= 64 { (x * 2) as u8 } else { 0 };
+                v.extend([r, (y * 2) as u8, 0, 255]);
+            }
+        }
+        v
+    }
+    fn img_of_rgba8(b: &[u8], w: u32, h: u32) -> Img {
+        Img::new(w, h, |x, y| {
+            let at = ((y * w + x) * 4) as usize;
+            [b[at] as f32 / 255.0, b[at + 1] as f32 / 255.0, b[at + 2] as f32 / 255.0, b[at + 3] as f32 / 255.0]
+        })
+    }
+    fn floats(f: &dyn Fn(u32, u32) -> Vec<f32>) -> Vec<u8> {
+        (0..CH).flat_map(|y| (0..CW).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
+    }
+    fn motion_n1(x: u32, y: u32) -> [f32; 2] {
+        if on_sq(x, y, 56) { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
+    }
+    fn depth_n1(x: u32, y: u32) -> f32 {
+        if on_sq(x, y, 56) { 0.9 } else { 0.1 }
+    }
+    /// The camera override of mode 2: every point 0.125 NDC right (8 px at 128).
+    fn cam() -> [[f32; 4]; 4] {
+        let mut m = UNIT;
+        m[0][3] = 0.125;
+        m
+    }
+
+    /// The case on the card: the slide (RGBA8) and N's stash as the slide read it. None without a card.
+    fn card(case: Case, game: u64) -> Option<(Img, Option<StashBack>)> {
+        let _one = crate::gdfg::mudvision::slide::CARD_STASH.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(game % 4, 0);
+        for attempt in 0..8u64 {
+            if let Some(got) = card_once(case, game + 4 * 1000 * attempt)? {
+                return Some(got);
+            }
+        }
+        panic!("N's stash taken every time");
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn card_once(case: Case, game: u64) -> Option<Option<(Img, Option<StashBack>)>> {
+        use crate::gdfg::mudvision::slide;
+        let host = crate::host::host()?;
+        let device = &host.device;
+        let (w, h) = (CW, CH);
+        // SAFETY: plain creations; the list is waited for before reading.
+        unsafe {
+            let queue: ID3D12CommandQueue =
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
+            let resource = |desc: D3D12_RESOURCE_DESC, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let mut made: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)
+                    .ok()?;
+                made
+            };
+            let tex_desc = |format: DXGI_FORMAT, uav: bool| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+                ..Default::default()
+            };
+            let buf_desc = |bytes: u64| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let footprint = |r: &ID3D12Resource, f: D3D12_PLACED_SUBRESOURCE_FOOTPRINT| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f },
+            };
+            let placed = |format: DXGI_FORMAT, texel: u32| D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: w * texel },
+            };
+            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let mut held = Vec::new();
+            let mut filled = |format: DXGI_FORMAT, texel: u32, bytes: &[u8], state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let t = resource(tex_desc(format, false), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &footprint(&up, placed(format, texel)), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                held.push(up);
+                Some(t)
+            };
+            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let fin = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &scene_rgba(true), common)?;
+            let hudless = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &scene_rgba(false), common)?;
+            let mv_n = filled(
+                DXGI_FORMAT_R32G32_FLOAT,
+                8,
+                &floats(&|x, y| if on_sq(x, y, 40) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] }),
+                read,
+            )?;
+            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![if on_sq(x, y, 40) { 0.9 } else { 0.1 }]), read)?;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y).to_vec()), read)?;
+            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y)]), read)?;
+            let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
+            let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
+            let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+            let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                list: &list,
+                frame: game,
+                motion: (&mv_n, read),
+                depth: (&dp_n, read),
+                render: [w, h],
+                grid: [w, h],
+                scale: [w as f32, h as f32],
+                inverted: true,
+                reactive: None,
+                transparency: None,
+                camera: None,
+            });
+            assert!(stashed, "stashed");
+            let next = crate::gdfg::mudvision::inputs::NextMotion {
+                depth: dp_n1.clone(),
+                motion: mv_n1.clone(),
+                render: [w, h],
+                scale: [1.0, 1.0], // (The texels are UV offsets already.)
+                inverted: true,
+                ready: crate::gdfg::mudvision::frame::Sent { queue: 0, value: 0 },
+            };
+            // (The stash's read-back, at its own size: R16G16B16A16_FLOAT.)
+            let mut stash_back: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, [f32; 2], bool, bool)> = None;
+            let made = crate::gdfg::with_stash(&list, game, |st| {
+                let copy = || crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
+                let made = slide::record(&slide::SlideInputs {
+                    list: &list,
+                    n_hudless: (&hudless, common),
+                    n_final: (&fin, common),
+                    n_stash: case.stash.then(copy),
+                    next: (case.mode == 0).then_some(&next),
+                    out: (&out, common),
+                    a: case.a,
+                    mode: case.mode,
+                    cam_override: (case.mode == 2).then(cam),
+                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None },
+                });
+                if case.stash {
+                    let desc = st.tex.GetDesc();
+                    let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+                    let mut total = 0u64;
+                    device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut fp), None, None, Some(&mut total));
+                    let buf = resource(buf_desc(total), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST).expect("read-back");
+                    list.ResourceBarrier(&[crate::host::transition(&st.tex, read, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    list.CopyTextureRegion(&footprint(&buf, fp), 0, 0, 0, &at(&st.tex), None);
+                    list.ResourceBarrier(&[crate::host::transition(&st.tex, D3D12_RESOURCE_STATE_COPY_SOURCE, read)]);
+                    stash_back = Some((buf, fp, st.share, st.near_larger, st.log_depth));
+                }
+                made
+            });
+            let Some(made) = made else {
+                // (N's stash taken by another test's since: made again.)
+                return Some(None);
+            };
+            assert!(made, "a slide recorded");
+            list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&footprint(&back, placed(DXGI_FORMAT_R8G8B8A8_UNORM, 4)), 0, 0, 0, &at(&out), None);
+            list.Close().ok()?;
+            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().ok()?)]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            queue.Signal(&fence, 1).ok()?;
+            let event = CreateEventW(None, false, false, None).ok()?;
+            fence.SetEventOnCompletion(1, event).ok()?;
+            WaitForSingleObject(event, INFINITE);
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            let mut data = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut data)).ok()?;
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
+            back.Unmap(0, None);
+            let stash = stash_back.map(|(buf, fp, share, near_larger, log_depth)| {
+                let (sw, sh, pitch) = (fp.Footprint.Width, fp.Footprint.Height, fp.Footprint.RowPitch as usize);
+                let mut data = std::ptr::null_mut();
+                buf.Map(0, None, Some(&mut data)).expect("map");
+                let raw = std::slice::from_raw_parts(data.cast::<u8>(), pitch * sh as usize);
+                let img = Img::new(sw, sh, |x, y| {
+                    let at = y as usize * pitch + x as usize * 8;
+                    let c = |k: usize| half(u16::from_le_bytes([raw[at + 2 * k], raw[at + 2 * k + 1]]));
+                    [c(0), c(1), c(2), c(3)]
+                });
+                buf.Unmap(0, None);
+                StashBack { img, share, near_larger, log_depth }
+            });
+            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next));
+            Some(Some((img_of_rgba8(&bytes, w, h), stash)))
+        }
+    }
+
+    /// The twin on the case's inputs (the same bytes the card was given, and the stash it read).
+    fn twin_of(case: Case, stash: Option<&StashBack>) -> Img {
+        let hudless = img_of_rgba8(&scene_rgba(false), CW, CH);
+        let fin = img_of_rgba8(&scene_rgba(true), CW, CH);
+        let layer = img_of_rgba8(&layer_rgba(), CW, CH);
+        let motion = Img::new(CW, CH, |x, y| {
+            let m = motion_n1(x, y);
+            [m[0], m[1], 0.0, 0.0]
+        });
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        // (What `slide::record` sets: the flags from its inputs, GDFG's tolerance, every class.)
+        let mut c = Consts::plain([CW, CH], case.a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD), case.mode, 0);
+        let mut flags = flag::HUDLESS;
+        if case.mode == 0 {
+            flags |= flag::INVERTED;
+            c.motion_scale = [1.0, 1.0];
+        } else {
+            c.render_size = [1.0, 1.0];
+            c.motion_scale = [0.0, 0.0];
+        }
+        c.stash_share = [0.0, 0.0];
+        if let Some(st) = stash {
+            flags |= flag::STASH;
+            if st.log_depth {
+                flags |= flag::STASH_LOG;
+            }
+            if st.near_larger {
+                flags |= flag::STASH_NEAR;
+            }
+            c.stash_share = st.share;
+        }
+        if case.reflect {
+            flags |= flag::REFLECT;
+        }
+        if case.mode == 2 {
+            c.cam_override = cam();
+        }
+        c.flags = flags;
+        let i = Inputs {
+            n: &hudless,
+            fin: &fin,
+            stash: stash.map(|s| &s.img),
+            next_motion: (case.mode == 0).then_some(&motion),
+            next_depth: (case.mode == 0).then_some(&depth),
+            reflect: case.reflect.then_some(&layer),
+            c,
+            ..Default::default()
+        };
+        i.slide()
+    }
+
+    /// Every pixel of the card's slide against the twin's (RGBA8): mode 0 with and without N's stash (the seventh
+    /// start at a = 0, the reveal at a = 0.25 and 0.5), reflections, the gap mode and the camera mode.
+    #[test]
+    fn the_twin_matches_the_card() {
+        let cases = [
+            Case { mode: 0, stash: true, a: 0.5, reflect: false },
+            Case { mode: 0, stash: true, a: 0.0, reflect: false },
+            Case { mode: 0, stash: true, a: 0.25, reflect: false },
+            Case { mode: 0, stash: false, a: 0.5, reflect: false },
+            Case { mode: 0, stash: true, a: 0.5, reflect: true },
+            Case { mode: 1, stash: true, a: 0.5, reflect: false },
+            Case { mode: 2, stash: true, a: 0.5, reflect: false },
+        ];
+        for (k, case) in cases.into_iter().enumerate() {
+            let Some((got, stash)) = card(case, 930_000 + 4 * k as u64) else {
+                return; // (No card.)
+            };
+            let want = twin_of(case, stash.as_ref());
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+            let mut off = Vec::new();
+            let mut worst = 0;
+            for y in 0..CH {
+                for x in 0..CW {
+                    let (g, t) = (got.at(x, y), want.at(x, y));
+                    let d = (0..3).map(|c| (q(g[c]) - q(t[c])).abs()).max().unwrap_or(0);
+                    worst = worst.max(d);
+                    if d > 2 {
+                        off.push((x, y, [q(g[0]), q(g[1]), q(g[2])], [q(t[0]), q(t[1]), q(t[2])]));
+                    }
+                }
+            }
+            assert!(
+                off.is_empty(),
+                "{case:?}: {} pixels differ by more than 2/255 (worst {worst}); first: {:?}",
+                off.len(),
+                &off[..off.len().min(8)]
+            );
+        }
     }
 }
