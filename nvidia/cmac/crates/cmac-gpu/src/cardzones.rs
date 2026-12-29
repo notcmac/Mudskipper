@@ -283,6 +283,8 @@ pub(crate) fn phased() -> bool {
     on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
         // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
         || crate::amd_speed::submission::pipe_stats::on()
+        // (Mud-Vision, 2026-12-29: its phase edges and STAMPS on AMD, `mudvision::switches::wants_phases`; off, false.)
+        || crate::gdfg::mudvision::switches::wants_phases()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -580,6 +582,8 @@ pub fn phases_named() -> bool {
     on() || crate::rtstate::on() || crate::cutdiag::on() || crate::rtq::on() || crate::twinreaders::on() || crate::queryreport::on()
         // (Speed plan p07-s1: the phases named with CMAC_AMD_W0_COUNTERS on AMD; off, false.)
         || crate::amd_speed::submission::pipe_stats::on()
+        // (Mud-Vision, 2026-12-29: its phase edges and STAMPS on AMD, `mudvision::switches::wants_phases`; off, false.)
+        || crate::gdfg::mudvision::switches::wants_phases()
 }
 
 /// The timestamps of a list and where they are read.

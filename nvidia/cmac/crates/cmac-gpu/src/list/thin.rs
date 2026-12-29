@@ -3460,7 +3460,15 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
             }
             PHASE => {
                 if let [at, len] = *w {
-                    crate::cardzones::phase_told([at, len]);
+                    if crate::gdfg::mudvision::switches::wants_phases() {
+                        // Mud-Vision (2026-12-29): the edge from the phase before, on the list
+                        // of ours (stamps, the G-buffer cut, the host list's span).
+                        let from = crate::cardzones::scope();
+                        crate::cardzones::phase_told([at, len]);
+                        super::mudvision_edge(list, from, crate::cardzones::scope());
+                    } else {
+                        crate::cardzones::phase_told([at, len]);
+                    }
                 }
             }
             _ => {}
@@ -3887,6 +3895,7 @@ mod upload_tests {
             host: None,
             state: Default::default(),
             earlier: Vec::new(),
+            span: Default::default(),
             gate: Vec::new(),
             taken: std::sync::atomic::AtomicBool::new(false),
             worked: std::sync::atomic::AtomicBool::new(false),
@@ -4053,8 +4062,8 @@ mod rrraw_tests {
             list
         };
         let mut predecessor = boxed(0, std::ptr::null(), Made::Back);
-        predecessor.earlier.push(Part { waits: vec![], host: record(LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS) });
-        predecessor.earlier.push(Part { waits: vec![], host: record(LAYOUT_UNORDERED_ACCESS, shader_resource) });
+        predecessor.earlier.push(Part { waits: vec![], host: record(LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS), span: Default::default() });
+        predecessor.earlier.push(Part { waits: vec![], host: record(LAYOUT_UNORDERED_ACCESS, shader_resource), span: Default::default() });
         let tail = host.new_list().unwrap();
         tail.close();
         predecessor.host = Some(tail);
