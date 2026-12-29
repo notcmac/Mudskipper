@@ -986,6 +986,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         if amd && generator == "gdfg" && c.mud_vision_main() && super::choices::gdfg_typed_off(&c.extra).is_none() {
             set(super::choices::MUD_VISION, "1".to_owned(), "Mud-Vision chosen: GDFG's mode on an AMD card");
         }
+    } else if amd && upscales && !xess_main && c.mud_vision_main() && super::choices::gdfg_typed_off(&c.extra).is_none() {
+        // (The row has frame generation off, but the Extra settings turn it on, as a Benchmark flight does
+        // with `MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x`: the typed value is handed below and GDFG, the
+        // engine's generator on an AMD card, generates; Mud-Vision follows it. Flights 2026-12-29: the switch
+        // was dropped here. The engine still keeps Mud-Vision off unless GDFG really runs.)
+        set(super::choices::MUD_VISION, "1".to_owned(), "Mud-Vision chosen: GDFG's mode on an AMD card, frame generation typed in the Extra settings");
     }
     // (Said after the last `set`, as the generator's line.)
     let mud_vision_line = if !c.mud_vision_chosen() {
@@ -5702,9 +5708,29 @@ mod tests {
         }
         let (env, _, _) = cmac_env(&Choices { extra: format!("{switch}=on"), ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
         assert_eq!(env.get(switch).map(String::as_str), Some("1"), "the engine's on words");
-        // Never on another maker's card, even typed by hand.
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
-            let (env, said, menu) = cmac_env(&Choices { maker, ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
+        // Flights 2026-12-29 (measured): the Benchmark flight's Choices. The row's frame generation is off and
+        // the Extra settings turn it on: the switch is handed with the typed frame generation.
+        let flight = Choices {
+            framegen: false,
+            extra: format!("MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x;{switch}=1"),
+            ..amd.clone()
+        };
+        let (env, said, _) = cmac_env(&flight, &cmac, &dir, &dir.join("fsr"));
+        assert_eq!(env.get(switch).map(String::as_str), Some("1"), "{said:?}");
+        assert_eq!(env.get("CMAC_FRAME_GENERATION").map(String::as_str), Some("2x"));
+        assert!(!said.iter().any(|l| l.starts_with(switch) && l.ends_with(": off")), "{said:?}");
+        // ... but not with the row on and the Extra settings turning it off, nor without an upscaler.
+        for c in [
+            Choices { framegen: true, extra: format!("{switch}=1;CMAC_FRAME_GENERATION=off"), ..amd.clone() },
+            Choices { fsr: 0, ..flight.clone() },
+            Choices { xess_fg: 1, ..flight.clone() },
+        ] {
+            let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            assert!(!env.contains_key(switch), "{c:?}");
+        }
+        // Never on another maker's card, even typed by hand (also the flight's typed frame generation).
+        for (maker, c) in [Maker::NvidiaRtx, Maker::Other].into_iter().flat_map(|m| [(m, amd.clone()), (m, flight.clone())]) {
+            let (env, said, menu) = cmac_env(&Choices { maker, ..c }, &cmac, &dir, &dir.join("fsr"));
             assert!(!env.contains_key(switch), "{maker:?}");
             assert!(!said.iter().any(|l| l.contains("Mud-Vision")), "{maker:?}: {said:?}");
             assert_ne!(value(&menu, "frame_generator"), Some("mud-vision".into()));
