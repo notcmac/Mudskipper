@@ -608,6 +608,23 @@ mod tests {
         done: Option<f64>,
         /// Our fence's value after it.
         value: u64,
+        /// N's own picture: its title present (the model's latency starts there).
+        title: Option<f64>,
+    }
+
+    /// What a model flight measured: display times, latency (title present to N on the screen, ms) and, at each
+    /// Present call, how many presents of ours were already queued behind a gate not yet let go (the 2026-12-29
+    /// flights' Present calls blocked only with 2 or more there: the blocking risk).
+    struct Flown {
+        shown: Vec<f64>,
+        latency: Vec<f64>,
+        behind_gate: Vec<usize>,
+    }
+
+    /// Presents of ours queued at or behind the first gate not yet let go at `released`.
+    fn behind_gate(q: &[Q], released: &[(u64, f64)]) -> usize {
+        let held = |g: u64| !released.iter().any(|(v, _)| *v >= g);
+        q.iter().filter(|e| e.done.is_none()).skip_while(|e| !e.gate.is_some_and(held)).count()
     }
 
     /// Flies `frames` real frames: real interval `interval` ms, the card finishing N `lag` ms after its title
@@ -615,6 +632,12 @@ mod tests {
     /// presented at N's Present call + k·step − lead, the 2026-12-29 pacer) or the card's. Returns the display
     /// times (a present flips when its list has run: interval 0 with tearing).
     fn fly(frames: usize, interval: f64, lag: f64, slides: u32, card: bool) -> Vec<f64> {
+        fly_all(frames, interval, lag, slides, card).shown
+    }
+
+    /// [`fly`], with the latency and the presents behind a gate at each call.
+    fn fly_all(frames: usize, interval: f64, lag: f64, slides: u32, card: bool) -> Flown {
+        let mut depth: Vec<usize> = Vec::new();
         let step = interval / f64::from(slides + 1);
         let (kept_cost, slide_cost, cpu_lead) = (0.3, 1.0, 1.3);
         let t0 = Instant::now();
@@ -640,7 +663,10 @@ mod tests {
             if next_frame < frames && now >= next_frame as f64 * interval {
                 let p = next_frame as f64 * interval;
                 value += 1;
-                q.push(Q { ready: p + lag + jitter(next_frame), cost: kept_cost, gate: None, done: None, value });
+                if p > 1_000.0 {
+                    depth.push(behind_gate(&q, &released_at));
+                }
+                q.push(Q { ready: p + lag + jitter(next_frame), cost: kept_cost, gate: None, done: None, value, title: Some(p) });
                 let anchor = value;
                 core.kept(anchor, at(p), ms(interval));
                 for k in 1..=slides {
@@ -648,7 +674,17 @@ mod tests {
                     if card {
                         gate_sent += 1;
                         value += 1;
-                        q.push(Q { ready: f64::INFINITY, cost: slide_cost * cost_swing(gate_sent as usize), gate: Some(gate_sent), done: None, value });
+                        if p > 1_000.0 {
+                            depth.push(behind_gate(&q, &released_at));
+                        }
+                        q.push(Q {
+                            ready: f64::INFINITY,
+                            cost: slide_cost * cost_swing(gate_sent as usize),
+                            gate: Some(gate_sent),
+                            done: None,
+                            value,
+                            title: None,
+                        });
                         core.slide(anchor, value, ms(offset), Some(gate_sent), at(p), ms(interval));
                     } else {
                         cpu_pending.push((p + offset - cpu_lead, k as usize));
@@ -660,7 +696,7 @@ mod tests {
                 cpu_pending.retain(|&(send, _)| {
                     if now >= send {
                         value += 1;
-                        q.push(Q { ready: send, cost: slide_cost * cost_swing(value as usize), gate: None, done: None, value });
+                        q.push(Q { ready: send, cost: slide_cost * cost_swing(value as usize), gate: None, done: None, value, title: None });
                         false
                     } else {
                         true
@@ -700,7 +736,8 @@ mod tests {
         }
         let mut shown: Vec<f64> = q.iter().filter_map(|e| e.done).collect();
         shown.sort_by(f64::total_cmp);
-        shown
+        let latency = q.iter().filter_map(|e| Some(e.done? - e.title.filter(|&t| t > 1_000.0)?)).collect();
+        Flown { shown, latency, behind_gate: depth }
     }
 
     fn pct(v: &mut [f64], p: f64) -> f64 {
@@ -740,6 +777,32 @@ mod tests {
             assert!(p95 < want + 1.5, "slides {slides} lag {lag}: p95 {p95}");
             // (The model's title jitter is ±0.6 ms a frame: the steps around N carry it.)
             assert!(e99 < 1.6, "slides {slides} lag {lag}: step error p99 {e99}");
+        }
+    }
+
+    /// 2026-12-29 22:07-22:13 flights: card ~29-31 ms behind, 46-49 fps, 240 Hz, 1 and 3 slides. The card grid
+    /// adds no latency to N (N's own list is never held: its latency is the card's lag, as on the processor's
+    /// grid), and its presents wait behind gates: the blocking risk the flights showed (1009).
+    #[test]
+    fn latency_and_presents_behind_gates() {
+        for (slides, lag, fps) in [(1u32, 29.0, 49.0), (1, 31.0, 46.0), (3, 29.0, 46.0), (3, 31.0, 49.0)] {
+            let interval = 1_000.0 / fps;
+            let card = fly_all(150, interval, lag, slides, true);
+            let cpu = fly_all(150, interval, lag, slides, false);
+            let (mut lc, mut lp) = (card.latency.clone(), cpu.latency.clone());
+            let (c50, c95, p50) = (pct(&mut lc, 0.5), pct(&mut lc, 0.95), pct(&mut lp, 0.5));
+            let risky = card.behind_gate.iter().filter(|&&d| d >= 2).count();
+            let deepest = card.behind_gate.iter().copied().max().unwrap_or(0);
+            eprintln!(
+                "{slides} slides, card {lag} ms behind, {fps} fps: latency card grid p50 {c50:.2} p95 {c95:.2} ms, processor's grid p50 {p50:.2} ms; presents behind a gate at the call: {risky} of {} with 2 or more, at most {deepest}",
+                card.behind_gate.len()
+            );
+            // N is never held on the card grid: its latency is the title's own lag (+ its list), as on the old grid.
+            assert!((c50 - p50).abs() < 0.2, "slides {slides}: card {c50} cpu {p50}");
+            assert!((c50 - lag).abs() < 1.0, "slides {slides}: latency {c50} lag {lag}");
+            // (With N's slides queued at N, every later present waits behind a gate: the risk is the design's.)
+            assert!(deepest >= slides as usize, "slides {slides}: deepest {deepest}");
+            assert!(cpu.behind_gate.iter().all(|&d| d == 0));
         }
     }
 

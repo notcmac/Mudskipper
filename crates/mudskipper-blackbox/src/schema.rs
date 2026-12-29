@@ -4972,7 +4972,9 @@ event_kinds! {
     /// how long after its Present call our fence showed N's list run (p50, p95 µs, measured to the
     /// end even past N+1: the card's lag behind the pacer), the frames whose list had not run when
     /// N+1 came, and the frames planned with no slide while the slide passes were still being built
-    /// off the pacer (the first seconds only).
+    /// off the pacer (the first seconds only). `aux` 1 (2026-12-29, latency): the title's present to N's
+    /// list run on the card (= N on the screen) p50 and p95 µs, the title's wait for the presenting lock
+    /// (held by the pacer's Present calls) p95 µs, and those waits over 2 ms.
     MudvisionAnchor = 1023, "mudvision_anchor", ["card_lag_p50_us", "card_lag_p95_us", "pending_at_next", "warming"];
     /// The next plan's c11 (the CMAC engine's compiler guard, `pipeline::guard` and `make`,
     /// 2026-12-27; every card, `CMAC_COMPILER_GUARD` on by default): a pipeline the driver's compiler

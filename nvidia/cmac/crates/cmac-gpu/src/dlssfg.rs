@@ -4246,7 +4246,12 @@ pub(crate) fn present(
         clean_idle_inputs();
         return false;
     }
+    // (Mud-Vision: how long the title waits here behind the pacer's Present calls, 1023 aux 1. Off: as before.)
+    let lock_asked = mudvision::on().then(Instant::now);
     let mut presenting = held(&PRESENTING);
+    if let Some(lock_asked) = lock_asked {
+        mudvision::present::title_waited(lock_asked.elapsed());
+    }
     let _zone = cmac_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, (swap_chain, present_queue), (window, format), target);
     if each == 0 {

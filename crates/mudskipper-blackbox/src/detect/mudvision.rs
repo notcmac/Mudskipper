@@ -64,6 +64,13 @@ pub const NOT_MADE_WARN_PCT: u64 = 5;
 /// The share of frames whose own picture had not run on the card when N+1 came (1023) past which
 /// it warns, per cent.
 pub const ANCHOR_LATE_WARN_PCT: u64 = 50;
+/// 1023's `aux` for the latency line (the GPU crate's `present`, 2026-12-29): the title's present to N's
+/// picture run on the card (= on the screen) p50 and p95 µs, the title's wait for the presenting lock p95 µs
+/// and the waits over 2 ms.
+pub const ANCHOR_LATENCY: u16 = 1;
+/// The title's present held over 2 ms behind the pacer's presents in more than this share of frames, per cent:
+/// a warning.
+pub const TITLE_HELD_WARN_PCT: u64 = 10;
 
 /// The off reason's words.
 pub fn off_reason(aux: u16) -> &'static str {
@@ -442,16 +449,33 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
 
 /// `mudvision_anchor` (1023 `mudvision_anchor`, with 1010's frames).
 pub fn anchor(view: &View<'_>) -> Vec<Verdict> {
-    let a = of(view, EventKind::MudvisionAnchor);
-    if a.is_empty() {
+    let (a, latency): (Vec<&EventRec>, Vec<&EventRec>) =
+        of(view, EventKind::MudvisionAnchor).into_iter().partition(|e| e.aux != ANCHOR_LATENCY);
+    if a.is_empty() && latency.is_empty() {
         return Vec::new();
     }
     let frames = sum(&spacing_of(view).0, 3);
     let (lag_p50, lag_p95, pending, warming) = (most(&a, 0), most(&a, 1), sum(&a, 2), sum(&a, 3));
-    let what = format!(
+    let mut what = format!(
         "card lag of N's picture p50 {lag_p50} us, p95 {lag_p95} us (worst windows); not run when N+1 came {pending} of {frames} frames; planned with no slide while the passes were built {warming}"
     );
-    let mut v = if frames > 0 && pending * 100 > frames * ANCHOR_LATE_WARN_PCT {
+    if !latency.is_empty() {
+        what.push_str(&format!(
+            "; latency, the title's present to N on the screen, p50 {} us, p95 {} us (worst windows); the title's present held behind the pacer's p95 {} us, over 2 ms {} times",
+            most(&latency, 0),
+            most(&latency, 1),
+            most(&latency, 2),
+            sum(&latency, 3)
+        ));
+    }
+    let held = sum(&latency, 3);
+    let mut v = if frames > 0 && held * 100 > frames * TITLE_HELD_WARN_PCT {
+        warning(
+            format!("the title's present waited over 2 ms behind the pacer's presents in {held} of {frames} frames"),
+            "the pacer holds the presenting lock through a Present call that blocks (presents queued behind the card grid's gates)",
+            "1009 blocked; PresentMon MsInPresentAPI by position; CMAC_AMD_MUDVISION_GRID=cpu or fewer slides",
+        )
+    } else if frames > 0 && pending * 100 > frames * ANCHOR_LATE_WARN_PCT {
         warning(
             format!("N's picture ran on the card after N+1 came in {pending} of {frames} frames"),
             "the card runs more than a frame behind the title's presents (GPU-bound with a deep queue): slides paced on the processor's clock reach the screen right behind N",
@@ -461,7 +485,9 @@ pub fn anchor(view: &View<'_>) -> Vec<Verdict> {
         Verdict::new(Severity::Info, "Mud-Vision's anchor against the card")
     };
     v.what = what;
-    vec![cite(v, &a, "anchor")]
+    let mut cited = a;
+    cited.extend(latency);
+    vec![cite(v, &cited, "anchor")]
 }
 
 /// `mudvision_guard` (1019).
@@ -660,6 +686,17 @@ mod tests {
             ev(2, EventKind::MudvisionSpacing, 0, [0, 0, 0, 250]),
         ];
         assert_eq!(anchor(&view(&e))[0].severity, Severity::Info);
+        // The latency line (aux 1) is read apart: its fields are not the card lag's.
+        let e = [
+            ev(1, EventKind::MudvisionAnchor, 0, [3_000, 6_000, 10, 0]),
+            ev(2, EventKind::MudvisionAnchor, ANCHOR_LATENCY, [29_000, 31_000, 9_000, 40]),
+            ev(3, EventKind::MudvisionSpacing, 0, [0, 0, 0, 250]),
+        ];
+        let v = anchor(&view(&e));
+        assert!(v[0].what.contains("p50 3000 us") && v[0].what.contains("N on the screen, p50 29000 us"), "{}", v[0].what);
+        assert_eq!(v[0].severity, Severity::Warning, "40 of 250 frames held: {}", v[0].title);
+        let quiet = [e[0], ev(2, EventKind::MudvisionAnchor, ANCHOR_LATENCY, [20_000, 22_000, 300, 2]), e[2]];
+        assert_eq!(anchor(&view(&quiet))[0].severity, Severity::Info);
     }
 
     #[test]

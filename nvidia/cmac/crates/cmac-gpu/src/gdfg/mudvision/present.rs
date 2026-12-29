@@ -340,6 +340,11 @@ struct Window {
     card_slides: u64,
     /// How long after its Present call each N's list was seen run on the card (µs), to the end even past N+1.
     card_lag_us: Vec<u32>,
+    /// Latency (1023 aux 1): the title's present to N's list run on the card (µs), and the title's wait for
+    /// `dlssfg`'s presenting lock, which the pacer holds through its Present calls (µs; over [`BLOCKED`]).
+    title_lag_us: Vec<u32>,
+    title_wait_us: Vec<u32>,
+    title_waits_long: u64,
     /// N's list not yet run on the card when N+1 came.
     pending_at_next: u64,
     /// Frames planned with no slide while the slide passes were still being built ([`passes_warm`]).
@@ -356,6 +361,8 @@ struct Lines {
     pace: [u64; 4],
     /// 1023 (`anchor`): card lag p50, p95, pending at N+1, warming.
     anchor: [u64; 4],
+    /// 1023 aux 1 (latency): the title's present to N on the card p50, p95, the title's lock wait p95, long waits.
+    latency: [u64; 4],
 }
 
 impl Window {
@@ -394,6 +401,8 @@ impl Window {
         let step_p99 = events::percentiles(&mut w.step_err_us)[3];
         let content_p99 = events::percentiles(&mut w.content_err_us)[3];
         let lag = events::percentiles(&mut w.card_lag_us);
+        let title_lag = events::percentiles(&mut w.title_lag_us);
+        let title_wait = events::percentiles(&mut w.title_wait_us);
         Some(Lines {
             slides: [w.shown, w.dropped_early, w.added_late, w.skipped_gate],
             present: [u64::from(present_p99), w.blocked, u64::from(cfg.buffers), u64::from(cfg.latency)],
@@ -401,6 +410,7 @@ impl Window {
             guard: [frac_timeouts, w.waitable_timeouts, 0, 0],
             pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides + w.card_slides],
             anchor: [u64::from(lag[1]), u64::from(lag[2]), w.pending_at_next, w.warming],
+            latency: [u64::from(title_lag[1]), u64::from(title_lag[2]), u64::from(title_wait[2]), w.title_waits_long],
         })
     }
 }
@@ -468,6 +478,8 @@ struct Lag {
     fence: ID3D12Fence,
     value: u64,
     since: Instant,
+    /// The title's present of N (1023 aux 1's latency starts there).
+    title: Option<Instant>,
 }
 
 /// The most lags looked at (the card is never this many frames behind).
@@ -490,6 +502,9 @@ fn lag_turn(s: &mut State, now: Instant) {
         }
         if completed != u64::MAX {
             window.card_lag_us.push(micros(now.saturating_duration_since(l.since)));
+            if let Some(t) = l.title {
+                window.title_lag_us.push(micros(now.saturating_duration_since(t)));
+            }
         }
         false
     });
@@ -1237,7 +1252,8 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
                 if s.lags.len() >= LAGS {
                     s.lags.remove(0);
                 }
-                s.lags.push(Lag { n: f.n, fence, value, since: entered });
+                let title = s.last_title;
+            s.lags.push(Lag { n: f.n, fence, value, since: entered, title });
             });
         }
         return Some(Duration::ZERO);
@@ -1606,6 +1622,27 @@ pub(crate) fn say() {
     if l.anchor.iter().any(|&v| v != 0) {
         events::emit(events::ANCHOR, 0, l.anchor);
     }
+    if l.latency.iter().any(|&v| v != 0) {
+        events::emit(events::ANCHOR, ANCHOR_LATENCY, l.latency);
+    }
+}
+
+/// 1023's `aux` for the latency line (the black box's `detect::mudvision::ANCHOR_LATENCY`).
+const ANCHOR_LATENCY: u16 = 1;
+
+/// The title's present waited `waited` for `dlssfg`'s presenting lock (`dlssfg::present`, Mud-Vision on only):
+/// the pacer holds it through its Present calls, which block while presents are queued behind the card grid's
+/// gates (2026-12-29: 1009 blocked 4,975 of 3,023 frames with 3 slides). Counted for 1023 aux 1.
+pub(crate) fn title_waited(waited: Duration) {
+    if !switches::on() {
+        return;
+    }
+    state(|s| {
+        s.window.title_wait_us.push(micros(waited));
+        if waited > BLOCKED {
+            s.window.title_waits_long += 1;
+        }
+    });
 }
 
 #[cfg(test)]
