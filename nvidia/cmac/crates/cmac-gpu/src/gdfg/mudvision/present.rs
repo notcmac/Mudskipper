@@ -2,26 +2,43 @@
 //!
 //! Under Mud-Vision every present comes from the pacer thread ([`tick`]), never from the submit thread:
 //! - At the title's present ([`Side::at_title_present`]) N is named in the frame ring and marked to show; the
-//!   pacer shows it at once (`PresentingMv::show_kept`), with no hold. N's display time anchors the spacing
-//!   clock's grid (`clock::plan`).
+//!   pacer shows it at once (`PresentingMv::show_kept`), held only by the early-N+1 rule below.
+//! - N's display time anchors the spacing clock's grid (`clock::plan`): first the CPU time of N's Present, then,
+//!   once our fence shows N's list has run on the card, that time (the grid moves onto it while no slide of N
+//!   was shown yet; the pacer looks every [`ANCHOR_POLL`] until then, at most one real interval).
 //! - Each planned slide is recorded and shown at its record point (target − `clock::lead`), so it reaches the
 //!   screen near its target. Its fraction `a` is the one for its display time (recomputed when the pacer is
 //!   late), so uneven spacing only changes hold times, not where things are.
-//! - N+1 early ([`Side::catch_up`]): the slides of N not yet shown are let go; lists already sent stay.
-//! - N+1 late: one more slide on the grid at a time (`clock::late_slide`, `CMAC_AMD_MUDVISION_LATE`).
+//! - N+1's motion is used only once its copy has finished on the card (the queue fence's completed value), not
+//!   when its `Signal` was sent; before that the slide takes slide 1's path along N's own motion.
+//! - N+1 early ([`Side::catch_up`]): the slides of N not yet shown are let go and N is closed (no late slide,
+//!   no kept picture of N after N+1); lists already sent stay. N+1's own picture goes one minimum step after
+//!   the last slide on a VRR or tearing display (`clock::kept_at`).
+//! - N+1 late (past `clock::overdue_at`): one more slide on the grid at a time (`clock::late_slide`,
+//!   `CMAC_AMD_MUDVISION_LATE`).
 //! - Before each Present the pacer waits on the swap chain's frame-latency waitable object, 2 ms at most
-//!   (a timeout is counted, black box 1019, and the present goes ahead: never a hang).
+//!   (a timeout is counted, black box 1019, and the present goes ahead: never a hang). That wait and the
+//!   last spin to a record point are made outside `dlssfg`'s presenting lock ([`wait_outside`]), so the
+//!   title's present is never held behind them.
+//! - `CMAC_AMD_MUDVISION_FRAC=fence` (off by default): a slide's list and its Present are sent
+//!   [`FENCE_AHEAD`] before its record point, behind a GPU wait on a CPU fence of ours; the pacer signals
+//!   that fence at the record point, so the card starts the slide on time whatever the CPU's record and
+//!   submit cost. The fence is always signalled: at the record point, at N+1 (catch-up), at a reset, or by a
+//!   guard thread [`FRAC_TIMEOUT`] past its time (counted, 1019 `frac_timeouts`). Without a present queue of
+//!   ours it falls back to record mode.
 //!
 //! The slide itself is recorded by `dlssfg`'s `show(Shown::Slide(k))` in its own list, through
-//! [`record_slide`], which reads the slide [`tick`] chose (fraction, motion source).
+//! [`record_slide`], which reads the slide [`tick`] chose (fraction, motion source). A slide not made (N
+//! shown again in its place) is not counted as shown (1006) nor marked generated.
 //!
 //! Every path returns at once unless `mudvision::on()`; with every switch off nothing here runs.
 
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
+use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, ID3D12GraphicsCommandList};
 
 use super::clock::{self, Display, FrameTimes, Plan};
 use super::frame::{self, FrameId, Sent};
@@ -34,8 +51,8 @@ use crate::dlssfg::{SLIDE_HUDLESS_STATE as HUDLESS_REST, SLIDE_KEPT_STATE as PIC
 
 /// The longest the pacer waits on the frame-latency waitable object before a Present.
 const WAITABLE_MS: u32 = 2;
-/// Closer than this to a record point, the pacer waits it out itself (`clock::wait_until`) instead of
-/// sleeping on its condition variable, whose wake is coarser.
+/// Closer than this to a record point, the pacer waits it out itself (`clock::wait_until`, outside the
+/// presenting lock) instead of sleeping on its condition variable, whose wake is coarser.
 const SPIN_WITHIN: Duration = Duration::from_millis(1);
 /// How much before a record point a condition-variable sleep ends (its wake can be late).
 const WAKE_EARLY: Duration = Duration::from_micros(750);
@@ -51,6 +68,16 @@ const INTERVAL_MIN: Duration = Duration::from_millis(4);
 const INTERVAL_MAX: Duration = Duration::from_millis(200);
 /// The black-box window.
 const SAY_EVERY: Duration = Duration::from_secs(5);
+/// While N's own picture is not yet seen run on the card (the anchor), the pacer looks this often.
+const ANCHOR_POLL: Duration = Duration::from_micros(500);
+/// The anchor moves the grid only when N ran this much after its Present call.
+const ANCHOR_SLACK: Duration = Duration::from_micros(300);
+/// Fence mode: a slide's list and Present are sent this long before its record point.
+const FENCE_AHEAD: Duration = Duration::from_millis(2);
+/// Fence mode: the guard signals a slide's fence this long after its record point, if the pacer did not.
+const FRAC_TIMEOUT: Duration = Duration::from_millis(2);
+/// Fence mode: how often the guard thread looks.
+const GUARD_EVERY: Duration = Duration::from_millis(1);
 
 /// A slide of this N: when it should reach the screen, its fraction, and its motion source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +92,7 @@ struct Planned {
 struct Sched {
     slides: Vec<Planned>,
     next: usize,
-    /// Slides of this N shown (planned and late).
+    /// Slides of this N presented (planned and late; made or shown as N again).
     shown: usize,
     late: u8,
 }
@@ -108,9 +135,13 @@ impl Sched {
         skipped
     }
 
-    fn shown_one(&mut self) {
+    /// The pacer is done with the upcoming slide; `presented`: a Present was made for it (review 26: a slide
+    /// whose present failed is not counted as shown).
+    fn done_one(&mut self, presented: bool) {
         self.next += 1;
-        self.shown += 1;
+        if presented {
+            self.shown += 1;
+        }
     }
 
     fn push_late(&mut self, target: Instant, a: f32) {
@@ -124,7 +155,7 @@ impl Sched {
 enum Step {
     /// Sleep this long on the pacer's condition variable, then look again.
     Sleep(Duration),
-    /// Wait it out here (at most [`SPIN_WITHIN`]), then record and show.
+    /// Wait it out (at most [`SPIN_WITHIN`], outside the presenting lock), then record and show.
     WaitThenShow(Instant),
     /// Record and show now.
     ShowNow,
@@ -149,10 +180,11 @@ fn fraction(display_at: Instant, shown_n: Instant, sim_step: Duration) -> f32 {
     a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD)
 }
 
-/// Which of `dlssfg`'s `generated[k]` a slide is written into: the cap many exist (R4), late slides reuse
-/// them in turn (lists on one queue run in order, so the earlier use is done) (pure; tested).
-fn slide_index(shown: usize, cap: u8) -> u8 {
-    (shown % usize::from(cap.max(1))) as u8
+/// Which of `dlssfg`'s `generated[k]` a slide is written into: `made` many exist (the slide cap when N's
+/// pictures were made, R4), late slides reuse them in turn (lists on one queue run in order, so the earlier use
+/// is done) (pure; tested).
+fn slide_index(shown: usize, made: u8) -> u8 {
+    (shown % usize::from(made.max(1))) as u8
 }
 
 fn ema(old: Option<Duration>, sample: Duration) -> Duration {
@@ -161,6 +193,19 @@ fn ema(old: Option<Duration>, sample: Duration) -> Duration {
         None => sample,
         Some(old) => Duration::from_secs_f64(old.as_secs_f64() * (1.0 - FOLLOW) + sample.as_secs_f64() * FOLLOW),
     }
+}
+
+/// A fence value reached on the card: `completed` read from the fence (`u64::MAX`: the device is gone, never
+/// reached) (pure; tested).
+fn reached(completed: u64, value: u64) -> bool {
+    completed != u64::MAX && completed >= value
+}
+
+/// N+1's copy (or any `Sent`) has finished on the card, not only been signalled (review 23).
+fn done_on_card(host: &Host, ready: Sent) -> bool {
+    // SAFETY: a host queue's live fence.
+    let completed = unsafe { host.queue_fence(ready.queue).GetCompletedValue() };
+    reached(completed, ready.value)
 }
 
 /// The outcome of the wait on the frame-latency waitable object.
@@ -188,23 +233,34 @@ fn waited_from(status: windows::Win32::Foundation::WAIT_EVENT) -> Waited {
 /// Waits on the swap chain's frame-latency waitable object, at most [`WAITABLE_MS`].
 fn wait_waitable(object: Option<HANDLE>) -> Waited {
     let Some(object) = object.filter(|h| !h.is_invalid()) else { return Waited::Ready };
-    // SAFETY: the swap chain's own waitable object, closed only when its presenter is dropped (host.rs).
+    // SAFETY: a waitable object handle we hold open (our duplicate, `duplicate`), or a test's event.
     let status = unsafe { windows::Win32::System::Threading::WaitForSingleObject(object, WAITABLE_MS) };
     waited_from(status)
 }
 
 /// The swap chain's frame-latency waitable object (`Host::frame_latency_waitable`, §1.8): only valid until the
-/// chain is made again, so it is always waited on with a timeout.
+/// chain is made again, so it is duplicated under the presenting lock and the duplicate is waited on outside it.
 fn waitable(host: &Host) -> Option<HANDLE> {
     host.frame_latency_waitable()
 }
 
-/// The present queue waits on the GPU for N+1's phase-82 copy (`ready`, a signal already sent) before the
-/// slide's list. False: no such wait could be queued, so the slide must not read N+1's motion.
-// (`PresentQueue::wait_other` keeps the order rule: a value is waited for only once its `Signal` returned.
-// On the graphics queue, with no present queue of ours, no wait is queued and the slide takes N's own motion.)
-fn gpu_wait_for(p: &impl PresentingMv, host: &Host, ready: Sent) -> bool {
-    p.present_queue().is_some_and(|q| q.wait_other(host.queue_fence(ready.queue), ready.value).is_ok())
+/// A duplicate of `h` that this side owns (closed by [`close_handle`]); None when it cannot be made.
+fn duplicate(h: HANDLE) -> Option<HANDLE> {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut own: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
+    // SAFETY: the process pseudo handle; `h` is the swap chain's open waitable object (the presenting lock is
+    // held by the caller); the duplicate is ours until `close_handle`.
+    let ok = unsafe {
+        let process = GetCurrentProcess();
+        DuplicateHandle(process, h.0, process, &raw mut own, 0, 0, DUPLICATE_SAME_ACCESS)
+    };
+    (ok != 0 && !own.is_null()).then_some(HANDLE(own))
+}
+
+fn close_handle(h: HANDLE) {
+    // SAFETY: our own duplicate, closed once.
+    let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
 }
 
 /// The display as the spacing clock needs it; refresh and tearing read once, VSync as it stands.
@@ -263,15 +319,25 @@ struct Window {
     content_err_us: Vec<u32>,
     hold_max_us: u32,
     waitable_timeouts: u64,
+    /// Slides with N+1's motion not made (N shown again in their place).
+    next_not_made: u64,
+    /// N+1's picture held for the early-N+1 rule.
+    kept_held: u64,
+    /// The grid moved onto N's run on the card / gave up waiting for it.
+    anchor_moved: u64,
+    anchor_gave_up: u64,
+    /// Slides sent in fence mode.
+    frac_slides: u64,
 }
 
-/// The lines of one window: 1006, 1009, 1010 and 1019's `p`.
+/// The lines of one window: 1006, 1009, 1010, 1019's `p` and 1022 (`pace`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Lines {
     slides: [u64; 4],
     present: [u64; 4],
     spacing: [u64; 4],
     guard: [u64; 4],
+    pace: [u64; 4],
 }
 
 impl Window {
@@ -281,12 +347,16 @@ impl Window {
         if took > BLOCKED {
             self.blocked += 1;
         }
+        self.hold(hold);
+    }
+
+    fn hold(&mut self, hold: Option<Duration>) {
         if let Some(hold) = hold {
             self.hold_max_us = self.hold_max_us.max(micros(hold));
         }
     }
 
-    /// A slide shown: its step against the planned step, and its record time against its record point.
+    /// A slide shown (made): its step against the planned step, and its record time against its record point.
     fn slide(&mut self, step_err: Option<Duration>, content_err: Duration) {
         self.shown += 1;
         if let Some(e) = step_err {
@@ -295,8 +365,9 @@ impl Window {
         self.content_err_us.push(micros(content_err));
     }
 
-    /// The window's lines, and a fresh window; none when no title frame was seen.
-    fn take(&mut self, cfg: &switches::Config) -> Option<Lines> {
+    /// The window's lines, and a fresh window; none when no title frame was seen. `frac_timeouts`: the fence
+    /// guard's, since the last window.
+    fn take(&mut self, cfg: &switches::Config, frac_timeouts: u64) -> Option<Lines> {
         let mut w = std::mem::take(self);
         if w.frames == 0 {
             return None;
@@ -308,9 +379,19 @@ impl Window {
             slides: [w.shown, w.dropped_early, w.added_late, w.skipped_gate],
             present: [u64::from(present_p99), w.blocked, u64::from(cfg.buffers), u64::from(cfg.latency)],
             spacing: [u64::from(step_p99), u64::from(content_p99), u64::from(w.hold_max_us), w.frames],
-            guard: [0, w.waitable_timeouts, 0, 0],
+            guard: [frac_timeouts, w.waitable_timeouts, 0, 0],
+            pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides],
         })
     }
+}
+
+/// 1021 `mudvision_slide1` over a window (pure; tested): slide 1's counts since the last window (made with
+/// N+1's camera, made as a plain gap frame, of those camera mode asked but fell back, not made) with the
+/// N+1-motion slides not made added to the last. None when nothing happened.
+fn slide1_line(now: [u64; 4], said: [u64; 4], next_not_made: u64) -> Option<[u64; 4]> {
+    let mut d: [u64; 4] = std::array::from_fn(|i| now[i].saturating_sub(said[i]));
+    d[3] += next_not_made;
+    d.iter().any(|&v| v != 0).then_some(d)
 }
 
 fn micros(d: Duration) -> u32 {
@@ -321,6 +402,35 @@ fn abs_diff(a: Instant, b: Instant) -> Duration {
     if a >= b { a - b } else { b - a }
 }
 
+/// N's list of ours (its kept picture) as our fence will show it run: the grid's anchor.
+struct Anchor {
+    fence: ID3D12Fence,
+    value: u64,
+    /// The CPU time of N's Present call (the grid's provisional anchor).
+    since: Instant,
+}
+
+/// What the anchor says at `now` (pure; tested).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnchorSays {
+    /// Not run yet: look again soon.
+    Pending,
+    /// Run: the grid moves to `now` when that is past the provisional anchor by more than [`ANCHOR_SLACK`].
+    Ran(Option<Instant>),
+    /// Waited a whole real interval (or the device is gone): the provisional anchor stays.
+    GaveUp,
+}
+
+fn anchor_says(completed: u64, value: u64, since: Instant, now: Instant, most: Duration) -> AnchorSays {
+    if completed == u64::MAX {
+        return AnchorSays::GaveUp;
+    }
+    if completed >= value {
+        return AnchorSays::Ran((now > since + ANCHOR_SLACK).then_some(now));
+    }
+    if now.saturating_duration_since(since) >= most { AnchorSays::GaveUp } else { AnchorSays::Pending }
+}
+
 /// This N, as the pacer works through it.
 struct Frame {
     n: FrameId,
@@ -328,9 +438,27 @@ struct Frame {
     stash_game: u64,
     /// N's own picture still to show.
     kept_pending: bool,
-    /// Known once N is shown.
+    /// The kept picture was held for the early-N+1 rule (counted once).
+    held: bool,
+    /// Known once N is shown; None also once N+1 came (N closed: nothing of N is shown after it).
     times: Option<FrameTimes>,
     sched: Sched,
+    /// How many slide pictures `dlssfg` made for N (the slide cap at the title's present, R4).
+    made: u8,
+    /// The gates let N's slides through.
+    open: bool,
+    /// Until N's list is seen run on the card.
+    anchor: Option<Anchor>,
+}
+
+/// A fence-mode slide sent, its fence not signalled yet.
+#[derive(Clone, Copy, Debug)]
+struct Armed {
+    value: u64,
+    /// The record point: the fence is signalled here.
+    signal_at: Instant,
+    target: Instant,
+    made: bool,
 }
 
 #[derive(Default)]
@@ -338,11 +466,16 @@ struct State {
     frame: Option<Frame>,
     interval: Option<Duration>,
     last_title: Option<Instant>,
-    /// Our last present (CPU, entered) and, for a slide, its planned step to the next.
+    /// Our last present (CPU, entered) and, for a slide, the time it was let go (record mode: its Present;
+    /// fence mode: its fence signal) with its target.
     last_present: Option<Instant>,
     last_slide: Option<(Instant, Instant)>,
+    /// The waitable wait for the next present was made ([`wait_outside`]).
+    waited: bool,
+    armed: Option<Armed>,
     window: Window,
     said: Option<Instant>,
+    slide1_said: [u64; 4],
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -357,10 +490,10 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 struct Current {
     n: FrameId,
     a: f32,
-    /// N+1's motion is ready and the present queue waits for it.
+    /// N+1's motion has finished on the card.
     uses_next: bool,
     index: u8,
-    /// The shadow maps' copy is ready and the present queue waits for it (M3).
+    /// The shadow maps' copy has finished on the card (M3).
     shadow_waited: bool,
 }
 
@@ -374,6 +507,183 @@ fn current() -> Option<Current> {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+thread_local! {
+    /// Whether the last [`record_slide`] on this thread made its slide (None: it did not run).
+    static MADE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// What the pacer waits for outside the presenting lock before its next turn ([`wait_outside`]).
+    static OUTSIDE: RefCell<Option<Outside>> = const { RefCell::new(None) };
+}
+
+/// A wait the pacer makes outside `dlssfg`'s presenting lock (reviews 25, 32).
+#[derive(Debug)]
+struct Outside {
+    /// Spin to this record point first.
+    until: Option<Instant>,
+    /// Then wait on this waitable object (our duplicate, closed after).
+    waitable: Option<HANDLE>,
+    /// The waitable wait for the next present is done after this.
+    marks_waited: bool,
+}
+
+/// The pacer (in `dlssfg`) asks this after [`tick`]: true when it must let go of its presenting lock and call
+/// [`wait_outside`] before its next turn.
+pub(crate) fn wants_outside() -> bool {
+    OUTSIDE.with(|o| o.borrow().is_some())
+}
+
+/// The pacer's wait outside its presenting lock: the spin to the record point, then the frame-latency waitable
+/// (2 ms at most, a timeout counted). Never holds a lock while it waits.
+pub(crate) fn wait_outside() {
+    let Some(o) = OUTSIDE.with(|o| o.borrow_mut().take()) else { return };
+    if let Some(at) = o.until {
+        clock::wait_until(at);
+    }
+    let mut timed_out = false;
+    if let Some(h) = o.waitable {
+        timed_out = wait_waitable(Some(h)) != Waited::Ready;
+        close_handle(h);
+    }
+    state(|s| {
+        if timed_out {
+            s.window.waitable_timeouts += 1;
+        }
+        if o.marks_waited {
+            s.waited = true;
+        }
+    });
+}
+
+fn ask_outside(o: Outside) {
+    OUTSIDE.with(|slot| {
+        if let Some(old) = slot.borrow_mut().replace(o)
+            && let Some(h) = old.waitable
+        {
+            close_handle(h);
+        }
+    });
+}
+
+/// May a present be made now? `until`: a record point still to spin to. The spin and the waitable wait (once
+/// per present) are asked of the pacer outside its lock ([`wait_outside`]); false until they are done.
+fn ready_to_present(host: &Host, until: Option<Instant>) -> bool {
+    let need_wait = !state(|s| s.waited);
+    let handle = if need_wait { waitable(host).filter(|h| !h.is_invalid()).and_then(duplicate) } else { None };
+    if until.is_none() && handle.is_none() {
+        if need_wait {
+            // (No waitable object: nothing to wait on.)
+            state(|s| s.waited = true);
+        }
+        return true;
+    }
+    ask_outside(Outside { until, waitable: handle, marks_waited: need_wait });
+    false
+}
+
+/// Fence mode's CPU fence (`CMAC_AMD_MUDVISION_FRAC=fence`): the last value handed out, the one armed (value,
+/// the guard's deadline), and the guard's timeouts.
+struct FracFence {
+    fence: ID3D12Fence,
+    sent: u64,
+    armed: Option<(u64, Instant)>,
+    timeouts: u64,
+}
+
+static FRAC: Mutex<Option<FracFence>> = Mutex::new(None);
+/// Fence mode could not run (no fence, a wait refused): record mode for the rest of the run.
+static FRAC_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn frac<R>(f: impl FnOnce(&mut Option<FracFence>) -> R) -> R {
+    f(&mut FRAC.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The next value of our fence, armed with a deadline the guard keeps; the fence made (and the guard thread
+/// started) the first time.
+fn frac_next(host: &Host, deadline: Instant) -> Option<(ID3D12Fence, u64)> {
+    let got = frac(|slot| {
+        if slot.is_none() {
+            use windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE;
+            // SAFETY: plain object creation on the host's device.
+            let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+            *slot = Some(FracFence { fence, sent: 0, armed: None, timeouts: 0 });
+        }
+        let f = slot.as_mut()?;
+        if let Some((value, _)) = f.armed.take() {
+            // (One slide at a time; one left armed is let go first.)
+            // SAFETY: our fence; a CPU signal.
+            let _ = unsafe { f.fence.Signal(value) };
+        }
+        f.sent += 1;
+        f.armed = Some((f.sent, deadline));
+        Some((f.fence.clone(), f.sent))
+    });
+    if got.is_some() {
+        start_guard();
+    }
+    got
+}
+
+/// The armed value's deadline moves to its record point plus [`FRAC_TIMEOUT`].
+fn frac_deadline(value: u64, deadline: Instant) {
+    frac(|slot| {
+        if let Some(f) = slot.as_mut()
+            && let Some(armed) = f.armed.as_mut().filter(|a| a.0 == value)
+        {
+            armed.1 = deadline;
+        }
+    });
+}
+
+/// Signals `value` now (or whatever is armed, `None`); true if it was still armed (not the guard's already).
+fn frac_release(value: Option<u64>) -> bool {
+    frac(|slot| {
+        let Some(f) = slot.as_mut() else { return false };
+        match f.armed {
+            Some((v, _)) if value.is_none_or(|want| want == v) => {
+                f.armed = None;
+                // SAFETY: our fence; a CPU signal.
+                let _ = unsafe { f.fence.Signal(v) };
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The guard: what is armed past its deadline is signalled ("skip"), counted.
+fn guard_turn(now: Instant) {
+    frac(|slot| {
+        let Some(f) = slot.as_mut() else { return };
+        if let Some((v, deadline)) = f.armed
+            && now >= deadline
+        {
+            f.armed = None;
+            f.timeouts += 1;
+            // SAFETY: our fence; a CPU signal.
+            let _ = unsafe { f.fence.Signal(v) };
+        }
+    });
+}
+
+fn start_guard() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("mud-vision fence guard".into()).spawn(|| {
+            loop {
+                std::thread::sleep(GUARD_EVERY);
+                guard_turn(Instant::now());
+            }
+        });
+        if spawned.is_err() {
+            // (Without its guard the fence could be left unsignalled: fence mode is not used.)
+            FRAC_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+fn take_frac_timeouts() -> u64 {
+    frac(|slot| slot.as_mut().map_or(0, |f| std::mem::take(&mut f.timeouts)))
+}
+
 /// Plan of this N's slides, stats, waitable (L16). Held by `dlssfg`'s `Presenting`; inert until the first
 /// title present under Mud-Vision. Its state lives in this module (the pacer's [`tick`] reaches it without
 /// `Presenting`'s fields); dropping the side (a chain remade, the generator changed) starts it anew.
@@ -385,6 +695,7 @@ pub(crate) struct Side {
 impl Drop for Side {
     fn drop(&mut self) {
         if self.live {
+            let _ = frac_release(None);
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             set_current(None);
         }
@@ -404,6 +715,8 @@ impl Side {
         // (Counted in the ring by [`title_presented`], at the title's present, before this.)
         let n = frame::ring().last();
         let stash_game = p.sources().map_or(0, |s| s.stash_game);
+        // (`dlssfg` made N's slide pictures with this cap just before: `picture_count`.)
+        let made = switches::slide_cap(crate::dlssfg::asked());
         state(|s| {
             if let Some(old) = s.frame.as_mut() {
                 // (`catch_up` let these go already; a present without it lets them go here.)
@@ -414,24 +727,63 @@ impl Side {
             }
             s.last_title = Some(now);
             s.window.frames += 1;
-            s.frame =
-                Some(Frame { n, stash_game, kept_pending: true, times: None, sched: Sched::default() });
+            s.frame = Some(Frame {
+                n,
+                stash_game,
+                kept_pending: true,
+                held: false,
+                times: None,
+                sched: Sched::default(),
+                made,
+                open: false,
+                anchor: None,
+            });
         });
     }
 
-    /// N+1 is here: the slides of N not yet presented are let go (`mudvision_slides.dropped_early`); the
-    /// slides' lists already sent stay, nothing waits.
+    /// N+1 is here: the slides of N not yet presented are let go (`mudvision_slides.dropped_early`) and N is
+    /// closed: no late slide of N and no kept picture of N after this (review 20), whether or not N+1 then
+    /// goes through Mud-Vision. A fence-mode slide still armed is let go at once. Lists already sent stay.
     pub(crate) fn catch_up(&mut self) {
-        if !switches::on() || !self.live {
+        if !self.live {
             return;
         }
+        let _ = frac_release(None);
         state(|s| {
+            s.armed = None;
             if let Some(f) = s.frame.as_mut() {
                 s.window.dropped_early += u64::from(f.sched.drop_rest());
+                close(f);
             }
         });
         set_current(None);
     }
+
+    /// A resize, a remade chain, a generator change (`dlssfg`'s `mv_reset`): nothing of the old N is kept.
+    pub(crate) fn reset(&mut self) {
+        if !self.live {
+            return;
+        }
+        let _ = frac_release(None);
+        state(|s| {
+            if let Some(f) = s.frame.as_mut() {
+                s.window.dropped_early += u64::from(f.sched.drop_rest());
+            }
+            s.frame = None;
+            s.armed = None;
+            s.last_slide = None;
+            s.last_present = None;
+        });
+        set_current(None);
+    }
+}
+
+/// N closed: nothing more of it is shown (pure; tested).
+fn close(f: &mut Frame) {
+    f.sched.drop_rest();
+    f.times = None;
+    f.kept_pending = false;
+    f.anchor = None;
 }
 
 /// At every title present (`Host::present`, before frame generation sees it), while Mud-Vision or one of its
@@ -489,15 +841,9 @@ fn end_frame_id(n: FrameId, recording: u64, stamped: u64) -> Option<FrameId> {
     (id > 0).then(|| FrameId(id as u64))
 }
 
-/// Our present through `show`: the waitable wait first, then the call, timed.
-fn timed_present(
-    host: &Host,
-    show: impl FnOnce() -> Option<(Instant, i32)>,
-) -> Option<(Instant, i32, Duration)> {
-    let waited = wait_waitable(waitable(host));
-    if waited != Waited::Ready {
-        state(|s| s.window.waitable_timeouts += 1);
-    }
+/// Our present through `show` (the waitable wait is made before, outside the lock), timed.
+fn timed_present(show: impl FnOnce() -> Option<(Instant, i32)>) -> Option<(Instant, i32, Duration)> {
+    state(|s| s.waited = false);
     let start = Instant::now();
     let shown = show()?;
     Some((shown.0, shown.1, start.elapsed()))
@@ -526,26 +872,31 @@ fn gate_for(p: &impl PresentingMv, n: FrameId, stash_game: u64, interval: Durati
     gate
 }
 
-/// N was shown at `shown_n`: plan its slides (or count them gated).
-fn plan_slides(p: &impl PresentingMv, shown_n: Instant) {
-    let Some((n, stash_game, interval)) =
-        state(|s| s.frame.as_ref().map(|f| (f.n, f.stash_game, s.interval)))
+/// The time N+1's motion is (or is expected) ready on the card: now when its copy has finished there (review
+/// 23), else the G-buffer end's usual time after N's display (an expectation only: each slide checks again).
+fn motion_ready_at(host: &Host, n: FrameId, shown_n: Instant) -> Option<Instant> {
+    let next = FrameId(n.0 + 1);
+    if super::inputs::next_motion(next).is_some_and(|m| done_on_card(host, m.ready)) {
+        return Some(Instant::now());
+    }
+    super::stamps::last_gbuf_end_us().map(|us| shown_n + Duration::from_micros(u64::from(us)))
+}
+
+/// N was shown at `shown_n`: gate and plan its slides (or count them gated).
+fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
+    let Some((n, stash_game, made, interval)) =
+        state(|s| s.frame.as_ref().map(|f| (f.n, f.stash_game, f.made, s.interval)))
     else {
         return;
     };
     let Some(interval) = interval else { return };
     let d = display();
     let sim_step = super::simstep::step_of(n).unwrap_or(interval);
-    let next = FrameId(n.0 + 1);
-    let motion_ready_at = if super::inputs::next_motion(next).is_some() {
-        Some(Instant::now())
-    } else {
-        super::stamps::last_gbuf_end_us().map(|us| shown_n + Duration::from_micros(u64::from(us)))
-    };
-    let times = FrameTimes { shown_n, sim_step, real_interval_ema: interval, motion_ready_at };
+    let times =
+        FrameTimes { shown_n, sim_step, real_interval_ema: interval, motion_ready_at: motion_ready_at(host, n, shown_n) };
     let gate = gate_for(p, n, stash_game, interval, d.refresh_hz);
-    let cap = switches::slide_cap(crate::dlssfg::asked());
-    let plan = if gate == Gate::Open && cap > 0 { Some(clock::plan(&times, &d, cap)) } else { None };
+    let open = gate == Gate::Open && made > 0;
+    let plan = open.then(|| clock::plan(&times, &d, made));
     if let Some(f) = frame::ring().get_mut(n) {
         f.presented_at = Some(shown_n);
         f.shown_at = Some(shown_n);
@@ -553,11 +904,73 @@ fn plan_slides(p: &impl PresentingMv, shown_n: Instant) {
     state(|s| {
         let Some(f) = s.frame.as_mut().filter(|f| f.n == n) else { return };
         f.times = Some(times);
+        f.open = open;
         match plan {
             Some(plan) => f.sched = Sched::from_plan(&plan),
-            None => s.window.skipped_gate += u64::from(cap.max(1)),
+            None => s.window.skipped_gate += u64::from(made.max(1)),
         }
     });
+}
+
+/// N's list was seen run on the card at `ran`: the grid moves onto it while no slide of N was shown (review
+/// 24). Not gated again, nothing counted again.
+fn replan(host: &Host, ran: Instant) {
+    let Some((n, mut times, made, open)) = state(|s| {
+        let f = s.frame.as_ref()?;
+        (f.sched.shown == 0 && f.sched.late == 0).then_some((f.n, f.times?, f.made, f.open))
+    }) else {
+        return;
+    };
+    times.shown_n = ran;
+    times.motion_ready_at = motion_ready_at(host, n, ran);
+    let plan = open.then(|| clock::plan(&times, &display(), made));
+    if let Some(f) = frame::ring().get_mut(n) {
+        f.shown_at = Some(ran);
+    }
+    state(|s| {
+        let Some(f) = s.frame.as_mut().filter(|f| f.n == n) else { return };
+        f.times = Some(times);
+        if let Some(plan) = plan {
+            f.sched = Sched::from_plan(&plan);
+        }
+        s.window.anchor_moved += 1;
+    });
+}
+
+/// The anchor's turn: true while N's list is not yet seen run (the pacer looks again in [`ANCHOR_POLL`]).
+fn anchor_turn(host: &Host, now: Instant) -> bool {
+    let Some((fence, value, since, interval)) = state(|s| {
+        let f = s.frame.as_ref()?;
+        let a = f.anchor.as_ref()?;
+        Some((a.fence.clone(), a.value, a.since, f.times.map_or(INTERVAL_MAX, |t| t.real_interval_ema)))
+    }) else {
+        return false;
+    };
+    // SAFETY: our live fence.
+    let completed = unsafe { fence.GetCompletedValue() };
+    match anchor_says(completed, value, since, now, interval) {
+        AnchorSays::Pending => true,
+        AnchorSays::GaveUp => {
+            state(|s| {
+                if let Some(f) = s.frame.as_mut() {
+                    f.anchor = None;
+                }
+                s.window.anchor_gave_up += 1;
+            });
+            false
+        }
+        AnchorSays::Ran(moved) => {
+            state(|s| {
+                if let Some(f) = s.frame.as_mut() {
+                    f.anchor = None;
+                }
+            });
+            if let Some(ran) = moved {
+                replan(host, ran);
+            }
+            false
+        }
+    }
 }
 
 /// The record lead: slide card cost p99 + queue start p99 (the probe's; not known here yet) + margin.
@@ -566,10 +979,49 @@ fn lead() -> Duration {
     clock::lead(cost_p99, 0)
 }
 
+/// Fence mode's turn: a slide sent and armed has its fence signalled at its record point (spun to outside the
+/// lock). None: nothing armed.
+fn frac_turn(now: Instant) -> Option<Duration> {
+    let armed = state(|s| s.armed)?;
+    match step_for(now, armed.signal_at) {
+        Step::Sleep(w) => Some(w),
+        Step::WaitThenShow(at) => {
+            ask_outside(Outside { until: Some(at), waitable: None, marks_waited: false });
+            Some(Duration::ZERO)
+        }
+        Step::ShowNow => {
+            let ours = frac_release(Some(armed.value));
+            let at = Instant::now();
+            state(|s| {
+                s.armed = None;
+                let hold = s.last_slide.map(|(l, _)| at.saturating_duration_since(l));
+                s.window.hold(hold);
+                if armed.made {
+                    let step_err = step_error(s.last_slide, at, armed.target);
+                    // (Content: when the card was let go against the record point; the guard's late signal too.)
+                    s.window.slide(step_err, if ours { abs_diff(at, armed.signal_at) } else { FRAC_TIMEOUT });
+                }
+                s.last_slide = Some((at, armed.target));
+            });
+            Some(Duration::ZERO)
+        }
+    }
+}
+
+/// The gap since the last slide against the planned gap between their targets.
+fn step_error(last: Option<(Instant, Instant)>, at: Instant, target: Instant) -> Option<Duration> {
+    last.map(|(was, was_target)| {
+        let planned = target.saturating_duration_since(was_target);
+        let actual = at.saturating_duration_since(was);
+        if actual > planned { actual - planned } else { planned - actual }
+    })
+}
+
 /// The pacer's turn. Asks clock.rs for the next target; when a slide's record point (target − lead) has
 /// come and gates::slides_allowed holds: picks slide 1 (slide1.rs) or a slide with N+1's motion
-/// (inputs::next_motion ready), records and shows it at its target. Waits on the waitable object (timeout
-/// 2 ms, counted) before each Present. Returns the time to sleep. None: not Mud-Vision.
+/// (inputs::next_motion done on the card), records and shows it at its target. The waitable wait (timeout
+/// 2 ms, counted) and the last spin are made outside the lock ([`wants_outside`]). Returns the time to sleep.
+/// None: not Mud-Vision.
 pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::Duration> {
     if !switches::on() {
         return None;
@@ -577,93 +1029,194 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     say();
     // (A capture's frames whose lists have run are written: `CMAC_AMD_MUDVISION_CAPTURE`.)
     super::capture::poll();
-    // N's own picture first, at once.
-    if state(|s| s.frame.as_mut().is_some_and(|f| std::mem::take(&mut f.kept_pending))) {
-        if let Some((entered, _hr, took)) = timed_present(host, || p.show_kept(host)) {
+    let now = Instant::now();
+    // A fence-mode slide sent: its fence is signalled at its record point, before anything else.
+    if let Some(wait) = frac_turn(now) {
+        return Some(wait);
+    }
+    let d = display();
+    // N's own picture first: at once, or one minimum step after the last slide (review 22).
+    if state(|s| s.frame.as_ref().is_some_and(|f| f.kept_pending)) {
+        let hold_to = state(|s| clock::kept_at(&d, s.last_slide.map(|(at, _)| at), now));
+        let until = match step_for(now, hold_to) {
+            Step::Sleep(w) => {
+                state(|s| count_held(s));
+                return Some(w);
+            }
+            Step::WaitThenShow(at) => {
+                state(|s| count_held(s));
+                Some(at)
+            }
+            Step::ShowNow => None,
+        };
+        if !ready_to_present(host, until) {
+            return Some(Duration::ZERO);
+        }
+        if !state(|s| s.frame.as_mut().is_some_and(|f| std::mem::take(&mut f.kept_pending))) {
+            return Some(Duration::ZERO);
+        }
+        if let Some((entered, _hr, took)) = timed_present(|| p.show_kept(host)) {
             state(|s| {
                 let hold = s.last_present.map(|l| entered.saturating_duration_since(l));
                 s.window.present(took, hold);
                 s.last_present = Some(entered);
                 s.last_slide = None;
             });
-            plan_slides(p, entered);
+            plan_slides(p, host, entered);
+            // N's list is behind our fence's last value: the grid moves onto its run on the card (review 24).
+            let (fence, value) = p.our_fence();
+            let anchor = Anchor { fence: fence.clone(), value, since: entered };
+            state(|s| {
+                if let Some(f) = s.frame.as_mut() {
+                    f.anchor = Some(anchor);
+                }
+            });
         }
         return Some(Duration::ZERO);
     }
+    if anchor_turn(host, now) {
+        return Some(ANCHOR_POLL);
+    }
     let lead = lead();
-    let now = Instant::now();
     let cfg = switches::config();
+    let fence = cfg.frac == switches::Frac::Fence
+        && p.present_queue().is_some()
+        && !FRAC_BROKEN.load(std::sync::atomic::Ordering::Relaxed);
     // The next slide of N, if any is due.
     let chosen = state(|s| {
+        let last_let_go = s.last_slide.map(|(at, _)| at);
         let f = s.frame.as_mut()?;
         let times = f.times?;
         s.window.dropped_early += u64::from(f.sched.skip_stale(now, lead));
         if f.sched.upcoming().is_none() && cfg.late && f.sched.late < MOST_LATE {
-            let d = display();
-            if let Some((target, a)) = clock::late_slide(&times, &d, now, f.sched.shown) {
+            // (Only once N+1 is overdue, review 21; one minimum step after the last slide and past the lead.)
+            let after_last = last_let_go.zip(clock::min_step(&d)).map(|(at, step)| at + step);
+            let earliest = after_last.map_or(now + lead, |at| at.max(now + lead));
+            if let Some((target, a)) = clock::late_slide(&times, &d, now, f.sched.shown, earliest) {
                 f.sched.push_late(target, a);
                 s.window.added_late += 1;
             }
         }
-        let slide = f.sched.upcoming()?;
-        Some((f.n, times, slide, f.sched.shown))
+        match f.sched.upcoming() {
+            Some(slide) => Some(Ok((f.n, times, slide, f.sched.shown, f.made))),
+            None => Some(Err(clock::overdue_at(&times))),
+        }
     });
-    let Some((n, times, slide, shown)) = chosen else { return Some(IDLE) };
+    let (n, times, slide, shown, made) = match chosen {
+        Some(Ok(c)) => c,
+        // Nothing planned left: look again when N+1 would be overdue (a title present wakes the pacer sooner).
+        Some(Err(overdue)) if cfg.late => {
+            return Some(overdue.checked_duration_since(now).map_or(IDLE, |w| w.min(IDLE)).max(ANCHOR_POLL));
+        }
+        _ => return Some(IDLE),
+    };
     let record_at = slide.target.checked_sub(lead).unwrap_or(slide.target);
-    match step_for(now, record_at) {
-        Step::Sleep(d) => return Some(d),
-        Step::WaitThenShow(at) => clock::wait_until(at),
-        Step::ShowNow => {}
+    let send_at = if fence { record_at.checked_sub(FENCE_AHEAD).unwrap_or(record_at) } else { record_at };
+    let until = match step_for(now, send_at) {
+        Step::Sleep(w) => return Some(w),
+        Step::WaitThenShow(at) => Some(at),
+        Step::ShowNow => None,
+    };
+    if !ready_to_present(host, until) {
+        return Some(Duration::ZERO);
     }
     // The fraction for when this slide now reaches the screen (later than planned if the pacer is late).
     let started = Instant::now();
-    let display_at = (started + lead).max(slide.target);
+    let let_go = if fence { record_at.max(started) } else { started };
+    let display_at = (let_go + lead).max(slide.target);
     let a = if display_at > slide.target { fraction(display_at, times.shown_n, times.sim_step) } else { slide.a };
     let next = FrameId(n.0 + 1);
-    let uses_next = slide.uses_next
-        && super::inputs::next_motion(next).is_some_and(|m| gpu_wait_for(p, host, m.ready));
-    let cap = switches::slide_cap(crate::dlssfg::asked());
-    let index = slide_index(shown, cap);
+    // (N+1's motion only once its copy has finished on the card: no GPU wait behind a slide, review 23.)
+    let uses_next = super::inputs::next_motion(next).is_some_and(|m| done_on_card(host, m.ready));
+    let index = slide_index(shown, made);
     let shadow_waited =
-        cfg.shadow && uses_next && super::shadow::maps_for(n).is_some_and(|m| gpu_wait_for(p, host, m.ready));
+        cfg.shadow && uses_next && super::shadow::maps_for(n).is_some_and(|m| done_on_card(host, m.ready));
+    // Fence mode: the present queue waits for our fence's next value before the slide's list.
+    let armed = if fence {
+        let deadline = record_at.max(started) + FRAC_TIMEOUT;
+        let sent = frac_next(host, deadline).and_then(|(f, v)| {
+            let queued = p.present_queue().is_some_and(|q| q.wait_other(&f, v).is_ok());
+            if !queued {
+                let _ = frac_release(Some(v));
+            }
+            queued.then_some(v)
+        });
+        if sent.is_none() {
+            // (No fence, or the wait refused: record mode from here on.)
+            FRAC_BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Some(Duration::ZERO);
+        }
+        sent
+    } else {
+        None
+    };
     set_current(Some(Current { n, a, uses_next, index, shadow_waited }));
+    MADE.with(|m| m.set(None));
     // (`dlssfg` records what is staged in the list that shows the slide, into `generated[index]`.)
     crate::dlssfg::stage_slide(crate::dlssfg::SlideStage {
         record: Some(Box::new(move |list, src| record_slide(list, src, index))),
         after: None,
     });
-    let shown_now = timed_present(host, || p.show_slide(host, index));
+    let shown_now = timed_present(|| p.show_slide(host, index));
     set_current(None);
+    let made_it = MADE.with(Cell::take).unwrap_or(false) && shown_now.is_some();
     if cfg.capture != 0 && shown_now.is_some() {
         // (The slide's list has been sent with our fence's last value behind it: a capture in it can be read.)
         let (fence, value) = p.our_fence();
         super::capture::sent(fence, value);
     }
+    if let Some(v) = armed {
+        if shown_now.is_some() {
+            frac_deadline(v, record_at.max(started) + FRAC_TIMEOUT);
+        } else {
+            // (Nothing sent behind the wait: let it go at once.)
+            let _ = frac_release(Some(v));
+        }
+    }
     state(|s| {
         if let Some(f) = s.frame.as_mut().filter(|f| f.n == n) {
-            f.sched.shown_one();
+            f.sched.done_one(shown_now.is_some());
         }
         let Some((entered, _hr, took)) = shown_now else { return };
+        if let Some(v) = armed {
+            // (Fence mode: the slide is let go at its fence signal, `frac_turn`; its stats are taken there.)
+            s.window.present(took, None);
+            s.window.frac_slides += 1;
+            s.armed = Some(Armed { value: v, signal_at: record_at.max(started), target: slide.target, made: made_it });
+            s.last_present = Some(entered);
+            return;
+        }
         let hold = s.last_present.map(|l| entered.saturating_duration_since(l));
         s.window.present(took, hold);
-        // Step error: the gap since the last slide against the planned gap between their targets.
-        let step_err = s.last_slide.map(|(at, target)| {
-            let planned = slide.target.saturating_duration_since(target);
-            let actual = entered.saturating_duration_since(at);
-            if actual > planned { actual - planned } else { planned - actual }
-        });
-        s.window.slide(step_err, abs_diff(started, record_at));
+        if made_it {
+            let step_err = step_error(s.last_slide, entered, slide.target);
+            s.window.slide(step_err, abs_diff(started, record_at));
+        }
         s.last_present = Some(entered);
         s.last_slide = Some((entered, slide.target));
     });
     Some(Duration::ZERO)
 }
 
+fn count_held(s: &mut State) {
+    if let Some(f) = s.frame.as_mut()
+        && !std::mem::replace(&mut f.held, true)
+    {
+        s.window.kept_held += 1;
+    }
+}
+
 /// Inside `dlssfg`'s `show(Shown::Slide(k))` list (present queue), before its copy-to-back: writes the slide
-/// [`tick`] chose into `src.out` (`generated[k]`). N+1's motion when it is ready (the present queue already
-/// waits for it), else slide 1's path along N's own motion. False: not made; the caller shows N's kept
-/// picture instead (counted by the slide lanes).
+/// [`tick`] chose into `src.out` (`generated[k]`). N+1's motion when its copy has finished on the card, else
+/// slide 1's path along N's own motion. False: not made; the caller shows N's kept picture instead, not
+/// counted as generated (`dlssfg`) nor as shown (1006), counted as not made (1021).
 pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) -> bool {
+    let made = record_chosen(list, src, k);
+    MADE.with(|m| m.set(Some(made)));
+    made
+}
+
+fn record_chosen(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) -> bool {
     if !switches::on() {
         return false;
     }
@@ -674,19 +1227,33 @@ pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources,
     let Some(next) = super::inputs::next_motion(FrameId(c.n.0 + 1)) else {
         return super::slide1::record(list, c.n, src, c.a);
     };
+    // (Without N's HUD-less picture the HUD cannot be told apart and would be moved: none made, review 8.)
+    if src.hudless.is_none() {
+        state(|s| s.window.next_not_made += 1);
+        return false;
+    }
     // (N's stash is readable only inside `with_stash`, which puts it back after: the slide is recorded there.)
     let read = |s: &crate::gdfg::StashRead| {
         let copy = crate::gdfg::StashRead { tex: s.tex.clone(), share: s.share, near_larger: s.near_larger, log_depth: s.log_depth };
         record_next(list, src, c, &next, Some(copy))
     };
-    match crate::gdfg::with_stash(list, src.stash_game, read) {
+    let made = match crate::gdfg::with_stash(list, src.stash_game, read) {
         Some(made) => made,
         None => record_next(list, src, c, &next, None),
+    };
+    if !made {
+        state(|s| s.window.next_not_made += 1);
     }
+    made
+}
+
+/// The frame whose G-buffer surfaces the fill reads for N's slides: N+1's, as N+1's motion (review 14) (pure).
+fn fill_frame(n: FrameId) -> FrameId {
+    FrameId(n.0 + 1)
 }
 
 /// [`record_slide`] with N+1's motion: the slide pass (`slide::record`) with what the switches add, and the
-/// capture of its inputs (`CMAC_AMD_MUDVISION_CAPTURE`).
+/// capture of its inputs (`CMAC_AMD_MUDVISION_CAPTURE`). Only with N's HUD-less picture.
 fn record_next(
     list: &ID3D12GraphicsCommandList,
     src: &SlideSources,
@@ -695,15 +1262,13 @@ fn record_next(
     stash: Option<crate::gdfg::StashRead>,
 ) -> bool {
     let cfg = switches::config();
-    // (Only where the present queue waits for the maps' copy: `tick`.)
+    let Some(hudless) = src.hudless.map(|h| (h, HUDLESS_REST)) else { return false };
+    // (Only where the maps' copy has finished on the card: `tick`.)
     let shadow = if c.shadow_waited { super::shadow::maps_for(c.n) } else { None };
-    let surfaces = if cfg.fill { super::fill::surfaces_for(c.n) } else { None };
+    // (N+1's albedo and normal: the same slot as N+1's motion, finished on the card with it.)
+    let surfaces = if cfg.fill { super::fill::surfaces_for(fill_frame(c.n)) } else { None };
     let reflect = if cfg.reflect { super::reflect::layer_for(c.n) } else { None };
     let rot = if cfg.input_cam { input_turn(c.n, c.a, src.size) } else { None };
-    let hudless = match src.hudless {
-        Some(h) => (h, HUDLESS_REST),
-        None => (src.kept, PICTURE_REST),
-    };
     let stash_tex = stash.as_ref().map(|s| s.tex.clone());
     let inputs = super::slide::SlideInputs {
         list,
@@ -753,8 +1318,14 @@ fn input_turn(n: FrameId, a: f32, size: [u32; 2]) -> Option<[f32; 2]> {
     Some(uv)
 }
 
-/// Every 5 s: 1006 mudvision_slides, 1009 mudvision_present, 1010 mudvision_spacing (and 1019's waitable
-/// timeouts). Called on each pacer turn; says nothing between windows or when no title frame was seen.
+/// The black-box codes of the present side's own lines beyond §2's table (spare codes of the range).
+const SLIDE1: u16 = 1021;
+const PACE: u16 = 1022;
+
+/// Every 5 s: 1006 mudvision_slides, 1009 mudvision_present, 1010 mudvision_spacing, 1019's fence and waitable
+/// timeouts, 1021 `mudvision_slide1` (slide 1's counts, not-made slides) and 1022 `mudvision_pace` (kept
+/// held, anchor moved, anchor gave up, fence-mode slides). Called on each pacer turn; says nothing between
+/// windows or when no title frame was seen.
 pub(crate) fn say() {
     if !switches::on() {
         return;
@@ -766,9 +1337,13 @@ pub(crate) fn say() {
             return None;
         }
         s.said = Some(now);
-        s.window.take(switches::config())
+        let slide1_now = super::slide1::counts();
+        let slide1 = slide1_line(slide1_now, s.slide1_said, s.window.next_not_made);
+        s.slide1_said = slide1_now;
+        let frac_timeouts = take_frac_timeouts();
+        s.window.take(switches::config(), frac_timeouts).map(|l| (l, slide1))
     });
-    let Some(l) = lines else { return };
+    let Some((l, slide1)) = lines else { return };
     events::emit(events::SLIDES, 0, l.slides);
     events::emit(events::PRESENT, 0, l.present);
     events::emit(events::SPACING, 0, l.spacing);
@@ -779,6 +1354,12 @@ pub(crate) fn say() {
     }
     if l.guard.iter().any(|&v| v != 0) {
         events::emit(events::GUARD, 0, l.guard);
+    }
+    if let Some(p) = slide1 {
+        events::emit(SLIDE1, 0, p);
+    }
+    if l.pace.iter().any(|&v| v != 0) {
+        events::emit(PACE, u16::from(switches::config().frac == switches::Frac::Fence), l.pace);
     }
 }
 
@@ -817,11 +1398,11 @@ mod tests {
                 Step::WaitThenShow(at) => {
                     assert!(at >= now && at - now <= SPIN_WITHIN);
                     shown.push((at, slide_index(s.shown, 3)));
-                    s.shown_one();
+                    s.done_one(true);
                 }
                 Step::ShowNow => {
                     shown.push((now, slide_index(s.shown, 3)));
-                    s.shown_one();
+                    s.done_one(true);
                 }
             }
             now += Duration::from_micros(250);
@@ -847,7 +1428,7 @@ mod tests {
     fn drop_early_lets_the_rest_go() {
         let t0 = Instant::now();
         let mut s = Sched::from_plan(&plan_of(t0, &[4, 8, 12]));
-        s.shown_one();
+        s.done_one(true);
         assert_eq!(s.drop_rest(), 2);
         assert_eq!(s.upcoming(), None);
         assert_eq!(s.drop_rest(), 0, "nothing left the second time");
@@ -868,7 +1449,7 @@ mod tests {
     fn late_slides_append_and_count() {
         let t0 = Instant::now();
         let mut s = Sched::from_plan(&plan_of(t0, &[8]));
-        s.shown_one();
+        s.done_one(true);
         assert_eq!(s.upcoming(), None);
         s.push_late(t0 + ms(16), 1.0);
         assert_eq!(s.upcoming().map(|p| (p.target, p.a)), Some((t0 + ms(16), 1.0)));
@@ -926,7 +1507,7 @@ mod tests {
     fn window_lines() {
         let cfg = switches::config_for(|_| None, false);
         let mut w = Window::default();
-        assert_eq!(w.take(&cfg), None, "no title frame: nothing said");
+        assert_eq!(w.take(&cfg, 0), None, "no title frame: nothing said");
         w.frames = 3;
         w.present(Duration::from_micros(300), None);
         w.present(Duration::from_micros(2500), Some(ms(7)));
@@ -936,13 +1517,13 @@ mod tests {
         w.added_late = 1;
         w.skipped_gate = 4;
         w.waitable_timeouts = 5;
-        let l = w.take(&cfg).expect("lines");
+        let l = w.take(&cfg, 6).expect("lines");
         assert_eq!(l.slides, [2, 2, 1, 4]);
         assert_eq!(l.present, [2500, 1, u64::from(cfg.buffers), u64::from(cfg.latency)]);
         assert_eq!(l.spacing, [200, 90, 7000, 3]);
-        assert_eq!(l.guard, [0, 5, 0, 0]);
+        assert_eq!(l.guard, [6, 5, 0, 0]);
         assert_eq!(w.frames, 0, "a fresh window");
-        assert_eq!(w.take(&cfg), None);
+        assert_eq!(w.take(&cfg, 0), None);
     }
 
     /// Off: nothing runs, nothing is recorded.
@@ -967,5 +1548,137 @@ mod tests {
         assert_eq!(end_frame_id(FrameId(10), 5, 2), Some(FrameId(8)));
         // Before the ring's first frame: none.
         assert_eq!(end_frame_id(FrameId(1), 10, 2), None);
+    }
+
+    /// Review 26: a slide whose Present was not made moves the pacer on but is not counted as shown.
+    #[test]
+    fn a_slide_not_presented_is_not_counted() {
+        let t0 = Instant::now();
+        let mut s = Sched::from_plan(&plan_of(t0, &[4, 8, 12]));
+        s.done_one(false);
+        assert_eq!((s.next, s.shown), (1, 0));
+        s.done_one(true);
+        assert_eq!((s.next, s.shown), (2, 1));
+    }
+
+    /// Review 26: the picture index follows the pictures made for N, not a cap read later.
+    #[test]
+    fn slide_index_follows_the_pictures_made() {
+        // Two made (Reduced); the cap went up to 4 since: still within the two.
+        assert_eq!((0..5).map(|i| slide_index(i, 2)).collect::<Vec<_>>(), [0, 1, 0, 1, 0]);
+    }
+
+    /// Review 23: ready on the card only once the fence reached the value; a removed device never is.
+    #[test]
+    fn motion_ready_only_when_reached_on_the_card() {
+        assert!(!reached(4, 5), "signal sent, not run");
+        assert!(reached(5, 5));
+        assert!(reached(9, 5));
+        assert!(!reached(u64::MAX, 5), "removed device");
+    }
+
+    /// Review 24: the grid's anchor moves onto N's run on the card, or stays after a whole interval.
+    #[test]
+    fn the_anchor_follows_the_card() {
+        let t0 = Instant::now();
+        let most = ms(16);
+        assert_eq!(anchor_says(3, 4, t0, t0 + ms(2), most), AnchorSays::Pending);
+        assert_eq!(anchor_says(4, 4, t0, t0 + ms(8), most), AnchorSays::Ran(Some(t0 + ms(8))));
+        // Run within the slack of the Present call: the grid stays.
+        assert_eq!(anchor_says(4, 4, t0, t0 + Duration::from_micros(200), most), AnchorSays::Ran(None));
+        assert_eq!(anchor_says(3, 4, t0, t0 + ms(16), most), AnchorSays::GaveUp);
+        assert_eq!(anchor_says(u64::MAX, 4, t0, t0 + ms(1), most), AnchorSays::GaveUp);
+    }
+
+    /// Review 20: N+1 closes N: no slide left, no times (so no late slide), no kept picture of N.
+    #[test]
+    fn catch_up_closes_the_frame() {
+        let t0 = Instant::now();
+        let mut f = Frame {
+            n: FrameId(7),
+            stash_game: 0,
+            kept_pending: true,
+            held: false,
+            times: Some(FrameTimes {
+                shown_n: t0,
+                sim_step: ms(19),
+                real_interval_ema: ms(19),
+                motion_ready_at: None,
+            }),
+            sched: Sched::from_plan(&plan_of(t0, &[4, 8, 12])),
+            made: 3,
+            open: true,
+            anchor: None,
+        };
+        close(&mut f);
+        assert!(!f.kept_pending);
+        assert!(f.times.is_none());
+        assert_eq!(f.sched.upcoming(), None);
+    }
+
+    /// Review 14: the fill reads N+1's surfaces, the frame whose motion the slide uses.
+    #[test]
+    fn the_fill_reads_the_frame_of_the_motion() {
+        let n = FrameId(41);
+        assert_eq!(fill_frame(n), FrameId(n.0 + 1));
+    }
+
+    /// 1021: slide 1's counts per window, with the N+1-motion slides not made added to `not made`.
+    #[test]
+    fn slide1_line_is_the_windows_change() {
+        assert_eq!(slide1_line([5, 9, 2, 1], [3, 4, 2, 0], 2), Some([2, 5, 0, 3]));
+        assert_eq!(slide1_line([5, 9, 2, 1], [5, 9, 2, 1], 0), None, "nothing happened: nothing said");
+    }
+
+    #[test]
+    fn window_pace_line() {
+        let cfg = switches::config_for(|_| None, false);
+        let mut w = Window { frames: 1, kept_held: 2, anchor_moved: 3, anchor_gave_up: 1, frac_slides: 4, ..Window::default() };
+        w.next_not_made = 9;
+        let l = w.take(&cfg, 0).expect("lines");
+        assert_eq!(l.pace, [2, 3, 1, 4]);
+        assert_eq!(l.slides[0], 0, "not-made slides are not shown");
+    }
+
+    /// Reviews 25/32: the spin and the waitable wait are asked of the pacer outside its lock, then done.
+    #[test]
+    fn waits_go_outside_the_lock() {
+        assert!(!wants_outside());
+        let at = Instant::now() + Duration::from_micros(300);
+        ask_outside(Outside { until: Some(at), waitable: None, marks_waited: false });
+        assert!(wants_outside());
+        wait_outside();
+        assert!(Instant::now() >= at);
+        assert!(!wants_outside());
+        // Nothing asked: returns at once.
+        wait_outside();
+    }
+
+    /// The early-N+1 hold is counted once per frame.
+    #[test]
+    fn kept_hold_counted_once() {
+        let mut s = State::default();
+        s.frame = Some(Frame {
+            n: FrameId(1),
+            stash_game: 0,
+            kept_pending: true,
+            held: false,
+            times: None,
+            sched: Sched::default(),
+            made: 2,
+            open: false,
+            anchor: None,
+        });
+        count_held(&mut s);
+        count_held(&mut s);
+        assert_eq!(s.window.kept_held, 1);
+    }
+
+    #[test]
+    fn step_error_against_the_planned_gap() {
+        let t0 = Instant::now();
+        assert_eq!(step_error(None, t0, t0), None);
+        let e = step_error(Some((t0, t0)), t0 + ms(5), t0 + ms(4)).unwrap();
+        assert_eq!(e, ms(1));
     }
 }
