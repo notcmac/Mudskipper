@@ -5552,6 +5552,19 @@ event_kinds! {
     /// faulting instruction's offset in its module (the address when in none), the address the
     /// access tried, the faults caught so far. The note: kind, mode, module+offset, shaders.
     CompilerFault = 917, "compiler_fault", ["code", "module_offset", "access_address", "caught"];
+    /// The waste hunt's item 7 (2026-12-29, the cmac engine's `twinreaders`, AMD cards with
+    /// `CMAC_TWIN_READERS` and `CMAC_AMD_W0_COUNTERS`), each window (about 5 s), one a watched
+    /// render-size R32G32B32A32_UINT target with any use: `aux` the texture's number;
+    /// `pack_u16x4(clears, shader reads, of them after a clear with no write between, all ×10 a
+    /// frame; frames)`; `pack_u16x4(other writes, unordered access ×10 a frame, readers after a
+    /// clear, writers named)`; `pack_u16x4(width, height, host format, number)`; 0.
+    ClearReads = 911, "amd.w0.clear_reads", ["clears_reads_after_frames", "writes_unordered_named", "size_format_number", "zero"];
+    /// The waste hunt's item 7 (2026-12-29, with [`EventKind::ClearReads`]), one a program named
+    /// for a watched R32G32B32A32_UINT target a window: `aux` 0x100 | the texture's number for a
+    /// shader reader after a clear with no write between, 0x200 | the number for a writer (the clear
+    /// itself left out; a render-target bind has no program, 0); the program; `pack_u16x4(phase (255
+    /// none named), 1 for compute, uses ×10 a frame, 0)`; frames; 0.
+    ClearReader = 912, "amd.w0.clear_reader", ["program", "phase_compute_uses", "frames", "zero"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

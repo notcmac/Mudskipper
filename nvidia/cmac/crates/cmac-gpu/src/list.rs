@@ -2495,9 +2495,13 @@ extern "system" fn clear_rtv(
         rects.is_some(),
     );
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
+    // (Waste hunt item 7, `CMAC_TWIN_READERS` on AMD, a measurement: this use is a clear. Off: one
+    // byte load.)
+    let clearing = crate::twinreaders::on().then(crate::twinreaders::clearing);
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         uses(list, record.resource, RENDER_TARGET);
+        drop(clearing);
         list.list.ClearRenderTargetView(rtv, color, rects);
     }
 }

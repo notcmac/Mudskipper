@@ -352,6 +352,18 @@ pub(crate) fn note_twin_readers(aux: u16, p: [u64; 4]) {
     bb::event_with(bb::EventKind::TwinReaders, aux, bb::StrId::NONE, p);
 }
 
+/// `crate::twinreaders`'s window, one per watched R32G32B32A32_UINT target (the waste hunt's item
+/// 7, `CMAC_TWIN_READERS` with `CMAC_AMD_W0_COUNTERS`; `amd.w0.clear_reads`, 911).
+pub(crate) fn note_clear_reads(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::ClearReads, aux, bb::StrId::NONE, p);
+}
+
+/// With [`note_clear_reads`], one per reader after a clear and per writer named (`aux` 0x100 or
+/// 0x200 | the texture's number; `amd.w0.clear_reader`, 912).
+pub(crate) fn note_clear_reader(aux: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::ClearReader, aux, bb::StrId::NONE, p);
+}
+
 /// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
 /// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
 pub(crate) fn note_barrier_cut(p: [u64; 4]) {

@@ -36,6 +36,16 @@
 //! number for its counts, `aux` [`AUX_READER`] | number for each reader listed; and the metas
 //! `gpu.twin_readers` (the switch) and `gpu.twin_readers.last` (the last window's readers of the
 //! busiest texture).
+//!
+//! The waste hunt's item 7 (2026-12-29): with `CMAC_AMD_W0_COUNTERS` as well, a big
+//! R32G32B32A32_UINT render target is watched too (`crate::amd_speed::twin_frame::census::made`),
+//! for the one slow whole clear a frame before phase 81. Its title clears are told from its other
+//! writes ([`clearing`], `crate::list`'s `clear_rtv`), its writers are named (the stage's program
+//! for unordered access, no program for a render-target bind or a copy), and the shader reads
+//! that read what a clear left (no write between, recording order) are named by reader: whether
+//! any program reads the cleared value decides whether the clear could ever be left out. Its line
+//! `twin readers (waste hunt 7, ...) uint target`, the black box's `amd.w0.clear_reads` (911) and
+//! `amd.w0.clear_reader` (912), and the meta `gpu.twin_readers.clear_reads`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -163,6 +173,16 @@ struct Depth {
     after: [u64; KINDS],
     /// Shader reads by reader: all, after an out.
     readers: HashMap<Reader, [u64; 2]>,
+    /// Waste hunt item 7 (2026-12-29), a watched target: its clears (`ClearRenderTargetView`,
+    /// [`clearing`]); since the last one, no other write (kept across windows, as `after_out`);
+    /// shader reads while that stands (they read what the clear left, in recording order) and by
+    /// reader; the writes other than the clears by writer (program 0: no stage, a render-target
+    /// bind or a copy).
+    clears: u64,
+    cleared: bool,
+    clear_reads: u64,
+    clear_readers: HashMap<Reader, u64>,
+    writers: HashMap<Reader, u64>,
 }
 
 static DEPTHS: Mutex<Option<HashMap<usize, Depth>>> = Mutex::new(None);
@@ -179,6 +199,23 @@ thread_local! {
     /// The draw or dispatch stage whose tables this thread builds: its pipeline, its translation
     /// (pointers, for the program's hash), compute; zero outside.
     static STAGE: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
+    /// A title colour clear is being noted on this thread ([`clearing`]).
+    static CLEARING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While the guard lives, a write noted on this thread is a title colour clear (waste hunt item 7,
+/// `crate::list`'s `clear_rtv`, the switch on).
+pub(crate) struct Clearing(bool);
+
+impl Drop for Clearing {
+    fn drop(&mut self) {
+        CLEARING.set(self.0);
+    }
+}
+
+/// `crate::list`'s `clear_rtv`, around its use of the cleared texture (the switch on).
+pub(crate) fn clearing() -> Clearing {
+    Clearing(CLEARING.replace(true))
 }
 
 /// While the guard lives, shader reads noted on this thread are the stage's (`crate::draw`'s
@@ -317,12 +354,38 @@ fn noted(texture: usize, wanted: u32) {
     // (p09-a0, `CMAC_AMD_W0_COUNTERS`: a copy of the layer's own named as its reader; 0 while off.)
     let layer = crate::amd_speed::twin_frame::layer_now();
     let reader = reader.or_else(|| (layer != 0 && kind == Kind::CopySource).then(|| (layer, phase.unwrap_or(255), false)));
+    // (Waste hunt item 7: a write is a clear while `clearing` stands; else its writer, the stage's
+    // program when a draw or dispatch builds its tables (unordered access), 0 otherwise.)
+    let clear = kind.writes() && CLEARING.get();
+    let writer = (kind.writes() && !clear)
+        .then(|| (if pipeline != 0 { program(pipeline, t) } else { 0 }, phase.unwrap_or(255), compute));
     let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(d) = guard.as_mut().and_then(|m| m.get_mut(&texture)) else { return };
-    count(d, kind, reader);
+    count_as(d, kind, reader, writer, clear);
 }
 
+#[cfg(test)]
 fn count(d: &mut Depth, kind: Kind, reader: Option<Reader>) {
+    count_as(d, kind, reader, None, false);
+}
+
+/// A use counted: `writer` a write's writer (not a clear's), `clear` the write is a title clear.
+fn count_as(d: &mut Depth, kind: Kind, reader: Option<Reader>, writer: Option<Reader>, clear: bool) {
+    if d.watched {
+        // (Waste hunt item 7: what the clear left is read until another write.)
+        if kind == Kind::Read && d.cleared {
+            d.clear_reads += 1;
+            *d.clear_readers.entry(reader.unwrap_or((0, 255, false))).or_default() += 1;
+        }
+        if kind.writes() {
+            if clear {
+                d.clears += 1;
+            } else if let Some(w) = writer {
+                *d.writers.entry(w).or_default() += 1;
+            }
+            d.cleared = clear;
+        }
+    }
     let after = d.after_out && !kind.writes();
     d.uses[kind as usize] += 1;
     d.after[kind as usize] += u64::from(after);
@@ -378,6 +441,9 @@ fn readers_text(r: &[(Reader, [u64; 2])], frames: u64) -> String {
 }
 
 fn line(d: &Depth, frames: u64) -> String {
+    if d.watched && crate::amd_speed::twin_frame::wide_uint(d.format) {
+        return clear_line(d, frames);
+    }
     if d.watched {
         return watched_line(d, frames);
     }
@@ -429,6 +495,82 @@ fn watched_line(d: &Depth, frames: u64) -> String {
     )
 }
 
+/// Programs by uses, most first (then by program), at most [`MOST_READERS`].
+fn named(m: &HashMap<Reader, u64>) -> Vec<(Reader, u64)> {
+    let mut r: Vec<_> = m.iter().map(|(&k, &v)| (k, v)).collect();
+    r.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    r.truncate(MOST_READERS);
+    r
+}
+
+fn named_text(r: &[(Reader, u64)], frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    let mut s = String::new();
+    for ((program, phase, compute), n) in r {
+        let _ = write!(
+            s,
+            " {} phase {} {} {:.2};",
+            if *program == 0 { "(no stage)".to_owned() } else { format!("{program:016x}") },
+            if *phase == 255 { "none".to_owned() } else { phase.to_string() },
+            if *compute { "compute" } else { "graphics" },
+            *n as f64 / f,
+        );
+    }
+    if s.is_empty() { " none".to_owned() } else { s }
+}
+
+/// A watched R32G32B32A32_UINT target's line (waste hunt item 7, 2026-12-29): its clears, its other
+/// writes by writer, its shader reads and of them those that read what a clear left (no write
+/// between, recording order), by reader.
+fn clear_line(d: &Depth, frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    format!(
+        "twin readers (waste hunt 7, CMAC_AMD_W0_COUNTERS) uint target #{} {}x{} format {} over {frames} frames, a \
+         frame: clears {:.2}, other writes {:.2} (render target, copy or resolve destination), unordered access {:.2}; \
+         shader reads {:.2}, of them after a clear with no write between {:.2}; readers after a clear by program, phase, \
+         queue, a frame:{}; writers (the clears left out):{}; all readers:{}",
+        d.number,
+        d.width,
+        d.height,
+        d.format,
+        d.clears as f64 / f,
+        d.uses[Kind::Write as usize].saturating_sub(d.clears) as f64 / f,
+        d.uses[Kind::Unordered as usize] as f64 / f,
+        d.uses[Kind::Read as usize] as f64 / f,
+        d.clear_reads as f64 / f,
+        named_text(&named(&d.clear_readers), frames),
+        named_text(&named(&d.writers), frames),
+        readers_text(&listed(d), frames),
+    )
+}
+
+/// The black box's `amd.w0.clear_reads` (911) for a watched R32G32B32A32_UINT target.
+fn clear_event(d: &Depth, frames: u64) -> [u64; 4] {
+    use crate::cutdiag::{pack16, x10};
+    [
+        pack16([x10(d.clears, frames), x10(d.uses[Kind::Read as usize], frames), x10(d.clear_reads, frames), frames]),
+        pack16([
+            x10(d.uses[Kind::Write as usize].saturating_sub(d.clears), frames),
+            x10(d.uses[Kind::Unordered as usize], frames),
+            d.clear_readers.len() as u64,
+            d.writers.len() as u64,
+        ]),
+        pack16([d.width, u64::from(d.height), u64::from(d.format), u64::from(d.number)]),
+        0,
+    ]
+}
+
+/// The black box's `amd.w0.clear_reader` (912) for a program named (`aux` says reader or writer).
+fn clear_reader_event(r: &(Reader, u64), frames: u64) -> [u64; 4] {
+    use crate::cutdiag::{pack16, x10};
+    let ((program, phase, compute), n) = *r;
+    [program, pack16([u64::from(phase), u64::from(compute), x10(n, frames), 0]), frames, 0]
+}
+
+/// `amd.w0.clear_reader`'s `aux` bits: a reader after a clear, a writer (the number below them).
+pub(crate) const AUX_CLEAR_READER: u16 = 0x100;
+pub(crate) const AUX_CLEAR_WRITER: u16 = 0x200;
+
 /// The black box's `twin_readers` (998) for one texture: copies out, shader reads, of them after an
 /// out ×10 a frame, the frames; copy sources, of them after an out, read-only depth binds, other
 /// uses ×10 a frame; unordered access, other writes ×10 a frame, the readers seen, bit 0 a stencil
@@ -473,6 +615,8 @@ pub(crate) fn report() {
     }
     let bb = mudskipper_blackbox::running();
     let mut out: Vec<(u32, String, [u64; 4], Vec<(Reader, [u64; 2])>, u64)> = Vec::new();
+    #[allow(clippy::type_complexity)] // (one window's rows, read once below)
+    let mut cleared: Vec<(u32, [u64; 4], Vec<(Reader, u64)>, Vec<(Reader, u64)>)> = Vec::new();
     {
         let mut guard = DEPTHS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(depths) = guard.as_mut() else { return };
@@ -485,6 +629,10 @@ pub(crate) fn report() {
             let all: u64 = d.uses.iter().sum::<u64>() + d.outs;
             if all > 0 {
                 out.push((d.number, line(d, frames), event(d, frames), listed(d), all));
+                // (Waste hunt item 7: a watched R32G32B32A32_UINT target's clear counts too.)
+                if d.watched && crate::amd_speed::twin_frame::wide_uint(d.format) {
+                    cleared.push((d.number, clear_event(d, frames), named(&d.clear_readers), named(&d.writers)));
+                }
             }
             // (The window's counts start again; whether an out stands stays.)
             *d = Depth {
@@ -495,6 +643,7 @@ pub(crate) fn report() {
                 stencil: d.stencil,
                 watched: d.watched,
                 after_out: d.after_out,
+                cleared: d.cleared,
                 ..Depth::default()
             };
         }
@@ -508,6 +657,29 @@ pub(crate) fn report() {
             for r in readers {
                 crate::blackbox::note_twin_readers(AUX_READER | n, reader_event(r, frames));
             }
+        }
+    }
+    if bb {
+        cleared.sort_by_key(|c| c.0);
+        for (number, event, readers, writers) in &cleared {
+            let n = (*number).min(0xFF) as u16;
+            crate::blackbox::note_clear_reads(n, *event);
+            for r in readers {
+                crate::blackbox::note_clear_reader(AUX_CLEAR_READER | n, clear_reader_event(r, frames));
+            }
+            for w in writers {
+                crate::blackbox::note_clear_reader(AUX_CLEAR_WRITER | n, clear_reader_event(w, frames));
+            }
+        }
+        if let Some((number, _, readers, writers)) = cleared.first() {
+            mudskipper_blackbox::set_meta(
+                "gpu.twin_readers.clear_reads",
+                &format!(
+                    "uint target #{number} over {frames} frames: readers after a clear:{}; writers:{}",
+                    named_text(readers, frames),
+                    named_text(writers, frames)
+                ),
+            );
         }
     }
     if bb && let Some((number, _, _, readers, _)) = out.iter().max_by_key(|o| o.4) {
@@ -616,6 +788,59 @@ mod tests {
         assert!(l.starts_with("twin readers (p09-a0, CMAC_AMD_W0_COUNTERS) 10-bit target #0 3840x2160 format 24"), "{l}");
         assert!(l.contains("(layer: the present's copy) phase none graphics 1.00 (1.00 after an out);"), "{l}");
         assert_eq!(event(&d, 1)[2] & 0xFFFF, 2);
+    }
+
+    #[test]
+    fn a_watched_uint_target_names_who_reads_what_its_clear_left() {
+        let classify = (0x0e90_505e_u64, 81_u8, true);
+        let writer = (0x00c0_ffee_u64, 74_u8, true);
+        let mut d = Depth { watched: true, width: 2560, height: 1440, format: 3, ..Depth::default() };
+        // (A frame: a write, the clear, a read of what it left, a write, a read of that write.)
+        count_as(&mut d, Kind::Unordered, None, Some(writer), false);
+        count_as(&mut d, Kind::Write, None, None, true);
+        count_as(&mut d, Kind::Read, Some(classify), None, false);
+        assert!(d.cleared);
+        count_as(&mut d, Kind::Write, None, Some((0, 82, false)), false);
+        assert!(!d.cleared);
+        count_as(&mut d, Kind::Read, Some((0xbb, 82, true)), None, false);
+        assert_eq!((d.clears, d.clear_reads), (1, 1));
+        assert_eq!(d.clear_readers[&classify], 1);
+        assert_eq!(d.clear_readers.len(), 1);
+        assert_eq!(d.writers[&writer], 1);
+        assert_eq!(d.writers.len(), 2, "the clear is no writer");
+        let l = line(&d, 1);
+        assert!(l.starts_with("twin readers (waste hunt 7, CMAC_AMD_W0_COUNTERS) uint target #0 2560x1440 format 3"), "{l}");
+        assert!(l.contains("clears 1.00, other writes 1.00"), "{l}");
+        assert!(l.contains("unordered access 1.00"), "{l}");
+        assert!(l.contains("shader reads 2.00, of them after a clear with no write between 1.00"), "{l}");
+        assert!(l.contains("readers after a clear by program, phase, queue, a frame: 000000000e90505e phase 81 compute 1.00;"), "{l}");
+        assert!(l.contains("(no stage) phase 82 graphics 1.00;"), "{l}");
+        let e = clear_event(&d, 1);
+        assert_eq!(e[0], pack(&[10, 20, 10, 1]));
+        assert_eq!(e[1], pack(&[10, 10, 1, 2]));
+        assert_eq!(e[2], pack(&[2560, 1440, 3, 0]));
+        let r = clear_reader_event(&named(&d.clear_readers)[0], 1);
+        assert_eq!(r[0], 0x0e90_505e);
+        assert_eq!(r[1], pack(&[81, 1, 10, 0]));
+        // (A 10-bit target's line and the clear counts' absence from it are as before.)
+        let mut t = Depth { watched: true, width: 3840, height: 2160, format: 24, ..Depth::default() };
+        count_as(&mut t, Kind::Write, None, None, true);
+        assert!(line(&t, 1).starts_with("twin readers (p09-a0, CMAC_AMD_W0_COUNTERS) 10-bit target #0"));
+        // (Not watched, a depth texture keeps no clear counts.)
+        let mut z = Depth::default();
+        count_as(&mut z, Kind::Write, None, Some(writer), true);
+        count_as(&mut z, Kind::Read, Some(classify), None, false);
+        assert_eq!((z.clears, z.clear_reads, z.writers.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn the_clearing_guard_stands_for_its_scope() {
+        assert!(!CLEARING.get());
+        {
+            let _g = clearing();
+            assert!(CLEARING.get());
+        }
+        assert!(!CLEARING.get());
     }
 
     #[test]

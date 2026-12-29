@@ -458,6 +458,13 @@ pub(crate) const fn ten_bit(format: u32) -> bool {
     matches!(format, 23..=25)
 }
 
+/// Whether a format is R32G32B32A32_UINT (3): the waste hunt's item 7 (2026-12-29), the render-size
+/// target the title clears whole before phase 81, watched for who writes it and who reads what the
+/// clear left (`crate::twinreaders`'s clear counts).
+pub(crate) const fn wide_uint(format: u32) -> bool {
+    format == 3
+}
+
 /// This lane's part of the `CMAC_CARD_TIMES` report ([`super::card_rows`]): no rows of its own; with
 /// `CMAC_AMD_W0_COUNTERS` on an AMD card, p02-a2's RGA line next to the window's rows (only read).
 #[allow(clippy::ptr_arg)] // the seam shape every lane's `card_rows` shares (`super::card_rows`)
