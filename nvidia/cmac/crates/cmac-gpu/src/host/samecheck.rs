@@ -238,6 +238,8 @@ impl Check {
                     if wrong.is_empty() { String::new() } else { format!(": KiB {:x?}", &wrong[..wrong.len().min(24)]) },
                 );
                 again += twice.len();
+                // (`CMAC_AMD_HEAP_SAME`: a block found so twice turns its skip off; nothing with it off.)
+                crate::heapfeed::amd_same_card_found_other(twice.len());
                 self.before = wrong;
                 continue;
             };

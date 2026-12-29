@@ -846,6 +846,8 @@ pub mod reserved_events {
         (704..712, "speed plan: translator-pipeline"),
         // (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: 913 used, 914 held.)
         (913..915, "speed plan: waste hunt"),
+        // (2026-12-29, waste hunt #1, `CMAC_AMD_HEAP_SAME`: 918-919.)
+        (918..920, "speed plan: waste hunt"),
     ];
 
     /// The speed plan's lane a code belongs to, if one of [`SPEED_PLAN`]'s.
@@ -5010,6 +5012,17 @@ event_kinds! {
     /// simplifycfg removes them. `aux` 0 armed (once), 1 a program's forwarders removed; the
     /// program's hash, removed | their phis << 32, left | programs << 32, removed in all | runs << 32.
     AmdTtXr360aa = 913, "amd_tt_xr3_60aa", ["program", "removed_phis", "left_programs", "removed_all_runs"];
+    /// Speed plan waste hunt item 1 (`CMAC_AMD_HEAP_SAME`, 2026-12-29, AMD only, off by default;
+    /// `cmac-gpu`'s `heapfeed::amdsame`), every 5 s: the fed graphics heap's 1 KiB blocks the card
+    /// holds already left out of the copy queue. `aux` the way (0 left out, 1 checked and all sent,
+    /// 2 off and all sent); bytes sent; bytes left out (checked: that would have been);
+    /// `pack_u32x2(blocks proved, blocks that differed)`; `pack_u32x2(compare us, writers' wait us)`.
+    AmdHeapSame = 918, "amd.heap_same", ["sent", "left_out", "proved_differed", "compare_wait_us"];
+    /// Speed plan waste hunt item 1 (`CMAC_AMD_HEAP_SAME`): the skip went off for the run, once. `aux`
+    /// 1 its check found a left-out block that differs from its newest send, 2 the card's read back
+    /// (`CMAC_SAME_CHECK`) did; the block (`u64::MAX` for 2); blocks proved; blocks that differed;
+    /// frames since the heap was made.
+    AmdHeapSameOff = 919, "amd.heap_same_off", ["block", "proved", "differed", "frames"];
     /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
     /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both
     /// heaps' builds, 3 refused, 4 named with no build); the program's hash; its stage (0 compute,
@@ -5805,7 +5818,8 @@ mod tests {
         // 15 lanes of 8, the registry's 8, its 20 spares, two overflows of 7 and 8.
         // (And shader-replace's second range, 733-736, translator plan phase 3, 2026-12-28.)
         // (And the waste hunt's 913-914, 2026-12-29.)
-        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8 + 4 + 2);
+        // (And the waste hunt's 918-919, `CMAC_AMD_HEAP_SAME`, 2026-12-29.)
+        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8 + 4 + 2 + 2);
         assert_eq!(speed_plan_lane(975), None);
         assert_eq!(speed_plan_lane(729), None);
     }

@@ -4090,6 +4090,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
+    // (`CMAC_AMD_HEAP_SAME`: the fed heap's part of those waits, for its line; nothing with it off.)
+    crate::heapfeed::amd_same_waited(h_us[HITCH_HEAPFEED]);
     // (The frame's streaming, the learning plan's Phase 0, AMD only: taken here, before the
     // black box's record, which reads the noted copy; nothing on another card. 2026-12-23.)
     let stream = crate::blackbox::storage::take_frame(now);
