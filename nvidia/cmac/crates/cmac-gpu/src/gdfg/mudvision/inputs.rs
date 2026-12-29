@@ -385,7 +385,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         if !l.verdicts.copy_ok(ptr(&motion)) {
             return skip(SKIP_UNPROVEN);
         }
-        let surfaces = if super::config().fill { l.surfaces.clone() } else { Vec::new() };
+        let surfaces = if super::fill::wanted() { l.surfaces.clone() } else { Vec::new() };
         (motion, depth, surfaces)
     };
     // SAFETY: live resources.

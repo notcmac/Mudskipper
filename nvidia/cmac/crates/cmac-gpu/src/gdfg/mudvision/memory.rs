@@ -257,8 +257,13 @@ fn emit_state(r: Option<&Room>, l: Level, frames: u64) {
         ],
     );
     let cfg = switches::config();
-    let cap = slides_for(level, switches::slide_cap(crate::dlssfg::asked()));
-    let reason = if l == Level::Off { OffReason::Memory } else { OffReason::None };
+    // (`slide_cap` already holds the memory level's limit.)
+    let cap = switches::slide_cap(crate::dlssfg::asked());
+    // (Any reason it is off although asked, the memory's among them: `switches::off_reason`.)
+    let reason = match switches::off_reason() {
+        OffReason::None if l == Level::Off => OffReason::Memory,
+        reason => reason,
+    };
     events::emit(
         events::STATE,
         reason as u16,

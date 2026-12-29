@@ -73,10 +73,14 @@ const TRIES: u8 = 8;
 /// Seconds between 1012 events.
 const SAY_EVERY_US: u64 = 5_000_000;
 
-/// Whether the shadow fix runs: the master and `CMAC_AMD_MUDVISION_SHADOW`, and not given up. Cheap.
+/// Whether the shadow fix runs: the master and `CMAC_AMD_MUDVISION_SHADOW`, not given up, and the memory guard's
+/// level lets it copy the maps (not at Reduced or Off: `memory::shadow_copy_allowed`). Cheap.
 #[inline]
 pub(crate) fn wanted() -> bool {
-    super::on() && super::config().shadow && !GAVE_UP.load(Relaxed)
+    super::config().shadow
+        && super::on()
+        && !GAVE_UP.load(Relaxed)
+        && super::memory::shadow_copy_allowed(super::memory::current())
 }
 
 /// The slide's flag bits this lane decides (`common.hlsl`: 1 SHADOW, 2 SHADOW_MASK): SHADOW only with the switch

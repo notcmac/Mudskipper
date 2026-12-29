@@ -10889,6 +10889,30 @@ impl State {
         crate::gdfg::mudvision::inputs::velocity_pass(rt0 as This, depth, &[]);
     }
 
+    /// Mud-Vision's shadow fix: this draw's depth target, first viewport and root arguments
+    /// (`crate::gdfg::mudvision::shadow::cascade_draw`, which returns at once off a cascade phase).
+    fn mudvision_cascade(&self) {
+        if self.depth == 0 {
+            return;
+        }
+        let Some(v) = self.viewports.first() else { return };
+        let mut tables = Vec::new();
+        let mut views = Vec::new();
+        let mut roots: Vec<&[u32]> = Vec::new();
+        for root in &self.graphics {
+            match root {
+                Root::Table(t) => tables.push(*t),
+                Root::View(address, size) => views.push((*address, *size)),
+                Root::Constants(words) => roots.push(words),
+                Root::Four(words) => roots.push(words),
+                Root::Inline(n, words) => roots.push(&words[..usize::from(*n).min(words.len())]),
+                Root::None => {}
+            }
+        }
+        let viewport = [v.TopLeftX, v.TopLeftY, v.Width, v.Height];
+        crate::gdfg::mudvision::shadow::cascade_draw(self.depth as This, viewport, &tables, &views, &roots);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -10941,6 +10965,11 @@ impl State {
                 if crate::gdfg::mudvision::on() {
                     self.mudvision_velocity();
                 }
+            }
+            // Mud-Vision's shadow fix (M3, `CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
+            // a depth target in a cascade phase names the cascade's matrix and texture.
+            if crate::gdfg::mudvision::config().shadow && crate::gdfg::mudvision::shadow::wanted() {
+                self.mudvision_cascade();
             }
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if tile {

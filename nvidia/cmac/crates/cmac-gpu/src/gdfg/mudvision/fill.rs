@@ -30,7 +30,7 @@ const ROW: u64 = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as u64;
 
 /// FILL asked, under the master (both read off on a non-AMD card).
 pub(crate) fn wanted() -> bool {
-    super::on() && super::config().fill
+    super::config().fill && super::on() && super::memory::fill_allowed(super::memory::current())
 }
 
 /// Copies made by inputs::record_copy: N+1's albedo and normal for frame `n`, once copied. None with FILL off.
@@ -41,10 +41,9 @@ pub(crate) fn surfaces_for(n: FrameId) -> Option<[ID3D12Resource; 2]> {
     copied(n)
 }
 
-/// L10's copies (`inputs::surfaces`, on branch mv/l10). Merge: this body becomes `super::inputs::surfaces(n)`
-/// (see "L25 interface note"); the skeleton's inputs.rs has no such function yet.
+/// L10's copies (`inputs::surfaces`), made by `inputs::record_copy` with FILL on.
 fn copied(n: FrameId) -> Option<[ID3D12Resource; 2]> {
-    None
+    super::inputs::surfaces(n)
 }
 
 /// Points of an output of `out` pixels that the shader counts (one in 8 x 8, from 0).

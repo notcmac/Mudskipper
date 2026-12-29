@@ -16797,6 +16797,9 @@ impl Host {
         let mut group_work: Vec<(Option<usize>, AfterSignal)> = Vec::new();
         let mv_at = (!own && queue == crate::queues::GRAPHICS).then(|| mudvision_gbuffer_end(runs, late)).flatten();
         let mut mv_end: Option<MudVisionEnd> = None;
+        // (Its shadow fix, M3 `CMAC_AMD_MUDVISION_SHADOW`: the copy of the cascades behind their end.)
+        let mv_shadow_at = (!own && late && queue == crate::queues::GRAPHICS).then(|| mudvision_cascades_end(runs)).flatten();
+        let mut mv_shadow: Option<(Option<usize>, crate::gdfg::mudvision::frame::FrameId)> = None;
         for (i, list) in runs.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             if timed {
@@ -16920,6 +16923,11 @@ impl Host {
             }
             if mv_at == Some(i) {
                 mv_end = Some(self.mudvision_at_gbuffer_end(this_submission, &mut lists, &mut ends));
+                scopes.end();
+                thin.end();
+            }
+            if mv_shadow_at == Some(i) {
+                mv_shadow = self.mudvision_at_cascades_end(this_submission, &mut lists, &mut ends);
                 scopes.end();
                 thin.end();
             }
@@ -17228,6 +17236,9 @@ impl Host {
             }
             if let Some(end) = mv_end {
                 self.mudvision_sent(end, QueueFence { queue, value: group_value(&marks, end.group, fence) });
+            }
+            if let Some((group, id)) = mv_shadow {
+                crate::gdfg::mudvision::shadow::copied(id, QueueFence { queue, value: group_value(&marks, group, fence) }.into());
             }
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
@@ -21672,7 +21683,10 @@ fn buffers() -> u32 {
     }
     // Mud-Vision (AMD only, off by default): `CMAC_AMD_MUDVISION_BUFFERS`, 2..=16. Off: as below.
     if crate::gdfg::mudvision::on() {
-        return mudvision_buffers(crate::gdfg::mudvision::config().buffers);
+        use crate::gdfg::mudvision::memory;
+        // (The memory guard's Reduced level holds them to 4; decided at the first frame, so a chain
+        // made again after it takes it.)
+        return mudvision_buffers(memory::buffers_for(memory::current(), crate::gdfg::mudvision::config().buffers));
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -30338,6 +30352,20 @@ struct MudVisionEnd {
 
 /// The card-time name of Mud-Vision's G-buffer-end copy list.
 const MUDVISION_COPY_NAME: &str = "layer: mud-vision, n+1 depth and motion copy";
+/// The card-time name of Mud-Vision's shadow cascade copy list (M3).
+const MUDVISION_SHADOW_NAME: &str = "layer: mud-vision, shadow cascade copy";
+
+/// The place in a title submission's `runs` after which the shadow cascades are complete
+/// (`mudvision::phase::cascades_end`), where the shadow fix's copy goes: only while it is on
+/// (`mudvision::shadow::wanted`, under the master). Off: one load, no span read.
+fn mudvision_cascades_end(runs: &[&HostList]) -> Option<usize> {
+    use crate::gdfg::mudvision::{self, phase, shadow};
+    if !mudvision::config().shadow || !shadow::wanted() {
+        return None;
+    }
+    let spans: Vec<phase::Span> = runs.iter().map(|r| r.phase_span()).collect();
+    phase::cascades_end(&spans)
+}
 
 /// The place in a title submission's `runs` after which N+1's G-buffer is complete
 /// (`mudvision::phase::gbuffer_end` over the lists' phase spans), where Mud-Vision's copy goes:
@@ -30401,6 +30429,31 @@ impl Host {
         }
         let group = mudvision_group_end(ends, lists.len());
         MudVisionEnd { group, id, copied }
+    }
+
+    /// In a title submission, right after its list `mudvision_cascades_end` named (M3 shadows):
+    /// our copy of the shadow cascades (`mudvision::shadow::record_copy`), and a fence group
+    /// ending behind it, whose value goes to `shadow::copied`. None: nothing was copied.
+    fn mudvision_at_cascades_end(
+        &self,
+        number: u64,
+        lists: &mut Vec<Option<ID3D12CommandList>>,
+        ends: &mut Vec<usize>,
+    ) -> Option<(Option<usize>, crate::gdfg::mudvision::frame::FrameId)> {
+        use crate::gdfg::mudvision;
+        let id = mudvision::frame::ring().begin_submit();
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, false, MUDVISION_SHADOW_NAME);
+        let recorded = mudvision::shadow::record_copy(self, &list, id);
+        if recorded {
+            crate::cardzones::layer_close(&list);
+        }
+        // SAFETY: an open list of ours; closed also where nothing was recorded, as a list kept is.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out: Option<ID3D12CommandList> = if recorded && closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        lists.push(Some(out?));
+        Some((mudvision_group_end(ends, lists.len()), id))
     }
 
     /// Our list for the G-buffer end's copy: one of the small lists, kept until submission

@@ -442,11 +442,13 @@ pub(crate) fn measuring() -> bool {
     c.stamps || c.probe != ProbeOn::Off || c.camlead
 }
 
-/// What the phase words need: `asked() || config().stamps`. Called by `cardzones::phased()` / `phases_named()`.
+/// What the phase words need: `asked() || config().stamps || config().camlead`. Called by `cardzones::phased()` / `phases_named()`.
 /// (Not `on()`: the render-phase detour is installed at start-up, before any generator runs or the memory level
 /// is decided. With the master off this is `config().stamps` alone, so the off path is unchanged.)
 pub(crate) fn wants_phases() -> bool {
-    config().stamps || asked()
+    let c = config();
+    // (CAMLEAD's lead needs the stamps' End mark, so it takes the phase words too: L06 note.)
+    c.stamps || c.camlead || asked()
 }
 
 /// Slides for a menu count (pure): SLIDES fixed, else the count less one (2x → 1 ... 5x → 4), else 1.
@@ -459,8 +461,9 @@ fn cap_for(slides: Slides, menu_count: u32) -> u8 {
 }
 
 /// Slide cap from the menu's count (`dlssfg::asked()`; 2x → 1 ... 5x → 4), overridden by SLIDES.
+/// The memory guard's level then limits it (`memory::slides_for`: Reduced ≤ 2, Off 0).
 pub(crate) fn slide_cap(menu_count: u32) -> u8 {
-    cap_for(config().slides, menu_count)
+    super::memory::slides_for(super::memory::current(), cap_for(config().slides, menu_count))
 }
 
 /// The menu's "Mud-Vision" choice (interfaces §1.16, L20). Before the switches are read: sets
