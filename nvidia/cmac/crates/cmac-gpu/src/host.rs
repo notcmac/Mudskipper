@@ -26712,7 +26712,12 @@ impl Host {
                         crate::present_queue::Chain {
                             streamline: crate::slfg::has_device(),
                             intel: false,
-                            own_generation: crate::dlssfg::own_wanted(),
+                            // Mud-Vision (AMD only, under its master) presents on this queue: the
+                            // first chain is made while loading, before frame generation is
+                            // wanted, and is not made again, so it asks for the queue itself
+                            // (2026-12-29 flights: every Mud-Vision present was on the
+                            // graphics queue, behind the title's work).
+                            own_generation: crate::dlssfg::own_wanted() || mv_on,
                             single_queue: crate::dlssfg::paced_for_one_queue(),
                         },
                     );
@@ -26803,8 +26808,8 @@ impl Host {
             let mv_waitable = mudvision_waitable(&swap_chain, mv_flags);
             // Mud-Vision's auto-off (AMD only, under its master): it runs on the present queue and
             // waits on the waitable object; a chain made without either turns it off for the run
-            // (said, and 1002 says the reason at the next title frame). The chain is then made
-            // again in the plain shape ([`mudvision_chain_to_change`]).
+            // (said, and 1002 says the reason at the next title frame). The chain keeps its shape
+            // ([`mudvision_chain_to_change`] makes it again only to turn Mud-Vision on).
             if mv_on
                 && let Some(reason) = mudvision_chain_missing(mv_flags, mv_waitable.is_some(), present_queue.is_some())
             {
@@ -30687,6 +30692,14 @@ static MUDVISION_DIFFERS: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 /// for [`MUDVISION_CHANGE_AFTER`] presents. Every switch off: both shapes plain, never.
 fn mudvision_chain_to_change(flags: DXGI_SWAP_CHAIN_FLAG, buffers: u32) -> bool {
     let on = crate::gdfg::mudvision::on();
+    // Turned off: the chain keeps Mud-Vision's shape (a waitable object nobody waits on and
+    // spare back buffers do no harm). Making it again then failed every present with "Access
+    // is denied" in a 2026-12-29 flight and nothing was shown, so it is only made again to
+    // turn Mud-Vision on.
+    if !on {
+        MUDVISION_DIFFERS.store(0, Ordering::Relaxed);
+        return false;
+    }
     let want_flags = mudvision_chain_flags(on, crate::gdfg::mudvision::config().waitable);
     let differs = (want_flags, if on { mudvision_buffer_count(true) } else { 0 }) != (flags, buffers);
     held_for(&MUDVISION_DIFFERS, differs, MUDVISION_CHANGE_AFTER)
