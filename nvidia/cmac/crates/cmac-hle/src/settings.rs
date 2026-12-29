@@ -456,6 +456,11 @@ fn env_with(
             "2" => Some(2.0),
             "3" => Some(3.0),
             "4" if s.target == Target::FrameGenerator => Some(4.0),
+            // Mud-Vision (2026-12-29, AMD only): GDFG's generator in its mode; the mode itself is
+            // asked for at the start ([`ask_mud_vision`]).
+            t if s.target == Target::FrameGenerator && t.eq_ignore_ascii_case(MUD_VISION) => {
+                s.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value)
+            }
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -718,6 +723,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "fsr" => return "FSR".to_owned(),
         "dittosr" | "ditto" => return "DittoSR".to_owned(),
         "gdfg" => return "GDFG".to_owned(),
+        // GDFG's AMD-only mode (2026-12-29), by its name in every language.
+        "mud-vision" => return "Mud-Vision".to_owned(),
         "xess" => return "XeSS".to_owned(),
         "mvfg" => Some("menu.choice.own_motion"),
         // 2026-12-11 (round 3 upstream sync): upstream #5844 (RedactedMule,
@@ -1166,7 +1173,34 @@ fn seeded(text: &str, seeds: &str) -> String {
     first.text()
 }
 
+/// The frame generator's value for Mud-Vision, GDFG's mode on an AMD card (`CMAC_FRAME_GENERATOR`).
+const MUD_VISION: &str = "mud-vision";
+/// Mud-Vision's master switch (`cmac_gpu` `gdfg::mudvision::switches`), read once.
+const MUD_VISION_SWITCH: &str = "CMAC_AMD_MUDVISION";
+
+/// Whether the start asks for Mud-Vision's master switch: `CMAC_FRAME_GENERATOR=mud-vision`, the
+/// switch not set already (a typed `CMAC_AMD_MUDVISION` wins), and an AMD card (`amd`, asked only
+/// then, so another card's start reads nothing more). Pure.
+fn mud_vision_asked(generator: Option<&str>, switch_set: bool, amd: impl FnOnce() -> bool) -> bool {
+    generator.is_some_and(|g| g.trim().eq_ignore_ascii_case(MUD_VISION)) && !switch_set && amd()
+}
+
+/// `CMAC_FRAME_GENERATOR=mud-vision` (2026-12-29): the generator is GDFG ([`env_with`]) and its
+/// mode is asked for by setting `CMAC_AMD_MUDVISION=1` before the engine reads its switches (the
+/// render-phase hooks come after [`load`]). Never on another maker's card. The launcher hands the
+/// switch itself; this is for the variable typed by hand.
+fn ask_mud_vision() {
+    let generator = std::env::var("CMAC_FRAME_GENERATOR").ok();
+    if mud_vision_asked(generator.as_deref(), std::env::var_os(MUD_VISION_SWITCH).is_some(), cmac_gpu::amd_speed::amd) {
+        // SAFETY: at the start, before the title's threads and before the switches are read;
+        // nothing else writes this variable.
+        unsafe { std::env::set_var(MUD_VISION_SWITCH, "1") };
+        println!("settings       {MUD_VISION_SWITCH}=1 (CMAC_FRAME_GENERATOR={MUD_VISION}, an AMD card)");
+    }
+}
+
 pub fn load(path: PathBuf) {
+    ask_mud_vision();
     // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
     cmac_gpu::on_alt_enter(keep_display_mode);
     // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
@@ -2423,6 +2457,8 @@ mod tests {
         env_with,
         // (What a turn lends, 2026-12-26.)
         lent_changes, lent_choice,
+        // (Mud-Vision, 2026-12-29.)
+        MUD_VISION, display_choice, mud_vision_asked,
     };
 
     // 2026-12-18: these choices are live and owned by the layer. In particular "auto"
@@ -3177,5 +3213,38 @@ mod tests {
             resolution_from_env(&[("CMAC_NATIVE_OUTPUT", Some("junk"))]),
             None
         );
+    }
+
+    /// Mud-Vision (2026-12-29): `CMAC_FRAME_GENERATOR=mud-vision` reads as GDFG, its name shows
+    /// as "Mud-Vision", and its switch is asked for on an AMD card only, never over a typed one.
+    #[test]
+    fn mud_vision_is_gdfg_in_its_mode_on_amd_only() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_generator").expect("frame_generator");
+        let read = |text: &str| {
+            let text = text.to_owned();
+            env_with(def, "CMAC_FRAME_GENERATOR", &move |_| Some(text.clone())).map(|(_, v)| v)
+        };
+        let gdfg = def.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value);
+        assert_eq!(gdfg, Some(5.0));
+        for text in ["mud-vision", "Mud-Vision", " MUD-VISION "] {
+            assert_eq!(read(text), gdfg, "{text:?}");
+        }
+        assert_eq!(read("gdfg"), gdfg);
+        assert_eq!(read("mudvision"), None);
+        assert!(!def.choices.iter().any(|c| c.text == MUD_VISION), "never one of F1's choices on another card");
+        assert_eq!(display_choice(Target::FrameGenerator, "mud-vision"), "Mud-Vision");
+        assert_eq!(display_choice(Target::FrameGenerator, "gdfg"), "GDFG");
+        assert!(mud_vision_asked(Some("mud-vision"), false, || true));
+        assert!(mud_vision_asked(Some(" Mud-Vision "), false, || true));
+        assert!(!mud_vision_asked(Some("mud-vision"), false, || false), "never on NVIDIA or Intel");
+        assert!(!mud_vision_asked(Some("mud-vision"), true, || true), "a typed switch wins");
+        for other in [None, Some("gdfg"), Some("dlss"), Some("")] {
+            let mut card_asked = false;
+            assert!(!mud_vision_asked(other, false, || {
+                card_asked = true;
+                true
+            }));
+            assert!(!card_asked, "{other:?}: the card is not asked about without Mud-Vision");
+        }
     }
 }
