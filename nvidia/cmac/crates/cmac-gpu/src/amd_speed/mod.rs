@@ -2,10 +2,10 @@
 //! section 2, and `registry-step0.md` beside it for the lanes): one module per coding lane, so no
 //! lane edits a `mod` line, a switch table or the black box's own file.
 //!
-//! - [`switch`] / [`Switch`]: a `CMAC_AMD_*` switch, read once, on only where it is set to an on
-//!   word AND the card is AMD's (vendor 0x1002, [`crate::hwinfo::amd_card`]). Off by default; on
-//!   any other card always off, whatever is set, but for the names of [`NVIDIA_TRIAL`] (on when
-//!   set to an on word) and [`NVIDIA_DEFAULT_ON`].
+//! - [`switch`] / [`Switch`]: a `CMAC_AMD_*` switch, read once, on only where it is set (to anything
+//!   but an off word or an empty value) or an AMD default ([`AMD_DEFAULT_ON`]), AND the card is
+//!   AMD's (vendor 0x1002, [`crate::hwinfo::amd_card`]). On any other card always off, whatever is
+//!   set, but for the names of [`NVIDIA_TRIAL`] (on when set so) and [`NVIDIA_DEFAULT_ON`].
 //! - [`w0::on`]: whether the speed plan's counters count (`CMAC_AMD_W0_COUNTERS` on an AMD card).
 //! - [`event`], [`event_text`], [`event_note`]: a black-box event of a lane's own code
 //!   (`mudskipper_blackbox::schema::reserved_events::SPEED_PLAN`).
@@ -165,10 +165,11 @@ pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
     "CMAC_AMD_XR1_PLACE",
 ];
 
-/// The parts that may be tried on a card that is not AMD's (2026-12-29): one named here is on there
-/// when set to an on word (`CMAC_AMD_X=1`), and off unset, in [`AMD_DEFAULT_ON`] or not. An AMD
-/// card does not read this list. A name belongs here only if [`Switch`] or [`switch`] is all that
-/// holds its part to AMD cards (no `on_for`, `amd` or vendor check of its own) and it is no
+/// The parts that may be tried on a card that is not AMD's, Intel's included (2026-12-29): one named
+/// here is on there when set to anything but an off word or an empty value (`CMAC_AMD_X=1`; an
+/// unknown word warns and reads as on, `cmac_core::switch`), and off unset, in [`AMD_DEFAULT_ON`] or
+/// not. An AMD card does not read this list. A name belongs here only if [`Switch`] or [`switch`] is
+/// all that holds its part to AMD cards (no `on_for`, `amd` or vendor check of its own) and it is no
 /// translator switch.
 pub const NVIDIA_TRIAL: &[&str] = &[
     // `pieces_host::tiles_first`: the order of tile mappings on the graphics queue.
@@ -183,12 +184,13 @@ pub const NVIDIA_TRIAL: &[&str] = &[
 ];
 
 /// The parts of [`NVIDIA_TRIAL`] whose flight proved them, moved here: on on a card that is not
-/// AMD's unless set to an off word. An AMD card does not read this list.
+/// AMD's unless set to an off word or an empty value. An AMD card does not read this list.
 pub const NVIDIA_DEFAULT_ON: &[&str] = &[];
 
 /// Whether switch `name` is on, the two lists counted: `set` in the environment or not, `asked` as
 /// [`asked_for`] answers. On an AMD card (`amd`) [`on_for`] alone; on any other a name of
-/// [`NVIDIA_TRIAL`] set to an on word, or one of [`NVIDIA_DEFAULT_ON`] not set to an off word. Pure.
+/// [`NVIDIA_TRIAL`] set to anything but an off word or an empty value, or one of
+/// [`NVIDIA_DEFAULT_ON`] unset or set so. Pure.
 pub fn on_for_name(name: &str, set: bool, asked: bool, amd: bool) -> bool {
     if amd {
         return on_for(asked, amd);
@@ -233,13 +235,19 @@ impl Asked {
     }
 }
 
+/// Both answers of switch `name`, from what was read of it: `set` in the environment or not, `asked`
+/// as [`asked_for`] answers. Pure.
+fn answers(name: &str, set: bool, asked: bool) -> Asked {
+    Asked { amd: on_for_name(name, set, asked, true), other: on_for_name(name, set, asked, false) }
+}
+
 /// What the log says of switch `name`, `set` or taken by default, `on` or not on a card that is
 /// AMD's (`amd`) or not. Pure.
 fn words(name: &str, set: bool, on: bool, amd: bool) -> &'static str {
     let listed = !amd && (NVIDIA_TRIAL.contains(&name) || NVIDIA_DEFAULT_ON.contains(&name));
     match (set, listed, on) {
-        (true, true, true) => "the AMD speed plan's switch, an NVIDIA trial (this card is not AMD's): on",
-        (true, true, false) => "the AMD speed plan's switch, an NVIDIA trial (this card is not AMD's): off",
+        (true, true, true) => "the AMD speed plan's switch, a trial on a card that is not AMD's: on",
+        (true, true, false) => "the AMD speed plan's switch, a trial on a card that is not AMD's: off",
         (false, true, true) => "the AMD speed plan's switch, on by the NVIDIA defaults list (this card is not AMD's; =0 turns it off)",
         (true, ..) => "the AMD speed plan's switch (AMD cards only)",
         (false, ..) => "the AMD speed plan's switch, on by the AMD defaults table (AMD cards only; =0 turns it off)",
@@ -254,7 +262,7 @@ fn read_asked(name: &str) -> Asked {
     debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
     let set = std::env::var_os(name).is_some();
     let asked = asked_for(name);
-    let read = Asked { amd: on_for_name(name, set, asked, true), other: on_for_name(name, set, asked, false) };
+    let read = answers(name, set, asked);
     // (Unset and in NVIDIA's defaults list alone, it says nothing on an AMD card.)
     if set || asked || (read.other && !amd()) {
         let amd = amd();

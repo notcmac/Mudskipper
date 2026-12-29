@@ -112,17 +112,55 @@ fn the_amd_defaults_are_on_only_on_an_amd_card() {
     assert!(!asked_for("CMAC_AMD_REGISTRY_TEST_NEVER_SET"));
 }
 
-/// What switch `name` answers for `said` (`None`: unset, else set to an on word or to an off one),
-/// as `read_asked` puts it together, with no environment read.
+/// What is read of switch `name` for `said` (`None`: unset, else set to an on word or to an off one),
+/// by `read_asked`'s own [`answers`], with no environment read.
+fn reads(name: &str, said: Option<bool>, rdna3: bool) -> Asked {
+    answers(name, said.is_some(), said.unwrap_or_else(|| default_for(name, rdna3)))
+}
+
+/// [`reads`] on one kind of card.
 fn answer(name: &str, said: Option<bool>, rdna3: bool, amd: bool) -> bool {
-    on_for_name(name, said.is_some(), said.unwrap_or_else(|| default_for(name, rdna3)), amd)
+    reads(name, said, rdna3).on(amd)
+}
+
+/// The step from what the environment said to both cards' answers, by value: a wrong `set` or
+/// `asked` handed on, or the two cards changed over, fails here.
+#[test]
+fn what_was_read_answers_for_both_kinds_of_card() {
+    // (name; `set`, `asked`; on an AMD card, on another)
+    let cases = [
+        // A trial name (an AMD default too): unset, set on, set off.
+        ("CMAC_AMD_TILES_FIRST", (false, true), (true, false)),
+        ("CMAC_AMD_TILES_FIRST", (true, true), (true, true)),
+        ("CMAC_AMD_TILES_FIRST", (true, false), (false, false)),
+        // An AMD default that is no trial name.
+        ("CMAC_AMD_TLS_PLAN_PARALLEL", (false, true), (true, false)),
+        ("CMAC_AMD_TLS_PLAN_PARALLEL", (true, true), (true, false)),
+        ("CMAC_AMD_TLS_PLAN_PARALLEL", (true, false), (false, false)),
+        // A name on no list.
+        ("CMAC_AMD_REGISTRY_TEST_NEVER_SET", (false, false), (false, false)),
+        ("CMAC_AMD_REGISTRY_TEST_NEVER_SET", (true, true), (true, false)),
+        ("CMAC_AMD_REGISTRY_TEST_NEVER_SET", (true, false), (false, false)),
+    ];
+    for (name, (set, asked), (amd, other)) in cases {
+        let read = answers(name, set, asked);
+        assert_eq!((read.amd, read.other), (amd, other), "{name}: set {set}, asked {asked}");
+        assert_eq!((read.on(true), read.on(false), read.any()), (amd, other, amd || other), "{name}: set {set}, asked {asked}");
+        if !set {
+            assert_eq!(asked, default_for(name, false), "{name}: unset, asked for by the AMD defaults table alone");
+        }
+    }
 }
 
 /// The NVIDIA lists (2026-12-29) change nothing on an AMD card: each default answers there as
 /// `on_for` alone did, and its log lines are the ones they were.
 #[test]
 fn the_nvidia_lists_change_nothing_on_an_amd_card() {
-    assert_eq!((AMD_DEFAULT_ON.len(), AMD_DEFAULT_ON_RDNA3.len()), (15, 1));
+    assert_eq!(
+        (AMD_DEFAULT_ON.len(), AMD_DEFAULT_ON_RDNA3.len()),
+        (15, 1),
+        "the AMD defaults are counted here on purpose: if a merge added or took out one, update this count, it is no fault"
+    );
     for rdna3 in [false, true] {
         for name in AMD_DEFAULT_ON {
             assert!(answer(name, None, rdna3, true), "{name}: unset, on");
@@ -166,8 +204,8 @@ fn a_trial_name_is_on_on_another_card_only_when_typed() {
         assert!(!answer(name, None, false, false), "{name}: unset, off");
         assert!(answer(name, Some(true), false, false), "{name}: an on word, on");
         assert!(!answer(name, Some(false), false, false), "{name}: an off word, off");
-        assert!(words(name, true, true, false).ends_with("an NVIDIA trial (this card is not AMD's): on"));
-        assert!(words(name, true, false, false).ends_with("an NVIDIA trial (this card is not AMD's): off"));
+        assert!(words(name, true, true, false).ends_with("a trial on a card that is not AMD's: on"));
+        assert!(words(name, true, false, false).ends_with("a trial on a card that is not AMD's: off"));
     }
     // A name on neither list: off whatever is set, an AMD default too.
     for name in ["CMAC_AMD_REGISTRY_TEST_NEVER_SET", "CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_HEAP_SAME", "CMAC_AMD_XR1_PLACE"] {
@@ -189,7 +227,7 @@ fn both_ways_to_ask_follow_the_lists() {
         ("CMAC_AMD_REGISTRY_TEST_TRIAL_OFF", Some(false), [false, false]),
     ];
     for (kept_as, said, on) in cases {
-        let read = Asked { amd: answer(TRIAL, said, false, true), other: answer(TRIAL, said, false, false) };
+        let read = reads(TRIAL, said, false);
         let s = Switch::new(TRIAL);
         assert!(s.asked.set(read).is_ok());
         // (Under a name of this test's own: the list is the process's.)
