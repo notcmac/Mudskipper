@@ -3854,6 +3854,29 @@ mod tests {
         }
     }
 
+    /// 2026-12-29: the question about a preset's new settings has a space between its sentences, in
+    /// every language (five had none).
+    #[test]
+    fn the_new_settings_question_has_a_space_after_each_sentence() {
+        for (language, text) in [
+            ("en", include_str!("../../../../../locales/en.json")),
+            ("de", include_str!("../../../../../locales/de.json")),
+            ("es", include_str!("../../../../../locales/es.json")),
+            ("fr", include_str!("../../../../../locales/fr.json")),
+            ("pl", include_str!("../../../../../locales/pl.json")),
+            ("pt-BR", include_str!("../../../../../locales/pt-BR.json")),
+            ("tr", include_str!("../../../../../locales/tr.json")),
+            ("zh-CN", include_str!("../../../../../locales/zh-CN.json")),
+            ("zh-TW", include_str!("../../../../../locales/zh-TW.json")),
+        ] {
+            for key in ["\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\""] {
+                let line = text.lines().find_map(|l| l.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{language}: no {key}"));
+                let letters: Vec<char> = line.chars().collect();
+                assert!(!letters.windows(2).any(|w| w[0] == '.' && (w[1].is_alphabetic() || w[1] == '¿')), "{language}: {line}");
+            }
+        }
+    }
+
     /// 2026-12-29: off in Potato and Performance, motion blur comes back when another preset is
     /// picked; a plain start leaves an "off" of F1's alone, whether the launcher wrote one before
     /// (its mark has the row) or never did.

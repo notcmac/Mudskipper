@@ -2703,7 +2703,7 @@
     "launcher.info.plus.testing": "Adaptive Engine est intégré et désactivé jusqu'à ce qu'il soit testé sur cette carte : Paramètres, tout en haut.",
     "launcher.custom.quality": "Qualité graphique",
     "launcher.pop.renew.go": "Utiliser les nouveaux",
-    "launcher.pop.renew.faster": "Il demande maintenant un peu moins à votre carte, ce qui est plus rapide.Voulez-vous les nouveaux réglages ou garder les vôtres ?",
+    "launcher.pop.renew.faster": "Il demande maintenant un peu moins à votre carte, ce qui est plus rapide. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
     "launcher.pop.renew.finer": "L'image est maintenant plus nette et les cartes RTX rapides ont de meilleurs reflets. Cela demande un peu plus à votre carte. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
     "launcher.pop.renew.note": "Si vous gardez les vôtres, rien ne change et ils s'appellent Personnalisé. Vous pouvez choisir {0} à tout moment.",
     "launcher.pop.renew.title": "{0} a de nouveaux réglages",
