@@ -186,13 +186,12 @@ pub fn cost(view: &View<'_>) -> Vec<Verdict> {
     vec![cite(v, &queue, "cost")]
 }
 
-/// Whether Mud-Vision was on at `us` (the last state report before it said so; on from the first
-/// state that was on when none came before).
+/// Whether Mud-Vision was on at `us`: as the last state report before it said; before the first
+/// report, as the first one says (the engine says its state at its decision, before the first
+/// present, and at each change; review: the first seconds were counted as off).
 fn on_at(states: &[&EventRec], us: u64) -> bool {
-    match states.iter().filter(|e| e.us <= us).max_by_key(|e| e.us) {
-        Some(e) => e.p[0] & MODE_ON != 0,
-        None => false,
-    }
+    let at = states.iter().filter(|e| e.us <= us).max_by_key(|e| e.us);
+    at.or_else(|| states.iter().min_by_key(|e| e.us)).is_some_and(|e| e.p[0] & MODE_ON != 0)
 }
 
 /// `mudvision_blocking` (1009).
@@ -473,8 +472,14 @@ mod tests {
         let v = blocking(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("1 presents blocked off"), "{}", v[0].title);
-        // (Before it was on: not counted.)
+        // (Before the first report: as the first report says. Review fix: on from the start.)
         let e = [ev(1, EventKind::PresentBlock, 4, [9_000, 0, 4, 0]), ev(2, EventKind::MudvisionState, 0, [MODE, 2, 90, 600]), pacer];
+        assert_eq!(blocking(&view(&e))[0].severity, Severity::Warning);
+        let off = ev(2, EventKind::MudvisionState, 2, [MODE & !MODE_ON, 2, 90, 600]);
+        let e = [ev(1, EventKind::PresentBlock, 4, [9_000, 0, 4, 0]), off, pacer];
+        assert_eq!(blocking(&view(&e))[0].severity, Severity::Info, "off from the start: not counted");
+        // Turned off mid-run (said at the change): a later block is not counted.
+        let e = [on, ev(2, EventKind::MudvisionState, 2, [MODE & !MODE_ON, 2, 90, 600]), pacer, ev(5, EventKind::PresentBlock, 4, [9_000, 0, 4, 0])];
         assert_eq!(blocking(&view(&e))[0].severity, Severity::Info);
         let e = [on, ev(2, EventKind::MudvisionPresent, 0, [2_500, 3, 4, 0])];
         let v = blocking(&view(&e));

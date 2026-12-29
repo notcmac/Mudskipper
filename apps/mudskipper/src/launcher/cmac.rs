@@ -981,14 +981,21 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         to_menu("frame_generator", generator, "CMAC_FRAME_GENERATOR", why);
         // Mud-Vision (2026-12-29), GDFG's mode: chosen in Settings' frame generator row, on an
         // AMD card with GDFG generating only; with GDFG or Off chosen the switch is not set.
-        if amd && generator == "gdfg" && c.mud_vision_main() {
+        // (Not where the Extra settings type GDFG off, as a scene flight does: the engine would
+        // run Mud-Vision's per-frame work with no frame generation, review 2026-12-29.)
+        if amd && generator == "gdfg" && c.mud_vision_main() && super::choices::gdfg_typed_off(&c.extra).is_none() {
             set(super::choices::MUD_VISION, "1".to_owned(), "Mud-Vision chosen: GDFG's mode on an AMD card");
         }
     }
     // (Said after the last `set`, as the generator's line.)
-    let mud_vision_line = (c.mud_vision_chosen() && !c.mud_vision_main()).then(|| {
-        format!("{}: Mud-Vision chosen, but GDFG does not generate (frame generation off, no upscaler, or Intel XeSS chosen): off", super::choices::MUD_VISION)
-    });
+    let mud_vision_line = if !c.mud_vision_chosen() {
+        None
+    } else if !c.mud_vision_main() {
+        Some(format!("{}: Mud-Vision chosen, but GDFG does not generate (frame generation off, no upscaler, or Intel XeSS chosen): off", super::choices::MUD_VISION))
+    } else {
+        super::choices::gdfg_typed_off(&c.extra)
+            .map(|why| format!("{}: Mud-Vision chosen, but GDFG does not generate ({why}): off", super::choices::MUD_VISION))
+    };
     // Reflex as chosen on an RTX card (Off, On, On + Boost: a row of its own
     // since 2026-12-08; it was always On); off on any other.
     let reflex = REFLEX[c.reflex.min(REFLEX.len() - 1)].0;
@@ -5686,6 +5693,15 @@ mod tests {
             assert!(!env.contains_key(switch), "{c:?}");
             assert!(said.iter().any(|l| l.starts_with(switch) && l.ends_with(": off")), "{said:?}");
         }
+        // Review fix: GDFG typed off in Extra (a scene flight), or "on" typed by hand.
+        for typed in ["CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off", "CMAC_FRAME_GENERATOR=fsr"] {
+            let c = Choices { extra: format!("{mv};{typed}"), ..amd.clone() };
+            let (env, said, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            assert!(!env.contains_key(switch), "{typed}");
+            assert!(said.iter().any(|l| l.starts_with(switch) && l.ends_with(": off")), "{said:?}");
+        }
+        let (env, _, _) = cmac_env(&Choices { extra: format!("{switch}=on"), ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
+        assert_eq!(env.get(switch).map(String::as_str), Some("1"), "the engine's on words");
         // Never on another maker's card, even typed by hand.
         for maker in [Maker::NvidiaRtx, Maker::Other] {
             let (env, said, menu) = cmac_env(&Choices { maker, ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));

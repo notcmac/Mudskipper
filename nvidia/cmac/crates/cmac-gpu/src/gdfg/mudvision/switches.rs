@@ -4,7 +4,8 @@
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
 //! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
-//! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG.
+//! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
+//! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
 //! Every switch that is set says so once in the log and as the black box's meta `speed.<NAME>`.
 
 use super::OffReason;
@@ -397,17 +398,56 @@ fn state() -> u8 {
     }
 }
 
-/// A generator other than GDFG generates now (DLSS, FSR, MVFG or DittoSR named): Mud-Vision rides on GDFG only.
-/// Before any generator runs this is false, so what is made before the first present (the swap chain) already
-/// sees Mud-Vision on.
-fn other_generator() -> bool {
-    crate::dlssfg::running().is_some_and(|g| g != crate::dlssfg::Generator::Gdfg)
+/// The last generator seen running ([`generator_ok`]): none yet, GDFG, or another one.
+const SEEN_NONE: u8 = 0;
+const SEEN_GDFG: u8 = 1;
+const SEEN_OTHER: u8 = 2;
+static SEEN: AtomicU8 = AtomicU8::new(SEEN_NONE);
+
+/// Whether frame generation is GDFG's now (pure; tested). `running`: `Some(true)` GDFG runs, `Some(false)`
+/// another generator runs, `None` none runs. With none running (before the first generator decision, a swap
+/// chain being made again, frame generation turned off in the menu) it counts only while frame generation is
+/// still asked for and can run (`effective`, `dlssfg::generator_effective`) and the last generator seen was not
+/// another one: frame generation turned off in F1 turns Mud-Vision off with it.
+fn generator_ok_of(running: Option<bool>, seen: u8, effective: bool) -> bool {
+    match running {
+        Some(gdfg) => gdfg,
+        None => seen != SEEN_OTHER && effective,
+    }
 }
 
-/// The master: asked for, an AMD card, and the generator is GDFG. One atomic load after the first call.
+/// Mud-Vision rides on GDFG only: GDFG generates, or (none running yet) frame generation is asked for and the
+/// last generator seen was GDFG ([`generator_ok_of`]).
+fn generator_ok() -> bool {
+    let running = crate::dlssfg::running().map(|g| g == crate::dlssfg::Generator::Gdfg);
+    if let Some(gdfg) = running {
+        let seen = if gdfg { SEEN_GDFG } else { SEEN_OTHER };
+        if SEEN.load(Relaxed) != seen {
+            SEEN.store(seen, Relaxed);
+        }
+        return gdfg;
+    }
+    generator_ok_of(None, SEEN.load(Relaxed), crate::dlssfg::generator_effective())
+}
+
+/// The master: asked for, an AMD card, GDFG's frame generation ([`generator_ok`]), not turned off in the menu
+/// and not by the memory guard. One atomic load while it is off (every switch off: the first one).
 /// `memory::allowed()` can turn it off later (auto-off): `on()` then returns false from the next frame.
 pub(crate) fn on() -> bool {
-    state() == ON && !MENU_OFF.load(Relaxed) && !other_generator() && super::memory::allowed()
+    state() == ON && !MENU_OFF.load(Relaxed) && generator_ok() && super::memory::allowed()
+}
+
+/// Before a swap chain is made (`Host::presenter`): what decides Mud-Vision's chain shape is decided first, so
+/// the chain is made as it will run. The memory level (Reduced: 4 back buffers; Off: no waitable chain at all)
+/// and the thin-list check (`OffReason::NotThin`). Nothing unless the master was asked for on an AMD card.
+pub(crate) fn before_chain() {
+    if state() != ON {
+        return;
+    }
+    super::memory::decide_at_first_frame();
+    if !crate::list::thin_on() {
+        turn_off(OffReason::NotThin);
+    }
 }
 
 /// Why Mud-Vision is off although asked ([`OffReason::None`]: on, or not asked). For 1002 `mudvision_state`.
@@ -416,7 +456,7 @@ pub(crate) fn off_reason() -> OffReason {
         ON => Ok(()),
         _ => Err(reason_from(OFF_REASON.load(Relaxed))),
     };
-    live_reason(decided, MENU_OFF.load(Relaxed), other_generator(), super::memory::allowed())
+    live_reason(decided, MENU_OFF.load(Relaxed), !generator_ok(), super::memory::allowed())
 }
 
 /// Turns Mud-Vision off for the rest of the run, with the reason: a lane that finds it cannot run (no thin
@@ -444,13 +484,15 @@ pub(crate) fn measuring() -> bool {
     c.stamps || c.probe != ProbeOn::Off || c.camlead
 }
 
-/// What the phase words need: `asked() || config().stamps || config().camlead`. Called by `cardzones::phased()` / `phases_named()`.
+/// What the phase words need: `asked()` or any measuring switch ([`measuring`]: STAMPS, PROBE, CAMLEAD).
+/// Called by `cardzones::phased()` / `phases_named()`, and the stamps' own gate (`stamps::active`).
 /// (Not `on()`: the render-phase detour is installed at start-up, before any generator runs or the memory level
-/// is decided. With the master off this is `config().stamps` alone, so the off path is unchanged.)
+/// is decided. With every switch off this is false, so the off path is unchanged.)
 pub(crate) fn wants_phases() -> bool {
-    let c = config();
-    // (CAMLEAD's lead needs the stamps' End mark, so it takes the phase words too: L06 note.)
-    c.stamps || c.camlead || asked()
+    // (CAMLEAD's lead needs the stamps' End mark, so it takes the phase words too: L06 note. PROBE needs the
+    // phase spans for its G-buffer end (`host::mudvision_gbuffer_end`) and the stamps' GbufEnd marks for its
+    // pairing (`stamps::take_gbuf_ends`), so PROBE alone brings both.)
+    measuring() || asked()
 }
 
 /// Slides for a menu count (pure): SLIDES fixed, else the count less one (2x → 1 ... 5x → 4), else 1.
@@ -638,6 +680,36 @@ mod tests {
             assert_eq!(reason_from(r) as u16, r);
         }
         assert_eq!(reason_from(99), OffReason::None);
+    }
+
+    /// Review fix: on() needs GDFG's frame generation. Running GDFG on; another generator off; none running:
+    /// only while frame generation is asked and can run, and never after another generator was seen.
+    #[test]
+    fn the_generator_gate() {
+        assert!(generator_ok_of(Some(true), SEEN_NONE, false));
+        assert!(generator_ok_of(Some(true), SEEN_OTHER, false));
+        assert!(!generator_ok_of(Some(false), SEEN_GDFG, true));
+        // Before the first decision: as frame generation is asked.
+        assert!(generator_ok_of(None, SEEN_NONE, true));
+        assert!(!generator_ok_of(None, SEEN_NONE, false), "a flight with frame generation off");
+        // GDFG ran, then frame generation was turned off in F1: off.
+        assert!(!generator_ok_of(None, SEEN_GDFG, false));
+        // GDFG ran, its chain being made again (still asked): kept on, the chain keeps its shape.
+        assert!(generator_ok_of(None, SEEN_GDFG, true));
+        // Another generator ran last: off until GDFG runs again.
+        assert!(!generator_ok_of(None, SEEN_OTHER, true));
+    }
+
+    /// Review fix: PROBE alone (no master, no STAMPS) brings the phase words and the stamps.
+    #[test]
+    fn probe_alone_is_measuring() {
+        let c = cfg(&[(PROBE, "compute")], true);
+        assert!(!c.master && !c.stamps && c.probe == ProbeOn::Compute);
+        assert!(c.stamps || c.probe != ProbeOn::Off || c.camlead, "what `measuring` and `wants_phases` read");
+        // (The process's own switches: nothing set, nothing wanted.)
+        if !config().master && config().probe == ProbeOn::Off && !config().stamps && !config().camlead {
+            assert!(!wants_phases() && !measuring());
+        }
     }
 
     #[test]

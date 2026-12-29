@@ -457,9 +457,10 @@ fn env_with(
             "3" => Some(3.0),
             "4" if s.target == Target::FrameGenerator => Some(4.0),
             // Mud-Vision (2026-12-29, AMD only): GDFG's generator in its mode; the mode itself is
-            // asked for at the start ([`ask_mud_vision`]).
+            // asked for at the start ([`ask_mud_vision`]). On another card the word is no value,
+            // as before it (review: it must not put GDFG in DLSS-G's place on an NVIDIA card).
             t if s.target == Target::FrameGenerator && t.eq_ignore_ascii_case(MUD_VISION) => {
-                s.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value)
+                mud_vision_value(s, cmac_gpu::amd_speed::amd)
             }
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
@@ -1183,6 +1184,15 @@ const MUD_VISION_SWITCH: &str = "CMAC_AMD_MUDVISION";
 /// then, so another card's start reads nothing more). Pure.
 fn mud_vision_asked(generator: Option<&str>, switch_set: bool, amd: impl FnOnce() -> bool) -> bool {
     generator.is_some_and(|g| g.trim().eq_ignore_ascii_case(MUD_VISION)) && !switch_set && amd()
+}
+
+/// The frame generator's value for `CMAC_FRAME_GENERATOR=mud-vision`: GDFG's on an AMD card (`amd`),
+/// none on any other (the word unknown there, as before Mud-Vision). Pure but for `amd`.
+fn mud_vision_value(s: &Setting, amd: impl FnOnce() -> bool) -> Option<f64> {
+    if !amd() {
+        return None;
+    }
+    s.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value)
 }
 
 /// `CMAC_FRAME_GENERATOR=mud-vision` (2026-12-29): the generator is GDFG ([`env_with`]) and its
@@ -2458,7 +2468,7 @@ mod tests {
         // (What a turn lends, 2026-12-26.)
         lent_changes, lent_choice,
         // (Mud-Vision, 2026-12-29.)
-        MUD_VISION, display_choice, mud_vision_asked,
+        MUD_VISION, display_choice, mud_vision_asked, mud_vision_value,
     };
 
     // 2026-12-18: these choices are live and owned by the layer. In particular "auto"
@@ -3226,9 +3236,14 @@ mod tests {
         };
         let gdfg = def.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value);
         assert_eq!(gdfg, Some(5.0));
+        // (This machine's card decides what the word reads as.)
+        let here = if cmac_gpu::amd_speed::amd() { gdfg } else { None };
         for text in ["mud-vision", "Mud-Vision", " MUD-VISION "] {
-            assert_eq!(read(text), gdfg, "{text:?}");
+            assert_eq!(read(text), here, "{text:?}");
         }
+        // Review fix: GDFG on an AMD card only; on NVIDIA or Intel the word is no value.
+        assert_eq!(mud_vision_value(def, || true), gdfg);
+        assert_eq!(mud_vision_value(def, || false), None);
         assert_eq!(read("gdfg"), gdfg);
         assert_eq!(read("mudvision"), None);
         assert!(!def.choices.iter().any(|c| c.text == MUD_VISION), "never one of F1's choices on another card");
