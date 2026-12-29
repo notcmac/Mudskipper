@@ -2,7 +2,7 @@
 //! graphics values only. A profile can never target a path, load an
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
-use super::super::choices::DRAW;
+use super::super::choices::{DRAW, RT_MEDIUM, rt_level_on};
 use super::super::more_better;
 use super::*;
 use kit::{INK, Icon, mix, with_alpha};
@@ -230,8 +230,9 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // never FSR's: `cmac::frame_generator`). Then:
 // - Potato: every graphics setting off or at its lowest ([`potato`]), with frame
 //   generation on at 4x (the owner, the same evening);
-// - Low: the Series S console mode (`--console series-s`), FSR or DLSS Balanced;
-// - Medium: the Series X console mode, the game's own, Balanced;
+// - Low: the Series S console mode (`--console series-s`), FSR or DLSS Performance, rays at Low
+//   and [`PERFORMANCE_KEYS`] (2026-12-29: it was Balanced's picture on the Series S);
+// - Medium: the Series X console mode, the game's own, Balanced, rays at Medium;
 // - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Quality;
 // - Ultra: another port's "PS5 Pro" preset (`mudskipper_menu::lmb_presets`,
 //   `more_better::choose`), with Quality. (2026-12-26, the owner: the upscaler's mode goes
@@ -392,9 +393,15 @@ const ULTRA_PERFORMANCE: usize = 6;
 /// generation makes them: GDFG has 4x on every card; DLSS's makes what the card
 /// and its driver give (4x on an RTX 50, 2x on an RTX 40).
 pub(super) const POTATO_FRAMES: u8 = 4;
-/// High's Ray tracing level (2026-12-24, the owner: (words left out)):
-/// Medium of [`RT_LEVELS`].
-pub(super) const HIGH_RT: usize = 2;
+const PERFORMANCE: usize = 3;
+/// Performance's Ray tracing level (2026-12-29): Low of [`RT_LEVELS`], no ray-traced shadows of
+/// moving things.
+const LOW_RT: usize = 1;
+/// What Performance has below Balanced beside its upscaler and rays (2026-12-29, the owner: the
+/// two felt the same): textures a step down, the sun's shadow maps at medium (the game's own is
+/// high), no motion blur and no depth of field.
+const PERFORMANCE_KEYS: [(&str, &str); 4] =
+    [("CMAC_TEXTURE_DETAIL", "1"), ("CMAC_MOTION_BLUR", "0"), ("CMAC_DEPTH_OF_FIELD", "0"), ("ini.directional_shadow_quality", "medium")];
 
 /// The texture rows of Custom's menu kept as start rows (`cmac::test_build`): 16x anisotropic
 /// filtering and the texture sharpness, with an older launcher's sharpness. A preset takes
@@ -592,10 +599,19 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
         POTATO => potato(c),
         LOW => {
             c.series_s = true;
-            c.fsr = BALANCED;
+            c.fsr = PERFORMANCE;
+            if c.ray_tracing {
+                c.rt_level = LOW_RT;
+            }
+            for (key, value) in PERFORMANCE_KEYS {
+                set(c, key, value);
+            }
         }
         MEDIUM => {
             c.fsr = BALANCED;
+            if c.ray_tracing {
+                c.rt_level = rt_level_on(c.maker, RT_MEDIUM);
+            }
             fine_reflections(c, false);
         }
         HIGH => {
@@ -607,7 +623,7 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             // holds Low and Medium only, and not on an AMD card since 2026-12-28, where they follow
             // the level too; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
             if c.ray_tracing {
-                c.rt_level = HIGH_RT;
+                c.rt_level = rt_level_on(c.maker, RT_MEDIUM);
             }
             set(c, &pro_key("rt_directional_shadows"), "");
             fine_sun_shadows(c);
@@ -730,7 +746,7 @@ impl Picture {
                 c.sharpen,
                 c.borderless as _,
                 c.ray_tracing as _,
-                c.rt_level,
+                rt_level_on(c.maker, c.rt_level),
                 c.graphics,
                 c.antilag as _,
             ],
@@ -779,7 +795,8 @@ impl Picture {
         c.sharpen = sharp;
         c.borderless = borderless != 0;
         c.ray_tracing = rt != 0;
-        c.rt_level = level;
+        // (Medium in a profile saved before 2026-12-29 is High on an RTX card.)
+        c.rt_level = rt_level_on(c.maker, level);
         c.graphics = graphics;
         c.antilag = anti != 0;
         c.cap.clone_from(&self.cap);
@@ -953,6 +970,9 @@ struct Undo {
     /// it is). `None` after every other action, which leaves DLSS 5 as the
     /// player has it.
     neural: Option<usize>,
+    /// Whether a preset picked before was still to be written whole ([`cmac::preset_picked`]),
+    /// where this action picked one; `None` after every other action, which leaves that alone.
+    whole: Option<bool>,
 }
 
 impl Undo {
@@ -963,6 +983,7 @@ impl Undo {
             before: c.before_preset.clone(),
             base: None,
             neural: None,
+            whole: None,
         }
     }
 
@@ -1005,10 +1026,11 @@ const OLD_IDS: [&str; 5] = ["cmac", "max_fps", "performance", "balanced", "quali
 const BASE_FILE: &str = "profile-in-use.txt";
 /// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
 /// a preset kept there without it was picked in an earlier launcher.
-const PRESETS_OF: &str = "2026-12-26";
-/// The presets whose settings changed that day: Balanced, Quality and Best picture. (A file from
-/// before holds the settings themselves, so nothing changes by itself.)
-const RENEWED: [usize; 3] = [MEDIUM, HIGH, ULTRA];
+const PRESETS_OF: &str = "2026-12-29";
+/// The presets whose settings changed, each with the day they last did: Quality and Best picture
+/// on 2026-12-26, Performance and Balanced (its rays Medium) on 2026-12-29. (A file from before
+/// holds the settings themselves, so nothing changes by itself.)
+const RENEWED: [(usize, &str); 4] = [(LOW, PRESETS_OF), (MEDIUM, PRESETS_OF), (HIGH, "2026-12-26"), (ULTRA, "2026-12-26")];
 
 /// The name kept for the profile `index`: a preset's, Custom's or a saved
 /// profile's file.
@@ -1039,8 +1061,9 @@ fn base_of(l: &List, kept: &str) -> Option<String> {
 fn picked_before(kept: &str) -> Option<usize> {
     let mut lines = kept.lines().map(str::trim);
     let key = lines.next()?;
-    let index = RENEWED.into_iter().find(|&n| IDS[n] == key)?;
-    (lines.next() != Some(PRESETS_OF)).then_some(index)
+    let (index, changed) = RENEWED.into_iter().find(|&(n, _)| IDS[n] == key)?;
+    // (Days written year first: the earlier one is the lesser text; none kept is the least.)
+    (lines.next().unwrap_or_default() < changed).then_some(index)
 }
 
 /// The profile `index` put into `c`. Custom changes nothing: it starts from the
@@ -1204,7 +1227,7 @@ pub(super) fn starts(c: &Choices) -> Vec<Start> {
 /// Which preset `c` is to the letter, for a play's log: `potato`, `low`, `medium`, `high` or
 /// `ultra`, else `own`. By the launcher's own presets alone, so that any thread can ask; no name
 /// of a player's own profile is ever said. (CMAC, Balanced and Performance until 2026-12-24.)
-pub(super) fn look_word(c: &Choices) -> &'static str {
+pub(in crate::launcher) fn look_word(c: &Choices) -> &'static str {
     let is = |n: usize| {
         let mut copy = c.clone();
         preset(&mut copy, n);
@@ -1251,7 +1274,15 @@ pub(super) fn renew(window: HWND) {
         l.renew = None;
         (!is_exactly(l, &c, index)).then(|| title(l, index))
     });
-    let take = name.is_none_or(|name| ask::yes(window, renew_box(index, &name)));
+    // (Its new settings are the ones in use, as Balanced's are on an RTX card: nothing to ask, and
+    // what F1 changed stays, 2026-12-29. Only the day is kept.)
+    let Some(name) = name else {
+        if let Ok(root) = home() {
+            keep_base(&root, Some(IDS[index]));
+        }
+        return;
+    };
+    let take = ask::yes(window, renew_box(index, &name));
     act(window, Action::Use(if take { index } else { CUSTOM }));
 }
 
@@ -1685,7 +1716,7 @@ pub(super) fn replace_box(name: &str) -> ask::Popup {
 /// The preset `index`, called `name`, has new settings ([`renew`]). Enter and the controller
 /// start on Keep my settings.
 pub(super) fn renew_box(index: usize, name: &str) -> ask::Popup {
-    let text = if index == MEDIUM { "launcher.pop.renew.faster" } else { "launcher.pop.renew.finer" };
+    let text = if index == LOW || index == MEDIUM { "launcher.pop.renew.faster" } else { "launcher.pop.renew.finer" };
     ask::Popup::question(tf("launcher.pop.renew.title", &[&name]))
         .text(t(text))
         .note(tf("launcher.pop.renew.note", &[&name]))
@@ -1744,6 +1775,13 @@ fn asks_first(l: &List, c: &Choices, n: usize) -> bool {
     n != index && n != CUSTOM && own_settings && !is_exactly(l, c, n)
 }
 
+/// Whether `a` has all of its settings written into the engine's files at the next start, over
+/// what F1 changed there since (2026-12-29): a preset picked (its Reset picks it again) and Reset
+/// all. Not a saved profile, nor Custom, which is the settings as they are.
+fn writes_whole(a: Action) -> bool {
+    matches!(a, Action::Pick(n) | Action::Use(n) if n < CUSTOM) || a == Action::ResetAll
+}
+
 fn perform(window: HWND, a: Action) -> Result<()> {
     let mut c = chosen(window);
     let root = home()?;
@@ -1767,8 +1805,11 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
 
+            // (A preset goes to the engine's files whole at the next start, over what F1 changed
+            // there: 2026-12-29. A saved profile picked after it goes as it always did.)
+            let whole = (n != CUSTOM).then(|| cmac::preset_picked(&root, writes_whole(a)));
             LIST.with_borrow_mut(|l| {
-                l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(&c) });
+                l.undo = Some(Undo { base: l.base.clone(), whole, ..Undo::capture(&c) });
                 put(l, &mut c, n);
                 l.base = key_at(l, n);
                 keep_base(&root, l.base.as_deref());
@@ -1796,6 +1837,9 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Undo => {
             let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return Ok(()) };
             undo.apply(&mut c);
+            if let Some(whole) = undo.whole {
+                cmac::preset_picked(&root, whole);
+            }
             keep_base(&root, undo.base.as_deref());
             LIST.with_borrow_mut(|l| l.base = undo.base);
         }
@@ -1936,6 +1980,9 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
             settings::reset(&mut c, None)?;
+            if writes_whole(a) {
+                cmac::preset_picked(&root, true);
+            }
         }
         Action::Shortcut => {
             settings::window_place::shortcut()?;
@@ -2187,11 +2234,16 @@ mod tests {
             }
             // The three consoles: their own console mode, the game's own levels, rays at the
             // console's own, no frame generation, Reflex on.
-            for (n, series_s, fsr) in [(LOW, true, BALANCED), (MEDIUM, false, BALANCED), (HIGH, false, QUALITY)] {
+            // (2026-12-29: Performance at DLSS or FSR Performance with rays at Low and its four
+            // lighter settings; Balanced and Quality with rays at Medium, High on an RTX card.)
+            for (n, series_s, fsr) in [(LOW, true, PERFORMANCE), (MEDIUM, false, BALANCED), (HIGH, false, QUALITY)] {
                 let mut c = layered(maker);
                 preset(&mut c, n);
                 assert_eq!((c.series_s, c.fsr, c.graphics, c.draw), (series_s, fsr, CONSOLE_GRAPHICS, 0), "{maker:?} {n}");
-                let level = if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 };
+                let level = if n == LOW { 1 } else if rtx { 3 } else { 2 };
+                for (key, value) in PERFORMANCE_KEYS {
+                    assert_eq!(extra(&c, key) == Some(value), n == LOW, "{maker:?} {n}: {key}");
+                }
                 assert_eq!((c.ray_tracing, c.rt_level, c.framegen, c.reflex), (true, level, false, 1), "{maker:?} {n}");
                 assert_eq!(pro_active(&c), n == HIGH, "{maker:?} {n}");
                 // Ray Reconstruction with raw reflections at Balanced and Quality where the card has
@@ -2199,7 +2251,7 @@ mod tests {
                 assert_eq!(more_better::ray_reconstruction_on(&c), rtx && n != LOW, "{maker:?} {n}");
                 assert_eq!(extra(&c, "CMAC_RT_QUALITY"), (rtx && n == HIGH).then_some("crisp"), "{maker:?} {n}");
                 assert!(more_better::beer_row_on(&c) && more_better::of(&c).is_none(), "{maker:?} {n}");
-                for f in carried().filter(|f| f.key != "sync_interval") {
+                for f in carried().filter(|f| f.key != "sync_interval" && (n != LOW || f.key != "directional_shadow_quality")) {
                     let pro = PRO.iter().find(|(k, _)| *k == f.key && *k != "rt_directional_shadows").map(|(_, v)| *v);
                     assert_eq!(extra(&c, &pro_key(f.key)), pro.filter(|_| n == HIGH), "{maker:?} {n}: {}", f.key);
                 }
@@ -2336,7 +2388,8 @@ mod tests {
     }
 
     /// 2026-12-24: on a card under 10.5 GB the consoles trace no rays, as the launcher has it
-    /// there by default and the card's advice says; on a larger one they trace them at High.
+    /// there by default and the card's advice says; on a larger one they trace them at their own
+    /// level.
     #[test]
     fn a_small_card_gets_the_consoles_without_rays() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
@@ -2345,7 +2398,7 @@ mod tests {
                 for n in [LOW, MEDIUM, HIGH] {
                     let mut c = layered(maker);
                     preset(&mut c, n);
-                    let rays = if small { (false, 0) } else { (true, if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 }) };
+                    let rays = if small { (false, 0) } else { (true, if n == LOW { 1 } else if maker == Maker::NvidiaRtx { 3 } else { 2 }) };
                     assert_eq!((c.ray_tracing, c.rt_level), rays, "{maker:?} {n} small={small}");
                     assert_eq!(more_better::ray_reconstruction_on(&c), !small && maker == Maker::NvidiaRtx && n != LOW, "{maker:?} {n} small={small}: no rays, nothing to clean");
                     assert_eq!(look_word(&c), IDS[n], "{maker:?} {n} small={small}");
@@ -2406,12 +2459,15 @@ mod tests {
         assert_eq!(in_use(&list, &c), (CUSTOM, false));
     }
 
-    /// Balanced, Quality or Best picture picked before their settings changed (2026-12-26) is
-    /// asked about once; one picked since, another preset, Custom and a saved profile never.
+    /// A preset picked before its own settings changed (Quality and Best picture 2026-12-26,
+    /// Performance and Balanced 2026-12-29) is asked about once; one picked since, another
+    /// preset, Custom and a saved profile never.
     #[test]
     fn a_preset_picked_before_it_changed_is_asked_about_once() {
         for n in 0..CUSTOM {
-            let asked = [MEDIUM, HIGH, ULTRA].contains(&n).then_some(n);
+            let asked = [LOW, MEDIUM, HIGH, ULTRA].contains(&n).then_some(n);
+            // (Picked in a launcher of 2026-12-26: only the two that changed after it.)
+            assert_eq!(picked_before(&format!("{}\n2026-12-26\n", IDS[n])), [LOW, MEDIUM].contains(&n).then_some(n));
             for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
                 assert_eq!(picked_before(&kept), asked, "{kept:?}");
             }
@@ -2881,9 +2937,10 @@ mod tests {
                 assert_eq!(row(&h, &[key]), Some(value), "{card:?}: {key}");
             }
             if amd {
-                // (As the Series S console has them: Low, the Series S and nothing else.)
+                // (As the Series S console has them: Low's, but for its own texture detail.)
                 let low = handed(&on(card, dir.path(), LOW));
-                for key in AMD_POTATO_LEFT.iter().filter(|k| **k != "vrs_enabled") {
+                assert_eq!(row(&h, &["CMAC_TEXTURE_DETAIL"]), None, "{card:?}: the full texture detail");
+                for key in AMD_POTATO_LEFT.iter().filter(|k| **k != "vrs_enabled" && **k != "CMAC_TEXTURE_DETAIL") {
                     assert_eq!(row(&h, &[key]), row(&low, &[key]), "{card:?}: {key} as the Series S has it");
                 }
                 assert_eq!(row(&h, &["vrs_enabled"]), Some("off"), "{card:?}");
@@ -2915,11 +2972,11 @@ mod tests {
             let reflex = if card.rtx() { "on" } else { "off" };
             let console = GRAPHICS[CONSOLE_GRAPHICS].0;
             // Low: the Series S (`--console series-s`, which the command line takes from
-            // `series_s`: `cmac`'s tests), Balanced, the game's own levels, no PS5 Pro.
+            // `series_s`: `cmac`'s tests), the upscaler on Performance as its name says, no PS5 Pro.
             let c = on(card, dir.path(), LOW);
             let h = handed(&c);
             assert!(c.series_s, "{card:?}");
-            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(PERFORMANCE).as_str()), "{card:?}");
             assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some(console), "{card:?}");
             assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(reflex), "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}");
@@ -3203,6 +3260,178 @@ mod tests {
         assert!(!c.series_s);
         let list = List::default();
         assert_eq!(in_use(&list, &c), (MEDIUM, false));
+    }
+
+    /// A launcher's folder with a title played before: F1's two files, holding `settings`.
+    fn played_home(settings: &str) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let title = home.path().join("cmac").join("data").join("title");
+        fs::create_dir_all(&title).unwrap();
+        fs::write(title.join("settings.ini"), settings).unwrap();
+        fs::write(title.join("menu_style.ini"), "").unwrap();
+        (home, title)
+    }
+
+    /// The rows of F1's files after a start, by file and key.
+    fn rows_of(title: &Path) -> std::collections::BTreeMap<String, String> {
+        ["settings.ini", "menu_style.ini"]
+            .iter()
+            .flat_map(|file| {
+                let text = fs::read_to_string(title.join(file)).unwrap();
+                text.lines()
+                    .filter_map(|l| l.split_once('='))
+                    .map(|(k, v)| (format!("{file}:{}", k.trim()), v.trim().to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// What differs between `a` and `b`, one line each ("-": no row).
+    fn differing(a: &std::collections::BTreeMap<String, String>, b: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+        let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        let value = |m: &std::collections::BTreeMap<String, String>, k: &String| m.get(k).cloned().unwrap_or_else(|| "-".to_owned());
+        keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| format!("{k} {} > {}", value(a, k), value(b, k))).collect()
+    }
+
+    /// 2026-12-29 (the owner: Performance and Balanced felt the same): each preset differs from
+    /// the next in four values or more of the engine's own settings files, counted in what a
+    /// start really writes there, after every rule on the way (`NVIDIA_RT_SHADOWS`,
+    /// `console_rays`). On a card under 10.5 GB, which traces no rays in any, the run's switches
+    /// count too.
+    #[test]
+    fn neighbouring_presets_differ_in_the_engines_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for small in [false, true] {
+            for card in CARDS {
+                SMALL_FOR_TEST.set(small);
+                let starts: Vec<_> = (0..CUSTOM)
+                    .map(|n| {
+                        let mut c = on(card, dir.path(), n);
+                        c.preset = IDS[n];
+                        let (home, title) = played_home("");
+                        let (mut env, line) = cmac::started(&c, home.path());
+                        // (The test's own folders are no difference.)
+                        env.retain(|k, _| !k.ends_with("_DIR"));
+                        println!("{card:?} small={small}: {line}");
+                        (rows_of(&title), env)
+                    })
+                    .collect();
+                for n in 1..CUSTOM {
+                    let file = differing(&starts[n - 1].0, &starts[n].0);
+                    let switches = differing(&starts[n - 1].1, &starts[n].1);
+                    println!("{card:?} small={small} {} > {}: file {file:?}; switches {switches:?}", IDS[n - 1], IDS[n]);
+                    let count = if small { file.len() + switches.len() } else { file.len() };
+                    assert!(count >= 4, "{card:?} small={small} {} > {}: {file:?} {switches:?}", IDS[n - 1], IDS[n]);
+                }
+            }
+        }
+        SMALL_FOR_TEST.set(false);
+    }
+
+    /// 2026-12-29: a preset picked is written whole, over what F1 changed; a start without a pick
+    /// leaves F1's change; the player's own rows are never written over.
+    #[test]
+    fn a_picked_preset_goes_over_f1s_changes_and_a_plain_start_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for card in CARDS {
+            let mut c = on(card, dir.path(), LOW);
+            c.preset = IDS[LOW];
+            let (home, title) = played_home("");
+            cmac::started(&c, home.path());
+            let first = rows_of(&title);
+            let ini = title.join("settings.ini");
+            // F1 changes four of the preset's rows, one it says nothing of, and one of the player's.
+            let f1 = |text: String| {
+                let mut out: Vec<String> = text
+                    .lines()
+                    .filter(|l| !["upscaler_mode", "directional_shadow_quality", "motion_blur", "reflection_quality", "vsync"].contains(&l.split('=').next().unwrap().trim()))
+                    .map(str::to_owned)
+                    .collect();
+                out.extend(["upscaler_mode = native", "directional_shadow_quality = ultra", "motion_blur = on", "reflection_quality = ultra", "vsync = f1s"].map(str::to_owned));
+                out.join("\r\n") + "\r\n"
+            };
+            fs::write(&ini, f1(fs::read_to_string(&ini).unwrap())).unwrap();
+            let changed = rows_of(&title);
+            cmac::started(&c, home.path());
+            assert_eq!(rows_of(&title), changed, "{card:?}: a plain start keeps F1's change");
+
+            assert!(!cmac::preset_picked(home.path(), true), "{card:?}");
+            let (_, line) = cmac::started(&c, home.path());
+            let now = rows_of(&title);
+            for key in ["upscaler_mode", "directional_shadow_quality", "motion_blur"] {
+                let key = format!("settings.ini:{key}");
+                assert_eq!(now.get(&key), first.get(&key), "{card:?}: {key}");
+            }
+            assert_eq!(now["settings.ini:reflection_quality"], "default", "{card:?}: the game's own");
+            assert_eq!(now["settings.ini:vsync"], "f1s", "{card:?}: the player's own");
+            assert!(line.starts_with("Performance (low): console=series-s "), "{card:?}: {line}");
+            assert!(line.contains(" directional_shadow_quality=medium ") && line.contains(" texture_detail=1 "), "{card:?}: {line}");
+
+            // Once only: F1's next change stays again. And taken back, as Undo does, nothing is forced.
+            fs::write(&ini, f1(fs::read_to_string(&ini).unwrap())).unwrap();
+            cmac::started(&c, home.path());
+            assert_eq!(rows_of(&title), changed, "{card:?}: once only");
+            cmac::preset_picked(home.path(), true);
+            assert!(cmac::preset_picked(home.path(), false), "{card:?}");
+            let (_, line) = cmac::started(&c, home.path());
+            assert_eq!(rows_of(&title), changed, "{card:?}: undone");
+            // The line says what the engine really has, F1's change with it.
+            assert!(line.contains(" upscaler_mode=native ") && line.contains(" motion_blur=on "), "{card:?}: {line}");
+        }
+        // Best picture has a row for the sync interval: the player's all the same.
+        let mut c = on(Card::Radeon, dir.path(), ULTRA);
+        c.preset = IDS[ULTRA];
+        let (home, title) = played_home("");
+        cmac::started(&c, home.path());
+        let ini = title.join("settings.ini");
+        let text = fs::read_to_string(&ini).unwrap();
+        let f1: Vec<&str> = text.lines().filter(|l| !l.starts_with("sync_interval") && !l.starts_with("upscaler_mode")).collect();
+        fs::write(&ini, f1.join("\r\n") + "\r\nsync_interval = 2\r\nupscaler_mode = native\r\n").unwrap();
+        cmac::preset_picked(home.path(), true);
+        cmac::started(&c, home.path());
+        let now = rows_of(&title);
+        assert_eq!((now["settings.ini:sync_interval"].as_str(), now["settings.ini:upscaler_mode"].as_str()), ("2", "quality"));
+
+        for n in 0..CUSTOM {
+            assert!(writes_whole(Action::Use(n)) && writes_whole(Action::Pick(n)));
+        }
+        assert!(writes_whole(Action::ResetAll) && !writes_whole(Action::Use(CUSTOM)) && !writes_whole(Action::Pick(CUSTOM + 1)) && !writes_whole(Action::Undo));
+    }
+
+    /// 2026-12-29: off in Potato and Performance, motion blur comes back with the preset after.
+    #[test]
+    fn motion_blur_comes_back_after_performance() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, title) = played_home("");
+        for (n, want) in [(LOW, "off"), (MEDIUM, "default")] {
+            let mut c = on(Card::Radeon, dir.path(), n);
+            c.preset = IDS[n];
+            cmac::started(&c, home.path());
+            assert_eq!(rows_of(&title)["settings.ini:motion_blur"], want);
+        }
+    }
+
+    /// 2026-12-29: an RTX card is offered Off, Low and High; its saved Medium is High, in a
+    /// profile and in the launcher's file, and hands the engine the same. Other cards keep four.
+    #[test]
+    fn an_rtx_cards_medium_rays_are_high() {
+        let dir = tempfile::tempdir().unwrap();
+        for card in CARDS {
+            let mut c = card.choices(dir.path());
+            (c.ray_tracing, c.rt_level) = (true, RT_MEDIUM);
+            let (names, at) = c.rt_row();
+            let want: (&[&str], usize) = if card.rtx() { (&["Off", "Low", "High"], 2) } else { (&["Off", "Low", "Medium", "High"], 2) };
+            assert_eq!((names.as_slice(), at), want, "{card:?}");
+            let level = if card.rtx() { 3 } else { 2 };
+            let text = Picture::capture(&c).encode("old");
+            let mut back = card.choices(dir.path());
+            Picture::decode(&text).unwrap().1.apply(&mut back);
+            assert_eq!(back.rt_level, level, "{card:?}");
+            c.rt_pick(at);
+            assert_eq!((c.ray_tracing, c.rt_level), (true, level), "{card:?}");
+            c.rt_pick(0);
+            assert_eq!((c.ray_tracing, c.rt_level), (false, 0), "{card:?}");
+        }
     }
 
     /// 2026-12-24: an earlier launcher's Custom settings (`custom.mudprofile`) and its presets

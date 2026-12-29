@@ -1145,7 +1145,11 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             fixed(&GRAPHICS.map(|(_, name, _)| name)[..offered], if c.graphics < offered { c.graphics } else { CONSOLE_GRAPHICS })
         }
         // Levels where cmac plays, Off / On on an AMD card (2026-12-06).
-        What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
+        // (Three on an NVIDIA RTX card, 2026-12-29: `choices::rt_offered`.)
+        What::RayTracing => {
+            let (names, at) = c.rt_row();
+            fixed(&names, at)
+        }
         // The sort of ray tracing (2026-12-13): a value of F1's the three do
         // not name shows as its nearest.
         What::RtParts => fixed(&RT_PARTS.map(|(_, name)| name), c.rt_parts_shown()),
@@ -1224,10 +1228,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => super::more_better::choose(c, at.min(super::more_better::offered(c) - 1)),
-        What::RayTracing => {
-            c.rt_level = at.min(RT_LEVELS.len() - 1);
-            c.ray_tracing = c.rt_level > 0;
-        }
+        What::RayTracing => c.rt_pick(at),
         // (Only a pick changes the kept value: F1's shadows alone stays
         // until another is picked here, 2026-12-13.)
         What::RtParts => c.rt_parts = RT_PARTS[at.min(RT_PARTS.len() - 1)].0.to_owned(),

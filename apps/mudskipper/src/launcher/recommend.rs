@@ -42,7 +42,7 @@
 
 use mudskipper_core::i18n::{format as tf, text as t};
 
-use super::choices::{Choices, DRAW, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS};
+use super::choices::{Choices, DRAW, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, rt_level_on};
 
 /// cmac's texture detail switch.
 const TEXTURE_DETAIL: &str = "CMAC_TEXTURE_DETAIL";
@@ -264,7 +264,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
         let name = PROFILES.get(fsr).map_or("", |p| p.1);
         if rtx && fsr != 0 { name.replacen("FSR", "DLSS", 1) } else { name.to_owned() }
     };
-    let rt_now = if c.ray_tracing { c.rt_level.clamp(1, RT_LEVELS.len() - 1) } else { 0 };
+    let rt_now = if c.ray_tracing { rt_level_on(c.maker, c.rt_level.max(1)) } else { 0 };
     let stream_now = typed(&c.extra, STREAM_BUDGET).and_then(|v| v.parse::<u32>().ok());
     let tex_now: u8 = typed(&c.extra, TEXTURE_DETAIL).and_then(|v| v.parse().ok()).unwrap_or(0);
     let textures = |n: u8| match n {
@@ -276,6 +276,8 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     let screen_h = screen_h.or_else(|| super::choices::screen().map(|(_, h, _)| h));
     let lines = table(card(name, bytes), screen_h)
         .into_iter()
+        // (Medium is High on an RTX card, 2026-12-29: `choices::rt_offered`.)
+        .map(|set| if let Set::RayTracing(r) = set { Set::RayTracing(rt_level_on(c.maker, r)) } else { set })
         .map(|set| {
             let (name, now, wanted, matches) = match set {
                 Set::Graphics(g) => (t("launcher.graphics.label"), GRAPHICS.get(c.graphics).map_or("", |x| x.1).to_owned(), GRAPHICS[g].1.to_owned(), c.graphics == g),
