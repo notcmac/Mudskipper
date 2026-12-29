@@ -209,12 +209,14 @@ impl State {
         s
     }
 
-    fn read(&mut self, qpc: i64, camera: &Camera) {
-        let Some(open) = self.open else { return };
+    /// A read of the open frame; returns that frame (none before the first present: the read is not kept).
+    fn read(&mut self, qpc: i64, camera: &Camera) -> Option<u64> {
+        let open = self.open?;
         let s = self.slot_mut(open);
         s.first_read.get_or_insert(qpc);
         s.last_read = Some(qpc);
         s.camera = Some(*camera);
+        Some(open)
     }
 
     /// N presented: later reads are N+1's. An id at or before the last one (a reset) forgets every frame.
@@ -274,9 +276,11 @@ fn active() -> bool {
 /// N+1's camera reached the CPU (`fgcamera`'s hook, with the processor's clock at the read).
 pub(crate) fn read_at(qpc: i64, camera: &Camera) {
     if active() {
-        state().read(qpc, camera);
-        // (M4: the input camera turns from the title's take at or before this read.)
-        super::inputcam::camera_read(qpc);
+        let frame = state().read(qpc, camera);
+        // (M4: the frame the read belongs to is tied to the title's take at or before its first read.)
+        if let Some(frame) = frame {
+            super::inputcam::camera_read(FrameId(frame), qpc);
+        }
     }
 }
 
@@ -407,6 +411,18 @@ mod tests {
         assert_eq!(offset_field(-500), (1u32 << 31) - 500);
         assert_eq!(offset_field(2_000), (1u32 << 31) + 2_000);
         assert_eq!(offset_field(i64::MIN / 2), 0, "clamped");
+    }
+
+    #[test]
+    fn a_read_names_the_frame_it_belongs_to() {
+        // (M4 ties that frame to the take that fed it.)
+        let mut st = State::new();
+        assert_eq!(st.read(1, &cam([0.0; 3])), None, "before any present");
+        st.presented(9);
+        assert_eq!(st.read(2, &cam([0.0; 3])), Some(10));
+        assert_eq!(st.read(3, &cam([0.0; 3])), Some(10), "a second read of the same frame");
+        st.presented(10);
+        assert_eq!(st.read(4, &cam([0.0; 3])), Some(11));
     }
 
     #[test]

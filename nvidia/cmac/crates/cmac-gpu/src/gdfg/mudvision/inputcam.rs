@@ -9,9 +9,14 @@
 //!   ([`record_mouse_counts`]), mark each time the title takes the counts for its camera ([`mark_consumed`], with the
 //!   counts-to-radians `scale` the hook already works out for Frame Warp), and note counts the title dropped
 //!   ([`discard_mouse`]: menus, the weapon wheel, a stale take).
-//! - A slide's extra turn is the counts the title took **after** N+1's camera read (the newest take at or before
-//!   that read is the base), minus the counts it dropped since, times the newest scale: yaw right and pitch up, in
-//!   radians, the title's own convention (`mousehook.rs` `look_returned`).
+//! - Each frame is tied to the take that fed its camera ([`camera_read`], from `camera::read_at` with the frame
+//!   the read belongs to): the newest take at or before the frame's **first** camera read. Later reads of the same
+//!   frame (a second velocity pass) keep that tie, so a take made after the frame's camera was built never
+//!   becomes its base.
+//! - A slide of N toward N+1 ([`rotation_toward`]) turns by the counts since **N+1's own** take (N+1's picture
+//!   already holds everything up to it), minus the counts dropped since, times the newest scale: yaw right and
+//!   pitch up, in radians, the title's own convention (`mousehook.rs` `look_returned`). No tie for N+1 yet:
+//!   no turn (counted in 1015's aux). [`rotation_for`] (no frame given) uses the newest tied frame.
 //! - Snap-back (the step back when the real frame N+1, which lacks that input, lands) is bounded three ways:
 //!   the turn is capped at [`MAX_TURN_RAD`]; it fades out for slides more than [`FADE_FROM`] real intervals past the
 //!   base (late slides ease to the real camera); and [`blend_to_next`] eases later slides (fraction `a` → 1) toward
@@ -19,7 +24,8 @@
 //! - The shader (`inputcam.hlsl`) shifts the sampling position by [`uv_offset`] (a small-angle turn at the screen
 //!   centre; revealed edges are stretched by the clamp sampler). The HUD is never moved (the slide pass keeps N's
 //!   HUD pixels).
-//! - Black box: 1015 `mudvision_inputcam` every 5 s (turns, capped, snapback_px_p99, frames).
+//! - Black box: 1015 `mudvision_inputcam` every 5 s (turns, capped, snapback_px_p99, frames; aux = slides that
+//!   found no tie for their N+1, clamped to u16).
 //!
 //! The cmac-hle taps reach this file through three `extern "C"` entry points (`cmac_mudvision_inputcam_*`):
 //! `gdfg` is a private module of cmac-gpu, so its `pub` functions are not reachable from another crate.
@@ -29,6 +35,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use super::frame::FrameId;
+
 /// The largest extra turn a slide gets (radians, about 2°) [design]: a fast flick is followed this far, no more.
 pub(crate) const MAX_TURN_RAD: f32 = 0.035;
 /// A slide more than this many real intervals past the base fades its turn out ...
@@ -37,6 +45,8 @@ pub(crate) const FADE_FROM: f32 = 2.0;
 pub(crate) const FADE_TO: f32 = 3.0;
 /// Takes kept (a camera read older than the oldest finds no base).
 const MARKS: usize = 16;
+/// Frames whose tie is kept (the frame ring holds 4; slides only ask for N+1).
+const FED: usize = 8;
 /// The black-box window.
 const WINDOW: Duration = Duration::from_secs(5);
 /// Snap-back samples kept per window.
@@ -63,10 +73,7 @@ fn counts_now() -> [i64; 2] {
 
 /// The QueryPerformanceCounter clock (the camera reads' clock).
 fn qpc_now() -> i64 {
-    let mut count = 0;
-    // SAFETY: a valid out pointer.
-    unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut count) };
-    count
+    super::camera::qpc_now()
 }
 
 /// Tap in cmac-hle mousehook.rs beside framewarp's (every raw packet); inert when off.
@@ -90,8 +97,8 @@ pub fn mark_consumed(scale: [f32; 2]) {
         b.take(qpc_now(), now, counts_now(), scale);
         b.stats.due(now)
     };
-    if let Some(p) = due {
-        super::events::emit(super::events::INPUTCAM, 0, p);
+    if let Some((aux, p)) = due {
+        super::events::emit(super::events::INPUTCAM, aux, p);
     }
 }
 
@@ -105,33 +112,42 @@ pub fn discard_mouse() {
     book().drop_since_last(qpc_now(), Instant::now(), counts_now());
 }
 
-/// N+1's camera reached the CPU (`camera::read_at`'s clock, QPC). [`rotation_for`] turns from the title's take
-/// at or before the newest such read. (Addition to §1.17, see "L26 interface note".)
-pub(crate) fn camera_read(qpc: i64) {
+/// Frame `frame`'s camera reached the CPU (`camera::read_at`, with the frame the read belongs to and its clock,
+/// QPC): the frame is tied to the newest take at or before its first read (later reads keep that tie).
+/// (Addition to §1.17, see "L26 interface note"; wave 2: per frame, no longer the newest read of any frame.)
+pub(crate) fn camera_read(frame: FrameId, qpc: i64) {
     if wanted() {
-        book().read_qpc = Some(qpc);
+        book().bind(frame.0, qpc);
     }
 }
 
-/// Yaw/pitch since N+1's read, capped, blended (radians: yaw right, pitch up). None: off, no read or take known
-/// yet, or no turn.
+/// Yaw/pitch for a slide toward frame `next` (N+1), shown at `at`: the input since N+1's own take, capped,
+/// faded (radians: yaw right, pitch up). None: off, N+1 not tied to a take yet (counted), or no turn.
+#[cfg_attr(not(test), allow(dead_code))] // (present.rs's `input_turn` switches to it in the integration.)
+pub(crate) fn rotation_toward(next: FrameId, at: Instant) -> Option<[f32; 2]> {
+    if !wanted() {
+        return None;
+    }
+    let mut b = book();
+    let Some(base) = b.base_for(next.0) else {
+        b.stats.unbound += 1;
+        return None;
+    };
+    b.rotation_from(base, at, counts_now())
+}
+
+/// As [`rotation_toward`] for the newest tied frame (a caller that does not name N+1; while N's slides run,
+/// the newest frame read is N+1).
 pub(crate) fn rotation_for(at: Instant) -> Option<[f32; 2]> {
     if !wanted() {
         return None;
     }
     let mut b = book();
-    let read = b.read_qpc?;
-    b.rotation(read, at, counts_now())
-}
-
-/// As [`rotation_for`] with N+1's camera read time given (`MvFrame::camera_read_qpc` of N+1), for a caller that
-/// knows which frame the slide warps toward. (Addition to §1.17.)
-#[allow(dead_code)] // (N+1's read is not known at a slide yet; `rotation_for` is used.)
-pub(crate) fn rotation_since(read_qpc: i64, at: Instant) -> Option<[f32; 2]> {
-    if !wanted() {
+    let Some(base) = b.fed.back().map(|f| f.base) else {
+        b.stats.unbound += 1;
         return None;
-    }
-    book().rotation(read_qpc, at, counts_now())
+    };
+    b.rotation_from(base, at, counts_now())
 }
 
 /// The turn eased toward N+1's own camera as the slide's fraction `a` nears 1 (full up to a = 0.5, none at
@@ -207,6 +223,13 @@ struct Mark {
     scale: [f32; 2],
 }
 
+/// A frame tied to the take that fed its camera.
+#[derive(Clone, Copy, Debug)]
+struct Fed {
+    frame: u64,
+    base: Mark,
+}
+
 /// The takes and drops, and the window's counts. Pure apart from the clock values handed in.
 #[derive(Default)]
 struct Book {
@@ -215,8 +238,10 @@ struct Book {
     dropped: [i64; 2],
     /// The real interval (EMA of the gaps between takes).
     interval: Option<Duration>,
-    /// The newest camera read pushed ([`camera_read`]).
-    read_qpc: Option<i64>,
+    /// The frames tied to their takes, oldest first ([`camera_read`]).
+    fed: VecDeque<Fed>,
+    /// The newest frame whose first read was seen (tied or not).
+    first_read_of: Option<u64>,
     stats: Stats,
 }
 
@@ -251,9 +276,37 @@ impl Book {
         self.push(Mark { kind: Kind::Dropped, qpc, at, counts, dropped: self.dropped, scale });
     }
 
+    /// Ties `frame` to the newest take at or before `read_qpc`, on its first read only (a frame already tied, or
+    /// older than the newest tied, is left). No take that early: the frame stays untied (a later read of it does
+    /// not tie it to a take made after its camera was built).
+    fn bind(&mut self, frame: u64, read_qpc: i64) {
+        if self.first_read_of.is_some_and(|f| f >= frame) {
+            return;
+        }
+        self.first_read_of = Some(frame);
+        let Some(base) = self.marks.iter().rev().find(|m| m.kind == Kind::Took && m.qpc <= read_qpc).copied() else {
+            return;
+        };
+        if self.fed.len() == FED {
+            self.fed.pop_front();
+        }
+        self.fed.push_back(Fed { frame, base });
+    }
+
+    /// The take that fed `frame`'s camera, while kept.
+    fn base_for(&self, frame: u64) -> Option<Mark> {
+        self.fed.iter().rev().find(|f| f.frame == frame).map(|f| f.base)
+    }
+
     /// The turn for a slide shown at `at`, from the take at or before `read_qpc`, with `counts` the total now.
+    #[cfg(test)]
     fn rotation(&mut self, read_qpc: i64, at: Instant, counts: [i64; 2]) -> Option<[f32; 2]> {
         let base = *self.marks.iter().rev().find(|m| m.kind == Kind::Took && m.qpc <= read_qpc)?;
+        self.rotation_from(base, at, counts)
+    }
+
+    /// The turn for a slide shown at `at` from take `base` (the input since it), with `counts` the total now.
+    fn rotation_from(&mut self, base: Mark, at: Instant, counts: [i64; 2]) -> Option<[f32; 2]> {
         let scale = self.marks.iter().rev().find(|m| m.kind == Kind::Took)?.scale;
         let c = [
             (counts[0] - base.counts[0]) - (self.dropped[0] - base.dropped[0]),
@@ -285,6 +338,8 @@ struct Stats {
     snap: Vec<u32>,
     /// The latest applied turn on screen (pixels), taken as a snap-back sample at the next take.
     last_px: u32,
+    /// Slides that found no tie for their N+1 (1015's aux).
+    unbound: u64,
     since: Option<Instant>,
 }
 
@@ -302,16 +357,17 @@ impl Stats {
         self.capped += u64::from(capped);
     }
 
-    /// 1015's words once the window has run 5 s (then a new window), else None.
-    fn due(&mut self, now: Instant) -> Option<[u64; 4]> {
+    /// 1015's aux and words once the window has run 5 s (then a new window), else None.
+    fn due(&mut self, now: Instant) -> Option<(u16, [u64; 4])> {
         let since = *self.since.get_or_insert(now);
         if now.saturating_duration_since(since) < WINDOW {
             return None;
         }
         let p99 = super::events::percentiles(&mut self.snap)[3];
         let p = [self.turns, self.capped, u64::from(p99), self.frames];
+        let aux = u16::try_from(self.unbound).unwrap_or(u16::MAX);
         *self = Stats { since: Some(now), last_px: self.last_px, ..Stats::default() };
-        Some(p)
+        Some((aux, p))
     }
 }
 
@@ -350,12 +406,13 @@ mod tests {
         assert_eq!(counts_now(), [0, 0]);
         mark_consumed(S);
         discard_mouse();
-        camera_read(1);
+        camera_read(FrameId(1), 1);
         note_applied([0.1, 0.1], [1000.0, 1000.0]);
         assert!(book().marks.is_empty());
-        assert!(book().read_qpc.is_none());
+        assert!(book().fed.is_empty());
         assert_eq!(rotation_for(Instant::now()), None);
-        assert_eq!(rotation_since(i64::MAX, Instant::now()), None);
+        assert_eq!(rotation_toward(FrameId(1), Instant::now()), None);
+        assert_eq!(book().stats.unbound, 0, "nothing counted when off");
     }
 
     #[test]
@@ -509,7 +566,9 @@ mod tests {
         s.took();
         s.took(); // no slide applied since: 0
         assert_eq!(s.due(t + Duration::from_secs(1)), None);
-        assert_eq!(s.due(t + Duration::from_secs(5)), Some([2, 1, 12, 2]));
+        s.unbound = 3;
+        assert_eq!(s.due(t + Duration::from_secs(5)), Some((3, [2, 1, 12, 2])));
+        assert_eq!(s.unbound, 0);
         assert_eq!((s.turns, s.capped, s.frames, s.snap.len()), (0, 0, 0, 0));
         assert_eq!(s.since, Some(t + Duration::from_secs(5)));
     }
@@ -533,5 +592,83 @@ mod tests {
         assert_eq!(px_of([0.01, 0.0], [1000.0, 500.0]), 10);
         assert_eq!(px_of([0.003, 0.004], [1000.0, 1000.0]), 5);
         assert_eq!(px_of([f32::NAN, 0.0], [1.0, 1.0]), 0);
+    }
+    /// The slide toward `next` from the book (as `rotation_toward`, without the switches).
+    fn toward(b: &mut Book, next: u64, at: Instant, counts: [i64; 2]) -> Option<[f32; 2]> {
+        let base = b.base_for(next)?;
+        b.rotation_from(base, at, counts)
+    }
+
+    #[test]
+    fn a_frame_is_tied_to_the_take_before_its_first_read() {
+        let t = t0();
+        let mut b = Book::default();
+        b.take(100, t, [0, 0], S); // N+1's take
+        b.bind(7, 150); // N+1's first camera read
+        b.take(200, t + Duration::from_millis(5), [10, 0], S); // a later take (the next frame's input)
+        b.bind(7, 250); // N+1's camera read again (a second pass): the tie stays
+        assert_eq!(b.base_for(7).map(|m| m.qpc), Some(100));
+        // The slide toward N+1 turns by every count since N+1's take: the 10 taken later and 2 not taken yet.
+        let r = toward(&mut b, 7, t + Duration::from_millis(6), [12, 0]).unwrap();
+        assert!((r[0] - 0.012).abs() < 1e-6, "{r:?}");
+    }
+
+    #[test]
+    fn the_slide_uses_its_own_next_frame_not_the_newest_read() {
+        let t = t0();
+        let mut b = Book::default();
+        b.take(100, t, [0, 0], S);
+        b.bind(7, 110);
+        b.take(200, t + Duration::from_millis(16), [20, 0], S);
+        b.bind(8, 210); // a newer frame's read
+        // Toward frame 7: from its take (25 counts); toward 8: from its own (5 counts).
+        let r7 = toward(&mut b, 7, t + Duration::from_millis(17), [25, 0]).unwrap();
+        let r8 = toward(&mut b, 8, t + Duration::from_millis(17), [25, 0]).unwrap();
+        assert!((r7[0] - 0.025).abs() < 1e-6, "{r7:?}");
+        assert!((r8[0] - 0.005).abs() < 1e-6, "{r8:?}");
+        // The newest tie is frame 8 (what `rotation_for` uses).
+        assert_eq!(b.fed.back().map(|f| f.frame), Some(8));
+    }
+
+    #[test]
+    fn no_take_before_the_read_leaves_the_frame_untied() {
+        let t = t0();
+        let mut b = Book::default();
+        b.bind(3, 50); // no take at all
+        assert!(b.fed.is_empty());
+        b.take(100, t, [0, 0], S);
+        b.bind(3, 90); // the frame's later read, after a take made after its first: still untied
+        assert!(b.base_for(3).is_none());
+        assert_eq!(toward(&mut b, 3, t, [5, 0]), None);
+        b.bind(4, 100); // at the take's own time: tied
+        assert_eq!(b.base_for(4).map(|m| m.qpc), Some(100));
+    }
+
+    #[test]
+    fn an_older_frame_never_reties_and_old_ties_roll_off() {
+        let t = t0();
+        let mut b = Book::default();
+        b.take(100, t, [0, 0], S);
+        b.bind(10, 100);
+        b.take(200, t, [1, 0], S);
+        b.bind(9, 200); // older than the newest tie: left
+        assert!(b.base_for(9).is_none());
+        for f in 11..11 + FED as u64 {
+            b.bind(f, 200);
+        }
+        assert_eq!(b.fed.len(), FED);
+        assert!(b.base_for(10).is_none(), "rolled off");
+        assert_eq!(b.base_for(10 + FED as u64).map(|m| m.qpc), Some(200));
+    }
+
+    #[test]
+    fn drops_after_the_frames_take_are_left_out() {
+        let t = t0();
+        let mut b = Book::default();
+        b.take(100, t, [0, 0], S);
+        b.bind(5, 110);
+        b.drop_since_last(120, t + Duration::from_millis(1), [6, 0]); // the wheel took 6 counts away
+        let r = toward(&mut b, 5, t + Duration::from_millis(2), [9, 0]).unwrap();
+        assert!((r[0] - 0.003).abs() < 1e-6, "{r:?}");
     }
 }
