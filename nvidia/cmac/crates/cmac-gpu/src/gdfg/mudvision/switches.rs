@@ -37,6 +37,7 @@ pub(crate) const INPUT_CAM: &str = "CMAC_AMD_MUDVISION_INPUT_CAM";
 pub(crate) const LOWMEM: &str = "CMAC_AMD_MUDVISION_LOWMEM";
 pub(crate) const CAPTURE: &str = "CMAC_AMD_MUDVISION_CAPTURE";
 pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
+pub(crate) const EDGES: &str = "CMAC_AMD_MUDVISION_EDGES";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -80,6 +81,29 @@ pub(crate) enum Slide1 {
     Gap,
     Camera,
 }
+/// What the slide along N's own motion does about moving things' edges (`CMAC_AMD_MUDVISION_EDGES`, under the master;
+/// `super::edges`): `all` (the default), `off` (GDFG's gap passes as they are), or one part alone (`holes`,
+/// `dilate`, `reveal`) for A/B flights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edges {
+    /// A part of a moving thing drawn without its own motion (glass) takes the motion around it.
+    pub holes: bool,
+    /// A mover's motion reaches one stash texel further past its edge (where it is clearly nearer): its soft
+    /// visible edge moves with it, not left behind.
+    pub dilate: bool,
+    /// What a mover reveals is taken from the surface behind it, never from the mover.
+    pub reveal: bool,
+}
+
+impl Edges {
+    pub const ALL: Edges = Edges { holes: true, dilate: true, reveal: true };
+    pub const NONE: Edges = Edges { holes: false, dilate: false, reveal: false };
+    /// Any part on: the slide records through `gapframe::record_edges`.
+    pub fn any(self) -> bool {
+        self.holes || self.dilate || self.reveal
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SimSource {
     Tick,
@@ -120,6 +144,7 @@ pub(crate) struct Config {
     pub input_cam: bool,
     pub lowmem: LowMem,
     pub capture: u32,
+    pub edges: Edges,
 }
 
 
@@ -150,12 +175,13 @@ const OFF: Config = Config {
     input_cam: false,
     lowmem: LowMem::Auto,
     capture: 0,
+    edges: Edges::NONE,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 24] = [
+const ALL: [&str; 25] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
-    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID,
+    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, EDGES,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -316,6 +342,26 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
             LowMem::Auto,
         ),
         capture: if master { number(CAPTURE, get(CAPTURE).as_deref(), 0, 0..=u32::MAX) } else { 0 },
+        edges: if master {
+            pick(
+                EDGES,
+                get(EDGES).as_deref(),
+                &["all", "on", "1", "off", "0", "holes", "dilate", "reveal"],
+                &[
+                    Edges::ALL,
+                    Edges::ALL,
+                    Edges::ALL,
+                    Edges::NONE,
+                    Edges::NONE,
+                    Edges { holes: true, ..Edges::NONE },
+                    Edges { dilate: true, ..Edges::NONE },
+                    Edges { reveal: true, ..Edges::NONE },
+                ],
+                Edges::ALL,
+            )
+        } else {
+            Edges::NONE
+        },
     }
 }
 
@@ -607,6 +653,19 @@ mod tests {
         assert!(same(&cfg(&all, false), &OFF));
         assert_eq!(decide(&cfg(&all, false), true, false, false), Err(OffReason::NotAmd));
         assert_eq!(decide(&cfg(&[], false), false, false, false), Err(OffReason::None));
+    }
+
+    #[test]
+    fn edges_words_and_their_defaults() {
+        assert_eq!(cfg(&[(MASTER, "1")], true).edges, Edges::ALL, "all under the master");
+        assert_eq!(cfg(&[(EDGES, "all")], true).edges, Edges::NONE, "nothing without the master");
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "all")], false).edges, Edges::NONE, "nothing on another card");
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "off")], true).edges, Edges::NONE);
+        assert!(!Edges::NONE.any() && Edges::ALL.any());
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "holes")], true).edges, Edges { holes: true, ..Edges::NONE });
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "dilate")], true).edges, Edges { dilate: true, ..Edges::NONE });
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "reveal")], true).edges, Edges { reveal: true, ..Edges::NONE });
+        assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "typo")], true).edges, Edges::ALL, "a typo keeps the default");
     }
 
     #[test]
