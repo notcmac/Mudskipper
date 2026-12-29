@@ -5327,6 +5327,15 @@ impl State {
             self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
         }
         self.targets_viewed(list);
+        // Mud-Vision's M3 fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
+        if crate::gdfg::mudvision::on()
+            && crate::gdfg::mudvision::config().fill
+            && self.targets.len() >= 2
+            && self.depth != 0
+        {
+            let set: Vec<This> = self.targets.iter().map(|&t| t as This).collect();
+            crate::gdfg::mudvision::inputs::gbuffer_targets(&set);
+        }
     }
 
     /// The targets the title set last, set on `list`: host views of the
@@ -10863,6 +10872,23 @@ impl State {
         }
     }
 
+    /// Mud-Vision on (`crate::gdfg::mudvision::on`), a triangle over the screen: if it is the velocity pass, its
+    /// render target 0 (the motion target) and bound depth are N+1's motion and depth
+    /// (`crate::gdfg::mudvision::inputs`).
+    fn mudvision_velocity(&self) {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if p.compute || p.mesh || !p.stages.iter().any(|s| s.shader.hash == crate::fgcamera::VELOCITY) {
+            return;
+        }
+        let Some(&rt0) = self.targets.first() else {
+            return;
+        };
+        let depth = (self.depth != 0).then_some(self.depth as This);
+        crate::gdfg::mudvision::inputs::velocity_pass(rt0 as This, depth, &[]);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -10907,8 +10933,14 @@ impl State {
             }
             // GDFG: the title's camera from its velocity pass, a triangle
             // over the screen (`crate::fgcamera`, `MUD_FRAMEGEN_CAMERA`).
-            if vertices == 3 && instances == 1 && !rects && !tile && crate::fgcamera::wanted() {
-                self.velocity_camera();
+            if vertices == 3 && instances == 1 && !rects && !tile {
+                if crate::fgcamera::wanted() {
+                    self.velocity_camera();
+                }
+                // Mud-Vision (AMD only, off by default): the velocity pass's motion target and depth.
+                if crate::gdfg::mudvision::on() {
+                    self.mudvision_velocity();
+                }
             }
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if tile {
