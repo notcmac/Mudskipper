@@ -244,7 +244,9 @@ pub fn transforms_now(hash: u64) -> Vec<&'static str> {
     if let Some(tuned) = crate::emit::tune::overhaul_here(hash) {
         return runnable(tuned, super::super::loop_report());
     }
-    let table = table_without(transforms_for(hash), &hand_off());
+    // (2026-12-29, round 2 item 2: a program `CMAC_AMD_XR2_SCALAR` takes and no row names gets its
+    // row from it, [`row_now`].)
+    let table = table_without(row_now(hash), &hand_off());
     runnable(transforms_with(&table, &hand_on()), super::super::loop_report())
 }
 
@@ -520,8 +522,15 @@ pub fn setting() -> &'static (Setting, Vec<String>) {
 }
 
 /// Whether the setting names `hash` in this process (the setting, the host's maker and
-/// generation), whether or not it fell back since ([`fall_back`]).
+/// generation), or [`XR2_SCALAR`] takes it (2026-12-29), whether or not it fell back since
+/// ([`fall_back`]).
 pub fn listed(hash: u64) -> bool {
+    set_listed(hash) || xr2_scalar().form(hash).is_some()
+}
+
+/// Whether [`SWITCH`]'s setting alone names `hash` in this process (the host's maker and
+/// generation; [`XR2_SCALAR`] aside).
+fn set_listed(hash: u64) -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_SETTING.with_borrow(|s| s.as_ref().map(|s| armed_for(s, super::host_amd(), super::host_rdna3(), hash))) {
         return on;
@@ -534,9 +543,194 @@ pub fn armed(hash: u64) -> bool {
     listed(hash) && !fell_back(hash)
 }
 
-/// The programs armed in this process (for the host's log line).
+/// The programs armed in this process (for the host's log line): the setting's, then those
+/// [`XR2_SCALAR`] names past them (its `all` names none here: every program, said apart).
 pub fn armed_now() -> Vec<u64> {
-    armed_list(&setting().0, super::host_amd(), super::host_rdna3()).to_vec()
+    let mut armed = armed_list(&setting().0, super::host_amd(), super::host_rdna3()).to_vec();
+    if let Xr2Scalar::Programs(list) = xr2_scalar() {
+        armed.extend(list.iter().map(|p| p.0).filter(|h| !armed.contains(h)).collect::<Vec<_>>());
+    }
+    armed
+}
+
+// ---- the translator plan's round 2, item 2 (2026-12-29): P2 and P3 past the default list ----
+//
+// `CMAC_AMD_XR2_SCALAR` arms the list fold ([`LIST_FOLD`], P2) and the shared bounds
+// ([`SHARED_BOUNDS`], P3) in programs past [`DEFAULT_ARMED`]: the programs it names (or every
+// program, `all`) are armed as by [`SWITCH`] and take [`SB_LF`] (or the form named) where
+// [`TRANSFORMS`] has no row for them; a program with a row keeps its row. AMD only, off unless set
+// ([`parse_xr2_scalar`]); whatever [`SWITCH`] says, the programs it names are armed besides (a
+// switch of its own, set by hand). Exact by the two transforms' own proofs, which hold for every
+// program (`overhaul_xlate`: the fold for every table word the host writes, checked by `cmac-gpu`
+// while it runs; the shared bound for every offset of a view whose shift the lowering bounds to
+// `0x7fff_ffc0`, a read it cannot bound left as it was). Keyed as every armed program is (its
+// transforms named in [`key_of`]); a program it does not take keeps its key. `CMAC_AMD_XR1_LIST_FOLD=0`
+// or `CMAC_AMD_SHARED_BOUNDS=0` still takes its transform out ([`hand_off`]).
+
+/// The round 2 widening switch.
+pub const XR2_SCALAR: &str = "CMAC_AMD_XR2_SCALAR";
+
+/// Form bit: the list fold ([`LIST_FOLD`]).
+pub const XR2_LF: u8 = 1;
+/// Form bit: the shared bounds ([`SHARED_BOUNDS`]).
+pub const XR2_SB: u8 = 2;
+
+/// The programs an on word alone arms with [`XR2_SCALAR`] (2026-12-29, round 2 item 2's RGA gate,
+/// gfx1100, on the form each program runs: fewer instructions and no VGPR allocation step); each
+/// with its form. Not one of them is in [`DEFAULT_ARMED`]. Left out: 8bbc and 915e (fewer instructions, more
+/// VALU: name them by hand), fd46 / 6d7f / 488b / 7c64 (no change), and four pixel programs RGA cannot
+/// make a pipeline of (not counted).
+pub const XR2_SCALAR_LIST: &str = "\
+    1cd9bc634417a981=lf+sb,\
+    17e736204a05a105=lf+sb,\
+    271a87c54ac648a5=lf+sb,\
+    34fb51b8a0312e82=lf,\
+    36f04a4ed0ad1d9b=lf+sb,\
+    43e24028d4a1faef=lf+sb,\
+    48e74d16cbfa45e3=lf+sb,\
+    577248728544d74b=lf+sb,\
+    59b1ba494f18c894=lf+sb,\
+    60aa3af524b8e3d4=lf+sb,\
+    659fe9cae59dbd88=lf,\
+    7115e46a79c78f98=lf,\
+    89069e131eabee03=lf,\
+    8cb27ccf2d50c606=lf,\
+    982f3cccd5c04294=lf,\
+    9938c251a313fe28=lf,\
+    a3d1a26ad0c8c2cd=lf,\
+    a9a0b814cd938ec0=lf+sb";
+
+/// What [`XR2_SCALAR`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Xr2Scalar {
+    /// Unset, an off word, a word it cannot read, or another maker's card.
+    Off,
+    /// `all`: every program, both transforms.
+    All,
+    /// These programs, each with its form bits (sorted, no repeats).
+    Programs(Vec<(u64, u8)>),
+}
+
+impl Xr2Scalar {
+    /// The form bits for `hash` (none: not taken).
+    pub fn form(&self, hash: u64) -> Option<u8> {
+        match self {
+            Self::Off => None,
+            _ if hash == 0 => None,
+            Self::All => Some(XR2_LF | XR2_SB),
+            Self::Programs(list) => list.binary_search_by_key(&hash, |p| p.0).ok().map(|i| list[i].1),
+        }
+    }
+
+    /// Whether any program takes the list fold (the host then checks its table words).
+    pub fn any_list_fold(&self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Programs(list) => list.iter().any(|p| p.1 & XR2_LF != 0),
+        }
+    }
+}
+
+/// A form's words: `lf`, `sb`, `lf+sb` (both when left out), pure.
+fn xr2_form_of(word: &str) -> Option<u8> {
+    let mut form = 0;
+    for w in word.split('+') {
+        form |= match w.trim().to_ascii_lowercase().as_str() {
+            "lf" => XR2_LF,
+            "sb" => XR2_SB,
+            _ => return None,
+        };
+    }
+    (form != 0).then_some(form)
+}
+
+/// [`XR2_SCALAR`]'s value (`None`: unset) as an [`Xr2Scalar`] (pure): an off word or unset,
+/// [`Xr2Scalar::Off`]; `all`, every program; an on word alone, [`XR2_SCALAR_LIST`]; else program
+/// hashes (16 hex digits, `0x` allowed) apart by commas, semicolons or spaces, each with
+/// `=lf`, `=sb` or `=lf+sb` (both when left out). Any word it cannot read turns it off.
+pub fn parse_xr2_scalar(value: Option<&str>) -> Xr2Scalar {
+    let Some(v) = value.map(str::trim) else { return Xr2Scalar::Off };
+    if !super::value_on(Some(v)) {
+        return Xr2Scalar::Off;
+    }
+    if v.eq_ignore_ascii_case("all") {
+        return Xr2Scalar::All;
+    }
+    if ON_WORDS.contains(&v.to_ascii_lowercase().as_str()) {
+        return if XR2_SCALAR_LIST.is_empty() { Xr2Scalar::Off } else { parse_xr2_scalar(Some(XR2_SCALAR_LIST)) };
+    }
+    let mut list: Vec<(u64, u8)> = Vec::new();
+    for word in v.split([',', ';', ' ', '\t', '\r', '\n']).filter(|w| !w.is_empty()) {
+        let (hash, form) = match word.split_once('=') {
+            Some((h, f)) => (h, xr2_form_of(f)),
+            None => (word, Some(XR2_LF | XR2_SB)),
+        };
+        match (hash_of(hash), form) {
+            (Some(h), Some(f)) if h != 0 => {
+                if !list.iter().any(|p| p.0 == h) {
+                    list.push((h, f));
+                }
+            }
+            _ => return Xr2Scalar::Off,
+        }
+    }
+    list.sort_unstable_by_key(|p| p.0);
+    if list.is_empty() { Xr2Scalar::Off } else { Xr2Scalar::Programs(list) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's [`XR2_SCALAR`] on this thread (else off).
+    static TEST_XR2: std::cell::RefCell<Option<Xr2Scalar>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests: runs `f` with [`XR2_SCALAR`] as `x`, on this thread (the host still decides).
+#[cfg(test)]
+pub(crate) fn test_xr2<R>(x: Xr2Scalar, f: impl FnOnce() -> R) -> R {
+    let was = TEST_XR2.replace(Some(x));
+    let r = f();
+    TEST_XR2.replace(was);
+    r
+}
+
+/// [`XR2_SCALAR`] as this process has it: the environment's (read once), on an AMD host alone
+/// ([`super::host_amd`], asked each call); [`Xr2Scalar::Off`] on any other card.
+pub fn xr2_scalar() -> &'static Xr2Scalar {
+    static OFF: Xr2Scalar = Xr2Scalar::Off;
+    if !super::host_amd() {
+        return &OFF;
+    }
+    #[cfg(test)]
+    {
+        TEST_XR2.with_borrow(|t| t.clone()).map_or(&OFF, |x| Box::leak(Box::new(x)))
+    }
+    #[cfg(not(test))]
+    {
+        static READ: OnceLock<Xr2Scalar> = OnceLock::new();
+        READ.get_or_init(|| parse_xr2_scalar(std::env::var(XR2_SCALAR).ok().as_deref()))
+    }
+}
+
+/// The row [`XR2_SCALAR`] gives a program of form `form` (pure): [`SB_LF`]'s order.
+pub fn xr2_row(form: Option<u8>) -> &'static [&'static str] {
+    match form.map(|f| f & (XR2_LF | XR2_SB)) {
+        Some(f) if f == XR2_LF | XR2_SB => SB_LF,
+        Some(XR2_LF) => &[LIST_FOLD],
+        Some(XR2_SB) => &[SHARED_BOUNDS],
+        _ => &[],
+    }
+}
+
+/// The row of `hash` in this process: its [`TRANSFORMS`] row where [`SWITCH`]'s setting arms it,
+/// else the one [`XR2_SCALAR`] gives it where it takes it, else its [`TRANSFORMS`] row (so a
+/// default row never runs on a card whose setting leaves it out, `all` too).
+fn row_now(hash: u64) -> &'static [&'static str] {
+    let row = transforms_for(hash);
+    match xr2_scalar().form(hash) {
+        Some(form) if row.is_empty() || !set_listed(hash) => xr2_row(Some(form)),
+        _ => row,
+    }
 }
 
 /// The rung this process stands at (scale-8: the host's start line, meta and event 938).
@@ -1039,6 +1233,103 @@ mod tests {
                         assert_eq!(test_hand(&[], || transforms_now(C1CD9)), Vec::<&str>::new(), "1cd9: no row");
                     })
                 });
+            })
+        });
+    }
+
+    // ---- round 2 item 2 (2026-12-29): `CMAC_AMD_XR2_SCALAR` ----
+
+    const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
+
+    /// The value: off words, `all`, an on word (the gated list), a list with forms; a word it
+    /// cannot read turns it off whole.
+    #[test]
+    fn the_xr2_scalar_value_reads_all_a_list_and_forms() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("no")] {
+            assert_eq!(parse_xr2_scalar(off), Xr2Scalar::Off, "{off:?}");
+        }
+        assert_eq!(parse_xr2_scalar(Some("ALL")), Xr2Scalar::All);
+        assert_eq!(
+            parse_xr2_scalar(Some("59b1ba494f18c894=sb, 0x39F0E9AEB156A61C;1cd9bc634417a981=lf")),
+            Xr2Scalar::Programs(vec![(C1CD9, XR2_LF), (A, XR2_LF | XR2_SB), (B, XR2_SB)])
+        );
+        assert_eq!(parse_xr2_scalar(Some("39f0e9aeb156a61c=sb+lf,39f0e9aeb156a61c=lf")), Xr2Scalar::Programs(vec![(A, 3)]), "first stands");
+        for bad in ["39f0", "39f0e9aeb156a61c=gs", "39f0e9aeb156a61c,nope", "0000000000000000"] {
+            assert_eq!(parse_xr2_scalar(Some(bad)), Xr2Scalar::Off, "{bad}");
+        }
+        // An on word alone: the gated list, every one of them past the default list.
+        let on = parse_xr2_scalar(Some("1"));
+        assert_eq!(on, parse_xr2_scalar(Some(XR2_SCALAR_LIST)));
+        if let Xr2Scalar::Programs(list) = &on {
+            assert!(list.iter().all(|p| !DEFAULT_ARMED.contains(&p.0) && transforms_for(p.0).is_empty()), "{list:x?}");
+        }
+        assert_eq!(xr2_row(Some(XR2_LF | XR2_SB)), SB_LF);
+        assert_eq!(xr2_row(Some(XR2_LF)), [LIST_FOLD]);
+        assert_eq!(xr2_row(Some(XR2_SB)), [SHARED_BOUNDS]);
+        assert!(xr2_row(None).is_empty());
+        assert_eq!(Xr2Scalar::All.form(0), None, "outside a translation");
+        assert!(Xr2Scalar::All.any_list_fold() && !Xr2Scalar::Off.any_list_fold());
+        assert!(!Xr2Scalar::Programs(vec![(A, XR2_SB)]).any_list_fold());
+    }
+
+    /// The programs it names are armed and keyed with their row on an AMD host alone; a program
+    /// with a default row keeps it where the setting arms it; off, nothing moves; never on NVIDIA.
+    #[test]
+    fn xr2_scalar_arms_its_programs_on_an_amd_host_alone() {
+        let x = Xr2Scalar::Programs(vec![(P_17AF, XR2_LF), (C1CD9, XR2_LF), (A, XR2_LF | XR2_SB)]); // sorted, as parsed
+        test_hand(&[], || {
+            test_hand_off(&[], || {
+                for (amd, rdna3) in [(false, false), (false, true), (true, false), (true, true)] {
+                    super::super::test_host(amd, || {
+                        super::super::test_rdna3(rdna3, || {
+                            test_setting(Setting::Unset, || {
+                                let off = (overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF), overhaul_key_for(B));
+                                test_xr2(x.clone(), || {
+                                    assert_eq!(listed(C1CD9), amd, "amd {amd}");
+                                    assert_eq!(overhaul_key_for(B), off.3, "not named: as before");
+                                    if !amd {
+                                        assert_eq!((overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF)), (None, None, None));
+                                        assert!(armed_now().is_empty());
+                                        return;
+                                    }
+                                    assert_eq!(transforms_now(C1CD9), [LIST_FOLD]);
+                                    assert_eq!(transforms_now(A), SB_LF);
+                                    assert_eq!(overhaul_key_for(A), key_of(A, crate::overhaul_code(), SB_LF));
+                                    assert_eq!(off.0, None, "1cd9 was not armed before");
+                                    // 17af: its default row where the setting arms it (RDNA 3), the
+                                    // named form where it does not.
+                                    let want: &[&str] = if rdna3 { transforms_for(P_17AF) } else { &[LIST_FOLD] };
+                                    assert_eq!(transforms_now(P_17AF), want, "rdna3 {rdna3}");
+                                    if rdna3 {
+                                        assert_eq!(overhaul_key_for(P_17AF), off.2, "the default row's key, unmoved");
+                                    }
+                                    let armed = armed_now();
+                                    assert!([C1CD9, A, P_17AF].iter().all(|p| armed.contains(p)));
+                                    assert_eq!(armed.len(), if rdna3 { DEFAULT_ARMED.len() + 2 } else { 3 }, "no repeats");
+                                    // The off words still take a transform out.
+                                    assert_eq!(test_hand_off(&[LIST_FOLD], || transforms_now(A)), [SHARED_BOUNDS]);
+                                    // The translation takes what its key named.
+                                    let _h = crate::emit::by_hash::enter_hash(C1CD9);
+                                    feed(C1CD9, &mut crate::emit::by_hash::Feed::for_tests());
+                                    assert!(takes(LIST_FOLD) && !takes(SHARED_BOUNDS));
+                                });
+                                // `all`: every program, both transforms, a row kept where armed by the setting.
+                                test_xr2(Xr2Scalar::All, || {
+                                    assert_eq!(overhaul_key_for(B).is_some(), amd);
+                                    if amd {
+                                        assert_eq!(transforms_now(B), SB_LF);
+                                        let p15: &[&str] = if rdna3 { transforms_for(P_15C3) } else { SB_LF };
+                                        assert_eq!(transforms_now(P_15C3), p15, "15c3's loop caps only where its row runs");
+                                    }
+                                });
+                                // Off: every key as it was.
+                                test_xr2(Xr2Scalar::Off, || {
+                                    assert_eq!((overhaul_key_for(C1CD9), overhaul_key_for(A), overhaul_key_for(P_17AF), overhaul_key_for(B)), off);
+                                });
+                            })
+                        })
+                    });
+                }
             })
         });
     }

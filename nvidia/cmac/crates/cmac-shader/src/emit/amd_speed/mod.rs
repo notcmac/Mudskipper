@@ -309,6 +309,7 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_HELPER_OWN", "new-work part Tune (`new_work_code`, emit/new_work/helper_own.rs)"),
     ("CMAC_AMD_XR1_GUARD_WIDE", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
     ("CMAC_AMD_XR1_MED3_TRIM", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, every program while armed)"),
+    ("CMAC_AMD_XR2_GUARD", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
     ("CMAC_AMD_MESH_ONE_SITE", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_MESH_ONE_SITE_VGPRS", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),
@@ -327,6 +328,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     (
         "CMAC_AMD_XR1_LIST_FOLD",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",
+    ),
+    (
+        "CMAC_AMD_XR2_SCALAR",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the programs it arms past the default list, `overhaul::xr2_scalar`), emit/amd_speed/overhaul.rs",
     ),
     (
         "CMAC_AMD_LOOP_CAPS",

@@ -259,6 +259,9 @@ pub use bitcode::opt::guard_sel::{
     med3_programs as xr1_med3_programs, med3_totals as xr1_med3_totals, med3_trim_armed as xr1_med3_trim_armed,
     med3_trim_asked as xr1_med3_trim_asked, set_med3_note as set_xr1_med3_note, wide_armed as xr1_guard_wide_armed,
     wide_asked as xr1_guard_wide_asked,
+    // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD`.)
+    XR2_GUARD_LIST, XR2_SWITCH as XR2_GUARD_SWITCH, Xr2Guard, parse_xr2_guard, xr2_added as xr2_guard_added,
+    xr2_guard, xr2_guard_armed,
 };
 // (2026-12-25, the cut plan's P11-K1, `CMAC_AMD_GATHER_HOIST`): an AMD host's loop-invariant
 // arithmetic out of loops by program (`emit/new_work/gather_hoist.rs`).

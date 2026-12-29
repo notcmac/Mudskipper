@@ -253,7 +253,8 @@ pub fn switch() -> &'static Switch {
         // each call)
         static READ: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
         let wide = wide_asked();
-        READ[usize::from(wide)].get_or_init(|| parse_with_wide(std::env::var(SWITCH).ok().as_deref(), wide))
+        // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD`'s list joins the default too, read once.)
+        READ[usize::from(wide)].get_or_init(|| parse_with_extra(std::env::var(SWITCH).ok().as_deref(), wide, xr2_guard()))
     }
 }
 
@@ -277,7 +278,9 @@ pub fn takes(hash: u64) -> Option<u8> {
     if hash == 0 || !armed() {
         return None;
     }
-    switch().form(hash)
+    // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD=all` gives every program the default leaves
+    // out the `gs` form, while `CMAC_AMD_GUARD_SELECTS` is unset.)
+    switch().form(hash).or_else(|| xr2_all_armed().then_some(FORM_GS))
 }
 
 // ---- the pass word (`emit::shader_opt`) ----
@@ -394,6 +397,108 @@ pub fn parse_with_wide(value: Option<&str>, wide: bool) -> Switch {
         None if wide => parse(Some(&format!("{AMD_DEFAULT},{WIDE}"))),
         _ => parse_with_default(value),
     }
+}
+
+// ---- round 2 of the translator plan, item 3 (2026-12-29): guard selects past the X7 widening ----
+//
+// `CMAC_AMD_XR2_GUARD` (AMD only, off unless set): with `CMAC_AMD_GUARD_SELECTS` unset, the programs
+// it names join the default list ([`AMD_DEFAULT`], and [`WIDE`] while the widening is on), each with
+// its form (`gs` when left out, as [`parse`] reads them); `all` gives every program the list leaves
+// out the `gs` form ([`takes`]); an on word alone names [`XR2_GUARD_LIST`]. A program already in
+// the list keeps its form there. A value set for `CMAC_AMD_GUARD_SELECTS` still wins whole. Exact by
+// the same proof as every X7 form (the module doc: the clean-up's own passes, and the if-region's
+// phi argument); what amdxc makes of it is RGA's and the flight's to show. Keyed as every program
+// the switch takes ([`feed`]: its form and this part's code).
+
+/// The round 2 guard switch.
+pub const XR2_SWITCH: &str = "CMAC_AMD_XR2_GUARD";
+
+/// 2026-12-29 (round 2 item 3's RGA gate, gfx1100, on the form each program runs): the programs and
+/// forms an on word alone adds; none of them is in [`AMD_DEFAULT`] or [`WIDE`].
+pub const XR2_GUARD_LIST: &str = "\
+    17af15c4015cb4b6=gs,\
+    1cd9bc634417a981=gs,\
+    271a87c54ac648a5=gs,\
+    48e74d16cbfa45e3=gs,\
+    4cde906781d9b043=gs,\
+    60aa3af524b8e3d4=gs,\
+    9938c251a313fe28=gs,\
+    b58eb3ca6ee46427=gs";
+
+/// What [`XR2_SWITCH`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Xr2Guard {
+    /// Unset, an off word or a value it cannot read.
+    Off,
+    /// `all`: every program the list leaves out, form `gs`.
+    All,
+    /// These programs and forms (as [`parse`] reads a list).
+    Programs(Vec<(u64, u8)>),
+}
+
+/// [`XR2_SWITCH`]'s value (`None`: unset) as an [`Xr2Guard`] (pure): `all`; an on word alone,
+/// [`XR2_GUARD_LIST`]; else a list as [`parse`] reads one (any word it cannot read: off).
+pub fn parse_xr2_guard(value: Option<&str>) -> Xr2Guard {
+    let Some(v) = value.map(str::trim) else { return Xr2Guard::Off };
+    if v.eq_ignore_ascii_case("all") {
+        return Xr2Guard::All;
+    }
+    let list = if on_word(Some(v)) { XR2_GUARD_LIST } else { v };
+    match parse(Some(list)) {
+        Switch::Off => Xr2Guard::Off,
+        Switch::Programs(p) => Xr2Guard::Programs(p),
+    }
+}
+
+/// [`XR2_SWITCH`] as this process's environment sets it (read once; whatever the host: the guard
+/// switch itself is armed on an AMD host alone, [`armed`]).
+pub fn xr2_guard() -> &'static Xr2Guard {
+    #[cfg(test)]
+    {
+        static OFF: Xr2Guard = Xr2Guard::Off;
+        &OFF
+    }
+    #[cfg(not(test))]
+    {
+        static READ: OnceLock<Xr2Guard> = OnceLock::new();
+        READ.get_or_init(|| parse_xr2_guard(std::env::var(XR2_SWITCH).ok().as_deref()))
+    }
+}
+
+/// [`parse_with_wide`] with round 2's list (`xr2`): unset, the default list ([`AMD_DEFAULT`], then
+/// [`WIDE`] while `wide`), then each program `xr2` names that is not in it yet; any value set is
+/// [`parse`]'s, whatever `wide` and `xr2` say (pure).
+pub fn parse_with_extra(value: Option<&str>, wide: bool, xr2: &Xr2Guard) -> Switch {
+    let base = parse_with_wide(value, wide);
+    let (None, Xr2Guard::Programs(extra), Switch::Programs(mut list)) = (value, xr2, base.clone()) else {
+        return base;
+    };
+    for &(h, f) in extra {
+        if list.binary_search_by_key(&h, |p| p.0).is_err() {
+            list.push((h, f));
+            list.sort_unstable_by_key(|p| p.0);
+        }
+    }
+    Switch::Programs(list)
+}
+
+/// The programs and forms [`XR2_SWITCH`] adds to a default list `base` (pure; none for `all`, which
+/// names none, or while off).
+pub fn xr2_added(base: &Switch, xr2: &Xr2Guard) -> Vec<(u64, u8)> {
+    let Xr2Guard::Programs(extra) = xr2 else { return Vec::new() };
+    extra.iter().copied().filter(|&(h, _)| base.form(h).is_none()).collect()
+}
+
+/// Whether `all` gives the programs the list leaves out the `gs` form in this process: asked,
+/// `CMAC_AMD_GUARD_SELECTS` unset and an AMD host (never in tests: their switch is [`with_switch`]'s).
+pub fn xr2_all_armed() -> bool {
+    matches!(xr2_guard(), Xr2Guard::All) && from_default() && crate::emit::lower::host_is_amd()
+}
+
+/// Whether [`XR2_SWITCH`] adds programs in this process: set to a list or `all`, `CMAC_AMD_GUARD_SELECTS`
+/// unset and an AMD host.
+pub fn xr2_guard_armed() -> bool {
+    *xr2_guard() != Xr2Guard::Off && from_default() && (cfg!(test) || crate::emit::lower::host_is_amd())
 }
 
 #[cfg(test)]
@@ -1628,6 +1733,52 @@ mod tests {
         );
         same_everywhere(&before, &k.m);
     }
+    // ---- round 2, item 3 (2026-12-29) ----
+
+    /// `CMAC_AMD_XR2_GUARD`: `all`, an on word (the gated list), a list with forms; off words and
+    /// a word it cannot read: off. Its list joins the default (and the widening) only while
+    /// `CMAC_AMD_GUARD_SELECTS` is unset; a program already listed keeps its form; a value set wins.
+    #[test]
+    fn xr2_guard_adds_its_programs_to_the_default_only() {
+        const C1CD9: u64 = 0x1cd9_bc63_4417_a981;
+        const A53A: u64 = 0xa53a_7977_fe76_2268;
+        for off in [None, Some(""), Some("0"), Some("off"), Some("39f0"), Some("1cd9bc634417a981=zz")] {
+            assert_eq!(parse_xr2_guard(off), Xr2Guard::Off, "{off:?}");
+        }
+        assert_eq!(parse_xr2_guard(Some(" All ")), Xr2Guard::All);
+        assert_eq!(parse_xr2_guard(Some("1")), parse_xr2_guard(Some(XR2_GUARD_LIST)), "an on word: the gated list");
+        let x = parse_xr2_guard(Some("1cd9bc634417a981,a53a7977fe762268=if"));
+        assert_eq!(x, Xr2Guard::Programs(vec![(C1CD9, FORM_GS), (A53A, FORM_IF)]));
+        for wide in [false, true] {
+            let base = parse_with_wide(None, wide);
+            let with = parse_with_extra(None, wide, &x);
+            let (Switch::Programs(b), Switch::Programs(w)) = (&base, &with) else { panic!("lists") };
+            assert_eq!(w.len(), b.len() + 1, "1cd9 joins, a53a is there already");
+            assert_eq!(with.form(C1CD9), Some(FORM_GS));
+            assert_eq!(with.form(A53A), base.form(A53A), "a53a keeps its default form");
+            assert!(w.is_sorted_by_key(|p| p.0));
+            for (h, f) in b {
+                assert_eq!(with.form(*h), Some(*f), "{h:016x}");
+            }
+            assert_eq!(xr2_added(&base, &x), vec![(C1CD9, FORM_GS)]);
+            // Off and `all`: the default as before (`all` acts in `takes`).
+            assert_eq!(parse_with_extra(None, wide, &Xr2Guard::Off), base);
+            assert_eq!(parse_with_extra(None, wide, &Xr2Guard::All), base);
+            assert!(xr2_added(&base, &Xr2Guard::All).is_empty());
+            // A value set wins whole.
+            for v in ["0", "a53a7977fe762268=g"] {
+                assert_eq!(parse_with_extra(Some(v), wide, &x), parse_with_wide(Some(v), wide), "{v}");
+            }
+        }
+        // The gated list: none of it in the default or the widening.
+        if let Xr2Guard::Programs(list) = parse_xr2_guard(Some(XR2_GUARD_LIST)) {
+            let both = parse_with_wide(None, true);
+            assert!(list.iter().all(|p| both.form(p.0).is_none()), "{list:x?}");
+        }
+        // Tests' processes: never armed by hand (their switch is `with_switch`'s).
+        assert!(!xr2_all_armed());
+    }
+
     // ---- round 1, lane guard (2026-12-28) ----
 
     /// The widening adds [`WIDE`] to the default only while `CMAC_AMD_GUARD_SELECTS` is unset;
